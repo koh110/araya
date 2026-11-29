@@ -487,11 +487,14 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
   }
 })
 
-test('agent host: progress 通知に実行中の command 全文と path を載せ、bash 完了時の tool 出力抜粋も secret を伏せて載せる', async () => {
+test('agent host: progress 通知に実行中の command 全文と path を載せ、tool の結果本文は載せない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const progress: { text: string; nonce: string }[] = []
-  await fs.writeFile(path.join(fixture.devRoot, 'progress-a.txt'), 'secret-output')
+  await fs.writeFile(
+    path.join(fixture.devRoot, 'progress-a.txt'),
+    'secret-output TOOL-RESULT-BODY-7c41b\n',
+  )
   await fs.writeFile(path.join(fixture.devRoot, 'progress-b.txt'), 'other-output')
 
   try {
@@ -566,16 +569,16 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
           }),
         ['コマンドを実行中\n```bash\ngrep [REDACTED] progress-a.txt | head\n```'],
       )
-      // bash 完了 notice は tool 結果の抜粋を ```text fence に出す。secret は host の redactor で伏せる
+      // bash 完了の tool 結果抜粋 notice は出さない（完了 / 失敗 label と ```text fence を持つ message が 0 件）
       assert.deepEqual(
-        progress
-          .filter((message) => {
-            return message.text.includes('コマンド完了')
-          })
-          .map((message) => {
-            return message.text
-          }),
-        ['コマンド完了\n```text\n[REDACTED]\n```'],
+        progress.filter((message) => {
+          return (
+            message.text.includes('コマンド完了') ||
+            message.text.includes('コマンドが失敗') ||
+            message.text.includes('```text')
+          )
+        }),
+        [],
       )
       assert.doesNotMatch(
         progress
@@ -583,7 +586,7 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
             return message.text
           })
           .join('\n'),
-        /secret-output|other-output|private-command/u,
+        /secret-output|other-output|private-command|TOOL-RESULT-BODY/u,
       )
       assert.doesNotMatch(
         progress
