@@ -144,12 +144,16 @@ function durationLabel(elapsedMs: number | null | undefined) {
   return `（うち ${Math.floor(minutes / 60).toString()}時間${(minutes % 60).toString()}分）`
 }
 
+function detailSuffix(activity: { detail?: string | null }) {
+  return activity.detail === null || activity.detail === undefined ? '' : `: ${activity.detail}`
+}
+
 function progressLines(progress: ProgressSnapshot, nowMs: number, runningCount: number) {
   const lines: string[] = []
 
   if (progress.main !== null) {
     lines.push(
-      `現在の処理: ${PROGRESS_OPERATION_LABELS[progress.main.operation]}（この工程 ${elapsedLabel(nowMs, progress.main.phaseStartedAtMs, progress.main.phaseStartedAtIsEstimated)}）`,
+      `現在の処理: ${PROGRESS_OPERATION_LABELS[progress.main.operation]}${detailSuffix(progress.main)}（この工程 ${elapsedLabel(nowMs, progress.main.phaseStartedAtMs, progress.main.phaseStartedAtIsEstimated)}）`,
     )
   }
 
@@ -163,7 +167,7 @@ function progressLines(progress: ProgressSnapshot, nowMs: number, runningCount: 
     }
 
     lines.push(
-      `task[${child.name.replace(/[^A-Za-z0-9-]/gu, '?').slice(0, 64) || 'child'}]: ${PROGRESS_OPERATION_LABELS[child.operation]}（${elapsed.join(' / ')}）`,
+      `task[${child.name.replace(/[^A-Za-z0-9-]/gu, '?').slice(0, 64) || 'child'}]: ${PROGRESS_OPERATION_LABELS[child.operation]}${detailSuffix(child)}（${elapsed.join(' / ')}）`,
     )
   }
 

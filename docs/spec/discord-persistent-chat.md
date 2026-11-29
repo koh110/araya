@@ -42,8 +42,8 @@
 - child の LiveDoc から現在の処理種別をまだ観測できない間は「次の処理を準備中」と表示し、「ツールの実行待ち」は明示的な pending tool があるときだけ使う。
 - 進捗は Pi durable の `LiveDoc` / task graph から読む。Araya 独自の task 台帳・runner は追加しない。処理種別は allowlist による汎用表示（モデル応答生成、file read/write/edit、shell command、background task、context compaction）。未知の tool は名前や引数を表示せず「その他の処理」とする。
 - 達成率・完了予定時刻は表示しない（model の作業に安定した総工程数がない）。`LiveDoc` に処理開始時刻がないため、main / child の工程時間は監視側が処理種別を観測した時刻からの下限として「少なくとも N 秒（観測時点から）」と表示し、正確な経過時間と誤認させない。child の「依頼から」は依頼登録時刻を基準にする。
-- 自動進捗 message は、実作業の種別（file read/write/edit、shell command、background task 等）を初めて観測したとき、または種別が変わったときだけ設定 channel へ送る。連続する同一種別の操作はまとめ、モデル応答生成中の状態や同じ処理の反復は通知しない。定期 heartbeat は送らず、完了は通常の最終 reply で伝える。
-- 自動進捗 message は汎用的な処理種別だけを含め、Discord の message 本文、model の途中出力・reasoning、tool 引数・command・path・出力は含めない。status の child 名は許可された利用者への ephemeral 応答に限って表示する。
+- 自動進捗 message は、実作業の種別（file read/write/edit、shell command、background task 等）を初めて観測したとき、種別が変わったとき、または同一 run 内で新しい tool call に進んだときに設定 channel へ送る。同一 run 内の自動通知は 20 通で打ち切り、上限到達は log に数値だけ残す。連続する同一 tool call の観測（pending 表示や同じ call の反復）はまとめ、モデル応答生成中の状態と定期 heartbeat は送らない。完了は通常の最終 reply で伝える。
+- 自動進捗 message と `/araya status` は実行中の tool を 1 行の安全な要約で示す: bash は command の最初の segment（`&&`・`;`・pipe・リダイレクトより後を切る）、read / write / edit は path。credential の形（`op://` パス、API token、JWT、opaque な長い token）は `[secret]` に置き換え、120 字超は末尾を `…` で切る。tool 引数から取れるのはこの allowlist だけとし、task の child 名・依頼文、tool の出力、model の途中出力・reasoning、Discord の message 本文は含めない。progress message は送出前に bot / host の redactor を通す。status の child 名は許可された利用者への ephemeral 応答に限って表示する。
 - 進捗通知の送信は best-effort とし、失敗しても会話処理・最終 reply を止めない。bot 再起動時は durable state から status を復元するが、watch 開始時点の進捗を自動再通知しない。
 
 ## 可用性

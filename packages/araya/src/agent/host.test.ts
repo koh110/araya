@@ -225,7 +225,16 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
       assert.equal(typeof child.phaseStartedAtMs, 'number')
       assert.equal(child.phaseStartedAtIsEstimated, true)
       assert.equal(typeof child.requestStartedAtMs, 'number')
-      assert.doesNotMatch(progress.join('\n'), /CHILD-WORK|child-secret|child-progress-release/u)
+      // child の command は 1 行要約として出す。連結より後・tool 出力・secret は出さない
+      assert.ok(
+        progress.some((message) => {
+          return message.includes(
+            'background task: コマンドを実行中: while [ ! -f .child-progress-release ]',
+          )
+        }),
+        `child の command 要約が届かなかった: ${progress.join(' | ')}`,
+      )
+      assert.doesNotMatch(progress.join('\n'), /CHILD-WORK|child-secret|printf|sleep/u)
     } finally {
       await fs.writeFile(path.join(fixture.devRoot, '.child-progress-release'), 'release')
       assert.ok(
@@ -407,7 +416,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
   }
 })
 
-test('agent host: progress 通知は作業種別の変化だけを送り、同種 tool をまとめて引数を含めない', async () => {
+test('agent host: progress 通知に実行中の command と path を載せ、tool 出力と secret は載せない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const progress: { text: string; nonce: string }[] = []
@@ -425,7 +434,7 @@ test('agent host: progress 通知は作業種別の変化だけを送り、同�
       }
 
       if (view.toolResults.length === 2) {
-        return toolCall('bash', { command: 'printf private-command' })
+        return toolCall('bash', { command: 'grep secret-output progress-a.txt | head' })
       }
 
       return answer('完了')
@@ -459,17 +468,27 @@ test('agent host: progress 通知は作業種別の変化だけを送り、同�
         'コマンド実行の progress message が届かなかった',
       )
 
-      assert.equal(
-        progress.filter((message) => {
-          return message.text.includes('ファイルを読み取り中')
-        }).length,
-        1,
+      // 同じ種の tool でも call ごとに新しい工程として送る
+      assert.deepEqual(
+        progress
+          .filter((message) => {
+            return message.text.includes('ファイルを読み取り中')
+          })
+          .map((message) => {
+            return message.text
+          }),
+        ['ファイルを読み取り中: progress-a.txt', 'ファイルを読み取り中: progress-b.txt'],
       )
-      assert.equal(
-        progress.filter((message) => {
-          return message.text.includes('コマンドを実行中')
-        }).length,
-        1,
+      // bash は pipe 以降を切って最初の segment だけ、secret は host の redactor で伏せる
+      assert.deepEqual(
+        progress
+          .filter((message) => {
+            return message.text.includes('コマンドを実行中')
+          })
+          .map((message) => {
+            return message.text
+          }),
+        ['コマンドを実行中: grep [REDACTED] progress-a.txt'],
       )
       assert.doesNotMatch(
         progress
@@ -477,7 +496,7 @@ test('agent host: progress 通知は作業種別の変化だけを送り、同�
             return message.text
           })
           .join('\n'),
-        /progress-a\.txt|progress-b\.txt|private-command|secret-output|other-output/u,
+        /secret-output|other-output|\|\s*head|private-command/u,
       )
       assert.doesNotMatch(
         progress
