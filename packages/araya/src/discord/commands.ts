@@ -52,7 +52,7 @@ export const DISCORD_CONTROL_USAGE = [
   '  /hoot inject list … inject request の状態',
   '  /hoot runs     … 判断 run の記録',
   '  /hoot evidence … delivery 前後の観測差（open list の比較。read-only）',
-  '  /hoot goal list / pause / resume / retire key:<key> … goal の一覧と status 変更',
+  '  /hoot goal list / pause / resume / retire / purge key:<key> … goal の一覧と status 変更（purge は retired だけ除ける）',
   '  /hoot goal add key:<key> objective:<1 文> [scope:github:owner/repo,...] [constraint:...] [review-at:YYYY-MM-DD|none]',
   '  /hoot goal update key:<key> … 指定した field だけ更新（未指定は現状維持）',
   '  /hoot proposal list / history / resolve key:<key> … 提案の一覧（open のみ）・closed 履歴・解決済み化',
@@ -63,7 +63,7 @@ export const DISCORD_CONTROL_USAGE = [
 
 // hoot command の option を CLI の引数配列へ変換する対応表。Discord 側は option 名だけを渡す
 const HOOT_TOP_SUBCOMMANDS = new Set(['status', 'dispatch', 'runs', 'evidence', 'reset-schedule'])
-const HOOT_GOAL_SUBCOMMANDS = new Set(['list', 'add', 'update', 'pause', 'resume', 'retire'])
+const HOOT_GOAL_SUBCOMMANDS = new Set(['list', 'add', 'update', 'pause', 'resume', 'retire', 'purge'])
 const HOOT_SETTINGS_SUBCOMMANDS = new Set(['show', 'set'])
 const HOOT_PROPOSAL_SUBCOMMANDS = new Set(['list', 'history', 'resolve'])
 const HOOT_INJECT_SUBCOMMANDS = new Set(['list'])
@@ -249,7 +249,7 @@ export function hootArgumentsOf(request: DiscordCommandRequest): string[] {
   if (group === 'goal') {
     if (!HOOT_GOAL_SUBCOMMANDS.has(subcommand)) {
       throw invalid(
-        `/hoot goal ${subcommand} は知りません（list / add / update / pause / resume / retire）`,
+        `/hoot goal ${subcommand} は知りません（list / add / update / pause / resume / retire / purge）`,
       )
     }
 

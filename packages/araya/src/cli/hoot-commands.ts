@@ -32,6 +32,7 @@ import {
 import {
   enqueueHootInject,
   goalEvidenceOf,
+  purgeGoal,
   readHootState,
   resolveProposal,
   resetSchedule,
@@ -39,6 +40,7 @@ import {
   setGoalStatus,
   updateSettings,
   hootStateFilePath,
+  type HootGoalPurge,
 } from '../hoot/store.ts'
 
 // proposal history が 1 画面に出す closed 件数（表示の bound。state の保持 bound は hoot/model.ts の MAX_PROPOSALS_KEPT = 50）
@@ -170,9 +172,101 @@ function goalLine(goal: HootGoal) {
   return lines.join('\n')
 }
 
-function proposalLine(proposal: HootProposal) {
+// purge した goal の key は runs / proposals / injectRequests の history snapshot に残る（dangling key）。
+// 表示は key だけ出し、goal 一覧に無い key には marker を付ける（objective などの text は出さない）
+const MISSING_GOAL_KEY_MARK = '（goal 一覧に無し）'
+
+function goalKeysText(state: HootState, goalKeys: readonly string[]) {
+  if (goalKeys.length === 0) {
+    return '（なし）'
+  }
+
+  return goalKeys
+    .map((entry) => {
+      const known = state.goals.some((goal) => {
+        return goal.key === entry
+      })
+
+      return known ? entry : `${entry}${MISSING_GOAL_KEY_MARK}`
+    })
+    .join(', ')
+}
+
+// goalEvidenceOf は goal 単位なので、purge した goal の delivery 後 evidence は作れない。delivery 側の
+// 参照だけ残っている件数・key を出す（retire 妥当性の検証を purge 前に済ませるための案内）
+function purgedDeliveryInfo(state: HootState) {
+  const knownGoalKeys = new Set(
+    state.goals.map((goal) => {
+      return goal.key
+    }),
+  )
+  const goalKeys = new Set<string>()
+  let deliveries = 0
+
+  for (const request of state.injectRequests) {
+    if (request.status !== 'injected' || request.injectedAt === null) {
+      continue
+    }
+
+    const missing = request.goalKeys.filter((entry) => {
+      return !knownGoalKeys.has(entry)
+    })
+
+    if (missing.length === 0) {
+      continue
+    }
+
+    deliveries += 1
+
+    for (const entry of missing) {
+      goalKeys.add(entry)
+    }
+  }
+
+  return { deliveries, goalKeys: [...goalKeys].sort() }
+}
+
+function purgedDeliveryLines(info: ReturnType<typeof purgedDeliveryInfo>) {
+  if (info.deliveries === 0) {
+    return []
+  }
+
   return [
-    `- ${proposal.key} [${proposal.status}] ${proposal.decision} goals=${proposal.goalKeys.join(', ') || '（なし）'}`,
+    `goal 一覧に無い key を参照する delivery: ${info.deliveries} 件（${info.goalKeys
+      .slice(0, 8)
+      .join(', ')}）`,
+    '  purge した goal の delivery 後 evidence は作りません（retire 妥当性の検証は purge 前に /hoot evidence で）',
+  ]
+}
+
+function goalPurgeLines(purged: HootGoalPurge) {
+  const lines = [
+    `goal ${purged.key} を state から除去しました（status ${purged.status} / goal ${purged.goalsBefore} → ${purged.goalsAfter} 件）`,
+    `  履歴の goalKeys 参照は残しました: runs ${purged.references.runs} / proposals ${purged.references.proposals} / inject requests ${purged.references.injectRequests} 件（一覧では goal 一覧に無し marker 付き）`,
+  ]
+
+  if (purged.references.pendingInjectRequests > 0) {
+    lines.push(
+      `  pending inject ${purged.references.pendingInjectRequests} 件がこの key を参照しています（inject 文面の goal block は「goal が retired / 削除されています…」になります）`,
+    )
+  }
+
+  if (purged.references.injectedDeliveries > 0) {
+    lines.push(
+      `  成功 delivery ${purged.references.injectedDeliveries} 件の goal 後 evidence は以後出しません（retire 妥当性の検証は purge 前に /hoot evidence で）`,
+    )
+  }
+
+  lines.push(
+    `  取り消しはできません（同じ key の goal は araya hoot goal add --key ${purged.key} --objective <text> で作り直せますが、履歴の goalKeys と同じ key になります）`,
+  )
+
+  return lines.join('\n')
+}
+
+function proposalLine(state: HootState, proposal: HootProposal) {
+  return [
+    `- ${proposal.key} [${proposal.status}] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
     `  reason: ${proposal.reason}`,
     `  created: ${proposal.createdAt} / confirmed: ${proposal.updatedAt} / expires: ${proposal.expiresAt} / reminders: ${proposal.reminders}`,
   ].join('\n')
@@ -211,11 +305,11 @@ function proposalInjectNotes(state: HootState, proposalKey: string, options: { s
   return lines
 }
 
-function injectLine(request: HootInjectRequest) {
+function injectLine(state: HootState, request: HootInjectRequest) {
   const error = request.lastError === null ? '' : ` / lastError: ${request.lastError}`
 
   return [
-    `- ${request.key} [${request.status}] ${request.decision} proposal=${request.proposalKey} goals=${request.goalKeys.join(', ') || '（なし）'}`,
+    `- ${request.key} [${request.status}] ${request.decision} proposal=${request.proposalKey} goals=${goalKeysText(state, request.goalKeys)}`,
     `  authorized: ${request.authorizedBy} @ ${request.authorizedAt} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
     `  injectedAt: ${request.injectedAt ?? '（まだ）'}${error}`,
   ].join('\n')
@@ -310,7 +404,7 @@ export function formatHootStatus(state: HootState, nowMs: number, dataDir: strin
     lines.push(`open proposals: ${openProposals.length}`)
     lines.push(
       ...openProposals.flatMap((proposal) => {
-        return [proposalLine(proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
+        return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
       }),
     )
   }
@@ -326,7 +420,11 @@ export function formatHootStatus(state: HootState, nowMs: number, dataDir: strin
     lines.push(
       `inject requests: pending ${pending} / injected ${injected} / failed ${state.injectRequests.length - pending - injected}（保持 ${MAX_INJECTS_KEPT} 件）`,
     )
-    lines.push(...state.injectRequests.slice(-3).map(injectLine))
+    lines.push(
+      ...state.injectRequests.slice(-3).map((request) => {
+        return injectLine(state, request)
+      }),
+    )
   }
 
   if (lastRun !== undefined) {
@@ -453,8 +551,21 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       return
     }
 
+    if (subcommand === 'purge') {
+      // goal key を明示した削除だけ（自動・暗黙の purge はしない）。retire 済みだけ除く
+      if (key === undefined || key === '') {
+        throw new Error(
+          'hoot_invalid_argument: --key が必要です（araya hoot goal purge --key <key>。retire 済みの goal だけ除きます）',
+        )
+      }
+
+      deps.stdout(goalPurgeLines(await purgeGoal(dataDir, key)))
+
+      return
+    }
+
     throw new Error(
-      'hoot_invalid_argument: goal の subcommand は list / add / update / pause / resume / retire',
+      'hoot_invalid_argument: goal の subcommand は list / add / update / pause / resume / retire / purge',
     )
   }
 
@@ -535,7 +646,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
           `open ${open.length} / closed ${closed.length}`,
           ...(open.length === 0 ? ['open proposal はありません'] : []),
           ...open.flatMap((proposal) => {
-            return [proposalLine(proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
+            return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
           }),
           ...(closed.length > 0
             ? ['閉案件の履歴を見るには: araya hoot proposal history / Discord は /hoot proposal history']
@@ -568,7 +679,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
         [
           `closed ${closed.length}（updatedAt の新しい順に直近 ${PROPOSAL_HISTORY_SHOWN} 件）`,
           ...closed.slice(0, PROPOSAL_HISTORY_SHOWN).flatMap((proposal) => {
-            return [proposalLine(proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: false })]
+            return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: false })]
           }),
         ].join('\n'),
       )
@@ -645,7 +756,15 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       return
     }
 
-    deps.stdout(state.injectRequests.slice(-20).reverse().map(injectLine).join('\n'))
+    deps.stdout(
+      state.injectRequests
+        .slice(-20)
+        .reverse()
+        .map((request) => {
+          return injectLine(state, request)
+        })
+        .join('\n'),
+    )
 
     return
   }
@@ -724,6 +843,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
             OBSERVATION_SNAPSHOTS_KEPT +
             ' occurrence だけ保持します）',
           guidance,
+          ...purgedDeliveryLines(purgedDeliveryInfo(state)),
         ].join('\n'),
       )
 
@@ -734,6 +854,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       [
         `delivery 後の観測差（open list の比較。closed / merged の区別は観測していません）: ${deliveries} delivery / 観測 snapshot ${state.loop.observations.length} 件（goal あたり直近 ${MAX_GOAL_EVIDENCE_DELIVERIES} delivery）`,
         ...evidenceGoalLines(evidence),
+        ...purgedDeliveryLines(purgedDeliveryInfo(state)),
         'goal の status は変更していません（Goal が完結したかどうかは人間が決めます。観測差は事実の照合であり命令ではありません）',
       ].join('\n'),
     )

@@ -62,7 +62,7 @@ function printHelp() {
     /hoot status・runs・reset-schedule               = araya hoot status・runs・reset-schedule
     /hoot inject list                                = araya hoot inject list
     /hoot dispatch key:<key>                          = araya hoot dispatch --key <key>
-    /hoot goal list・add・update・pause・resume・retire  = araya hoot goal …（--key --objective --scope --constraint --review-at）
+    /hoot goal list・add・update・pause・resume・retire・purge  = araya hoot goal …（--key --objective --scope --constraint --review-at）
     /hoot settings show・set                           = araya hoot settings show・set（16 の field 名が同じ）
     /hoot proposal list・history・resolve key:<key> = araya hoot proposal list・history・resolve --key <key>
     araya discord init・install・uninstall・run・status は CLI 専用（unit・token を触る操作を Discord からは叩かない）
@@ -77,9 +77,11 @@ function printHelp() {
 
   araya hoot status
     HOOT（Human Out of the Loop）の goal・settings・schedule・直近の判断 run・open な proposal を表示する。
-  araya hoot goal list | add | update | pause | resume | retire
+  araya hoot goal list | add | update | pause | resume | retire | purge
     目的（goal）の一覧と変更。add / update は --key <key> --objective "<目的>" [--scope github:owner/repo,...] [--constraint "<制約>",...]
     [--review-at <YYYY-MM-DD|ISO datetime|none>]（goal の review 期限。過ぎた active goal は model を呼ばず自動 paused になる）
+    purge は --key <key> の 1 件だけ state から除く。status=retired 以外は hoot_goal_not_retired で拒否し、自動・暗黙の purge はしない
+    （runs / proposals / inject request の goalKeys 参照と観測 snapshot は残る。purge した goal の delivery 後 evidence は出ない）
   araya hoot settings show | set
     動作設定の表示・変更。set は [--enabled true|false] [--tick-minutes N] [--max-runs-per-day N] [--notify-decisions a,b,c]
     [--precheck true|false] [--watchdog-hours N] [--digest-hour-utc N|none] [--reset-conversation-after-runs N]

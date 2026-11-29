@@ -593,6 +593,96 @@ export async function setGoalStatus(dataDir: string, key: string, status: HootGo
   })
 }
 
+// ---- goal purge（retire の 2 段目。人間が key を明示した削除だけ）----
+// state.goals から 1 件取り除くのは、retired の goal key を明示されたときだけ。active / paused は
+// 拒否する（自動 purge・retired からの自動除去は作らない）。runs / proposals / injectRequests の
+// goalKeys は history snapshot なので触らない（参照だけ残す。表示の扱いは docs/spec/hoot-minimal.md）。
+// goal 単位の derived data（loop.goalFingerprints の該当 key）は goal と一緒に落とす。残すと purge 後に
+// 同じ key を goal add したとき、古い fingerprint と比較して「変化なし」の precheck に使われる。
+// 観測 snapshot と inject request の deliveredEvidenceKey は goal 単位ではないので保つ（他の goal の
+// evidence が失われない）。purge した goal 自身の evidence は goal が無いため以後出ない
+export type HootGoalPurgeReferences = {
+  runs: number
+  proposals: number
+  injectRequests: number
+  pendingInjectRequests: number
+  injectedDeliveries: number
+}
+
+export type HootGoalPurge = {
+  key: string
+  status: HootGoal['status']
+  goalsBefore: number
+  goalsAfter: number
+  references: HootGoalPurgeReferences
+}
+
+export async function purgeGoal(dataDir: string, key: string) {
+  const wanted = key.trim()
+
+  return await updateHootState(dataDir, (state): HootGoalPurge => {
+    const index = state.goals.findIndex((goal) => {
+      return goal.key === wanted
+    })
+
+    if (index < 0) {
+      throw hootError(
+        'hoot_goal_not_found',
+        `goal key ${wanted} がありません（araya hoot goal list で key を確認してください）`,
+      )
+    }
+
+    const goal = state.goals[index]
+
+    if (goal === undefined || goal.status !== 'retired') {
+      throw hootError(
+        'hoot_goal_not_retired',
+        `goal ${wanted} は status ${goal?.status ?? 'unknown'} です。purge は retired だけ除きます（先に araya hoot goal retire --key ${wanted}）`,
+      )
+    }
+
+    const goalsBefore = state.goals.length
+    state.goals.splice(index, 1)
+    state.loop.goalFingerprints = Object.fromEntries(
+      Object.entries(state.loop.goalFingerprints).filter(([fingerKey]) => {
+        return fingerKey !== wanted
+      }),
+    )
+
+    const referencesGoal = (goalKeys: readonly string[]) => {
+      return goalKeys.includes(wanted)
+    }
+
+    return {
+      key: wanted,
+      status: goal.status,
+      goalsBefore,
+      goalsAfter: state.goals.length,
+      references: {
+        runs: state.runs.filter((entry) => {
+          return referencesGoal(entry.goalKeys)
+        }).length,
+        proposals: state.proposals.filter((entry) => {
+          return referencesGoal(entry.goalKeys)
+        }).length,
+        injectRequests: state.injectRequests.filter((entry) => {
+          return referencesGoal(entry.goalKeys)
+        }).length,
+        pendingInjectRequests: state.injectRequests.filter((entry) => {
+          return entry.status === 'pending' && referencesGoal(entry.goalKeys)
+        }).length,
+        injectedDeliveries: state.injectRequests.filter((entry) => {
+          return (
+            entry.status === 'injected' &&
+            entry.injectedAt !== null &&
+            referencesGoal(entry.goalKeys)
+          )
+        }).length,
+      },
+    } satisfies HootGoalPurge
+  })
+}
+
 export async function updateSettings(dataDir: string, patch: Partial<HootSettings>) {
   return await updateHootState(dataDir, (state) => {
     state.settings = mergeSettings(state.settings, patch)

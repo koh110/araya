@@ -11,6 +11,7 @@ import {
   hootStateFilePath,
   mergeSettings,
   pauseExpiredGoals,
+  purgeGoal,
   readHootState,
   recordHootDigest,
   recordHootRun,
@@ -46,8 +47,10 @@ import {
   MAX_PROPOSALS_KEPT,
   MAX_RUNS_KEPT,
   appendObservationSnapshot,
+  anyGoalChanged,
   defaultSettings,
   defaultState,
+  goalFingerprintsOf,
   injectKeyOf,
   isoUtc,
   pinnedEvidenceKeysOf,
@@ -896,7 +899,7 @@ test('hoot store: goal key / objective / scope / constraint の検証', async ()
       }, /hoot_goal_invalid/)
     }
 
-    // 誤り之后も state は変わらない（書き込み前に止まる）
+    // 誤り後も state は変わらない（書き込み前に止まる）
     const state = await readHootState(fixture.dataDir)
     assert.deepEqual(
       state.goals.map((goal) => {
@@ -3298,6 +3301,243 @@ test('hoot store evidence: after は observations の配列順ではなく obser
       goalEvidenceOf(state, Date.parse('2026-11-20T10:30:00.000Z'))[0]?.deliveries[0]?.delta[0]
         ?.afterKey,
       'hoot:2026-11-20T10:00:00.000Z',
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+// ---- goal purge（Issue #72: retire の 2 段目。人間が key を明示した削除だけ）----
+
+test('hoot store purgeGoal: retired goal だけを state.goals から除き、goal 単位の fingerprint も消す（履歴の goalKeys・観測 snapshot・他の goal の evidence は保つ）', async () => {
+  const fixture = await makeHootFixture()
+
+  try {
+    await updateHootState(fixture.dataDir, (state) => {
+      state.goals = [
+        goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] }),
+        goalFixture('retired-goal', { scope: [`github:${EVIDENCE_REPO}`], status: 'retired' }),
+      ]
+      state.loop.observations = [
+        evidenceSnapshotFixture('2026-11-20T09:00:00.000Z', { issueNumbers: ['36'] }),
+        evidenceSnapshotFixture('2026-11-20T12:00:00.000Z', { issueNumbers: [] }),
+      ]
+      // fingerprint は goal 単位の derived data（tick が goals から作り直す）。purge で goal と一緒に落とす
+      state.loop.goalFingerprints = goalFingerprintsOf(
+        state.goals,
+        state.loop.observations[1]!.repos,
+      )
+      state.runs = [
+        runFixture('hoot:2026-11-20T09:00:00.000Z', '2026-11-20T09:00:01.000Z', {
+          goalKeys: ['retired-goal'],
+        }),
+        runFixture('hoot:2026-11-20T10:00:00.000Z', '2026-11-20T10:00:01.000Z'),
+      ]
+      state.proposals = [
+        proposalFixture('p-retired', { goalKeys: ['retired-goal'], status: 'resolved' }),
+        proposalFixture('p-open'),
+      ]
+      state.injectRequests = [
+        evidenceInjectFixture(1, {
+          goalKeys: ['retired-goal'],
+          status: 'injected',
+          injectedAt: '2026-11-20T09:30:00.000Z',
+          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+        }),
+        evidenceInjectFixture(2, {
+          status: 'injected',
+          injectedAt: '2026-11-20T09:40:00.000Z',
+          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+        }),
+      ]
+    })
+    const before = await readHootState(fixture.dataDir)
+    assert.deepEqual(
+      goalEvidenceOf(before, Date.parse('2026-11-20T13:00:00.000Z')).map((entry) => {
+        return entry.goalKey
+      }),
+      [EVIDENCE_GOAL_KEY, 'retired-goal'],
+    )
+
+    const purged = await purgeGoal(fixture.dataDir, 'retired-goal')
+    assert.deepEqual(purged, {
+      key: 'retired-goal',
+      status: 'retired',
+      goalsBefore: 2,
+      goalsAfter: 1,
+      references: {
+        runs: 1,
+        proposals: 1,
+        injectRequests: 1,
+        pendingInjectRequests: 0,
+        injectedDeliveries: 1,
+      },
+    })
+
+    const after = await readHootState(fixture.dataDir)
+    assert.deepEqual(
+      after.goals.map((goal) => {
+        return goal.key
+      }),
+      [EVIDENCE_GOAL_KEY],
+    )
+    // runs / proposals / inject request の goalKeys は history snapshot。purge は書き換えない
+    assert.deepEqual(after.runs[0]?.goalKeys, ['retired-goal'])
+    assert.deepEqual(after.proposals[0]?.goalKeys, ['retired-goal'])
+    assert.deepEqual(after.injectRequests[0]?.goalKeys, ['retired-goal'])
+    assert.equal(after.injectRequests[0]?.deliveredEvidenceKey, 'hoot:2026-11-20T09:00:00.000Z')
+    assert.equal(after.loop.observations.length, 2)
+    // goal 単位の fingerprint だけ goal と一緒に除く（他の goal の fingerprint はそのまま）
+    assert.deepEqual(Object.keys(after.loop.goalFingerprints), [EVIDENCE_GOAL_KEY])
+    // purge した goal の delivery 後 evidence は出ない。他の goal の evidence は残る
+    assert.deepEqual(
+      goalEvidenceOf(after, Date.parse('2026-11-20T13:00:00.000Z')).map((entry) => {
+        return entry.goalKey
+      }),
+      [EVIDENCE_GOAL_KEY],
+    )
+    // purge 直後の fingerprint 比較が「goal を削った」変化にならない（保存済み値が goals からの計算と一致）
+    const currentFingerprints = goalFingerprintsOf(after.goals, after.loop.observations[1]!.repos)
+
+    assert.equal(anyGoalChanged(after.loop.goalFingerprints, currentFingerprints), false)
+    // 該当 key を残したままにすると goal が消えた変化として precheck を越えて model を呼ぶ（purge が fingerprint も消す理由）
+    assert.equal(
+      anyGoalChanged(
+        {
+          ...after.loop.goalFingerprints,
+          'retired-goal': before.loop.goalFingerprints['retired-goal'] ?? '',
+        },
+        currentFingerprints,
+      ),
+      true,
+    )
+
+    // state file は mode 0600・同じ version を保つ（purge で schema も goalKeys の bound も変えない）
+    const saved = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8'))
+    assert.equal(saved.version, HOOT_STATE_VERSION)
+    assert.deepEqual(saved.goals.map((goal: { key: string }) => goal.key), [EVIDENCE_GOAL_KEY])
+    assert.equal((await fs.stat(hootStateFilePath(fixture.dataDir))).mode & 0o777, 0o600)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot store purgeGoal: active / paused は hoot_goal_not_retired、無い key は hoot_goal_not_found（拒否した側は state を変えない）', async () => {
+  const fixture = await makeHootFixture()
+
+  try {
+    await updateHootState(fixture.dataDir, (state) => {
+      state.goals = [
+        goalFixture('active-goal'),
+        goalFixture('paused-goal', { status: 'paused' }),
+        goalFixture('retired-goal', { status: 'retired' }),
+      ]
+    })
+
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, 'active-goal')
+      },
+      /hoot_goal_not_retired: goal active-goal は status active です。purge は retired だけ除きます/u,
+    )
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, 'paused-goal')
+      },
+      /hoot_goal_not_retired: goal paused-goal は status paused です/u,
+    )
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, 'missing-goal')
+      },
+      /hoot_goal_not_found: goal key missing-goal がありません/u,
+    )
+    // 空 key（trim 後 empty）も goal として存在しないので not_found
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, '   ')
+      },
+      /hoot_goal_not_found/u,
+    )
+
+    const unchanged = await readHootState(fixture.dataDir)
+    assert.equal(unchanged.goals.length, 3)
+    assert.deepEqual(
+      unchanged.goals.map((goal) => {
+        return goal.status
+      }),
+      ['active', 'paused', 'retired'],
+    )
+
+    // retire すれば purge できる。goal が 0 件になっても state は valid（goal list / status が読める）
+    await setGoalStatus(fixture.dataDir, 'active-goal', 'retired')
+    await setGoalStatus(fixture.dataDir, 'paused-goal', 'retired')
+    assert.equal((await purgeGoal(fixture.dataDir, 'active-goal')).goalsAfter, 2)
+    assert.equal((await purgeGoal(fixture.dataDir, 'paused-goal')).goalsAfter, 1)
+    const last = await purgeGoal(fixture.dataDir, 'retired-goal')
+    assert.equal(last.goalsAfter, 0)
+
+    const empty = await readHootState(fixture.dataDir)
+    assert.deepEqual(empty.goals, [])
+    assert.deepEqual(empty.loop.goalFingerprints, {})
+    // goal 0 件の state はそのまま読める（purge が state の形を壊さない）
+    assert.deepEqual(
+      empty.runs.map((run) => {
+        return run.goalKeys
+      }),
+      [],
+    )
+    // 空 goal list でも goal add はできる（purge で slot が空く）
+    const added = await setGoal(
+      fixture.dataDir,
+      { key: 'active-goal', objective: '同じ key で作り直した goal', scope: [], constraints: [] },
+      { replace: true },
+    )
+    assert.equal(added.goal.key, 'active-goal')
+    assert.equal((await readHootState(fixture.dataDir)).goals.length, 1)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state でも、retire + purge すると slot が空く', async () => {
+  const fixture = await makeHootFixture()
+
+  try {
+    await updateHootState(fixture.dataDir, (state) => {
+      state.goals = Array.from({ length: MAX_GOALS }, (unused, index) => {
+        return goalFixture(`goal-${index}`)
+      })
+    })
+
+    await assert.rejects(
+      () => {
+        return setGoal(
+          fixture.dataDir,
+          { key: 'goal-new', objective: 'goal を追加したい', scope: [], constraints: [] },
+          { replace: true },
+        )
+      },
+      /hoot_goal_limit/u,
+    )
+
+    await setGoalStatus(fixture.dataDir, 'goal-0', 'retired')
+    const purged = await purgeGoal(fixture.dataDir, 'goal-0')
+    assert.equal(purged.goalsAfter, MAX_GOALS - 1)
+
+    const added = await setGoal(
+      fixture.dataDir,
+      { key: 'goal-new', objective: 'purge 後に追加できた goal', scope: [], constraints: [] },
+      { replace: true },
+    )
+    assert.equal(added.goal.key, 'goal-new')
+    const state = await readHootState(fixture.dataDir)
+    assert.equal(state.goals.length, MAX_GOALS)
+    assert.equal(
+      state.goals.some((goal) => {
+        return goal.key === 'goal-0'
+      }),
+      false,
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
