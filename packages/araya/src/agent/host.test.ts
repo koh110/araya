@@ -10,6 +10,13 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openArayaAgentHost } from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { answer, createFauxModels, modelError, toolCall } from '../../test/support/faux-shiki.ts'
+import {
+  TRANSIENT_REMOVAL_ERROR_CODES,
+  fixtureRootExists,
+  removeTempFixture,
+  type TempRemovalFailure,
+  type TempRemovalResult,
+} from '../../test/support/temp-fixture-removal.ts'
 
 async function makeAgentFixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-agent-host-test-')))
@@ -24,77 +31,9 @@ async function makeAgentFixture() {
   return { root, dataDir, devRoot, agentDir }
 }
 
-// teardown 中の late recreate に対するガード (issue #70)。
-// host.close() は await 済みでも、durable storage の sqlite (-wal / -shm) や
-// pi-coding-agent の models / auth store (FileAuthStorageBackend.ensureParentDir + ensureFileExists +
-// proper-lockfile の `<file>.lock` dir)、pi-durable の NodeExecutionEnv.writeFile / mkdir
-// (mkdir({recursive:true}) で devRoot や dataDir を再生成) が fixture 直下の data / pi / dev を
-// 削除中に recreate する窓が残る。Node の fs.rm は readdir できた children を消し終えてから rmdir するので、
-// その間に recreate が入ると ENOTEMPTY: directory not empty, rmdir '<fixture root>' になる。
-// root が無くなるまで削除をやり直し、late recreate をまとめてスイープする。
-const FIXTURE_REMOVAL_TIMEOUT_MS = 10_000
-const FIXTURE_REMOVAL_RETRY_DELAY_MS = 100
-const TRANSIENT_REMOVAL_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EAGAIN', 'EPERM'])
-
-async function fixtureRootExists(root: string) {
-  try {
-    await fs.stat(root)
-
-    return true
-  } catch (error) {
-    return (error as { code?: string }).code !== 'ENOENT'
-  }
-}
-
-async function removeAgentFixture(fixture: Awaited<ReturnType<typeof makeAgentFixture>>) {
-  const deadline = Date.now() + FIXTURE_REMOVAL_TIMEOUT_MS
-  let lastError: unknown
-
-  while (await fixtureRootExists(fixture.root)) {
-    lastError = undefined
-
-    try {
-      await fs.rm(fixture.root, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: FIXTURE_REMOVAL_RETRY_DELAY_MS,
-      })
-    } catch (error) {
-      const code = (error as { code?: string }).code
-
-      if (code !== undefined && !TRANSIENT_REMOVAL_ERROR_CODES.has(code)) {
-        throw error
-      }
-
-      lastError = error
-    }
-
-    if (!(await fixtureRootExists(fixture.root))) {
-      break
-    }
-
-    if (Date.now() >= deadline) {
-      break
-    }
-
-    await new Promise((resolve) => {
-      setTimeout(resolve, FIXTURE_REMOVAL_RETRY_DELAY_MS)
-    })
-  }
-
-  if (await fixtureRootExists(fixture.root)) {
-    const remaining = await fs.readdir(fixture.root).catch(() => ['<unreadable>'])
-
-    if (lastError !== undefined) {
-      throw lastError
-    }
-
-    throw new Error(
-      `agent fixture の teardown が ${FIXTURE_REMOVAL_TIMEOUT_MS}ms 以内に ${fixture.root} を削除できませんでした (残 entry: ${remaining.join(', ')})`,
-    )
-  }
-}
+// teardown の late recreate ガード (issue #70) は test 用の共有 helper に寄せた
+// (packages/araya/test/support/temp-fixture-removal.ts)。hoot-agent.test.ts の teardown と同じ実装を使う。
+// helper は attempts / retries / failures を返すので、retry が起きたかは test から観測できる。
 
 async function waitUntil(cond: () => boolean, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs
@@ -203,7 +142,7 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
       await second.close()
     }
   } finally {
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -317,7 +256,7 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
       await host.close()
     }
   } finally {
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -353,7 +292,7 @@ test('agent host: 選択中モデルの要約出力枠を使う compaction reser
   } finally {
     await host?.close()
     vi.restoreAllMocks()
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -437,7 +376,7 @@ test('agent host: run が model_error で失敗しても後ろに queued の inp
       await host.close()
     }
   } finally {
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -483,7 +422,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
   } finally {
     await host?.close()
     vi.restoreAllMocks()
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -608,7 +547,7 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       await host.close()
     }
   } finally {
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -661,7 +600,7 @@ test('agent host: progress 通知の配送失敗は main の実行を止めず�
       await host.close()
     }
   } finally {
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -723,7 +662,7 @@ test('agent host: deliverReport 失敗後は durable state から同じ nonce �
       await host.close()
     }
   } finally {
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -768,7 +707,7 @@ test('agent host: tool の shell に agent session の目印を足さない（�
       process.env.ARAYA_AGENT_SESSION = hostMarkerBefore
     }
 
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -809,7 +748,7 @@ test('agent host: 同じ requestId の submit は durable で 1 回だけ走り�
       await host.close()
     }
   } finally {
-    await removeAgentFixture(fixture)
+    await removeTempFixture(fixture)
   }
 })
 
@@ -837,13 +776,31 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
     }),
   )
 
+  const failures: TempRemovalFailure[] = []
+  const onRetry = (failure: TempRemovalFailure) => {
+    failures.push(failure)
+  }
+  let removal: TempRemovalResult | undefined
+  let sweep: TempRemovalResult | undefined
+
   try {
-    await removeAgentFixture(fixture)
+    removal = await removeTempFixture(fixture, { onRetry })
   } finally {
     await recreating
     // churn の最後の mkdir で復活した分も helper がスイープできる (idempotent)
-    await removeAgentFixture(fixture)
+    sweep = await removeTempFixture(fixture, { onRetry })
   }
 
+  // churn が走った後の 1 回目の削除は root が有るので最低 1 試行する
+  assert.equal(removal.removed, true)
+  assert.ok(removal.attempts >= 1, `attempts: ${removal.attempts}`)
+  // churn が消えた後の 2 回目も root を残さない (idempotent)
+  assert.equal(sweep.removed, true)
+  // teardown 中に起きた失敗は transient として retry 対象になっている (transient でない error は throw される)
+  assert.ok(
+    failures.every(
+      (failure) => failure.code === undefined || TRANSIENT_REMOVAL_ERROR_CODES.has(failure.code),
+    ),
+  )
   assert.equal(await fixtureRootExists(fixture.root), false)
 })
