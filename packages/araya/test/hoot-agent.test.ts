@@ -13,6 +13,7 @@ import {
   HOOT_CONVERSATION_READ_INSTRUCTIONS,
 } from '../src/hoot/prompt.ts'
 import { answer, createFauxModels, toolCall } from './support/faux-shiki.ts'
+import { removeTempFixture } from './support/temp-fixture-removal.ts'
 
 async function makeHootAgentFixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-agent-test-')))
@@ -107,7 +108,7 @@ test('hoot agent host: hootDecide は専用 conversation で走り、main 会話
       await session.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
@@ -171,7 +172,7 @@ test('hoot agent host: HOOT 会話に tool を登録しないので、model が 
       assert.match(marker, /araya_hoot_unanswered|unknown tool|tool/u)
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
@@ -234,7 +235,7 @@ test('hoot agent host: reopen 後も hootDecide は state に覚えた conversat
       await reopened.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
@@ -300,7 +301,7 @@ test('hoot agent host: conversationId null で依頼すると新しい会話に�
       await session.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
@@ -378,7 +379,7 @@ test('hoot agent host: settings.conversationRead=true の run は read_conversat
       await session.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
@@ -442,7 +443,7 @@ test('hoot agent host: settings.conversationRead=false なら read_conversation 
       await session.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
@@ -502,7 +503,7 @@ test('hoot agent host: read_conversation は 1 判断 run の回数上限で止�
       await session.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
@@ -563,6 +564,6 @@ test('hoot agent host: read_conversation は registry に登録しても main �
       await session.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
