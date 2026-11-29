@@ -1105,3 +1105,168 @@ test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 wind
     await monitor.close()
   }
 })
+
+// 40 / 64 字の 16 進は git の object id と GitHub classic PAT が同じ形。
+// test の token 風 string はすべて合成値（実際の credential ではない）
+const FAKE_HEX40 = 'abcdef0123456789abcdef0123456789abcdef01'
+const FAKE_HEX64 = '4f3c1e2d5b6a7988def0123456789abcdef0123456789abcdef0123456789abc'
+
+/** 新しい bash call を 1 本流して、送出された notice 本文を返す（call id を重ねて call 交代にする） */
+async function runCommand(
+  monitorFixture: ReturnType<typeof makeProgressFixture>,
+  command: string,
+  callIndex: number,
+) {
+  const callId = `bash-${callIndex.toString()}`
+
+  await monitorFixture.updateRoot(
+    callView(
+      {
+        run: { inputs: ['main-run'] },
+        tools: [{ status: 'running', name: 'bash', callId }],
+      },
+      { id: callId, name: 'bash', arguments: { command } },
+    ),
+  )
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0)
+  })
+
+  return monitorFixture.delivered[monitorFixture.delivered.length - 1]
+}
+
+test('progress monitor: git 実行の bare 40 / 64 字 16 進 object id は notice と 1 行要約にそのまま出す', async () => {
+  const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
+  const monitor = await fixture.monitorPromise
+
+  try {
+    const commands = [
+      'git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
+      'git -C /home/koh110/dev/araya log 3ef6fb746e396fbba822dcf59e9955544efdaa28 --format=%H -n 1',
+      'git rebase --onto 3ef6fb746e396fbba822dcf59e9955544efdaa28 HEAD~3',
+      `git rev-parse ${FAKE_HEX64}`,
+      'GIT_DIR=/home/koh110/dev/araya/.git git show 3ef6fb746e396fbba822dcf59e9955544efdaa28',
+    ]
+    const details: (string | null | undefined)[] = []
+
+    for (const [index, command] of commands.entries()) {
+      await runCommand(fixture, command, index)
+      details.push(monitor.snapshot().main?.detail)
+    }
+
+    assert.deepEqual(fixture.delivered, [
+      'コマンドを実行中\n```bash\ngit show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat\n```',
+      'コマンドを実行中\n```bash\ngit -C /home/koh110/dev/araya log 3ef6fb746e396fbba822dcf59e9955544efdaa28 --format=%H -n 1\n```',
+      'コマンドを実行中\n```bash\ngit rebase --onto 3ef6fb746e396fbba822dcf59e9955544efdaa28 HEAD~3\n```',
+      `コマンドを実行中\n\`\`\`bash\ngit rev-parse ${FAKE_HEX64}\n\`\`\``,
+      'コマンドを実行中\n```bash\nGIT_DIR=/home/koh110/dev/araya/.git git show 3ef6fb746e396fbba822dcf59e9955544efdaa28\n```',
+    ])
+    // truncateDetail 経由（`/araya status` の 1 行要約）でも [secret] にならない
+    assert.deepEqual(details, [
+      'git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
+      'git -C /home/koh110/dev/araya log 3ef6fb746e396fbba822dcf59e9955544efdaa28 --format=%H -n 1',
+      'git rebase --onto 3ef6fb746e396fbba822dcf59e9955544efdaa28 HEAD~3',
+      `git rev-parse ${FAKE_HEX64}`,
+      'GIT_DIR=/home/koh110/dev/araya/.git git show 3ef6fb746e396fbba822dcf59e9955544efdaa28',
+    ])
+    // 送出成功の log 仕様（type / operation / kind / hasDetail）は変えない
+    assert.deepEqual(
+      fixture.logs.filter((entry) => {
+        return entry['type'] === 'discord_progress_delivered'
+      }),
+      commands.map(() => {
+        return { type: 'discord_progress_delivered', operation: 'bash', kind: 'main', hasDetail: true }
+      }),
+    )
+    // log に command 本文・object id を残さない
+    assert.doesNotMatch(
+      JSON.stringify(fixture.logs),
+      /3ef6fb746e396fbba822dcf59e9955544efdaa28|abcdef0123456789|4f3c1e2d5b6a7988/u,
+    )
+  } finally {
+    await monitor.close()
+  }
+})
+
+test('progress monitor: git 実行の command 区間以外の bare 40 / 64 字 16 進は credential のまま伏せる（regression guard）', async () => {
+  const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
+  const monitor = await fixture.monitorPromise
+
+  try {
+    const commands = [
+      `echo ${FAKE_HEX40}`,
+      `curl -H Authorization: ${FAKE_HEX40}`,
+      `npm publish --token ${FAKE_HEX40}`,
+      `echo ${FAKE_HEX64}`,
+      'git log ghp_abcdefghijklmnopqrstuvwxyz012345',
+      // 40 / 64 以外の長さ（68 字）は従来の opaque mask
+      'git show 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123',
+    ]
+    const details: (string | null | undefined)[] = []
+
+    for (const [index, command] of commands.entries()) {
+      await runCommand(fixture, command, index)
+      details.push(monitor.snapshot().main?.detail)
+    }
+
+    assert.deepEqual(fixture.delivered, [
+      `コマンドを実行中\n\`\`\`bash\necho [secret]\n\`\`\``,
+      `コマンドを実行中\n\`\`\`bash\ncurl -H Authorization: [secret]\n\`\`\``,
+      `コマンドを実行中\n\`\`\`bash\nnpm publish --token [secret]\n\`\`\``,
+      `コマンドを実行中\n\`\`\`bash\necho [secret]\n\`\`\``,
+      'コマンドを実行中\n```bash\ngit log [secret]\n```',
+      'コマンドを実行中\n```bash\ngit show [secret]\n```',
+    ])
+    assert.deepEqual(details, [
+      'echo [secret]',
+      'curl -H Authorization: [secret]',
+      'npm publish --token [secret]',
+      'echo [secret]',
+      'git log [secret]',
+      'git show [secret]',
+    ])
+  } finally {
+    await monitor.close()
+  }
+})
+
+test('progress monitor: 行 / command 区間ごとに判定する（git 行の sha は出し、同じ command の非 git 行の bare 40 字 16 進は伏せる）', async () => {
+  const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
+  const monitor = await fixture.monitorPromise
+
+  try {
+    const commands = [
+      // multi-line: git 行の sha はそのまま、非 git 行の bare 40 字 16 進は [secret]
+      'git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat\ncurl -H Authorization: abcdef0123456789abcdef0123456789abcdef01',
+      // 同じ行に混ざっても `;` で切った区間ごとに判定
+      'curl -H Authorization: abcdef0123456789abcdef0123456789abcdef01 ; git log 3ef6fb746e396fbba822dcf59e9955544efdaa28',
+      // 継続行（行末 \）は同じ command の続きなので sha を出す
+      'git -C /home/koh110/dev/araya show \\\n  3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
+      // 非 git 行の後ろの git 行も出す
+      'echo first\n  git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
+    ]
+    const details: (string | null | undefined)[] = []
+
+    for (const [index, command] of commands.entries()) {
+      await runCommand(fixture, command, index)
+      details.push(monitor.snapshot().main?.detail)
+    }
+
+    assert.deepEqual(fixture.delivered, [
+      'コマンドを実行中\n```bash\ngit show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat\ncurl -H Authorization: [secret]\n```',
+      'コマンドを実行中\n```bash\ncurl -H Authorization: [secret] ; git log 3ef6fb746e396fbba822dcf59e9955544efdaa28\n```',
+      'コマンドを実行中\n```bash\ngit -C /home/koh110/dev/araya show \\\n  3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat\n```',
+      'コマンドを実行中\n```bash\necho first\n  git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat\n```',
+    ])
+    // 1 行要約（truncateDetail 経由）でも行単位の判定を保つ: 非 git 行の 16 進は伏せる。
+    // 1 行要約は commandDetailOf が連結より後を出さないので、`;` より前だけが出る（既存仕様）
+    assert.deepEqual(details, [
+      'git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat curl -H Authorization: [secret]',
+      'curl -H Authorization: [secret]',
+      'git -C /home/koh110/dev/araya show \\ 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
+      'echo first git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
+    ])
+  } finally {
+    await monitor.close()
+  }
+})

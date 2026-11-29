@@ -182,6 +182,7 @@ const PROGRESS_NOTICE_MIN_INTERVAL_MS = 10_000
 const PROGRESS_DETAIL_OPERATIONS = new Set<ProgressOperation>(['read', 'write', 'edit', 'bash'])
 // command 本文: \n と tab はレイアウトとして残し、それ以外の制御文字だけ空白に置き換える
 const PROGRESS_COMMAND_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu
+// 明示的な credential の形。git 行でも常に伏せる
 const PROGRESS_SECRET_PATTERN =
   /op:\/\/|ov2\.[A-Za-z0-9+/=_-]{4,}|ghp_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{4,}|xox[baprs]-|sk-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|PRIVATE KEY|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/u
 
@@ -189,12 +190,76 @@ function flattenDetail(value: string) {
   return value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim()
 }
 
-function maskedToken(token: string) {
+/**
+ * 40 字（sha1）か 64 字（sha256）の 16 進。GitHub classic PAT も 40 字の 16 進なので、形だけでは credential を区別できない
+ * （token 単体 = quote や punctuation を伴わない bare な形だけを見る）
+ */
+const GIT_OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
+// shell の command 区切り。`=` や `,` は引数の中に出てくるので区切りにしない
+const PROGRESS_COMMAND_SEPARATOR_PATTERN = /&&|\|\||[;|&()\n]/gu
+const PROGRESS_ENV_ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/u
+
+type TokenContext = {
+  /** token が git を command word として実行している command 区間にあるか */
+  gitCommand: boolean
+}
+
+/** 1 つの command 区間が git 実行か。行頭の env 指定（`GIT_DIR=... git show`）は飛ばす */
+function commandRegionRunsGit(region: string) {
+  // 継続行（\ で改行を繋いだ form）は同じ command の続きなので結合してから command word を見る
+  const words = region.replace(/\\[ \t]*\n/gu, ' ').trimStart().split(/\s+/u)
+  let index = 0
+
+  while (index < words.length && PROGRESS_ENV_ASSIGNMENT_PATTERN.test(words[index] ?? '')) {
+    index += 1
+  }
+
+  return words[index] === 'git'
+}
+
+/**
+ * command を shell の command 区切り（&& ・ || ・ ; ・ | ・ & ・括弧・改行）で切った区間。
+ * 継続行（行末 \ ）は区切らず同じ区間に寄せる。git 実行の区間だけを判別できるようにする
+ */
+function commandRegions(value: string) {
+  const regions: { start: number; end: number; gitCommand: boolean }[] = []
+  let start = 0
+
+  for (const match of value.matchAll(PROGRESS_COMMAND_SEPARATOR_PATTERN)) {
+    const index = match.index
+
+    // 行末 \ の直後の改行は継続行なので、ここで区切ると continuation 行の token が git 行でなくなる
+    if (match[0] === '\n' && /\\[ \t]*$/u.test(value.slice(start, index))) {
+      continue
+    }
+
+    const region = value.slice(start, index)
+
+    regions.push({ start, end: index, gitCommand: commandRegionRunsGit(region) })
+    start = index + match[0].length
+  }
+
+  const last = value.slice(start)
+
+  regions.push({ start, end: value.length, gitCommand: commandRegionRunsGit(last) })
+
+  return regions
+}
+
+function maskedToken(token: string, context: TokenContext) {
   if (PROGRESS_SECRET_PATTERN.test(token)) {
     return '[secret]'
   }
 
-  // 区切り文字を含まない長い opaque token は credential の形なので伏せる。path 引数はここに掛からない
+  // 40 / 64 字の 16 進は git の object id と credential（GitHub classic PAT など）の両方の形。
+  // git を実行している command 区間の bare な引数として使われている form だけ伏せない
+  if (context.gitCommand && GIT_OBJECT_ID_PATTERN.test(token)) {
+    return token
+  }
+
+  // 区切り文字を含まない長い opaque token は credential の形なので伏せる。path 引数はここに掛からない。
+  // known limitation (issue #89): quote が token に付く form（`-H "Authorization: <40hex>"` など）は
+  // 上の規則にも GIT_OBJECT_ID_PATTERN にも掛からず従来どおりそのまま表示される。ここで直さない
   if (
     !token.includes('/') &&
     !token.includes('.') &&
@@ -209,22 +274,30 @@ function maskedToken(token: string) {
 
 /**
  * 空白で切れる token だけ maskedToken に通す。改行・tab・行頭インデントは token ではないのでそのまま残り、
- * multi-line の本文でも secret mask が効く（flattenDetail 済みの 1 行 text にも同じ結果になる）
+ * multi-line の本文でも secret mask が効く。token にはどちらの command 区間にあるかの context を渡すので、
+ * git 実行の区間以外にある 16 進 token は伏せたままにできる
  */
 function maskedLayout(value: string) {
-  return value.replace(/\S+/gu, (token) => {
-    return maskedToken(token)
+  const regions = commandRegions(value)
+  let regionIndex = 0
+
+  return value.replace(/\S+/gu, (token: string, offset: number) => {
+    while (regionIndex + 1 < regions.length && offset >= (regions[regionIndex]?.end ?? 0)) {
+      regionIndex += 1
+    }
+
+    return maskedToken(token, { gitCommand: regions[regionIndex]?.gitCommand === true })
   })
 }
 
 function truncateDetail(value: string) {
-  const flat = flattenDetail(value)
+  // mask を flatten より前に置く: flatten は改行を畳むので、後で畳むと multi-line command の
+  // git 実行以外の行まで git 行扱いになってしまう（1 行要約でも行単位の mask 判定を保つ）
+  const safe = flattenDetail(maskedLayout(value))
 
-  if (flat.length === 0) {
+  if (safe.length === 0) {
     return null
   }
-
-  const safe = maskedLayout(flat)
 
   if (safe.length <= PROGRESS_DETAIL_MAX_CHARS) {
     return safe
