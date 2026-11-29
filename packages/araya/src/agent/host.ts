@@ -694,6 +694,8 @@ export type OpenArayaAgentHostInput = {
   log?: (entry: Record<string, unknown>) => void
   /** 配送失敗時の再試行間隔 (ms)。既定 15000 */
   deliveryRetryMs?: number
+  /** 自動進捗 message を空ける最小間隔 (ms)。既定 10000。0 で無効化 */
+  progressNoticeMinIntervalMs?: number
   context: Context
 }
 
@@ -847,6 +849,7 @@ export async function openArayaAgentHost(
               await input.deliverProgress?.(input.redactor.redact(text), nonce)
             },
       log: input.log,
+      noticeMinIntervalMs: input.progressNoticeMinIntervalMs,
     })
     activeHarness.resume()
 
@@ -1011,6 +1014,8 @@ export async function createDefaultArayaAgentSession(input: {
   deliverProgress?: (text: string, nonce: string) => Promise<void>
   log?: (entry: Record<string, unknown>) => void
   deliveryRetryMs?: number
+  /** 自動進捗 message の最小間隔 (ms)。0 で無効化 */
+  progressNoticeMinIntervalMs?: number
 }) {
   const config = loadConfig({ ...input.env, ARAYA_DATA_DIR: input.dataDir })
   const runtime = await createModelRuntime({
@@ -1044,6 +1049,7 @@ export async function createDefaultArayaAgentSession(input: {
     deliverProgress: input.deliverProgress,
     log: input.log,
     deliveryRetryMs: input.deliveryRetryMs,
+    progressNoticeMinIntervalMs: input.progressNoticeMinIntervalMs,
     context: BACKGROUND_CONTEXT,
   })
 }

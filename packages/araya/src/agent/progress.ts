@@ -98,6 +98,8 @@ type TrackedConversation = {
   current: TrackedActivity | null
   lastNotifiedOperation: ProgressOperation | null
   lastNotifiedEventKey: string | null
+  lastNotifiedAtMs: number | null
+  windowSkippedCount: number
   notifiedCount: number
   noticeCapLogged: boolean
 }
@@ -119,6 +121,8 @@ type ProgressMonitorInput = {
   deliverProgress?: (text: string, nonce: string) => Promise<void>
   log?: (entry: Record<string, unknown>) => void
   nowMs?: () => number
+  /** 同一 conversation の自動通知を空ける最小間隔。省略時は PROGRESS_NOTICE_MIN_INTERVAL_MS */
+  noticeMinIntervalMs?: number
 }
 
 export type ArayaProgressMonitor = {
@@ -160,7 +164,8 @@ function fieldKey(object: ReturnType<typeof asObject>, key: string) {
 }
 
 const PROGRESS_DETAIL_MAX_CHARS = 120
-const PROGRESS_NOTICE_CAP_PER_RUN = 20
+const PROGRESS_NOTICE_CAP_PER_RUN = 8
+const PROGRESS_NOTICE_MIN_INTERVAL_MS = 10_000
 const PROGRESS_DETAIL_OPERATIONS = new Set<ProgressOperation>(['read', 'write', 'edit', 'bash'])
 const PROGRESS_SECRET_PATTERN =
   /op:\/\/|ov2\.[A-Za-z0-9+/=_-]{4,}|ghp_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{4,}|xox[baprs]-|sk-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|PRIVATE KEY|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/u
@@ -440,6 +445,8 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       current: null,
       lastNotifiedOperation: null,
       lastNotifiedEventKey: null,
+      lastNotifiedAtMs: null,
+      windowSkippedCount: 0,
       notifiedCount: 0,
       noticeCapLogged: false,
     }
@@ -494,6 +501,8 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       state.current = null
       state.lastNotifiedOperation = null
       state.lastNotifiedEventKey = null
+      state.lastNotifiedAtMs = null
+      state.windowSkippedCount = 0
       state.notifiedCount = 0
       state.noticeCapLogged = false
       state.notifyInitial = false
@@ -507,6 +516,8 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
     if (previous === null || previous.runKey !== signal.runKey) {
       state.lastNotifiedOperation = null
       state.lastNotifiedEventKey = null
+      state.lastNotifiedAtMs = null
+      state.windowSkippedCount = 0
       state.notifiedCount = 0
       state.noticeCapLogged = false
     }
@@ -537,20 +548,33 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       signal.operation !== 'generation' &&
       changed
     ) {
-      // 実行中の command / path を call 単位で出す。同一 run 内の通知数は上限で抑える
-      if (state.notifiedCount < PROGRESS_NOTICE_CAP_PER_RUN) {
+      // 実行中の command / path を call 単位で出す。同じ window 内の複数の change は 1 通にまとめ、
+      // 同一 run 内の通知数は上限で抑える
+      const nowMs = (input.nowMs ?? Date.now)()
+      const minIntervalMs = input.noticeMinIntervalMs ?? PROGRESS_NOTICE_MIN_INTERVAL_MS
+      const windowOpen = state.lastNotifiedAtMs === null || nowMs - state.lastNotifiedAtMs >= minIntervalMs
+
+      if (state.notifiedCount >= PROGRESS_NOTICE_CAP_PER_RUN) {
+        if (!state.noticeCapLogged) {
+          state.noticeCapLogged = true
+          safeLog(input.log, {
+            type: 'discord_progress_notice_capped',
+            operation: signal.operation,
+            kind: state.kind,
+            cap: PROGRESS_NOTICE_CAP_PER_RUN,
+            minIntervalMs,
+            skipped: state.windowSkippedCount,
+          })
+        }
+      } else if (!windowOpen) {
+        // lastNotified を更新しないので、window が開いた次の watch update で現在の activity を再試行する
+        state.windowSkippedCount += 1
+      } else {
         state.lastNotifiedOperation = signal.operation
         state.lastNotifiedEventKey = signal.eventKey
+        state.lastNotifiedAtMs = nowMs
         state.notifiedCount += 1
         notify(state, signal)
-      } else if (!state.noticeCapLogged) {
-        state.noticeCapLogged = true
-        safeLog(input.log, {
-          type: 'discord_progress_notice_capped',
-          operation: signal.operation,
-          kind: state.kind,
-          cap: PROGRESS_NOTICE_CAP_PER_RUN,
-        })
       }
     }
 

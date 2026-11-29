@@ -185,6 +185,8 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
       deliverProgress: async (text: string) => {
         progress.push(text)
       },
+      // call 単位の詳細表示を見るので window throttle は無効にする
+      progressNoticeMinIntervalMs: 0,
       context: BACKGROUND_CONTEXT,
     })
 
@@ -454,6 +456,8 @@ test('agent host: progress 通知に実行中の command と path を載せ、to
       deliverProgress: async (text: string, nonce: string) => {
         progress.push({ text, nonce })
       },
+      // call 単位の詳細表示を見るので window throttle は無効にする
+      progressNoticeMinIntervalMs: 0,
       context: BACKGROUND_CONTEXT,
     })
 

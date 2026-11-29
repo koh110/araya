@@ -125,6 +125,8 @@ function makeProgressFixture(
     rootView?: ConversationView
     childView?: ConversationView
     deliverProgress?: (text: string) => Promise<void>
+    noticeMinIntervalMs?: number
+    nowMs?: () => number
   } = {},
 ) {
   let graphListener: Parameters<TaskGraphWatch['start']>[0] | undefined
@@ -196,6 +198,9 @@ function makeProgressFixture(
         delivered.push(text)
         await input.deliverProgress?.(text)
       },
+      // 既存 test は call 単位の通知を見るので、window throttle は既定で無効にする
+      noticeMinIntervalMs: input.noticeMinIntervalMs ?? 0,
+      nowMs: input.nowMs,
     }),
     delivered,
     logs,
@@ -561,7 +566,7 @@ test('progress monitor: command 要約は 120 字を超えたら … で切る',
   }
 })
 
-test('progress monitor: 同一 run の通知は 20 通で打ち切り、log には数値だけ残す', async () => {
+test('progress monitor: 同一 run の通知は 8 通で打ち切り、log には数値だけ残す', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
   const monitor = await fixture.monitorPromise
 
@@ -585,18 +590,65 @@ test('progress monitor: 同一 run の通知は 20 通で打ち切り、log に�
       })
     }
 
-    assert.equal(fixture.delivered.length, 20)
+    assert.equal(fixture.delivered.length, 8)
     assert.equal(fixture.delivered[0], 'コマンドを実行中: echo 0')
 
     const capped = fixture.logs.filter((entry) => {
       return entry['type'] === 'discord_progress_notice_capped'
     })
     assert.equal(capped.length, 1)
-    assert.equal(capped[0]?.['cap'], 20)
+    assert.equal(capped[0]?.['cap'], 8)
     assert.deepEqual(
       Object.keys(capped[0] ?? {}).sort(),
-      ['cap', 'kind', 'operation', 'type'],
+      ['cap', 'kind', 'minIntervalMs', 'operation', 'skipped', 'type'],
     )
+  } finally {
+    await monitor.close()
+  }
+})
+
+test('progress monitor: 自動進捗は 10 秒 window 内の複数の tool call を 1 通にまとめる', async () => {
+  let nowMs = 1_000_000
+  const fixture = makeProgressFixture({
+    rootView: liveView({ run: { inputs: ['main-run'] } }),
+    noticeMinIntervalMs: 10_000,
+    nowMs: () => {
+      return nowMs
+    },
+  })
+  const monitor = await fixture.monitorPromise
+
+  const bashView = (callId: string, command: string) => {
+    return callView(
+      {
+        run: { inputs: ['main-run'] },
+        tools: [{ status: 'running', name: 'bash', callId }],
+      },
+      { id: callId, name: 'bash', arguments: { command } },
+    )
+  }
+
+  try {
+    // window を開ける initial signal（t0）
+    await fixture.updateRoot(bashView('bash-0', 'echo first'))
+    nowMs += 3_000
+    await fixture.updateRoot(bashView('bash-1', 'echo second'))
+    nowMs += 3_000
+    await fixture.updateRoot(bashView('bash-2', 'echo third'))
+    nowMs += 5_000
+    await fixture.updateRoot(bashView('bash-3', 'echo fourth'))
+    nowMs += 1_000
+    // window 経過後の update: 現在の activity（bash-3）だけを出す
+    await fixture.updateRoot(bashView('bash-3', 'echo fourth'))
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0)
+    })
+
+    assert.deepEqual(fixture.delivered, ['コマンドを実行中: echo first', 'コマンドを実行中: echo fourth'])
+
+    const status = monitor.snapshot()
+    assert.equal(status.main?.operation, 'bash')
+    assert.equal(status.main?.detail, 'echo fourth')
   } finally {
     await monitor.close()
   }
