@@ -12,11 +12,11 @@ import { ensurePrivateLogFile } from '../infrastructure/private-file-mode.ts'
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
+  CHAT_SHUTDOWN_ABANDONED_REPLY,
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
   CHAT_UNAVAILABLE_REPLY,
   createDiscordChatHandler,
   splitDiscordChatReply,
-  type DiscordChatHandler,
 } from './chat.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
@@ -81,14 +81,75 @@ export const SHUTDOWN_WAIT_MS = {
   hootMs: 5_000,
   // 受理済みの conversation turn と reply 送信
   drainMs: 10_000,
+  // drain を待たずに置き去りにすると決めたとき、置き去り notice の送信を待つ上限（gateway を閉じる前に送る）
+  drainNoticeMs: 2_000,
   // gateway close
   gatewayMs: 5_000,
   // agent session close
   sessionMs: 5_000,
 } as const
+// drain の待ちと置き去り notice は同じ shutdown で両方は走らない（待つ / 待たない のどちらか一方）。
+// だから total は drain と drainNotice の max。unit の TimeoutStopSec と launcher の stop wait はこの total に
+// 締めている（infrastructure/child-launcher.test.ts の invariant）
 export const SHUTDOWN_BUDGET_TOTAL_MS =
-  SHUTDOWN_WAIT_MS.hootMs + SHUTDOWN_WAIT_MS.drainMs + SHUTDOWN_WAIT_MS.gatewayMs + SHUTDOWN_WAIT_MS.sessionMs
+  SHUTDOWN_WAIT_MS.hootMs +
+  Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
+  SHUTDOWN_WAIT_MS.gatewayMs +
+  SHUTDOWN_WAIT_MS.sessionMs
 export type DiscordShutdownWaits = { [key in keyof typeof SHUTDOWN_WAIT_MS]: number }
+
+// #69: 実行中の conversation turn を drain budget だけ待って救えるのは「終わりかけの turn」だけ。
+// production の discord.log で置き去りにした turn の経過時間は 2026-11-24〜11-29 の 14 件で
+// 5,705〜60,684 s（中央値 5,753 s）で、budget を延らせても終われない。これ以上続いている turn は
+// 待たずに置き去りにし、resume（durable run の resume と backfill）に任せる
+export const SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS = 20_000
+// env で上から押すときの上限。これを超えると「常に budget を使い切る」になるのでここで止める
+export const SHUTDOWN_DRAIN_GIVE_UP_MAX_MS = 5 * 60_000
+// bot process に渡す設定名。systemd unit の Environment= は `araya discord install` が ARAYA_DISCORD_* を unit に
+// 書かない設計なので、`systemctl edit --user <unit>` の drop-in で渡す（runner の allowlist を通る）
+export const SHUTDOWN_DRAIN_GIVE_UP_ENV_NAME = 'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS'
+
+// env が読める形の shutdown policy。不正値は default に落として起動は止めない（log に source を出す）
+export function shutdownDrainGiveUpAfterMs(
+  env: Readonly<Record<string, string | undefined>>,
+): { giveUpAfterMs: number; source: 'default' | 'env' | 'env_clamped' | 'env_invalid' } {
+  const raw = env[SHUTDOWN_DRAIN_GIVE_UP_ENV_NAME]
+
+  if (raw === undefined || raw === '') {
+    return { giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS, source: 'default' }
+  }
+
+  const parsed = Number(raw)
+
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS, source: 'env_invalid' }
+  }
+
+  if (parsed > SHUTDOWN_DRAIN_GIVE_UP_MAX_MS) {
+    return { giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_MAX_MS, source: 'env_clamped' }
+  }
+
+  return { giveUpAfterMs: Math.floor(parsed), source: 'env' }
+}
+
+export type DiscordChatPending = { queued: number; processing: number; elapsedMs: number | null }
+
+// drain を待つか置き去りにするかの判定。実行中の turn が無いなら待つ（queue を閉じる側の notice 送信は待つ）
+export function decideChatDrainWait(
+  pending: DiscordChatPending,
+  giveUpAfterMs: number,
+): { wait: boolean; reason: 'no_turn' | 'turn_within_give_up' | 'turn_too_old' } {
+  if (pending.processing === 0) {
+    return { wait: true, reason: 'no_turn' }
+  }
+
+  if (pending.elapsedMs !== null && pending.elapsedMs > giveUpAfterMs) {
+    return { wait: false, reason: 'turn_too_old' }
+  }
+
+  return { wait: true, reason: 'turn_within_give_up' }
+}
+
 // CLI の control request を bot 内部で処理するときの user 識別子（Discord の user ではない。log と session に残す name）
 const CLI_CONTROL_USER = 'cli'
 
@@ -438,6 +499,8 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     })
   const sleep = deps.sleep ?? defaultSleep
   const pollMs = deps.pollMs ?? DEFAULT_POLL_MS
+  const waits: DiscordShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...deps.shutdownWaits }
+  const shutdownPolicy = shutdownDrainGiveUpAfterMs(deps.env)
 
   const log = deps.log ?? (await createFileLogger(dataDir))
   const environmentSecretValues = collectSecretValues(deps.env)
@@ -472,6 +535,17 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
   const dataHash = dataDirHash(await fs.promises.realpath(dataDir))
   const unit = discordUnitName(dataHash)
   const readyId = randomUUID()
+
+  // shutdown budget の実効値を起動ごとに残す。#69 の drain 判定は env で絞れるので、
+  // 「今この process が何秒待つつもりか」を log から読めるようにする
+  logSafe({
+    type: 'discord_shutdown_budget',
+    drainMs: waits.drainMs,
+    drainNoticeMs: waits.drainNoticeMs,
+    drainGiveUpAfterMs: shutdownPolicy.giveUpAfterMs,
+    giveUpMsSource: shutdownPolicy.source,
+    totalMs: SHUTDOWN_BUDGET_TOTAL_MS,
+  })
 
   if (deps.verifyUnit !== false) {
     try {
@@ -557,7 +631,7 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     logError('discord_chat_unavailable', error)
   }
 
-  const chatHandlerRef: { current: DiscordChatHandler | null } = { current: null }
+  const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = { current: null }
   // #36: この process が処理を終えた（turn を完走・破棄した / backfill が処理を始めた）message id。
   // backfill は cursor とこの Set で重複を飛ばす。受理しただけの id はここへ書かない（次へ）
   const liveMessageIds = new Set<string>()
@@ -905,15 +979,21 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       }
 
       noteLiveMessageReceived(message.messageId)
-      // chat.ts が送る reply を数える。self notice（CHAT_SHUTDOWN_UNPROCESSED_REPLY）と会話機能不可の案内
-      // （CHAT_UNAVAILABLE_REPLY）は Discord 側への送信結果であって処理の完了ではないので、これだけを
-      // 送った turn を answered に記録しない。会話を実行して失敗した旨の案内（CHAT_ERROR_REPLY）は turn が
-      // 走った結果なので answered に数える（失敗した message を restart ごとに試し直さない）
+      // chat.ts が送る reply を数える。self notice（CHAT_SHUTDOWN_UNPROCESSED_REPLY・#69 の
+      // CHAT_SHUTDOWN_ABANDONED_REPLY）と会話機能不可の案内（CHAT_UNAVAILABLE_REPLY）は Discord 側への
+      // 送信結果であって処理の完了ではないので、これだけ送った turn を answered に記録しない。置き去りを
+      // 伝える案内を answered にすると、restart 後の backfill が同じ message を取り直せなくなる（#69）。
+      // 会話を実行して失敗した旨の案内（CHAT_ERROR_REPLY）は turn が走った結果なので answered に数える
+      // （失敗した message を restart ごとに試し直さない）
       let answerChunks = 0
 
       try {
         await chatHandler.handle(message, async (content, nonce) => {
-          if (content !== CHAT_SHUTDOWN_UNPROCESSED_REPLY && content !== CHAT_UNAVAILABLE_REPLY) {
+          if (
+            content !== CHAT_SHUTDOWN_UNPROCESSED_REPLY &&
+            content !== CHAT_SHUTDOWN_ABANDONED_REPLY &&
+            content !== CHAT_UNAVAILABLE_REPLY
+          ) {
             answerChunks += 1
           }
 
@@ -1138,7 +1218,6 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     // CLI の control を最初に止める（shutdown の途中で新しい stop / reset を受け取らない）
     const shutdownStartedAtMs = nowMs()
     shuttingDown = true
-    const waits: DiscordShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...deps.shutdownWaits }
 
     cliControl?.stop()
 
@@ -1156,6 +1235,7 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     const chatHandler = chatHandlerRef.current
     chatHandler?.stopAccepting()
     const pending = chatHandler?.pendingCount() ?? { queued: 0, processing: 0, elapsedMs: null }
+    const drainDecision = decideChatDrainWait(pending, shutdownPolicy.giveUpAfterMs)
     // drain がどこまで進んだかの実測できる証跡（#36: graceful drain が動いているかを log で確かめる）
     logSafe({
       type: 'discord_stopping',
@@ -1165,18 +1245,49 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     })
 
     if (chatHandler !== null && chatHandler !== undefined) {
-      const waited = await waitWithBudget(chatHandler.drain(), waits.drainMs)
+      if (drainDecision.wait) {
+        const waited = await waitWithBudget(chatHandler.drain(), waits.drainMs)
 
-      if (waited.outcome === 'timeout') {
+        if (waited.outcome === 'timeout') {
+          logSafe({
+            type: 'discord_shutdown_timeout',
+            step: 'chat_drain',
+            budgetMs: waits.drainMs,
+            queued: pending.queued,
+            processing: pending.processing,
+          })
+        } else if (waited.outcome === 'failed') {
+          logError('discord_drain_failed', waited.error)
+        }
+      } else {
+        // #69: 実行中の turn が give-up 基準まで続いていれば、budget を待たせても終われない。
+        // 待たずに閉じ、gateway が生きているうちに「中断した・再起動後に読み直す」を送る。
+        // 置き去りの ids はそのまま state に残り、restart 後の backfill と durable resume が同じ message を
+        // 取り直す（at-least-once の約束は変えない）。budget を待つ代わりに resume が 10 s 早くなる
         logSafe({
-          type: 'discord_shutdown_timeout',
+          type: 'discord_shutdown_drain_skipped',
           step: 'chat_drain',
+          reason: drainDecision.reason,
           budgetMs: waits.drainMs,
+          giveUpAfterMs: shutdownPolicy.giveUpAfterMs,
           queued: pending.queued,
           processing: pending.processing,
+          turnElapsedMs: pending.elapsedMs,
         })
-      } else if (waited.outcome === 'failed') {
-        logError('discord_drain_failed', waited.error)
+
+        const notified = await waitWithBudget(chatHandler.abandon(), waits.drainNoticeMs)
+
+        if (notified.outcome === 'timeout') {
+          logSafe({
+            type: 'discord_shutdown_timeout',
+            step: 'chat_abandon_notice',
+            budgetMs: waits.drainNoticeMs,
+            queued: pending.queued,
+            processing: pending.processing,
+          })
+        } else if (notified.outcome === 'failed') {
+          logError('discord_abandon_notice_failed', notified.error)
+        }
       }
 
       // #36: 実行中に置き去りにした ids。cursor が動いていないので restart 後の backfill が同じ id から
