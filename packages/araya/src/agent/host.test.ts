@@ -24,8 +24,76 @@ async function makeAgentFixture() {
   return { root, dataDir, devRoot, agentDir }
 }
 
+// teardown 中の late recreate に対するガード (issue #70)。
+// host.close() は await 済みでも、durable storage の sqlite (-wal / -shm) や
+// pi-coding-agent の models / auth store (FileAuthStorageBackend.ensureParentDir + ensureFileExists +
+// proper-lockfile の `<file>.lock` dir)、pi-durable の NodeExecutionEnv.writeFile / mkdir
+// (mkdir({recursive:true}) で devRoot や dataDir を再生成) が fixture 直下の data / pi / dev を
+// 削除中に recreate する窓が残る。Node の fs.rm は readdir できた children を消し終えてから rmdir するので、
+// その間に recreate が入ると ENOTEMPTY: directory not empty, rmdir '<fixture root>' になる。
+// root が無くなるまで削除をやり直し、late recreate をまとめてスイープする。
+const FIXTURE_REMOVAL_TIMEOUT_MS = 10_000
+const FIXTURE_REMOVAL_RETRY_DELAY_MS = 100
+const TRANSIENT_REMOVAL_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EAGAIN', 'EPERM'])
+
+async function fixtureRootExists(root: string) {
+  try {
+    await fs.stat(root)
+
+    return true
+  } catch (error) {
+    return (error as { code?: string }).code !== 'ENOENT'
+  }
+}
+
 async function removeAgentFixture(fixture: Awaited<ReturnType<typeof makeAgentFixture>>) {
-  await fs.rm(fixture.root, { recursive: true, force: true })
+  const deadline = Date.now() + FIXTURE_REMOVAL_TIMEOUT_MS
+  let lastError: unknown
+
+  while (await fixtureRootExists(fixture.root)) {
+    lastError = undefined
+
+    try {
+      await fs.rm(fixture.root, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: FIXTURE_REMOVAL_RETRY_DELAY_MS,
+      })
+    } catch (error) {
+      const code = (error as { code?: string }).code
+
+      if (code !== undefined && !TRANSIENT_REMOVAL_ERROR_CODES.has(code)) {
+        throw error
+      }
+
+      lastError = error
+    }
+
+    if (!(await fixtureRootExists(fixture.root))) {
+      break
+    }
+
+    if (Date.now() >= deadline) {
+      break
+    }
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, FIXTURE_REMOVAL_RETRY_DELAY_MS)
+    })
+  }
+
+  if (await fixtureRootExists(fixture.root)) {
+    const remaining = await fs.readdir(fixture.root).catch(() => ['<unreadable>'])
+
+    if (lastError !== undefined) {
+      throw lastError
+    }
+
+    throw new Error(
+      `agent fixture の teardown が ${FIXTURE_REMOVAL_TIMEOUT_MS}ms 以内に ${fixture.root} を削除できませんでした (残 entry: ${remaining.join(', ')})`,
+    )
+  }
 }
 
 async function waitUntil(cond: () => boolean, timeoutMs: number) {
@@ -725,4 +793,39 @@ test('agent host: 同じ requestId の submit は durable で 1 回だけ走り�
   } finally {
     await removeAgentFixture(fixture)
   }
+})
+
+test('agent fixture teardown: 削除中に data / pi が recreate されても ENOTEMPTY で失敗しない', async () => {
+  const fixture = await makeAgentFixture()
+
+  await fs.mkdir(path.join(fixture.dataDir, 'agent'), { recursive: true })
+  await fs.writeFile(path.join(fixture.dataDir, 'agent', 'agent.sqlite'), 'db')
+  await fs.writeFile(path.join(fixture.dataDir, 'agent', 'agent.sqlite-wal'), 'wal')
+
+  // openArayaAgentHost の mkdir(dataDir/agent, {recursive:true})、NodeExecutionEnv.writeFile の
+  // mkdir(dirname, {recursive:true})、FileAuthStorageBackend.ensureParentDir + ensureFileExists と同じ
+  // 「消しかけた dir を親ごと作り直す」呼び出しを teardown と並走させて rmdir の窓を開く。
+  const recreating = Promise.all(
+    Array.from({ length: 4 }, async () => {
+      for (let round = 0; round < 200; round += 1) {
+        try {
+          await fs.mkdir(path.join(fixture.dataDir, 'agent'), { recursive: true })
+          await fs.mkdir(fixture.agentDir, { recursive: true })
+          await fs.writeFile(path.join(fixture.agentDir, 'auth.json'), '{}')
+        } catch {
+          // 削除と競合した側は ENOENT / ENOTDIR になる (teardown 側の検証対象ではない)
+        }
+      }
+    }),
+  )
+
+  try {
+    await removeAgentFixture(fixture)
+  } finally {
+    await recreating
+    // churn の最後の mkdir で復活した分も helper がスイープできる (idempotent)
+    await removeAgentFixture(fixture)
+  }
+
+  assert.equal(await fixtureRootExists(fixture.root), false)
 })
