@@ -8,6 +8,7 @@ import {
   type ConversationId,
   type ConversationView,
   type DocumentWatch,
+  type EntryRecord,
   type Harness,
   type TaskGraph,
   type TaskGraphWatch,
@@ -83,7 +84,29 @@ type LiveSignal = {
   operation: ProgressOperation
   runKey: string
   eventKey: string
+  /** snapshot と `/araya status` 用の 1 行平坦要約（120 字）。表示仕様を変えないのでここは従来どおり */
   detail: string | null
+  /** Discord の progress notice 用の本文材料。bash は改行を保つ command 全文、file tool は path */
+  noticeDetail: string | null
+}
+
+/** 通知の種類。実行中の activity と bash 完了時の tool 出力を log で区別する */
+type ProgressNoticeKind = 'activity' | 'tool_output'
+
+/** ConversationView の entries に現れた tool 結果。同じ callId は 1 度だけ candidate になる */
+type ToolResultCandidate = {
+  callId: string
+  operation: ProgressOperation
+  label: string
+  text: string
+}
+
+type ProgressNotice = {
+  kind: ProgressNoticeKind
+  operation: ProgressOperation
+  hasDetail: boolean
+  text: string
+  nonce: string
 }
 
 type TrackedActivity = ProgressActivity & {
@@ -102,6 +125,14 @@ type TrackedConversation = {
   windowSkippedCount: number
   notifiedCount: number
   noticeCapLogged: boolean
+  outputNotifiedCount: number
+  outputNoticeCapLogged: boolean
+  /**
+   * すでに watch した view に現れた tool result の callId（新しい順、PROGRESS_TOOL_RESULT_MEMORY で trim）。
+   * runKey が変わっても消さない: callId は call ごとに一意なので保持でき、消すと watch window に残る
+   * 前の run の result を新しい run の完了 notice として再通知してしまう。
+   */
+  observedToolResultCallIds: Set<string>
 }
 
 type ChildMetadata = {
@@ -164,9 +195,27 @@ function fieldKey(object: ReturnType<typeof asObject>, key: string) {
 }
 
 const PROGRESS_DETAIL_MAX_CHARS = 120
+// 実行中 notice の command 全文は code block に出すので 1 行要約より長く見せる
+const PROGRESS_COMMAND_MAX_CHARS = 600
+// 完了 notice の tool 出力抜粋は「読める量」に抑える
+const PROGRESS_OUTPUT_NOTICE_MAX_CHARS = 400
 const PROGRESS_NOTICE_CAP_PER_RUN = 8
+const PROGRESS_OUTPUT_NOTICE_CAP_PER_RUN = 4
 const PROGRESS_NOTICE_MIN_INTERVAL_MS = 10_000
+// 報告済み callId の記憶は watch window に残る result をカバーできるまま、run が続いても増えないように抑える
+const PROGRESS_TOOL_RESULT_MEMORY = 200
 const PROGRESS_DETAIL_OPERATIONS = new Set<ProgressOperation>(['read', 'write', 'edit', 'bash'])
+// tool 結果を notice にする tool と、その完了ラベル。read / write / edit は path だけで足りるので result 本文を出さない
+const PROGRESS_TOOL_RESULT_LABELS = new Map<string, { ok: string; failed: string }>([
+  ['bash', { ok: 'コマンド完了', failed: 'コマンドが失敗' }],
+])
+// command 本文: \n と tab はレイアウトとして残し、それ以外の制御文字だけ空白に置き換える
+const PROGRESS_COMMAND_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu
+// tool 出力: \n 以外の制御文字（tab・vertical tab・form feed など）は空白に置き換える
+const PROGRESS_OUTPUT_CONTROL_PATTERN = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/gu
+// CSI・OSC・2 文字 escape sequence。残った \u001b は上の制御文字置換で空白になる
+const PROGRESS_ANSI_ESCAPE_PATTERN =
+  /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[()#][0-9A-Za-z]?|\u001b[@-Z]/gu
 const PROGRESS_SECRET_PATTERN =
   /op:\/\/|ov2\.[A-Za-z0-9+/=_-]{4,}|ghp_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{4,}|xox[baprs]-|sk-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|PRIVATE KEY|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/u
 
@@ -192,6 +241,16 @@ function maskedToken(token: string) {
   return token
 }
 
+/**
+ * 空白で切れる token だけ maskedToken に通す。改行・tab・行頭インデントは token ではないのでそのまま残り、
+ * multi-line の本文でも secret mask が効く（flattenDetail 済みの 1 行 text にも同じ結果になる）
+ */
+function maskedLayout(value: string) {
+  return value.replace(/\S+/gu, (token) => {
+    return maskedToken(token)
+  })
+}
+
 function truncateDetail(value: string) {
   const flat = flattenDetail(value)
 
@@ -199,10 +258,7 @@ function truncateDetail(value: string) {
     return null
   }
 
-  const safe = flat
-    .split(' ')
-    .map(maskedToken)
-    .join(' ')
+  const safe = maskedLayout(flat)
 
   if (safe.length <= PROGRESS_DETAIL_MAX_CHARS) {
     return safe
@@ -211,6 +267,88 @@ function truncateDetail(value: string) {
   return `${safe.slice(0, PROGRESS_DETAIL_MAX_CHARS - 1).trimEnd()}…`
 }
 
+function truncateNoticeText(value: string, maxChars: number) {
+  if (value.length <= maxChars) {
+    return value
+  }
+
+  return `${value.slice(0, maxChars - 1).trimEnd()}…`
+}
+
+/** 実行中 notice の command 全文。改行とインデントを保ち、先頭から PROGRESS_COMMAND_MAX_CHARS 字で切る */
+function commandNoticeOf(command: string) {
+  const layout = command
+    .replace(/\r\n/gu, '\n')
+    // CRLF は改行に寄せた後の lone \r は progress bar などの残りで、本文の中では空白として扱う
+    .replace(/\r/gu, ' ')
+    .replace(PROGRESS_COMMAND_CONTROL_PATTERN, ' ')
+    .trim()
+
+  if (layout.length === 0) {
+    return null
+  }
+
+  const masked = maskedLayout(layout)
+
+  if (masked.length === 0) {
+    return null
+  }
+
+  return truncateNoticeText(masked, PROGRESS_COMMAND_MAX_CHARS)
+}
+
+/** 完了 notice の tool 出力抜粋。ANSI escape sequence と \r・制御文字（\n 以外）を除き、先頭から 400 字 */
+function toolOutputNoticeOf(text: string) {
+  const layout = text
+    .replace(PROGRESS_ANSI_ESCAPE_PATTERN, '')
+    .replace(/\r\n/gu, '\n')
+    // CRLF は改行に寄せた後の lone \r は progress bar などの残りで、本文の中では空白として扱う
+    .replace(/\r/gu, ' ')
+    .replace(PROGRESS_OUTPUT_CONTROL_PATTERN, ' ')
+    .trim()
+
+  if (layout.length === 0) {
+    return null
+  }
+
+  const masked = maskedLayout(layout)
+
+  if (masked.length === 0) {
+    return null
+  }
+
+  return truncateNoticeText(masked, PROGRESS_OUTPUT_NOTICE_MAX_CHARS)
+}
+
+function longestBacktickRun(value: string) {
+  let longest = 0
+
+  for (const match of value.matchAll(/`+/gu)) {
+    longest = Math.max(longest, match[0].length)
+  }
+
+  return longest
+}
+
+/**
+ * 本文を fenced code block に包む。command や tool 出力に ``` が混ざると fence が壊れるので、
+ * 本文の最も長い backtick run より長い fence を開く（fence より短い backtick run は本文として読める）
+ */
+function fencedNotice(label: string, language: string, body: string) {
+  const fence = '`'.repeat(Math.max(3, longestBacktickRun(body) + 1))
+
+  return `${label}\n${fence}${language}\n${body}\n${fence}`
+}
+
+/** read / write / edit の path は 1 行のまま inline code（path を 1 個の backtick で囲む）で出す */
+function inlineCodeNotice(label: string, body: string) {
+  // path に backtick が混ざると inline code が壊れるので backslash で逃がす
+  const code = body.replace(/`/gu, '\\`')
+
+  return `${label}: \`${code}\``
+}
+
+/** snapshot と `/araya status` 用の 1 行要約。notice の command 全文とは違い、連結より後を出さない */
 function commandDetailOf(command: string) {
   // 後続の pipe・連結・リダイレクト・command 置換は output の形や別の引数を拾うので、最初の segment だけ表示する
   const firstSegment = command.split(/\|\||&&|;|\||>>|\$\(|>|<</u)[0] ?? ''
@@ -239,7 +377,28 @@ function progressDetailOf(operation: ProgressOperation, args: Record<string, unk
   return null
 }
 
-function toolArgumentsOf(view: ConversationView, callId: string) {
+/** notice の本文材料。bash は command 全文、read / write / edit は path（120 字上限は従来どおり） */
+function noticeDetailOf(operation: ProgressOperation, args: Record<string, unknown> | undefined) {
+  if (args === undefined) {
+    return null
+  }
+
+  if (operation === 'bash') {
+    const command = args['command']
+
+    return typeof command === 'string' ? commandNoticeOf(command) : null
+  }
+
+  if (operation === 'read' || operation === 'write' || operation === 'edit') {
+    const path = args['path']
+
+    return typeof path === 'string' ? truncateDetail(path) : null
+  }
+
+  return null
+}
+
+function toolCallOf(view: ConversationView, callId: string) {
   for (let index = view.entries.length - 1; index >= 0; index -= 1) {
     const messages = view.entries[index]?.model
 
@@ -257,12 +416,95 @@ function toolArgumentsOf(view: ConversationView, callId: string) {
           continue
         }
 
-        return item.arguments
+        return item
       }
     }
   }
 
   return undefined
+}
+
+function toolArgumentsOf(view: ConversationView, callId: string) {
+  return toolCallOf(view, callId)?.arguments
+}
+
+type ToolResultEntryMessage = Extract<NonNullable<EntryRecord['model']>[number], { role: 'toolResult' }>
+
+function toolResultTextOf(message: ToolResultEntryMessage) {
+  const parts: string[] = []
+
+  // 画像 content は text として読める形ではないので捨てる
+  for (const item of message.content) {
+    if (item.type === 'text') {
+      parts.push(item.text)
+    }
+  }
+
+  return parts.join('\n')
+}
+
+function rememberToolResultCallId(state: TrackedConversation, callId: string) {
+  const observed = state.observedToolResultCallIds
+
+  observed.add(callId)
+
+  if (observed.size > PROGRESS_TOOL_RESULT_MEMORY) {
+    const oldest = observed.values().next()
+
+    if (!oldest.done) {
+      observed.delete(oldest.value)
+    }
+  }
+}
+
+/**
+ * view.entries を新しい順に見て、まだ candidate になっていない tool result だけを返す。
+ * ここで callId を observed に記録するので、cap・window・initial 抑制で出さなかった result は再試行しない
+ * （実行中 activity と違い、result は entries に残り続けるため、後から拾い直すと古い command の通知になる）
+ */
+function toolResultCandidatesOf(view: ConversationView, state: TrackedConversation) {
+  const candidates: ToolResultCandidate[] = []
+
+  for (let index = view.entries.length - 1; index >= 0; index -= 1) {
+    const messages = view.entries[index]?.model
+
+    if (messages === undefined) {
+      continue
+    }
+
+    for (let position = messages.length - 1; position >= 0; position -= 1) {
+      const message = messages[position]
+
+      if (message === undefined || message.role !== 'toolResult') {
+        continue
+      }
+
+      // tool name は model が issued した call 側から引く。assistant entry が watch window から消えた結果は toolName を見る
+      const name = toolCallOf(view, message.toolCallId)?.name ?? message.toolName
+      const labels = PROGRESS_TOOL_RESULT_LABELS.get(name)
+
+      // bash 以外の tool 結果は path だけで足りるため、read / write / edit の出力は出さない
+      if (labels === undefined) {
+        continue
+      }
+
+      if (state.observedToolResultCallIds.has(message.toolCallId)) {
+        continue
+      }
+
+      rememberToolResultCallId(state, message.toolCallId)
+
+      candidates.push({
+        callId: message.toolCallId,
+        operation: operationForTool(name),
+        // 失敗した command を「完了」にすると出力抜粋の error 文と食い違うので、ラベルを分ける
+        label: message.isError === true ? labels.failed : labels.ok,
+        text: toolResultTextOf(message),
+      })
+    }
+  }
+
+  return candidates
 }
 
 function operationForTool(name: string) {
@@ -335,6 +577,9 @@ function withDetail(signal: ToolSignal, view: ConversationView) {
     detail: PROGRESS_DETAIL_OPERATIONS.has(signal.operation)
       ? progressDetailOf(signal.operation, args)
       : null,
+    noticeDetail: PROGRESS_DETAIL_OPERATIONS.has(signal.operation)
+      ? noticeDetailOf(signal.operation, args)
+      : null,
   } satisfies LiveSignal
 }
 
@@ -363,6 +608,7 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
       runKey,
       eventKey: `compaction:${fieldKey(asObject(compactions[0]), 'taskId') ?? 'active'}`,
       detail: null,
+      noticeDetail: null,
     } satisfies LiveSignal
   }
 
@@ -386,6 +632,7 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
       runKey,
       eventKey: `generation:${fieldKey(generation, 'attempt') ?? 'active'}`,
       detail: null,
+      noticeDetail: null,
     } satisfies LiveSignal
   }
 
@@ -401,12 +648,23 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
     runKey,
     eventKey: `preparing:${runKey}`,
     detail: null,
+    noticeDetail: null,
   } satisfies LiveSignal
 }
 
 function progressNonce(signal: LiveSignal, conversationId: ConversationId) {
   return `araya-progress-${createHash('sha256')
     .update(`${conversationId.toString()}:${signal.runKey}:${signal.eventKey}:${signal.operation}`)
+    .digest('hex')
+    .slice(0, 8)}`
+}
+
+/** 完了 notice の nonce。同じ callId の実行中 notice とは別の message なので、hash の key も分ける */
+function progressOutputNonce(candidate: ToolResultCandidate, conversationId: ConversationId) {
+  return `araya-progress-${createHash('sha256')
+    .update(
+      `${conversationId.toString()}:${candidate.operation}:tool_output:${candidate.callId}`,
+    )
     .digest('hex')
     .slice(0, 8)}`
 }
@@ -449,37 +707,54 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       windowSkippedCount: 0,
       notifiedCount: 0,
       noticeCapLogged: false,
+      outputNotifiedCount: 0,
+      outputNoticeCapLogged: false,
+      observedToolResultCallIds: new Set<string>(),
     }
   }
 
-  function notify(state: TrackedConversation, signal: LiveSignal) {
+  function noticePrefix(state: TrackedConversation) {
+    return state.kind === 'child' ? 'background task: ' : ''
+  }
+
+  /** 実行中 notice の本文。bash は ```bash fence の command 全文、read / write / edit は inline code の path、task と未知 tool はラベルのみ */
+  function activityNoticeText(state: TrackedConversation, signal: LiveSignal) {
+    const label = `${noticePrefix(state)}${PROGRESS_OPERATION_LABELS[signal.operation]}`
+
+    if (signal.noticeDetail === null) {
+      return label
+    }
+
+    return signal.operation === 'bash'
+      ? fencedNotice(label, 'bash', signal.noticeDetail)
+      : inlineCodeNotice(label, signal.noticeDetail)
+  }
+
+  function notify(state: TrackedConversation, notice: ProgressNotice) {
     const deliver = input.deliverProgress
 
     if (deliver === undefined) {
       return
     }
 
-    const label = PROGRESS_OPERATION_LABELS[signal.operation]
-    const content = `${state.kind === 'child' ? 'background task: ' : ''}${
-      signal.detail === null ? label : `${label}: ${signal.detail}`
-    }`
-    const nonce = progressNonce(signal, state.id)
     const delivery = (deliveryTails.get(state.id) ?? Promise.resolve())
       .then(async () => {
-        await deliver(content, nonce)
+        await deliver(notice.text, notice.nonce)
 
-        // 送出成功を実測できるようにする（text・command・path は log に残さない）
+        // 送出成功を実測できるようにする（本文・command・path・tool 出力は log に残さない）
         safeLog(input.log, {
           type: 'discord_progress_delivered',
-          operation: signal.operation,
+          operation: notice.operation,
           kind: state.kind,
-          hasDetail: signal.detail !== null,
+          noticeKind: notice.kind,
+          hasDetail: notice.hasDetail,
         })
       })
       .catch(() => {
         safeLog(input.log, {
           type: 'discord_progress_delivery_failed',
-          operation: signal.operation,
+          operation: notice.operation,
+          noticeKind: notice.kind,
         })
       })
 
@@ -494,8 +769,65 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
     })
   }
 
+  /** bash 完了 notice。per-run cap は tool_output 専用で実行中 notice の cap と独立、10 s window は共有する */
+  function notifyToolResult(state: TrackedConversation, candidate: ToolResultCandidate) {
+    const deliver = input.deliverProgress
+
+    if (deliver === undefined) {
+      return
+    }
+
+    const nowMs = (input.nowMs ?? Date.now)()
+    const minIntervalMs = input.noticeMinIntervalMs ?? PROGRESS_NOTICE_MIN_INTERVAL_MS
+
+    if (state.outputNotifiedCount >= PROGRESS_OUTPUT_NOTICE_CAP_PER_RUN) {
+      if (!state.outputNoticeCapLogged) {
+        state.outputNoticeCapLogged = true
+        safeLog(input.log, {
+          type: 'discord_progress_notice_capped',
+          // 実行中 notice の打ち切りと区別できるようにする（本文・command・path は出さない）
+          noticeKind: 'tool_output',
+          operation: candidate.operation,
+          kind: state.kind,
+          cap: PROGRESS_OUTPUT_NOTICE_CAP_PER_RUN,
+          minIntervalMs,
+          skipped: state.windowSkippedCount,
+        })
+      }
+
+      return
+    }
+
+    const windowOpen =
+      state.lastNotifiedAtMs === null || nowMs - state.lastNotifiedAtMs >= minIntervalMs
+
+    if (!windowOpen) {
+      // 実行中 notice と同じ window を使う。この result は observed 済みなので次 update では再試行しない
+      state.windowSkippedCount += 1
+
+      return
+    }
+
+    const excerpt = toolOutputNoticeOf(candidate.text)
+    const label = `${noticePrefix(state)}${candidate.label}`
+
+    state.lastNotifiedAtMs = nowMs
+    state.outputNotifiedCount += 1
+    notify(state, {
+      kind: 'tool_output',
+      operation: candidate.operation,
+      // tool 結果が空のときは fenced block を出さずラベルだけにする
+      hasDetail: excerpt !== null,
+      text: excerpt === null ? label : fencedNotice(label, 'text', excerpt),
+      nonce: progressOutputNonce(candidate, state.id),
+    })
+  }
+
   function applyView(state: TrackedConversation, view: ConversationView, initial: boolean) {
     const signal = liveSignal(view, state.id)
+    // tool result の観測は signal が無い update（run が終わった / answer と同じ commit）でも行う。
+    // 観測を後回しにすると watch window に残る result を次の run で candidate にしてしまう
+    const toolResults = toolResultCandidatesOf(view, state)
 
     if (signal === null) {
       state.current = null
@@ -505,8 +837,12 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       state.windowSkippedCount = 0
       state.notifiedCount = 0
       state.noticeCapLogged = false
+      state.outputNotifiedCount = 0
+      state.outputNoticeCapLogged = false
       state.notifyInitial = false
 
+      // run が終わった update で未通知の result を出さない。直後に answer が届く時点で
+      // 実行中の通知ではない tool 出力を並べることになる
       return
     }
 
@@ -520,6 +856,8 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       state.windowSkippedCount = 0
       state.notifiedCount = 0
       state.noticeCapLogged = false
+      state.outputNotifiedCount = 0
+      state.outputNoticeCapLogged = false
     }
 
     state.current = {
@@ -536,6 +874,15 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
     if (suppressInitial) {
       state.lastNotifiedOperation = signal.operation
       state.lastNotifiedEventKey = signal.eventKey
+    }
+
+    // bash 完了 notice を実行中 notice より先に組み立てる。同じ update で実行中 notice が window を使うと
+    // 完了 notice は捨てられるが、実行中 activity は工程が続く限り window が開くたび再試行されるので
+    // 失う情報が少なくなる。initial view の result は観測だけにする（watch 開始前の出力は出さない）
+    if (!initial) {
+      for (const candidate of toolResults) {
+        notifyToolResult(state, candidate)
+      }
     }
 
     const changed =
@@ -559,6 +906,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
           state.noticeCapLogged = true
           safeLog(input.log, {
             type: 'discord_progress_notice_capped',
+            noticeKind: 'activity',
             operation: signal.operation,
             kind: state.kind,
             cap: PROGRESS_NOTICE_CAP_PER_RUN,
@@ -574,7 +922,13 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
         state.lastNotifiedEventKey = signal.eventKey
         state.lastNotifiedAtMs = nowMs
         state.notifiedCount += 1
-        notify(state, signal)
+        notify(state, {
+          kind: 'activity',
+          operation: signal.operation,
+          hasDetail: signal.noticeDetail !== null,
+          text: activityNoticeText(state, signal),
+          nonce: progressNonce(signal, state.id),
+        })
       }
     }
 
