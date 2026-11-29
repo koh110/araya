@@ -663,10 +663,9 @@ test('progress monitor: 同一 run の通知は 8 通で打ち切り、log に�
     })
     assert.equal(capped.length, 1)
     assert.equal(capped[0]?.['cap'], 8)
-    assert.equal(capped[0]?.['noticeKind'], 'activity')
     assert.deepEqual(
       Object.keys(capped[0] ?? {}).sort(),
-      ['cap', 'kind', 'minIntervalMs', 'noticeKind', 'operation', 'skipped', 'type'],
+      ['cap', 'kind', 'minIntervalMs', 'operation', 'skipped', 'type'],
     )
   } finally {
     await monitor.close()
@@ -831,61 +830,73 @@ test('progress monitor: secret mask は command 内の改行をまたいだ後�
   }
 })
 
-test('progress monitor: bash 完了 notice は tool 結果を ```text fence の抜粋として出し、400 字超は … で切る', async () => {
+test('progress monitor: bash が完了しても tool 結果の本文はどの notice にも送らない', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
   const monitor = await fixture.monitorPromise
 
   try {
     await fixture.updateRoot(
       callView(
-        {
-          run: { inputs: ['main-run'] },
-          tools: [{ status: 'running', name: 'bash', callId: 'bash-out' }],
-        },
-        { id: 'bash-out', name: 'bash', arguments: { command: 'git status --short' } },
-      ),
-    )
-    await fixture.updateRoot(
-      completedCallView(
-        nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
-        { id: 'bash-out', name: 'bash', arguments: { command: 'git status --short' } },
-        { text: 'M src/a.ts\n?? docs/x.md' },
+        { run: { inputs: ['main-run'] }, tools: [{ status: 'running', name: 'bash', callId: 'bash-done' }] },
+        { id: 'bash-done', name: 'bash', arguments: { command: 'ls -1 out' } },
       ),
     )
     await new Promise((resolve) => {
       setTimeout(resolve, 0)
     })
 
-    assert.deepEqual(fixture.delivered, [
-      'コマンドを実行中\n```bash\ngit status --short\n```',
-      'コマンド完了\n```text\nM src/a.ts\n?? docs/x.md\n```',
-    ])
-
-    await fixture.updateRoot(
-      callView(
-        {
-          run: { inputs: ['main-run'] },
-          tools: [{ status: 'running', name: 'bash', callId: 'bash-long-out' }],
-        },
-        { id: 'bash-long-out', name: 'bash', arguments: { command: 'ls -1 out' } },
-      ),
-    )
+    // 完了 update（assistant entry も tool 結果も window に残る）
     await fixture.updateRoot(
       completedCallView(
         nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
-        { id: 'bash-long-out', name: 'bash', arguments: { command: 'ls -1 out' } },
-        { text: 'line\n'.repeat(100) },
+        { id: 'bash-done', name: 'bash', arguments: { command: 'ls -1 out' } },
+        { text: 'TOOL-RESULT-BODY-9e2c4d\nsecond line of output' },
       ),
     )
     await new Promise((resolve) => {
       setTimeout(resolve, 0)
     })
 
-    const body = noticeBody(fixture.delivered[3] ?? '')
-    assert.equal(body.length, 400)
-    assert.ok(body.endsWith('…'))
-    assert.ok(body.startsWith('line\nline'))
-    // 完了 notice は /araya status の snapshot を変えない
+    // assistant entry が window から消えた（tool name だけ残る）結果も出さない
+    await fixture.updateRoot(
+      completedCallView(
+        nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
+        { id: 'bash-orphan', name: 'bash' },
+        { text: 'ORPHAN-TOOL-RESULT-4a71' },
+      ),
+    )
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0)
+    })
+
+    // 失敗した tool 結果（error を返した call）も出さない
+    await fixture.updateRoot(
+      completedCallView(
+        nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
+        { id: 'bash-failed', name: 'bash', arguments: { command: 'cat missing.md' } },
+        { text: 'FAILED-TOOL-RESULT-6b18', isError: true },
+      ),
+    )
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0)
+    })
+
+    // 送出されたのは実行中 notice の command 全文だけ
+    assert.deepEqual(fixture.delivered, ['コマンドを実行中\n```bash\nls -1 out\n```'])
+    for (const marker of ['TOOL-RESULT-BODY-9e2c4d', 'ORPHAN-TOOL-RESULT-4a71', 'FAILED-TOOL-RESULT-6b18']) {
+      assert.equal(
+        fixture.delivered.filter((text) => {
+          return text.includes(marker)
+        }).length,
+        0,
+        `tool 結果の本文 ${marker} が notice に混ざった: ${fixture.delivered.join(' | ')}`,
+      )
+    }
+    assert.doesNotMatch(
+      fixture.delivered.join('\n'),
+      /コマンド完了|コマンドが失敗|```text/u,
+    )
+    // tool 結果は /araya status の snapshot を変えない
     assert.equal(monitor.snapshot().main?.operation, 'generation')
     assert.equal(monitor.snapshot().main?.detail, null)
   } finally {
@@ -893,12 +904,12 @@ test('progress monitor: bash 完了 notice は tool 結果を ```text fence の�
   }
 })
 
-test('progress monitor: bash 以外の tool 結果は完了 notice にしない', async () => {
+test('progress monitor: bash 以外の tool（read / write / edit・task・未知 tool）の結果本文も notice に送らない', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
   const monitor = await fixture.monitorPromise
 
   try {
-    // task と未知 tool（Object.prototype の key とぶつかる名前も含む）は result 本文を出さない
+    // task と未知 tool（Object.prototype の key とぶつかる名前も含む）は name・arguments・result 本文を出さない
     for (const [name, path] of [
       ['read', 'notes.md'],
       ['write', 'out.md'],
@@ -911,7 +922,7 @@ test('progress monitor: bash 以外の tool 結果は完了 notice にしない'
         completedCallView(
           nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
           { id: `${name}-1`, name, arguments: { path } },
-          { text: 'tool output body' },
+          { text: `TOOL-RESULT-BODY-${name}-3f0a` },
         ),
       )
       await new Promise((resolve) => {
@@ -925,114 +936,51 @@ test('progress monitor: bash 以外の tool 結果は完了 notice にしない'
   }
 })
 
-test('progress monitor: 空の tool 結果は fenced block を出さず、失敗した command は失敗ラベルにする', async () => {
+test('progress monitor: 実行中 notice の command は env 指定・pipe・リダイレクトを含む全文を末尾まで出す', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
   const monitor = await fixture.monitorPromise
 
   try {
-    await fixture.updateRoot(
-      completedCallView(
-        nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
-        { id: 'bash-empty', name: 'bash', arguments: { command: 'touch x' } },
-        { text: '   \n  ' },
-      ),
-    )
-    await fixture.updateRoot(
-      completedCallView(
-        nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
-        { id: 'bash-failed', name: 'bash', arguments: { command: 'cat missing.md' } },
-        { text: 'no such file', isError: true },
-      ),
-    )
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0)
-    })
+    const commands = [
+      'export HOME=/home/koh110 ls -l /home/koh110/.araya/agent/ 2>/dev/null',
+      'git -C /home/koh110/dev/araya log --oneline -3 | head -20 2>/dev/null',
+    ]
+    const details: (string | null | undefined)[] = []
+
+    for (const [index, command] of commands.entries()) {
+      await fixture.updateRoot(
+        callView(
+          {
+            run: { inputs: ['main-run'] },
+            tools: [{ status: 'running', name: 'bash', callId: `bash-${index.toString()}` }],
+          },
+          { id: `bash-${index.toString()}`, name: 'bash', arguments: { command } },
+        ),
+      )
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0)
+      })
+      details.push(monitor.snapshot().main?.detail)
+    }
 
     assert.deepEqual(fixture.delivered, [
-      'コマンド完了',
-      'コマンドが失敗\n```text\nno such file\n```',
+      'コマンドを実行中\n```bash\nexport HOME=/home/koh110 ls -l /home/koh110/.araya/agent/ 2>/dev/null\n```',
+      'コマンドを実行中\n```bash\ngit -C /home/koh110/dev/araya log --oneline -3 | head -20 2>/dev/null\n```',
+    ])
+    // 末尾の `2>/dev/null` まで落ちている
+    assert.ok((fixture.delivered[0] ?? '').endsWith('2>/dev/null\n```'), fixture.delivered[0] ?? '')
+    assert.ok((fixture.delivered[1] ?? '').endsWith('2>/dev/null\n```'), fixture.delivered[1] ?? '')
+    // `/araya status` の 1 行要約は従来どおり（最初の segment だけ）
+    assert.deepEqual(details, [
+      'export HOME=/home/koh110 ls -l /home/koh110/.araya/agent/ 2',
+      'git -C /home/koh110/dev/araya log --oneline -3',
     ])
   } finally {
     await monitor.close()
   }
 })
 
-test('progress monitor: bash 完了 notice の tool 出力は ANSI escape sequence と改行以外の制御文字を除く', async () => {
-  const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
-  const monitor = await fixture.monitorPromise
-
-  try {
-    await fixture.updateRoot(
-      completedCallView(
-        nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
-        { id: 'bash-ansi', name: 'bash', arguments: { command: 'ls --color' } },
-        { text: 'a\u001b[31mred\u001b[0m\tb\rc\n' },
-      ),
-    )
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0)
-    })
-
-    assert.deepEqual(fixture.delivered, ['コマンド完了\n```text\nared b c\n```'])
-  } finally {
-    await monitor.close()
-  }
-})
-
-test('progress monitor: assistant entry が window から消えた bash 結果も toolName で完了 notice にする', async () => {
-  const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
-  const monitor = await fixture.monitorPromise
-
-  try {
-    await fixture.updateRoot(
-      completedCallView(
-        nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
-        { id: 'bash-orphan', name: 'bash' },
-        { text: 'orphan output' },
-      ),
-    )
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0)
-    })
-
-    assert.deepEqual(fixture.delivered, ['コマンド完了\n```text\norphan output\n```'])
-  } finally {
-    await monitor.close()
-  }
-})
-
-test('progress monitor: 同じ tool 結果の完了 notice は run をまたいでも再通知しない', async () => {
-  const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
-  const monitor = await fixture.monitorPromise
-
-  const completed = completedCallView(
-    nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
-    { id: 'bash-once', name: 'bash', arguments: { command: 'echo once' } },
-    { text: 'once' },
-  )
-
-  try {
-    await fixture.updateRoot(completed)
-    await fixture.updateRoot(completed)
-    // 次の run（新しい input）でも watch window に残る同じ result は出さない
-    await fixture.updateRoot(
-      completedCallView(
-        { run: { inputs: ['main-run-2'] }, generation: { attempt: 1 } } as JsonObject,
-        { id: 'bash-once', name: 'bash', arguments: { command: 'echo once' } },
-        { text: 'once' },
-      ),
-    )
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0)
-    })
-
-    assert.deepEqual(fixture.delivered, ['コマンド完了\n```text\nonce\n```'])
-  } finally {
-    await monitor.close()
-  }
-})
-
-test('progress monitor: bash 完了 notice は per-run cap 4 で実行中 notice の cap 8 と独立する', async () => {
+test('progress monitor: tool 結果が混ざっても実行中 notice の per-run cap は 8 通で打ち切る', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
   const monitor = await fixture.monitorPromise
 
@@ -1056,7 +1004,7 @@ test('progress monitor: bash 完了 notice は per-run cap 4 で実行中 notice
         completedCallView(
           nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
           call,
-          { text: `output ${index.toString()}` },
+          { text: `tool-result-body-${index.toString()}-marker` },
         ),
       )
     }
@@ -1064,41 +1012,95 @@ test('progress monitor: bash 完了 notice は per-run cap 4 で実行中 notice
       setTimeout(resolve, 0)
     })
 
-    const activity = fixture.delivered.filter((text) => {
-      return text.startsWith('コマンドを実行中')
-    })
-    const output = fixture.delivered.filter((text) => {
-      return text.startsWith('コマンド完了')
-    })
-    assert.equal(activity.length, 8)
-    assert.equal(output.length, 4)
-    assert.deepEqual(output, [
-      'コマンド完了\n```text\noutput 0\n```',
-      'コマンド完了\n```text\noutput 1\n```',
-      'コマンド完了\n```text\noutput 2\n```',
-      'コマンド完了\n```text\noutput 3\n```',
-    ])
+    // 実行中 notice 8 通だけ。tool 結果の通知は足されない（tool_output 用の cap も必要ない）
+    assert.equal(fixture.delivered.length, 8)
+    assert.equal(
+      fixture.delivered.filter((text) => {
+        return text.startsWith('コマンドを実行中')
+      }).length,
+      8,
+    )
+    assert.equal(fixture.delivered[0], 'コマンドを実行中\n```bash\necho 0\n```')
+    assert.equal(
+      fixture.delivered.filter((text) => {
+        return text.includes('-marker')
+      }).length,
+      0,
+    )
 
     const capped = fixture.logs.filter((entry) => {
       return entry['type'] === 'discord_progress_notice_capped'
     })
-    assert.equal(capped.length, 2)
-    // 同じ run 内で tool_output の cap（4）が activity の cap（8）より先に打ち切られる
+    assert.equal(capped.length, 1)
+    assert.equal(capped[0]?.['cap'], 8)
     assert.deepEqual(
-      capped.map((entry) => {
-        return [entry['noticeKind'], entry['cap']]
-      }),
-      [
-        ['tool_output', 4],
-        ['activity', 8],
-      ],
+      Object.keys(capped[0] ?? {}).sort(),
+      ['cap', 'kind', 'minIntervalMs', 'operation', 'skipped', 'type'],
     )
-    for (const entry of capped) {
-      assert.deepEqual(
-        Object.keys(entry).sort(),
-        ['cap', 'kind', 'minIntervalMs', 'noticeKind', 'operation', 'skipped', 'type'],
-      )
-    }
+  } finally {
+    await monitor.close()
+  }
+})
+
+test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 window 内の自動進捗は 1 通にまとまる', async () => {
+  let nowMs = 1_000_000
+  const fixture = makeProgressFixture({
+    rootView: liveView({ run: { inputs: ['main-run'] } }),
+    noticeMinIntervalMs: 10_000,
+    nowMs: () => {
+      return nowMs
+    },
+  })
+  const monitor = await fixture.monitorPromise
+
+  const bashView = (callId: string, command: string) => {
+    return callView(
+      {
+        run: { inputs: ['main-run'] },
+        tools: [{ status: 'running', name: 'bash', callId }],
+      },
+      { id: callId, name: 'bash', arguments: { command } },
+    )
+  }
+  const completedView = (callId: string, command: string) => {
+    return completedCallView(
+      nextGenerationView().docs[LiveDoc.definition.kind] as JsonObject,
+      { id: callId, name: 'bash', arguments: { command } },
+      { text: `tool-result-${callId}-marker` },
+    )
+  }
+
+  try {
+    // window を開ける initial signal（t0）
+    await fixture.updateRoot(bashView('bash-0', 'echo first'))
+    nowMs += 2_000
+    // 完了 update: tool 結果が出ても notice は増えない
+    await fixture.updateRoot(completedView('bash-0', 'echo first'))
+    nowMs += 2_000
+    await fixture.updateRoot(bashView('bash-1', 'echo second'))
+    // window 内なので打ち捨てられる
+    await fixture.updateRoot(completedView('bash-1', 'echo second'))
+    nowMs += 8_000
+    // window 経過後の update: 現在の activity（bash-2）だけを出す
+    await fixture.updateRoot(bashView('bash-2', 'echo third'))
+    await fixture.updateRoot(completedView('bash-2', 'echo third'))
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0)
+    })
+
+    assert.deepEqual(fixture.delivered, [
+      'コマンドを実行中\n```bash\necho first\n```',
+      'コマンドを実行中\n```bash\necho third\n```',
+    ])
+    assert.equal(
+      fixture.delivered.filter((text) => {
+        return text.includes('-marker')
+      }).length,
+      0,
+    )
+
+    const status = monitor.snapshot()
+    assert.equal(status.main?.operation, 'generation')
   } finally {
     await monitor.close()
   }
