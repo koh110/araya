@@ -8,9 +8,22 @@ import { test } from 'vite-plus/test'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
-import { runDiscordBot, SHUTDOWN_BUDGET_TOTAL_MS } from '../src/discord/bot.ts'
+import {
+  decideChatDrainWait,
+  runDiscordBot,
+  SHUTDOWN_BUDGET_TOTAL_MS,
+  SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
+  SHUTDOWN_DRAIN_GIVE_UP_MAX_MS,
+  SHUTDOWN_WAIT_MS,
+  shutdownDrainGiveUpAfterMs,
+} from '../src/discord/bot.ts'
 import { discordUnitSections } from '../src/infrastructure/systemd.ts'
-import { CHAT_SHUTDOWN_UNPROCESSED_REPLY, CHAT_UNAVAILABLE_REPLY } from '../src/discord/chat.ts'
+import { DEFAULT_LAUNCHER_STOP_WAIT_MS } from '../src/infrastructure/child-launcher.ts'
+import {
+  CHAT_SHUTDOWN_ABANDONED_REPLY,
+  CHAT_SHUTDOWN_UNPROCESSED_REPLY,
+  CHAT_UNAVAILABLE_REPLY,
+} from '../src/discord/chat.ts'
 import { OBSOLETE_COMMAND_REPLY, routeSlashCommandInteraction } from '../src/discord/gateway.ts'
 import { newState, readDiscordBotState, writeDiscordBotState } from '../src/discord/state.ts'
 import { BOT_STARTED_TEXT, RESTART_STARTED_TEXT } from '../src/discord/restart-notice.ts'
@@ -4386,4 +4399,353 @@ test('discord bot: 実応答の send に失敗した message は answered に記
     secondStop.abort()
     await fs.rm(dataDir, { recursive: true, force: true })
   }
+})
+
+test('discord bot: 実行中の turn が give-up 基準まで続いていれば drain を待たず、置き去りを伝えて閉じる（#69）', async () => {
+  // production の discord.log で 16 回出た discord_shutdown_timeout (step=chat_drain) は、置き去りにした
+  // turn が 5,705〜60,684 s 続いていたケース。budget を延らせても終われないので、待たずに閉じる側へ寄せる
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-drain-give-up-test-')),
+  )
+  const seedCursor = snowflakeAge(300_000)
+  const stuckId = snowflakeAge(120_000)
+  const giveUpMs = 40
+  const drainMs = 4_000
+  const firstLogs: Record<string, unknown>[] = []
+  const firstReplies: string[] = []
+  const firstStop = new AbortController()
+  const secondStop = new AbortController()
+  let stuckStarted: (() => void) | undefined
+  let stuckRejected: ((error: Error) => void) | undefined
+  const stuck = new Promise<void>((resolve) => {
+    stuckStarted = resolve
+  })
+
+  writeDiscordBotState(dataDir, {
+    ...newState(),
+    unit: 'araya-discord-seed',
+    readyId: 'ready-seed',
+    lastReadyAt: '2026-11-24T00:00:00.000Z',
+    lastSeenMessageId: seedCursor,
+  })
+
+  try {
+    const firstExitCode = await runDiscordBot({
+      fetch: noticeStubFetch,
+      dataDir,
+      env: {
+        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
+        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
+        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
+        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
+        ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: String(giveUpMs),
+      },
+      stopSignal: firstStop.signal,
+      verifyUnit: false,
+      shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
+      createChatSession: async () => {
+        return {
+          describe: () => {
+            return { conversationId: 7 }
+          },
+          async submit(_content: string, requestId: string) {
+            if (requestId === stuckId) {
+              stuckStarted?.()
+
+              // 終わらない turn。session close で reject する（production は agent session の close で
+              // submit が止まる。give-up 基準を超えて置き去りにされる）
+              return await new Promise<string>((_resolve, reject) => {
+                stuckRejected = reject
+              })
+            }
+
+            return `answer ${requestId}`
+          },
+          async reset() {},
+          async close() {
+            stuckRejected?.(new Error('session closed at shutdown'))
+          },
+        }
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            void handlers.onMessage(
+              liveChatMessage(stuckId, '終わらない turn'),
+              async (content) => {
+                firstReplies.push(content)
+              },
+            )
+            await stuck
+            // give-up 基準までは待つ（production の「1 時間以上続いた turn」の縮小版）
+            await new Promise((resolve) => {
+              setTimeout(resolve, giveUpMs + 60)
+            })
+            firstStop.abort()
+          },
+          async sendText() {},
+          async registerCommands() {
+            return 2
+          },
+          async close() {},
+        }
+      },
+      log: (entry) => {
+        return firstLogs.push(entry)
+      },
+    })
+
+    assert.equal(firstExitCode, 0)
+
+    const budget = firstLogs.find((entry) => {
+      return entry.type === 'discord_shutdown_budget'
+    })
+
+    assert.ok(budget !== undefined, JSON.stringify(firstLogs))
+    assert.equal(budget.giveUpMsSource, 'env', 'env で絞った値を実効値として log に出す')
+    assert.equal(budget.drainGiveUpAfterMs, giveUpMs)
+    assert.equal(budget.drainMs, drainMs)
+
+    const skipped = firstLogs.find((entry) => {
+      return entry.type === 'discord_shutdown_drain_skipped'
+    })
+
+    assert.ok(skipped !== undefined, JSON.stringify(firstLogs))
+    assert.equal(skipped.step, 'chat_drain')
+    assert.equal(skipped.reason, 'turn_too_old')
+    assert.equal(skipped.processing, 1)
+    assert.equal(skipped.queued, 0)
+    assert.equal(skipped.budgetMs, drainMs, '待たずに捨てた budget を数字として残す')
+    assert.equal(skipped.giveUpAfterMs, giveUpMs)
+    assert.ok(Number(skipped.turnElapsedMs) >= giveUpMs, JSON.stringify(skipped))
+
+    assert.equal(
+      firstLogs.some((entry) => {
+        return entry.type === 'discord_shutdown_timeout' && entry.step === 'chat_drain'
+      }),
+      false,
+      'budget を待たないので chat_drain の timeout を出さない',
+    )
+
+    assert.ok(
+      firstReplies.includes(CHAT_SHUTDOWN_ABANDONED_REPLY),
+      `gateway を閉じる前に置き去りを伝えた ${JSON.stringify(firstReplies)}`,
+    )
+
+    const stopped = firstLogs.find((entry) => {
+      return entry.type === 'discord_stopped'
+    })
+
+    assert.ok(stopped !== undefined, JSON.stringify(firstLogs))
+    assert.ok(
+      Number(stopped.elapsedMs) < drainMs,
+      `drain budget を待たずに閉じた（elapsed ${String(stopped.elapsedMs)}）`,
+    )
+
+    // 置き去りにした turn は agent session の close で reject する。chat が「処理に失敗しました」を
+    // 重ねないこと（置き去りの案内を送った message）を bot の配線ごと確かめる
+    await new Promise((resolve) => {
+      setTimeout(resolve, 200)
+    })
+    assert.deepEqual(
+      firstReplies,
+      [CHAT_SHUTDOWN_ABANDONED_REPLY],
+      'session close で turn が失敗しても置き去りの message へ失敗返信は重ねない',
+    )
+    assert.ok(
+      firstLogs.some((entry) => {
+        return entry.type === 'discord_chat_turn_failed' && entry.messageId === stuckId
+      }),
+      JSON.stringify(firstLogs),
+    )
+
+    const unfinished = firstLogs.find((entry) => {
+      return entry.type === 'discord_shutdown_unfinished'
+    })
+
+    assert.ok(unfinished !== undefined, JSON.stringify(firstLogs))
+    assert.deepEqual(unfinished.messageIds, [stuckId])
+
+    const stateAfterFirst = readDiscordBotState(dataDir)
+
+    assert.ok(stateAfterFirst !== null)
+    assert.equal(stateAfterFirst.lastSeenMessageId, seedCursor, 'cursor は置き去りの message を越えない')
+    assert.deepEqual(stateAfterFirst.unfinishedMessageIds, [stuckId])
+    assert.deepEqual(
+      stateAfterFirst.answeredMessageIds,
+      [],
+      '置き去りの案内を実応答として answered に記録しない（backfill の取り直しが消えない）',
+    )
+
+    const secondLogs: Record<string, unknown>[] = []
+    const submits: { content: string; requestId: string }[] = []
+
+    const secondExitCode = await runDiscordBot({
+      fetch: noticeStubFetch,
+      dataDir,
+      env: {
+        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
+        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
+        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
+        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
+      },
+      stopSignal: secondStop.signal,
+      verifyUnit: false,
+      createChatSession: async () => {
+        return {
+          describe: () => {
+            return { conversationId: 7 }
+          },
+          async submit(content: string, requestId: string) {
+            submits.push({ content, requestId })
+
+            return `取り直しました ${requestId}`
+          },
+          async reset() {},
+          async close() {},
+        }
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            await new Promise((resolve) => {
+              setTimeout(resolve, 300)
+            })
+            secondStop.abort()
+          },
+          async sendText() {},
+          async registerCommands() {
+            return 2
+          },
+          async fetchRecentMessages() {
+            return [liveChatMessage(stuckId, '終わらない turn')]
+          },
+          async close() {},
+        }
+      },
+      log: (entry) => {
+        return secondLogs.push(entry)
+      },
+    })
+
+    assert.equal(secondExitCode, 0)
+    assert.deepEqual(
+      submits.map((entry) => entry.requestId),
+      [stuckId],
+      '置き去りを伝えた message でも restart 後の backfill は同じ id から取り直す',
+    )
+    assert.ok(
+      secondLogs.some((entry) => {
+        return entry.type === 'discord_backfill' && entry.handled === 1
+      }),
+      JSON.stringify(secondLogs),
+    )
+  } finally {
+    firstStop.abort()
+    secondStop.abort()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('discord bot: drain の give-up 判定は実行中 turn の経過だけ。env は default を越えられず不正値は default', () => {
+  assert.deepEqual(
+    decideChatDrainWait({ queued: 0, processing: 0, elapsedMs: null }, SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS),
+    { wait: true, reason: 'no_turn' },
+  )
+  assert.deepEqual(
+    decideChatDrainWait({ queued: 2, processing: 0, elapsedMs: null }, SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS),
+    { wait: true, reason: 'no_turn' },
+    'queue 打ち切りの案内送信は待つ',
+  )
+  assert.deepEqual(
+    decideChatDrainWait({ queued: 0, processing: 1, elapsedMs: 40 }, SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS),
+    { wait: true, reason: 'turn_within_give_up' },
+  )
+  assert.deepEqual(
+    decideChatDrainWait(
+      { queued: 0, processing: 1, elapsedMs: SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS },
+      SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
+    ),
+    { wait: true, reason: 'turn_within_give_up' },
+    '境界ちょうどは待つ',
+  )
+
+  // production で置き去りにした turn の経過（2026-11-24〜11-29 の discord_shutdown_unfinished の message id から
+  // 復元した 14 件）は全て give-up 側
+  for (const elapsedSec of [5_705, 5_738, 5_753, 6_069, 6_471, 11_381, 40_745, 60_684]) {
+    assert.deepEqual(
+      decideChatDrainWait(
+        { queued: 0, processing: 1, elapsedMs: elapsedSec * 1_000 },
+        SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
+      ),
+      { wait: false, reason: 'turn_too_old' },
+      `経過 ${String(elapsedSec)} s の turn を待っても救えない`,
+    )
+  }
+
+  assert.deepEqual(shutdownDrainGiveUpAfterMs({}), {
+    giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
+    source: 'default',
+  })
+  assert.deepEqual(shutdownDrainGiveUpAfterMs({ ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: '' }), {
+    giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
+    source: 'default',
+  })
+  assert.deepEqual(shutdownDrainGiveUpAfterMs({ ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: '5000' }), {
+    giveUpAfterMs: 5_000,
+    source: 'env',
+  })
+  assert.deepEqual(
+    shutdownDrainGiveUpAfterMs({ ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: '0' }),
+    { giveUpAfterMs: 0, source: 'env' },
+    '0 は「実行中の turn は常に置き去りにして resume に任せる」',
+  )
+  assert.deepEqual(shutdownDrainGiveUpAfterMs({ ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: '999999999' }), {
+    giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_MAX_MS,
+    source: 'env_clamped',
+  })
+  assert.deepEqual(shutdownDrainGiveUpAfterMs({ ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: 'abc' }), {
+    giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
+    source: 'env_invalid',
+  })
+  assert.deepEqual(shutdownDrainGiveUpAfterMs({ ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: '-1' }), {
+    giveUpAfterMs: SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
+    source: 'env_invalid',
+  })
+})
+
+test('discord bot: shutdown budget total は drain と置き去り notice の max（launcher の stop wait と unit を越えない）', () => {
+  const total =
+    SHUTDOWN_WAIT_MS.hootMs +
+    Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
+    SHUTDOWN_WAIT_MS.gatewayMs +
+    SHUTDOWN_WAIT_MS.sessionMs
+
+  assert.equal(SHUTDOWN_BUDGET_TOTAL_MS, total, '待つ / 待たない は同時には走らないので合計しない')
+  assert.ok(
+    SHUTDOWN_BUDGET_TOTAL_MS < DEFAULT_LAUNCHER_STOP_WAIT_MS,
+    `bot の shutdown ${String(SHUTDOWN_BUDGET_TOTAL_MS)} ms が launcher の待ち ${String(DEFAULT_LAUNCHER_STOP_WAIT_MS)} ms 内`,
+  )
+  const sections = discordUnitSections({
+    authMode: 'env-file',
+    dataDir: '/tmp/araya-shutdown-give-up-invariant',
+    nodePath: '/usr/bin/node',
+    botEntrypoint: '/usr/bin/node',
+    envFilePath: '/tmp/araya-shutdown-give-up-invariant/.env',
+    environment: [],
+  })
+  const timeoutStopSec = Number(
+    sections.service.find(([name]) => {
+      return name === 'TimeoutStopSec'
+    })?.[1] ?? '0',
+  )
+
+  assert.ok(
+    SHUTDOWN_BUDGET_TOTAL_MS <= timeoutStopSec * 1_000,
+    `bot の shutdown ${String(SHUTDOWN_BUDGET_TOTAL_MS)} ms が unit の TimeoutStopSec ${String(timeoutStopSec)} s 内`,
+  )
 })

@@ -70,6 +70,9 @@ export const DISCORD_BOT_RUNTIME_ENVIRONMENT_NAMES = [
   'XDG_CONFIG_HOME',
   'GH_CONFIG_DIR',
   'GH_HOST',
+  // #69: drain の置き去り基準。unit の Environment= は discord install が ARAYA_DISCORD_* を書かない設計なので、
+  // `systemctl edit --user <unit>` の drop-in で渡す。値は bot 側で clamp する（bot.ts の shutdownDrainGiveUpAfterMs）
+  'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS',
 ] as const
 
 export function discordRuntimeEnvironment(sourceEnv: Readonly<Record<string, string | undefined>>) {

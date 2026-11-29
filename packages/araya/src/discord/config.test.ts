@@ -5,9 +5,11 @@ import path from 'node:path'
 import { test } from 'vite-plus/test'
 
 import {
+  DISCORD_BOT_RUNTIME_ENVIRONMENT_NAMES,
   DISCORD_CONFIG_KEYS,
   MAX_DISCORD_ENV_FILE_BYTES,
   createDiscordEnvFile,
+  discordBotEnvironment,
   discordEnvFilePath,
   loadDiscordConfig,
   parseDiscordEnvFile,
@@ -377,4 +379,32 @@ test('discord-config: file がある場合は解決済み環境変数を優先�
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
+})
+
+test('discord-config: bot process へ渡す runtime env は allowlist だけ。#69 の drain 基準はここで渡る', () => {
+  const env = discordBotEnvironment(
+    {
+      botToken: BOT_TOKEN,
+      applicationId: APPLICATION_ID,
+      guildId: GUILD_ID,
+      channelId: CHANNEL_ID,
+      allowedUserIds: [USER_ID_A],
+    },
+    {
+      HOME: '/home/synthetic',
+      PATH: '/usr/bin',
+      ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: '15000',
+      ARAYA_DATA_DIR: '/home/synthetic/.araya',
+      OP_SERVICE_ACCOUNT_TOKEN: 'ops_synthetic_secret',
+    },
+  )
+
+  assert.ok(
+    DISCORD_BOT_RUNTIME_ENVIRONMENT_NAMES.includes('ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS'),
+    'unit の drop-in で足した drain 基準は runner の allowlist を通らなければ bot に届かない',
+  )
+  assert.equal(env.ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS, '15000')
+  assert.equal(env.HOME, '/home/synthetic')
+  assert.equal(env.ARAYA_DATA_DIR, undefined, 'allowlist 外は runner が別途渡す')
+  assert.equal(env.OP_SERVICE_ACCOUNT_TOKEN, undefined, 'secret は bot child へ渡さない')
 })

@@ -6,6 +6,8 @@ import { join } from 'node:path'
 
 import {
   createDiscordChatHandler,
+  CHAT_SHUTDOWN_ABANDONED_REPLY,
+  CHAT_SHUTDOWN_UNPROCESSED_REPLY,
   CHAT_STALL_WARN_MS,
   discordChatReplyNonce,
   isDiscordChatMessageAllowed,
@@ -1519,5 +1521,130 @@ test('discord chat: 実行中の turn が CHAT_STALL_WARN_MS を超えたら dis
       return entry.type === 'discord_chat_stalled'
     }).length,
     1,
+  )
+})
+
+test('discord chat: abandon は実行中の turn を待たずに置き去りを伝え、後で reject した turn の失敗返信を重ねない', async () => {
+  let rejectTurn: ((error: Error) => void) | undefined
+  const turnResult = new Promise<string>((_resolve, reject) => {
+    rejectTurn = reject
+  })
+  const logs: Record<string, unknown>[] = []
+  const replies: { content: string; nonce: string }[] = []
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor([]),
+    session: {
+      submit: async () => {
+        return await turnResult
+      },
+      reset: async () => {},
+    },
+    log: (entry) => {
+      logs.push(entry)
+    },
+  })
+
+  const turn = handler.handle(
+    { ...message, messageId: '92345678901234630', content: '時間のかかる作業' },
+    async (content, nonce) => {
+      replies.push({ content, nonce })
+    },
+  )
+  // submit が始まるまで待つ（= 会話実行中）
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20)
+  })
+
+  handler.stopAccepting()
+  await handler.abandon()
+
+  assert.equal(replies.length, 1, '実行中の turn を待たずに置き去りを伝えられる（#69 の drain 待ちを避ける）')
+  assert.equal(replies[0]?.content, CHAT_SHUTDOWN_ABANDONED_REPLY)
+  assert.ok((replies[0]?.nonce ?? '').startsWith('araya-'), 'reply と同じ nonce 形式で gateway の再送抑制が効く')
+  assert.notEqual(
+    replies[0]?.nonce,
+    discordChatReplyNonce('92345678901234630', 0),
+    'answer の nonce と別。同じなら Discord の enforce_nonce が再起動後の answer を落とす',
+  )
+
+  rejectTurn?.(new Error('session closed during shutdown'))
+  await turn
+
+  assert.deepEqual(
+    replies.map((entry) => {
+      return entry.content
+    }),
+    [CHAT_SHUTDOWN_ABANDONED_REPLY],
+    '置き去りを伝えた message へ「内容を短くして再度お試しください」を重ねない',
+  )
+  assert.ok(
+    logs.some((entry) => {
+      return entry.type === 'discord_chat_turn_failed' && entry.messageId === '92345678901234630'
+    }),
+    JSON.stringify(logs),
+  )
+})
+
+test('discord chat: abandon は stopAccepting が決めた未処理の案内も待ってから返る（queue 側を黙らせない）', async () => {
+  let rejectTurn: ((error: Error) => void) | undefined
+  const turnResult = new Promise<string>((_resolve, reject) => {
+    rejectTurn = reject
+  })
+  const logs: Record<string, unknown>[] = []
+  const replies: string[] = []
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor([]),
+    session: {
+      submit: async () => {
+        return await turnResult
+      },
+      reset: async () => {},
+    },
+    log: (entry) => {
+      logs.push(entry)
+    },
+  })
+
+  const runningTurn = handler.handle(
+    { ...message, messageId: '92345678901234631', content: '実行中の作業' },
+    async (content) => {
+      replies.push(content)
+    },
+  )
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20)
+  })
+  // tail の後ろで待つ message（stopAccepting で未処理のまま打ち切られる）
+  const queuedTurn = handler.handle(
+    { ...message, messageId: '92345678901234632', content: '番兵の message' },
+    async (content) => {
+      replies.push(content)
+    },
+  )
+
+  handler.stopAccepting()
+  await handler.abandon()
+
+  assert.equal(replies.length, 2, '実行中の turn の置き去りと、打ち切った queue の案内をどちらも送る')
+  assert.ok(
+    replies.includes(CHAT_SHUTDOWN_ABANDONED_REPLY) && replies.includes(CHAT_SHUTDOWN_UNPROCESSED_REPLY),
+    JSON.stringify(replies),
+  )
+  rejectTurn?.(new Error('session closed during shutdown'))
+  await runningTurn
+  await queuedTurn
+
+  assert.equal(replies.length, 2, 'turn が片付いても置き去りの message へ返信を重ねない')
+  assert.ok(
+    logs.some((entry) => {
+      return entry.type === 'discord_chat_queued_cancelled' && entry.messageId === '92345678901234632'
+    }),
+    JSON.stringify(logs),
   )
 })

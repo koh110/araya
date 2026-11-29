@@ -469,6 +469,13 @@ const CHAT_ERROR_REPLY = '会話の処理に失敗しました。内容を短く
 // cursor を進めていないので、restart 後の backfill が同じ message を取り直します（at-least-once）
 export const CHAT_SHUTDOWN_UNPROCESSED_REPLY =
   '再起動のためこの message は今処理できませんでした。再起動後に自動的に読み直します。'
+// drain を待たずに置き去りにした turn へ送る 1 文。実行中だった作業は durable resume が later に続けるので、
+// 人間に「打ち直し」を要求しない（#36 の打ち直し対策と同じ方向。#69）
+export const CHAT_SHUTDOWN_ABANDONED_REPLY =
+  '再起動のため、実行中だったこの message の処理を中断しました。続きは再起動後に自動的に読み直して続けます。打ち直さないでください。'
+// 置き去り notice の nonce key に足す suffix。answer の nonce（messageId + chunk index）と同じになると、
+// Discord の enforce_nonce が「過去数分の同じ author + nonce」で再起動後に届くはずの answer を落とす（#69）
+export const CHAT_SHUTDOWN_ABANDONED_NONCE_SUFFIX = ':abandoned'
 
 function errorName(error: unknown) {
   return error instanceof Error ? error.name : 'unknown'
@@ -486,6 +493,12 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   // 実行中の turn が始まり、まだ終わっていない message id（stall log・status 表示共用）
   let processingMessageId: string | null = null
   let processingStartedAtMs: number | null = null
+  // 実行中の human turn の reply。shutdown が drain を待たずに閉じると決めたとき、gateway がまだ生きているうちに
+  // 「中断した」を送るために保持する（#69。inject の requestId は Discord の message ではないので送らない）
+  let processingReply: { messageId: string; reply: DiscordChatReply } | null = null
+  // 置き去りを伝えた message id。後で turn が reject したときの「処理に失敗しました」を重ねないための記録
+  // （state には書かない。取り直しの条件は unfinishedMessageIds と cursor のままにする）
+  const abandonedNoticeMessageIds = new Set<string>()
   // 停滞 log は turn ごとに 1 回だけ（5 秒おきの tick で log を埋めない）
   let stallLogged = false
   const nowMs = deps.nowMs ?? ((): number => Date.now())
@@ -539,13 +552,20 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     })
   }
 
-  async function sendText(reply: DiscordChatReply, messageId: string, content: string) {
+  async function sendText(
+    reply: DiscordChatReply,
+    messageId: string,
+    content: string,
+    // nonce を決める key。既定は messageId（answer の nonce は messageId から決まる）。shutdown の置き去り notice
+    // だけ別の key を渡す（下の CHAT_SHUTDOWN_ABANDONED_NONCE_SUFFIX）
+    nonceKey: string = messageId,
+  ) {
     const redacted = deps.redactor.redact(content)
     const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(redacted)
 
     for (let index = 0; index < chunks.length; index += 1) {
       try {
-        await reply(chunks[index] ?? '', discordChatReplyNonce(messageId, index))
+        await reply(chunks[index] ?? '', discordChatReplyNonce(nonceKey, index))
       } catch (error) {
         deps.log({ type: 'discord_chat_reply_failed', messageId, errorName: errorName(error) })
 
@@ -592,6 +612,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     processing += 1
     processingMessageId = message.messageId
     processingStartedAtMs = nowMs()
+    processingReply = { messageId: message.messageId, reply }
     stallLogged = false
 
     try {
@@ -602,9 +623,18 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       await send(message, reply, answer === '' ? '応答を生成できませんでした。' : answer)
     } catch (error) {
       deps.log({ type: 'discord_chat_turn_failed', messageId: message.messageId, errorName: errorName(error) })
-      await send(message, reply, CHAT_ERROR_REPLY)
+
+      // shutdown で「中断した」をすでに伝えた message へ失敗返信は重ねない。
+      // 「内容を短くして再度お試しください」は、再起動後に読み直す message への打ち直し指示になってしまう（#69）
+      if (!abandonedNoticeMessageIds.has(message.messageId)) {
+        await send(message, reply, CHAT_ERROR_REPLY)
+      }
     } finally {
       processing -= 1
+
+      if (processingReply !== null && processingReply.messageId === message.messageId) {
+        processingReply = null
+      }
 
       if (processing === 0) {
         processingMessageId = null
@@ -863,6 +893,32 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     },
     drain: async () => {
       await tail
+
+      for (const notice of shutdownNotices) {
+        await notice.catch(() => undefined)
+      }
+    },
+    // drain を待たずに閉じると決めたときの interrupt（#69）。実行中の turn は待たず、gateway がまだ生きている
+    // うちに「中断して、再起動後に読み直す」を送る。turn の answer は durable resume が later に送るので、
+    // ここでの nonce は置き去り notice 専用（answer の nonce と衝突させない）
+    abandon: async () => {
+      const turn = processingReply
+
+      if (
+        turn !== null &&
+        processingMessageId === turn.messageId &&
+        !abandonedNoticeMessageIds.has(turn.messageId)
+      ) {
+        abandonedNoticeMessageIds.add(turn.messageId)
+        shutdownNotices.push(
+          sendText(
+            turn.reply,
+            turn.messageId,
+            CHAT_SHUTDOWN_ABANDONED_REPLY,
+            `${turn.messageId}${CHAT_SHUTDOWN_ABANDONED_NONCE_SUFFIX}`,
+          )
+        )
+      }
 
       for (const notice of shutdownNotices) {
         await notice.catch(() => undefined)
