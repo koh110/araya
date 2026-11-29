@@ -838,7 +838,14 @@ export async function openArayaAgentHost(
       harness: activeHarness,
       root,
       context: input.context,
-      deliverProgress: input.deliverProgress,
+      // progress message は実行中の tool の要約を載せる。durable transcript と同じ redactor を通して
+      // 設定 secret の値が channel に出ることを防ぐ
+      deliverProgress:
+        input.deliverProgress === undefined
+          ? undefined
+          : async (text: string, nonce: string) => {
+              await input.deliverProgress?.(input.redactor.redact(text), nonce)
+            },
       log: input.log,
     })
     activeHarness.resume()

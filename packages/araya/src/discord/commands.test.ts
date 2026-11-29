@@ -356,6 +356,7 @@ test('Discord control command: /araya status は現在の処理と background ta
       progress: {
         main: {
           operation: 'bash' as const,
+          detail: 'git status --short',
           phaseStartedAtMs: nowMs - 12_000,
           phaseStartedAtIsEstimated: true,
         },
@@ -363,6 +364,7 @@ test('Discord control command: /araya status は現在の処理と background ta
           {
             name: 'worker-1',
             operation: 'edit' as const,
+            detail: 'packages/araya/src/discord/chat.ts',
             phaseStartedAtMs: nowMs - 7_000,
             phaseStartedAtIsEstimated: true,
             requestStartedAtMs: nowMs - 45_000,
@@ -391,9 +393,12 @@ test('Discord control command: /araya status は現在の処理と background ta
       context,
     )
 
-    assert.match(context.sends[0] ?? '', /現在の処理: コマンドを実行中/u)
+    assert.match(context.sends[0] ?? '', /現在の処理: コマンドを実行中: git status --short（/u)
     assert.match(context.sends[0] ?? '', /この工程 少なくとも12秒（観測時点から）/u)
-    assert.match(context.sends[0] ?? '', /task\[worker-1\].*ファイルを編集中/u)
+    assert.match(
+      context.sends[0] ?? '',
+      /task\[worker-1\].*ファイルを編集中: packages\/araya\/src\/discord\/chat\.ts/u,
+    )
     assert.match(context.sends[0] ?? '', /この工程 少なくとも7秒（観測時点から）/u)
     assert.match(context.sends[0] ?? '', /依頼から 45秒/u)
     assert.doesNotMatch(context.sends[0] ?? '', /private-command|secret-output/u)

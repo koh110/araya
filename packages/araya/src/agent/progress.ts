@@ -28,6 +28,8 @@ export type ProgressOperation =
 
 export type ProgressActivity = {
   operation: ProgressOperation
+  /** 実行中の tool の 1 行要約（bash の command / file tool の path）。secret と tool 出力は含まない */
+  detail?: string | null
   phaseStartedAtMs: number | null
   phaseStartedAtIsEstimated: boolean
   requestStartedAtMs?: number | null
@@ -68,10 +70,20 @@ export const PROGRESS_OPERATION_LABELS: Record<ProgressOperation, string> = {
   other: 'その他の処理中',
 }
 
+type ToolSignal = {
+  operation: ProgressOperation
+  runKey: string
+  eventKey: string
+  callId: string | undefined
+  /** nested call の slot は arguments を持つ。model が issued した call の引数は assistant entry 側にある */
+  slotArguments: Record<string, unknown> | undefined
+}
+
 type LiveSignal = {
   operation: ProgressOperation
   runKey: string
   eventKey: string
+  detail: string | null
 }
 
 type TrackedActivity = ProgressActivity & {
@@ -85,6 +97,9 @@ type TrackedConversation = {
   notifyInitial: boolean
   current: TrackedActivity | null
   lastNotifiedOperation: ProgressOperation | null
+  lastNotifiedEventKey: string | null
+  notifiedCount: number
+  noticeCapLogged: boolean
 }
 
 type ChildMetadata = {
@@ -144,6 +159,107 @@ function fieldKey(object: ReturnType<typeof asObject>, key: string) {
   return undefined
 }
 
+const PROGRESS_DETAIL_MAX_CHARS = 120
+const PROGRESS_NOTICE_CAP_PER_RUN = 20
+const PROGRESS_DETAIL_OPERATIONS = new Set<ProgressOperation>(['read', 'write', 'edit', 'bash'])
+const PROGRESS_SECRET_PATTERN =
+  /op:\/\/|ov2\.[A-Za-z0-9+/=_-]{4,}|ghp_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{4,}|xox[baprs]-|sk-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|PRIVATE KEY|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/u
+
+function flattenDetail(value: string) {
+  return value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim()
+}
+
+function maskedToken(token: string) {
+  if (PROGRESS_SECRET_PATTERN.test(token)) {
+    return '[secret]'
+  }
+
+  // 区切り文字を含まない長い opaque token は credential の形なので伏せる。path 引数はここに掛からない
+  if (
+    !token.includes('/') &&
+    !token.includes('.') &&
+    token.length >= 32 &&
+    /^[A-Za-z0-9_-]+$/u.test(token)
+  ) {
+    return '[secret]'
+  }
+
+  return token
+}
+
+function truncateDetail(value: string) {
+  const flat = flattenDetail(value)
+
+  if (flat.length === 0) {
+    return null
+  }
+
+  const safe = flat
+    .split(' ')
+    .map(maskedToken)
+    .join(' ')
+
+  if (safe.length <= PROGRESS_DETAIL_MAX_CHARS) {
+    return safe
+  }
+
+  return `${safe.slice(0, PROGRESS_DETAIL_MAX_CHARS - 1).trimEnd()}…`
+}
+
+function commandDetailOf(command: string) {
+  // 後続の pipe・連結・リダイレクト・command 置換は output の形や別の引数を拾うので、最初の segment だけ表示する
+  const firstSegment = command.split(/\|\||&&|;|\||>>|\$\(|>|<</u)[0] ?? ''
+
+  return truncateDetail(firstSegment)
+}
+
+function progressDetailOf(operation: ProgressOperation, args: Record<string, unknown> | undefined) {
+  if (args === undefined) {
+    return null
+  }
+
+  if (operation === 'bash') {
+    const command = args['command']
+
+    return typeof command === 'string' ? commandDetailOf(command) : null
+  }
+
+  if (operation === 'read' || operation === 'write' || operation === 'edit') {
+    const path = args['path']
+
+    return typeof path === 'string' ? truncateDetail(path) : null
+  }
+
+  // task と未知 tool は名前も引数も出さない
+  return null
+}
+
+function toolArgumentsOf(view: ConversationView, callId: string) {
+  for (let index = view.entries.length - 1; index >= 0; index -= 1) {
+    const messages = view.entries[index]?.model
+
+    if (messages === undefined) {
+      continue
+    }
+
+    for (const message of messages) {
+      if (message.role !== 'assistant') {
+        continue
+      }
+
+      for (const item of message.content) {
+        if (item.type !== 'toolCall' || item.id !== callId) {
+          continue
+        }
+
+        return item.arguments
+      }
+    }
+  }
+
+  return undefined
+}
+
 function operationForTool(name: string) {
   if (name === 'read') {
     return 'read' satisfies ProgressOperation
@@ -192,10 +308,29 @@ function toolSignal(
       operation: wantedStatus === 'running' ? operationForTool(name) : 'waiting',
       runKey,
       eventKey: `tool:${fieldString(slot, 'callId') ?? index.toString()}`,
-    } satisfies LiveSignal
+      callId: fieldString(slot, 'callId'),
+      slotArguments: asObject(slot.arguments),
+    } satisfies ToolSignal
   }
 
   return undefined
+}
+
+function withDetail(signal: ToolSignal, view: ConversationView) {
+  const args:
+    | Record<string, unknown>
+    | undefined =
+    signal.slotArguments ??
+    (signal.callId === undefined ? undefined : toolArgumentsOf(view, signal.callId))
+
+  return {
+    operation: signal.operation,
+    runKey: signal.runKey,
+    eventKey: signal.eventKey,
+    detail: PROGRESS_DETAIL_OPERATIONS.has(signal.operation)
+      ? progressDetailOf(signal.operation, args)
+      : null,
+  } satisfies LiveSignal
 }
 
 function liveSignal(view: ConversationView, conversationId: ConversationId) {
@@ -222,19 +357,20 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
       operation: 'compaction',
       runKey,
       eventKey: `compaction:${fieldKey(asObject(compactions[0]), 'taskId') ?? 'active'}`,
+      detail: null,
     } satisfies LiveSignal
   }
 
   const nestedTool = toolSignal(live.nestedTools, runKey, 'running')
 
   if (nestedTool !== undefined) {
-    return nestedTool
+    return withDetail(nestedTool, view)
   }
 
   const runningTool = toolSignal(live.tools, runKey, 'running')
 
   if (runningTool !== undefined) {
-    return runningTool
+    return withDetail(runningTool, view)
   }
 
   const generation = asObject(live.generation)
@@ -244,6 +380,7 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
       operation: 'generation',
       runKey,
       eventKey: `generation:${fieldKey(generation, 'attempt') ?? 'active'}`,
+      detail: null,
     } satisfies LiveSignal
   }
 
@@ -251,10 +388,15 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
     toolSignal(live.nestedTools, runKey, 'pending') ?? toolSignal(live.tools, runKey, 'pending')
 
   if (pendingTool !== undefined) {
-    return { ...pendingTool, operation: 'waiting' } satisfies LiveSignal
+    return withDetail({ ...pendingTool, operation: 'waiting' }, view) satisfies LiveSignal
   }
 
-  return { operation: 'preparing', runKey, eventKey: `preparing:${runKey}` } satisfies LiveSignal
+  return {
+    operation: 'preparing',
+    runKey,
+    eventKey: `preparing:${runKey}`,
+    detail: null,
+  } satisfies LiveSignal
 }
 
 function progressNonce(signal: LiveSignal, conversationId: ConversationId) {
@@ -291,7 +433,16 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
   const deliveryTails = new Map<ConversationId, Promise<void>>()
 
   function createTracker(id: ConversationId, kind: 'main' | 'child', notifyInitial: boolean) {
-    return { id, kind, notifyInitial, current: null, lastNotifiedOperation: null }
+    return {
+      id,
+      kind,
+      notifyInitial,
+      current: null,
+      lastNotifiedOperation: null,
+      lastNotifiedEventKey: null,
+      notifiedCount: 0,
+      noticeCapLogged: false,
+    }
   }
 
   function notify(state: TrackedConversation, signal: LiveSignal) {
@@ -301,11 +452,22 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       return
     }
 
-    const content = `${state.kind === 'child' ? 'background task: ' : ''}${PROGRESS_OPERATION_LABELS[signal.operation]}`
+    const label = PROGRESS_OPERATION_LABELS[signal.operation]
+    const content = `${state.kind === 'child' ? 'background task: ' : ''}${
+      signal.detail === null ? label : `${label}: ${signal.detail}`
+    }`
     const nonce = progressNonce(signal, state.id)
     const delivery = (deliveryTails.get(state.id) ?? Promise.resolve())
       .then(async () => {
         await deliver(content, nonce)
+
+        // 送出成功を実測できるようにする（text・command・path は log に残さない）
+        safeLog(input.log, {
+          type: 'discord_progress_delivered',
+          operation: signal.operation,
+          kind: state.kind,
+          hasDetail: signal.detail !== null,
+        })
       })
       .catch(() => {
         safeLog(input.log, {
@@ -331,6 +493,9 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
     if (signal === null) {
       state.current = null
       state.lastNotifiedOperation = null
+      state.lastNotifiedEventKey = null
+      state.notifiedCount = 0
+      state.noticeCapLogged = false
       state.notifyInitial = false
 
       return
@@ -341,6 +506,9 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
 
     if (previous === null || previous.runKey !== signal.runKey) {
       state.lastNotifiedOperation = null
+      state.lastNotifiedEventKey = null
+      state.notifiedCount = 0
+      state.noticeCapLogged = false
     }
 
     state.current = {
@@ -356,17 +524,34 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
 
     if (suppressInitial) {
       state.lastNotifiedOperation = signal.operation
+      state.lastNotifiedEventKey = signal.eventKey
     }
+
+    const changed =
+      signal.operation !== state.lastNotifiedOperation || signal.eventKey !== state.lastNotifiedEventKey
 
     if (
       !suppressInitial &&
       signal.operation !== 'waiting' &&
       signal.operation !== 'preparing' &&
       signal.operation !== 'generation' &&
-      signal.operation !== state.lastNotifiedOperation
+      changed
     ) {
-      state.lastNotifiedOperation = signal.operation
-      notify(state, signal)
+      // 実行中の command / path を call 単位で出す。同一 run 内の通知数は上限で抑える
+      if (state.notifiedCount < PROGRESS_NOTICE_CAP_PER_RUN) {
+        state.lastNotifiedOperation = signal.operation
+        state.lastNotifiedEventKey = signal.eventKey
+        state.notifiedCount += 1
+        notify(state, signal)
+      } else if (!state.noticeCapLogged) {
+        state.noticeCapLogged = true
+        safeLog(input.log, {
+          type: 'discord_progress_notice_capped',
+          operation: signal.operation,
+          kind: state.kind,
+          cap: PROGRESS_NOTICE_CAP_PER_RUN,
+        })
+      }
     }
 
     state.notifyInitial = false
@@ -432,7 +617,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       return
     }
 
-    const watch = await conversation.watch(input.context, { min: 1, max: 1 })
+    const watch = await conversation.watch(input.context, { min: 1, max: 8 })
 
     if (closed || childMetadata.get(id) === undefined || !activeChildIds.has(id)) {
       await watch.stop()
@@ -553,7 +738,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
   }
 
   try {
-    mainWatch = await input.root.watch(input.context, { min: 1, max: 1 })
+    mainWatch = await input.root.watch(input.context, { min: 1, max: 8 })
     applyView(main, mainWatch.value, true)
     mainWatch.start(async (call) => {
       if (closed || call.kind !== 'value') {
@@ -612,6 +797,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
         children.push({
           name: metadata.name,
           operation: activity?.operation ?? 'preparing',
+          detail: activity?.detail ?? null,
           phaseStartedAtMs: activity?.phaseStartedAtMs ?? null,
           phaseStartedAtIsEstimated: activity?.phaseStartedAtIsEstimated ?? false,
           requestStartedAtMs: metadata.requestStartedAtMs,
@@ -636,6 +822,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
             ? null
             : {
                 operation: currentMain.operation,
+                detail: currentMain.detail ?? null,
                 phaseStartedAtMs: currentMain.phaseStartedAtMs,
                 phaseStartedAtIsEstimated: currentMain.phaseStartedAtIsEstimated,
               },
