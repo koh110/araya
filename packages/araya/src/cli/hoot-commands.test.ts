@@ -1653,3 +1653,231 @@ test('hoot cli evidence: state file を作らない・書き換えない（read-
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
+
+// ---- goal purge（Issue #72: retire の 2 段目。key を明示した削除だけ）----
+
+test('hoot cli goal purge: retired の goal だけを state から除ける（active / paused は拒否、--key 必須、purge 後は goal 0 件でも list・status・evidence・history が rc 0）', async () => {
+  const fixture = await makeHootCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      goals: [
+        { ...EVIDENCE_GOAL, objective: 'purge 前だけ見える目的の text' },
+        {
+          ...EVIDENCE_GOAL,
+          key: 'retired-goal',
+          objective: 'retired goal の目的の text',
+          status: 'retired',
+        },
+      ],
+    })
+
+    // active は purge できない（retire が必要）
+    const activeRejected = await fixture.run(['goal', 'purge', '--key', 'araya-quality'])
+    assert.equal(activeRejected.ok, false)
+    assert.match(activeRejected.message, /hoot_goal_not_retired: goal araya-quality は status active です/u)
+    assert.match(activeRejected.message, /araya hoot goal retire --key araya-quality/u)
+    // paused も拒否（retire していない goal は消せない）
+    assert.equal((await fixture.run(['goal', 'pause', '--key', 'araya-quality'])).ok, true)
+    const pausedRejected = await fixture.run(['goal', 'purge', '--key', 'araya-quality'])
+    assert.equal(pausedRejected.ok, false)
+    assert.match(pausedRejected.message, /hoot_goal_not_retired: goal araya-quality は status paused です/u)
+    // 無い key
+    const missing = await fixture.run(['goal', 'purge', '--key', 'no-such-goal'])
+    assert.equal(missing.ok, false)
+    assert.match(missing.message, /hoot_goal_not_found: goal key no-such-goal がありません/u)
+    // key は --key でだけ受け取る（positional key は使わない）
+    const missingFlag = await fixture.run(['goal', 'purge'])
+    assert.equal(missingFlag.ok, false)
+    assert.match(missingFlag.message, /hoot_invalid_argument: --key が必要です（araya hoot goal purge --key <key>/u)
+    const positional = await fixture.run(['goal', 'purge', 'retired-goal'])
+    assert.equal(positional.ok, false)
+    assert.match(positional.message, /hoot_invalid_argument: --key が必要です/u)
+    // 未知の goal subcommand の案内に purge が出る
+    const unknown = await fixture.run(['goal', 'delete'])
+    assert.equal(unknown.ok, false)
+    assert.match(
+      unknown.message,
+      /goal の subcommand は list \/ add \/ update \/ pause \/ resume \/ retire \/ purge/u,
+    )
+    // 拒否した側は state を変えない
+    assert.equal((await readHootState(fixture.dataDir)).goals.length, 2)
+
+    // purge は retired だけ。out は goal key と件数（objective などの text は出さない）
+    const purged = await fixture.run(['goal', 'purge', '--key', 'retired-goal'])
+    assert.equal(purged.ok, true, purged.message)
+    assert.match(purged.output, /goal retired-goal を state から除去しました（status retired \/ goal 2 → 1 件）/u)
+    assert.match(purged.output, /履歴の goalKeys 参照は残しました: runs 0 \/ proposals 0 \/ inject requests 0 件/u)
+    assert.match(purged.output, /取り消しはできません/u)
+    assert.doesNotMatch(purged.output, /目的の text/u)
+    assert.deepEqual(
+      (await readHootState(fixture.dataDir)).goals.map((goal) => {
+        return goal.key
+      }),
+      ['araya-quality'],
+    )
+
+    // resume した goal は purge できない（status gate が残り続ける）
+    assert.equal((await fixture.run(['goal', 'resume', '--key', 'araya-quality'])).ok, true)
+    assert.equal((await fixture.run(['goal', 'purge', '--key', 'araya-quality'])).ok, false)
+    // retire → purge で goal を 0 件にできる
+    assert.equal((await fixture.run(['goal', 'retire', '--key', 'araya-quality'])).ok, true)
+    const lastPurged = await fixture.run(['goal', 'purge', '--key', 'araya-quality'])
+    assert.equal(lastPurged.ok, true, lastPurged.message)
+    assert.match(lastPurged.output, /goal 1 → 0 件/u)
+    assert.deepEqual((await readHootState(fixture.dataDir)).goals, [])
+
+    // goal が 0 件になっても一覧・status・evidence・proposal history が読める（purge は state を壊さない）
+    const list = await fixture.run(['goal', 'list'])
+    assert.equal(list.ok, true, list.message)
+    assert.match(list.output, /goal はありません/u)
+    const status = await fixture.run(['status'])
+    assert.equal(status.ok, true, status.message)
+    assert.match(status.output, /active goals: 0\/0（max 20）/u)
+    const evidence = await fixture.run(['evidence'])
+    assert.equal(evidence.ok, true, evidence.message)
+    const history = await fixture.run(['proposal', 'history'])
+    assert.equal(history.ok, true, history.message)
+    const injectList = await fixture.run(['inject', 'list'])
+    assert.equal(injectList.ok, true, injectList.message)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot cli goal purge: 履歴の goalKeys 参照は key だけ残す（一覧は goal 一覧に無し marker 付き。goal の objective は出さない）', async () => {
+  const fixture = await makeHootCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      goals: [
+        { ...EVIDENCE_GOAL, objective: '生きている goal の目的の text' },
+        {
+          ...EVIDENCE_GOAL,
+          key: 'retired-goal',
+          objective: 'purge する goal の目的の text',
+          status: 'retired',
+        },
+      ],
+      injectRequests: [
+        cliInjectFixture({ goalKeys: ['retired-goal'] }),
+        cliInjectFixture({
+          key: 'hoot-inject:cli-proposal-keep:1',
+          requestId: 'hoot-inject:cli-proposal-keep:1',
+          proposalKey: 'cli-proposal-keep',
+          goalKeys: ['araya-quality'],
+        }),
+      ],
+    })
+    await upsertProposal(fixture.dataDir, {
+      key: 'cli-proposal',
+      decision: 'dispatch',
+      goalKeys: ['retired-goal'],
+      reason: 'purge する goal の案件',
+      occurrenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+      nowMs: Date.parse('2026-11-19T08:00:00.000Z'),
+    })
+    await upsertProposal(fixture.dataDir, {
+      key: 'cli-proposal-keep',
+      decision: 'investigate',
+      goalKeys: ['araya-quality'],
+      reason: '生きている goal の案件',
+      occurrenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+      nowMs: Date.parse('2026-11-19T08:00:00.000Z'),
+    })
+
+    const purged = await fixture.run(['goal', 'purge', '--key', 'retired-goal'])
+    assert.equal(purged.ok, true, purged.message)
+    assert.match(purged.output, /inject requests 1 件/u)
+
+    // proposal list / inject list / status は purge した key を「goal 一覧に無し」付きで出す（history snapshot はそのまま）
+    const proposalList = await fixture.run(['proposal', 'list'])
+    assert.equal(proposalList.ok, true, proposalList.message)
+    assert.match(proposalList.output, /cli-proposal \[open\] dispatch goals=retired-goal（goal 一覧に無し）/u)
+    assert.match(proposalList.output, /cli-proposal-keep \[open\] investigate goals=araya-quality/u)
+    assert.doesNotMatch(proposalList.output, /goals=araya-quality（goal 一覧に無し）/u)
+    assert.doesNotMatch(proposalList.output, /araya-quality（goal 一覧に無し）/u)
+
+    const injectList = await fixture.run(['inject', 'list'])
+    assert.equal(injectList.ok, true, injectList.message)
+    assert.match(injectList.output, /goals=retired-goal（goal 一覧に無し）/u)
+
+    const status = await fixture.run(['status'])
+    assert.equal(status.ok, true, status.message)
+    assert.match(status.output, /goals=retired-goal（goal 一覧に無し）/u)
+
+    // purge した goal の objective などの text はどこにも出ない（一覧系は key だけ参照する。残っている goal の objective は status に出る）
+    for (const output of [purged.output, proposalList.output, injectList.output, status.output]) {
+      assert.doesNotMatch(output, /purge する goal の目的の text/u)
+    }
+
+    // 一覧系は read-only（purge 後の state をそのまま保つ）
+    const state = await readHootState(fixture.dataDir)
+    assert.deepEqual(state.goals.map((goal) => {
+      return goal.key
+    }), ['araya-quality'])
+    assert.deepEqual(state.injectRequests[0]?.goalKeys, ['retired-goal'])
+    assert.deepEqual(state.proposals[0]?.goalKeys, ['retired-goal'])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot cli evidence: purge 済み key を参照する delivery は案内だけ出す（goal の delivery 後 evidence は作らない）', async () => {
+  const fixture = await makeHootCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      goals: [
+        EVIDENCE_GOAL,
+        { ...EVIDENCE_GOAL, key: 'retired-goal', status: 'retired' },
+      ],
+      observations: [
+        cliSnapshotFixture('2026-11-19T08:00:00.000Z', { issueNumbers: ['10', '12'] }),
+        cliSnapshotFixture('2026-11-19T09:00:00.000Z', { issueNumbers: ['12'] }),
+      ],
+      injectRequests: [
+        cliInjectFixture(),
+        cliInjectFixture({
+          key: 'hoot-inject:cli-retired:1',
+          requestId: 'hoot-inject:cli-retired:1',
+          proposalKey: 'cli-retired',
+          goalKeys: ['retired-goal'],
+          injectedAt: '2026-11-19T08:50:00.000Z',
+          updatedAt: '2026-11-19T08:50:00.000Z',
+        }),
+      ],
+    })
+
+    const before = await fixture.run(['evidence'])
+    assert.equal(before.ok, true, before.message)
+    // purge 前は retired goal も goal 単位の evidence が出る
+    assert.match(before.output, /goal retired-goal/u)
+    assert.doesNotMatch(before.output, /goal 一覧に無い key を参照する delivery/u)
+
+    const purged = await fixture.run(['goal', 'purge', '--key', 'retired-goal'])
+    assert.equal(purged.ok, true, purged.message)
+    assert.match(purged.output, /成功 delivery 1 件の goal 後 evidence は以後出しません/u)
+
+    const after = await fixture.run(['evidence'])
+    assert.equal(after.ok, true, after.message)
+    // goal 単位の evidence から purge した goal は消え、delivery 側の参照だけ出す
+    assert.doesNotMatch(after.output, /goal retired-goal$/um)
+    assert.match(after.output, /goal araya-quality/u)
+    assert.match(after.output, /goal 一覧に無い key を参照する delivery: 1 件（retired-goal）/u)
+    assert.match(after.output, /purge した goal の delivery 後 evidence は作りません/u)
+
+    // 比較できる goal evidence が無くなっても evidence は rc 0（空だと言い、案内に purge 済み key を出す）
+    await writeCliEvidenceState(fixture.dataDir, {
+      goals: [],
+      observations: [cliSnapshotFixture('2026-11-19T08:00:00.000Z', { issueNumbers: ['10'] })],
+      injectRequests: [cliInjectFixture({ goalKeys: ['retired-goal'] })],
+    })
+    const empty = await fixture.run(['evidence'])
+    assert.equal(empty.ok, true, empty.message)
+    assert.match(empty.output, /観測 snapshot がまだありません/u)
+    assert.match(empty.output, /goal 一覧に無い key を参照する delivery: 1 件（retired-goal）/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})

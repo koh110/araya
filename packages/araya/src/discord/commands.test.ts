@@ -9,8 +9,14 @@ import {
   hootArgumentsOf,
   type DiscordControlContext,
 } from './commands.ts'
-import { ARAYA_SLASH_COMMANDS, HOOT_COMMAND, validateArayaSlashCommands } from './slash.ts'
-import { readHootState, setGoal, updateSettings, upsertProposal } from '../hoot/store.ts'
+import {
+  ARAYA_SLASH_COMMANDS,
+  HOOT_COMMAND,
+  SLASH_SUB_COMMAND_GROUP_TYPE,
+  validateArayaSlashCommands,
+  type SlashSubCommand,
+} from './slash.ts'
+import { readHootState, setGoal, setGoalStatus, updateSettings, upsertProposal } from '../hoot/store.ts'
 
 function fakeContext(options: { dataDir?: string } = {}) {
   const sends: string[] = []
@@ -58,6 +64,39 @@ test('slash command 定義は Discord の constraints を満たす', () => {
     HOOT_COMMAND.options.map((entry) => entry.name),
     ['status', 'dispatch', 'runs', 'inject', 'evidence', 'goal', 'settings', 'proposal', 'reset-schedule'],
   )
+  // goal group には status 変更に加えて purge（retire 済み goal だけを state から除く）がある
+  const goalGroup = HOOT_COMMAND.options.find((entry) => {
+    return entry.name === 'goal'
+  })
+
+  if (goalGroup === undefined || goalGroup.type !== SLASH_SUB_COMMAND_GROUP_TYPE) {
+    throw new Error('goal group の slash 定義が見つかりません')
+  }
+
+  const goalSubCommands: SlashSubCommand[] = goalGroup.options
+  assert.deepEqual(
+    goalSubCommands.map((entry) => {
+      return entry.name
+    }),
+    ['list', 'add', 'update', 'pause', 'resume', 'retire', 'purge'],
+  )
+  const purgeSlash = goalSubCommands.find((entry) => {
+    return entry.name === 'purge'
+  })
+
+  if (purgeSlash === undefined) {
+    throw new Error('/hoot goal purge の slash 定義が見つかりません')
+  }
+
+  assert.deepEqual(
+    purgeSlash.options?.map((entry) => {
+      return entry.name
+    }),
+    ['key'],
+  )
+  assert.equal(purgeSlash.options?.[0]?.required, true)
+  // Discord の UI で「retire 済みだけ除く」が読める
+  assert.match(purgeSlash.description, /retired/u)
 })
 
 test('slash command 定義の壊れを validateArayaSlashCommands が拾う', () => {
@@ -166,6 +205,11 @@ test('/hoot の option を araya hoot と同じ引数列へ変換する', () => 
     hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'pause', options: { key: 'k' } })),
     ['goal', 'pause', '--key', 'k'],
   )
+  // purge は key だけ渡す（retire 済み goal を state から除く CLI と同じ引数列）
+  assert.deepEqual(
+    hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'k' } })),
+    ['goal', 'purge', '--key', 'k'],
+  )
   assert.deepEqual(hootArgumentsOf(hootRequest({ group: 'settings', subcommand: 'show' })), [
     'settings',
     'show',
@@ -209,6 +253,10 @@ test('unknown subcommand・必須 option 欠落・data-dir は hoot_invalid_argu
   assert.throws(() => {
     hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'explode' }))
   }, /hoot_invalid_argument/u)
+  // purge は key 必須（key を明示した削除だけ。自動・暗黙の purge はしない）
+  assert.throws(() => {
+    hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'purge', options: {} }))
+  }, /hoot_invalid_argument: \/hoot goal purge は key が必要です/u)
   assert.throws(() => {
     hootArgumentsOf(hootRequest({ subcommand: 'dispatch', options: {} }))
   }, /hoot_invalid_argument: \/hoot dispatch は key が必要です/u)
@@ -737,6 +785,8 @@ test('usage には slash command 形と operation の境界を書く', () => {
   // closed 履歴と delivery の観測差も slash command 側にある（CLI 専用ではない）
   assert.equal(DISCORD_CONTROL_USAGE.includes('/hoot proposal list / history / resolve'), true)
   assert.equal(DISCORD_CONTROL_USAGE.includes('/hoot evidence'), true)
+  // goal の status 変更と purge（retired だけ除ける）が slash 側にもある
+  assert.equal(DISCORD_CONTROL_USAGE.includes('/hoot goal list / pause / resume / retire / purge'), true)
   // 境界は「どの shell から叩いたか」ではなく「承認済みの dispatch を受け取った main 会話だけ」側で説明する
   assert.equal(DISCORD_CONTROL_USAGE.includes('同じ kernel を通ります'), true)
   assert.equal(DISCORD_CONTROL_USAGE.includes('agent session の内側から'), false)
@@ -798,6 +848,90 @@ test('Discord control command: /araya status は実行中の turn の経過時�
     )
     assert.match(idle.sends[0] ?? '', /実行中 0 \/ 待ち 0/u)
     assert.doesNotMatch(idle.sends[0] ?? '', /うち /u)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Discord control command: /hoot goal purge は retired 済み goal だけを state から除く（active と key 欠落は拒否）', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-goal-purge-'))
+
+  try {
+    const logs: Record<string, unknown>[] = []
+    const control = createDiscordControlCommands({
+      dataDir,
+      nowMs: (): number => Date.parse('2026-06-30T09:00:00.000Z'),
+      log: (entry) => {
+        logs.push(entry)
+      },
+    })
+    await setGoal(
+      dataDir,
+      {
+        key: 'watch-ci',
+        objective: 'CI の失敗を追跡する',
+        scope: ['github:koh110/araya'],
+        constraints: [],
+      },
+      { replace: true },
+    )
+    await setGoal(
+      dataDir,
+      {
+        key: 'old-goal',
+        objective: 'role を終えた goal の objective',
+        scope: [],
+        constraints: [],
+      },
+      { replace: true },
+    )
+    await setGoalStatus(dataDir, 'old-goal', 'retired')
+    const context = fakeContext({ dataDir })
+
+    // active は purge できない（先に retire が必要）
+    await control.handle(
+      hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'watch-ci' } }),
+      context,
+    )
+    assert.match(context.sends[0] ?? '', /hoot_goal_not_retired: goal watch-ci は status active です/u)
+    assert.match(context.sends[0] ?? '', /araya hoot goal retire --key watch-ci/u)
+    assert.equal((await readHootState(dataDir)).goals.length, 2)
+
+    // key 欠落は hoot_invalid_argument（slash 側も key 明示が前提）
+    await control.handle(hootRequest({ group: 'goal', subcommand: 'purge', options: {} }), context)
+    assert.match(context.sends[1] ?? '', /hoot_invalid_argument/u)
+
+    // 無い key も hoot_goal_not_found
+    await control.handle(
+      hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'no-such-goal' } }),
+      context,
+    )
+    assert.match(context.sends[2] ?? '', /hoot_goal_not_found: goal key no-such-goal/u)
+
+    // retired は purge できる。応答は goal key と件数だけ（objective は出さない）
+    await control.handle(
+      hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'old-goal' } }),
+      context,
+    )
+    assert.match(context.sends[3] ?? '', /goal old-goal を state から除去しました（status retired/u)
+    assert.doesNotMatch(context.sends[3] ?? '', /role を終えた goal の objective/u)
+
+    const state = await readHootState(dataDir)
+    assert.deepEqual(
+      state.goals.map((goal) => {
+        return goal.key
+      }),
+      ['watch-ci'],
+    )
+    // purge 後も /hoot status は goal 一覧を読める（state が壊れていない）
+    await control.handle(hootRequest({ subcommand: 'status' }), context)
+    assert.match(context.sends[4] ?? '', /active goals: 1\/1（max 20）/u)
+    assert.equal(
+      logs.some((entry) => {
+        return entry.type === 'discord_control_command'
+      }),
+      true,
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

@@ -128,7 +128,7 @@ export const HOOT_COMMAND: SlashCommand = {
       subcommand('list', 'inject request を直近 20 件、新しい順に出す'),
     ]),
     subcommand('evidence', 'delivery 前後の観測差（open list の比較。read-only）'),
-    group('goal', 'goal を追加・変更・停止する', [
+    group('goal', 'goal を追加・変更・停止・除去する', [
       subcommand('list', 'goal 一覧'),
       subcommand('add', 'goal を追加する', [
         GOAL_KEY_OPTION,
@@ -147,6 +147,9 @@ export const HOOT_COMMAND: SlashCommand = {
       subcommand('pause', 'goal を paused にする', [GOAL_KEY_OPTION]),
       subcommand('resume', 'goal を active に戻す', [GOAL_KEY_OPTION]),
       subcommand('retire', 'goal を retired にする', [GOAL_KEY_OPTION]),
+      subcommand('purge', 'retired の goal だけ state から除去する（履歴の goalKeys 参照は残る）', [
+        GOAL_KEY_OPTION,
+      ]),
     ]),
     group('settings', 'HOOT の設定を見る・変更する', [
       subcommand('show', '現在の settings'),
