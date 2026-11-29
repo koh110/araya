@@ -295,16 +295,17 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
       assert.equal(typeof child.phaseStartedAtMs, 'number')
       assert.equal(child.phaseStartedAtIsEstimated, true)
       assert.equal(typeof child.requestStartedAtMs, 'number')
-      // child の command は 1 行要約として出す。連結より後・tool 出力・secret は出さない
+      // child の command も fenced code block に全文出す（連結より後も command の一部なので伏せない）。
+      // tool 出力と secret は出さない
       assert.ok(
         progress.some((message) => {
           return message.includes(
-            'background task: コマンドを実行中: while [ ! -f .child-progress-release ]',
+            'background task: コマンドを実行中\n```bash\nwhile [ ! -f .child-progress-release ]; do sleep 0.02; done; printf [REDACTED]\n```',
           )
         }),
         `child の command 要約が届かなかった: ${progress.join(' | ')}`,
       )
-      assert.doesNotMatch(progress.join('\n'), /CHILD-WORK|child-secret|printf|sleep/u)
+      assert.doesNotMatch(progress.join('\n'), /CHILD-WORK|child-secret/u)
     } finally {
       await fs.writeFile(path.join(fixture.devRoot, '.child-progress-release'), 'release')
       assert.ok(
@@ -486,7 +487,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
   }
 })
 
-test('agent host: progress 通知に実行中の command と path を載せ、tool 出力と secret は載せない', async () => {
+test('agent host: progress 通知に実行中の command 全文と path を載せ、bash 完了時の tool 出力抜粋も secret を伏せて載せる', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const progress: { text: string; nonce: string }[] = []
@@ -549,9 +550,12 @@ test('agent host: progress 通知に実行中の command と path を載せ、to
           .map((message) => {
             return message.text
           }),
-        ['ファイルを読み取り中: progress-a.txt', 'ファイルを読み取り中: progress-b.txt'],
+        [
+          'ファイルを読み取り中: `progress-a.txt`',
+          'ファイルを読み取り中: `progress-b.txt`',
+        ],
       )
-      // bash は pipe 以降を切って最初の segment だけ、secret は host の redactor で伏せる
+      // bash は command 全文を fenced code block に出す。secret は host の redactor で伏せる
       assert.deepEqual(
         progress
           .filter((message) => {
@@ -560,7 +564,18 @@ test('agent host: progress 通知に実行中の command と path を載せ、to
           .map((message) => {
             return message.text
           }),
-        ['コマンドを実行中: grep [REDACTED] progress-a.txt'],
+        ['コマンドを実行中\n```bash\ngrep [REDACTED] progress-a.txt | head\n```'],
+      )
+      // bash 完了 notice は tool 結果の抜粋を ```text fence に出す。secret は host の redactor で伏せる
+      assert.deepEqual(
+        progress
+          .filter((message) => {
+            return message.text.includes('コマンド完了')
+          })
+          .map((message) => {
+            return message.text
+          }),
+        ['コマンド完了\n```text\n[REDACTED]\n```'],
       )
       assert.doesNotMatch(
         progress
@@ -568,7 +583,7 @@ test('agent host: progress 通知に実行中の command と path を載せ、to
             return message.text
           })
           .join('\n'),
-        /secret-output|other-output|\|\s*head|private-command/u,
+        /secret-output|other-output|private-command/u,
       )
       assert.doesNotMatch(
         progress
