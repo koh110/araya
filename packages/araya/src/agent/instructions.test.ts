@@ -39,6 +39,10 @@ test('agent instructions: 報告では実行したコマンドと触った file 
   assert.match(main, /```bash の fenced code block/u)
   assert.match(main, /「確認しました」「修正しました」だけの抽象的な説明にしません/u)
   assert.match(main, /数値は実測値のまま書きます/u)
+  // コマンド全文と出力・実測値を対応する code block のペアで出す rule（2026-11-29 の利用者の指摘）
+  assert.match(main, /コマンドは全文（環境変数の指定・pipe・リダイレクト・here document まで）を/u)
+  assert.match(main, /その実行で得た出力・実測値はそれに対応する fenced code block に出します/u)
+  assert.match(main, /コマンドを省いて結果や要約だけ並べたり、実行していないコマンドを想定として書いたりしません/u)
   // 同じ「出力の扱い」block として URL rule の直後に置く
   assert.ok(
     main.indexOf('実行したコマンドと触った file をコードブロックに載せます') > main.indexOf('必ず URL を添えます'),
@@ -48,6 +52,8 @@ test('agent instructions: 報告では実行したコマンドと触った file 
   // named child session（task worker）の報告にも同じ rule を載せる
   assert.match(worker, /実行したコマンドと変更した file はコードブロックで出します/u)
   assert.match(worker, /数値は実測値のまま書き/u)
+  assert.match(worker, /その出力・実測値は対応する fenced code block のペアで出します/u)
+  assert.match(worker, /コマンドを省いた結果だけ・要約だけにはしません/u)
 
   // 秘密を code block にも載せない rule が両側に残っている（concrete 化で secret rule を弱めない）
   assert.match(main, /秘密の値はコードブロックにも載せません/u)
