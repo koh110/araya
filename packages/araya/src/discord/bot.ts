@@ -22,6 +22,7 @@ import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands 
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
 import { createDefaultArayaAgentSession, type ArayaAgentSession } from '../agent/host.ts'
 import { createHootLoop } from '../hoot/tick.ts'
+import { githubDiscoveryPlugin } from '../hoot/github-plugin.ts'
 import type { ObservationDependencies } from '../hoot/observe.ts'
 import { readHootState } from '../hoot/store.ts'
 import {
@@ -1073,6 +1074,8 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       hoot = createHootLoop({
         dataDir,
         devRoot: path.resolve(deps.env.ARAYA_DEV_ROOT || path.join(deps.env.HOME || os.homedir(), 'dev')),
+        // discovery plugin の host 側 assembly（現時点は GitHub class plugin のみ）
+        plugins: [githubDiscoveryPlugin()],
         decide: async (input) => {
           if (session.hootDecide === undefined) {
             throw new Error('hoot_decide_unavailable: agent session に hootDecide がありません')

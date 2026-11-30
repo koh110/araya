@@ -54,6 +54,33 @@ export const MAX_OBJECTIVE_CHARS = 1500
 export const MAX_SCOPE_ENTRIES = 12
 export const MAX_SCOPE_CHARS = 200
 export const MAX_GITHUB_SCOPE_REPO_CHARS = MAX_SCOPE_CHARS - 'github:'.length
+
+// Goal scope grammar `<pluginId>:<target>`（docs/spec/discovery-plugin-boundary.md）。pluginId は
+// class 識別子（github・market など）。target の受付 shape は class 中立にし、class 固有の厳密検査
+// （github の owner/repo 形など）はその class を観測する plugin 側で持つ
+export const DISCOVERY_PLUGIN_ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/u
+export const MAX_DISCOVERY_SCOPE_TARGET_CHARS = MAX_SCOPE_CHARS - 2
+export const DISCOVERY_SCOPE_TARGET_PATTERN = new RegExp(
+  `^[A-Za-z0-9_.:/~+\\[\\]-]{1,${MAX_DISCOVERY_SCOPE_TARGET_CHARS}}$`,
+  'u',
+)
+
+export function parseDiscoveryScope(scope: string): { pluginId: string; target: string } | null {
+  const separator = scope.indexOf(':')
+
+  if (separator <= 0) {
+    return null
+  }
+
+  const pluginId = scope.slice(0, separator)
+  const target = scope.slice(separator + 1)
+
+  if (!DISCOVERY_PLUGIN_ID_PATTERN.test(pluginId) || !DISCOVERY_SCOPE_TARGET_PATTERN.test(target)) {
+    return null
+  }
+
+  return { pluginId, target }
+}
 export const MAX_CONSTRAINT_ENTRIES = 12
 export const MAX_CONSTRAINT_CHARS = 300
 export const MAX_REASON_CHARS = 300
@@ -659,15 +686,50 @@ export function githubReposOfGoal(goal: HootGoal) {
   return [...repos].sort()
 }
 
-// observe.ts が repo 単位で決める fingerprint（title は noise になるので入れない）。
-// 観測に失敗した repo は null → 常に「変化あり」として model を呼ぶ側に倒す
+// plugin の scope prefix から観測 target を決める（githubReposOf の class 中立版。unique・sorted）
+export function pluginTargetsOf(goals: readonly HootGoal[], pluginId: string) {
+  const targets = new Set<string>()
+
+  for (const goal of goals) {
+    for (const scope of goal.scope) {
+      const parsed = parseDiscoveryScope(scope)
+
+      if (parsed !== null && parsed.pluginId === pluginId) {
+        targets.add(parsed.target)
+      }
+    }
+  }
+
+  return [...targets].sort()
+}
+
+// fingerprint 計算対象: goal が宣言した全 class の観測 target（github のみの goal は retrofit 前と同じ集合）
+export function scopeTargetsOfGoal(goal: HootGoal) {
+  const targets = new Set<string>()
+
+  for (const scope of goal.scope) {
+    const parsed = parseDiscoveryScope(scope)
+
+    if (parsed !== null) {
+      targets.add(parsed.target)
+    }
+  }
+
+  return [...targets].sort()
+}
+
+// plugin が target 単位で決める fingerprint（github class は observe.ts の値。title は noise になるので入れない）。
+// RepoFingerprint.repo は plugin target 文字列（github class では owner/repo）。class 間で同じ target
+// 文字列を使うと参照が混ざるため、plugin は class 固有の target 形を保つこと
+// 観測に失敗した target は null → 常に「変化あり」として model を呼ぶ側に倒す
 export type RepoFingerprint = {
   repo: string
   fingerprint: string | null
 }
 
 export function goalFingerprintOf(goal: HootGoal, repos: readonly RepoFingerprint[]) {
-  const parts = githubReposOfGoal(goal).map((repo) => {
+  // class 中立: goal が宣言した全 plugin scope の target（github のみの goal は retrofit 前と同じ）
+  const parts = scopeTargetsOfGoal(goal).map((repo) => {
     const found = repos.find((entry) => {
       return entry.repo === repo
     })

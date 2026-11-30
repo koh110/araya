@@ -6,12 +6,9 @@
 import { createHash } from 'node:crypto'
 
 import type { Redactor } from '../infrastructure/redaction.ts'
-import {
-  collectGitHubObservations,
-  observationSnapshotOf,
-  type HootObservation,
-  type ObservationDependencies,
-} from './observe.ts'
+import type { HootObservation } from './observe.ts'
+import { githubDiscoveryPlugin } from './github-plugin.ts'
+import type { AnyDiscoveryPlugin, PluginContext, PluginRun } from './plugin.ts'
 import {
   PROMPT_RECENT_RUNS,
   buildDecisionPrompt,
@@ -30,8 +27,9 @@ import {
   activeGoalsOf,
   appendObservationSnapshot,
   anyGoalChanged,
-  githubReposOf,
+  OBSERVATION_SNAPSHOT_REPOS_MAX,
   goalFingerprintsOf,
+  pluginTargetsOf,
   isoUtc,
   parseDecision,
   parseIso,
@@ -110,8 +108,10 @@ export type HootTickDeps = {
   nowMs: () => number
   env?: Readonly<Record<string, string | undefined>>
   pollMs?: number
-  runCommand?: ObservationDependencies['runCommand']
+  runCommand?: PluginContext['runCommand']
   observationTimeoutMs?: number
+  // 注入する discovery plugin（既定は [githubDiscoveryPlugin()]）。host 側 assembly で決める
+  plugins?: readonly AnyDiscoveryPlugin[]
 }
 
 export type HootInjectOutcome =
@@ -306,24 +306,82 @@ export function createHootLoop(deps: HootTickDeps) {
   // 実行中 flag だけ memory。連続失敗・cooldown・fingerprint・proposal は state file（durable）
   let running = false
 
-  async function safeObserve(goals: HootState['goals']) {
-    const repos = githubReposOf(goals)
+  const plugins = deps.plugins ?? [githubDiscoveryPlugin()]
+  const pluginCtx: PluginContext = {
+    cwd: deps.devRoot,
+    env: deps.env,
+    nowMs: deps.nowMs,
+    runCommand: deps.runCommand,
+    timeoutMs: deps.observationTimeoutMs,
+  }
 
-    try {
-      return await collectGitHubObservations(repos, {
-        cwd: deps.devRoot,
-        env: deps.env,
-        nowMs: deps.nowMs,
-        runCommand: deps.runCommand,
-        timeoutMs: deps.observationTimeoutMs,
-      })
-    } catch (error) {
-      deps.log({
-        type: 'hoot_observation_failed',
-        message: deps.redactor.redact(errorMessage(error)),
-      })
+  // 注入された discovery plugin を宣言順に走らせる。plugin ごとの失敗は loop を止めない
+  // （境界 doc 受け入れ条件 3: safeObserve と同型の failure path）
+  async function observeAll(goals: HootState['goals']): Promise<PluginRun[]> {
+    const runs: PluginRun[] = []
 
-      return { collectedAt: isoUtc(deps.nowMs()), repos: [] } satisfies HootObservation
+    for (const plugin of plugins) {
+      const targets = pluginTargetsOf(goals, plugin.id).slice(0, plugin.maxTargets)
+
+      if (targets.length === 0) {
+        continue
+      }
+
+      try {
+        runs.push({ plugin, observations: await plugin.collect(targets, pluginCtx) })
+      } catch (error) {
+        deps.log({
+          type: 'hoot_observation_failed',
+          pluginId: plugin.id,
+          message: deps.redactor.redact(errorMessage(error)),
+        })
+        runs.push({
+          plugin,
+          observations: targets.map((target) => {
+            return { target, fingerprint: null, gaps: [errorMessage(error)] }
+          }),
+        })
+      }
+    }
+
+    return runs
+  }
+
+  // plugin が assemble する occurrence view（prompt・evidence snapshot）を plugin 順に連結する。
+  // view を持たない plugin の観測は fingerprint・gap だけ lifecycle に出す（class 中立 snapshot は実装順 2）
+  function mergeOccurrence(occurrenceKey: string, runs: PluginRun[]) {
+    const views = runs.flatMap((run) => {
+      const view = run.plugin.assemble(occurrenceKey, run.observations, pluginCtx)
+
+      return view === null ? [] : [view]
+    })
+    const firstView = views[0]
+    const observation: HootObservation = {
+      collectedAt:
+        firstView === undefined ? isoUtc(pluginCtx.nowMs()) : firstView.observation.collectedAt,
+      repos: views.flatMap((view) => view.observation.repos),
+    }
+    const snapshots = views.flatMap((view) => {
+      return view.snapshot === null ? [] : [view.snapshot]
+    })
+
+    // evidence view が無い occurrence（client 故障・観測可能な scope 無し）は比較 side を作らない
+    if (observation.repos.length === 0 || snapshots.length === 0) {
+      return { observation, snapshot: null }
+    }
+
+    if (snapshots.length === 1) {
+      return { observation, snapshot: snapshots[0] ?? null }
+    }
+
+    // 複数 class の evidence view は実装順 2 までの暫定連結（上限は state validation の上限に揃える）
+    return {
+      observation,
+      snapshot: {
+        occurrenceKey,
+        observedAt: snapshots[0]?.observedAt ?? observation.collectedAt,
+        repos: snapshots.flatMap((snapshot) => snapshot.repos).slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX),
+      },
     }
   }
 
@@ -680,19 +738,29 @@ export function createHootLoop(deps: HootTickDeps) {
     let occurrenceSnapshot: HootObservationSnapshot | null = null
 
     try {
-      const observation = await safeObserve(goals)
-      const gaps = observation.repos.flatMap((repo) => {
-        // gh の label に repo を含む gap text はそのまま使う（prefix の重複を避ける）
-        return repo.gaps.map((gap) => {
-          return gap.includes(repo.repo) ? gap : `${repo.repo}: ${gap}`
+      const pluginRuns = await observeAll(goals)
+      const merged = mergeOccurrence(occurrenceKey, pluginRuns)
+      const observation = merged.observation
+      const gaps = pluginRuns.flatMap((run) => {
+        // class 内の label に target を含む gap text はそのまま使う（prefix の重複を避ける）
+        return run.observations.flatMap((entry) => {
+          return entry.gaps.map((gap) => {
+            return gap.includes(entry.target) ? gap : `${entry.target}: ${gap}`
+          })
         })
       })
-      const fingerprints = goalFingerprintsOf(goals, observation.repos)
+      const fingerprints = goalFingerprintsOf(
+        goals,
+        pluginRuns.flatMap((run) => {
+          return run.observations.map((entry) => {
+            return { repo: entry.target, fingerprint: entry.fingerprint }
+          })
+        }),
+      )
       const fingerprintsChanged = anyGoalChanged(state.loop.goalFingerprints, fingerprints)
       // 今回の occurrence の観測 snapshot（model run にも precheck noop にも付ける）。
-      // 観測に repo が 1 件も無い occurrence（gh が壊れた・github scope が無い）は比較 side に使えないので作らない
-      occurrenceSnapshot =
-        observation.repos.length === 0 ? null : observationSnapshotOf(occurrenceKey, observation)
+      // evidence view を作れる plugin が無い occurrence は比較 side に使えないので作らない
+      occurrenceSnapshot = merged.snapshot
       // delivery 後の evidence を prompt に載せるため、state file へ追記する予定の snapshot を加えた
       // state で計算する（追記しないと同じ値になる。計算は state.json の値だけから決定的）
       const evidenceState =

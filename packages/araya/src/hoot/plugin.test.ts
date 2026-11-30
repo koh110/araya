@@ -1,0 +1,142 @@
+// Discovery plugin contract の unit test（docs/spec/discovery-plugin-boundary.md 実装順 1）。
+// 対象: scope grammar（parse・target 解決）、GitHub adapter の落し込み、snapshot shape の不変。
+
+import assert from 'node:assert/strict'
+import { test } from 'vite-plus/test'
+
+import {
+  DISCOVERY_PLUGIN_ID_PATTERN,
+  DISCOVERY_SCOPE_TARGET_PATTERN,
+  parseDiscoveryScope,
+  pluginTargetsOf,
+  scopeTargetsOfGoal,
+  type HootGoal,
+} from './model.ts'
+import { githubDiscoveryPlugin } from './github-plugin.ts'
+import { isObservationRepo, type HootRepoObservation } from './observe.ts'
+import type { PluginContext, PluginObservation } from './plugin.ts'
+import type { BoundedProcessResult } from '../infrastructure/process.ts'
+
+function ghResult(payload: unknown): BoundedProcessResult {
+  const stdout = JSON.stringify(payload)
+
+  return {
+    exitCode: 0,
+    signal: null,
+    stdout,
+    stderr: '',
+    stdoutBytes: Buffer.byteLength(stdout),
+    stderrBytes: 0,
+    terminationReason: undefined,
+    terminationConfirmed: true,
+  }
+}
+
+function testGoal(scope: readonly string[]): HootGoal {
+  const now = '2026-12-01T00:00:00.000Z'
+
+  return {
+    key: 'scope-probe',
+    objective: 'scope grammar の target 解決を確かめる',
+    scope,
+    constraints: [],
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+    reviewAt: '2027-01-01T00:00:00.000Z',
+  }
+}
+
+function ctxFixture(extra: Partial<PluginContext> = {}): PluginContext {
+  return {
+    cwd: process.cwd(),
+    nowMs: () => Date.UTC(2026, 11, 1, 9, 0, 0),
+    ...extra,
+  }
+}
+
+test('parseDiscoveryScope: pluginId と target に分ける（github 形式は retrofit 前と同じ対象）', () => {
+  assert.deepEqual(parseDiscoveryScope('github:koh110/araya'), {
+    pluginId: 'github',
+    target: 'koh110/araya',
+  })
+  assert.deepEqual(parseDiscoveryScope('market:boj:price-index'), {
+    pluginId: 'market',
+    target: 'boj:price-index',
+  })
+  // pluginId が無い・空は class 対象ではない
+  assert.equal(parseDiscoveryScope('koh110/araya'), null)
+  assert.equal(parseDiscoveryScope(':orphan'), null)
+  assert.equal(parseDiscoveryScope('GitHub:koh110/araya'), null)
+})
+
+test('pluginTargetsOf / scopeTargetsOfGoal: unique・sorted（github のみの goal は retrofit 前と同じ集合）', () => {
+  const goals = [
+    testGoal(['github:koh110/beta', 'github:koh110/araya']),
+    testGoal(['github:koh110/araya', 'market:boj']),
+  ]
+
+  assert.deepEqual(pluginTargetsOf(goals, 'github'), ['koh110/araya', 'koh110/beta'])
+  assert.deepEqual(pluginTargetsOf(goals, 'market'), ['boj'])
+  assert.deepEqual(pluginTargetsOf(goals, 'probe'), [])
+  assert.deepEqual(scopeTargetsOfGoal(testGoal(['github:koh110/araya'])), ['koh110/araya'])
+  assert.deepEqual(scopeTargetsOfGoal(testGoal(['github:koh110/b', 'market:m1'])), ['koh110/b', 'm1'])
+})
+
+test('grammar は class 中立 shape、厳密検査は plugin 側（a/b/c は grammar を通るが repo 形ではない）', () => {
+  assert.equal(DISCOVERY_SCOPE_TARGET_PATTERN.test('a/b/c'), true)
+  assert.equal(DISCOVERY_SCOPE_TARGET_PATTERN.test('boj:price-index'), true)
+  assert.equal(DISCOVERY_SCOPE_TARGET_PATTERN.test('not a repo'), false)
+  assert.equal(isObservationRepo('a/b/c'), false)
+  assert.equal(DISCOVERY_PLUGIN_ID_PATTERN.test('github'), true)
+  assert.equal(DISCOVERY_PLUGIN_ID_PATTERN.test('GitHub'), false)
+})
+
+test('github plugin: 空 target と grammar 上の invalid target は観測対象にしない（retrofit 前の ignore 挙動）', async () => {
+  const plugin = githubDiscoveryPlugin()
+  const ctx = ctxFixture({
+    runCommand: async () => {
+      throw new Error('runCommand を呼んではいけない')
+    },
+  })
+
+  assert.deepEqual(await plugin.collect([], ctx), [])
+  assert.deepEqual(await plugin.collect(['a/b/c'], ctx), [])
+  assert.equal(plugin.assemble('hoot:2026-12-01T09:00:00.000Z', [], ctx), null)
+})
+
+test('github plugin: fingerprint・gap・data への落し込みと snapshot shape（title を入れない reduce は retrofit 前と同じ）', async () => {
+  const plugin = githubDiscoveryPlugin()
+  const observations = await plugin.collect(['koh110/araya'], ctxFixture({
+    runCommand: async (_command, args) => {
+      return args[0] === 'issue'
+        ? ghResult([{ number: 12, title: 'hoge', updatedAt: '2026-12-01T08:00:00Z' }])
+        : ghResult([{ number: 7, title: 'pr-a', isDraft: true, updatedAt: '2026-12-01T08:30:00Z' }])
+    },
+  }))
+
+  assert.equal(observations.length, 1)
+  const first = observations[0] as PluginObservation<HootRepoObservation>
+  assert.equal(first.target, 'koh110/araya')
+  assert.equal(typeof first.fingerprint, 'string')
+  assert.equal((first.fingerprint as string).length, 16)
+  assert.deepEqual(first.gaps, [])
+  assert.equal(first.data?.repo, 'koh110/araya')
+  assert.equal(first.data?.draftPrs, 1)
+
+  const view = plugin.assemble('hoot:2026-12-01T09:00:00.000Z', observations, ctxFixture())
+  assert.ok(view !== null)
+  assert.equal(view.observation.repos[0]?.openPrs, 1)
+  assert.ok(view.snapshot !== null)
+  assert.equal(view.snapshot.occurrenceKey, 'hoot:2026-12-01T09:00:00.000Z')
+  const snapshotRepo = view.snapshot.repos[0]
+  assert.ok(snapshotRepo !== undefined)
+  // snapshot の observable shape: open 件数・number list・fingerprint・repo だけ（title・gap text は入らない）
+  assert.deepEqual(
+    Object.keys(snapshotRepo).sort(),
+    ['draftPrs', 'fingerprint', 'issueNumbers', 'openIssues', 'openPrs', 'prNumbers', 'repo'],
+  )
+  assert.deepEqual(snapshotRepo.issueNumbers, ['12'])
+  assert.deepEqual(snapshotRepo.prNumbers, ['7'])
+  assert.equal(snapshotRepo.fingerprint, first.fingerprint)
+})
