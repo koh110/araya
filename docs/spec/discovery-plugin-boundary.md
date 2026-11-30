@@ -1,6 +1,6 @@
 # Discovery plugin boundary drill-down
 
-ステータス: Proposed（2026-11-30 ユーザー設計判断「Discovery は概念で、機会 class は plugin として実装する。金策等の領域名詞がプラットフォーム core に漏れるのは望ましくない」を canonical 前提とする）
+ステータス: Approved（2026-12-01 ユーザー承認「d0. ok」で実装前提として確定。前提: 2026-11-30 ユーザー設計判断「Discovery は概念で、機会 class は plugin として実装する。金策等の領域名詞がプラットフォーム core に漏れるのは望ましくない」）
 
 来源: koh110/memo#44（Discovery 範囲拡大方針）。lifecycle の参照先: koh110/araya#10（Goal-driven Autonomous Discovery / Evaluation Loop）、#21（Wakeup と Task 完了イベント駆動の Decision Loop）、#22（共有 State・Memory・Evidence）。
 
@@ -48,7 +48,7 @@ contract（提案。名は仮）:
 
 ## 移行と削除
 
-1. GitHub retrofit: contract への適合のみ。fingerprint 出力・snapshot reduce の挙動は変更しない。既存 test がそのまま通ることが合格条件。
+1. GitHub retrofit: contract への適合のみ。fingerprint 出力・snapshot reduce の挙動は変更しない。既存 test がそのまま通ることが合格条件。（実装: PR #98。scope 解析 `parseDiscoveryScope`・`pluginTargetsOf`、contract `DiscoveryPlugin`（`plugin.ts`）、GitHub adapter（`github-plugin.ts`）、`createHootLoop` deps 注入。evidence snapshot と prompt の observation 描画は第 2 class の snapshot 設計確定まで GitHub 形のままで残す — 受け入れ条件 1「同一 fingerprint 出力で既存 test が通る」を優先するため）
 2. 第 2 の class（市場調査 plugin 案）は `docs/spec/market-research-plugin.md`。D1 承認前に core へ実装しない。
 3. 第 2 の class 確定前に新しい抽象機構を作らない（deps 注入で registration が可能な現状 shape を優先。最小対応）。
 
@@ -61,6 +61,6 @@ contract（提案。名は仮）:
 
 ## 未決
 
-- contract の確定名と snapshot の opaque 性（string / record）は実装 PR で決める。
-- GitHub retrofit の実施順（D1 決定と同時か、独立 chore か）。
+- contract の確定名: `DiscoveryPlugin`（`plugin.ts`）として実装済み。snapshot の opaque 性（class 固有 payload を state へ opaque に保持する形）は第 2 class の snapshot 迁移で決める。現状の state 検証は GitHub 形の strict validation で、opaque 化は検証の厳密さを緩める方向になるため、retrofit PR では行わない。
+- GitHub retrofit の実施順: 独立 chore として D1 決定より先に実施（PR #98）。
 - class 語彙の grep 強制を test にするか否か（現状は review 基準）。
