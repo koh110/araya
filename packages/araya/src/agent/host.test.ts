@@ -430,6 +430,7 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const progress: { text: string; nonce: string }[] = []
+  const logs: Record<string, unknown>[] = []
   await fs.writeFile(
     path.join(fixture.devRoot, 'progress-a.txt'),
     'secret-output TOOL-RESULT-BODY-7c41b\n',
@@ -447,6 +448,13 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       }
 
       if (view.toolResults.length === 2) {
+        // git の object id（commit id）を引数にした command は progress notice に伏せない
+        return toolCall('bash', {
+          command: 'git log 3ef6fb746e396fbba822dcf59e9955544efdaa28 --format=%H -n 1',
+        })
+      }
+
+      if (view.toolResults.length === 3) {
         return toolCall('bash', { command: 'grep secret-output progress-a.txt | head' })
       }
 
@@ -466,6 +474,9 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       deliverReport: async () => {},
       deliverProgress: async (text: string, nonce: string) => {
         progress.push({ text, nonce })
+      },
+      log: (entry: Record<string, unknown>) => {
+        logs.push(entry)
       },
       // call 単位の詳細表示を見るので window throttle は無効にする
       progressNoticeMinIntervalMs: 0,
@@ -506,7 +517,29 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
           .map((message) => {
             return message.text
           }),
-        ['コマンドを実行中\n```bash\ngrep [REDACTED] progress-a.txt | head\n```'],
+        [
+          'コマンドを実行中\n```bash\ngit log 3ef6fb746e396fbba822dcf59e9955544efdaa28 --format=%H -n 1\n```',
+          'コマンドを実行中\n```bash\ngrep [REDACTED] progress-a.txt | head\n```',
+        ],
+      )
+      // 進捗通知の log entry は field 仕様を変えない（command 本文・object id を log に残さない）
+      const deliveredLogs = logs.filter((entry) => {
+        return entry['type'] === 'discord_progress_delivered'
+      })
+      assert.equal(deliveredLogs.length, 4)
+      assert.deepEqual(
+        [
+          ...new Set(
+            deliveredLogs.map((entry) => {
+              return Object.keys(entry).sort().join(',')
+            }),
+          ),
+        ],
+        ['hasDetail,kind,operation,type'],
+      )
+      assert.doesNotMatch(
+        JSON.stringify(deliveredLogs),
+        /3ef6fb746e396fbba822dcf59e9955544efdaa28|secret-output|progress-a\.txt|REDACTED/u,
       )
       // bash 完了の tool 結果抜粋 notice は出さない（完了 / 失敗 label と ```text fence を持つ message が 0 件）
       assert.deepEqual(
