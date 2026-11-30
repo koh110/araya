@@ -1,0 +1,66 @@
+# Discovery plugin boundary drill-down
+
+ステータス: Proposed（2026-11-30 ユーザー設計判断「Discovery は概念で、機会 class は plugin として実装する。金策等の領域名詞がプラットフォーム core に漏れるのは望ましくない」を canonical 前提とする）
+
+来源: koh110/memo#44（Discovery 範囲拡大方針）。lifecycle の参照先: koh110/araya#10（Goal-driven Autonomous Discovery / Evaluation Loop）、#21（Wakeup と Task 完了イベント駆動の Decision Loop）、#22（共有 State・Memory・Evidence）。
+
+## 目的
+
+Discovery の概念（lifecycle・gate・state）と機会 class の実装（source・評価語彙）を分離し、Araya core を class 依存の領域名詞（市場、金策等）が現れない形にする。class 追加が core 編集を必要としない形を基準にする。
+
+## 実測事実（araya main `f21ee30` で測定）
+
+注記: 本 PR の初回 commit `134d7da` は旧 main `b4d4b33` 時点の計測で、`GitHubObservationSnapshot`・`CandidateStore`・`MAX_REPOS_PER_SNAPSHOT` を挙げていた。これらは `f21ee30` では存在せず、本節が置き換える。
+
+- `packages/araya/src/hoot/observe.ts`: `HootRepoObservation`（`fingerprint: string | null`）、`HootObservation`、`isObservationRepo`、`collectGitHubObservations`、`observationSnapshotOf`。観測は runCommand 経由の `gh` CLI（`gh pr list`・listJson）で、専用 REST client はない。fingerprint は「open 件数・item number 集合・最新 updatedAt・draft 数」のみ（title を含まない — observe.ts 内コメント）。`observationSnapshotOf` は open 件数・number list・fingerprint・観測時刻へ reduce する。
+- `packages/araya/src/hoot/tick.ts`: `HOOT_TICK_POLL_MS = 60_000`。`safeObserve` が `githubReposOf(goals)` → `collectGitHubObservations` を直接呼び、失敗時は `{ collectedAt, repos: [] }`。fingerprint は precheck（#21「変化がなければ LLM を呼ばない」）の根拠。loop は `createHootLoop(deps)` の deps 注入形。
+- `packages/araya/src/hoot/model.ts`: Goal scope は `GITHUB_SCOPE_PATTERN = github:<owner>/<repo>` のみ。`HootProposal`・`proposals`、inject key `hoot-inject:<proposalKey>:<n>`、`proposalTtlHours`、`MAX_GOAL_EVIDENCE_DELIVERIES = 3`。
+- `packages/araya/src/hoot/store.ts`: lifecycle 実関数 — `updateHootState`、`setGoal`/`setGoalStatus`/`purgeGoal`、`recordHootRun`、`upsertProposal`/`takeProposalReminder`/`resolveProposal`、`enqueueHootInject`/`takePendingInject`/`finishHootInject`（skip 理由: `cooldown | daily_limit | auto_dispatch_off | already_pending`）、`goalEvidenceOf`、`recordHootDigest`。
+- `packages/araya/src/agent/host.ts`: `ARAYA_AGENT_EXTENSION_NAME = 'araya-agent'`、`ARAYA_TASK_TOOL_NAME = 'task'`、`mainInstructions`/`workerInstructions`。「Draft PR 超えの自律実行禁止」は instruction 側の policy であり、code 側の自動 PR 作成は存在しない（src 内 grep は observe 側の `gh pr list` のみ）。
+
+## core / plugin の責務境界
+
+core（Discovery 概念。class 非依存）:
+
+- lifecycle: observe → fingerprint 差分（precheck）→ judgment run → proposal（人間 resolve）→ inject（cooldown / daily limit / auto_dispatch gate）→ digest・evidence。#10・#21・#22 の定義する境界そのまま。
+- state schema・versioning・lock・failure path。
+- Goal scope grammar: `<prefix>:<key>` の shape と entries 上限の検証。承認済み prefix の集合は registry（下記 contract）から得る。
+
+plugin（機会 class ごと）:
+
+- source client（取得と認証の形）。
+- snapshot への normalize と fingerprint 規則（precheck 成立のため「変化検出可能」が必須要件）。
+- scope prefix の宣言（例 `github:`、`boj:`）。
+- class 固有の語彙・evidence 提示形。領域名詞（市場・金策等）の唯一の住処。
+
+contract（提案。名は仮）:
+
+- `HootObservationSource { scopePrefix; observe(scope, deps): Promise<SourceSnapshot>; }` — core は snapshot を opaque な観測記録として扱い、lifecycle には fingerprint と観測時刻だけを要求する。
+- core は class 固有 client を import しない。source 登録は `createHootLoop(deps)` の deps 注入 pattern で assembly 時に行う。
+- GitHub class は最初の plugin として同 contract へ retrofit する（挙動変更なし）。
+
+## 不変の境界
+
+- plugin のデフォルト外部 side effect は read-only。write・credential 使用・アカウント作成は plugin の既定スコープ外で、ユーザー明示承認による opt-in のみ。credential の値は HOOT state に保存しない。
+- gate は全 class に等しく有効: proposal の人間 resolve、inject gate。自律実行の上限は agent instruction 側 policy（Draft PR）として不変。
+- Project・issue 本文は privilege でない（memo#44 巡回定義のまま）。
+- consumer 側の判断手順（Hermes 側 skill 等）は core の政策にしない。core は class 中立の gate だけを持つ。
+
+## 移行と削除
+
+1. GitHub retrofit: contract への適合のみ。fingerprint 出力・snapshot reduce の挙動は変更しない。既存 test がそのまま通ることが合格条件。
+2. 第 2 の class（市場調査 plugin 案）は `docs/spec/market-research-plugin.md`。D1 承認前に core へ実装しない。
+3. 第 2 の class 確定前に新しい抽象機構を作らない（deps 注入で registration が可能な現状 shape を優先。最小対応）。
+
+## 受け入れ条件（class 中立）
+
+1. GitHub retrofit 後、既存 observe / tick の test が同一 fingerprint 出力で通る。
+2. fixture のみの dummy source が core 編集なしで observe → precheck → proposal 経路を通る（test で示す）。
+3. plugin 失敗は `safeObserve` と同型の failure path にとどまり、tick が停止しない。
+4. core（`src/hoot/` の lifecycle 部分）が class 固有 client を import しない構造を code review で確認できる。
+
+## 未決
+
+- contract の確定名と snapshot の opaque 性（string / record）は実装 PR で決める。
+- GitHub retrofit の実施順（D1 決定と同時か、独立 chore か）。
+- class 語彙の grep 強制を test にするか否か（現状は review 基準）。
