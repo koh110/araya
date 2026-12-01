@@ -52,5 +52,6 @@ export type AnyDiscoveryPlugin = DiscoveryPlugin<any>
 
 export type PluginRun = {
   plugin: AnyDiscoveryPlugin
+  targets: readonly string[]
   observations: PluginObservation<any>[]
 }
