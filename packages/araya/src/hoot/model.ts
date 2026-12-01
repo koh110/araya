@@ -734,6 +734,8 @@ export type RepoFingerprint = {
   pluginId?: string
   repo: string
   fingerprint: string | null
+  // false は plugin が受理したが maxTargets により観測しなかった対象。null の観測失敗と区別する
+  observed?: boolean
 }
 
 export function goalFingerprintOf(goal: HootGoal, repos: readonly RepoFingerprint[]) {
@@ -746,12 +748,23 @@ export function goalFingerprintOf(goal: HootGoal, repos: readonly RepoFingerprin
 
     return found === undefined
       ? []
-      : [{ pluginId, target, fingerprint: found.fingerprint }]
+      : [{ pluginId, target, fingerprint: found.fingerprint, observed: found.observed !== false }]
   })
-  // GitHub-only goal は既存 state と同じ byte 列を使う。plugin scope は tuple JSON で曖昧な区切りを避ける。
-  const partsText = parts.every(({ pluginId }) => pluginId === 'github')
+  // 既存 GitHub adapter の 16 桁 hex と未観測/失敗 sentinel は旧 byte 列を保つ。
+  // それ以外の string は GitHub ID の plugin でも tuple 化し、literal unknown 等との衝突を避ける。
+  const legacyGitHubParts = parts.every(({ pluginId, fingerprint }) => {
+    return pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))
+  })
+  const partsText = legacyGitHubParts
     ? parts.map(({ target, fingerprint }) => `${target}:${fingerprint ?? 'unknown'}`).join(';')
-    : JSON.stringify(parts.map(({ pluginId, target, fingerprint }) => [pluginId, target, fingerprint]))
+    : JSON.stringify(
+        parts.map(({ pluginId, target, fingerprint, observed }) => [
+          pluginId,
+          target,
+          fingerprint,
+          observed,
+        ]),
+      )
   const goalText = createHash('sha256')
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
     .digest('hex')
@@ -769,7 +782,7 @@ export function goalHasUnknownFingerprint(goal: HootGoal, repos: readonly RepoFi
       return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
     })
 
-    return found !== undefined && found.fingerprint === null
+    return found !== undefined && found.observed !== false && found.fingerprint === null
   })
 }
 
