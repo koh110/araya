@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import type { ProgressSnapshot } from '../agent/progress.ts'
+import { createArayaInputQueue, type ArayaInputQueue } from '../agent/conversation-queue.ts'
+import type { ArayaAgentSubmissionProjection, ArayaAgentSubmissionReceipt } from '../agent/host.ts'
 import { createDiscordControlCommands, type DiscordControlCommands } from './commands.ts'
 import type { DiscordConfig } from './config.ts'
 import type { DiscordCommandRequest } from './gateway.ts'
@@ -63,7 +65,11 @@ function closesFence(block: FenceBlock, value: string) {
   const marker = match[1] ?? ''
   const info = (match[2] ?? '').trim()
 
-  return marker.charAt(0) === block.marker.charAt(0) && marker.length >= block.marker.length && info === ''
+  return (
+    marker.charAt(0) === block.marker.charAt(0) &&
+    marker.length >= block.marker.length &&
+    info === ''
+  )
 }
 
 // 本文を「fence のまとまり」と「普通の行」に分割する。fence の中身を chunk 候補の外側へ逃がさないための前処理
@@ -82,7 +88,12 @@ function replyBlocksOf(text: string): ReplyBlock[] {
       continue
     }
 
-    const block: FenceBlock = { kind: 'fence', lines: [line], marker: match[1] ?? '```', info: (match[2] ?? '').trim() }
+    const block: FenceBlock = {
+      kind: 'fence',
+      lines: [line],
+      marker: match[1] ?? '```',
+      info: (match[2] ?? '').trim(),
+    }
     index += 1
 
     while (index < lines.length) {
@@ -152,7 +163,10 @@ function splitLineFitting(line: string, capacity: number) {
   return { head: characters.slice(0, cut).join(''), rest: characters.slice(cut).join('') }
 }
 
-export function splitDiscordChatReplyWithFences(content: string, maxChars = DISCORD_REPLY_MAX_CHARS): DiscordChatReplySplit {
+export function splitDiscordChatReplyWithFences(
+  content: string,
+  maxChars = DISCORD_REPLY_MAX_CHARS,
+): DiscordChatReplySplit {
   const trimmed = content.trim()
 
   if (trimmed === '') {
@@ -298,7 +312,10 @@ export function splitDiscordChatReplyWithFences(content: string, maxChars = DISC
 
       if (taken === 0) {
         // 1 行も収まらない: 行そのものを割って残りを次の chunk に回す
-        const capacity = Math.max(1, limit - length - (lines.length > 0 ? 1 : 0) - (pendingLines.length > 1 ? closingCost : 0))
+        const capacity = Math.max(
+          1,
+          limit - length - (lines.length > 0 ? 1 : 0) - (pendingLines.length > 1 ? closingCost : 0),
+        )
         const { head, rest } = splitLineFitting(pendingLines[0] ?? '', capacity)
         pushLine(head)
 
@@ -314,7 +331,10 @@ export function splitDiscordChatReplyWithFences(content: string, maxChars = DISC
       const closingOnly = pendingLines.length === 1 && closesFence(block, pendingLines[0] ?? '')
       let closedHere = false
 
-      if (pendingLines.length > 0 && length + (lines.length > 0 ? 1 : 0) + codeLength(closingLine) <= limit) {
+      if (
+        pendingLines.length > 0 &&
+        length + (lines.length > 0 ? 1 : 0) + codeLength(closingLine) <= limit
+      ) {
         pushLine(closingLine)
         closedHere = true
 
@@ -407,7 +427,12 @@ export function isDiscordChatMessageAllowed(
 }
 
 export type DiscordChatSession = {
-  submit(content: string, requestId: string): Promise<string>
+  submit(
+    content: string,
+    requestId: string,
+    onAccepted?: (receipt: ArayaAgentSubmissionReceipt) => void,
+    onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+  ): Promise<string>
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
   close?(): Promise<void>
@@ -441,6 +466,8 @@ export type DiscordChatHandlerDependencies = {
   nowMs?(): number
   // 省略すると createDiscordControlCommands を使う（test で差し替え可能）
   control?: DiscordControlCommands
+  // Discord / HOOT / frontend の main conversation input を同じ FIFO に通す
+  inputQueue?: ArayaInputQueue
 }
 
 export type DiscordChatHandler = {
@@ -450,6 +477,11 @@ export type DiscordChatHandler = {
   // CLI の control request を slash command と同じ kernel で処理し、reply text を返す（Discord へは送らない）
   runControl(request: DiscordCommandRequest): Promise<string>
   inject(injection: DiscordChatInjection, reply: DiscordChatReply): Promise<string>
+  submitExternal(
+    input: { content: string; requestId: string },
+    onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
+    onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+  ): Promise<string>
   stopAccepting(): void
   drain(): Promise<void>
   // 実行中の turn が CHAT_STALL_WARN_MS を超えて続いているかを log に出す（bot の poll loop から呼ぶ）
@@ -483,11 +515,12 @@ function errorName(error: unknown) {
 
 export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   let accepting = true
-  let tail = Promise.resolve()
+  const inputQueue = deps.inputQueue ?? createArayaInputQueue()
   // 終了時に打ち切った message へ送る「未処理」返信。gateway を閉じる前に drain が待つ
   let shutdownNotices: Promise<void>[] = []
   // 受付済みで未開始の message。stop で実行中の submit とあわせて無効化する
   const queued: { message: DiscordChatMessage; reply: DiscordChatReply; cancelled: boolean }[] = []
+  const queuedExternal = new Set<{ requestId: string; cancelled: boolean }>()
   // 実行中の turn 数（status 表示用）
   let processing = 0
   // 実行中の turn が始まり、まだ終わっていない message id（stall log・status 表示共用）
@@ -597,7 +630,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         await send(message, reply, 'メッセージを入力してください。')
       } else {
         // mention なし空本文は会話にしない。取りこぼしと区別できるよう理由を残す
-        deps.log({ type: 'discord_chat_ignored', messageId: message.messageId, reason: 'empty_content' })
+        deps.log({
+          type: 'discord_chat_ignored',
+          messageId: message.messageId,
+          reason: 'empty_content',
+        })
       }
 
       return
@@ -622,7 +659,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       )
       await send(message, reply, answer === '' ? '応答を生成できませんでした。' : answer)
     } catch (error) {
-      deps.log({ type: 'discord_chat_turn_failed', messageId: message.messageId, errorName: errorName(error) })
+      deps.log({
+        type: 'discord_chat_turn_failed',
+        messageId: message.messageId,
+        errorName: errorName(error),
+      })
 
       // shutdown で「中断した」をすでに伝えた message へ失敗返信は重ねない。
       // 「内容を短くして再度お試しください」は、再起動後に読み直す message への打ち直し指示になってしまう（#69）
@@ -654,7 +695,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       conversationId: description?.conversationId ?? null,
       runningCount: processing,
       runningElapsedMs: processingElapsedMs(),
-      queuedCount: queued.length,
+      queuedCount: queued.length + [...queuedExternal].filter((item) => !item.cancelled).length,
       sessionAvailable: deps.session !== null,
       progress: description?.progress ?? null,
       send,
@@ -662,6 +703,13 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         let cancelled = 0
 
         for (const item of queued) {
+          if (!item.cancelled) {
+            item.cancelled = true
+            cancelled += 1
+          }
+        }
+
+        for (const item of queuedExternal) {
           if (!item.cancelled) {
             item.cancelled = true
             cancelled += 1
@@ -746,12 +794,12 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       }).catch((error: unknown) => {
         deps.log({ type: 'discord_control_failed', message: errorName(error) })
 
-        return reply('command を処理できませんでした。/araya help で一覧を見られます。').catch(() => undefined)
+        return reply('command を処理できませんでした。/araya help で一覧を見られます。').catch(
+          () => undefined,
+        )
       })
       // shutdown の drain が command の最中も待つ（stop / reset の途中で process を切らない）
-      tail = tail.then(async () => {
-        await operation
-      })
+      inputQueue.track(operation)
 
       await operation
     },
@@ -762,12 +810,13 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       // slash command と同じで queue を通さない（会話の実行中でも止める／リセットできる）
       const operation = runCommand(request, async (text) => {
         chunks.push(deps.redactor.redact(text))
-      })
-        .catch((error: unknown) => {
-          deps.log({ type: 'discord_control_failed', message: errorName(error) })
+      }).catch((error: unknown) => {
+        deps.log({ type: 'discord_control_failed', message: errorName(error) })
 
-          return chunks.push('command を処理できませんでした。araya --help か /araya help で一覧を見られます。')
-        })
+        return chunks.push(
+          'command を処理できませんでした。araya --help か /araya help で一覧を見られます。',
+        )
+      })
 
       await operation
 
@@ -776,7 +825,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     handle: (message: DiscordChatMessage, reply: DiscordChatReply) => {
       if (!accepting) {
         // 停止中に到着した message。IDs だけ記録して本文は残さない
-        deps.log({ type: 'discord_chat_ignored', messageId: message.messageId, reason: 'not_accepting' })
+        deps.log({
+          type: 'discord_chat_ignored',
+          messageId: message.messageId,
+          reason: 'not_accepting',
+        })
 
         return Promise.resolve()
       }
@@ -790,13 +843,15 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       }
 
       // handler に到達した証跡。Discord 側の受信欠落と handler 後の破棄を切り分ける
-      deps.log({ type: 'discord_chat_received', messageId: message.messageId, mentionsBot: message.mentionsBot })
-
-      const content = stripDiscordBotMention(message.content, deps.botUserId)
+      deps.log({
+        type: 'discord_chat_received',
+        messageId: message.messageId,
+        mentionsBot: message.mentionsBot,
+      })
 
       const item: (typeof queued)[number] = { message, reply, cancelled: false }
       queued.push(item)
-      const operation = tail.then(async () => {
+      const operation = inputQueue.enqueue(async () => {
         const index = queued.indexOf(item)
 
         if (index !== -1) {
@@ -811,12 +866,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
         await process(message, reply)
       })
-      tail = operation.catch(() => {})
 
       return operation
     },
     // HOOT の承認済み dispatch を main 会話へ submit し、notice と answer を Discord に返す。
-    // 人間の message と tail で直列化するので、stop の queue cancel とは別に扱う（承認済みの案件は消さない）
+    // 人間の message と input queue で直列化するので、stop の queue cancel とは別に扱う（承認済みの案件は消さない）
     inject: async (injection: DiscordChatInjection, reply: DiscordChatReply) => {
       if (!accepting) {
         throw new Error('hoot_inject_unavailable: chat handler が停止中です')
@@ -831,7 +885,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       // channel に同じ 1 文・同じ answer を 2 度流さない）
       const noticeId = `${injection.requestId}:notice`
       const answerId = `${injection.requestId}:answer`
-      const operation = tail.then(async () => {
+      const operation = inputQueue.enqueue(async () => {
         if (!accepting || deps.session === null) {
           throw new Error('hoot_inject_unavailable: chat session を使えません')
         }
@@ -849,7 +903,10 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
         try {
           // state に残った text（model・gh 由来）を main 会話に渡す前に秘密を置き換える
-          const answer = await deps.session.submit(deps.redactor.redact(injection.content), injection.requestId)
+          const answer = await deps.session.submit(
+            deps.redactor.redact(injection.content),
+            injection.requestId,
+          )
 
           // notice と answer は別の messageId で送る（同じ messageId / chunk index だと reply nonce が重複して
           // gateway の dedupe で answer が落ちる）
@@ -867,13 +924,76 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
           }
         }
       })
-      // inject が失敗しても queue は止めない（tail は void を返す連鎖なので result は捨ててつなぐ）
-      tail = operation.then(
-        () => undefined,
-        () => undefined
-      )
 
       return operation
+    },
+    // Paseo からの input も Discord message / HOOT injection と同じ FIFO を通す。
+    // durable receipt callback は pi-durable の root.submit が受理を確定した後に呼ばれる。
+    submitExternal: (
+      input: { content: string; requestId: string },
+      onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
+      onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+    ) => {
+      if (!accepting) {
+        return Promise.reject(new Error('conversation_input_unavailable'))
+      }
+
+      if (deps.session === null) {
+        return Promise.reject(new Error('conversation_session_unavailable'))
+      }
+
+      const item = { requestId: input.requestId, cancelled: false }
+
+      queuedExternal.add(item)
+
+      return inputQueue.enqueue(async () => {
+        queuedExternal.delete(item)
+
+        if (item.cancelled || !accepting || deps.session === null) {
+          throw new Error('conversation_input_unavailable')
+        }
+
+        const requestContent = deps.redactor.redact(input.content.trim())
+
+        if (requestContent === '') {
+          throw new Error('conversation_input_empty')
+        }
+
+        deps.log({
+          type: 'frontend_bridge_submit',
+          requestId: input.requestId,
+          contentChars: requestContent.length,
+        })
+        processing += 1
+        processingMessageId = input.requestId
+        processingStartedAtMs = nowMs()
+        processingReply = null
+        stallLogged = false
+
+        try {
+          return await deps.session.submit(
+            `Paseo user said:\n${requestContent}`,
+            input.requestId,
+            onAccepted,
+            onCompleted,
+          )
+        } catch (error) {
+          deps.log({
+            type: 'frontend_bridge_submit_failed',
+            requestId: input.requestId,
+            errorName: errorName(error),
+          })
+          throw error
+        } finally {
+          processing -= 1
+
+          if (processing === 0) {
+            processingMessageId = null
+            processingStartedAtMs = null
+            stallLogged = false
+          }
+        }
+      })
     },
     stopAccepting: () => {
       accepting = false
@@ -887,12 +1007,16 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         // 実行待ちを shutdown の終了 budget の外で処理させない。代わりに gateway がまだ生きているうちに
         // 「処理できなかった」を伝えて、取りこぼさを黙らせない
         shutdownNotices.push(
-          sendText(item.reply, item.message.messageId, CHAT_SHUTDOWN_UNPROCESSED_REPLY)
+          sendText(item.reply, item.message.messageId, CHAT_SHUTDOWN_UNPROCESSED_REPLY),
         )
+      }
+
+      for (const item of queuedExternal) {
+        item.cancelled = true
       }
     },
     drain: async () => {
-      await tail
+      await inputQueue.drain()
 
       for (const notice of shutdownNotices) {
         await notice.catch(() => undefined)
@@ -916,7 +1040,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
             turn.messageId,
             CHAT_SHUTDOWN_ABANDONED_REPLY,
             `${turn.messageId}${CHAT_SHUTDOWN_ABANDONED_NONCE_SUFFIX}`,
-          )
+          ),
         )
       }
 
@@ -930,7 +1054,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       reportStall()
     },
     pendingCount: () => {
-      return { queued: queued.length, processing, elapsedMs: processingElapsedMs() }
+      return {
+        queued: queued.length + queuedExternal.size,
+        processing,
+        elapsedMs: processingElapsedMs(),
+      }
     },
   }
 }

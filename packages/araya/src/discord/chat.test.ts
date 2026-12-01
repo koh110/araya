@@ -94,11 +94,13 @@ function fenceLineCountOf(chunk: string) {
 }
 
 function codeLinesOf(chunks: string[]) {
-  return chunks.flatMap((chunk) => {
-    return chunk.split('\n')
-  }).filter((line) => {
-    return line.startsWith('  line_')
-  })
+  return chunks
+    .flatMap((chunk) => {
+      return chunk.split('\n')
+    })
+    .filter((line) => {
+      return line.startsWith('  line_')
+    })
 }
 
 function codeBodyOf(count: number) {
@@ -114,8 +116,7 @@ function codeLinesOfCount(count: number) {
 }
 
 test('discord chat: fenced code block を chunk 境界で閉じて次 message で同じ info string で開き直す', () => {
-  const text =
-    `${'前置きの説明です。 '.repeat(40)}
+  const text = `${'前置きの説明です。 '.repeat(40)}
 \`\`\`ts
 ${codeBodyOf(40)}
 \`\`\`
@@ -125,18 +126,24 @@ ${'後続の説明です。 '.repeat(40)}`
 
   assert.ok(chunks.length >= 3)
   assert.ok(fenceReopens >= 1)
-  assert.ok(chunks.every((chunk) => {
-    return Array.from(chunk).length <= 600
-  }))
+  assert.ok(
+    chunks.every((chunk) => {
+      return Array.from(chunk).length <= 600
+    }),
+  )
   // どの message も fence を閉じた状態で終わる（開いたまま終わらない）
-  assert.ok(chunks.every((chunk) => {
-    return fenceLineCountOf(chunk) % 2 === 0
-  }))
+  assert.ok(
+    chunks.every((chunk) => {
+      return fenceLineCountOf(chunk) % 2 === 0
+    }),
+  )
   // code の行は順番そのまま 1 回ずつ
   assert.deepEqual(codeLinesOf(chunks), codeLinesOfCount(40))
-  assert.ok(chunks.some((chunk) => {
-    return chunk.startsWith('```ts\n')
-  }))
+  assert.ok(
+    chunks.some((chunk) => {
+      return chunk.startsWith('```ts\n')
+    }),
+  )
 })
 
 test('discord chat: 単一の fence が上限を超える時は閉じて開き直し、閉じ行を二重に出さない', () => {
@@ -147,14 +154,21 @@ ${codeBodyOf(60)}
 
   assert.ok(chunks.length >= 4)
   assert.ok(fenceReopens >= 3)
-  assert.ok(chunks.every((chunk) => {
-    return Array.from(chunk).length <= 300
-  }))
+  assert.ok(
+    chunks.every((chunk) => {
+      return Array.from(chunk).length <= 300
+    }),
+  )
   // 1 message = 開き 1 + 閉じ 1
-  assert.deepEqual(chunks.map(fenceLineCountOf), chunks.map(() => 2))
-  assert.ok(chunks.every((chunk) => {
-    return chunk.startsWith('```python\n')
-  }))
+  assert.deepEqual(
+    chunks.map(fenceLineCountOf),
+    chunks.map(() => 2),
+  )
+  assert.ok(
+    chunks.every((chunk) => {
+      return chunk.startsWith('```python\n')
+    }),
+  )
   assert.deepEqual(codeLinesOf(chunks), codeLinesOfCount(60))
 })
 
@@ -169,12 +183,16 @@ ${'後続の説明です。 '.repeat(40)}`
   const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(text, 400)
 
   assert.equal(fenceReopens, 0)
-  assert.ok(chunks.some((chunk) => {
-    return chunk.includes('```sh\nnpm ci\nnpm test\n```')
-  }))
-  assert.ok(chunks.every((chunk) => {
-    return fenceLineCountOf(chunk) % 2 === 0
-  }))
+  assert.ok(
+    chunks.some((chunk) => {
+      return chunk.includes('```sh\nnpm ci\nnpm test\n```')
+    }),
+  )
+  assert.ok(
+    chunks.every((chunk) => {
+      return fenceLineCountOf(chunk) % 2 === 0
+    }),
+  )
 })
 
 test('discord chat: 複数 message に割れた reply は本文を出さず境界の数値だけを log に残す', async () => {
@@ -211,9 +229,11 @@ test('discord chat: 複数 message に割れた reply は本文を出さず境�
   assert.ok(Number(chunked?.fenceReopens) >= 1)
   // 本文は log に載せない
   assert.equal(JSON.stringify(chunked).includes('line_0'), false)
-  assert.ok(sent.every((chunk) => {
-    return fenceLineCountOf(chunk) % 2 === 0
-  }))
+  assert.ok(
+    sent.every((chunk) => {
+      return fenceLineCountOf(chunk) % 2 === 0
+    }),
+  )
 })
 
 test('discord chat: ~~~ fence も info string を保って開き直す', () => {
@@ -224,9 +244,11 @@ ${codeBodyOf(20)}
 
   assert.ok(chunks.length >= 4)
   assert.ok(fenceReopens >= 1)
-  assert.ok(chunks.every((chunk) => {
-    return chunk.startsWith('~~~json\n') && chunk.trimEnd().endsWith('~~~')
-  }))
+  assert.ok(
+    chunks.every((chunk) => {
+      return chunk.startsWith('~~~json\n') && chunk.trimEnd().endsWith('~~~')
+    }),
+  )
   assert.deepEqual(codeLinesOf(chunks), codeLinesOfCount(20))
 })
 
@@ -577,6 +599,139 @@ test('discord chat: HOOT inject は人間の message と同じ session・queue �
   assert.notEqual(replies[0]?.nonce, replies[1]?.nonce)
 })
 
+test('discord chat: Paseo submit は durable receipt を返し、Discord と同じ FIFO を使う', async () => {
+  const submitted: { content: string; requestId: string }[] = []
+  const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
+  let markHumanStarted!: () => void
+  const humanStarted = new Promise<void>((resolve) => {
+    markHumanStarted = resolve
+  })
+  let releaseHuman!: () => void
+  const humanGate = new Promise<void>((resolve) => {
+    releaseHuman = resolve
+  })
+
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor(['paseo-secret']),
+    session: {
+      submit: async (content, requestId, onAccepted) => {
+        submitted.push({ content, requestId })
+
+        if (requestId === '92345678901234567') {
+          markHumanStarted()
+          await humanGate
+        } else {
+          onAccepted?.({ requestId, submissionId: 77, conversationId: 741 })
+        }
+
+        return `answer for ${requestId}`
+      },
+      reset: async () => {},
+    },
+    log: () => {},
+  })
+
+  const human = handler.handle(
+    { ...message, messageId: '92345678901234567', content: 'human message' },
+    async () => {},
+  )
+  await humanStarted
+
+  const external = handler.submitExternal(
+    { content: 'Paseo message paseo-secret', requestId: 'paseo-request-1' },
+    (receipt) => accepted.push(receipt),
+  )
+
+  assert.deepEqual(
+    submitted.map((item) => item.requestId),
+    ['92345678901234567'],
+  )
+  assert.equal(handler.pendingCount().queued, 1)
+  assert.equal(handler.pendingCount().processing, 1)
+
+  releaseHuman()
+  assert.equal(await external, 'answer for paseo-request-1')
+  await human
+
+  assert.deepEqual(submitted, [
+    {
+      content: 'Discord user 42345678901234567 said:\nhuman message',
+      requestId: '92345678901234567',
+    },
+    { content: 'Paseo user said:\nPaseo message [REDACTED]', requestId: 'paseo-request-1' },
+  ])
+  assert.deepEqual(accepted, [
+    { requestId: 'paseo-request-1', submissionId: 77, conversationId: 741 },
+  ])
+  assert.deepEqual(handler.pendingCount(), { queued: 0, processing: 0, elapsedMs: null })
+})
+
+test('discord chat: araya stop cancels queued Paseo input but preserves an approved HOOT inject', async () => {
+  const submittedRequestIds: string[] = []
+  const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
+  let markHumanStarted!: () => void
+  const humanStarted = new Promise<void>((resolve) => {
+    markHumanStarted = resolve
+  })
+  let releaseHuman!: () => void
+  const humanGate = new Promise<void>((resolve) => {
+    releaseHuman = resolve
+  })
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor([]),
+    session: {
+      submit: async (_content, requestId, onAccepted) => {
+        submittedRequestIds.push(requestId)
+
+        if (requestId === '92345678901234580') {
+          markHumanStarted()
+          await humanGate
+        }
+
+        onAccepted?.({ requestId, submissionId: 77, conversationId: 741 })
+
+        return `answer for ${requestId}`
+      },
+      reset: async () => {},
+      stop: async () => {},
+    },
+    log: () => {},
+  })
+
+  const human = handler.handle(
+    { ...message, messageId: '92345678901234580', content: 'active human turn' },
+    async () => {},
+  )
+  await humanStarted
+
+  const paseo = handler.submitExternal(
+    { content: 'queued Paseo turn', requestId: 'queued-paseo-request' },
+    (receipt) => accepted.push(receipt),
+  )
+  const hoot = handler.inject(
+    { content: 'approved HOOT task', notice: 'approved', requestId: 'queued-hoot-request' },
+    async () => {},
+  )
+
+  const stopText = await handler.runControl(commandRequest({ subcommand: 'stop' }))
+  assert.match(stopText, /実行待ち 1 件を取り消しました/u)
+
+  releaseHuman()
+  await human
+  await assert.rejects(paseo, /conversation_input_unavailable/u)
+  await hoot
+
+  assert.deepEqual(submittedRequestIds, ['92345678901234580', 'queued-hoot-request'])
+  assert.deepEqual(accepted, [], '停止されたPaseo inputはdurable submitへ進まない')
+  assert.deepEqual(handler.pendingCount(), { queued: 0, processing: 0, elapsedMs: null })
+})
+
 test('discord chat: session が無い / stop 後の HOOT inject は hoot_inject_unavailable', async () => {
   const replyLog = async () => {}
 
@@ -810,7 +965,6 @@ test('discord chat: status や hoot ... という text message は会話とし�
 
 test('discord chat: /araya reset は interaction id で session を reset し model には送らない', async () => {
   const resetRequestIds: (string | undefined)[] = []
-  const replies: string[] = []
   const commandReplies: string[] = []
   let submitCount = 0
 
@@ -1020,16 +1174,18 @@ test('discord chat: 別 guild / channel 無し interaction の拒否も理由と
   )
 
   assert.deepEqual(
-    logs.filter((entry) => {
-      return entry.type === 'discord_command_denied'
-    }).map((entry) => {
-      return {
-        commandName: entry.commandName,
-        guildId: entry.guildId,
-        channelId: entry.channelId,
-        failures: entry.failures,
-      }
-    }),
+    logs
+      .filter((entry) => {
+        return entry.type === 'discord_command_denied'
+      })
+      .map((entry) => {
+        return {
+          commandName: entry.commandName,
+          guildId: entry.guildId,
+          channelId: entry.channelId,
+          failures: entry.failures,
+        }
+      }),
     [
       {
         commandName: 'araya',
@@ -1493,7 +1649,10 @@ test('discord chat: 実行中の turn が CHAT_STALL_WARN_MS を超えたら dis
 
   // 基準未満の tick では log を出さない
   handler.tick()
-  assert.deepEqual(logs.filter((entry) => entry.type === 'discord_chat_stalled'), [])
+  assert.deepEqual(
+    logs.filter((entry) => entry.type === 'discord_chat_stalled'),
+    [],
+  )
   assert.equal(handler.pendingCount().processing, 1)
   assert.equal(handler.pendingCount().queued, 1)
 
@@ -1561,9 +1720,16 @@ test('discord chat: abandon は実行中の turn を待たずに置き去りを�
   handler.stopAccepting()
   await handler.abandon()
 
-  assert.equal(replies.length, 1, '実行中の turn を待たずに置き去りを伝えられる（#69 の drain 待ちを避ける）')
+  assert.equal(
+    replies.length,
+    1,
+    '実行中の turn を待たずに置き去りを伝えられる（#69 の drain 待ちを避ける）',
+  )
   assert.equal(replies[0]?.content, CHAT_SHUTDOWN_ABANDONED_REPLY)
-  assert.ok((replies[0]?.nonce ?? '').startsWith('araya-'), 'reply と同じ nonce 形式で gateway の再送抑制が効く')
+  assert.ok(
+    (replies[0]?.nonce ?? '').startsWith('araya-'),
+    'reply と同じ nonce 形式で gateway の再送抑制が効く',
+  )
   assert.notEqual(
     replies[0]?.nonce,
     discordChatReplyNonce('92345678901234630', 0),
@@ -1631,9 +1797,14 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
   handler.stopAccepting()
   await handler.abandon()
 
-  assert.equal(replies.length, 2, '実行中の turn の置き去りと、打ち切った queue の案内をどちらも送る')
+  assert.equal(
+    replies.length,
+    2,
+    '実行中の turn の置き去りと、打ち切った queue の案内をどちらも送る',
+  )
   assert.ok(
-    replies.includes(CHAT_SHUTDOWN_ABANDONED_REPLY) && replies.includes(CHAT_SHUTDOWN_UNPROCESSED_REPLY),
+    replies.includes(CHAT_SHUTDOWN_ABANDONED_REPLY) &&
+      replies.includes(CHAT_SHUTDOWN_UNPROCESSED_REPLY),
     JSON.stringify(replies),
   )
   rejectTurn?.(new Error('session closed during shutdown'))
@@ -1643,7 +1814,9 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
   assert.equal(replies.length, 2, 'turn が片付いても置き去りの message へ返信を重ねない')
   assert.ok(
     logs.some((entry) => {
-      return entry.type === 'discord_chat_queued_cancelled' && entry.messageId === '92345678901234632'
+      return (
+        entry.type === 'discord_chat_queued_cancelled' && entry.messageId === '92345678901234632'
+      )
     }),
     JSON.stringify(logs),
   )

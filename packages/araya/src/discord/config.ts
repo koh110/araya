@@ -46,6 +46,12 @@ export type DiscordConfig = {
 
 export type DiscordAuthMode = 'env-file' | '1password'
 
+export const FRONTEND_BRIDGE_ENABLED_ENV_NAME = 'ARAYA_FRONTEND_BRIDGE_ENABLED'
+
+export function isFrontendBridgeEnabled(env: Readonly<Record<string, string | undefined>>) {
+  return env[FRONTEND_BRIDGE_ENABLED_ENV_NAME] === '1'
+}
+
 // Discord bot に継承する systemd/runtime 環境の allowlist。gh CLI の host/config path は通すが、token は継承しない。
 export const DISCORD_BOT_RUNTIME_ENVIRONMENT_NAMES = [
   'HOME',
@@ -73,6 +79,8 @@ export const DISCORD_BOT_RUNTIME_ENVIRONMENT_NAMES = [
   // #69: drain の置き去り基準。unit の Environment= は discord install が ARAYA_DISCORD_* を書かない設計なので、
   // `systemctl edit --user <unit>` の drop-in で渡す。値は bot 側で clamp する（bot.ts の shutdownDrainGiveUpAfterMs）
   'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS',
+  // #94: Paseo frontend bridge。既定は off で、必要なときだけ systemd drop-in から `1` を渡す
+  FRONTEND_BRIDGE_ENABLED_ENV_NAME,
 ] as const
 
 export function discordRuntimeEnvironment(sourceEnv: Readonly<Record<string, string | undefined>>) {

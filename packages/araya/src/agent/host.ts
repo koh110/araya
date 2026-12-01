@@ -72,7 +72,9 @@ export function mainInstructions(devRoot: string) {
 
 export function workerInstructions(devRoot: string) {
   return [
-    'あなたは Araya の task worker。依頼された作業をこの cwd（開発 root は ' + devRoot + '）で実行し、最後の message で日本語で結果を報告してください。',
+    'あなたは Araya の task worker。依頼された作業をこの cwd（開発 root は ' +
+      devRoot +
+      '）で実行し、最後の message で日本語で結果を報告してください。',
     '報告内容: 実施したこと、実行したコマンドと実測結果、変更した file、残っている課題。判断が必要な点は選択肢とともに挙げてください。',
     'task tool は使いません。依頼が明確でない破壊的操作・外部送信は実行せず、わからない点として報告します。',
     '報告に GitHub の issue・PR・branch・commit・Action run/job を書くときは URL を添えます（番号や key だけに出さない）。',
@@ -147,12 +149,9 @@ function createReporterTask(deps: {
         const child = await runtime.conversation(input.childConversationId, context)
 
         if (child === undefined) {
-          await runtime.commit(
-            () => {
-              return completed('（child conversation が見つかりませんでした）')
-            },
-            context,
-          )
+          await runtime.commit(() => {
+            return completed('（child conversation が見つかりませんでした）')
+          }, context)
 
           return
         }
@@ -168,23 +167,18 @@ function createReporterTask(deps: {
         const settled = await submission.wait(context)
         const answerId = settled.status === 'done' ? settled.answer : undefined
 
-        await runtime.commit(
-          async (tx) => {
-            const report =
-              answerId === undefined
-                ? ''
-                : await answerText(tx, input.childConversationId, answerId)
+        await runtime.commit(async (tx) => {
+          const report =
+            answerId === undefined ? '' : await answerText(tx, input.childConversationId, answerId)
 
-            return {
-              status: 'running',
-              checkpoint: {
-                phase: 'report',
-                report: report === '' ? '（child の回答を取得できませんでした）' : report,
-              },
-            }
-          },
-          context,
-        )
+          return {
+            status: 'running',
+            checkpoint: {
+              phase: 'report',
+              report: report === '' ? '（child の回答を取得できませんでした）' : report,
+            },
+          }
+        }, context)
       },
       report: async (task, runtime, context) => {
         const input = task.input
@@ -205,40 +199,34 @@ function createReporterTask(deps: {
           const settled = await submission.wait(context)
           const answerId = settled.status === 'done' ? settled.answer : undefined
 
-          await runtime.commit(
-            async (tx) => {
-              if (answerId !== undefined) {
-                answer = await answerText(tx, input.mainConversationId, answerId)
-              }
+          await runtime.commit(async (tx) => {
+            if (answerId !== undefined) {
+              answer = await answerText(tx, input.mainConversationId, answerId)
+            }
 
-              return {
-                status: 'running',
-                checkpoint: {
-                  phase: 'send',
-                  report: checkpoint.report,
-                  answer,
-                },
-              }
-            },
-            context,
-          )
-
-          return
-        }
-
-        await runtime.commit(
-          () => {
             return {
               status: 'running',
               checkpoint: {
                 phase: 'send',
-                report: '（main conversation が見つかりませんでした）',
-                answer: '',
+                report: checkpoint.report,
+                answer,
               },
             }
-          },
-          context,
-        )
+          }, context)
+
+          return
+        }
+
+        await runtime.commit(() => {
+          return {
+            status: 'running',
+            checkpoint: {
+              phase: 'send',
+              report: '（main conversation が見つかりませんでした）',
+              answer: '',
+            },
+          }
+        }, context)
       },
       send: async (task, runtime, context) => {
         const input = task.input
@@ -254,26 +242,20 @@ function createReporterTask(deps: {
         } catch {
           // 配送の例外で task を faulted にしない。durable state 保持で再試行する。
           // nonce 同一なので短時間の再送は Discord 側で重複排除されるが、排除に期限があるため配送は at-least-once として扱う
-          await runtime.commit(
-            () => {
-              return {
-                status: 'sleeping',
-                checkpoint,
-                until: runtime.now() + deps.deliveryRetryMs,
-              }
-            },
-            context,
-          )
+          await runtime.commit(() => {
+            return {
+              status: 'sleeping',
+              checkpoint,
+              until: runtime.now() + deps.deliveryRetryMs,
+            }
+          }, context)
 
           return
         }
 
-        await runtime.commit(
-          () => {
-            return completed(checkpoint.report)
-          },
-          context,
-        )
+        await runtime.commit(() => {
+          return completed(checkpoint.report)
+        }, context)
       },
     },
     abort: async (task, runtime, context) => {
@@ -289,15 +271,12 @@ function createReporterTask(deps: {
           reportNonce(runtime.taskId, 'abort'),
         )
         .catch(() => {})
-      await runtime.commit(
-        () => {
-          return {
-            status: 'terminal',
-            outcome: { status: 'aborted', reason: 'user_abort', result: { report } },
-          }
-        },
-        context,
-      )
+      await runtime.commit(() => {
+        return {
+          status: 'terminal',
+          outcome: { status: 'aborted', reason: 'user_abort', result: { report } },
+        }
+      }, context)
     },
   })
 }
@@ -335,7 +314,10 @@ function createTaskTool(deps: TaskToolDependencies) {
       const name = args.name.trim()
 
       if (!SUBAGENT_NAME_PATTERN.test(name)) {
-        return textResult('name は英数字と - だけで 64 文字以内、先頭は英数字にしてください。', true)
+        return textResult(
+          'name は英数字と - だけで 64 文字以内、先頭は英数字にしてください。',
+          true,
+        )
       }
 
       if (action === 'spawn') {
@@ -345,46 +327,43 @@ function createTaskTool(deps: TaskToolDependencies) {
 
         const message = args.message
 
-        const created = await api.commit(
-          async (tx) => {
-            const doc = await tx.doc(SubagentsDoc, api.conversationId)
+        const created = await api.commit(async (tx) => {
+          const doc = await tx.doc(SubagentsDoc, api.conversationId)
 
-            if (doc.agents[name] !== undefined) {
-              return { alreadyExists: true } satisfies { alreadyExists: true }
-            }
+          if (doc.agents[name] !== undefined) {
+            return { alreadyExists: true } satisfies { alreadyExists: true }
+          }
 
-            const child = await tx.createConversation({
-              ownership: { kind: 'task', taskId: api.taskId },
-            })
-            // task-owned conversation は main の agent をコピーして始まるので、worker 用に上書きする
-            await configure(tx, child.id, {
-              instructions: worker,
-              tools: [...deps.codingTools],
-              modelTools: [...deps.codingTools],
-              cwd: deps.devRoot,
-            })
-            // child・名前対応・reporter を同一 commit で作る。途中終了で依頼が失われない
-            await tx.createTask(
-              deps.reporterTask,
-              {
-                name,
-                childConversationId: child.id,
-                mainConversationId: api.conversationId,
-                message,
-              },
-              { background: true, ownership: { kind: 'conversation' } },
-            )
-            const updatedAt = api.now()
-            doc.agents[name] = { conversationId: child.id, updatedAt }
+          const child = await tx.createConversation({
+            ownership: { kind: 'task', taskId: api.taskId },
+          })
+          // task-owned conversation は main の agent をコピーして始まるので、worker 用に上書きする
+          await configure(tx, child.id, {
+            instructions: worker,
+            tools: [...deps.codingTools],
+            modelTools: [...deps.codingTools],
+            cwd: deps.devRoot,
+          })
+          // child・名前対応・reporter を同一 commit で作る。途中終了で依頼が失われない
+          await tx.createTask(
+            deps.reporterTask,
+            {
+              name,
+              childConversationId: child.id,
+              mainConversationId: api.conversationId,
+              message,
+            },
+            { background: true, ownership: { kind: 'conversation' } },
+          )
+          const updatedAt = api.now()
+          doc.agents[name] = { conversationId: child.id, updatedAt }
 
-            return {
-              alreadyExists: false,
-              conversationId: child.id,
-              updatedAt,
-            } satisfies { alreadyExists: false; conversationId: ConversationId; updatedAt: number }
-          },
-          context,
-        )
+          return {
+            alreadyExists: false,
+            conversationId: child.id,
+            updatedAt,
+          } satisfies { alreadyExists: false; conversationId: ConversationId; updatedAt: number }
+        }, context)
 
         if (created.alreadyExists) {
           return textResult(`task[${name}] は既にあります。send か stop を使ってください。`, true)
@@ -400,22 +379,19 @@ function createTaskTool(deps: TaskToolDependencies) {
           return textResult('send には message が必要です。', true)
         }
 
-        const child = await api.commit(
-          async (tx) => {
-            const doc = await tx.doc(SubagentsDoc, api.conversationId)
-            const entry = doc.agents[name]
+        const child = await api.commit(async (tx) => {
+          const doc = await tx.doc(SubagentsDoc, api.conversationId)
+          const entry = doc.agents[name]
 
-            if (entry === undefined) {
-              return null
-            }
+          if (entry === undefined) {
+            return null
+          }
 
-            const updatedAt = api.now()
-            entry.updatedAt = updatedAt
+          const updatedAt = api.now()
+          entry.updatedAt = updatedAt
 
-            return { conversationId: entry.conversationId, updatedAt }
-          },
-          context,
-        )
+          return { conversationId: entry.conversationId, updatedAt }
+        }, context)
 
         if (child === null) {
           return textResult(`task[${name}] はありません。status で一覧を確認してください。`, true)
@@ -439,22 +415,20 @@ function createTaskTool(deps: TaskToolDependencies) {
       }
 
       if (action === 'stop') {
-        const conversationId = await api.commit(
-          async (tx) => {
-            const doc = await tx.doc(SubagentsDoc, api.conversationId)
-            const entry = doc.agents[name]
+        const conversationId = await api.commit(async (tx) => {
+          const doc = await tx.doc(SubagentsDoc, api.conversationId)
+          const entry = doc.agents[name]
 
-            return entry === undefined ? null : entry.conversationId
-          },
-          context,
-        )
+          return entry === undefined ? null : entry.conversationId
+        }, context)
 
         if (conversationId === null) {
           return textResult(`task[${name}] はありません。`, true)
         }
 
         const harness = deps.getHarness()
-        const child = harness === undefined ? undefined : await harness.conversation(conversationId, context)
+        const child =
+          harness === undefined ? undefined : await harness.conversation(conversationId, context)
 
         if (child === undefined) {
           return textResult('task を中止できませんでした（conversation がありません）。', true)
@@ -466,21 +440,21 @@ function createTaskTool(deps: TaskToolDependencies) {
       }
 
       if (action === 'status') {
-        const agents = await api.commit(
-          async (tx) => {
-            const doc = await tx.doc(SubagentsDoc, api.conversationId)
+        const agents = await api.commit(async (tx) => {
+          const doc = await tx.doc(SubagentsDoc, api.conversationId)
 
-            return Object.entries(doc.agents).map(([agentName, entry]) => {
-              return { name: agentName, updatedAt: entry.updatedAt }
-            })
-          },
-          context,
-        )
+          return Object.entries(doc.agents).map(([agentName, entry]) => {
+            return { name: agentName, updatedAt: entry.updatedAt }
+          })
+        }, context)
 
         return textResult(JSON.stringify({ agents }))
       }
 
-      return textResult(`action ${args.action} は使えません（spawn / send / stop / status）。`, true)
+      return textResult(
+        `action ${args.action} は使えません（spawn / send / stop / status）。`,
+        true,
+      )
     },
   })
 }
@@ -498,6 +472,31 @@ export const CONVERSATION_READ_ENTRY_CHARS = 1_200
 export const CONVERSATION_READ_MATCH_MAX = 200
 // match filter は絞り込み後に件数が決まるので、limit より広く scan してから絞る
 const CONVERSATION_READ_SCAN_LIMIT = 80
+const TRANSCRIPT_HISTORY_SCAN_LIMIT = 100
+const TRANSCRIPT_HISTORY_ITEM_MAX_BYTES = 1_500
+const TRANSCRIPT_CURSOR_PATTERN = /^(\d+):(-1|\d+)$/u
+
+function clipTranscriptText(text: string) {
+  if (Buffer.byteLength(text, 'utf8') <= TRANSCRIPT_HISTORY_ITEM_MAX_BYTES) {
+    return text
+  }
+
+  let clipped = ''
+  let bytes = 0
+
+  for (const character of text) {
+    const characterBytes = Buffer.byteLength(character, 'utf8')
+
+    if (bytes + characterBytes > TRANSCRIPT_HISTORY_ITEM_MAX_BYTES - 3) {
+      break
+    }
+
+    clipped += character
+    bytes += characterBytes
+  }
+
+  return `${clipped}…`
+}
 
 // 判断 run 1 回の tool 使用量。hootDecide が run ごとに作り替え、結果を HootRun に残す
 export type ConversationReadBudget = {
@@ -512,13 +511,12 @@ export function emptyConversationReadBudget(): ConversationReadBudget {
 
 // entry から model に見える user / assistant の text だけを取り出す。
 // tool 実行ログ（tool 引数・stdout）と thinking は会話の「内容」ではないので渡さない
-function conversationEntryText(entry: EntryRecord) {
+function conversationEntryMessages(entry: EntryRecord) {
   const messages = entry.model ?? []
-  const parts: string[] = []
 
-  for (const message of messages) {
+  return messages.flatMap((message, index) => {
     if (message.role !== 'user' && message.role !== 'assistant') {
-      continue
+      return []
     }
 
     const content = message.content
@@ -532,11 +530,17 @@ function conversationEntryText(entry: EntryRecord) {
             .join('\n')
 
     if (text.trim() === '') {
-      continue
+      return []
     }
 
-    parts.push(`${message.role}: ${text.trim()}`)
-  }
+    return [{ index, role: message.role, text: text.trim() }]
+  })
+}
+
+function conversationEntryText(entry: EntryRecord) {
+  const parts = conversationEntryMessages(entry).map(
+    (message) => `${message.role}: ${message.text}`,
+  )
 
   return parts.length === 0 ? null : parts.join('\n')
 }
@@ -561,9 +565,25 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
       `1 判断 run につき最大 ${CONVERSATION_READ_CALLS_PER_RUN} 回・合計 ${CONVERSATION_READ_CHARS_PER_RUN} 文字まで。参照は run の記録に残る。`,
     ].join(' '),
     parameters: obj({
-      limit: opt(int({ description: '取得する entry 数', minimum: CONVERSATION_READ_LIMIT_MIN, maximum: CONVERSATION_READ_LIMIT_MAX })),
-      before: opt(str({ description: 'この entryId より古い entry から読む（前回の nextEntryId）', maxLength: 40 })),
-      match: opt(str({ description: 'この text を含む entry だけ返す（大文字小文字無視）', maxLength: CONVERSATION_READ_MATCH_MAX })),
+      limit: opt(
+        int({
+          description: '取得する entry 数',
+          minimum: CONVERSATION_READ_LIMIT_MIN,
+          maximum: CONVERSATION_READ_LIMIT_MAX,
+        }),
+      ),
+      before: opt(
+        str({
+          description: 'この entryId より古い entry から読む（前回の nextEntryId）',
+          maxLength: 40,
+        }),
+      ),
+      match: opt(
+        str({
+          description: 'この text を含む entry だけ返す（大文字小文字無視）',
+          maxLength: CONVERSATION_READ_MATCH_MAX,
+        }),
+      ),
     }),
     // 読み取りだけなので restart 後に再実行してよい
     replay: 'safe',
@@ -583,7 +603,7 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
       if (callsLeft <= 0) {
         return textResult(
           `read_conversation: この判断 run の上限 ${CONVERSATION_READ_CALLS_PER_RUN} 回に到達しました。`,
-          true
+          true,
         )
       }
 
@@ -592,12 +612,15 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
       if (charsLeft <= 0) {
         return textResult(
           `read_conversation: この判断 run の上限 ${CONVERSATION_READ_CHARS_PER_RUN} 文字に到達しました。`,
-          true
+          true,
         )
       }
 
       const requested = args.limit ?? CONVERSATION_READ_LIMIT_DEFAULT
-      const limit = Math.min(CONVERSATION_READ_LIMIT_MAX, Math.max(CONVERSATION_READ_LIMIT_MIN, Math.trunc(requested)))
+      const limit = Math.min(
+        CONVERSATION_READ_LIMIT_MAX,
+        Math.max(CONVERSATION_READ_LIMIT_MIN, Math.trunc(requested)),
+      )
       const match = args.match?.trim().toLowerCase()
       const beforeId = args.before === undefined ? Number.NaN : Number(args.before)
 
@@ -675,7 +698,9 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
       const header = [
         `main 会話 transcript（新しい順 ${lines.length} 件）`,
         `this run: ${budget.calls}/${CONVERSATION_READ_CALLS_PER_RUN} calls / ${budget.chars}/${CONVERSATION_READ_CHARS_PER_RUN} chars`,
-        more === null ? 'older entries: none' : `older entries: nextEntryId=${more}（before:${more} で続ける）`,
+        more === null
+          ? 'older entries: none'
+          : `older entries: nextEntryId=${more}（before:${more} で続ける）`,
       ].join('\n')
 
       return textResult(deps.redactor.redact(`${header}\n\n${lines.join('\n\n')}`))
@@ -699,13 +724,59 @@ export type OpenArayaAgentHostInput = {
   context: Context
 }
 
+export type ArayaAgentSubmissionReceipt = {
+  requestId: string
+  submissionId: number
+  conversationId: number
+}
+
+export type ArayaAgentSubmissionProjection = {
+  userItemId: string
+  userText: string
+  assistantItemId: string
+  assistantText: string
+}
+
+export type ArayaAgentSubmissionStatus =
+  | { status: 'unknown' }
+  | { status: 'accepted'; receipt: ArayaAgentSubmissionReceipt }
+  | {
+      status: 'done'
+      receipt: ArayaAgentSubmissionReceipt
+      projection: ArayaAgentSubmissionProjection
+      result: string
+    }
+  | { status: 'failed'; receipt: ArayaAgentSubmissionReceipt; errorCode: string }
+
+export type ArayaAgentTranscriptItem = {
+  id: string
+  entryId: number
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export type ArayaAgentHistory = {
+  items: ArayaAgentTranscriptItem[]
+  cursor: string | null
+  hasMore: boolean
+}
+
 export type ArayaAgentSession = {
-  submit(content: string, requestId: string): Promise<string>
+  submit(
+    content: string,
+    requestId: string,
+    onAccepted?: (receipt: ArayaAgentSubmissionReceipt) => void,
+    onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+  ): Promise<string>
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
   close(): Promise<void>
   // control command の status 表示用。main conversation と live progress
   describe(): { conversationId: number | null; progress?: ProgressSnapshot }
+  // redacted な durable transcript を entry/message cursor から再生する。古い session fake は未対応でもよい
+  history?(input: { cursor: string | null; limit: number }): Promise<ArayaAgentHistory>
+  // Bridge 再起動後に requestId から durable submission を照会する
+  submissionStatus?(requestId: string): Promise<ArayaAgentSubmissionStatus>
   // HOOT 判断 run を 1 回走らせる。main 会話とは別の、tool を持たない専用の会話を使う
   hootDecide?(input: HootDecideRequest): Promise<HootDecideResult>
 }
@@ -820,20 +891,17 @@ export async function openArayaAgentHost(
       },
       input.context,
     )
-    const root = await harness.root(
-      input.context,
-      {
-        agent: {
-          model: { provider: input.model.provider, modelId: input.model.modelId },
-          thinkingLevel: input.model.thinkingLevel,
-          extensions: [extension],
-          tools: [...codingTools, taskTool],
-          modelTools: [...codingTools, taskTool],
-          instructions: mainInstructions(input.devRoot),
-          cwd: input.devRoot,
-        },
+    const root = await harness.root(input.context, {
+      agent: {
+        model: { provider: input.model.provider, modelId: input.model.modelId },
+        thinkingLevel: input.model.thinkingLevel,
+        extensions: [extension],
+        tools: [...codingTools, taskTool],
+        modelTools: [...codingTools, taskTool],
+        instructions: mainInstructions(input.devRoot),
+        cwd: input.devRoot,
       },
-    )
+    })
     mainConversation = root
     const activeHarness = harness
     progressMonitor = await createArayaProgressMonitorBestEffort({
@@ -882,7 +950,10 @@ export async function openArayaAgentHost(
         } else {
           try {
             // hoot state に number で保存した id。pi-durable の ConversationId は branded number
-            const resumed = await activeHarness.conversation(request.conversationId as ConversationId, input.context)
+            const resumed = await activeHarness.conversation(
+              request.conversationId as ConversationId,
+              input.context,
+            )
             // state の conversationId がこの storage に無い（dataDir を書き換えた等）ときは新しい会話で続ける。
             // 失敗を繰り返させない。id の変化は tick 側が state に書き直す
             conversation = resumed ?? (await startHootConversation())
@@ -911,12 +982,31 @@ export async function openArayaAgentHost(
     }
 
     return {
-      submit: async (content: string, requestId: string) => {
-        const settled = await (
-          await root.submit({ type: 'input', content, requestId }, input.context)
-        ).wait(input.context)
+      submit: async (
+        content: string,
+        requestId: string,
+        onAccepted?: (receipt: ArayaAgentSubmissionReceipt) => void,
+        onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+      ) => {
+        const submission = await root.submit({ type: 'input', content, requestId }, input.context)
+
+        try {
+          onAccepted?.({
+            requestId,
+            submissionId: submission.id,
+            conversationId: root.id,
+          })
+        } catch {
+          // root.submit が返った時点で durable acceptance 済み。callback の失敗で turn を中断しない。
+        }
+
+        const settled = await submission.wait(input.context)
 
         if (settled.status !== 'done') {
+          throw new Error('araya_agent_unanswered')
+        }
+
+        if (settled.type !== 'input' || !('entry' in settled) || !('answer' in settled)) {
           throw new Error('araya_agent_unanswered')
         }
 
@@ -933,7 +1023,224 @@ export async function openArayaAgentHost(
                 })
                 .join('')
 
+        try {
+          onCompleted?.({
+            userItemId: `${settled.entry}:0`,
+            userText: clipTranscriptText(input.redactor.redact(content.trim())),
+            assistantItemId: `${settled.answer}:0`,
+            assistantText: clipTranscriptText(
+              input.redactor.redact(
+                last === undefined || last.role !== 'assistant'
+                  ? ''
+                  : last.content
+                      .flatMap((block) => {
+                        return block.type === 'text' ? [block.text] : []
+                      })
+                      .join('\n')
+                      .trim(),
+              ),
+            ),
+          })
+        } catch {
+          // durable answer は確定済み。timeline projection の失敗で完了済み turn を失敗扱いにしない。
+        }
+
         return input.redactor.redact(text)
+      },
+      submissionStatus: async (requestId: string): Promise<ArayaAgentSubmissionStatus> => {
+        const record = await root.commit(async (tx) => {
+          return await tx.submissionByRequest(root.id, requestId)
+        }, input.context)
+
+        if (record === undefined) {
+          return { status: 'unknown' }
+        }
+
+        const receipt: ArayaAgentSubmissionReceipt = {
+          requestId,
+          submissionId: record.id,
+          conversationId: record.conversationId,
+        }
+
+        if (record.type !== 'input') {
+          return { status: 'failed', receipt, errorCode: 'request_id_conflict' }
+        }
+
+        if (record.status === 'queued' || record.status === 'placed') {
+          return { status: 'accepted', receipt }
+        }
+
+        if (record.status === 'unanswered') {
+          return { status: 'failed', receipt, errorCode: 'araya_turn_failed' }
+        }
+
+        const [userPage, answerContext] = await Promise.all([
+          root.entries(
+            { minEntryId: record.entry, maxEntryId: record.entry },
+            1,
+            undefined,
+            input.context,
+          ),
+          root.context(input.context, { at: record.answer }),
+        ])
+        const userEntry = userPage.items.find((entry) => entry.id === record.entry)
+        const userMessage = userEntry?.model?.find((message) => message.role === 'user')
+        const assistantMessage = answerContext.messages.findLast((message) => {
+          return message.role === 'assistant'
+        })
+
+        if (userMessage === undefined || assistantMessage === undefined) {
+          return { status: 'failed', receipt, errorCode: 'araya_transcript_unavailable' }
+        }
+
+        const userContent = userMessage.content
+        const userText =
+          typeof userContent === 'string'
+            ? userContent
+            : userContent
+                .flatMap((block) => {
+                  return block.type === 'text' ? [block.text] : []
+                })
+                .join('\n')
+        const assistantText = assistantMessage.content
+          .flatMap((block) => {
+            return block.type === 'text' ? [block.text] : []
+          })
+          .join('\n')
+          .trim()
+        const projection: ArayaAgentSubmissionProjection = {
+          userItemId: `${record.entry}:0`,
+          userText: clipTranscriptText(input.redactor.redact(userText.trim())),
+          assistantItemId: `${record.answer}:0`,
+          assistantText: clipTranscriptText(input.redactor.redact(assistantText)),
+        }
+
+        return {
+          status: 'done',
+          receipt,
+          projection,
+          result: input.redactor.redact(assistantText),
+        }
+      },
+      history: async ({ cursor, limit }) => {
+        const latest = cursor === 'latest'
+        let cursorEntryId: number | undefined
+        let cursorMessageIndex = -1
+
+        if (cursor !== null && !latest) {
+          const match = TRANSCRIPT_CURSOR_PATTERN.exec(cursor)
+          const entryId = Number(match?.[1])
+          const messageIndex = Number(match?.[2])
+
+          if (
+            match === null ||
+            !Number.isSafeInteger(entryId) ||
+            entryId < 0 ||
+            !Number.isSafeInteger(messageIndex) ||
+            messageIndex < -1
+          ) {
+            throw new Error('araya_transcript_cursor_invalid')
+          }
+
+          cursorEntryId = entryId
+          cursorMessageIndex = messageIndex
+        }
+
+        const normalizedLimit = Math.max(1, Math.min(50, Math.floor(limit)))
+        const page = await root.entries(
+          {
+            order: latest ? 'descending' : 'ascending',
+            ...(cursorEntryId === undefined
+              ? {}
+              : latest
+                ? { maxEntryId: cursorEntryId as EntryId }
+                : { minEntryId: cursorEntryId as EntryId }),
+          },
+          TRANSCRIPT_HISTORY_SCAN_LIMIT + 1,
+          undefined,
+          input.context,
+        )
+        const entries = page.items.slice(0, TRANSCRIPT_HISTORY_SCAN_LIMIT)
+        const items: ArayaAgentTranscriptItem[] = []
+        let nextCursor = latest ? null : cursor
+        let hasMore = page.items.length > entries.length
+
+        for (const entry of entries) {
+          const messages = entry.model ?? []
+
+          if (messages.length === 0) {
+            if (latest && nextCursor === null) {
+              nextCursor = `${entry.id}:-1`
+            } else if (!latest && (cursorEntryId === undefined || entry.id > cursorEntryId)) {
+              nextCursor = `${entry.id}:-1`
+            }
+          }
+
+          const messageIndexes = latest
+            ? Array.from({ length: messages.length }, (_, index) => messages.length - index - 1)
+            : Array.from({ length: messages.length }, (_, index) => index)
+
+          for (const index of messageIndexes) {
+            if (
+              !latest &&
+              cursorEntryId !== undefined &&
+              entry.id === cursorEntryId &&
+              index <= cursorMessageIndex
+            ) {
+              continue
+            }
+
+            if (nextCursor === null || !latest) {
+              nextCursor = `${entry.id}:${index}`
+            }
+
+            const message = messages[index]
+
+            if (
+              message === undefined ||
+              (message.role !== 'user' && message.role !== 'assistant')
+            ) {
+              continue
+            }
+
+            const content = message.content
+            const text =
+              typeof content === 'string'
+                ? content
+                : content
+                    .flatMap((block) => {
+                      return block.type === 'text' ? [block.text] : []
+                    })
+                    .join('\n')
+            const trimmed = text.trim()
+
+            if (trimmed === '') {
+              continue
+            }
+
+            items.push({
+              id: `${entry.id}:${index}`,
+              entryId: entry.id,
+              role: message.role,
+              text: clipTranscriptText(input.redactor.redact(trimmed)),
+            })
+
+            if (items.length >= normalizedLimit) {
+              hasMore = true
+              break
+            }
+          }
+
+          if (items.length >= normalizedLimit) {
+            break
+          }
+        }
+
+        if (latest) {
+          items.reverse()
+        }
+
+        return { items, cursor: nextCursor, hasMore }
       },
       reset: async () => {
         await root.reset(undefined, input.context)
@@ -958,7 +1265,8 @@ export async function openArayaAgentHost(
           throw new Error('araya_hoot_unanswered')
         }
 
-        const messages = (await conversation.context(input.context, { at: settled.answer })).messages
+        const messages = (await conversation.context(input.context, { at: settled.answer }))
+          .messages
         const last = messages.findLast((candidate) => {
           return candidate.role === 'assistant'
         })
