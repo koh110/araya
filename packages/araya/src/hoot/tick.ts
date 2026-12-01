@@ -5,9 +5,8 @@
 
 import { createHash } from 'node:crypto'
 
-import type { Redactor } from '../infrastructure/redaction.ts'
+import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
 import type { HootObservation } from './observe.ts'
-import { githubDiscoveryPlugin } from './github-plugin.ts'
 import type { AnyDiscoveryPlugin, PluginContext, PluginOccurrenceView, PluginRun } from './plugin.ts'
 import {
   PROMPT_RECENT_RUNS,
@@ -28,6 +27,7 @@ import {
   appendObservationSnapshot,
   anyGoalChanged,
   OBSERVATION_SNAPSHOT_REPOS_MAX,
+  goalHasUnknownFingerprint,
   goalFingerprintsOf,
   pluginTargetsOf,
   isoUtc,
@@ -110,7 +110,7 @@ export type HootTickDeps = {
   pollMs?: number
   runCommand?: PluginContext['runCommand']
   observationTimeoutMs?: number
-  // 注入する discovery plugin（既定は [githubDiscoveryPlugin()]）。host 側 assembly で決める
+  // 注入する discovery plugin。class 固有 plugin は host 側 assembly で決める
   plugins?: readonly AnyDiscoveryPlugin[]
 }
 
@@ -306,7 +306,7 @@ export function createHootLoop(deps: HootTickDeps) {
   // 実行中 flag だけ memory。連続失敗・cooldown・fingerprint・proposal は state file（durable）
   let running = false
 
-  const plugins = deps.plugins ?? [githubDiscoveryPlugin()]
+  const plugins = deps.plugins ?? []
   const pluginCtx: PluginContext = {
     cwd: deps.devRoot,
     env: deps.env,
@@ -315,10 +315,47 @@ export function createHootLoop(deps: HootTickDeps) {
     timeoutMs: deps.observationTimeoutMs,
   }
 
-  function safePluginFailure(error: unknown) {
-    const message = deps.redactor.redact(errorMessage(error)).replace(/\s+/gu, ' ').trim().slice(0, 200)
+  function pluginTextRedactor(plugin: AnyDiscoveryPlugin) {
+    const redactor = createRedactor([
+      ...collectSecretValues(pluginCtx.env ?? {}),
+      ...plugin.secretValues(pluginCtx),
+    ])
 
-    return message === '' ? 'plugin failed' : message
+    return (text: string) => {
+      return deps.redactor.redact(redactor.redact(text))
+    }
+  }
+
+  function safePluginFailure(plugin: AnyDiscoveryPlugin, phase: string, error: unknown) {
+    try {
+      const message = pluginTextRedactor(plugin)(errorMessage(error))
+        .replace(/\s+/gu, ' ')
+        .trim()
+        .slice(0, 200)
+
+      return message === '' ? `plugin ${phase} failed` : message
+    } catch {
+      // redaction 自体に失敗した場合も plugin の生 error を state/log へ出さない
+      return `plugin ${phase} failed`
+    }
+  }
+
+  function safePluginView(plugin: AnyDiscoveryPlugin, view: PluginOccurrenceView) {
+    const redact = pluginTextRedactor(plugin)
+
+    return {
+      ...view,
+      observation: {
+        ...view.observation,
+        repos: view.observation.repos.map((repo) => {
+          return {
+            ...repo,
+            items: repo.items.map((item) => redact(item)),
+            gaps: repo.gaps.map((gap) => redact(gap)),
+          }
+        }),
+      },
+    }
   }
 
   // 注入された discovery plugin を宣言順に走らせる。plugin ごとの失敗は loop を止めない
@@ -327,7 +364,23 @@ export function createHootLoop(deps: HootTickDeps) {
     const runs: PluginRun[] = []
 
     for (const plugin of plugins) {
-      const targets = pluginTargetsOf(goals, plugin.id).slice(0, plugin.maxTargets)
+      const scopeTargets = pluginTargetsOf(goals, plugin.id)
+      let targets: string[]
+
+      try {
+        targets = scopeTargets.filter((target) => plugin.acceptsTarget(target)).slice(0, plugin.maxTargets)
+      } catch (error) {
+        const message = safePluginFailure(plugin, 'target validation', error)
+        deps.log({ type: 'hoot_observation_failed', pluginId: plugin.id, message })
+        runs.push({
+          plugin,
+          targets: scopeTargets,
+          observations: scopeTargets.map((target) => {
+            return { target, fingerprint: null, gaps: [message] }
+          }),
+        })
+        continue
+      }
 
       if (targets.length === 0) {
         continue
@@ -336,13 +389,39 @@ export function createHootLoop(deps: HootTickDeps) {
       const selectedTargets = Object.freeze([...targets])
 
       try {
+        const collected = await plugin.collect(selectedTargets, pluginCtx)
+        const redact = pluginTextRedactor(plugin)
+        const selected = new Set(selectedTargets)
+        const byTarget = new Map<string, (typeof collected)[number]>()
+
+        for (const entry of collected) {
+          if (!selected.has(entry.target) || byTarget.has(entry.target)) {
+            continue
+          }
+
+          byTarget.set(entry.target, {
+            ...entry,
+            gaps: entry.gaps.map((gap) => {
+              return redact(gap).replace(/\s+/gu, ' ').trim().slice(0, 200)
+            }),
+          })
+        }
+
         runs.push({
           plugin,
           targets: selectedTargets,
-          observations: await plugin.collect(selectedTargets, pluginCtx),
+          observations: selectedTargets.map((target) => {
+            return (
+              byTarget.get(target) ?? {
+                target,
+                fingerprint: null,
+                gaps: ['plugin omitted observation for selected target'],
+              }
+            )
+          }),
         })
       } catch (error) {
-        const message = safePluginFailure(error)
+        const message = safePluginFailure(plugin, 'collect', error)
         deps.log({
           type: 'hoot_observation_failed',
           pluginId: plugin.id,
@@ -372,11 +451,11 @@ export function createHootLoop(deps: HootTickDeps) {
         const view = run.plugin.assemble(occurrenceKey, run.observations, pluginCtx)
 
         if (view !== null) {
-          views.push(view)
+          views.push(safePluginView(run.plugin, view))
         }
         safeRuns.push(run)
       } catch (error) {
-        const message = safePluginFailure(error)
+        const message = safePluginFailure(run.plugin, 'assemble', error)
         deps.log({
           type: 'hoot_observation_failed',
           pluginId: run.plugin.id,
@@ -792,15 +871,16 @@ export function createHootLoop(deps: HootTickDeps) {
           })
         })
       })
-      const fingerprints = goalFingerprintsOf(
-        goals,
-        observationRuns.flatMap((run) => {
-          return run.observations.map((entry) => {
-            return { pluginId: run.plugin.id, repo: entry.target, fingerprint: entry.fingerprint }
-          })
-        }),
-      )
-      const fingerprintsChanged = anyGoalChanged(state.loop.goalFingerprints, fingerprints)
+      const repoFingerprints = observationRuns.flatMap((run) => {
+        return run.observations.map((entry) => {
+          return { pluginId: run.plugin.id, repo: entry.target, fingerprint: entry.fingerprint }
+        })
+      })
+      const fingerprints = goalFingerprintsOf(goals, repoFingerprints)
+      const fingerprintsChanged =
+        goals.some((goal) => {
+          return goalHasUnknownFingerprint(goal, repoFingerprints)
+        }) || anyGoalChanged(state.loop.goalFingerprints, fingerprints)
       // 今回の occurrence の観測 snapshot（model run にも precheck noop にも付ける）。
       // evidence view を作れる plugin が無い occurrence は比較 side に使えないので作らない
       occurrenceSnapshot = merged.snapshot

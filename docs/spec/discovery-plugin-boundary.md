@@ -37,6 +37,7 @@ contract（提案。名は仮）:
 
 - `HootObservationSource { scopePrefix; observe(scope, deps): Promise<SourceSnapshot>; }` — core は snapshot を opaque な観測記録として扱い、lifecycle には fingerprint と観測時刻だけを要求する。
 - core は class 固有 client を import しない。source 登録は `createHootLoop(deps)` の deps 注入 pattern で assembly 時に行う。
+- `DiscoveryPlugin` の target 検証は plugin が行い、core は受理された target にだけ `maxTargets` を適用する。plugin は redaction 用の秘密値を提供するが、core はその値をログ・state に保存しない。`PluginObservation.observedAt` は collect 時刻を保持し、assemble 時刻に置き換えない。
 - GitHub class は最初の plugin として同 contract へ retrofit する（挙動変更なし）。
 
 ## 不変の境界
