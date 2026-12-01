@@ -82,7 +82,10 @@ test('pluginTargetsOf / scopeTargetsOfGoal: unique・sorted（github のみの g
   assert.deepEqual(pluginTargetsOf(goals, 'market'), ['boj'])
   assert.deepEqual(pluginTargetsOf(goals, 'probe'), [])
   assert.deepEqual(scopeTargetsOfGoal(testGoal(['github:koh110/araya'])), ['koh110/araya'])
-  assert.deepEqual(scopeTargetsOfGoal(testGoal(['github:koh110/b', 'market:m1'])), ['koh110/b', 'm1'])
+  assert.deepEqual(scopeTargetsOfGoal(testGoal(['github:koh110/b', 'market:m1'])), [
+    'koh110/b',
+    'm1',
+  ])
 })
 
 test('goal fingerprint: target/fingerprint に区切り文字があっても異なる観測を衝突させない', () => {
@@ -99,9 +102,33 @@ test('goal fingerprint: target/fingerprint に区切り文字があっても異�
 test('goal fingerprint: plugin の null fingerprint と literal unknown は別の観測として扱う', () => {
   const goal = testGoal(['market:boj'])
   const unknown = goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: null }])
-  const literal = goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: 'unknown' }])
+  const literal = goalFingerprintOf(goal, [
+    { pluginId: 'market', repo: 'boj', fingerprint: 'unknown' },
+  ])
 
   assert.notEqual(unknown, literal)
+})
+
+test('goal fingerprint: observed failure と maxTargets 外の未観測を区別する', () => {
+  const goal = testGoal(['market:boj'])
+  const failed = goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: null }])
+  const unobserved = goalFingerprintOf(goal, [
+    { pluginId: 'market', repo: 'boj', fingerprint: null, observed: false },
+  ])
+
+  assert.notEqual(failed, unobserved)
+})
+
+test('goal fingerprint: GitHub plugin の literal unknown も null fingerprint と衝突させない', () => {
+  const goal = testGoal(['github:koh110/araya'])
+  const missing = goalFingerprintOf(goal, [
+    { pluginId: 'github', repo: 'koh110/araya', fingerprint: null },
+  ])
+  const literal = goalFingerprintOf(goal, [
+    { pluginId: 'github', repo: 'koh110/araya', fingerprint: 'unknown' },
+  ])
+
+  assert.notEqual(missing, literal)
 })
 
 test('goal fingerprint: GitHub-only hash encoding は維持し、観測対象外の scope は混ぜない', () => {
@@ -121,7 +148,10 @@ test('goal fingerprint: GitHub-only hash encoding は維持し、観測対象外
     .slice(0, 16)
 
   assert.equal(goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint }]), legacy)
-  assert.equal(goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint: null }]), legacyUnknown)
+  assert.equal(
+    goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint: null }]),
+    legacyUnknown,
+  )
   assert.equal(
     goalFingerprintOf(testGoal(['github:a/b/c']), []),
     goalFingerprintOf(testGoal([]), []),
@@ -188,10 +218,15 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   const snapshotRepo = view.snapshot.repos[0]
   assert.ok(snapshotRepo !== undefined)
   // snapshot の observable shape: open 件数・number list・fingerprint・repo だけ（title・gap text は入らない）
-  assert.deepEqual(
-    Object.keys(snapshotRepo).sort(),
-    ['draftPrs', 'fingerprint', 'issueNumbers', 'openIssues', 'openPrs', 'prNumbers', 'repo'],
-  )
+  assert.deepEqual(Object.keys(snapshotRepo).sort(), [
+    'draftPrs',
+    'fingerprint',
+    'issueNumbers',
+    'openIssues',
+    'openPrs',
+    'prNumbers',
+    'repo',
+  ])
   assert.deepEqual(snapshotRepo.issueNumbers, ['12'])
   assert.deepEqual(snapshotRepo.prNumbers, ['7'])
   assert.equal(snapshotRepo.fingerprint, first.fingerprint)

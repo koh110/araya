@@ -20,14 +20,15 @@ export type PluginContext = {
 
 export type PluginObservation<TData = unknown> = {
   // plugin の scope から解決された class 固有 target（github class では owner/repo）
-  target: string
+  readonly target: string
   // 実際の観測時刻。assemble 時刻とは異なる場合がある
-  observedAt?: string
+  readonly observedAt?: string
   // precheck の根拠。観測が壊れた target は null（常に「変化あり」側へ倒す）
-  fingerprint: string | null
-  gaps: string[]
+  readonly fingerprint: string | null
+  // core が host-owned copy を assemble に渡す。runtime でも immutable に保つ
+  readonly gaps: readonly string[]
   // class 固有 payload。core は解釈せず assemble へ渡すだけ
-  data?: TData
+  readonly data?: TData
 }
 
 // plugin が occurrence ごとに prompt・state へ渡す evidence view。
@@ -44,9 +45,10 @@ export type DiscoveryPlugin<TData = unknown> = {
   maxTargets: number
   // class 固有の target grammar。core はこの判定を maxTargets 適用より前に行う
   acceptsTarget(target: string): boolean
-  // plugin が利用する秘密値。core は失敗/gap の redaction のみに使い、保存しない
+  // plugin が利用する秘密値。core は plugin 出力の redaction に使い、値自体は保存しない
   secretValues(ctx: PluginContext): readonly string[]
   collect(targets: readonly string[], ctx: PluginContext): Promise<PluginObservation<TData>[]>
+  // assemble は副作用なしの決定的変換とし、occurrence 内で secret 集合が増えた場合の再評価を許容する
   assemble(
     occurrenceKey: string,
     observations: readonly PluginObservation<TData>[],
@@ -57,7 +59,16 @@ export type DiscoveryPlugin<TData = unknown> = {
 export type AnyDiscoveryPlugin = DiscoveryPlugin<any>
 
 export type PluginRun = {
-  plugin: AnyDiscoveryPlugin
-  targets: readonly string[]
-  observations: PluginObservation<any>[]
+  readonly plugin: AnyDiscoveryPlugin
+  readonly pluginId: string
+  // collect と assemble の境界をまたいで保持し、後段で secretValues が変わっても redaction を維持する
+  readonly redactionSecrets: readonly string[]
+  // target と結び付かない plugin failure（例: identity / 空 target の assemble）
+  readonly pluginGaps: readonly string[]
+  readonly skipAssembly: boolean
+  // この occurrence で collect した対象
+  readonly targets: readonly string[]
+  readonly observations: readonly PluginObservation<any>[]
+  // plugin が受理したが maxTargets により collect しなかった対象
+  readonly unobservedTargets: readonly string[]
 }

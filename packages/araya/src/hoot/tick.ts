@@ -7,7 +7,13 @@ import { createHash } from 'node:crypto'
 
 import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
 import type { HootObservation } from './observe.ts'
-import type { AnyDiscoveryPlugin, PluginContext, PluginOccurrenceView, PluginRun } from './plugin.ts'
+import type {
+  AnyDiscoveryPlugin,
+  PluginContext,
+  PluginObservation,
+  PluginOccurrenceView,
+  PluginRun,
+} from './plugin.ts'
 import {
   PROMPT_RECENT_RUNS,
   buildDecisionPrompt,
@@ -21,14 +27,18 @@ import {
   MAX_INJECT_ATTEMPTS,
   MAX_INJECT_ERROR_CHARS,
   MAX_REASON_CHARS,
+  MAX_SCOPE_CHARS,
+  MAX_SCOPE_ENTRIES,
   MAX_SUMMARY_CHARS,
   PROPOSAL_DECISIONS,
+  DISCOVERY_PLUGIN_ID_PATTERN,
   activeGoalsOf,
   appendObservationSnapshot,
   anyGoalChanged,
   OBSERVATION_SNAPSHOT_REPOS_MAX,
   goalHasUnknownFingerprint,
   goalFingerprintsOf,
+  isObservationsShape,
   pluginTargetsOf,
   isoUtc,
   parseDecision,
@@ -307,132 +317,622 @@ export function createHootLoop(deps: HootTickDeps) {
   let running = false
 
   const plugins = deps.plugins ?? []
-  const pluginCtx: PluginContext = {
+  const pluginCtx: PluginContext = Object.freeze({
     cwd: deps.devRoot,
-    env: deps.env,
+    env: Object.freeze({ ...deps.env }),
     nowMs: deps.nowMs,
     runCommand: deps.runCommand,
     timeoutMs: deps.observationTimeoutMs,
-  }
+  })
 
-  function pluginTextRedactor(plugin: AnyDiscoveryPlugin) {
-    const redactor = createRedactor([
-      ...collectSecretValues(pluginCtx.env ?? {}),
-      ...plugin.secretValues(pluginCtx),
-    ])
+  function pluginTextRedactor(secretValues: readonly string[]) {
+    const redactor = createRedactor([...collectSecretValues(pluginCtx.env ?? {}), ...secretValues])
 
     return (text: string) => {
       return deps.redactor.redact(redactor.redact(text))
     }
   }
 
-  function safePluginFailure(plugin: AnyDiscoveryPlugin, phase: string, error: unknown) {
+  function safePluginText(text: string, secretValues: readonly string[] = []) {
     try {
-      const message = pluginTextRedactor(plugin)(errorMessage(error))
-        .replace(/\s+/gu, ' ')
-        .trim()
-        .slice(0, 200)
-
-      return message === '' ? `plugin ${phase} failed` : message
+      return pluginTextRedactor(secretValues)(text)
     } catch {
-      // redaction 自体に失敗した場合も plugin の生 error を state/log へ出さない
-      return `plugin ${phase} failed`
+      return '[REDACTED]'
     }
   }
 
-  function safePluginView(plugin: AnyDiscoveryPlugin, view: PluginOccurrenceView) {
-    const redact = pluginTextRedactor(plugin)
+  function readPluginSecretValues(
+    plugin: AnyDiscoveryPlugin,
+    previous: readonly string[] = [],
+    onValue?: (value: string) => void,
+  ): readonly string[] {
+    const declared = plugin.secretValues(pluginCtx)
 
-    return {
-      ...view,
-      observation: {
-        ...view.observation,
-        repos: view.observation.repos.map((repo) => {
+    if (!Array.isArray(declared)) {
+      throw new Error('invalid plugin secret values')
+    }
+
+    const values = new Set(previous)
+    const length = declared.length
+
+    for (let index = 0; index < length; index += 1) {
+      const value: unknown = declared[index]
+
+      if (typeof value !== 'string') {
+        throw new Error('invalid plugin secret values')
+      }
+
+      if (value !== '') {
+        values.add(value)
+        onValue?.(value)
+      }
+    }
+
+    return Object.freeze([...values])
+  }
+
+  function queuePluginFailureLog(
+    queue: Array<{ pluginId: string; message: string }>,
+    pluginId: string,
+    message: string,
+  ) {
+    queue.push({ pluginId, message })
+  }
+
+  function flushPluginFailureLogs(
+    queue: Array<{ pluginId: string; message: string }>,
+    secretValues: readonly string[],
+  ) {
+    for (const entry of queue) {
+      deps.log({
+        type: 'hoot_observation_failed',
+        pluginId: safePluginText(entry.pluginId, secretValues),
+        message: safePluginText(entry.message, secretValues),
+      })
+    }
+  }
+
+  function safePluginFailure(phase: string) {
+    // arbitrary error message には secretValues 未申告の値も含まれ得るので、内容を state/log に出さない
+    return `plugin ${phase} failed`
+  }
+
+  function immutablePluginObservation<TData>(
+    observation: PluginObservation<TData>,
+  ): PluginObservation<TData> {
+    const gaps = mapHostArray(observation.gaps, (gap) => gap)
+
+    return Object.freeze({
+      ...observation,
+      gaps: Object.freeze(gaps),
+    })
+  }
+
+  function immutablePluginObservations<TData>(
+    observations: readonly PluginObservation<TData>[],
+  ): readonly PluginObservation<TData>[] {
+    return Object.freeze(observations.map(immutablePluginObservation))
+  }
+
+  function redactPluginObservation<TData>(
+    observation: PluginObservation<TData>,
+    redactionSecrets: readonly string[],
+    target = observation.target,
+  ): PluginObservation<TData> {
+    const redact = pluginTextRedactor(redactionSecrets)
+    const observedAt = observation.observedAt
+    const originalFingerprint = observation.fingerprint
+    const fingerprint = originalFingerprint === null ? null : redact(originalFingerprint)
+    const gaps = observation.gaps
+    const data = observation.data
+
+    return immutablePluginObservation({
+      target: redact(target),
+      ...(observedAt === undefined ? {} : { observedAt: redact(observedAt) }),
+      fingerprint: fingerprint === originalFingerprint ? fingerprint : null,
+      gaps: mapHostArray(gaps, (gap) => {
+        const normalized = redact(gap).replace(/\s+/gu, ' ').trim()
+        return redact(normalized)
+      }),
+      ...(data === undefined ? {} : { data }),
+    })
+  }
+
+  function redactPluginObservations<TData>(
+    observations: readonly PluginObservation<TData>[],
+    redactionSecrets: readonly string[],
+  ): readonly PluginObservation<TData>[] {
+    return Object.freeze(
+      observations.map((observation) => {
+        return redactPluginObservation(observation, redactionSecrets)
+      }),
+    )
+  }
+
+  function safePluginObservations(
+    targets: readonly string[],
+    collected: readonly PluginObservation<any>[],
+  ): readonly PluginObservation<any>[] {
+    const selected = new Set(targets)
+    const byTarget = new Map<string, PluginObservation<any>>()
+    const collectedLength = collected.length
+
+    for (let index = 0; index < collectedLength; index += 1) {
+      const entry = collected[index]
+
+      if (entry === undefined) {
+        continue
+      }
+
+      const target = entry.target
+
+      if (typeof target !== 'string') {
+        throw new Error('invalid plugin observation target')
+      }
+
+      if (!selected.has(target) || byTarget.has(target)) {
+        continue
+      }
+
+      const observedAt = entry.observedAt
+      const fingerprint = entry.fingerprint
+      const gaps = copyPluginStringArray(entry.gaps)
+      const data = entry.data
+
+      if (
+        (observedAt !== undefined && typeof observedAt !== 'string') ||
+        (fingerprint !== null && typeof fingerprint !== 'string')
+      ) {
+        throw new Error('invalid plugin observation')
+      }
+
+      byTarget.set(
+        target,
+        Object.freeze({
+          target,
+          ...(observedAt === undefined ? {} : { observedAt }),
+          fingerprint,
+          gaps: Object.freeze(gaps),
+          ...(data === undefined ? {} : { data }),
+        }),
+      )
+    }
+
+    const observations = Object.freeze(
+      targets.map((target) => {
+        return (
+          byTarget.get(target) ??
+          immutablePluginObservation({
+            target,
+            fingerprint: null,
+            gaps: ['plugin omitted observation for selected target'],
+          })
+        )
+      }),
+    )
+
+    return observations
+  }
+
+  function mapHostArray<TValue, TResult>(
+    values: readonly TValue[],
+    transform: (value: TValue, index: number) => TResult,
+  ) {
+    const copied: TResult[] = []
+    const length = values.length
+
+    for (let index = 0; index < length; index += 1) {
+      copied.push(transform(values[index] as TValue, index))
+    }
+
+    return copied
+  }
+
+  function safePluginView(
+    view: PluginOccurrenceView,
+    secretValues: readonly string[],
+    maxGapChars?: number,
+  ) {
+    const redact = pluginTextRedactor(secretValues)
+    const redactGap = (gap: string) => {
+      const normalized = redact(gap).replace(/\s+/gu, ' ').trim()
+      const redacted = redact(normalized)
+
+      return maxGapChars === undefined ? redacted : redacted.slice(0, maxGapChars)
+    }
+    const observation: HootObservation = {
+      collectedAt: redact(view.observation.collectedAt),
+      repos: mapHostArray(view.observation.repos, (repo) => {
+        return {
+          repo: redact(repo.repo),
+          openIssues: repo.openIssues,
+          openPrs: repo.openPrs,
+          draftPrs: repo.draftPrs,
+          items: mapHostArray(repo.items, redact),
+          issueNumbers: mapHostArray(repo.issueNumbers, redact),
+          prNumbers: mapHostArray(repo.prNumbers, redact),
+          gaps: mapHostArray(repo.gaps, redactGap),
+          fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
+        }
+      }),
+    }
+
+    let snapshot: HootObservationSnapshot | null = null
+
+    if (view.snapshot !== null) {
+      const candidate: HootObservationSnapshot = {
+        occurrenceKey: redact(view.snapshot.occurrenceKey),
+        observedAt: redact(view.snapshot.observedAt),
+        repos: mapHostArray(view.snapshot.repos, (repo) => {
           return {
-            ...repo,
-            items: repo.items.map((item) => redact(item)),
-            gaps: repo.gaps.map((gap) => redact(gap)),
+            repo: redact(repo.repo),
+            openIssues: repo.openIssues,
+            openPrs: repo.openPrs,
+            draftPrs: repo.draftPrs,
+            issueNumbers: mapHostArray(repo.issueNumbers, redact),
+            prNumbers: mapHostArray(repo.prNumbers, redact),
+            fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
           }
         }),
-      },
+      }
+
+      // secret redaction で GitHub snapshot の識別子/時刻/fingerprint が壊れた場合は保存しない
+      if (isObservationsShape([candidate])) {
+        snapshot = candidate
+      }
     }
+
+    return {
+      observation,
+      snapshot,
+    }
+  }
+
+  function copyPluginStringArray(value: unknown): string[] {
+    if (!Array.isArray(value)) {
+      throw new Error('invalid plugin string array')
+    }
+
+    const length = value.length
+    const copied: string[] = []
+
+    for (let index = 0; index < length; index += 1) {
+      const item: unknown = value[index]
+
+      if (typeof item !== 'string') {
+        throw new Error('invalid plugin string array')
+      }
+
+      copied.push(item)
+    }
+
+    return copied
+  }
+
+  function copyPluginView(view: PluginOccurrenceView): PluginOccurrenceView {
+    if (view === null || typeof view !== 'object') {
+      throw new Error('invalid plugin occurrence view')
+    }
+
+    const rawObservation = view.observation
+
+    if (rawObservation === null || typeof rawObservation !== 'object') {
+      throw new Error('invalid plugin observation view')
+    }
+
+    const collectedAt = rawObservation.collectedAt
+    const rawObservationRepos = rawObservation.repos
+
+    if (typeof collectedAt !== 'string' || !Array.isArray(rawObservationRepos)) {
+      throw new Error('invalid plugin observation view')
+    }
+
+    const copyObservationRepo = (repo: HootObservation['repos'][number]) => {
+      if (repo === null || typeof repo !== 'object') {
+        throw new Error('invalid plugin observation repo')
+      }
+
+      const repoName = repo.repo
+      const openIssues = repo.openIssues
+      const openPrs = repo.openPrs
+      const draftPrs = repo.draftPrs
+      const fingerprint = repo.fingerprint
+      const items = copyPluginStringArray(repo.items)
+      const issueNumbers = copyPluginStringArray(repo.issueNumbers)
+      const prNumbers = copyPluginStringArray(repo.prNumbers)
+      const gaps = copyPluginStringArray(repo.gaps)
+
+      if (
+        typeof repoName !== 'string' ||
+        (openIssues !== null && !Number.isSafeInteger(openIssues)) ||
+        (openPrs !== null && !Number.isSafeInteger(openPrs)) ||
+        (draftPrs !== null && !Number.isSafeInteger(draftPrs)) ||
+        (fingerprint !== null && typeof fingerprint !== 'string')
+      ) {
+        throw new Error('invalid plugin observation repo')
+      }
+
+      return {
+        repo: repoName,
+        openIssues,
+        openPrs,
+        draftPrs,
+        items,
+        issueNumbers,
+        prNumbers,
+        gaps,
+        fingerprint,
+      }
+    }
+
+    const observationRepos = mapHostArray(rawObservationRepos, copyObservationRepo)
+    const rawSnapshot = view.snapshot
+    let snapshot: HootObservationSnapshot | null = null
+
+    if (rawSnapshot !== null) {
+      if (rawSnapshot === null || typeof rawSnapshot !== 'object') {
+        throw new Error('invalid plugin occurrence snapshot')
+      }
+
+      const occurrenceKey = rawSnapshot.occurrenceKey
+      const observedAt = rawSnapshot.observedAt
+      const rawSnapshotRepos = rawSnapshot.repos
+
+      if (
+        typeof occurrenceKey !== 'string' ||
+        typeof observedAt !== 'string' ||
+        !Array.isArray(rawSnapshotRepos)
+      ) {
+        throw new Error('invalid plugin occurrence snapshot')
+      }
+
+      const repos = mapHostArray(rawSnapshotRepos, (repo) => {
+        if (repo === null || typeof repo !== 'object') {
+          throw new Error('invalid plugin snapshot repo')
+        }
+
+        const repoName = repo.repo
+        const openIssues = repo.openIssues
+        const openPrs = repo.openPrs
+        const draftPrs = repo.draftPrs
+        const fingerprint = repo.fingerprint
+        const issueNumbers = copyPluginStringArray(repo.issueNumbers)
+        const prNumbers = copyPluginStringArray(repo.prNumbers)
+
+        if (
+          typeof repoName !== 'string' ||
+          (openIssues !== null && !Number.isSafeInteger(openIssues)) ||
+          (openPrs !== null && !Number.isSafeInteger(openPrs)) ||
+          (draftPrs !== null && !Number.isSafeInteger(draftPrs)) ||
+          (fingerprint !== null && typeof fingerprint !== 'string')
+        ) {
+          throw new Error('invalid plugin snapshot repo')
+        }
+
+        return {
+          repo: repoName,
+          openIssues,
+          openPrs,
+          draftPrs,
+          issueNumbers,
+          prNumbers,
+          fingerprint,
+        }
+      })
+
+      snapshot = { occurrenceKey, observedAt, repos }
+    }
+
+    return { observation: { collectedAt, repos: observationRepos }, snapshot }
   }
 
   // 注入された discovery plugin を宣言順に走らせる。plugin ごとの失敗は loop を止めない
   // （境界 doc 受け入れ条件 3: safeObserve と同型の failure path）
-  async function observeAll(goals: HootState['goals']): Promise<PluginRun[]> {
+  async function observeAll(
+    goals: HootState['goals'],
+    failureLogs: Array<{ pluginId: string; message: string }>,
+  ): Promise<PluginRun[]> {
     const runs: PluginRun[] = []
 
     for (const plugin of plugins) {
-      const scopeTargets = pluginTargetsOf(goals, plugin.id)
-      let targets: string[]
+      let pluginId: string
 
       try {
-        targets = scopeTargets.filter((target) => plugin.acceptsTarget(target)).slice(0, plugin.maxTargets)
-      } catch (error) {
-        const message = safePluginFailure(plugin, 'target validation', error)
-        deps.log({ type: 'hoot_observation_failed', pluginId: plugin.id, message })
+        const candidate = plugin.id
+
+        if (typeof candidate !== 'string' || !DISCOVERY_PLUGIN_ID_PATTERN.test(candidate)) {
+          throw new Error('invalid plugin id')
+        }
+
+        pluginId = candidate
+      } catch {
+        const message = safePluginFailure('identity')
+        queuePluginFailureLog(failureLogs, 'unknown', message)
         runs.push({
           plugin,
-          targets: scopeTargets,
-          observations: scopeTargets.map((target) => {
-            return { target, fingerprint: null, gaps: [message] }
-          }),
+          pluginId: 'unknown',
+          redactionSecrets: Object.freeze([]),
+          pluginGaps: Object.freeze([message]),
+          skipAssembly: true,
+          targets: Object.freeze([]),
+          unobservedTargets: Object.freeze([]),
+          observations: Object.freeze([]),
         })
         continue
       }
 
-      if (targets.length === 0) {
+      const scopeTargets = pluginTargetsOf(goals, pluginId)
+
+      if (scopeTargets.length === 0) {
         continue
       }
 
-      const selectedTargets = Object.freeze([...targets])
+      let redactionSecrets: readonly string[]
+      const capturedSecrets = new Set<string>()
+
+      try {
+        redactionSecrets = readPluginSecretValues(plugin, [], (secret) => {
+          capturedSecrets.add(secret)
+        })
+      } catch {
+        redactionSecrets = Object.freeze([...capturedSecrets])
+        const message = safePluginFailure('secret values')
+        queuePluginFailureLog(failureLogs, pluginId, message)
+        runs.push({
+          plugin,
+          pluginId,
+          redactionSecrets,
+          pluginGaps: Object.freeze([message]),
+          skipAssembly: true,
+          targets: Object.freeze([]),
+          unobservedTargets: Object.freeze([]),
+          observations: Object.freeze([]),
+        })
+        continue
+      }
+
+      const acceptedTargets: string[] = []
+      let targetValidationFailed = false
+
+      for (const target of scopeTargets) {
+        try {
+          if (plugin.acceptsTarget(target)) {
+            acceptedTargets.push(target)
+          }
+        } catch {
+          targetValidationFailed = true
+          break
+        }
+      }
+
+      if (targetValidationFailed) {
+        const message = safePluginFailure('target validation')
+        queuePluginFailureLog(failureLogs, pluginId, message)
+        runs.push({
+          plugin,
+          pluginId,
+          redactionSecrets,
+          pluginGaps: Object.freeze(acceptedTargets.length === 0 ? [message] : []),
+          skipAssembly: true,
+          targets: Object.freeze([...acceptedTargets]),
+          unobservedTargets: Object.freeze([]),
+          observations: immutablePluginObservations(
+            acceptedTargets.map((target) => {
+              return {
+                target,
+                fingerprint: null,
+                gaps: [message],
+              }
+            }),
+          ),
+        })
+        continue
+      }
+
+      if (acceptedTargets.length === 0) {
+        runs.push({
+          plugin,
+          pluginId,
+          redactionSecrets,
+          pluginGaps: Object.freeze([]),
+          skipAssembly: true,
+          targets: Object.freeze([]),
+          unobservedTargets: Object.freeze([]),
+          observations: Object.freeze([]),
+        })
+        continue
+      }
+
+      let selectedTargets: readonly string[]
+      let unobservedTargets: readonly string[]
+
+      try {
+        selectedTargets = Object.freeze(acceptedTargets.slice(0, plugin.maxTargets))
+        unobservedTargets = Object.freeze(acceptedTargets.slice(selectedTargets.length))
+      } catch {
+        const message = safePluginFailure('target selection')
+        queuePluginFailureLog(failureLogs, pluginId, message)
+        runs.push({
+          plugin,
+          pluginId,
+          redactionSecrets,
+          pluginGaps: Object.freeze([]),
+          skipAssembly: false,
+          targets: Object.freeze([...acceptedTargets]),
+          unobservedTargets: Object.freeze([]),
+          observations: immutablePluginObservations(
+            acceptedTargets.map((target) => {
+              return {
+                target,
+                fingerprint: null,
+                gaps: [message],
+              }
+            }),
+          ),
+        })
+        continue
+      }
+
+      if (selectedTargets.length === 0) {
+        runs.push({
+          plugin,
+          pluginId,
+          redactionSecrets,
+          pluginGaps: Object.freeze([]),
+          skipAssembly: false,
+          targets: selectedTargets,
+          unobservedTargets,
+          observations: Object.freeze([]),
+        })
+        continue
+      }
 
       try {
         const collected = await plugin.collect(selectedTargets, pluginCtx)
-        const redact = pluginTextRedactor(plugin)
-        const selected = new Set(selectedTargets)
-        const byTarget = new Map<string, (typeof collected)[number]>()
-
-        for (const entry of collected) {
-          if (!selected.has(entry.target) || byTarget.has(entry.target)) {
-            continue
-          }
-
-          byTarget.set(entry.target, {
-            ...entry,
-            gaps: entry.gaps.map((gap) => {
-              return redact(gap).replace(/\s+/gu, ' ').trim().slice(0, 200)
-            }),
-          })
-        }
-
+        // observation を読むときに失敗しても、直前に得た secrets を failure path へ残す
+        redactionSecrets = readPluginSecretValues(plugin, redactionSecrets, (secret) => {
+          capturedSecrets.add(secret)
+        })
+        const observations = safePluginObservations(selectedTargets, collected)
         runs.push({
           plugin,
+          pluginId,
+          redactionSecrets,
+          pluginGaps: Object.freeze([]),
+          skipAssembly: false,
           targets: selectedTargets,
-          observations: selectedTargets.map((target) => {
-            return (
-              byTarget.get(target) ?? {
+          unobservedTargets,
+          observations,
+        })
+      } catch {
+        redactionSecrets = Object.freeze([...capturedSecrets])
+        try {
+          redactionSecrets = readPluginSecretValues(plugin, redactionSecrets, (secret) => {
+            capturedSecrets.add(secret)
+          })
+        } catch {
+          redactionSecrets = Object.freeze([...capturedSecrets])
+          // collect 失敗時に秘密値を再取得できなくても、以前の値を failure path に維持する
+        }
+        const message = safePluginFailure('collect')
+        queuePluginFailureLog(failureLogs, pluginId, message)
+        runs.push({
+          plugin,
+          pluginId,
+          redactionSecrets,
+          pluginGaps: Object.freeze([]),
+          skipAssembly: false,
+          targets: selectedTargets,
+          unobservedTargets,
+          observations: immutablePluginObservations(
+            selectedTargets.map((target) => {
+              return {
                 target,
                 fingerprint: null,
-                gaps: ['plugin omitted observation for selected target'],
+                gaps: [message],
               }
-            )
-          }),
-        })
-      } catch (error) {
-        const message = safePluginFailure(plugin, 'collect', error)
-        deps.log({
-          type: 'hoot_observation_failed',
-          pluginId: plugin.id,
-          message,
-        })
-        runs.push({
-          plugin,
-          targets: selectedTargets,
-          observations: selectedTargets.map((target) => {
-            return { target, fingerprint: null, gaps: [message] }
-          }),
+            }),
+          ),
         })
       }
     }
@@ -442,56 +942,201 @@ export function createHootLoop(deps: HootTickDeps) {
 
   // plugin が assemble する occurrence view（prompt・evidence snapshot）を plugin 順に連結する。
   // view を持たない plugin の観測は fingerprint・gap だけ lifecycle に出す（class 中立 snapshot は実装順 2）
-  function mergeOccurrence(occurrenceKey: string, runs: PluginRun[]) {
-    const views: PluginOccurrenceView[] = []
+  function mergeOccurrence(
+    occurrenceKey: string,
+    runs: PluginRun[],
+    failureLogs: Array<{ pluginId: string; message: string }>,
+  ) {
+    const views: Array<{ runIndex: number; run: PluginRun; view: PluginOccurrenceView }> = []
     const safeRuns: PluginRun[] = []
-
-    for (const run of runs) {
+    const assemblyFailureGaps = new Map<number, string>()
+    const preparationFailures = new Set<AnyDiscoveryPlugin>()
+    const preparedRuns = runs.map((run) => {
+      const capturedSecrets = new Set(run.redactionSecrets)
       try {
-        const view = run.plugin.assemble(occurrenceKey, run.observations, pluginCtx)
-
-        if (view !== null) {
-          views.push(safePluginView(run.plugin, view))
-        }
-        safeRuns.push(run)
-      } catch (error) {
-        const message = safePluginFailure(run.plugin, 'assemble', error)
-        deps.log({
-          type: 'hoot_observation_failed',
-          pluginId: run.plugin.id,
-          message,
-        })
-        safeRuns.push({
+        return {
           ...run,
-          observations: run.targets.map((target) => {
-            const observation = run.observations.find((entry) => entry.target === target)
+          redactionSecrets: readPluginSecretValues(run.plugin, run.redactionSecrets, (secret) => {
+            capturedSecrets.add(secret)
+          }),
+        }
+      } catch {
+        preparationFailures.add(run.plugin)
+        return { ...run, redactionSecrets: Object.freeze([...capturedSecrets]) }
+      }
+    })
+    const occurrenceSecrets = new Set(preparedRuns.flatMap((run) => run.redactionSecrets))
+    const assembleRedactionSecrets = [...occurrenceSecrets]
+    const failedAssemblyRun = (
+      run: PluginRun,
+      redactionSecrets: readonly string[],
+      runIndex: number,
+    ) => {
+      const message = safePluginFailure('assemble')
+      queuePluginFailureLog(failureLogs, run.pluginId, message)
+      assemblyFailureGaps.set(runIndex, message)
 
+      return {
+        ...run,
+        redactionSecrets,
+        pluginGaps: Object.freeze([...run.pluginGaps]),
+        observations: immutablePluginObservations(
+          run.targets.map((target, index) => {
+            const observation = run.observations[index]
             return {
               target,
-              fingerprint: null,
-              gaps: [...(observation?.gaps ?? []), message],
+              fingerprint: observation?.fingerprint ?? null,
+              gaps: [...(observation?.gaps ?? [])],
             }
           }),
-        })
+        ),
       }
     }
-    const firstView = views[0]
+
+    for (const [runIndex, run] of preparedRuns.entries()) {
+      if (run.skipAssembly) {
+        safeRuns.push(
+          preparationFailures.has(run.plugin)
+            ? failedAssemblyRun(run, run.redactionSecrets, runIndex)
+            : run,
+        )
+        continue
+      }
+
+      let redactionSecrets = run.redactionSecrets
+      const capturedSecrets = new Set(redactionSecrets)
+      let observations = run.observations
+
+      try {
+        if (preparationFailures.has(run.plugin)) {
+          throw new Error('plugin secret values unavailable')
+        }
+        observations = redactPluginObservations(observations, assembleRedactionSecrets)
+        const view = run.plugin.assemble(occurrenceKey, observations, pluginCtx)
+        redactionSecrets = readPluginSecretValues(run.plugin, redactionSecrets, (secret) => {
+          capturedSecrets.add(secret)
+          occurrenceSecrets.add(secret)
+        })
+        for (const secret of redactionSecrets) occurrenceSecrets.add(secret)
+
+        if (view !== null) {
+          views.push({ runIndex, run, view: copyPluginView(view) })
+        }
+        safeRuns.push({ ...run, redactionSecrets, observations: run.observations })
+      } catch {
+        redactionSecrets = Object.freeze([...capturedSecrets])
+        const retryCapturedSecrets = new Set(redactionSecrets)
+        try {
+          redactionSecrets = readPluginSecretValues(run.plugin, redactionSecrets, (secret) => {
+            retryCapturedSecrets.add(secret)
+            occurrenceSecrets.add(secret)
+          })
+        } catch {
+          // assemble failure 後も、取得済みの値を failure path に保持する
+        }
+        redactionSecrets = Object.freeze([...retryCapturedSecrets])
+        for (const secret of redactionSecrets) occurrenceSecrets.add(secret)
+        safeRuns.push(failedAssemblyRun(run, redactionSecrets, runIndex))
+      }
+    }
+    let finalViews = views.map(({ view }) => view)
+
+    if (views.length > 0 && occurrenceSecrets.size > assembleRedactionSecrets.length) {
+      let stabilized = false
+      const failedRunIndices = new Set<number>()
+
+      for (let pass = 0; pass < 3 && !stabilized; pass += 1) {
+        const passSecrets = [...occurrenceSecrets]
+        const passViews: Array<{ runIndex: number; view: PluginOccurrenceView }> = []
+        let expanded = false
+
+        for (const { runIndex, run } of views) {
+          if (failedRunIndices.has(runIndex)) continue
+          let redactionSecrets = safeRuns[runIndex]?.redactionSecrets ?? run.redactionSecrets
+          const capturedSecrets = new Set(redactionSecrets)
+
+          try {
+            const observations = redactPluginObservations(run.observations, passSecrets)
+            const view = run.plugin.assemble(occurrenceKey, observations, pluginCtx)
+            redactionSecrets = readPluginSecretValues(run.plugin, redactionSecrets, (secret) => {
+              if (!occurrenceSecrets.has(secret)) expanded = true
+              occurrenceSecrets.add(secret)
+              capturedSecrets.add(secret)
+            })
+
+            for (const secret of redactionSecrets) {
+              if (!occurrenceSecrets.has(secret)) expanded = true
+              occurrenceSecrets.add(secret)
+            }
+            if (view !== null) passViews.push({ runIndex, view: copyPluginView(view) })
+            safeRuns[runIndex] = { ...run, redactionSecrets, observations: run.observations }
+          } catch {
+            redactionSecrets = Object.freeze([...capturedSecrets])
+            try {
+              redactionSecrets = readPluginSecretValues(run.plugin, redactionSecrets, (secret) => {
+                if (!occurrenceSecrets.has(secret)) expanded = true
+                occurrenceSecrets.add(secret)
+                capturedSecrets.add(secret)
+              })
+            } catch {
+              // 途中まで取得できた値も capturedSecrets と occurrenceSecrets に保持する
+            }
+            redactionSecrets = Object.freeze([...capturedSecrets])
+            safeRuns[runIndex] = failedAssemblyRun(run, redactionSecrets, runIndex)
+            failedRunIndices.add(runIndex)
+          }
+        }
+
+        if (!expanded) {
+          stabilized = true
+          finalViews = passViews.map(({ view }) => view)
+        }
+      }
+
+      if (!stabilized) {
+        finalViews = []
+
+        for (const { runIndex, run: originalRun } of views) {
+          if (failedRunIndices.has(runIndex)) continue
+          const run = safeRuns[runIndex] ?? originalRun
+          safeRuns[runIndex] = failedAssemblyRun(run, run.redactionSecrets, runIndex)
+        }
+      }
+    }
+
+    const completeSecretSet = [...occurrenceSecrets]
+    const safeViews = finalViews.map((view) => safePluginView(view, completeSecretSet))
+    const firstView = safeViews[0]
     const observation: HootObservation = {
       collectedAt:
         firstView === undefined ? isoUtc(pluginCtx.nowMs()) : firstView.observation.collectedAt,
-      repos: views.flatMap((view) => view.observation.repos),
+      repos: safeViews.flatMap((view) => view.observation.repos),
     }
-    const snapshots = views.flatMap((view) => {
+    const snapshots = safeViews.flatMap((view) => {
       return view.snapshot === null ? [] : [view.snapshot]
     })
 
     // evidence view が無い occurrence（client 故障・観測可能な scope 無し）は比較 side を作らない
     if (observation.repos.length === 0 || snapshots.length === 0) {
-      return { observation, snapshot: null, pluginRuns: safeRuns }
+      return {
+        observation,
+        snapshot: null,
+        pluginRuns: safeRuns,
+        assemblyFailureGaps: [...assemblyFailureGaps.entries()]
+          .sort(([left], [right]) => left - right)
+          .map(([, gap]) => gap),
+      }
     }
 
     if (snapshots.length === 1) {
-      return { observation, snapshot: snapshots[0] ?? null, pluginRuns: safeRuns }
+      return {
+        observation,
+        snapshot: snapshots[0] ?? null,
+        pluginRuns: safeRuns,
+        assemblyFailureGaps: [...assemblyFailureGaps.entries()]
+          .sort(([left], [right]) => left - right)
+          .map(([, gap]) => gap),
+      }
     }
 
     // 複数 class の evidence view は実装順 2 までの暫定連結（上限は state validation の上限に揃える）
@@ -500,9 +1145,14 @@ export function createHootLoop(deps: HootTickDeps) {
       snapshot: {
         occurrenceKey,
         observedAt: snapshots[0]?.observedAt ?? observation.collectedAt,
-        repos: snapshots.flatMap((snapshot) => snapshot.repos).slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX),
+        repos: snapshots
+          .flatMap((snapshot) => snapshot.repos)
+          .slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX),
       },
       pluginRuns: safeRuns,
+      assemblyFailureGaps: [...assemblyFailureGaps.entries()]
+        .sort(([left], [right]) => left - right)
+        .map(([, gap]) => gap),
     }
   }
 
@@ -859,22 +1509,75 @@ export function createHootLoop(deps: HootTickDeps) {
     let occurrenceSnapshot: HootObservationSnapshot | null = null
 
     try {
-      const pluginRuns = await observeAll(goals)
-      const merged = mergeOccurrence(occurrenceKey, pluginRuns)
-      const observationRuns = merged.pluginRuns
-      const observation = merged.observation
-      const gaps = observationRuns.flatMap((run) => {
-        // class 内の label に target を含む gap text はそのまま使う（prefix の重複を避ける）
-        return run.observations.flatMap((entry) => {
-          return entry.gaps.map((gap) => {
-            return gap.includes(entry.target) ? gap : `${entry.target}: ${gap}`
-          })
-        })
+      const failureLogs: Array<{ pluginId: string; message: string }> = []
+      const pluginRuns = await observeAll(goals, failureLogs)
+      const merged = mergeOccurrence(occurrenceKey, pluginRuns, failureLogs)
+      const occurrenceRedactionSecrets = merged.pluginRuns.flatMap((run) => run.redactionSecrets)
+      flushPluginFailureLogs(failureLogs, occurrenceRedactionSecrets)
+      const safeOccurrence = safePluginView(
+        { observation: merged.observation, snapshot: merged.snapshot },
+        occurrenceRedactionSecrets,
+        200,
+      )
+      const observationRuns = merged.pluginRuns.map((run) => {
+        return {
+          ...run,
+          pluginGaps: Object.freeze(
+            run.pluginGaps.map((gap) => safePluginText(gap, occurrenceRedactionSecrets)),
+          ),
+          observations: redactPluginObservations(run.observations, occurrenceRedactionSecrets),
+          rawObservations: run.observations,
+        }
       })
+      const observation = safeOccurrence.observation
+      const observedRepos = observation.repos
+        .map((repo) => repo.repo)
+        .filter((repo) => repo.trim().length > 0 && repo.length <= MAX_SCOPE_CHARS)
+        .slice(0, MAX_SCOPE_ENTRIES)
+      const failureGaps = merged.assemblyFailureGaps.map((gap) => {
+        const normalized = safePluginText(gap, occurrenceRedactionSecrets)
+          .replace(/\s+/gu, ' ')
+          .trim()
+        return safePluginText(normalized, occurrenceRedactionSecrets).slice(0, 200)
+      })
+      const gaps = [
+        ...failureGaps,
+        ...observationRuns.flatMap((run) => {
+          const pluginGaps = run.pluginGaps.map((gap) => {
+            const normalized = safePluginText(gap, occurrenceRedactionSecrets)
+              .replace(/\s+/gu, ' ')
+              .trim()
+            return safePluginText(normalized, occurrenceRedactionSecrets).slice(0, 200)
+          })
+          // class 内の label に target を含む gap text はそのまま使う（prefix の重複を避ける）
+          const observationGaps = run.rawObservations.flatMap((entry) => {
+            return entry.gaps.map((gap) => {
+              const combinedRaw = gap.includes(entry.target) ? gap : `${entry.target}: ${gap}`
+              const normalized = safePluginText(combinedRaw, occurrenceRedactionSecrets)
+                .replace(/\s+/gu, ' ')
+                .trim()
+              const combined = safePluginText(normalized, occurrenceRedactionSecrets)
+
+              return combined.slice(0, 200)
+            })
+          })
+
+          return [...pluginGaps, ...observationGaps]
+        }),
+      ]
       const repoFingerprints = observationRuns.flatMap((run) => {
-        return run.observations.map((entry) => {
-          return { pluginId: run.plugin.id, repo: entry.target, fingerprint: entry.fingerprint }
-        })
+        return [
+          ...run.observations.map((entry, index) => {
+            return {
+              pluginId: run.pluginId,
+              repo: run.targets[index] ?? entry.target,
+              fingerprint: run.rawObservations[index]?.fingerprint ?? entry.fingerprint,
+            }
+          }),
+          ...run.unobservedTargets.map((repo) => {
+            return { pluginId: run.pluginId, repo, fingerprint: null, observed: false }
+          }),
+        ]
       })
       const fingerprints = goalFingerprintsOf(goals, repoFingerprints)
       const fingerprintsChanged =
@@ -883,7 +1586,7 @@ export function createHootLoop(deps: HootTickDeps) {
         }) || anyGoalChanged(state.loop.goalFingerprints, fingerprints)
       // 今回の occurrence の観測 snapshot（model run にも precheck noop にも付ける）。
       // evidence view を作れる plugin が無い occurrence は比較 side に使えないので作らない
-      occurrenceSnapshot = merged.snapshot
+      occurrenceSnapshot = safeOccurrence.snapshot
       // delivery 後の evidence を prompt に載せるため、state file へ追記する予定の snapshot を加えた
       // state で計算する（追記しないと同じ値になる。計算は state.json の値だけから決定的）
       const evidenceState =
@@ -930,9 +1633,7 @@ export function createHootLoop(deps: HootTickDeps) {
           }),
           missedOccurrences: Math.min(1000, missedOccurrences),
           dispatched: false,
-          observedRepos: observation.repos.map((repo) => {
-            return repo.repo
-          }),
+          observedRepos,
           observationGaps: [],
           conversationReads: { ...EMPTY_CONVERSATION_READS },
         }
@@ -977,7 +1678,10 @@ export function createHootLoop(deps: HootTickDeps) {
         state.loop.conversationRuns < settings.resetConversationAfterRuns
 
       if (!reuseConversation) {
-        deps.log({ type: 'hoot_conversation_reset', conversationRuns: state.loop.conversationRuns })
+        deps.log({
+          type: 'hoot_conversation_reset',
+          conversationRuns: state.loop.conversationRuns,
+        })
       }
 
       const openProposals = state.proposals.filter((proposal) => {
@@ -986,17 +1690,19 @@ export function createHootLoop(deps: HootTickDeps) {
       const recentInjects = state.injectRequests.filter((request) => {
         return request.status === 'injected'
       })
-      const prompt = buildDecisionPrompt({
-        goals,
-        settings,
-        observation,
-        recentRuns: state.runs.slice(-PROMPT_RECENT_RUNS),
-        openProposals,
-        recentInjects,
-        // delivery 後の観測差（effect evidence）。state.json と今回の観測だけから決定的に計算した事実
-        goalEvidence: goalEvidenceOf(evidenceState, deps.nowMs()),
-        nowMs: plannedAt,
-      })
+      const prompt = pluginTextRedactor(observationRuns.flatMap((run) => run.redactionSecrets))(
+        buildDecisionPrompt({
+          goals,
+          settings,
+          observation,
+          recentRuns: state.runs.slice(-PROMPT_RECENT_RUNS),
+          openProposals,
+          recentInjects,
+          // delivery 後の観測差（effect evidence）。state.json と今回の観測だけから決定的に計算した事実
+          goalEvidence: goalEvidenceOf(evidenceState, deps.nowMs()),
+          nowMs: plannedAt,
+        }),
+      )
       const decided = await deps.decide({
         prompt,
         requestId: occurrenceKey,
@@ -1020,9 +1726,7 @@ export function createHootLoop(deps: HootTickDeps) {
         missedOccurrences: Math.min(1000, missedOccurrences),
         // 判断 run 自身は dispatch しない。P0 では dispatch・investigate も提案の記録だけ
         dispatched: false,
-        observedRepos: observation.repos.map((repo) => {
-          return repo.repo
-        }),
+        observedRepos,
         observationGaps: gaps.slice(0, 12),
         // 判断 run が main 会話を読んだ実績。tool を使わなかった run は 0
         conversationReads: conversationReadsOf(
