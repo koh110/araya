@@ -126,7 +126,7 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
       // 同じ name の spawn は child を増やさない
       let dupTurn = 0
 
-      models.script((view) => {
+      models.script(() => {
         dupTurn += 1
 
         if (dupTurn === 1) {
@@ -316,8 +316,7 @@ test('agent host: run が model_error で失敗しても後ろに queued の inp
     // 2 turn 目で model_error を返して run を失敗させる。
     models.faux.setResponses([
       toolCall('bash', {
-        command:
-          `printf started > ${startedPath}; while [ ! -f ${releasePath} ]; do sleep 0.02; done; printf stalled`,
+        command: `printf started > ${startedPath}; while [ ! -f ${releasePath} ]; do sleep 0.02; done; printf stalled`,
       }),
       modelError('araya test forced model failure'),
       answer('queued input の応答'),
@@ -503,10 +502,7 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
           .map((message) => {
             return message.text
           }),
-        [
-          'ファイルを読み取り中: `progress-a.txt`',
-          'ファイルを読み取り中: `progress-b.txt`',
-        ],
+        ['ファイルを読み取り中: `progress-a.txt`', 'ファイルを読み取り中: `progress-b.txt`'],
       )
       // bash は command 全文を fenced code block に出す。secret は host の redactor で伏せる
       assert.deepEqual(
@@ -836,4 +832,124 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
     ),
   )
   assert.equal(await fixtureRootExists(fixture.root), false)
+})
+
+test('agent host: stable request ID で durable receipt を再利用し、redacted transcript を replay する', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  let modelCalls = 0
+  let firstHistoryJson = ''
+
+  const openHost = async () => {
+    return await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor(['secret-value']),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+  }
+
+  try {
+    models.script(() => {
+      modelCalls += 1
+
+      return answer('Araya answer secret-value')
+    })
+
+    const first = await openHost()
+    const receipts: { requestId: string; submissionId: number; conversationId: number }[] = []
+    const projections: {
+      userItemId: string
+      userText: string
+      assistantItemId: string
+      assistantText: string
+    }[] = []
+    const requestId = 'paseo-stable-request-1'
+
+    try {
+      assert.equal(
+        await first.submit(
+          'Paseo input secret-value',
+          requestId,
+          (receipt) => receipts.push(receipt),
+          (projection) => projections.push(projection),
+        ),
+        'Araya answer [REDACTED]',
+      )
+
+      const readFirstHistory = first.history
+
+      assert.ok(readFirstHistory)
+      const history = await readFirstHistory({ cursor: null, limit: 10 })
+
+      assert.deepEqual(
+        history.items.map((item) => item.role),
+        ['user', 'assistant'],
+      )
+      assert.deepEqual(
+        history.items.map((item) => item.text),
+        ['Paseo input [REDACTED]', 'Araya answer [REDACTED]'],
+      )
+      assert.ok(history.items.every((item) => item.id !== ''))
+      assert.equal(JSON.stringify(history).includes('secret-value'), false)
+      assert.equal(receipts.length, 1)
+      assert.equal(receipts[0]?.requestId, requestId)
+      assert.equal(receipts[0]?.conversationId, first.describe().conversationId)
+      assert.equal(typeof receipts[0]?.submissionId, 'number')
+      assert.equal(projections.length, 1)
+      assert.deepEqual(projections[0], {
+        userItemId: history.items[0]?.id,
+        userText: history.items[0]?.text,
+        assistantItemId: history.items[1]?.id,
+        assistantText: history.items[1]?.text,
+      })
+      assert.equal(JSON.stringify(projections).includes('secret-value'), false)
+      firstHistoryJson = JSON.stringify(history.items)
+
+      const duplicateReceipts: typeof receipts = []
+
+      assert.equal(
+        await first.submit('Paseo input secret-value', requestId, (receipt) =>
+          duplicateReceipts.push(receipt),
+        ),
+        'Araya answer [REDACTED]',
+      )
+      assert.equal(modelCalls, 1, 'retry は durable task を二重実行しない')
+      assert.deepEqual(duplicateReceipts, receipts, 'retry は同じ durable receipt を返す')
+
+      await first.submit('Later input secret-value', 'paseo-stable-request-2')
+      const latestHistory = await readFirstHistory({ cursor: 'latest', limit: 2 })
+
+      assert.deepEqual(
+        latestHistory.items.map((item) => item.role),
+        ['user', 'assistant'],
+      )
+      assert.deepEqual(
+        latestHistory.items.map((item) => item.text),
+        ['Later input [REDACTED]', 'Araya answer [REDACTED]'],
+      )
+      assert.equal(latestHistory.cursor, latestHistory.items[1]?.id)
+      firstHistoryJson = JSON.stringify((await readFirstHistory({ cursor: null, limit: 10 })).items)
+    } finally {
+      await first.close()
+    }
+
+    const reopened = await openHost()
+
+    try {
+      const readReopenedHistory = reopened.history
+
+      assert.ok(readReopenedHistory)
+      const replay = await readReopenedHistory({ cursor: null, limit: 10 })
+
+      assert.equal(JSON.stringify(replay.items), firstHistoryJson)
+    } finally {
+      await reopened.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
 })

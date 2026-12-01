@@ -1,0 +1,406 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import fs from 'node:fs/promises'
+import { createConnection } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { test } from 'vite-plus/test'
+
+import {
+  createFrontendBridge,
+  FRONTEND_BRIDGE_MAX_REQUEST_BYTES,
+  frontendBridgeSocketPath,
+} from './bridge.ts'
+
+const session = {
+  describe: () => {
+    return { conversationId: 741 }
+  },
+}
+
+async function makeDataDir(name: string) {
+  return await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), `araya-frontend-bridge-${name}-`)),
+  )
+}
+
+function requestFrame(socketPath: string, frame: string | Buffer) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath)
+    const chunks: Buffer[] = []
+
+    socket.setTimeout(5_000, () => {
+      socket.destroy(new Error('frontend bridge response timed out'))
+    })
+    socket.on('connect', () => {
+      socket.write(frame)
+    })
+    socket.on('data', (chunk: Buffer) => {
+      chunks.push(chunk)
+    })
+    socket.once('end', () => {
+      try {
+        const response: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        resolve(response)
+      } catch (error) {
+        reject(error)
+      }
+    })
+    socket.once('error', reject)
+  })
+}
+
+function hasErrorCode(code: string) {
+  return (error: unknown) => {
+    return error instanceof Error && 'code' in error && error.code === code
+  }
+}
+
+async function waitForLine(child: ChildProcess) {
+  assert.ok(child.stdout)
+  const [line] = await once(createInterface({ input: child.stdout }), 'line', {
+    signal: AbortSignal.timeout(5_000),
+  })
+
+  return line
+}
+
+test('frontend bridge: unsupported protocol と oversized frame は bounded error で拒否する', async () => {
+  const dataDir = await makeDataDir('protocol')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const bridge = createFrontendBridge({ dataDir, session })
+
+  try {
+    await bridge.start()
+
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 2, id: 'unsupported-1', op: 'bridge.status' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'unsupported-1',
+        ok: false,
+        error: { code: 'unsupported_version' },
+      },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'invalid-1', op: 'conversation.submit', requestId: 'x', content: '  ' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'invalid-1',
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'unknown-op', op: 'conversation.reset' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'unknown-op',
+        ok: false,
+        error: { code: 'unsupported_operation' },
+      },
+    )
+    assert.deepEqual(
+      await requestFrame(socketPath, Buffer.alloc(FRONTEND_BRIDGE_MAX_REQUEST_BYTES + 1, 0x78)),
+      {
+        version: 1,
+        id: null,
+        ok: false,
+        error: { code: 'frame_too_large' },
+      },
+    )
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: duplicate start と別 instance の active socket は拒否し、既存 socket を残す', async () => {
+  const dataDir = await makeDataDir('single-instance')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const first = createFrontendBridge({ dataDir, session })
+  const second = createFrontendBridge({ dataDir, session })
+
+  try {
+    await first.start()
+    await assert.rejects(first.start(), hasErrorCode('frontend_bridge_already_started'))
+    await assert.rejects(second.start(), hasErrorCode('frontend_bridge_already_running'))
+    assert.equal((await fs.lstat(socketPath)).isSocket(), true)
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'still-live', op: 'bridge.status' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'still-live',
+        ok: true,
+        result: { available: true, conversationId: 741, progress: null },
+      },
+    )
+  } finally {
+    await first.close()
+    await second.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: durable receipt で受理し、同じ request ID を重複実行せず transcript を replay する', async () => {
+  const dataDir = await makeDataDir('submission')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const transcript = {
+    items: [
+      { id: '2:0', entryId: 2, role: 'user' as const, text: 'Paseo user said: safe input' },
+      { id: '3:0', entryId: 3, role: 'assistant' as const, text: 'safe answer' },
+    ],
+    cursor: '3:0',
+    hasMore: false,
+  }
+  let releaseSubmission!: () => void
+  const submissionGate = new Promise<void>((resolve) => {
+    releaseSubmission = resolve
+  })
+  let submitCount = 0
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      describe: () => {
+        return { conversationId: 741 }
+      },
+      history: async ({ cursor, limit }) => {
+        assert.equal(cursor, 'latest')
+        assert.equal(limit, 3)
+
+        return transcript
+      },
+    },
+    submit: async ({ requestId }, onAccepted, onCompleted) => {
+      submitCount += 1
+      onAccepted({ requestId, submissionId: 18, conversationId: 741 })
+      await submissionGate
+      onCompleted?.({
+        userItemId: '2:0',
+        userText: 'Paseo user said: safe input',
+        assistantItemId: '3:0',
+        assistantText: 'safe answer',
+      })
+
+      return 'safe answer'
+    },
+  })
+
+  try {
+    await bridge.start()
+
+    const request = {
+      version: 1,
+      id: 'paseo-submit-1',
+      op: 'conversation.submit',
+      requestId: 'paseo-client-message-1',
+      content: 'safe input',
+    }
+    const accepted = await requestFrame(socketPath, `${JSON.stringify(request)}\n`)
+
+    assert.deepEqual(accepted, {
+      version: 1,
+      id: 'paseo-submit-1',
+      ok: true,
+      result: {
+        status: 'accepted',
+        requestId: 'paseo-client-message-1',
+        submissionId: 18,
+        conversationId: 741,
+      },
+    })
+
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ ...request, id: 'paseo-submit-retry' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'paseo-submit-retry',
+        ok: true,
+        result: {
+          status: 'accepted',
+          requestId: 'paseo-client-message-1',
+          submissionId: 18,
+          conversationId: 741,
+        },
+      },
+    )
+    assert.equal(submitCount, 1, 'same request ID does not call the shared queue twice')
+
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ ...request, id: 'paseo-conflict', content: 'different input' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'paseo-conflict',
+        ok: false,
+        error: { code: 'request_id_conflict' },
+      },
+    )
+
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'history-1', op: 'conversation.history', cursor: 'latest' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'history-1',
+        ok: true,
+        result: transcript,
+      },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'wait-running',
+          op: 'conversation.wait',
+          requestId: 'paseo-client-message-1',
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'wait-running',
+        ok: true,
+        result: {
+          requestId: 'paseo-client-message-1',
+          status: 'accepted',
+          receipt: { requestId: 'paseo-client-message-1', submissionId: 18, conversationId: 741 },
+          errorCode: null,
+          result: null,
+          resultTruncated: false,
+          userItemId: null,
+          userText: null,
+          assistantText: null,
+          resultItemId: null,
+        },
+      },
+    )
+
+    const waiting = requestFrame(
+      socketPath,
+      `${JSON.stringify({
+        version: 1,
+        id: 'wait-complete',
+        op: 'conversation.wait',
+        requestId: 'paseo-client-message-1',
+        waitMs: 5_000,
+      })}\n`,
+    )
+    await new Promise((resolve) => {
+      return setTimeout(resolve, 10)
+    })
+    releaseSubmission()
+
+    assert.deepEqual(await waiting, {
+      version: 1,
+      id: 'wait-complete',
+      ok: true,
+      result: {
+        requestId: 'paseo-client-message-1',
+        status: 'done',
+        receipt: { requestId: 'paseo-client-message-1', submissionId: 18, conversationId: 741 },
+        errorCode: null,
+        result: 'safe answer',
+        resultTruncated: false,
+        userItemId: '2:0',
+        userText: 'Paseo user said: safe input',
+        assistantText: 'safe answer',
+        resultItemId: '3:0',
+      },
+    })
+  } finally {
+    releaseSubmission()
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: untrusted symlink directory では listen せず、symlink target に触れない', async () => {
+  const dataDir = await makeDataDir('symlink')
+  const outsideDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-frontend-bridge-outside-')),
+  )
+  const bridgeDirectory = path.join(dataDir, 'frontend')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const bridge = createFrontendBridge({ dataDir, session })
+
+  try {
+    await fs.symlink(outsideDir, bridgeDirectory)
+    await assert.rejects(bridge.start(), hasErrorCode('frontend_bridge_directory_untrusted'))
+    assert.equal((await fs.lstat(bridgeDirectory)).isSymbolicLink(), true)
+    await assert.rejects(fs.lstat(socketPath), { code: 'ENOENT' })
+    await assert.rejects(fs.lstat(path.join(outsideDir, 'bridge.sock')), { code: 'ENOENT' })
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+    await fs.rm(outsideDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: crash 後の stale socket を回収し、同じ session ID で再起動する', async () => {
+  const dataDir = await makeDataDir('crash-restart')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const fixturePath = fileURLToPath(
+    new URL('../../test/support/frontend-bridge-socket-process.mjs', import.meta.url),
+  )
+  const child = spawn(process.execPath, [fixturePath, dataDir], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const restartedBridge = createFrontendBridge({ dataDir, session })
+
+  try {
+    assert.equal(await waitForLine(child), 'ready')
+    child.kill('SIGKILL')
+    await once(child, 'exit', { signal: AbortSignal.timeout(5_000) })
+    assert.equal((await fs.lstat(socketPath)).isSocket(), true, 'crash 後の socket path が残る')
+
+    await restartedBridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'after-restart', op: 'conversation.attach' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'after-restart',
+        ok: true,
+        result: {
+          sessionId: 'araya:main',
+          conversationId: 741,
+          instanceId: createHash('sha256').update(dataDir, 'utf8').digest('hex'),
+        },
+      },
+    )
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL')
+      await once(child, 'exit', { signal: AbortSignal.timeout(5_000) })
+    }
+
+    await restartedBridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})

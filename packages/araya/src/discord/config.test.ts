@@ -11,6 +11,7 @@ import {
   createDiscordEnvFile,
   discordBotEnvironment,
   discordEnvFilePath,
+  isFrontendBridgeEnabled,
   loadDiscordConfig,
   parseDiscordEnvFile,
   readDiscordEnvFile,
@@ -394,6 +395,7 @@ test('discord-config: bot process へ渡す runtime env は allowlist だけ。#
       HOME: '/home/synthetic',
       PATH: '/usr/bin',
       ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: '15000',
+      ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       ARAYA_DATA_DIR: '/home/synthetic/.araya',
       OP_SERVICE_ACCOUNT_TOKEN: 'ops_synthetic_secret',
     },
@@ -404,7 +406,15 @@ test('discord-config: bot process へ渡す runtime env は allowlist だけ。#
     'unit の drop-in で足した drain 基準は runner の allowlist を通らなければ bot に届かない',
   )
   assert.equal(env.ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS, '15000')
+  assert.equal(env.ARAYA_FRONTEND_BRIDGE_ENABLED, '1')
   assert.equal(env.HOME, '/home/synthetic')
   assert.equal(env.ARAYA_DATA_DIR, undefined, 'allowlist 外は runner が別途渡す')
   assert.equal(env.OP_SERVICE_ACCOUNT_TOKEN, undefined, 'secret は bot child へ渡さない')
+})
+
+test('discord-config: frontend bridge は値が厳密に 1 のときだけ有効', () => {
+  assert.equal(isFrontendBridgeEnabled({}), false)
+  assert.equal(isFrontendBridgeEnabled({ ARAYA_FRONTEND_BRIDGE_ENABLED: '0' }), false)
+  assert.equal(isFrontendBridgeEnabled({ ARAYA_FRONTEND_BRIDGE_ENABLED: 'true' }), false)
+  assert.equal(isFrontendBridgeEnabled({ ARAYA_FRONTEND_BRIDGE_ENABLED: '1' }), true)
 })

@@ -10,7 +10,8 @@ import path from 'node:path'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from '../infrastructure/private-file-mode.ts'
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
-import { loadDiscordConfig, type DiscordConfig } from './config.ts'
+import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
+import { isFrontendBridgeEnabled, loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
@@ -111,9 +112,10 @@ export const SHUTDOWN_DRAIN_GIVE_UP_MAX_MS = 5 * 60_000
 export const SHUTDOWN_DRAIN_GIVE_UP_ENV_NAME = 'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS'
 
 // env が読める形の shutdown policy。不正値は default に落として起動は止めない（log に source を出す）
-export function shutdownDrainGiveUpAfterMs(
-  env: Readonly<Record<string, string | undefined>>,
-): { giveUpAfterMs: number; source: 'default' | 'env' | 'env_clamped' | 'env_invalid' } {
+export function shutdownDrainGiveUpAfterMs(env: Readonly<Record<string, string | undefined>>): {
+  giveUpAfterMs: number
+  source: 'default' | 'env' | 'env_clamped' | 'env_invalid'
+} {
   const raw = env[SHUTDOWN_DRAIN_GIVE_UP_ENV_NAME]
 
   if (raw === undefined || raw === '') {
@@ -216,7 +218,11 @@ function fileLogger(filePath: string) {
   return (entry: Record<string, unknown>) => {
     try {
       // ts を先頭に: 「いつ」起きたかを log から直接追えるようにする
-      fs.appendFileSync(filePath, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, 'utf8')
+      fs.appendFileSync(
+        filePath,
+        `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`,
+        'utf8',
+      )
     } catch {
       // log が書けないことは診断の失敗で、処理は続けないよりマシに扱う（次 tick でまた試みる）
     }
@@ -239,7 +245,10 @@ async function createFileLogger(dataDir: string) {
 }
 
 // systemd unit process であることを INVOCATION_ID と cgroup で確かめる
-type WaitOutcome = { outcome: 'done' } | { outcome: 'failed'; error: unknown } | { outcome: 'timeout' }
+type WaitOutcome =
+  | { outcome: 'done' }
+  | { outcome: 'failed'; error: unknown }
+  | { outcome: 'timeout' }
 
 // budget 内に task を収める。越えたら timeout を返して置きに行く（実行中の reply 送信を途中で潰すより、
 // 次の SIGKILL に任せる方が被害が小さい。task の throw は here で握らず failed として返す）
@@ -275,7 +284,7 @@ async function waitWithBudget(task: Promise<unknown>, budgetMs: number): Promise
 
         settled = true
         resolve({ outcome: 'failed', error })
-      }
+      },
     )
   })
 
@@ -468,9 +477,13 @@ export async function runDiscordBot(deps: DiscordBotDependencies) {
       break
     }
 
-    signal.addEventListener('abort', () => {
-      shutdown.abort()
-    }, { once: true })
+    signal.addEventListener(
+      'abort',
+      () => {
+        shutdown.abort()
+      },
+      { once: true },
+    )
   }
 
   try {
@@ -577,6 +590,10 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
   const previousLastReadyAt = state.lastReadyAt
 
   let chatSession: ArayaAgentSession | null = null
+  let frontendBridge: ReturnType<typeof createFrontendBridge> | undefined
+  const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = {
+    current: null,
+  }
   // report の deliver は gateway 作成後でないと送れないので、late binding で参照する。
   // 作成失敗時は reject とし、配送待ちの reporter が close を止めない
   type GatewaySettlement = { ok: true; gateway: DiscordGateway } | { ok: false; error: Error }
@@ -596,7 +613,10 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
 
     for (const [index, chunk] of chunks.entries()) {
       // nonce は 25 文字上限。chunk suffix を付けると再送でも同じ nonce になる
-      await settlement.gateway.sendText(chunk, index === 0 ? nonce : `${nonce}-${index.toString(36)}`)
+      await settlement.gateway.sendText(
+        chunk,
+        index === 0 ? nonce : `${nonce}-${index.toString(36)}`,
+      )
     }
   }
 
@@ -618,6 +638,43 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     }
   }
 
+  async function startFrontendBridge() {
+    if (!isFrontendBridgeEnabled(deps.env)) {
+      return
+    }
+
+    if (chatSession === null) {
+      logSafe({ type: 'frontend_bridge_skipped', reason: 'chat_session_unavailable' })
+
+      return
+    }
+
+    const bridge = createFrontendBridge({
+      dataDir,
+      session: chatSession,
+      submit: (input, onAccepted, onCompleted) => {
+        const chatHandler = chatHandlerRef.current
+
+        if (chatHandler === null) {
+          return Promise.reject(new Error('frontend_bridge_chat_handler_unavailable'))
+        }
+
+        return chatHandler.submitExternal(input, onAccepted, onCompleted)
+      },
+      onError: (code) => {
+        logSafe({ type: 'frontend_bridge_runtime_error', code })
+      },
+    })
+
+    try {
+      await bridge.start()
+      frontendBridge = bridge
+      logSafe({ type: 'frontend_bridge_started' })
+    } catch (error) {
+      logSafe({ type: 'frontend_bridge_start_failed', code: frontendBridgeErrorCode(error) })
+    }
+  }
+
   try {
     chatSession = await (deps.createChatSession ?? createDefaultArayaAgentSession)({
       dataDir,
@@ -632,7 +689,6 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     logError('discord_chat_unavailable', error)
   }
 
-  const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = { current: null }
   // #36: この process が処理を終えた（turn を完走・破棄した / backfill が処理を始めた）message id。
   // backfill は cursor とこの Set で重複を飛ばす。受理しただけの id はここへ書かない（次へ）
   const liveMessageIds = new Set<string>()
@@ -886,7 +942,8 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
             // 現在の配線では unfinished の Set を backfill と共有しているので live 側の per-message gate が
             // 先に効く。ここは defense の gate（backfill に別の集合を渡す変更を入れたときに最初の gate になる）
             const nextCursor = next.lastSeenMessageId ?? null
-            const advanced = nextCursor === null ? state : noteDiscordSeenMessageId(state, nextCursor)
+            const advanced =
+              nextCursor === null ? state : noteDiscordSeenMessageId(state, nextCursor)
 
             if (advanced === state) {
               // cursor は進まない（backfill 側の cursor が今より後ろに無い）。id 集合だけ書き直す
@@ -951,11 +1008,16 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       // 動いていないので、restart 後の backfill が同じ id から取り直します（at-least-once）
       // 排他: backfill が処理を始めた／終えた id を live で再び走らせない（Discord が同じ message を 2 度
       // 配信したときの二重応答もここで止める）
-      if (liveMessageIds.has(message.messageId) || liveProcessingMessageIds.has(message.messageId)) {
+      if (
+        liveMessageIds.has(message.messageId) ||
+        liveProcessingMessageIds.has(message.messageId)
+      ) {
         logSafe({
           type: 'discord_chat_duplicate_skipped',
           messageId: message.messageId,
-          reason: liveMessageIds.has(message.messageId) ? 'already_processed' : 'already_processing',
+          reason: liveMessageIds.has(message.messageId)
+            ? 'already_processed'
+            : 'already_processing',
         })
 
         return
@@ -1073,7 +1135,9 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       const session = chatSession
       hoot = createHootLoop({
         dataDir,
-        devRoot: path.resolve(deps.env.ARAYA_DEV_ROOT || path.join(deps.env.HOME || os.homedir(), 'dev')),
+        devRoot: path.resolve(
+          deps.env.ARAYA_DEV_ROOT || path.join(deps.env.HOME || os.homedir(), 'dev'),
+        ),
         // discovery plugin の host 側 assembly（現時点は GitHub class plugin のみ）
         plugins: [githubDiscoveryPlugin()],
         decide: async (input) => {
@@ -1111,7 +1175,7 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
             { content: input.content, requestId: input.requestId, notice: input.notice },
             async (text, nonce) => {
               await settlement.gateway.sendText(text, nonce)
-            }
+            },
           )
 
           logSafe({
@@ -1129,7 +1193,7 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
           logSafe(
             typeof redacted === 'object' && redacted !== null
               ? (redacted as Record<string, unknown>)
-              : { message: String(redacted) }
+              : { message: String(redacted) },
           )
         },
         nowMs,
@@ -1184,12 +1248,17 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       },
     })
     cliControl.start()
-    logSafe({ type: 'discord_cli_control_started', pollMs: deps.cliControlPollMs ?? CLI_CONTROL_POLL_MS })
+    logSafe({
+      type: 'discord_cli_control_started',
+      pollMs: deps.cliControlPollMs ?? CLI_CONTROL_POLL_MS,
+    })
   } catch (error) {
     logError('discord_cli_control_failed', error)
   }
 
   try {
+    await startFrontendBridge()
+
     try {
       await gateway.connect()
     } catch (error) {
@@ -1223,6 +1292,15 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     shuttingDown = true
 
     cliControl?.stop()
+
+    if (frontendBridge !== undefined) {
+      try {
+        await frontendBridge.close()
+        logSafe({ type: 'frontend_bridge_stopped' })
+      } catch (error) {
+        logSafe({ type: 'frontend_bridge_close_failed', code: frontendBridgeErrorCode(error) })
+      }
+    }
 
     // gateway を閉じる前に HOOT loop を止める（送信先の gateway が無くなった後の deliver を避ける）
     hoot?.stop()
@@ -1312,7 +1390,11 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     const gatewayWaited = await waitWithBudget(gateway.close(), waits.gatewayMs)
 
     if (gatewayWaited.outcome === 'timeout') {
-      logSafe({ type: 'discord_shutdown_timeout', step: 'gateway_close', budgetMs: waits.gatewayMs })
+      logSafe({
+        type: 'discord_shutdown_timeout',
+        step: 'gateway_close',
+        budgetMs: waits.gatewayMs,
+      })
     } else if (gatewayWaited.outcome === 'failed') {
       logError('discord_gateway_close_failed', gatewayWaited.error)
     }
@@ -1320,7 +1402,11 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     const sessionWaited = await waitWithBudget(closeChatSession(), waits.sessionMs)
 
     if (sessionWaited.outcome === 'timeout') {
-      logSafe({ type: 'discord_shutdown_timeout', step: 'agent_session_close', budgetMs: waits.sessionMs })
+      logSafe({
+        type: 'discord_shutdown_timeout',
+        step: 'agent_session_close',
+        budgetMs: waits.sessionMs,
+      })
     } else if (sessionWaited.outcome === 'failed') {
       logError('discord_session_close_failed', sessionWaited.error)
     }
