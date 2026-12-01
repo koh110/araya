@@ -30,13 +30,20 @@ function probeGoal(): HootGoal {
   }
 }
 
-function probePlugin(state: { fingerprint: string; fail: boolean }): AnyDiscoveryPlugin {
+type ProbePluginState = {
+  fingerprint: string
+  fail: boolean
+  failAssembly?: boolean
+  failureMessage?: string
+}
+
+function probePlugin(state: ProbePluginState, id = 'probe'): AnyDiscoveryPlugin {
   return {
-    id: 'probe',
+    id,
     maxTargets: 6,
     async collect(targets: readonly string[]): Promise<PluginObservation[]> {
       if (state.fail) {
-        throw new Error('probe observe failed')
+        throw new Error(state.failureMessage ?? 'probe observe failed')
       }
 
       return targets.map((target) => {
@@ -45,12 +52,22 @@ function probePlugin(state: { fingerprint: string; fail: boolean }): AnyDiscover
     },
     // probe class は legacy evidence view を持たない（fingerprint・gap だけ lifecycle へ出す）
     assemble() {
+      if (state.failAssembly === true) {
+        throw new Error(state.failureMessage ?? 'probe assemble failed')
+      }
+
       return null
     },
   }
 }
 
-async function makeProbeLoopFixture(input: { pluginState: { fingerprint: string; fail: boolean } }) {
+async function makeProbeLoopFixture(input: {
+  pluginState: ProbePluginState
+  goals?: HootGoal[]
+  plugins?: readonly AnyDiscoveryPlugin[]
+  env?: Readonly<Record<string, string | undefined>>
+  decisionText?: string
+}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-probe-test-')))
   const dataDir = path.join(root, 'data')
   let currentMs = new Date('2026-12-01T09:00:00.000Z').getTime()
@@ -60,7 +77,7 @@ async function makeProbeLoopFixture(input: { pluginState: { fingerprint: string;
 
   await writeHootState(dataDir, {
     ...defaultState(),
-    goals: [probeGoal()],
+    goals: input.goals ?? [probeGoal()],
     loop: { ...defaultState().loop, goalFingerprints: {} },
     settings: { ...defaultState().settings, enabled: true },
   })
@@ -69,15 +86,19 @@ async function makeProbeLoopFixture(input: { pluginState: { fingerprint: string;
   const loop = createHootLoop({
     dataDir,
     devRoot: root,
-    redactor: createRedactor(collectSecretValues({})),
+    redactor: createRedactor(collectSecretValues(input.env ?? {})),
     decide: async (request) => {
       prompts.push(request.prompt)
 
-      return { text: 'DECISION: noop\nREASON: probe 変化なし', conversationId: 11 }
+      return {
+        text: input.decisionText ?? 'DECISION: noop\nREASON: probe 変化なし',
+        conversationId: 11,
+      }
     },
     log: () => {},
     nowMs,
-    plugins: [probePlugin(input.pluginState)],
+    env: input.env,
+    plugins: input.plugins ?? [probePlugin(input.pluginState)],
   })
 
   const advance = (minutes: number) => {
@@ -109,9 +130,53 @@ test('probe plugin: fingerprint 変化→model run・同一 fingerprint→preche
   assert.equal(prompts.length, 2)
 })
 
+test('異なる plugin が同じ target を使っても各 fingerprint の変更で model run する', async () => {
+  const firstState = { fingerprint: 'a'.repeat(16), fail: false }
+  const secondState = { fingerprint: 'a'.repeat(16), fail: false }
+  const goal = { ...probeGoal(), scope: ['probe:alpha', 'market:alpha'] }
+  const { loop, advance, prompts } = await makeProbeLoopFixture({
+    pluginState: firstState,
+    goals: [goal],
+    plugins: [probePlugin(firstState, 'probe'), probePlugin(secondState, 'market')],
+  })
+
+  assert.equal((await loop.tickOnce()).kind, 'ran')
+  advance(60)
+  assert.equal((await loop.tickOnce()).kind, 'prechecked_noop')
+
+  secondState.fingerprint = 'b'.repeat(16)
+  advance(60)
+  assert.equal((await loop.tickOnce()).kind, 'ran')
+  assert.equal(prompts.length, 2)
+})
+
+test('probe plugin: class-neutral observation が人間承認 proposal gate へ届く', async () => {
+  const pluginState = { fingerprint: 'a'.repeat(16), fail: false }
+  const { dataDir, loop, prompts } = await makeProbeLoopFixture({
+    pluginState,
+    decisionText: 'DECISION: request_human\nREASON: probe の人間判断が必要',
+  })
+
+  const result = await loop.tickOnce()
+  assert.equal(result.kind, 'ran')
+  assert.notEqual(result.kind === 'ran' ? result.proposalKey : null, null)
+  assert.match(prompts[0] ?? '', /probe:alpha/)
+
+  const state = await readHootState(dataDir)
+  assert.equal(state.proposals.length, 1)
+  assert.equal(state.proposals[0]?.decision, 'request_human')
+  assert.deepEqual(state.proposals[0]?.goalKeys, ['probe-quality'])
+})
+
 test('probe plugin: collect 失敗は gap として記録され loop を止めない（失敗 occurrence は noop にならない）', async () => {
-  const pluginState = { fingerprint: 'a'.repeat(16), fail: true }
-  const { dataDir, loop, prompts, advance } = await makeProbeLoopFixture({ pluginState })
+  const secret = 'probe-secret-value-123'
+  const env = { ARAYA_API_TOKEN: secret }
+  const pluginState = {
+    fingerprint: 'a'.repeat(16),
+    fail: true,
+    failureMessage: `probe observe failed ${secret}`,
+  }
+  const { dataDir, loop, prompts, advance } = await makeProbeLoopFixture({ pluginState, env })
 
   const first = await loop.tickOnce()
   assert.equal(first.kind, 'ran')
@@ -120,10 +185,42 @@ test('probe plugin: collect 失敗は gap として記録され loop を止め�
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.deepEqual(lastRun.observedRepos, [])
+  assert.match(lastRun.observationGaps.join(' '), /\[REDACTED\]/u)
+  assert.equal(lastRun.observationGaps.join(' ').includes(secret), false)
+  assert.equal(prompts.join(' ').includes(secret), false)
   assert.equal(prompts.length, 1)
 
   advance(60)
   const second = await loop.tickOnce()
   assert.equal(second.kind, 'ran')
   assert.equal(prompts.length, 2)
+})
+
+test('probe plugin: assemble 失敗は redacted gap になり、tick と次 occurrence を止めない', async () => {
+  const secret = 'probe-assemble-secret-123'
+  const env = { ARAYA_API_TOKEN: secret }
+  const pluginState = {
+    fingerprint: 'a'.repeat(16),
+    fail: false,
+    failAssembly: true,
+    failureMessage: `probe assemble failed ${secret}`,
+  }
+  const { dataDir, loop, prompts, advance } = await makeProbeLoopFixture({ pluginState, env })
+
+  assert.equal((await loop.tickOnce()).kind, 'ran')
+  let state = await readHootState(dataDir)
+  let lastRun = state.runs[state.runs.length - 1]
+  assert.ok(lastRun !== undefined)
+  assert.match(lastRun.observationGaps.join(' '), /probe assemble failed/)
+  assert.match(lastRun.observationGaps.join(' '), /\[REDACTED\]/u)
+  assert.equal(lastRun.observationGaps.join(' ').includes(secret), false)
+  assert.equal(prompts.join(' ').includes(secret), false)
+
+  advance(60)
+  assert.equal((await loop.tickOnce()).kind, 'ran')
+  assert.equal(prompts.length, 2)
+  state = await readHootState(dataDir)
+  lastRun = state.runs[state.runs.length - 1]
+  assert.ok(lastRun !== undefined)
+  assert.match(lastRun.observationGaps.join(' '), /probe assemble failed/)
 })

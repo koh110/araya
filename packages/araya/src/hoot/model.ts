@@ -703,40 +703,51 @@ export function pluginTargetsOf(goals: readonly HootGoal[], pluginId: string) {
   return [...targets].sort()
 }
 
-// fingerprint 計算対象: goal が宣言した全 class の観測 target（github のみの goal は retrofit 前と同じ集合）
-export function scopeTargetsOfGoal(goal: HootGoal) {
-  const targets = new Set<string>()
+function scopeEntriesOfGoal(goal: HootGoal) {
+  const scopes = new Map<string, { pluginId: string; target: string }>()
 
   for (const scope of goal.scope) {
     const parsed = parseDiscoveryScope(scope)
 
     if (parsed !== null) {
-      targets.add(parsed.target)
+      scopes.set(`${parsed.pluginId}:${parsed.target}`, parsed)
     }
   }
 
-  return [...targets].sort()
+  return [...scopes.values()].sort((left, right) => {
+    const leftKey = `${left.pluginId}:${left.target}`
+    const rightKey = `${right.pluginId}:${right.target}`
+
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0
+  })
+}
+
+// fingerprint 計算対象の target（表示・呼び出し向け。scope 間の同一 target は一度だけ返す）
+export function scopeTargetsOfGoal(goal: HootGoal) {
+  return [...new Set(scopeEntriesOfGoal(goal).map(({ target }) => target))].sort()
 }
 
 // plugin が target 単位で決める fingerprint（github class は observe.ts の値。title は noise になるので入れない）。
-// RepoFingerprint.repo は plugin target 文字列（github class では owner/repo）。class 間で同じ target
-// 文字列を使うと参照が混ざるため、plugin は class 固有の target 形を保つこと
+// RepoFingerprint.repo は plugin target 文字列（github class では owner/repo）。legacy caller の pluginId 省略は github。
 // 観測に失敗した target は null → 常に「変化あり」として model を呼ぶ側に倒す
 export type RepoFingerprint = {
+  pluginId?: string
   repo: string
   fingerprint: string | null
 }
 
 export function goalFingerprintOf(goal: HootGoal, repos: readonly RepoFingerprint[]) {
-  // class 中立: goal が宣言した全 plugin scope の target（github のみの goal は retrofit 前と同じ）
-  const parts = scopeTargetsOfGoal(goal).map((repo) => {
+  // class 間で同じ target 文字列を使っても fingerprint を混ぜない。
+  // github-only goal は旧 hash 形式を保ち、既存 state の precheck を無効化しない。
+  const parts = scopeEntriesOfGoal(goal).map(({ pluginId, target }) => {
     const found = repos.find((entry) => {
-      return entry.repo === repo
+      return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
     })
+    const identity = pluginId === 'github' ? target : `${pluginId}:${target}`
 
     return found === undefined || found.fingerprint === null
-      ? `${repo}:unknown`
-      : `${repo}:${found.fingerprint}`
+      ? `${identity}:unknown`
+      : `${identity}:${found.fingerprint}`
   })
   const goalText = createHash('sha256')
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
