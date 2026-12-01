@@ -25,6 +25,8 @@ import {
 } from './model.ts'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
+import { githubDiscoveryPlugin } from './github-plugin.ts'
+import type { AnyDiscoveryPlugin } from './plugin.ts'
 
 function ghResult(payload: unknown): BoundedProcessResult {
   const stdout = JSON.stringify(payload)
@@ -97,6 +99,7 @@ async function makeHootLoopFixture(
     inject?: (input: HootInjectInput) => Promise<void>
     env?: Record<string, string | undefined>
     nowIso?: string
+    plugins?: readonly AnyDiscoveryPlugin[]
   } = {},
 ) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-tick-test-')))
@@ -167,6 +170,7 @@ async function makeHootLoopFixture(
     },
     nowMs,
     env,
+    plugins: input.plugins ?? [githubDiscoveryPlugin()],
     ...(input.inject === undefined
       ? {}
       : {
@@ -1712,6 +1716,24 @@ test('hoot tick: gh 観測を呼ばない occurrence（github scope が無い go
     assert.equal(fixture.commandCalls.length, 0)
     const state = await fixture.readState()
     assert.deepEqual(state.loop.observations, [])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot tick: invalid GitHub target は maxTargets を消費せず有効 repo を観測する', async () => {
+  const invalidScopes = Array.from({ length: 6 }, (_entry, index) => `github:a${index}/b/c`)
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: true, tickMinutes: 5 },
+    goals: [goalFixture('many-scopes', { scope: [...invalidScopes, 'github:koh110/araya'] })],
+  })
+
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    assert.equal(
+      fixture.commandCalls.some((args) => args.includes('koh110/araya')),
+      true,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

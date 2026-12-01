@@ -739,25 +739,38 @@ export type RepoFingerprint = {
 export function goalFingerprintOf(goal: HootGoal, repos: readonly RepoFingerprint[]) {
   // class 間で同じ target 文字列を使っても fingerprint を混ぜない。
   // github-only goal は旧 hash 形式を保ち、既存 state の precheck を無効化しない。
-  const parts = scopeEntriesOfGoal(goal).map(({ pluginId, target }) => {
+  const parts = scopeEntriesOfGoal(goal).flatMap(({ pluginId, target }) => {
     const found = repos.find((entry) => {
       return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
     })
-    const identity = pluginId === 'github' ? target : `${pluginId}:${target}`
 
-    return found === undefined || found.fingerprint === null
-      ? `${identity}:unknown`
-      : `${identity}:${found.fingerprint}`
+    return found === undefined
+      ? []
+      : [{ pluginId, target, fingerprint: found.fingerprint }]
   })
+  // GitHub-only goal は既存 state と同じ byte 列を使う。plugin scope は tuple JSON で曖昧な区切りを避ける。
+  const partsText = parts.every(({ pluginId }) => pluginId === 'github')
+    ? parts.map(({ target, fingerprint }) => `${target}:${fingerprint ?? 'unknown'}`).join(';')
+    : JSON.stringify(parts.map(({ pluginId, target, fingerprint }) => [pluginId, target, fingerprint]))
   const goalText = createHash('sha256')
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
     .digest('hex')
     .slice(0, 16)
 
   return createHash('sha256')
-    .update(`${goal.updatedAt}|${goalText}|${parts.join(';')}`)
+    .update(`${goal.updatedAt}|${goalText}|${partsText}`)
     .digest('hex')
     .slice(0, 16)
+}
+
+export function goalHasUnknownFingerprint(goal: HootGoal, repos: readonly RepoFingerprint[]) {
+  return scopeEntriesOfGoal(goal).some(({ pluginId, target }) => {
+    const found = repos.find((entry) => {
+      return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
+    })
+
+    return found !== undefined && found.fingerprint === null
+  })
 }
 
 export function goalFingerprintsOf(goals: readonly HootGoal[], repos: readonly RepoFingerprint[]) {

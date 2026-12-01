@@ -19,6 +19,8 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<HootRepoObservation> {
   return {
     id: 'github',
     maxTargets: OBSERVATION_REPOS_MAX,
+    acceptsTarget: isObservationRepo,
+    secretValues: () => [],
     async collect(targets, ctx) {
       // grammar 上は通るが repo 形でない target は retrofit 前と同じ扱い（観測対象にしない）。
       // observeRepo 側の invalid repo gap を経由させないことで、既存の無視挙動を保つ
@@ -34,6 +36,7 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<HootRepoObservation> {
       return collected.repos.map((repo) => {
         return {
           target: repo.repo,
+          observedAt: collected.collectedAt,
           fingerprint: repo.fingerprint,
           gaps: [...repo.gaps],
           data: repo,
@@ -50,7 +53,9 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<HootRepoObservation> {
       }
 
       const observation: HootObservation = {
-        collectedAt: isoUtc(ctx.nowMs()),
+        collectedAt:
+          observations.find((entry) => entry.observedAt !== undefined)?.observedAt ??
+          isoUtc(ctx.nowMs()),
         repos,
       }
 

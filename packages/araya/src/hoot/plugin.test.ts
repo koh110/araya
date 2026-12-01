@@ -2,11 +2,13 @@
 // 対象: scope grammar（parse・target 解決）、GitHub adapter の落し込み、snapshot shape の不変。
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'vite-plus/test'
 
 import {
   DISCOVERY_PLUGIN_ID_PATTERN,
   DISCOVERY_SCOPE_TARGET_PATTERN,
+  goalFingerprintOf,
   parseDiscoveryScope,
   pluginTargetsOf,
   scopeTargetsOfGoal,
@@ -83,11 +85,56 @@ test('pluginTargetsOf / scopeTargetsOfGoal: unique・sorted（github のみの g
   assert.deepEqual(scopeTargetsOfGoal(testGoal(['github:koh110/b', 'market:m1'])), ['koh110/b', 'm1'])
 })
 
+test('goal fingerprint: target/fingerprint に区切り文字があっても異なる観測を衝突させない', () => {
+  const first = goalFingerprintOf(testGoal(['market:foo:bar']), [
+    { pluginId: 'market', repo: 'foo:bar', fingerprint: 'baz' },
+  ])
+  const second = goalFingerprintOf(testGoal(['market:foo']), [
+    { pluginId: 'market', repo: 'foo', fingerprint: 'bar:baz' },
+  ])
+
+  assert.notEqual(first, second)
+})
+
+test('goal fingerprint: plugin の null fingerprint と literal unknown は別の観測として扱う', () => {
+  const goal = testGoal(['market:boj'])
+  const unknown = goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: null }])
+  const literal = goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: 'unknown' }])
+
+  assert.notEqual(unknown, literal)
+})
+
+test('goal fingerprint: GitHub-only hash encoding は維持し、観測対象外の scope は混ぜない', () => {
+  const goal = testGoal(['github:koh110/araya'])
+  const fingerprint = 'a'.repeat(16)
+  const goalText = createHash('sha256')
+    .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
+    .digest('hex')
+    .slice(0, 16)
+  const legacy = createHash('sha256')
+    .update(`${goal.updatedAt}|${goalText}|koh110/araya:${fingerprint}`)
+    .digest('hex')
+    .slice(0, 16)
+  const legacyUnknown = createHash('sha256')
+    .update(`${goal.updatedAt}|${goalText}|koh110/araya:unknown`)
+    .digest('hex')
+    .slice(0, 16)
+
+  assert.equal(goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint }]), legacy)
+  assert.equal(goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint: null }]), legacyUnknown)
+  assert.equal(
+    goalFingerprintOf(testGoal(['github:a/b/c']), []),
+    goalFingerprintOf(testGoal([]), []),
+  )
+})
+
 test('grammar は class 中立 shape、厳密検査は plugin 側（a/b/c は grammar を通るが repo 形ではない）', () => {
   assert.equal(DISCOVERY_SCOPE_TARGET_PATTERN.test('a/b/c'), true)
   assert.equal(DISCOVERY_SCOPE_TARGET_PATTERN.test('boj:price-index'), true)
   assert.equal(DISCOVERY_SCOPE_TARGET_PATTERN.test('not a repo'), false)
   assert.equal(isObservationRepo('a/b/c'), false)
+  assert.equal(githubDiscoveryPlugin().acceptsTarget('a/b/c'), false)
+  assert.equal(githubDiscoveryPlugin().acceptsTarget('koh110/araya'), true)
   assert.equal(DISCOVERY_PLUGIN_ID_PATTERN.test('github'), true)
   assert.equal(DISCOVERY_PLUGIN_ID_PATTERN.test('GitHub'), false)
 })
@@ -107,13 +154,16 @@ test('github plugin: 空 target と grammar 上の invalid target は観測対�
 
 test('github plugin: fingerprint・gap・data への落し込みと snapshot shape（title を入れない reduce は retrofit 前と同じ）', async () => {
   const plugin = githubDiscoveryPlugin()
-  const observations = await plugin.collect(['koh110/araya'], ctxFixture({
+  let currentMs = Date.UTC(2026, 11, 1, 9, 0, 0)
+  const pluginCtx = ctxFixture({
+    nowMs: () => currentMs,
     runCommand: async (_command, args) => {
       return args[0] === 'issue'
         ? ghResult([{ number: 12, title: 'hoge', updatedAt: '2026-12-01T08:00:00Z' }])
         : ghResult([{ number: 7, title: 'pr-a', isDraft: true, updatedAt: '2026-12-01T08:30:00Z' }])
     },
-  }))
+  })
+  const observations = await plugin.collect(['koh110/araya'], pluginCtx)
 
   assert.equal(observations.length, 1)
   const first = observations[0] as PluginObservation<HootRepoObservation>
@@ -124,8 +174,14 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   assert.equal(first.data?.repo, 'koh110/araya')
   assert.equal(first.data?.draftPrs, 1)
 
-  const view = plugin.assemble('hoot:2026-12-01T09:00:00.000Z', observations, ctxFixture())
-  assert.ok(view !== null)
+  currentMs += 60_000
+  const view = plugin.assemble('hoot:2026-12-01T09:00:00.000Z', observations, pluginCtx)
+  if (view === null) {
+    assert.fail('expected an assembled GitHub observation')
+  }
+
+  assert.equal(view.observation.collectedAt, '2026-12-01T09:00:00.000Z')
+  assert.equal(view.snapshot?.observedAt, '2026-12-01T09:00:00.000Z')
   assert.equal(view.observation.repos[0]?.openPrs, 1)
   assert.ok(view.snapshot !== null)
   assert.equal(view.snapshot.occurrenceKey, 'hoot:2026-12-01T09:00:00.000Z')
