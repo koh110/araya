@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import type { HootObservation } from './observe.ts'
 import { githubDiscoveryPlugin } from './github-plugin.ts'
-import type { AnyDiscoveryPlugin, PluginContext, PluginRun } from './plugin.ts'
+import type { AnyDiscoveryPlugin, PluginContext, PluginOccurrenceView, PluginRun } from './plugin.ts'
 import {
   PROMPT_RECENT_RUNS,
   buildDecisionPrompt,
@@ -315,6 +315,12 @@ export function createHootLoop(deps: HootTickDeps) {
     timeoutMs: deps.observationTimeoutMs,
   }
 
+  function safePluginFailure(error: unknown) {
+    const message = deps.redactor.redact(errorMessage(error)).replace(/\s+/gu, ' ').trim().slice(0, 200)
+
+    return message === '' ? 'plugin failed' : message
+  }
+
   // 注入された discovery plugin を宣言順に走らせる。plugin ごとの失敗は loop を止めない
   // （境界 doc 受け入れ条件 3: safeObserve と同型の failure path）
   async function observeAll(goals: HootState['goals']): Promise<PluginRun[]> {
@@ -327,18 +333,26 @@ export function createHootLoop(deps: HootTickDeps) {
         continue
       }
 
+      const selectedTargets = Object.freeze([...targets])
+
       try {
-        runs.push({ plugin, observations: await plugin.collect(targets, pluginCtx) })
+        runs.push({
+          plugin,
+          targets: selectedTargets,
+          observations: await plugin.collect(selectedTargets, pluginCtx),
+        })
       } catch (error) {
+        const message = safePluginFailure(error)
         deps.log({
           type: 'hoot_observation_failed',
           pluginId: plugin.id,
-          message: deps.redactor.redact(errorMessage(error)),
+          message,
         })
         runs.push({
           plugin,
-          observations: targets.map((target) => {
-            return { target, fingerprint: null, gaps: [errorMessage(error)] }
+          targets: selectedTargets,
+          observations: selectedTargets.map((target) => {
+            return { target, fingerprint: null, gaps: [message] }
           }),
         })
       }
@@ -350,11 +364,38 @@ export function createHootLoop(deps: HootTickDeps) {
   // plugin が assemble する occurrence view（prompt・evidence snapshot）を plugin 順に連結する。
   // view を持たない plugin の観測は fingerprint・gap だけ lifecycle に出す（class 中立 snapshot は実装順 2）
   function mergeOccurrence(occurrenceKey: string, runs: PluginRun[]) {
-    const views = runs.flatMap((run) => {
-      const view = run.plugin.assemble(occurrenceKey, run.observations, pluginCtx)
+    const views: PluginOccurrenceView[] = []
+    const safeRuns: PluginRun[] = []
 
-      return view === null ? [] : [view]
-    })
+    for (const run of runs) {
+      try {
+        const view = run.plugin.assemble(occurrenceKey, run.observations, pluginCtx)
+
+        if (view !== null) {
+          views.push(view)
+        }
+        safeRuns.push(run)
+      } catch (error) {
+        const message = safePluginFailure(error)
+        deps.log({
+          type: 'hoot_observation_failed',
+          pluginId: run.plugin.id,
+          message,
+        })
+        safeRuns.push({
+          ...run,
+          observations: run.targets.map((target) => {
+            const observation = run.observations.find((entry) => entry.target === target)
+
+            return {
+              target,
+              fingerprint: null,
+              gaps: [...(observation?.gaps ?? []), message],
+            }
+          }),
+        })
+      }
+    }
     const firstView = views[0]
     const observation: HootObservation = {
       collectedAt:
@@ -367,11 +408,11 @@ export function createHootLoop(deps: HootTickDeps) {
 
     // evidence view が無い occurrence（client 故障・観測可能な scope 無し）は比較 side を作らない
     if (observation.repos.length === 0 || snapshots.length === 0) {
-      return { observation, snapshot: null }
+      return { observation, snapshot: null, pluginRuns: safeRuns }
     }
 
     if (snapshots.length === 1) {
-      return { observation, snapshot: snapshots[0] ?? null }
+      return { observation, snapshot: snapshots[0] ?? null, pluginRuns: safeRuns }
     }
 
     // 複数 class の evidence view は実装順 2 までの暫定連結（上限は state validation の上限に揃える）
@@ -382,6 +423,7 @@ export function createHootLoop(deps: HootTickDeps) {
         observedAt: snapshots[0]?.observedAt ?? observation.collectedAt,
         repos: snapshots.flatMap((snapshot) => snapshot.repos).slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX),
       },
+      pluginRuns: safeRuns,
     }
   }
 
@@ -740,8 +782,9 @@ export function createHootLoop(deps: HootTickDeps) {
     try {
       const pluginRuns = await observeAll(goals)
       const merged = mergeOccurrence(occurrenceKey, pluginRuns)
+      const observationRuns = merged.pluginRuns
       const observation = merged.observation
-      const gaps = pluginRuns.flatMap((run) => {
+      const gaps = observationRuns.flatMap((run) => {
         // class 内の label に target を含む gap text はそのまま使う（prefix の重複を避ける）
         return run.observations.flatMap((entry) => {
           return entry.gaps.map((gap) => {
@@ -751,9 +794,9 @@ export function createHootLoop(deps: HootTickDeps) {
       })
       const fingerprints = goalFingerprintsOf(
         goals,
-        pluginRuns.flatMap((run) => {
+        observationRuns.flatMap((run) => {
           return run.observations.map((entry) => {
-            return { repo: entry.target, fingerprint: entry.fingerprint }
+            return { pluginId: run.plugin.id, repo: entry.target, fingerprint: entry.fingerprint }
           })
         }),
       )
