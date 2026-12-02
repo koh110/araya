@@ -41,6 +41,7 @@ Paseo の custom Provider として、既存の Pi Durable SQLite にある conv
 - [ ] Viewer から write/resume/interrupt を行わず、Paseo prompt が届いた場合も fail-closed。
 - [ ] schema version 不一致を full Storage adapter open 前に拒否し、persistence identity 不一致では conversation read/attach を拒否する。
 - [ ] synthetic SQLite fixture で history、live update、close/detach、非 mutation を test する。
+- [ ] root の `npm pack` artifact に Provider の runtime files を含め、plugin 配下の `node_modules` は含めない。
 - [ ] plugin typecheck/test と `git diff --check` が pass する。
 
 ## Assumptions
