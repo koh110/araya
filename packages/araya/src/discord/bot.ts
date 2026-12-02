@@ -652,6 +652,25 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     const bridge = createFrontendBridge({
       dataDir,
       session: chatSession,
+      hootHistory: async () => (await readHootState(dataDir)).runs,
+      control: async (input) => {
+        const chatHandler = chatHandlerRef.current
+
+        if (chatHandler === null) {
+          throw new Error('frontend_bridge_control_unavailable')
+        }
+
+        return await chatHandler.runControl({
+          interactionId: input.requestId,
+          commandName: input.commandName,
+          userId: 'paseo-local',
+          guildId: null,
+          channelId: null,
+          subcommandGroup: input.subcommandGroup,
+          subcommand: input.subcommand,
+          options: input.options,
+        })
+      },
       submit: (input, onAccepted, onCompleted) => {
         const chatHandler = chatHandlerRef.current
 

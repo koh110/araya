@@ -12,6 +12,7 @@ import type {
   ArayaAgentTranscriptItem,
 } from '../agent/host.ts'
 import type { ProgressActivity } from '../agent/progress.ts'
+import type { HootRun } from '../hoot/model.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 16 * 1024
@@ -24,16 +25,20 @@ const SOCKET_PROBE_TIMEOUT_MS = 500
 const MAX_HISTORY_ITEMS = 10
 const DEFAULT_HISTORY_ITEMS = 3
 const HISTORY_RESPONSE_MAX_BYTES = 30 * 1024
+const MAX_HOOT_HISTORY_ITEMS = 5
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
 const MAX_BRIDGE_CLIENTS = 32
 const MAX_SUBMISSION_RESULT_BYTES = 1_500
+const MAX_HOOT_HISTORY_REASON_BYTES = 300
+const MAX_HOOT_HISTORY_SUMMARY_BYTES = 700
 const DURABLE_STATUS_POLL_INTERVAL_MS = 250
 const BRIDGE_DIRECTORY_MODE = 0o700
 const BRIDGE_SOCKET_MODE = 0o600
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
 const TRANSCRIPT_CURSOR_PATTERN = /^\d+:(?:-1|\d+)$/u
+const HOOT_HISTORY_CURSOR_PATTERN = /^hoot:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 
 type FrontendBridgeSession = Pick<ArayaAgentSession, 'describe' | 'history' | 'submissionStatus'>
 type FrontendBridgeSessionDescription = ReturnType<FrontendBridgeSession['describe']>
@@ -45,6 +50,17 @@ type ProgressView = {
 type BridgeRequest =
   | { version: 1; id: string; op: 'bridge.status' }
   | { version: 1; id: string; op: 'conversation.attach' }
+  | {
+      version: 1
+      id: string
+      op: 'control.execute'
+      requestId: string
+      commandName: 'araya' | 'hoot'
+      subcommandGroup: string | null
+      subcommand: string
+      options: Record<string, string | number | boolean>
+    }
+  | { version: 1; id: string; op: 'hoot.history'; cursor: string | null; limit: number }
   | { version: 1; id: string; op: 'conversation.history'; cursor: string | null; limit: number }
   | { version: 1; id: string; op: 'conversation.submit'; requestId: string; content: string }
   | { version: 1; id: string; op: 'conversation.wait'; requestId: string; waitMs: number }
@@ -76,6 +92,19 @@ type BridgeSubmissionState = {
   acceptanceResponders: Map<Socket, string>
   waiters: Set<() => void>
 }
+type HootHistoryRun = Pick<
+  HootRun,
+  | 'occurrenceKey'
+  | 'plannedAt'
+  | 'decidedAt'
+  | 'source'
+  | 'decision'
+  | 'reason'
+  | 'summary'
+  | 'goalKeys'
+  | 'missedOccurrences'
+  | 'dispatched'
+>
 type SocketIdentity = { dev: number; ino: number }
 type BridgeState = 'new' | 'starting' | 'listening' | 'closed'
 
@@ -144,6 +173,58 @@ function statusResult(description: FrontendBridgeSessionDescription) {
   }
 }
 
+function clipText(value: string, maxBytes: number) {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) {
+    return value
+  }
+
+  let text = ''
+  let bytes = 0
+  const textLimit = maxBytes - 3
+
+  for (const character of value) {
+    const characterBytes = Buffer.byteLength(character, 'utf8')
+
+    if (bytes + characterBytes > textLimit) {
+      break
+    }
+
+    text += character
+    bytes += characterBytes
+  }
+
+  return `${text}…`
+}
+
+function hootHistoryResult(runs: readonly HootRun[], cursor: string | null, limit: number) {
+  const cursorIndex =
+    cursor === null ? runs.length : runs.findIndex((run) => run.occurrenceKey === cursor)
+  const cursorReset = cursor !== null && cursorIndex < 0
+  const end = cursor === null || cursorReset ? runs.length : cursorIndex
+  const start = Math.max(0, end - limit)
+  const projectedRuns: HootHistoryRun[] = runs.slice(start, end).map((run) => {
+    return {
+      occurrenceKey: run.occurrenceKey,
+      plannedAt: run.plannedAt,
+      decidedAt: run.decidedAt,
+      source: run.source,
+      decision: run.decision,
+      reason: clipText(run.reason, MAX_HOOT_HISTORY_REASON_BYTES),
+      summary: clipText(run.summary, MAX_HOOT_HISTORY_SUMMARY_BYTES),
+      goalKeys: [...run.goalKeys],
+      missedOccurrences: run.missedOccurrences,
+      dispatched: run.dispatched,
+    }
+  })
+
+  return {
+    runs: projectedRuns,
+    cursor: projectedRuns[0]?.occurrenceKey ?? null,
+    hasMore: start > 0,
+    cursorReset,
+  }
+}
+
 function clipSubmissionResult(value: string) {
   if (Buffer.byteLength(value, 'utf8') <= MAX_SUBMISSION_RESULT_BYTES) {
     return { text: value, truncated: false }
@@ -205,6 +286,85 @@ function validateRequest(
     }
 
     return { ok: true, request: { version: 1, id, op: 'conversation.attach' } }
+  }
+
+  if (value.op === 'control.execute') {
+    if (
+      Object.keys(value).some((key) => {
+        return ![
+          'version',
+          'id',
+          'op',
+          'requestId',
+          'commandName',
+          'subcommandGroup',
+          'subcommand',
+          'options',
+        ].includes(key)
+      }) ||
+      typeof value.requestId !== 'string' ||
+      !REQUEST_ID_PATTERN.test(value.requestId) ||
+      (value.commandName !== 'araya' && value.commandName !== 'hoot') ||
+      (value.subcommandGroup !== null &&
+        (typeof value.subcommandGroup !== 'string' ||
+          !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommandGroup))) ||
+      typeof value.subcommand !== 'string' ||
+      !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommand) ||
+      !isRecord(value.options) ||
+      Object.keys(value.options).length > 20 ||
+      Object.entries(value.options).some(([key, option]) => {
+        return (
+          !/^[a-z][a-z0-9_-]{0,31}$/u.test(key) ||
+          (typeof option !== 'string' &&
+            typeof option !== 'number' &&
+            typeof option !== 'boolean') ||
+          (typeof option === 'string' && Buffer.byteLength(option, 'utf8') > 1_000) ||
+          (typeof option === 'number' && !Number.isFinite(option))
+        )
+      })
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: 'control.execute',
+        requestId: value.requestId,
+        commandName: value.commandName,
+        subcommandGroup: value.subcommandGroup,
+        subcommand: value.subcommand,
+        options: value.options as Record<string, string | number | boolean>,
+      },
+    }
+  }
+
+  if (value.op === 'hoot.history') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    const cursor = value.cursor === undefined ? null : value.cursor
+    const limit = value.limit === undefined ? MAX_HOOT_HISTORY_ITEMS : value.limit
+
+    if (
+      (cursor !== null &&
+        (typeof cursor !== 'string' || !HOOT_HISTORY_CURSOR_PATTERN.test(cursor))) ||
+      typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_HOOT_HISTORY_ITEMS
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    return { ok: true, request: { version: 1, id, op: 'hoot.history', cursor, limit } }
   }
 
   if (value.op === 'conversation.history') {
@@ -488,6 +648,14 @@ async function closeServer(server: Server) {
 export function createFrontendBridge(deps: {
   dataDir: string
   session: FrontendBridgeSession
+  hootHistory?: () => Promise<readonly HootRun[]>
+  control?: (input: {
+    requestId: string
+    commandName: 'araya' | 'hoot'
+    subcommandGroup: string | null
+    subcommand: string
+    options: Record<string, string | number | boolean>
+  }) => Promise<string>
   submit?: (
     input: { content: string; requestId: string },
     onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
@@ -1013,6 +1181,64 @@ export function createFrontendBridge(deps: {
 
     if (request.op === 'conversation.wait') {
       void sendSubmissionStatus(socket, request)
+      return
+    }
+
+    if (request.op === 'control.execute') {
+      const executeControl = deps.control
+
+      if (executeControl === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'control_unavailable'))
+        return
+      }
+
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const text = await executeControl({
+            requestId: request.requestId,
+            commandName: request.commandName,
+            subcommandGroup: request.subcommandGroup,
+            subcommand: request.subcommand,
+            options: request.options,
+          })
+          const clipped = clipSubmissionResult(text)
+
+          respondIfConnected(
+            socket,
+            successResponse(request.id, { text: clipped.text, truncated: clipped.truncated }),
+          )
+        } catch {
+          respondIfConnected(socket, errorResponse(request.id, 'control_failed'))
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'hoot.history') {
+      if (deps.hootHistory === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'hoot_history_unavailable'))
+        return
+      }
+
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const runs = await deps.hootHistory?.()
+
+          if (runs === undefined) {
+            respondIfConnected(socket, errorResponse(request.id, 'hoot_history_unavailable'))
+            return
+          }
+
+          respondIfConnected(
+            socket,
+            successResponse(request.id, hootHistoryResult(runs, request.cursor, request.limit)),
+          )
+        } catch {
+          respondIfConnected(socket, errorResponse(request.id, 'hoot_history_unavailable'))
+        }
+      })()
       return
     }
 

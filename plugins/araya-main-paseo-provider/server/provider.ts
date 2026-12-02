@@ -8,6 +8,7 @@ import type {
   ProviderEvent,
   ProviderInput,
   ProviderRegistration,
+  ProviderTimelineItem,
 } from '@getpaseo/plugin/server/provider'
 import { defaultBridgeSocketPath, readBridgeSocketPath } from './config.ts'
 
@@ -24,13 +25,17 @@ const MAX_BRIDGE_FAILURES = 5
 const HISTORY_REPLAY_ITEMS = 10
 const BRIDGE_WAIT_MS = 10_000
 const BRIDGE_WAIT_TIMEOUT_MS = 15_000
+const HOOT_HISTORY_POLL_MS = 5_000
+const HOOT_HISTORY_MAX_BACKOFF_MS = 30_000
 const TRANSCRIPT_ITEM_ID_PATTERN = /^\d+:\d+$/u
 const INSTANCE_ID_PATTERN = /^[a-f0-9]{64}$/u
 const MODEL_ID = 'araya-main'
 const MODEL_LABEL = 'Araya main conversation'
 const SUPPORTED_CAPABILITIES = [
   'prompt.message',
+  'prompt.command',
   'session.list',
+  'timeline.plugin',
   'session.persistence',
   'session.can_stop_runtime',
 ] as const satisfies readonly ProviderCapability[]
@@ -38,6 +43,15 @@ const MODELS = [{ id: MODEL_ID, label: MODEL_LABEL, isDefault: true }] as const
 
 type BridgeRequestBody =
   | { op: 'conversation.attach' }
+  | {
+      op: 'control.execute'
+      requestId: string
+      commandName: 'araya' | 'hoot'
+      subcommandGroup: string | null
+      subcommand: string
+      options: Record<string, string>
+    }
+  | { op: 'hoot.history'; cursor: string | null; limit: number }
   | { op: 'conversation.history'; cursor: string; limit: number }
   | { op: 'conversation.submit'; requestId: string; content: string }
   | { op: 'conversation.wait'; requestId: string; waitMs: number }
@@ -59,6 +73,7 @@ type ProviderSession = {
   controller: AbortController
   turns: Map<string, ProviderTurn>
   deliveredItemIds: Set<string>
+  deliveredHootRunKeys: Set<string>
   recentUserMessages: Map<string, string>
 }
 type ProviderTurn = {
@@ -92,6 +107,150 @@ class BridgeError extends Error {
     super(code)
     this.code = code
   }
+}
+
+const PASEO_COMMANDS = [
+  {
+    name: 'araya',
+    description: 'Araya の main conversation を操作する',
+    argumentHint: 'status | stop | reset | help',
+  },
+  {
+    name: 'hoot',
+    description: 'HOOT の状態・履歴・goal・proposal を操作する',
+    argumentHint:
+      'status | runs | dispatch ... | goal ... | settings ... | proposal ... | inject ...',
+  },
+] as const
+const ARAYA_COMMANDS = new Set(['status', 'stop', 'reset', 'help'])
+const HOOT_GROUPS = new Set(['inject', 'goal', 'settings', 'proposal'])
+const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
+
+function tokenizeControlArguments(value: string) {
+  if (Buffer.byteLength(value, 'utf8') > MAX_CONTROL_ARGUMENT_BYTES) {
+    throw new BridgeError('control_arguments_too_large')
+  }
+
+  const tokens: string[] = []
+  let token = ''
+  let quote: '"' | "'" | null = null
+  let escaped = false
+  let started = false
+
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0
+    if (codePoint < 0x20 || codePoint === 0x7f) {
+      throw new BridgeError('control_arguments_invalid')
+    }
+
+    if (escaped) {
+      token += character
+      escaped = false
+      started = true
+      continue
+    }
+
+    if (character === '\\' && quote !== "'") {
+      escaped = true
+      started = true
+      continue
+    }
+
+    if (quote !== null) {
+      if (character === quote) {
+        quote = null
+      } else {
+        token += character
+      }
+      started = true
+      continue
+    }
+
+    if (character === '"' || character === "'") {
+      quote = character
+      started = true
+      continue
+    }
+
+    if (character.trim() === '') {
+      if (started) {
+        tokens.push(token)
+        token = ''
+        started = false
+      }
+      continue
+    }
+
+    token += character
+    started = true
+  }
+
+  if (escaped || quote !== null) {
+    throw new BridgeError('control_arguments_invalid')
+  }
+  if (started) tokens.push(token)
+  if (tokens.length > 64 || tokens.some((part) => Buffer.byteLength(part, 'utf8') > 1_000)) {
+    throw new BridgeError('control_arguments_invalid')
+  }
+  return tokens
+}
+
+function parseControlCommand(name: string, argumentsText: string, requestId: string) {
+  const tokens = tokenizeControlArguments(argumentsText)
+  const first = tokens.shift()?.toLowerCase()
+
+  if (name === 'araya') {
+    if (first === undefined || !ARAYA_COMMANDS.has(first) || tokens.length > 0) {
+      throw new BridgeError('control_command_invalid')
+    }
+    return {
+      op: 'control.execute' as const,
+      requestId,
+      commandName: 'araya' as const,
+      subcommandGroup: null,
+      subcommand: first,
+      options: {},
+    }
+  }
+
+  if (name !== 'hoot' || first === undefined) {
+    throw new BridgeError('control_command_invalid')
+  }
+
+  const group = HOOT_GROUPS.has(first) ? first : null
+  const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
+  if (subcommand === undefined) throw new BridgeError('control_command_invalid')
+
+  const options: Record<string, string> = {}
+  while (tokens.length > 0) {
+    const optionName = tokens.shift()
+    if (optionName === undefined || !/^--[a-z][a-z0-9-]{0,31}$/u.test(optionName)) {
+      throw new BridgeError('control_arguments_invalid')
+    }
+    const optionValue = tokens.shift()
+    if (optionValue === undefined || optionValue.startsWith('--')) {
+      throw new BridgeError('control_arguments_invalid')
+    }
+    const key = optionName.slice(2)
+    if (Object.hasOwn(options, key)) throw new BridgeError('control_arguments_invalid')
+    options[key] = optionValue
+  }
+
+  return {
+    op: 'control.execute' as const,
+    requestId,
+    commandName: 'hoot' as const,
+    subcommandGroup: group,
+    subcommand,
+    options,
+  }
+}
+
+function isHootOccurrenceKey(value: string) {
+  if (!value.startsWith('hoot:')) return false
+  const timestamp = value.slice('hoot:'.length)
+  const parsed = new Date(timestamp)
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === timestamp
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -485,15 +644,7 @@ export function createProvider() {
         }
       }
 
-      function emitTimelineItem(
-        session: ProviderSession,
-        item: {
-          type: 'user_message' | 'assistant_message'
-          id: string
-          text: string
-          clientMessageId?: string
-        },
-      ) {
+      function emitTimelineItem(session: ProviderSession, item: ProviderTimelineItem) {
         if (session.deliveredItemIds.has(item.id)) {
           return
         }
@@ -597,6 +748,101 @@ export function createProvider() {
         }
 
         throw new BridgeError('bridge_request_aborted')
+      }
+
+      async function syncHootHistory(session: ProviderSession) {
+        if (!capabilities.includes('timeline.plugin') || session.closed) return
+        const history = readBridgeResult(
+          await requestBridge(
+            session.socketPath,
+            { op: 'hoot.history', cursor: null, limit: 5 },
+            session.controller.signal,
+          ),
+        )
+        if (!Array.isArray(history.runs)) throw new BridgeError('hoot_history_invalid')
+
+        for (const candidate of history.runs) {
+          if (!isRecord(candidate)) throw new BridgeError('hoot_history_invalid')
+          const {
+            occurrenceKey,
+            plannedAt,
+            decidedAt,
+            source,
+            decision,
+            reason,
+            summary,
+            goalKeys,
+            missedOccurrences,
+            dispatched,
+          } = candidate
+          if (
+            typeof occurrenceKey !== 'string' ||
+            !isHootOccurrenceKey(occurrenceKey) ||
+            typeof plannedAt !== 'string' ||
+            typeof decidedAt !== 'string' ||
+            typeof source !== 'string' ||
+            typeof decision !== 'string' ||
+            typeof reason !== 'string' ||
+            typeof summary !== 'string' ||
+            !Array.isArray(goalKeys) ||
+            goalKeys.length > 20 ||
+            !goalKeys.every((key) => typeof key === 'string' && key.length <= 64) ||
+            typeof missedOccurrences !== 'number' ||
+            !Number.isSafeInteger(missedOccurrences) ||
+            missedOccurrences < 0 ||
+            typeof dispatched !== 'boolean' ||
+            Buffer.byteLength(reason, 'utf8') > 300 ||
+            Buffer.byteLength(summary, 'utf8') > 700
+          ) {
+            throw new BridgeError('hoot_history_invalid')
+          }
+          if (session.deliveredHootRunKeys.has(occurrenceKey)) continue
+
+          const run = {
+            occurrenceKey,
+            plannedAt,
+            decidedAt,
+            source,
+            decision,
+            reason,
+            summary,
+            goalKeys,
+            missedOccurrences,
+            dispatched,
+          }
+          emitTimelineItem(session, {
+            type: 'plugin',
+            id: occurrenceKey,
+            pluginId: 'araya-main',
+            kind: 'hoot-run',
+            version: 1,
+            data: run,
+          })
+          session.deliveredHootRunKeys.add(occurrenceKey)
+          while (session.deliveredHootRunKeys.size > MAX_RETAINED_TURNS) {
+            const oldestRunKey = session.deliveredHootRunKeys.values().next().value
+            if (oldestRunKey === undefined) break
+            session.deliveredHootRunKeys.delete(oldestRunKey)
+          }
+        }
+      }
+
+      async function hootHistoryLoop(session: ProviderSession) {
+        let failures = 0
+        while (!closed && !session.closed && !session.controller.signal.aborted) {
+          try {
+            await syncHootHistory(session)
+            failures = 0
+          } catch {
+            if (closed || session.closed || session.controller.signal.aborted) return
+            failures += 1
+          }
+          const delayMs =
+            failures === 0
+              ? HOOT_HISTORY_POLL_MS
+              : Math.min(HOOT_HISTORY_MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(failures - 1, 5))
+          if (!(await waitForRetry(delayMs, session.controller.signal))) return
+        }
       }
 
       function closeSession(session: ProviderSession) {
@@ -799,6 +1045,7 @@ export function createProvider() {
               ]),
             ),
             deliveredItemIds: new Set(),
+            deliveredHootRunKeys: new Set(),
             recentUserMessages: new Map(
               (persistedBinding?.userMessages ?? []).map(({ itemId, clientMessageId }) => [
                 itemId,
@@ -863,6 +1110,14 @@ export function createProvider() {
             requestId: input.requestId,
             sessionId: input.sessionId,
           })
+          if (capabilities.includes('prompt.command')) {
+            emit({
+              type: 'session.commands',
+              sessionId: input.sessionId,
+              commands: PASEO_COMMANDS.map((command) => ({ ...command, kind: 'command' })),
+            })
+          }
+          void hootHistoryLoop(providerSession)
           for (const turn of providerSession.turns.values()) {
             emit({
               type: 'session.turn',
@@ -901,11 +1156,70 @@ export function createProvider() {
         }
       }
 
+      async function submitControlCommand(
+        session: ProviderSession,
+        prompt: Extract<ProviderInput, { type: 'session.prompt' }>['prompt'],
+      ) {
+        if (prompt.delivery !== 'auto' || prompt.outputSchema !== undefined) {
+          emit(
+            promptFailed(
+              session.sessionId,
+              prompt.clientMessageId,
+              'Paseo control commands only support direct, unstructured execution.',
+              'araya_control_prompt_unsupported',
+            ),
+          )
+          return
+        }
+
+        try {
+          const control = parseControlCommand(
+            prompt.input.type === 'command' ? prompt.input.name : '',
+            prompt.input.type === 'command' ? prompt.input.arguments : '',
+            prompt.clientMessageId,
+          )
+          const result = readBridgeResult(
+            await requestBridge(session.socketPath, control, session.controller.signal),
+          )
+          if (typeof result.text !== 'string') throw new BridgeError('control_response_invalid')
+          const visibleCommand = `/${prompt.input.type === 'command' ? prompt.input.name : ''}${
+            prompt.input.type === 'command' && prompt.input.arguments !== ''
+              ? ` ${prompt.input.arguments}`
+              : ''
+          }`
+          emitTimelineItem(session, {
+            type: 'user_message',
+            id: `paseo:control:${prompt.clientMessageId}:user`,
+            text: visibleCommand,
+            clientMessageId: prompt.clientMessageId,
+          })
+          emitTimelineItem(session, {
+            type: 'assistant_message',
+            id: `paseo:control:${prompt.clientMessageId}:result`,
+            text: result.text === '' ? 'コマンドの出力はありません。' : result.text,
+          })
+          emit({
+            type: 'session.prompt_result',
+            sessionId: session.sessionId,
+            clientMessageId: prompt.clientMessageId,
+            result: { type: 'completed' },
+          })
+        } catch (error) {
+          const code = error instanceof BridgeError ? error.code : 'control_failed'
+          emit(promptFailed(session.sessionId, prompt.clientMessageId, code, code))
+        }
+      }
+
       async function submitPrompt(
         session: ProviderSession,
         input: Extract<ProviderInput, { type: 'session.prompt' }>,
       ) {
         const { prompt } = input
+
+        if (prompt.input.type === 'command') {
+          await submitControlCommand(session, prompt)
+          return
+        }
 
         if (
           prompt.delivery !== 'auto' ||

@@ -404,3 +404,28 @@ test('frontend bridge: crash 後の stale socket を回収し、同じ session I
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('frontend bridge: HOOT history が未接続なら明示的な unavailable を返す', async () => {
+  const dataDir = await makeDataDir('hoot')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const bridge = createFrontendBridge({ dataDir, session })
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'hoot-history-unavailable', op: 'hoot.history' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'hoot-history-unavailable',
+        ok: false,
+        error: { code: 'hoot_history_unavailable' },
+      },
+    )
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})

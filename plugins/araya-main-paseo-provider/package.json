@@ -5,6 +5,7 @@
   "files": [
     "paseo-plugin.json",
     "README.md",
+    "index.client.tsx",
     "index.server.ts",
     "server/"
   ],
@@ -15,6 +16,9 @@
   "devDependencies": {
     "@getpaseo/plugin": "0.18.1",
     "@types/node": "^20.9.0",
-    "typescript": "^5.9.3"
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
   }
 }

@@ -1318,3 +1318,158 @@ test('Paseo Provider requests the widened history window when it replays Araya m
     await bridge.close()
   }
 })
+
+test('Paseo Provider publishes commands and executes them outside the Araya model turn', async () => {
+  const bridge = await createMockBridge((request) => {
+    if (request.op === 'conversation.attach')
+      return { sessionId: 'araya:main', conversationId: 741 }
+    if (request.op === 'conversation.history') return { items: [], cursor: null, hasMore: false }
+    if (request.op === 'hoot.history') {
+      return {
+        runs: [
+          {
+            occurrenceKey: 'hoot:2026-12-02T03:00:00.000Z',
+            plannedAt: '2026-12-02T03:00:00.000Z',
+            decidedAt: '2026-12-02T03:00:02.000Z',
+            source: 'schedule',
+            decision: 'noop',
+            reason: 'No actionable changes',
+            summary: 'Checked the configured goals',
+            goalKeys: ['issue-watch'],
+            missedOccurrences: 0,
+            dispatched: false,
+          },
+        ],
+        cursor: null,
+        hasMore: false,
+        cursorReset: false,
+      }
+    }
+    if (request.op === 'control.execute') return { text: 'Araya is idle', truncated: false }
+    return { bridgeError: 'unsupported_operation' }
+  })
+  const connection = await createProvider().connect({
+    versions: [1],
+    capabilities: [...capabilities, 'prompt.command', 'timeline.plugin'],
+  })
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send({ ...openSession(bridge.socketPath), requestId: 'open-control-session' })
+    await stream.waitFor((event) => {
+      return event.type === 'session.ready' && event.requestId === 'open-control-session'
+    })
+    const hootRun = await stream.waitFor((event) => {
+      return (
+        event.type === 'timeline.item' &&
+        event.item.type === 'plugin' &&
+        event.item.kind === 'hoot-run'
+      )
+    })
+    assert.equal(hootRun.item.type, 'plugin')
+    assert.equal(hootRun.item.pluginId, 'araya-main')
+    assert.equal(hootRun.item.id, 'hoot:2026-12-02T03:00:00.000Z')
+    const commandList = await stream.waitFor((event) => {
+      return event.type === 'session.commands' && event.sessionId === sessionId
+    })
+    assert.ok(commandList.commands.some((command) => command.name === 'araya'))
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-control-message-1',
+        delivery: 'auto',
+        input: { type: 'command', name: 'araya', arguments: 'status' },
+      },
+    })
+
+    const executed = await bridge.waitForOperation('control.execute')
+    assert.equal(executed.commandName, 'araya')
+    assert.equal(executed.subcommand, 'status')
+    const result = await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-control-message-1' &&
+        event.result.type === 'completed'
+      )
+    })
+    assert.equal(result.result.type, 'completed')
+    assert.ok(
+      stream.events.some((event) => {
+        return (
+          event.type === 'timeline.item' &&
+          event.item.type === 'assistant_message' &&
+          event.item.text === 'Araya is idle'
+        )
+      }),
+    )
+
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-hoot-control-message-1',
+        delivery: 'auto',
+        input: {
+          type: 'command',
+          name: 'hoot',
+          arguments: 'goal add --key issue-watch --objective "Review open issues weekly"',
+        },
+      },
+    })
+    await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-hoot-control-message-1' &&
+        event.result.type === 'completed'
+      )
+    })
+    const hootControl = bridge.requests.findLast((request) => request.op === 'control.execute')
+    assert.equal(hootControl.commandName, 'hoot')
+    assert.equal(hootControl.subcommandGroup, 'goal')
+    assert.equal(hootControl.subcommand, 'add')
+    assert.deepEqual(hootControl.options, {
+      key: 'issue-watch',
+      objective: 'Review open issues weekly',
+    })
+    const controlCallsBeforeInvalid = bridge.requests.filter(
+      (request) => request.op === 'control.execute',
+    ).length
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-invalid-control-message',
+        delivery: 'auto',
+        input: { type: 'command', name: 'araya', arguments: 'totally-unknown' },
+      },
+    })
+    const invalidControl = await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-invalid-control-message' &&
+        event.result.type === 'failed'
+      )
+    })
+    assert.equal(invalidControl.result.error.code, 'control_command_invalid')
+    assert.equal(
+      bridge.requests.filter((request) => request.op === 'control.execute').length,
+      controlCallsBeforeInvalid,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 5_200))
+    assert.equal(
+      stream.events.filter((event) => {
+        return (
+          event.type === 'timeline.item' &&
+          event.item.type === 'plugin' &&
+          event.item.kind === 'hoot-run'
+        )
+      }).length,
+      1,
+      'polling the same HOOT run must not append a duplicate card',
+    )
+  } finally {
+    await connection.close()
+    await bridge.close()
+  }
+})

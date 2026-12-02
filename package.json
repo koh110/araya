@@ -28,7 +28,15 @@
     "plugins/pi-durable-paseo-provider/index.server.ts",
     "plugins/pi-durable-paseo-provider/package.json",
     "plugins/pi-durable-paseo-provider/tsconfig.json",
-    "plugins/pi-durable-paseo-provider/server"
+    "plugins/pi-durable-paseo-provider/server",
+    "plugins/araya-main-paseo-provider/paseo-plugin.json",
+    "plugins/araya-main-paseo-provider/README.md",
+    "plugins/araya-main-paseo-provider/index.client.tsx",
+    "plugins/araya-main-paseo-provider/index.server.ts",
+    "plugins/araya-main-paseo-provider/package.json",
+    "plugins/araya-main-paseo-provider/package-lock.json",
+    "plugins/araya-main-paseo-provider/tsconfig.json",
+    "plugins/araya-main-paseo-provider/server"
   ],
   "type": "module",
   "scripts": {
@@ -39,7 +47,7 @@
     "postbuild": "node scripts/copy-package-metadata.mjs && node plugins/pi-durable-paseo-provider/scripts/build.mjs",
     "deploy": "sh scripts/deploy.sh",
     "prepack": "npm run build",
-    "test": "npm run build && vp test run --config=./vite.config.ts && node --test packages/araya/test/paseo-provider.test.mjs packages/araya/test/paseo-pi-durable-provider.test.mjs packages/araya/test/confirmation-center-package.test.mjs && npm ci --prefix packages/paseo-confirmation-center --ignore-scripts --no-audit --no-fund && npm run typecheck --prefix packages/paseo-confirmation-center && npm test --prefix packages/paseo-confirmation-center",
+    "test": "npm run build && vp test run --config=./vite.config.ts && node --test packages/araya/test/paseo-provider.test.mjs packages/araya/test/paseo-pi-durable-provider.test.mjs packages/araya/test/confirmation-center-package.test.mjs && npm ci --prefix packages/paseo-confirmation-center --ignore-scripts --no-audit --no-fund && npm run typecheck --prefix packages/paseo-confirmation-center && npm test --prefix packages/paseo-confirmation-center && npm ci --prefix plugins/araya-main-paseo-provider --ignore-scripts --no-audit --no-fund && npm run typecheck --prefix plugins/araya-main-paseo-provider",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

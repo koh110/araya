@@ -4,10 +4,11 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "allowImportingTsExtensions": true,
+    "jsx": "react-jsx",
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["index.server.ts", "server/**/*.ts"]
+  "include": ["index.client.tsx", "index.server.ts", "server/**/*.ts"]
 }
