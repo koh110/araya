@@ -1,0 +1,24 @@
+{
+  "name": "pi-durable-paseo-provider",
+  "version": "0.1.0",
+  "private": true,
+  "files": [
+    "paseo-plugin.json",
+    "README.md",
+    "index.server.ts",
+    "server/"
+  ],
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.5.0",
+    "@earendil-works/pi-durable": "1.5.0"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.18.1",
+    "@types/node": "^26.6.5",
+    "typescript": "^5.9.3"
+  }
+}
