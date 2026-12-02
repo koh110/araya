@@ -30,10 +30,18 @@ Provider は設定済みの場合だけ有効化されます (`requiresConfigura
 ## インストール
 
 ```sh
-paseo plugin install ./plugins/araya-main-paseo-provider
+paseo plugin install "$(npm root -g)/araya/plugins/araya-main-paseo-provider"
+paseo reload
 ```
 
-その後、Paseo agent の provider として **Araya Main** を選びます。Bridge が未起動、未設定、または無効の場合は session open を拒否し、Araya 側に別sessionを作りません。
+開発checkoutから試す場合は `paseo plugin install ./plugins/araya-main-paseo-provider` を使います。インストール後、Paseo agent の provider として **Araya Main** を選びます。Bridge が未起動、未設定、または無効の場合は session open を拒否し、Araya 側に別sessionを作りません。
+
+## コマンドとHOOT履歴
+
+- `/araya status`・`/araya stop`・`/araya reset`・`/araya help`
+- `/hoot status`・`runs`・`dispatch`・`goal`・`settings`・`proposal`・`inject` の各operation
+- command は `control.execute` Bridge operation から既存のAraya control handlerへ直接渡し、model turnには送信しません。
+- Providerは既存のHOOT run stateをread-onlyでpollし、timelineへHOOT run cardを表示します。Paseo専用のconversationやschedulerは作成しません。
 
 ## 既存 main conversation の import
 
@@ -45,7 +53,7 @@ import した session は同じ conversation（同じ Pi Durable conversation ID
 
 - `session.close`、Provider disconnect、Paseo daemon 終了は Paseo 側の購読だけを閉じます。Araya turn を中断・停止しません。
 - Araya が durable acceptance を返した turn は Provider persistence に Bridge request ID と turn ID を保存し、session 再接続時は同じ request ID の status を照会します。Bridge 再起動後は Pi Durable の request ID 索引から status と redacted transcript projection を復元し、再送submitで新しい Araya 入力を作りません。
-- Paseo からの plain-text `auto` message のみを受け付けます。image/attachment、command、steer、structured output、Paseo 側の設定変更、interrupt はサポートしません。
+- 通常の会話入力は plain-text `auto` message のみを受け付けます。image/attachment、steer、structured output、Paseo 側の設定変更、interrupt はサポートしません。上記のstructured commandは通常のmodel messageとは別経路です。
 - Araya のモデル、system prompt、tool policy は Araya 設定が引き続き管理します。Paseo の設定を既存 conversation に注入しません。
 - Session persistence は Araya data directory の SHA-256 identity、conversation ID、未完了 turn、直近 user item と `clientMessageId` の対応を保持します。保存済みidentityが現在のBridgeと一致しない場合、history replayやsubmit前にsession openを拒否します。directory path自体はProviderへ送信しません。
 - Session open 時は既存 transcript の末尾を最大 10 item まで再生します（Bridge の `conversation.history` window は 10 件まで、既定 3 件）。live/replayed item は同じ Araya transcript ID と redacted text を使い、再生時も保存済みの user `clientMessageId` を保持します。transcript と assistant result は Bridge のサイズ上限および Araya redaction の対象です。response frame に収まらない場合は新しい item を優先して返し、省略した古い item は `hasMore: true` で示します。

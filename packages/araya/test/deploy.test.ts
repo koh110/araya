@@ -808,6 +808,14 @@ test('deploy: root の npm pack 用 manifest が Discord bot の runtime depende
   const rootFilePaths = rootFiles as string[]
   assert.ok(rootFilePaths.includes('plugins/pi-durable-paseo-provider/paseo-plugin.json'))
   assert.ok(rootFilePaths.includes('plugins/pi-durable-paseo-provider/server'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/paseo-plugin.json'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/README.md'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/index.client.tsx'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/index.server.ts'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/package.json'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/package-lock.json'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/tsconfig.json'))
+  assert.ok(rootFilePaths.includes('plugins/araya-main-paseo-provider/server'))
 })
 
 test('deploy: Pi Durable Paseo provider は型依存を含まない事前bundleを同梱する', async () => {
@@ -907,13 +915,22 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
       'plugins/pi-durable-paseo-provider/server/contribute.ts',
       'plugins/pi-durable-paseo-provider/server/dist/index.server.js',
       'plugins/pi-durable-paseo-provider/server/dist/index.server.d.ts',
+      'plugins/araya-main-paseo-provider/paseo-plugin.json',
+      'plugins/araya-main-paseo-provider/README.md',
+      'plugins/araya-main-paseo-provider/index.client.tsx',
+      'plugins/araya-main-paseo-provider/index.server.ts',
+      'plugins/araya-main-paseo-provider/package.json',
+      'plugins/araya-main-paseo-provider/package-lock.json',
+      'plugins/araya-main-paseo-provider/tsconfig.json',
+      'plugins/araya-main-paseo-provider/server/provider.ts',
     ]) {
       assert.ok(packedPaths.includes(requiredPath), `${requiredPath} is missing from npm pack archive`)
     }
     assert.equal(
       packedPaths.some(
         (entry) =>
-          entry.startsWith('plugins/pi-durable-paseo-provider/') &&
+          (entry.startsWith('plugins/pi-durable-paseo-provider/') ||
+            entry.startsWith('plugins/araya-main-paseo-provider/')) &&
           entry.split('/').includes('node_modules'),
       ),
       false,
