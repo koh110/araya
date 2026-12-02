@@ -769,4 +769,10 @@ test('deploy: root の npm pack 用 manifest が Discord bot の runtime depende
   assert.equal(dependencyVersion(workspaceManifest, 'discord.js'), '^14.27.0')
   assert.equal(dependencyVersion(rootManifest, 'proper-lockfile'), '4.1.2')
   assert.equal(dependencyVersion(workspaceManifest, 'proper-lockfile'), '4.1.2')
+
+  const rootFiles = (rootManifest as { files?: unknown }).files
+  assert.ok(Array.isArray(rootFiles))
+  const rootFilePaths = rootFiles as string[]
+  assert.ok(rootFilePaths.includes('plugins/pi-durable-paseo-provider/paseo-plugin.json'))
+  assert.ok(rootFilePaths.includes('plugins/pi-durable-paseo-provider/server'))
 })

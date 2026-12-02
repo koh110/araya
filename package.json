@@ -10,7 +10,13 @@
   ],
   "files": [
     "packages/araya/dist",
-    "scripts/configure-pi-package.mjs"
+    "scripts/configure-pi-package.mjs",
+    "plugins/pi-durable-paseo-provider/paseo-plugin.json",
+    "plugins/pi-durable-paseo-provider/README.md",
+    "plugins/pi-durable-paseo-provider/index.server.ts",
+    "plugins/pi-durable-paseo-provider/package.json",
+    "plugins/pi-durable-paseo-provider/tsconfig.json",
+    "plugins/pi-durable-paseo-provider/server"
   ],
   "type": "module",
   "scripts": {

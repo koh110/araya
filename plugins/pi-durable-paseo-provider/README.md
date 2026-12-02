@@ -16,10 +16,12 @@ Transcript は元 DB の内容をそのまま表示するため、credential 等
 ## Install
 
 ```sh
-paseo plugin install ./plugins/pi-durable-paseo-provider
+ARAYA_INSTALL_PREFIX="${ARAYA_INSTALL_PREFIX:-$HOME/.local}"
+PI_DURABLE_PROVIDER_PATH="$(npm root --global --prefix "$ARAYA_INSTALL_PREFIX")/araya/plugins/pi-durable-paseo-provider"
+paseo plugin install "$PI_DURABLE_PROVIDER_PATH"
 ```
 
-Paseo daemon の起動環境に `PI_DURABLE_DATABASE_PATH=/absolute/path/to/agent.sqlite` を設定し、daemon を再起動してから **Pi Durable** provider を選びます。この plugin は起動環境から値を読みますが、path は Paseo session persistence に保存しません。
+Araya を `npm run deploy` で更新すると、Provider plugin も同じ package 内に配置されます。`ARAYA_INSTALL_PREFIX` は deploy 時に指定した prefix と合わせてください（既定は `$HOME/.local`）。Paseo daemon の起動環境に `PI_DURABLE_DATABASE_PATH=/absolute/path/to/agent.sqlite` を設定し、daemon を再起動してから **Pi Durable** provider を選びます。この plugin は起動環境から値を読みますが、path は Paseo session persistence に保存しません。
 
 ## 操作
 
