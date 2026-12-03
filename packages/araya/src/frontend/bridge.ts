@@ -9,18 +9,21 @@ import type {
   ArayaAgentSubmissionProjection,
   ArayaAgentSubmissionReceipt,
   ArayaAgentSubmissionStatus,
+  ArayaAgentTranscriptItem,
 } from '../agent/host.ts'
 import type { ProgressActivity } from '../agent/progress.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 16 * 1024
-export const FRONTEND_BRIDGE_MAX_RESPONSE_BYTES = 16 * 1024
+export const FRONTEND_BRIDGE_MAX_RESPONSE_BYTES = 32 * 1024
 export const FRONTEND_BRIDGE_MAX_CHILD_ACTIVITIES = 64
 export const FRONTEND_BRIDGE_MAX_CONTENT_BYTES = 6 * 1024
 const SOCKET_PATH_MAX_BYTES = 100
 const SOCKET_IDLE_TIMEOUT_MS = 5_000
 const SOCKET_PROBE_TIMEOUT_MS = 500
-const MAX_HISTORY_ITEMS = 3
+const MAX_HISTORY_ITEMS = 10
+const DEFAULT_HISTORY_ITEMS = 3
+const HISTORY_RESPONSE_MAX_BYTES = 30 * 1024
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
@@ -214,7 +217,7 @@ function validateRequest(
     }
 
     const cursor = value.cursor === undefined ? null : value.cursor
-    const limit = value.limit === undefined ? MAX_HISTORY_ITEMS : value.limit
+    const limit = value.limit === undefined ? DEFAULT_HISTORY_ITEMS : value.limit
 
     if (
       (cursor !== null &&
@@ -741,12 +744,34 @@ export function createFrontendBridge(deps: {
         cursor: request.cursor,
         limit: request.limit,
       })
+      // host の history() は items を古い順（chronological）で返す。response frame 上限があるため
+      // byte budget に収まらない場合は新しい item を優先して残し、省略した古い item については
+      // hasMore: true を返す。
+      const items: ArayaAgentTranscriptItem[] = []
+      let historyBytes = 0
+      let truncated = false
+
+      for (let index = history.items.length - 1; index >= 0; index -= 1) {
+        const item = history.items[index] as ArayaAgentTranscriptItem
+        const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8')
+
+        if (historyBytes + itemBytes > HISTORY_RESPONSE_MAX_BYTES) {
+          truncated = true
+          break
+        }
+
+        items.push(item)
+        historyBytes += itemBytes
+      }
+
+      items.reverse()
+
       respondIfConnected(
         socket,
         successResponse(request.id, {
-          items: history.items,
+          items,
           cursor: history.cursor,
-          hasMore: history.hasMore,
+          hasMore: history.hasMore || truncated,
         }),
       )
     } catch {
