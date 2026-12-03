@@ -7,12 +7,17 @@ import { createServer } from 'node:net'
 import { test } from 'node:test'
 
 import { readProcessEnvironment } from './config.ts'
-import { readBridgeSocketPath } from '../../../plugins/araya-main-paseo-provider/server/config.ts'
+import { readBridgeSocketPath, defaultBridgeSocketPath } from '../../../plugins/araya-main-paseo-provider/server/config.ts'
 import { createProvider } from '../../../plugins/araya-main-paseo-provider/server/provider.ts'
 import { createFrontendBridge } from '../src/frontend/bridge.ts'
 
 const sessionId = 'paseo-session-test'
-const capabilities = ['prompt.message', 'session.persistence', 'session.can_stop_runtime']
+const capabilities = [
+  'prompt.message',
+  'session.list',
+  'session.persistence',
+  'session.can_stop_runtime',
+]
 
 test('Paseo provider config validates explicit and environment socket paths', () => {
   const configuredPath = path.join(os.tmpdir(), 'araya-configured', 'frontend', 'bridge.sock')
@@ -43,6 +48,15 @@ test('Paseo provider config validates explicit and environment socket paths', ()
     readBridgeSocketPath(undefined, { ARAYA_FRONTEND_BRIDGE_SOCKET: `/${'x'.repeat(100)}` }),
     undefined,
   )
+  assert.equal(
+    defaultBridgeSocketPath({ HOME: '/home/tester' }),
+    path.join('/home/tester', '.araya', 'frontend', 'bridge.sock'),
+  )
+  assert.equal(
+    defaultBridgeSocketPath({ ARAYA_DATA_DIR: '/araya-data' }),
+    path.join('/araya-data', 'frontend', 'bridge.sock'),
+  )
+  assert.equal(defaultBridgeSocketPath({}), undefined)
 })
 
 async function createMockBridge(handler) {
@@ -218,8 +232,16 @@ function collectEvents(connection) {
   }
 }
 
-async function connectProvider() {
-  return await createProvider().connect({ versions: [1], capabilities })
+async function connectProvider(options = {}) {
+  const launchEnv = options.launchEnv
+
+  return await createProvider().connect({
+    versions: [1],
+    capabilities,
+    ...(launchEnv === undefined
+      ? {}
+      : { launch: { command: 'paseo-daemon', args: [], env: launchEnv } }),
+  })
 }
 
 function openSession(socketPath) {
@@ -1076,5 +1098,223 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
     await firstBridge?.close()
     await secondBridge?.close()
     await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Paseo Provider lists the live Araya main conversation for Paseo import', async () => {
+  const bridge = await createMockBridge(makeBridgeHandler())
+  const connection = await connectProvider({
+    launchEnv: { ARAYA_FRONTEND_BRIDGE_SOCKET: bridge.socketPath },
+  })
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send({ type: 'sessions', requestId: 'list-request-1', limit: 10 })
+    const listed = await stream.waitFor((event) => {
+      return event.type === 'sessions' && event.requestId === 'list-request-1'
+    })
+
+    assert.equal(listed.sessions.length, 1)
+    const [summary] = listed.sessions
+    assert.equal(summary.title, 'Araya main conversation')
+    assert.equal(summary.persistence.version, 2)
+    assert.equal(summary.persistence.data.sessionId, 'araya:main')
+    assert.equal(summary.persistence.data.conversationId, 741)
+    assert.match(summary.persistence.data.instanceId, /^[a-f0-9]{64}$/u)
+    assert.deepEqual(summary.persistence.data.pendingTurns, [])
+    assert.deepEqual(summary.persistence.data.userMessages, [])
+    assert.equal(typeof summary.description, 'string')
+    assert.equal(summary.cwd, process.cwd())
+
+    const serialized = JSON.stringify(summary)
+    assert.equal(
+      serialized.includes(bridge.socketPath),
+      false,
+      'the import list must not expose the Bridge socket path',
+    )
+    assert.deepEqual(
+      bridge.requests.map(({ op }) => op),
+      ['conversation.attach'],
+      'listing sessions must not read transcript or submit to Araya',
+    )
+  } finally {
+    await connection.close()
+    await bridge.close()
+  }
+})
+
+test('Paseo Provider filters and bounds the Araya main session import list', async () => {
+  const bridge = await createMockBridge(makeBridgeHandler())
+  const connection = await connectProvider({
+    launchEnv: { ARAYA_FRONTEND_BRIDGE_SOCKET: bridge.socketPath },
+  })
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send({ type: 'sessions', requestId: 'list-query-hit', query: 'araya main' })
+    const hit = await stream.waitFor((event) => {
+      return event.type === 'sessions' && event.requestId === 'list-query-hit'
+    })
+    assert.equal(hit.sessions.length, 1)
+
+    await connection.send({ type: 'sessions', requestId: 'list-query-conversation', query: '741' })
+    const conversationHit = await stream.waitFor((event) => {
+      return event.type === 'sessions' && event.requestId === 'list-query-conversation'
+    })
+    assert.equal(conversationHit.sessions.length, 1)
+
+    await connection.send({
+      type: 'sessions',
+      requestId: 'list-query-miss',
+      query: 'child HOOT conversation',
+    })
+    const miss = await stream.waitFor((event) => {
+      return event.type === 'sessions' && event.requestId === 'list-query-miss'
+    })
+    assert.deepEqual(miss.sessions, [])
+
+    await connection.send({ type: 'sessions', requestId: 'list-limit-zero', limit: 0 })
+    const limited = await stream.waitFor((event) => {
+      return event.type === 'sessions' && event.requestId === 'list-limit-zero'
+    })
+    assert.deepEqual(limited.sessions, [])
+
+    assert.deepEqual(
+      bridge.requests.map(({ op }) => op),
+      ['conversation.attach', 'conversation.attach', 'conversation.attach', 'conversation.attach'],
+    )
+  } finally {
+    await connection.close()
+    await bridge.close()
+  }
+})
+
+test('Paseo Provider imports the listed Araya main session without a second conversation', async () => {
+  const bridge = await createMockBridge(makeBridgeHandler())
+  const connection = await connectProvider({
+    launchEnv: { ARAYA_FRONTEND_BRIDGE_SOCKET: bridge.socketPath },
+  })
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send({ type: 'sessions', requestId: 'list-for-import' })
+    const listed = await stream.waitFor((event) => {
+      return event.type === 'sessions' && event.requestId === 'list-for-import'
+    })
+    const [summary] = listed.sessions
+
+    await connection.send({
+      ...openSession(bridge.socketPath),
+      requestId: 'open-imported-session',
+      persistence: summary.persistence,
+      history: 'skip',
+    })
+    const opened = await stream.waitFor((event) => {
+      return event.type === 'session.opened' && event.requestId === 'open-imported-session'
+    })
+    assert.equal(opened.persistence.data.conversationId, 741)
+    assert.equal(
+      opened.persistence.data.instanceId,
+      summary.persistence.data.instanceId,
+      'the imported persistence must resolve to the same live Araya instance',
+    )
+    await stream.waitFor((event) => {
+      return event.type === 'session.ready' && event.requestId === 'open-imported-session'
+    })
+
+    await connection.send(prompt('imported-message', 'continue this conversation'))
+    const result = await stream.waitFor((event) => {
+      return event.type === 'session.prompt_result' && event.clientMessageId === 'imported-message'
+    })
+    assert.equal(result.result.type, 'turn')
+    await stream.waitFor((event) => {
+      return (
+        event.type === 'session.turn' &&
+        event.turnId === result.result.turnId &&
+        event.state === 'completed'
+      )
+    })
+
+    assert.equal(
+      bridge.requests.filter((request) => request.op === 'conversation.submit').length,
+      1,
+      'import must not create a second Araya input path',
+    )
+    assert.deepEqual(
+      bridge.requests.map(({ op }) => op),
+      ['conversation.attach', 'conversation.attach', 'conversation.submit', 'conversation.wait'],
+    )
+  } finally {
+    await connection.close()
+    await bridge.close()
+  }
+})
+
+test('Paseo Provider fails closed when the import list cannot reach the Bridge', async () => {
+  const directory = await fs.mkdtemp(
+    path.join(readProcessEnvironment('TMPDIR') || os.tmpdir(), 'araya-paseo-provider-nobridge-'),
+  )
+  const connection = await connectProvider({
+    launchEnv: { ARAYA_FRONTEND_BRIDGE_SOCKET: path.join(directory, 'missing-bridge.sock') },
+  })
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send({ type: 'sessions', requestId: 'list-no-bridge' })
+    const failed = await stream.waitFor((event) => {
+      return event.type === 'request.failed' && event.requestId === 'list-no-bridge'
+    })
+    assert.equal(failed.error.code, 'araya_bridge_unavailable')
+
+    await connection.send(prompt('no-bridge-message', 'should not reach Araya'))
+    const rejected = await stream.waitFor((event) => {
+      return event.type === 'session.prompt_result' && event.clientMessageId === 'no-bridge-message'
+    })
+    assert.equal(rejected.result.type, 'failed')
+    assert.equal(rejected.result.error.code, 'araya_session_not_open')
+  } finally {
+    await connection.close()
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('Paseo Provider requests the widened history window when it replays Araya main', async () => {
+  const transcript = Array.from({ length: 10 }, (_unused, index) => {
+    return {
+      id: `${700 + index}:0`,
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      text: `replayed item ${index}`,
+    }
+  })
+  const bridge = await createMockBridge((request) => {
+    if (request.op === 'conversation.attach')
+      return { sessionId: 'araya:main', conversationId: 741, instanceId: 'c'.repeat(64) }
+    if (request.op === 'conversation.history')
+      return { items: transcript, cursor: transcript.at(-1).id, hasMore: false }
+    return { bridgeError: 'unsupported_operation' }
+  })
+  const connection = await connectProvider()
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send(openSession(bridge.socketPath))
+    await stream.waitFor((event) => {
+      return event.type === 'session.ready' && event.requestId === 'open-request-1'
+    })
+
+    const historyRequest = bridge.requests.find((request) => request.op === 'conversation.history')
+    assert.ok(historyRequest)
+    assert.equal(historyRequest.limit, 10)
+    assert.equal(historyRequest.cursor, 'latest')
+
+    const replayed = stream.events.filter((event) => {
+      return event.type === 'timeline.item'
+    })
+    assert.equal(replayed.length, 10)
+    assert.equal(replayed[0].item.id, '700:0')
+    assert.equal(replayed[9].item.id, '709:0')
+  } finally {
+    await connection.close()
+    await bridge.close()
   }
 })

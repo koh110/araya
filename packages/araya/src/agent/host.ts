@@ -472,7 +472,11 @@ export const CONVERSATION_READ_ENTRY_CHARS = 1_200
 export const CONVERSATION_READ_MATCH_MAX = 200
 // match filter は絞り込み後に件数が決まるので、limit より広く scan してから絞る
 const CONVERSATION_READ_SCAN_LIMIT = 80
-const TRANSCRIPT_HISTORY_SCAN_LIMIT = 100
+// Paseo の history replay は 10 item を要求する。Pi Durable の entry には toolResult のみの
+// assistant entry が多いため、100 entry では chat message がほとんど見つからない（araya main の
+// 直近 100 entry で text を持つ user/assistant は 1 件、400 entry で 19 件という実測）。10 item を
+// 満たせるよう scan 範囲を広げる（400 entry の record 合計は実測 1.35MB）。
+const TRANSCRIPT_HISTORY_SCAN_LIMIT = 400
 const TRANSCRIPT_HISTORY_ITEM_MAX_BYTES = 1_500
 const TRANSCRIPT_CURSOR_PATTERN = /^(\d+):(-1|\d+)$/u
 

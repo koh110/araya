@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import path from 'node:path'
 import { createConnection } from 'node:net'
 
 import type {
@@ -8,18 +9,19 @@ import type {
   ProviderInput,
   ProviderRegistration,
 } from '@getpaseo/plugin/server/provider'
-import { readBridgeSocketPath } from './config.ts'
+import { defaultBridgeSocketPath, readBridgeSocketPath } from './config.ts'
 
 const PROVIDER_PROTOCOL_VERSION = 1
 const BRIDGE_PROTOCOL_VERSION = 1
 const MAX_BRIDGE_REQUEST_BYTES = 16 * 1024
-const MAX_BRIDGE_RESPONSE_BYTES = 16 * 1024
+const MAX_BRIDGE_RESPONSE_BYTES = 32 * 1024
 const MAX_CONTENT_BYTES = 6 * 1024
 const MAX_TRANSCRIPT_ITEM_BYTES = 1_500
 
 const MAX_ACTIVE_TURNS = 32
 const MAX_RETAINED_TURNS = 128
 const MAX_BRIDGE_FAILURES = 5
+const HISTORY_REPLAY_ITEMS = 10
 const BRIDGE_WAIT_MS = 10_000
 const BRIDGE_WAIT_TIMEOUT_MS = 15_000
 const TRANSCRIPT_ITEM_ID_PATTERN = /^\d+:\d+$/u
@@ -28,6 +30,7 @@ const MODEL_ID = 'araya-main'
 const MODEL_LABEL = 'Araya main conversation'
 const SUPPORTED_CAPABILITIES = [
   'prompt.message',
+  'session.list',
   'session.persistence',
   'session.can_stop_runtime',
 ] as const satisfies readonly ProviderCapability[]
@@ -408,6 +411,7 @@ export function createProvider() {
       const listeners = new Set<(event: ProviderEvent) => void>()
       const connectionController = new AbortController()
       let closed = false
+      let lastKnownSocketPath: string | undefined
 
       function emit(event: ProviderEvent) {
         if (closed) {
@@ -611,6 +615,113 @@ export function createProvider() {
         sessions.delete(session.sessionId)
       }
 
+      // Paseo の session import 一覧。稼働中の Araya main conversation 1 件だけを
+      // session.open と同じ conversation.attach identity のみで列挙し、transcript 本文・
+      // socket path・新しい submit は返さない。
+      function listBridgeSocketPath() {
+        return (
+          readBridgeSocketPath(
+            lastKnownSocketPath === undefined ? undefined : { socketPath: lastKnownSocketPath },
+          ) ??
+          readBridgeSocketPath(undefined, request.launch?.env) ??
+          defaultBridgeSocketPath()
+        )
+      }
+
+      async function listSessions(input: Extract<ProviderInput, { type: 'sessions' }>) {
+        const socketPath = listBridgeSocketPath()
+
+        if (socketPath === undefined) {
+          emit(
+            requestFailed(
+              input.requestId,
+              'Araya main conversation is unavailable. Set the Araya Bridge socketPath or enable the Bridge in Araya.',
+              'araya_bridge_unavailable',
+            ),
+          )
+          return
+        }
+
+        try {
+          const attached = readBridgeResult(
+            await requestBridge(
+              socketPath,
+              { op: 'conversation.attach' },
+              connectionController.signal,
+            ),
+          )
+
+          if (
+            attached.sessionId !== 'araya:main' ||
+            !Number.isSafeInteger(attached.conversationId) ||
+            typeof attached.instanceId !== 'string' ||
+            !INSTANCE_ID_PATTERN.test(attached.instanceId)
+          ) {
+            throw new BridgeError('bridge_session_invalid')
+          }
+
+          const conversationId = attached.conversationId as number
+          const title = MODEL_LABEL
+          const description = `Existing Araya main conversation (Pi Durable conversation ${conversationId})`
+          const query =
+            typeof input.query === 'string' ? input.query.trim().toLocaleLowerCase() : ''
+          const limit =
+            typeof input.limit === 'number' && Number.isInteger(input.limit)
+              ? Math.max(0, Math.min(input.limit, 1))
+              : 1
+
+          if (
+            limit === 0 ||
+            (query !== '' &&
+              !`${title} ${description} ${conversationId}`.toLocaleLowerCase().includes(query))
+          ) {
+            emit({ type: 'sessions', requestId: input.requestId, sessions: [] })
+            return
+          }
+
+          emit({
+            type: 'sessions',
+            requestId: input.requestId,
+            sessions: [
+              {
+                persistence: {
+                  version: 2,
+                  data: {
+                    sessionId: 'araya:main',
+                    conversationId,
+                    instanceId: attached.instanceId,
+                    pendingTurns: [],
+                    userMessages: [],
+                  },
+                },
+                cwd:
+                  typeof input.cwd === 'string' && path.isAbsolute(input.cwd)
+                    ? input.cwd
+                    : process.cwd(),
+                title,
+                description,
+              },
+            ],
+          })
+        } catch (error) {
+          if (closed || connectionController.signal.aborted) {
+            return
+          }
+
+          const invalidIdentity =
+            error instanceof BridgeError && error.code === 'bridge_session_invalid'
+          emit(
+            requestFailed(
+              input.requestId,
+              invalidIdentity
+                ? 'The Araya Bridge did not report a usable main conversation.'
+                : 'Araya main conversation is unavailable. Check the local Bridge socket and enable the Bridge in Araya.',
+              'araya_bridge_unavailable',
+            ),
+          )
+        }
+      }
+
       async function openSession(input: Extract<ProviderInput, { type: 'session.open' }>) {
         openingSessions.get(input.sessionId)?.abort()
         const controller = new AbortController()
@@ -630,6 +741,7 @@ export function createProvider() {
             throw new BridgeError('bridge_socket_not_configured')
           }
           socketPath = configuredSocketPath
+          lastKnownSocketPath = socketPath
           const attached = readBridgeResult(
             await requestBridge(socketPath, { op: 'conversation.attach' }, controller.signal),
           )
@@ -657,7 +769,7 @@ export function createProvider() {
               ? readBridgeResult(
                   await requestBridge(
                     socketPath,
-                    { op: 'conversation.history', cursor: 'latest', limit: 3 },
+                    { op: 'conversation.history', cursor: 'latest', limit: HISTORY_REPLAY_ITEMS },
                     controller.signal,
                   ),
                 )
@@ -1196,7 +1308,7 @@ export function createProvider() {
           }
 
           if (input.type === 'sessions') {
-            emit({ type: 'sessions', requestId: input.requestId, sessions: [] })
+            await listSessions(input)
             return
           }
 
