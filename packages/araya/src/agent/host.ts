@@ -51,7 +51,9 @@ export const ARAYA_AGENT_EXTENSION_NAME = 'araya-agent'
 export const ARAYA_TASK_TOOL_NAME = 'task'
 
 const SUBAGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
-const ARAYA_COMPACTION_RESERVE_TOKENS = 20_480
+// Compaction uses floor(0.8 * reserveTokens) as the summary output cap.
+// 81_920 allows up to 65_536 tokens when the selected model's maxTokens is at least that high.
+const ARAYA_COMPACTION_RESERVE_TOKENS = 81_920
 
 type CodingTool = ToolRegistration
 
