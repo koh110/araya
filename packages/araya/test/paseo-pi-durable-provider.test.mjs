@@ -239,6 +239,45 @@ test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts
   }
 })
 
+test('Pi Durable Provider replays string-backed user message content', async () => {
+  const fixture = await createFixture()
+  await fixture.writer.commit(
+    (tx) =>
+      tx.appendEntry(UserEntry, fixture.conversation.id, {
+        model: [{ role: 'user', content: 'plain-string durable message' }],
+      }),
+    BACKGROUND_CONTEXT,
+  )
+  const connection = await createProvider({ databasePath: fixture.databasePath }).connect({
+    versions: [1],
+    capabilities,
+  })
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send({ type: 'sessions', requestId: 'list-string', limit: 10 })
+    const listed = await stream.waitFor(
+      (event) => event.type === 'sessions' && event.requestId === 'list-string',
+    )
+    await connection.send(
+      openInput(listed.sessions[0].persistence, 'replay', 'paseo-string-user', 'open-string-user'),
+    )
+    await stream.waitFor(
+      (event) => event.type === 'session.ready' && event.sessionId === 'paseo-string-user',
+    )
+
+    const message = stream.events.find(
+      (event) =>
+        event.type === 'timeline.item' && event.item.text === 'plain-string durable message',
+    )
+    assert.ok(message)
+    assert.equal(message.item.type, 'user_message')
+  } finally {
+    await connection.close()
+    await fixture.close()
+  }
+})
+
 test('Pi Durable Provider honors history skip using the persisted entry cursor', async () => {
   const fixture = await createFixture()
   const connection = await createProvider({
