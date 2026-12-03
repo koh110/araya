@@ -23,6 +23,8 @@ paseo plugin install "$PI_DURABLE_PROVIDER_PATH"
 
 Araya を `npm run deploy` で更新すると、Provider plugin も同じ package 内に配置されます。`ARAYA_INSTALL_PREFIX` は deploy 時に指定した prefix と合わせてください（既定は `$HOME/.local`）。Paseo daemon の起動環境に `PI_DURABLE_DATABASE_PATH=/absolute/path/to/agent.sqlite` を設定し、daemon を再起動してから **Pi Durable** provider を選びます。この plugin は起動環境から値を読みますが、path は Paseo session persistence に保存しません。
 
+Server entrypoint は Araya の build 時に生成する `server/dist/index.server.js` を読み込みます。Pi Durable runtime dependency はこの bundle に含まれ、Paseo の plugin import scanner に package の型宣言を再帰走査させません。source checkout から直接 install する場合は、Araya repository root で先に `npm run build` を実行してください。通常の `npm run deploy` と npm package 作成では build が自動実行されます。
+
 ## 操作
 
 - `sessions` は既存 conversation を ID 順に列挙し、fork/owned conversation も含めます。
@@ -32,7 +34,12 @@ Araya を `npm run deploy` で更新すると、Provider plugin も同じ packag
 
 ## Development
 
+Araya repository root で先に bundle を生成し、その後 plugin の依存関係と型を確認します。
+
 ```sh
+cd /path/to/araya
+npm run build
+cd plugins/pi-durable-paseo-provider
 npm install --ignore-scripts --no-audit --no-fund --package-lock=false
 npm run typecheck
 ```
