@@ -162,6 +162,39 @@ async function runProcess(command: string, args: string[], env: NodeJS.ProcessEn
   return { exit, stdout: stdout.join(''), stderr: stderr.join('') }
 }
 
+async function runProviderBuildFixture(specifier: string) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-provider-build-test-')))
+  const pluginDirectory = path.join(root, 'plugins', 'pi-durable-paseo-provider')
+  const scriptsDirectory = path.join(pluginDirectory, 'scripts')
+  const serverDirectory = path.join(pluginDirectory, 'server')
+  const buildScript = path.join(scriptsDirectory, 'build.mjs')
+  const outputPath = path.join(serverDirectory, 'dist', 'index.server.js')
+
+  await fs.mkdir(scriptsDirectory, { recursive: true })
+  await fs.mkdir(serverDirectory, { recursive: true })
+  await fs.symlink(path.join(REPO_ROOT, 'node_modules'), path.join(root, 'node_modules'), 'dir')
+  await fs.copyFile(
+    path.join(REPO_ROOT, 'plugins', 'pi-durable-paseo-provider', 'scripts', 'build.mjs'),
+    buildScript,
+  )
+  await fs.writeFile(
+    path.join(serverDirectory, 'contribute.ts'),
+    `import '${specifier}'\nexport function contribute() { return () => {} }\n`,
+  )
+
+  const result = await runProcess('node', [buildScript], testProcessEnvironment(), root)
+
+  return { root, outputPath, result }
+}
+
+function testProcessEnvironment(): NodeJS.ProcessEnv {
+  return {
+    HOME: readProcessEnvironment('HOME'),
+    PATH: readProcessEnvironment('PATH'),
+    TMPDIR: readProcessEnvironment('TMPDIR'),
+  }
+}
+
 function runDeployScript(
   fixture: DeployFixture,
   pathValue: string,
@@ -800,4 +833,92 @@ test('deploy: Pi Durable Paseo provider は型依存を含まない事前bundle�
     'utf8',
   )
   assert.doesNotMatch(bundle, /(?:from\s*|import\s*\(|require\s*\()\s*['"]@earendil-works\//)
+})
+
+test('provider build: double-prefixed Node builtin を拒否する', async () => {
+  const fixture = await runProviderBuildFixture('node:node:test')
+
+  try {
+    assert.notEqual(fixture.result.exit.code, 0)
+    assert.match(fixture.result.stderr, /Provider bundle left non-Node imports external: node:node:test/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('provider build: external import 検査に失敗したらbundleを残さない', async () => {
+  const fixture = await runProviderBuildFixture('node:node:test')
+
+  try {
+    assert.notEqual(fixture.result.exit.code, 0)
+    assert.match(fixture.result.stderr, /Provider bundle left non-Node imports external: node:node:test/u)
+    await assert.rejects(fs.access(fixture.outputPath), { code: 'ENOENT' })
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを含み、nested node_modulesを含まない', async () => {
+  const packDirectory = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-pack-test-')),
+  )
+
+  try {
+    // npm test は先に clean build を実行する。並列test中の再buildで生成物を消さないようscriptを抑止する
+    const result = await runProcess(
+      'npm',
+      ['pack', '--json', '--ignore-scripts', '--pack-destination', packDirectory],
+      testProcessEnvironment(),
+      REPO_ROOT,
+    )
+
+    assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
+    const metadata: unknown = JSON.parse(result.stdout)
+    if (!Array.isArray(metadata)) {
+      throw new Error('npm pack did not return archive metadata')
+    }
+    const packedPackage = metadata[0]
+    assert.ok(isRecord(packedPackage))
+    const packedFilename = packedPackage.filename
+    if (typeof packedFilename !== 'string') {
+      throw new Error('npm pack did not return an archive filename')
+    }
+    const archivePath = path.join(packDirectory, packedFilename)
+    assert.ok((await fs.stat(archivePath)).size > 0)
+    const packedFiles = packedPackage.files
+    if (!Array.isArray(packedFiles)) {
+      throw new Error('npm pack did not return its file list')
+    }
+    const packedPaths: string[] = []
+    for (const entry of packedFiles) {
+      if (!isRecord(entry)) {
+        throw new Error('npm pack returned an invalid file entry')
+      }
+      const entryPath = entry.path
+      if (typeof entryPath !== 'string') {
+        throw new Error('npm pack returned a file without a path')
+      }
+
+      packedPaths.push(entryPath)
+    }
+    for (const requiredPath of [
+      'plugins/pi-durable-paseo-provider/paseo-plugin.json',
+      'plugins/pi-durable-paseo-provider/index.server.ts',
+      'plugins/pi-durable-paseo-provider/server/contribute.ts',
+      'plugins/pi-durable-paseo-provider/server/dist/index.server.js',
+      'plugins/pi-durable-paseo-provider/server/dist/index.server.d.ts',
+    ]) {
+      assert.ok(packedPaths.includes(requiredPath), `${requiredPath} is missing from npm pack archive`)
+    }
+    assert.equal(
+      packedPaths.some(
+        (entry) =>
+          entry.startsWith('plugins/pi-durable-paseo-provider/') &&
+          entry.split('/').includes('node_modules'),
+      ),
+      false,
+    )
+  } finally {
+    await fs.rm(packDirectory, { recursive: true, force: true })
+  }
 })

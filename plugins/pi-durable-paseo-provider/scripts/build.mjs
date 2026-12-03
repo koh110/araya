@@ -1,5 +1,5 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { builtinModules } from 'node:module'
+import { isBuiltin } from 'node:module'
 import path from 'node:path'
 import { build } from 'esbuild'
 import { fileURLToPath } from 'node:url'
@@ -8,11 +8,6 @@ const pluginDirectory = path.resolve(fileURLToPath(new URL('..', import.meta.url
 const outputDirectory = path.join(pluginDirectory, 'server', 'dist')
 const outputPath = path.join(outputDirectory, 'index.server.js')
 const declarationPath = path.join(outputDirectory, 'index.server.d.ts')
-const nodeBuiltins = new Set([
-  ...builtinModules,
-  ...builtinModules.map((moduleName) => `node:${moduleName}`),
-])
-
 await rm(outputDirectory, { recursive: true, force: true })
 await mkdir(outputDirectory, { recursive: true })
 
@@ -23,6 +18,7 @@ const result = await build({
   platform: 'node',
   target: 'node22',
   outfile: outputPath,
+  write: false,
   metafile: true,
   logLevel: 'silent',
 })
@@ -32,7 +28,7 @@ const externalImports = Object.values(result.metafile.outputs)
   .filter((dependency) => dependency.external)
   .map((dependency) => dependency.path)
 const unsupportedImports = [...new Set(externalImports)].filter(
-  (specifier) => !nodeBuiltins.has(specifier),
+  (specifier) => !isBuiltin(specifier),
 )
 
 if (unsupportedImports.length > 0) {
@@ -41,6 +37,14 @@ if (unsupportedImports.length > 0) {
   )
 }
 
+const bundleOutput = result.outputFiles?.find(
+  (output) => path.resolve(output.path) === outputPath,
+)
+if (bundleOutput === undefined) {
+  throw new Error('Provider bundle output is missing')
+}
+
+await writeFile(outputPath, bundleOutput.contents)
 await writeFile(
   declarationPath,
   'declare function contribute(server: unknown): () => void\nexport default contribute\n',
