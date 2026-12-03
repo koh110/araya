@@ -348,7 +348,9 @@ function safeJson(value: unknown): JsonValue {
 }
 
 function textContent(message: unknown) {
-  if (!isRecord(message) || !Array.isArray(message.content)) return ''
+  if (!isRecord(message)) return ''
+  if (typeof message.content === 'string') return message.content
+  if (!Array.isArray(message.content)) return ''
   return message.content
     .filter((block): block is { type: 'text'; text: string } => {
       return isRecord(block) && block.type === 'text' && typeof block.text === 'string'
