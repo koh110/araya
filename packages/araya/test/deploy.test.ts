@@ -776,3 +776,28 @@ test('deploy: root の npm pack 用 manifest が Discord bot の runtime depende
   assert.ok(rootFilePaths.includes('plugins/pi-durable-paseo-provider/paseo-plugin.json'))
   assert.ok(rootFilePaths.includes('plugins/pi-durable-paseo-provider/server'))
 })
+
+test('deploy: Pi Durable Paseo provider は型依存を含まない事前bundleを同梱する', async () => {
+  const rootManifest: unknown = JSON.parse(
+    await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8'),
+  )
+  const rootFilePaths = (rootManifest as { files?: unknown }).files
+  assert.ok(Array.isArray(rootFilePaths))
+  const rootFilePathList = rootFilePaths as string[]
+  assert.ok(rootFilePathList.includes('plugins/pi-durable-paseo-provider/server'))
+  const rootScripts = (rootManifest as { scripts?: { postbuild?: string } }).scripts
+  assert.match(rootScripts?.postbuild ?? '', /plugins\/pi-durable-paseo-provider\/scripts\/build\.mjs/)
+
+  const bundle = await fs.readFile(
+    path.join(
+      REPO_ROOT,
+      'plugins',
+      'pi-durable-paseo-provider',
+      'server',
+      'dist',
+      'index.server.js',
+    ),
+    'utf8',
+  )
+  assert.doesNotMatch(bundle, /(?:from\s*|import\s*\(|require\s*\()\s*['"]@earendil-works\//)
+})
