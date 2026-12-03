@@ -287,7 +287,7 @@ test('agent host: 選択中モデルの要約出力枠を使う compaction reser
       context: BACKGROUND_CONTEXT,
     })
 
-    assert.equal(observedReserveTokens, 20_480)
+    assert.equal(observedReserveTokens, 81_920)
     assert.equal(await host.submit('設定確認', 'compaction-reserve-1'), '設定確認')
   } finally {
     await host?.close()
