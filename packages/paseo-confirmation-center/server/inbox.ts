@@ -34,7 +34,7 @@ const scheduleSchema = z.object({
 
 const OUTPUT_LIMIT = 60_000;
 const SENT_LIMIT = 5_000;
-const MAX_HISTORICAL_AGENT_PAGES = 25;
+const MAX_HISTORICAL_AGENT_PAGES = 50;
 
 type Schedule = z.output<typeof scheduleSchema>;
 type Decision = DecisionRequest;
