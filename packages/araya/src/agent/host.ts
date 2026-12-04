@@ -35,6 +35,7 @@ import {
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile } from '../config/file.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
+import { TURN_RESULT_TEXT_MAX_BYTES } from './text-limits.ts'
 import { createModelRuntime, createPiModelSettings, resolveAgentModel } from './model.ts'
 import { createCompactionModelHook } from './compaction-model.ts'
 import {
@@ -480,12 +481,16 @@ const CONVERSATION_READ_SCAN_LIMIT = 80
 // 直近 100 entry で text を持つ user/assistant は 1 件、400 entry で 19 件という実測）。10 item を
 // 満たせるよう scan 範囲を広げる（400 entry の record 合計は実測 1.35MB）。
 const TRANSCRIPT_HISTORY_SCAN_LIMIT = 400
-const TRANSCRIPT_HISTORY_ITEM_MAX_BYTES = 1_500
+const TRANSCRIPT_HISTORY_ITEM_MAX_BYTES = 8_000
 const TRANSCRIPT_CURSOR_PATTERN = /^(\d+):(-1|\d+)$/u
 
-function clipTranscriptText(text: string) {
-  if (Buffer.byteLength(text, 'utf8') <= TRANSCRIPT_HISTORY_ITEM_MAX_BYTES) {
-    return text
+function clipTranscriptText(text: string, maxBytes = TRANSCRIPT_HISTORY_ITEM_MAX_BYTES) {
+  return clipTranscriptTextWithFlag(text, maxBytes).text
+}
+
+function clipTranscriptTextWithFlag(text: string, maxBytes: number) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
+    return { text, truncated: false }
   }
 
   let clipped = ''
@@ -494,7 +499,7 @@ function clipTranscriptText(text: string) {
   for (const character of text) {
     const characterBytes = Buffer.byteLength(character, 'utf8')
 
-    if (bytes + characterBytes > TRANSCRIPT_HISTORY_ITEM_MAX_BYTES - 3) {
+    if (bytes + characterBytes > maxBytes - 3) {
       break
     }
 
@@ -502,7 +507,7 @@ function clipTranscriptText(text: string) {
     bytes += characterBytes
   }
 
-  return `${clipped}…`
+  return { text: `${clipped}…`, truncated: true }
 }
 
 // 判断 run 1 回の tool 使用量。hootDecide が run ごとに作り替え、結果を HootRun に残す
@@ -747,6 +752,7 @@ export type ArayaAgentSubmissionProjection = {
   userText: string
   assistantItemId: string
   assistantText: string
+  assistantTextTruncated?: boolean
 }
 
 export type ArayaAgentSubmissionStatus =
@@ -1047,22 +1053,28 @@ export async function openArayaAgentHost(
                 .join('')
 
         try {
+          const assistantProjection = clipTranscriptTextWithFlag(
+            input.redactor.redact(
+              last === undefined || last.role !== 'assistant'
+                ? ''
+                : last.content
+                    .flatMap((block) => {
+                      return block.type === 'text' ? [block.text] : []
+                    })
+                    .join('\n')
+                    .trim(),
+            ),
+            TURN_RESULT_TEXT_MAX_BYTES,
+          )
           onCompleted?.({
             userItemId: `${settled.entry}:0`,
-            userText: clipTranscriptText(input.redactor.redact(content.trim())),
-            assistantItemId: `${settled.answer}:0`,
-            assistantText: clipTranscriptText(
-              input.redactor.redact(
-                last === undefined || last.role !== 'assistant'
-                  ? ''
-                  : last.content
-                      .flatMap((block) => {
-                        return block.type === 'text' ? [block.text] : []
-                      })
-                      .join('\n')
-                      .trim(),
-              ),
+            userText: clipTranscriptText(
+              input.redactor.redact(content.trim()),
+              TURN_RESULT_TEXT_MAX_BYTES,
             ),
+            assistantItemId: `${settled.answer}:0`,
+            assistantText: assistantProjection.text,
+            assistantTextTruncated: assistantProjection.truncated,
           })
         } catch {
           // durable answer は確定済み。timeline projection の失敗で完了済み turn を失敗扱いにしない。
@@ -1131,11 +1143,19 @@ export async function openArayaAgentHost(
           })
           .join('\n')
           .trim()
+        const assistantProjection = clipTranscriptTextWithFlag(
+          input.redactor.redact(assistantText),
+          TURN_RESULT_TEXT_MAX_BYTES,
+        )
         const projection: ArayaAgentSubmissionProjection = {
           userItemId: `${record.entry}:0`,
-          userText: clipTranscriptText(input.redactor.redact(userText.trim())),
+          userText: clipTranscriptText(
+            input.redactor.redact(userText.trim()),
+            TURN_RESULT_TEXT_MAX_BYTES,
+          ),
           assistantItemId: `${record.answer}:0`,
-          assistantText: clipTranscriptText(input.redactor.redact(assistantText)),
+          assistantText: assistantProjection.text,
+          assistantTextTruncated: assistantProjection.truncated,
         }
 
         return {

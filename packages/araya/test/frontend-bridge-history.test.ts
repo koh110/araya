@@ -5,7 +5,10 @@ import path from 'node:path'
 import { createConnection } from 'node:net'
 import { test } from 'vite-plus/test'
 
-import { createFrontendBridge } from '../src/frontend/bridge.ts'
+import {
+  createFrontendBridge,
+  FRONTEND_BRIDGE_MAX_RESPONSE_BYTES,
+} from '../src/frontend/bridge.ts'
 import type { ArayaAgentHistory, ArayaAgentTranscriptItem } from '../src/agent/host.ts'
 
 async function requestFrontendBridge(
@@ -114,7 +117,7 @@ test('frontend bridge history: limit 未指定は 3 件、10 件まで受理し 
 })
 
 test('frontend bridge history: response frame に収まらない場合は新しい item を残して hasMore: true', async () => {
-  const harness = await createStubHistoryBridge(4_000)
+  const harness = await createStubHistoryBridge(12_000)
 
   try {
     const response = await requestFrontendBridge(harness.socketPath, {
@@ -141,7 +144,7 @@ test('frontend bridge history: response frame に収まらない場合は新し�
       '古い item から省略されている',
     )
     assert.ok(
-      Buffer.byteLength(JSON.stringify(response), 'utf8') <= 32 * 1024,
+      Buffer.byteLength(JSON.stringify(response), 'utf8') <= FRONTEND_BRIDGE_MAX_RESPONSE_BYTES,
       'response frame は FRONTEND_BRIDGE_MAX_RESPONSE_BYTES 以内',
     )
   } finally {
