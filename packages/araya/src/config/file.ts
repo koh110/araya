@@ -13,7 +13,7 @@ import {
 
 const MAX_CONFIG_FILE_BYTES = 64 * 1024
 const TOP_LEVEL_KEYS = ['agent'] as const
-const AGENT_KEYS = ['model', 'thinkingLevel'] as const
+const AGENT_KEYS = ['model', 'thinkingLevel', 'compactionModel'] as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -128,7 +128,7 @@ function parseAgentModel(configPath: string, value: unknown) {
   }
 
   if (!('agent' in value)) {
-    return null
+    return { agentModel: null, compactionModel: null }
   }
 
   const agent = value.agent
@@ -143,6 +143,18 @@ function parseAgentModel(configPath: string, value: unknown) {
     throw invalidConfig(configPath, `unknown key(s) in agent: ${unknownAgentKeys.join(', ')}`)
   }
 
+  const compactionReference = 'compactionModel' in agent
+    ? parseModelReference(agent.compactionModel)
+    : null
+
+  if (compactionReference === undefined) {
+    throw invalidConfig(configPath, `agent.compactionModel must be ${MODEL_REFERENCE_RULE}`)
+  }
+
+  const compactionModel = compactionReference === null
+    ? null
+    : { ...compactionReference, thinkingLevel: null }
+
   if (!('model' in agent)) {
     throw invalidConfig(configPath, 'agent.model is required')
   }
@@ -156,7 +168,7 @@ function parseAgentModel(configPath: string, value: unknown) {
   if (!('thinkingLevel' in agent)) {
     const model: ConfigModel = { ...reference, thinkingLevel: null }
 
-    return model
+    return { agentModel: model, compactionModel }
   }
 
   const thinkingLevel = agent.thinkingLevel
@@ -167,7 +179,7 @@ function parseAgentModel(configPath: string, value: unknown) {
 
   const model: ConfigModel = { ...reference, thinkingLevel }
 
-  return model
+  return { agentModel: model, compactionModel }
 }
 
 // Araya の設定ファイルを読み、検証する。agent session の開始時に呼ぶ
@@ -175,7 +187,7 @@ export async function loadConfigFile(configPath: string) {
   const text = await readConfigText(configPath)
 
   if (text === undefined) {
-    return { agentModel: null }
+    return { agentModel: null, compactionModel: null }
   }
 
   let parsed: unknown
@@ -186,5 +198,5 @@ export async function loadConfigFile(configPath: string) {
     throw invalidConfig(configPath, 'the file is not valid JSON')
   }
 
-  return { agentModel: parseAgentModel(configPath, parsed) }
+  return parseAgentModel(configPath, parsed)
 }

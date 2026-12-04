@@ -36,6 +36,7 @@ import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile } from '../config/file.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import { createModelRuntime, createPiModelSettings, resolveAgentModel } from './model.ts'
+import { createCompactionModelHook } from './compaction-model.ts'
 import {
   createArayaProgressMonitorBestEffort,
   SubagentsDoc,
@@ -719,6 +720,7 @@ export type OpenArayaAgentHostInput = {
   devRoot: string
   models: ModelRuntime
   model: { provider: string; modelId: string; thinkingLevel: ThinkingLevel }
+  compactionModel?: { provider: string; modelId: string }
   redactor: Redactor
   deliverReport: (name: string, text: string, nonce: string) => Promise<void>
   deliverProgress?: (text: string, nonce: string) => Promise<void>
@@ -864,6 +866,17 @@ export async function openArayaAgentHost(
       // task 定義は extension 経由で harness に登録しないと scheduled されない
       tasks: [reporterTask],
       tools: [...codingTools, taskTool, conversationReadTool],
+      ...(input.compactionModel === undefined
+        ? {}
+        : {
+            hooks: [
+              createCompactionModelHook({
+                ...input.compactionModel,
+                maxTokens: Math.floor(0.8 * ARAYA_COMPACTION_RESERVE_TOKENS),
+                log: input.log,
+              }),
+            ],
+          }),
     })
     const registry = createRegistry()
     registry.install(extension)
@@ -1336,17 +1349,30 @@ export async function createDefaultArayaAgentSession(input: {
     agentDir: config.piAgentDir,
     storeDir: path.join(config.dataDir, 'agent', 'models-store.json'),
   })
-  const resolved = resolveAgentModel(
-    runtime,
-    (await loadConfigFile(config.configPath)).agentModel,
-    await createPiModelSettings({
-      agentDir: config.piAgentDir,
-      settingsDir: path.join(config.dataDir, 'agent', 'agent-settings'),
-    }),
-  )
+  const agentConfig = await loadConfigFile(config.configPath)
+  const piSettings = await createPiModelSettings({
+    agentDir: config.piAgentDir,
+    settingsDir: path.join(config.dataDir, 'agent', 'agent-settings'),
+  })
+  const resolved = resolveAgentModel(runtime, agentConfig.agentModel, piSettings)
 
   if (!resolved.ok) {
     throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
+  }
+
+  let compactionModel: { provider: string; modelId: string } | undefined
+
+  if (agentConfig.compactionModel !== null) {
+    const resolvedCompactionModel = resolveAgentModel(runtime, agentConfig.compactionModel, piSettings)
+
+    if (!resolvedCompactionModel.ok) {
+      throw new Error(`araya_agent_model_unavailable: compaction model: ${resolvedCompactionModel.message}`)
+    }
+
+    compactionModel = {
+      provider: resolvedCompactionModel.model.provider,
+      modelId: resolvedCompactionModel.model.id,
+    }
   }
 
   return await openArayaAgentHost({
@@ -1358,6 +1384,7 @@ export async function createDefaultArayaAgentSession(input: {
       modelId: resolved.model.id,
       thinkingLevel: resolved.model.thinkingLevel,
     },
+    ...(compactionModel === undefined ? {} : { compactionModel }),
     redactor: input.redactor,
     deliverReport: input.deliverReport,
     deliverProgress: input.deliverProgress,
