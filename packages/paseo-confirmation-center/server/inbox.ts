@@ -34,6 +34,7 @@ const scheduleSchema = z.object({
 
 const OUTPUT_LIMIT = 60_000;
 const SENT_LIMIT = 5_000;
+const MAX_HISTORICAL_AGENT_PAGES = 25;
 
 type Schedule = z.output<typeof scheduleSchema>;
 type Decision = DecisionRequest;
@@ -107,7 +108,11 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
   const agents = new Map(agentPage.entries.map((entry) => [entry.agent.id, entry.agent]));
   const handled = await readHandled();
   const items: InboxItem[] = [];
-  let allAgents: Map<string, (typeof agentPage.entries)[number]["agent"]> | undefined;
+  const historicalAgents = new Map<string, (typeof agentPage.entries)[number]["agent"]>();
+  const seenCursors = new Set<string>();
+  let historicalAgentCursor: string | undefined;
+  let historicalAgentPagesRead = 0;
+  let historicalAgentLookupComplete = false;
   let historicalAgentLookupFailed = false;
 
   for (const request of agentDecisionRequests) {
@@ -167,19 +172,17 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
         (decisionId) => !handled.has(`decision:${schedule.id}:${decisionId}`),
       );
       if (hasUnhandledDecision) {
-        if (!allAgents && !historicalAgentLookupFailed) {
+        if (!historicalAgentLookupComplete && !historicalAgentLookupFailed && !historicalAgents.has(agentId)) {
           try {
-            const historicalAgents = new Map<string, (typeof agentPage.entries)[number]["agent"]>();
-            const seenCursors = new Set<string>();
-            let cursor: string | undefined;
-            while (true) {
+            while (!historicalAgentLookupComplete && !historicalAgents.has(agentId)) {
+              if (historicalAgentPagesRead >= MAX_HISTORICAL_AGENT_PAGES) {
+                throw new Error("Paseo returned too many historical agent pages");
+              }
               const allAgentPage = await paseo.agents.list({
-                page: { limit: 200, ...(cursor ? { cursor } : {}) },
+                page: { limit: 200, ...(historicalAgentCursor ? { cursor: historicalAgentCursor } : {}) },
                 filter: { includeArchived: true },
               });
-              for (const entry of allAgentPage.entries) {
-                historicalAgents.set(entry.agent.id, entry.agent);
-              }
+              historicalAgentPagesRead += 1;
               const pageInfo: unknown = allAgentPage.pageInfo;
               if (!pageInfo || typeof pageInfo !== "object" || Array.isArray(pageInfo)) {
                 throw new Error("Paseo returned invalid agent pagination state");
@@ -188,24 +191,30 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
               if (typeof pagination.hasMore !== "boolean") {
                 throw new Error("Paseo returned invalid agent pagination state");
               }
+              if (pagination.hasMore) {
+                const nextCursor = pagination.nextCursor;
+                if (typeof nextCursor !== "string" || nextCursor.length === 0 || seenCursors.has(nextCursor)) {
+                  throw new Error("Paseo returned invalid agent pagination state");
+                }
+                seenCursors.add(nextCursor);
+                historicalAgentCursor = nextCursor;
+              } else {
+                historicalAgentLookupComplete = true;
+              }
+              for (const entry of allAgentPage.entries) {
+                historicalAgents.set(entry.agent.id, entry.agent);
+              }
               if (!pagination.hasMore) {
-                allAgents = historicalAgents;
                 break;
               }
-              const nextCursor = pagination.nextCursor;
-              if (typeof nextCursor !== "string" || nextCursor.length === 0 || seenCursors.has(nextCursor)) {
-                throw new Error("Paseo returned invalid agent pagination state");
-              }
-              seenCursors.add(nextCursor);
-              cursor = nextCursor;
             }
           } catch {
             historicalAgentLookupFailed = true;
           }
         }
-        const historicalAgent = allAgents?.get(agentId);
+        const historicalAgent = historicalAgents.get(agentId);
         let unavailableReason: string;
-        if (historicalAgentLookupFailed) {
+        if (historicalAgentLookupFailed && !historicalAgent) {
           unavailableReason = "対象エージェントの状態を確認できないため";
         } else if (
           historicalAgent?.status === "closed" ||
