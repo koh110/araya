@@ -1,10 +1,37 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginClientContext, PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon, SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
+import Markdown from "react-native-markdown-display";
+import MarkdownIt from "markdown-it";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
+
+const markdownParser = MarkdownIt({ typographer: true, linkify: true });
+
+function CardMarkdown({ children, theme, compact = false, foreground, title = false }: { children: string; theme: PluginScreenProps["theme"]; compact?: boolean; foreground?: string; title?: boolean }) {
+  return (
+    <Markdown
+      markdownit={markdownParser}
+      style={{
+        body: { color: foreground ?? theme.colors.foreground, fontSize: title ? 17 : compact ? 14 : 15, fontWeight: title ? "700" : "400", lineHeight: compact ? 20 : 22 },
+        paragraph: { marginTop: 0, marginBottom: compact ? 4 : 8 },
+        link: { color: theme.colors.accent, textDecorationLine: "underline" },
+        heading1: { color: theme.colors.foreground, fontSize: 20, fontWeight: "700", marginTop: 4, marginBottom: 8 },
+        heading2: { color: theme.colors.foreground, fontSize: 18, fontWeight: "700", marginTop: 4, marginBottom: 6 },
+        heading3: { color: theme.colors.foreground, fontSize: 16, fontWeight: "700", marginTop: 4, marginBottom: 4 },
+        bullet_list: { marginTop: 0, marginBottom: 6 },
+        ordered_list: { marginTop: 0, marginBottom: 6 },
+        code_inline: { color: theme.colors.foreground, backgroundColor: theme.colors.surface2 },
+        fence: { color: theme.colors.foreground, backgroundColor: theme.colors.surface2, padding: 8 },
+        blockquote: { borderLeftColor: theme.colors.border, borderLeftWidth: 3, paddingLeft: 10 },
+      }}
+    >
+      {children}
+    </Markdown>
+  );
+}
 
 function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; busy: boolean; theme: PluginScreenProps["theme"] }) {
   const { control, handleSubmit } = useForm<{ answer: string }>({ defaultValues: { answer: "" } });
@@ -96,7 +123,7 @@ function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { question
       {questions.map((question, index) => {
         return (
           <View key={`${question.header}:${index}`} style={{ gap: 7 }}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{question.question}</Text>
+            <CardMarkdown compact theme={theme}>{question.question}</CardMarkdown>
             <Controller
               control={control}
               name={`answers.${index}`}
@@ -122,8 +149,8 @@ function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { question
                         }}
                         style={{ borderColor: selected ? theme.colors.accent : theme.colors.border, borderWidth: 1, borderRadius: 7, padding: 9, backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1 }}
                       >
-                        <Text style={{ color: theme.colors.foreground }}>{selected ? "✓ " : "○ "}{option.label}</Text>
-                        {option.description ? <Text style={{ color: theme.colors.foregroundMuted, marginTop: 3 }}>{option.description}</Text> : null}
+                        <CardMarkdown compact theme={theme}>{`${selected ? "✓ " : "○ "}${option.label}`}</CardMarkdown>
+                        {option.description ? <CardMarkdown compact theme={theme}>{option.description}</CardMarkdown> : null}
                       </Pressable>
                     );
                   })}
@@ -160,9 +187,9 @@ function PermissionCard({ item, theme, onRespond, busy }: { item: Extract<InboxI
   return (
     <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
       <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "700" }}>PASEO PERMISSION · {item.permissionKind}</Text>
-      <Text style={{ ...textStyle(), fontSize: 17, fontWeight: "700" }}>{item.title}</Text>
+      <CardMarkdown title theme={theme}>{item.title}</CardMarkdown>
       <Text style={{ color: theme.colors.foregroundMuted }}>{item.agentName}</Text>
-      {item.description ? <Text style={textStyle()}>{item.description}</Text> : null}
+      {item.description ? <CardMarkdown theme={theme}>{item.description}</CardMarkdown> : null}
       {isQuestion && questions.length > 0 ? (
         <PermissionQuestionForm questions={questions} theme={theme} busy={busy} onSubmit={(updatedInput) => onRespond(item.permissionId, "allow", undefined, updatedInput)} />
       ) : null}
@@ -172,7 +199,7 @@ function PermissionCard({ item, theme, onRespond, busy }: { item: Extract<InboxI
           {item.actions.map((action) => {
             return (
               <Pressable key={action.id} accessibilityRole="button" disabled={busy} onPress={() => onRespond(item.permissionId, action.behavior, action.id)} style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 7, backgroundColor: action.behavior === "allow" ? theme.colors.accent : theme.colors.surface2, opacity: busy ? 0.55 : 1 }}>
-                <Text style={{ color: action.behavior === "allow" ? theme.colors.accentForeground : theme.colors.foreground, fontWeight: "600" }}>{action.label}</Text>
+                <CardMarkdown compact foreground={action.behavior === "allow" ? theme.colors.accentForeground : theme.colors.foreground} theme={theme}>{action.label}</CardMarkdown>
               </Pressable>
             );
           })}
@@ -207,14 +234,14 @@ function DecisionCard({ item, theme, onAnswer, onDismiss, busy }: { item: Extrac
         <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "700", flex: 1 }}>ユーザー判断 · {item.scheduleName}</Text>
         <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
       </View>
-      <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700" }}>{item.title}</Text>
+      <CardMarkdown title theme={theme}>{item.title}</CardMarkdown>
       <Text style={{ color: theme.colors.foregroundMuted }}>{item.agentName} · run {item.runId.slice(0, 8)}</Text>
-      <Text style={{ color: theme.colors.foreground }}>{item.question}</Text>
-      {item.context ? <Text style={{ color: theme.colors.foregroundMuted }}>{item.context}</Text> : null}
+      <CardMarkdown theme={theme}>{item.question}</CardMarkdown>
+      {item.context ? <CardMarkdown theme={theme}>{item.context}</CardMarkdown> : null}
       {item.choices.map((choice) => {
         return (
           <Pressable key={choice.id} accessibilityRole="button" disabled={busy} onPress={() => onAnswer(choice.reply)} style={{ backgroundColor: theme.colors.surface2, borderRadius: 8, padding: 11, opacity: busy ? 0.55 : 1 }}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{choice.label}</Text>
+            <CardMarkdown compact theme={theme}>{choice.label}</CardMarkdown>
           </Pressable>
         );
       })}
@@ -232,7 +259,7 @@ function LegacyReportCard({ item, theme, onAnswer, onDismiss, busy }: { item: Ex
         <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
       </View>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>run {item.runId.slice(0, 8)} · {item.agentName}</Text>
-      <Text selectable style={{ color: theme.colors.foreground, lineHeight: 21 }}>{item.output}</Text>
+      <CardMarkdown theme={theme}>{item.output}</CardMarkdown>
       <ReplyForm onSend={onAnswer} busy={busy} theme={theme} />
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>この旧形式の報告から判断項目を自動抽出しません。入力した回答だけを同じエージェントへ送ります。</Text>
     </View>
