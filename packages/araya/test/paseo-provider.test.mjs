@@ -185,7 +185,6 @@ function makeBridgeHandler() {
             receipt: submission.receipt,
             errorCode: null,
             result: 'mock Araya reply',
-            resultTruncated: false,
             userItemId: submission.userItemId,
             userText: submission.userText,
             assistantText: 'mock Araya reply',
@@ -410,7 +409,6 @@ test('Paseo Provider persists and resumes an accepted Araya turn after reconnect
         receipt: submissions.get(request.requestId)?.receipt,
         errorCode: null,
         result: assistantItem.text,
-        resultTruncated: false,
         userItemId: userItem.id,
         userText: userItem.text,
         assistantText: assistantItem.text,
@@ -578,7 +576,6 @@ test('Paseo Provider reserves a client message ID before awaiting durable accept
             receipt: submission.receipt,
             errorCode: null,
             result: 'mock Araya reply',
-            resultTruncated: false,
             userItemId: '16:0',
             userText: 'Paseo user said:\none message',
             assistantText: 'mock Araya reply',
@@ -753,7 +750,6 @@ test('Paseo Provider emits redacted transcript items with the IDs used by histor
         },
         errorCode: null,
         result: assistantItem.text,
-        resultTruncated: false,
         userItemId: userItem.id,
         userText: userItem.text,
         assistantText: assistantItem.text,
@@ -896,7 +892,6 @@ test('Paseo session close detaches without canceling accepted Araya processing',
         receipt: submissions.get(request.requestId),
         errorCode: null,
         result: 'completed after detach',
-        resultTruncated: false,
         userItemId: '2:0',
         userText: 'Paseo user said:\nkeep processing',
         assistantText: 'completed after detach',
@@ -938,7 +933,7 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
       'araya-paseo-provider-bridge-restart-',
     ),
   )
-  const result = '長'.repeat(12_000)
+  const result = '長'.repeat(50_000)
   const projection = {
     userItemId: '101:0',
     userText: 'Paseo user said:\nkeep processing',
@@ -1091,9 +1086,7 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
     assert.equal(userItem?.item.text, projection.userText)
     assert.equal(userItem?.item.clientMessageId, 'bridge-restart-message')
     assert.equal(typeof assistantItem?.item.text, 'string')
-    assert.ok(Buffer.byteLength(assistantItem.item.text, 'utf8') > 1_500)
-    assert.ok(Buffer.byteLength(assistantItem.item.text, 'utf8') <= 32_000)
-    assert.ok(assistantItem.item.text.endsWith('…'))
+    assert.equal(assistantItem.item.text, result)
   } finally {
     releaseProcessing(result)
     await firstConnection?.close()

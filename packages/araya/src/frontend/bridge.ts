@@ -3,21 +3,18 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 
-import { TURN_RESULT_TEXT_MAX_BYTES } from '../agent/text-limits.ts'
 import type {
   ArayaAgentHistory,
   ArayaAgentSession,
   ArayaAgentSubmissionProjection,
   ArayaAgentSubmissionReceipt,
   ArayaAgentSubmissionStatus,
-  ArayaAgentTranscriptItem,
 } from '../agent/host.ts'
 import type { ProgressActivity } from '../agent/progress.ts'
 import type { HootRun } from '../hoot/model.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 16 * 1024
-export const FRONTEND_BRIDGE_MAX_RESPONSE_BYTES = 128 * 1024
 export const FRONTEND_BRIDGE_MAX_CHILD_ACTIVITIES = 64
 export const FRONTEND_BRIDGE_MAX_CONTENT_BYTES = 6 * 1024
 const SOCKET_PATH_MAX_BYTES = 100
@@ -25,13 +22,11 @@ const SOCKET_IDLE_TIMEOUT_MS = 5_000
 const SOCKET_PROBE_TIMEOUT_MS = 500
 const MAX_HISTORY_ITEMS = 10
 const DEFAULT_HISTORY_ITEMS = 3
-const HISTORY_RESPONSE_MAX_BYTES = 110 * 1024
 const MAX_HOOT_HISTORY_ITEMS = 5
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
 const MAX_BRIDGE_CLIENTS = 32
-const MAX_SUBMISSION_RESULT_BYTES = TURN_RESULT_TEXT_MAX_BYTES
 const MAX_HOOT_HISTORY_REASON_BYTES = 300
 const MAX_HOOT_HISTORY_SUMMARY_BYTES = 700
 const DURABLE_STATUS_POLL_INTERVAL_MS = 250
@@ -84,11 +79,9 @@ type BridgeSubmissionState = {
   status: 'queued' | 'accepted' | 'done' | 'failed'
   receipt?: ArayaAgentSubmissionReceipt
   result?: string
-  resultTruncated?: boolean
   userItemId?: string
   userText?: string
   assistantText?: string
-  assistantTextTruncated?: boolean
   resultItemId?: string
   errorCode?: string
   acceptanceResponders: Map<Socket, string>
@@ -225,28 +218,6 @@ function hootHistoryResult(runs: readonly HootRun[], cursor: string | null, limi
     hasMore: start > 0,
     cursorReset,
   }
-}
-
-function clipSubmissionResult(value: string) {
-  if (Buffer.byteLength(value, 'utf8') <= MAX_SUBMISSION_RESULT_BYTES) {
-    return { text: value, truncated: false }
-  }
-
-  let text = ''
-  let bytes = 0
-
-  for (const character of value) {
-    const characterBytes = Buffer.byteLength(character, 'utf8')
-
-    if (bytes + characterBytes > MAX_SUBMISSION_RESULT_BYTES - 3) {
-      break
-    }
-
-    text += character
-    bytes += characterBytes
-  }
-
-  return { text: `${text}…`, truncated: true }
 }
 
 function validateRequest(
@@ -481,16 +452,7 @@ function successResponse(id: string, result: Record<string, unknown>): BridgeRes
 }
 
 function encodeResponse(response: BridgeResponse) {
-  const frame = Buffer.from(`${JSON.stringify(response)}\n`, 'utf8')
-
-  if (frame.byteLength <= FRONTEND_BRIDGE_MAX_RESPONSE_BYTES) {
-    return frame
-  }
-
-  return Buffer.from(
-    `${JSON.stringify(errorResponse(response.id, 'response_too_large'))}\n`,
-    'utf8',
-  )
+  return Buffer.from(`${JSON.stringify(response)}\n`, 'utf8')
 }
 
 function respond(socket: Socket, response: BridgeResponse) {
@@ -834,13 +796,9 @@ export function createFrontendBridge(deps: {
             return
           }
 
-          const userText = clipSubmissionResult(projection.userText)
-          const assistantText = clipSubmissionResult(projection.assistantText)
           submission.userItemId = projection.userItemId
-          submission.userText = userText.text
-          submission.assistantText = assistantText.text
-          submission.assistantTextTruncated =
-            assistantText.truncated || projection.assistantTextTruncated === true
+          submission.userText = projection.userText
+          submission.assistantText = projection.assistantText
           submission.resultItemId = projection.assistantItemId
         },
       )
@@ -856,9 +814,7 @@ export function createFrontendBridge(deps: {
           respondSubmissionFailure(submission, submission.errorCode)
           submissions.delete(request.requestId)
         } else {
-          const result = clipSubmissionResult(answer)
-          submission.result = result.text
-          submission.resultTruncated = result.truncated
+          submission.result = answer
           submission.status = 'done'
           notifySubmission(submission)
         }
@@ -918,34 +874,12 @@ export function createFrontendBridge(deps: {
         cursor: request.cursor,
         limit: request.limit,
       })
-      // host の history() は items を古い順（chronological）で返す。response frame 上限があるため
-      // byte budget に収まらない場合は新しい item を優先して残し、省略した古い item については
-      // hasMore: true を返す。
-      const items: ArayaAgentTranscriptItem[] = []
-      let historyBytes = 0
-      let truncated = false
-
-      for (let index = history.items.length - 1; index >= 0; index -= 1) {
-        const item = history.items[index] as ArayaAgentTranscriptItem
-        const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8')
-
-        if (historyBytes + itemBytes > HISTORY_RESPONSE_MAX_BYTES) {
-          truncated = true
-          break
-        }
-
-        items.push(item)
-        historyBytes += itemBytes
-      }
-
-      items.reverse()
-
       respondIfConnected(
         socket,
         successResponse(request.id, {
-          items,
+          items: history.items,
           cursor: history.cursor,
-          hasMore: history.hasMore || truncated,
+          hasMore: history.hasMore,
         }),
       )
     } catch {
@@ -965,11 +899,9 @@ export function createFrontendBridge(deps: {
         receipt: null,
         errorCode: null,
         result: null,
-        resultTruncated: false,
         userItemId: null,
         userText: null,
         assistantText: null,
-        assistantTextTruncated: false,
         resultItemId: null,
       })
     }
@@ -990,11 +922,9 @@ export function createFrontendBridge(deps: {
         receipt,
         errorCode: null,
         result: null,
-        resultTruncated: false,
         userItemId: null,
         userText: null,
         assistantText: null,
-        assistantTextTruncated: false,
         resultItemId: null,
       })
     }
@@ -1010,11 +940,9 @@ export function createFrontendBridge(deps: {
         receipt,
         errorCode,
         result: null,
-        resultTruncated: false,
         userItemId: null,
         userText: null,
         assistantText: null,
-        assistantTextTruncated: false,
         resultItemId: null,
       })
     }
@@ -1030,21 +958,15 @@ export function createFrontendBridge(deps: {
       return errorResponse(id, 'submission_status_invalid')
     }
 
-    const result = clipSubmissionResult(status.result)
-    const userText = clipSubmissionResult(projection.userText)
-    const assistantText = clipSubmissionResult(projection.assistantText)
     return successResponse(id, {
       requestId,
       status: 'done',
       receipt,
       errorCode: null,
-      result: result.text,
-      resultTruncated: result.truncated,
+      result: status.result,
       userItemId: projection.userItemId,
-      userText: userText.text,
-      assistantText: assistantText.text,
-      assistantTextTruncated:
-        assistantText.truncated || projection.assistantTextTruncated === true,
+      userText: projection.userText,
+      assistantText: projection.assistantText,
       resultItemId: projection.assistantItemId,
     })
   }
@@ -1133,11 +1055,9 @@ export function createFrontendBridge(deps: {
         receipt: submission.receipt ?? null,
         errorCode: submission.errorCode ?? null,
         result: submission.result ?? null,
-        resultTruncated: submission.resultTruncated ?? false,
         userItemId: submission.userItemId ?? null,
         userText: submission.userText ?? null,
         assistantText: submission.assistantText ?? null,
-        assistantTextTruncated: submission.assistantTextTruncated ?? false,
         resultItemId: submission.resultItemId ?? null,
       }),
     )
@@ -1216,11 +1136,9 @@ export function createFrontendBridge(deps: {
             subcommand: request.subcommand,
             options: request.options,
           })
-          const clipped = clipSubmissionResult(text)
-
           respondIfConnected(
             socket,
-            successResponse(request.id, { text: clipped.text, truncated: clipped.truncated }),
+            successResponse(request.id, { text }),
           )
         } catch {
           respondIfConnected(socket, errorResponse(request.id, 'control_failed'))
