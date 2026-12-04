@@ -720,7 +720,7 @@ export type OpenArayaAgentHostInput = {
   devRoot: string
   models: ModelRuntime
   model: { provider: string; modelId: string; thinkingLevel: ThinkingLevel }
-  compactionModel?: {
+  compaction?: {
     provider: string
     modelId: string
     thinkingLevel: Exclude<ThinkingLevel, 'off'>
@@ -870,12 +870,12 @@ export async function openArayaAgentHost(
       // task 定義は extension 経由で harness に登録しないと scheduled されない
       tasks: [reporterTask],
       tools: [...codingTools, taskTool, conversationReadTool],
-      ...(input.compactionModel === undefined
+      ...(input.compaction === undefined
         ? {}
         : {
             hooks: [
               createCompactionModelHook({
-                ...input.compactionModel,
+                ...input.compaction,
                 maxTokens: Math.floor(0.8 * ARAYA_COMPACTION_RESERVE_TOKENS),
                 log: input.log,
               }),
@@ -1364,20 +1364,20 @@ export async function createDefaultArayaAgentSession(input: {
     throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
   }
 
-  let compactionModel: {
+  let compaction: {
     provider: string
     modelId: string
     thinkingLevel: Exclude<ThinkingLevel, 'off'>
   } | undefined
 
-  if (agentConfig.compactionModel !== null) {
-    const resolvedCompactionModel = resolveAgentModel(runtime, agentConfig.compactionModel, piSettings)
+  if (agentConfig.compaction !== null) {
+    const resolvedCompactionModel = resolveAgentModel(runtime, agentConfig.compaction.model, piSettings)
 
     if (!resolvedCompactionModel.ok) {
       throw new Error(`araya_agent_model_unavailable: compaction model: ${resolvedCompactionModel.message}`)
     }
 
-    compactionModel = {
+    compaction = {
       provider: resolvedCompactionModel.model.provider,
       modelId: resolvedCompactionModel.model.id,
       thinkingLevel: resolvedCompactionModel.model.thinkingLevel,
@@ -1393,7 +1393,7 @@ export async function createDefaultArayaAgentSession(input: {
       modelId: resolved.model.id,
       thinkingLevel: resolved.model.thinkingLevel,
     },
-    ...(compactionModel === undefined ? {} : { compactionModel }),
+    ...(compaction === undefined ? {} : { compaction }),
     redactor: input.redactor,
     deliverReport: input.deliverReport,
     deliverProgress: input.deliverProgress,
