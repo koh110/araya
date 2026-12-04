@@ -13,7 +13,12 @@ const runId = "44444444-4444-4444-8444-444444444444";
 
 type Handler = (input: never, context: never) => Promise<unknown>;
 
-function makeHarness(agent: Record<string, unknown>) {
+function makeHarness(
+  agent: Record<string, unknown> | undefined,
+  archivedAgents: Record<string, unknown>[] = [],
+  archivedLookupFailure = false,
+  historicalPageInfo?: unknown,
+) {
   const handlers = new Map<string, Handler>();
   const server = {
     handle(contract: { name: string }, handler: Handler) {
@@ -23,10 +28,31 @@ function makeHarness(agent: Record<string, unknown>) {
   registerInboxHandlers(server);
   const sent: string[] = [];
   const permissions: unknown[] = [];
+  const agentListCalls: Array<{ includeArchived: boolean; cursor?: string }> = [];
+  const activeAgents = agent ? [agent] : [];
   const context = {
     paseo: {
       agents: {
-        list: async () => ({ entries: [{ agent }] }),
+        list: async (options?: { filter?: { includeArchived?: boolean }; page?: { limit?: number; cursor?: string } }) => {
+          if (options?.filter?.includeArchived && archivedLookupFailure) {
+            throw new Error("archived agent lookup unavailable");
+          }
+          const includeArchived = options?.filter?.includeArchived ?? false;
+          const cursor = options?.page?.cursor;
+          agentListCalls.push({ includeArchived, ...(cursor ? { cursor } : {}) });
+          const allAgents = includeArchived ? [...activeAgents, ...archivedAgents] : activeAgents;
+          const offset = cursor ? Number(cursor) : 0;
+          const limit = options?.page?.limit ?? 200;
+          const pageEntries = allAgents.slice(offset, offset + limit);
+          const nextOffset = offset + pageEntries.length;
+          const hasMore = nextOffset < allAgents.length;
+          return {
+            entries: pageEntries.map((listedAgent) => ({ agent: listedAgent })),
+            pageInfo: includeArchived && historicalPageInfo !== undefined
+              ? historicalPageInfo
+              : { hasMore, nextCursor: hasMore ? String(nextOffset) : null },
+          };
+        },
         ref: () => ({
           send: async (message: string) => { sent.push(message); },
           respondToPermission: async (response: unknown) => { permissions.push(response); },
@@ -34,7 +60,7 @@ function makeHarness(agent: Record<string, unknown>) {
       },
     },
   };
-  return { handlers, context, sent, permissions };
+  return { handlers, context, sent, permissions, agentListCalls };
 }
 
 async function createHome(t: { after(callback: () => void | Promise<void>): void }, schedules: unknown[]) {
@@ -53,11 +79,16 @@ async function createHome(t: { after(callback: () => void | Promise<void>): void
   return root;
 }
 
-function makeSchedule(output: string, id = scheduleId, scheduledRunId = runId) {
+function makeSchedule(
+  output: string,
+  id = scheduleId,
+  scheduledRunId = runId,
+  status: "active" | "paused" | "completed" = "active",
+) {
   return {
     id,
     name: "巡回報告",
-    status: "active",
+    status,
     target: { type: "agent", agentId },
     runs: [{ id: scheduledRunId, startedAt: "2026-12-04T00:00:00.000Z", status: "succeeded", agentId, output }],
   };
@@ -65,6 +96,23 @@ function makeSchedule(output: string, id = scheduleId, scheduledRunId = runId) {
 
 function makeAgent(pendingPermissions: unknown[] = []) {
   return { id: agentId, title: "巡回エージェント", status: "idle", pendingPermissions };
+}
+
+function makeDecisionOutput(decisionId: string) {
+  const manifest = JSON.stringify({
+    version: 1,
+    decisions: [
+      {
+        id: decisionId,
+        title: "判断",
+        question: "続けますか？",
+        context: "",
+        choices: [{ id: "yes", label: "はい", reply: "続ける" }],
+        allowFreeform: false,
+      },
+    ],
+  });
+  return `\`\`\`paseo-decision-inbox-v1\n${manifest}\n\`\`\``;
 }
 
 test("inbox lists a legacy completed report without inferring a pending decision", async (t) => {
@@ -113,6 +161,145 @@ test("inbox lists only validated structured decisions for user action", async (t
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0]?.kind, "decision");
   assert.equal(result.items[0]?.decisionId, "task-order");
+});
+
+test("does not warn about unavailable agents when schedules have no structured pending decision", async (t) => {
+  await createHome(t, [
+    makeSchedule("", "empty-schedule", "empty-run", "completed"),
+    makeSchedule("legacy report output", "legacy-schedule", "legacy-run", "completed"),
+  ]);
+  const harness = makeHarness(undefined);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { items: Array<{ kind: string }>; warnings: string[] };
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("warns accurately when an unhandled decision belongs to a closed agent", async (t) => {
+  await createHome(t, [
+    makeSchedule(
+      makeDecisionOutput("closed-agent-decision"),
+      "closed-agent-schedule",
+      "closed-agent-run",
+      "completed",
+    ),
+  ]);
+  const closedAgent = { ...makeAgent(), status: "closed" };
+  const harness = makeHarness(undefined, [closedAgent]);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { items: Array<{ kind: string }>; warnings: string[] };
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.warnings, [
+    "巡回報告: 対象エージェントは終了済みまたはアーカイブ済みのため、判断への回答はできません",
+  ]);
+});
+
+test("identifies an archived agent from its archive timestamp", async (t) => {
+  await createHome(t, [makeSchedule(makeDecisionOutput("archived-agent-decision"))]);
+  const archivedAgent = { ...makeAgent(), archivedAt: "2026-12-03T00:00:00.000Z" };
+  const harness = makeHarness(undefined, [archivedAgent]);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { warnings: string[] };
+  assert.deepEqual(result.warnings, [
+    "巡回報告: 対象エージェントは終了済みまたはアーカイブ済みのため、判断への回答はできません",
+  ]);
+});
+
+test("searches later archived-agent pages before reporting that the agent is missing", async (t) => {
+  await createHome(t, [
+    makeSchedule(
+      makeDecisionOutput("later-page-agent-decision"),
+      "later-page-agent-schedule",
+      "later-page-agent-run",
+      "completed",
+    ),
+  ]);
+  const closedAgent = { ...makeAgent(), status: "closed" };
+  const earlierAgents = Array.from({ length: 200 }, (_, index) => ({
+    id: `earlier-archived-agent-${index}`,
+    status: "closed",
+  }));
+  const harness = makeHarness(undefined, [...earlierAgents, closedAgent]);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { warnings: string[] };
+  assert.deepEqual(result.warnings, [
+    "巡回報告: 対象エージェントは終了済みまたはアーカイブ済みのため、判断への回答はできません",
+  ]);
+  assert.deepEqual(
+    harness.agentListCalls.filter((call) => call.includeArchived).map((call) => call.cursor),
+    [undefined, "200"],
+  );
+});
+
+for (const [caseName, pageInfo] of [
+  ["missing hasMore", { nextCursor: null }],
+  ["non-string nextCursor", { hasMore: true, nextCursor: 200 }],
+  ["repeated nextCursor", { hasMore: true, nextCursor: "repeat" }],
+] as const) {
+  test(`keeps agent state unknown for ${caseName}`, async (t) => {
+    await createHome(t, [makeSchedule(makeDecisionOutput(`invalid-page-${caseName}`))]);
+    const harness = makeHarness(undefined, [], false, pageInfo);
+    const result = (await harness.handlers.get(listInboxRpc.name)?.(
+      {} as never,
+      harness.context as never,
+    )) as { warnings: string[] };
+    assert.deepEqual(result.warnings, [
+      "巡回報告: 対象エージェントの状態を確認できないため、判断への回答はできません",
+    ]);
+  });
+}
+
+test("distinguishes an unhandled decision with no matching agent record", async (t) => {
+  await createHome(t, [makeSchedule(makeDecisionOutput("missing-agent-decision"))]);
+  const harness = makeHarness(undefined);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { warnings: string[] };
+  assert.deepEqual(result.warnings, [
+    "巡回報告: 対象エージェントが見つからないため、判断への回答はできません",
+  ]);
+});
+
+test("keeps the inbox available when historical agent lookup fails", async (t) => {
+  await createHome(t, [makeSchedule(makeDecisionOutput("lookup-failure-decision"))]);
+  const harness = makeHarness(undefined, [], true);
+  let result: unknown;
+  try {
+    result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never);
+  } catch (error) {
+    assert.fail(`inbox listing should survive historical lookup failure: ${String(error)}`);
+  }
+  assert.deepEqual((result as { items: unknown[] }).items, []);
+  assert.deepEqual((result as { warnings: string[] }).warnings, [
+    "巡回報告: 対象エージェントの状態を確認できないため、判断への回答はできません",
+  ]);
+});
+
+test("does not warn when the only structured decision was already handled", async (t) => {
+  const decisionId = "already-handled";
+  const root = await createHome(t, [makeSchedule(makeDecisionOutput(decisionId))]);
+  const handledDirectory = join(root, "plugin-data", "confirmation-center");
+  await mkdir(handledDirectory, { recursive: true });
+  await writeFile(
+    join(handledDirectory, "handled.json"),
+    JSON.stringify([`decision:${scheduleId}:${decisionId}`]),
+  );
+  const closedAgent = { ...makeAgent(), status: "closed" };
+  const harness = makeHarness(undefined, [closedAgent]);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { warnings: string[] };
+  assert.deepEqual(result.warnings, []);
 });
 
 test("agent decision tool requests appear in the inbox and the human answer resolves the waiting request", async (t) => {
