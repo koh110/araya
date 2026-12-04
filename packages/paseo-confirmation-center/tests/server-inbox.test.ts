@@ -314,7 +314,7 @@ test("bounds historical lookup when every page returns a fresh cursor", async (t
   let pageNumber = 0;
   const harness = makeHarness(undefined, [], false, () => {
     pageNumber += 1;
-    if (pageNumber > 25) throw new Error("historical pagination exceeded the test bound");
+    if (pageNumber > 50) throw new Error("historical pagination exceeded the test bound");
     return { hasMore: true, nextCursor: `fresh-${pageNumber}` };
   });
   const result = (await harness.handlers.get(listInboxRpc.name)?.(
@@ -324,8 +324,8 @@ test("bounds historical lookup when every page returns a fresh cursor", async (t
   assert.deepEqual(result.warnings, [
     "巡回報告: 対象エージェントの状態を確認できないため、判断への回答はできません",
   ]);
-  assert.equal(pageNumber, 25);
-  assert.equal(harness.agentListCalls.filter((call) => call.includeArchived).length, 25);
+  assert.equal(pageNumber, 50);
+  assert.equal(harness.agentListCalls.filter((call) => call.includeArchived).length, 50);
 });
 
 for (const [caseName, pageInfo] of [
