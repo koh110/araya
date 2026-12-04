@@ -33,39 +33,39 @@ test("frontend bridge: forwards a structured Paseo control command to the inject
     await fs.mkdtemp(path.join(os.tmpdir(), "araya-bridge-control-")),
   );
   const socketPath = frontendBridgeSocketPath(dataDir);
+  const resultText = "長".repeat(50_000);
   const calls: unknown[] = [];
   const bridge = createFrontendBridge({
     dataDir,
     session,
     control: async (request) => {
       calls.push(request);
-      return "Araya is idle";
+      return resultText;
     },
   });
 
   try {
     await bridge.start();
-    assert.deepEqual(
-      await requestFrame(
-        socketPath,
-        `${JSON.stringify({
-          version: 1,
-          id: "rpc-1",
-          op: "control.execute",
-          requestId: "paseo-client-command-1",
-          commandName: "araya",
-          subcommandGroup: null,
-          subcommand: "status",
-          options: {},
-        })}\n`,
-      ),
-      {
+    const response = await requestFrame(
+      socketPath,
+      `${JSON.stringify({
         version: 1,
         id: "rpc-1",
-        ok: true,
-        result: { text: "Araya is idle", truncated: false },
-      },
+        op: "control.execute",
+        requestId: "paseo-client-command-1",
+        commandName: "araya",
+        subcommandGroup: null,
+        subcommand: "status",
+        options: {},
+      })}\n`,
     );
+    assert.deepEqual(response, {
+      version: 1,
+      id: "rpc-1",
+      ok: true,
+      result: { text: resultText },
+    });
+    assert.ok(Buffer.byteLength(JSON.stringify(response), "utf8") > 128 * 1024);
     assert.deepEqual(calls, [
       {
         requestId: "paseo-client-command-1",

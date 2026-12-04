@@ -5,10 +5,7 @@ import path from 'node:path'
 import { createConnection } from 'node:net'
 import { test } from 'vite-plus/test'
 
-import {
-  createFrontendBridge,
-  FRONTEND_BRIDGE_MAX_RESPONSE_BYTES,
-} from '../src/frontend/bridge.ts'
+import { createFrontendBridge } from '../src/frontend/bridge.ts'
 import type { ArayaAgentHistory, ArayaAgentTranscriptItem } from '../src/agent/host.ts'
 
 async function requestFrontendBridge(
@@ -116,37 +113,30 @@ test('frontend bridge history: limit 未指定は 3 件、10 件まで受理し 
   }
 })
 
-test('frontend bridge history: response frame に収まらない場合は新しい item を残して hasMore: true', async () => {
-  const harness = await createStubHistoryBridge(12_000)
+test('frontend bridge history: 大きなresponseでも履歴itemを全件そのまま返す', async () => {
+  const itemTextBytes = 20_000
+  const harness = await createStubHistoryBridge(itemTextBytes)
 
   try {
     const response = await requestFrontendBridge(harness.socketPath, {
       version: 1,
-      id: 'history-budget',
+      id: 'history-long-response',
       op: 'conversation.history',
       cursor: 'latest',
       limit: 10,
     })
 
     assert.equal(response.ok, true)
-    assert.equal(response.result.hasMore, true)
-    assert.ok(
-      response.result.items.length >= 5 && response.result.items.length < 10,
-      `byte budget で truncate される: items=${response.result.items.length}`,
+    assert.equal(response.result.hasMore, false)
+    assert.deepEqual(
+      response.result.items.map((item: ArayaAgentTranscriptItem) => item.id),
+      Array.from({ length: 10 }, (_unused, index) => `${1_000 + index}:0`),
     )
-    assert.equal(
-      response.result.items.at(-1)?.id,
-      '1009:0',
-      '省略するのは新しい item ではなく古い item',
+    assert.deepEqual(
+      response.result.items.map((item: ArayaAgentTranscriptItem) => item.text),
+      Array.from({ length: 10 }, (_unused, index) => `${'x'.repeat(itemTextBytes)}-${index}`),
     )
-    assert.ok(
-      response.result.items[0].id > '1000:0',
-      '古い item から省略されている',
-    )
-    assert.ok(
-      Buffer.byteLength(JSON.stringify(response), 'utf8') <= FRONTEND_BRIDGE_MAX_RESPONSE_BYTES,
-      'response frame は FRONTEND_BRIDGE_MAX_RESPONSE_BYTES 以内',
-    )
+    assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') > 128 * 1024)
   } finally {
     await harness.close()
   }

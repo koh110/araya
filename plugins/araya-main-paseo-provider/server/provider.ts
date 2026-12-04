@@ -15,9 +15,7 @@ import { defaultBridgeSocketPath, readBridgeSocketPath } from './config.ts'
 const PROVIDER_PROTOCOL_VERSION = 1
 const BRIDGE_PROTOCOL_VERSION = 1
 const MAX_BRIDGE_REQUEST_BYTES = 16 * 1024
-const MAX_BRIDGE_RESPONSE_BYTES = 128 * 1024
 const MAX_CONTENT_BYTES = 6 * 1024
-const MAX_TRANSCRIPT_ITEM_BYTES = 32_000
 
 const MAX_ACTIVE_TURNS = 32
 const MAX_RETAINED_TURNS = 128
@@ -333,11 +331,6 @@ async function requestBridge(
     })
     socket.on('data', (chunk: Buffer) => {
       responseFrame = Buffer.concat([responseFrame, chunk])
-
-      if (responseFrame.byteLength > MAX_BRIDGE_RESPONSE_BYTES) {
-        fail(new BridgeError('bridge_response_too_large'))
-        return
-      }
 
       const newlineIndex = responseFrame.indexOf(0x0a)
 
@@ -1448,11 +1441,9 @@ export function createProvider() {
               typeof userItemId !== 'string' ||
               !TRANSCRIPT_ITEM_ID_PATTERN.test(userItemId) ||
               typeof userText !== 'string' ||
-              Buffer.byteLength(userText, 'utf8') > MAX_TRANSCRIPT_ITEM_BYTES ||
               typeof resultItemId !== 'string' ||
               !TRANSCRIPT_ITEM_ID_PATTERN.test(resultItemId) ||
-              typeof text !== 'string' ||
-              Buffer.byteLength(text, 'utf8') > MAX_TRANSCRIPT_ITEM_BYTES
+              typeof text !== 'string'
             ) {
               throw new BridgeError('bridge_transcript_projection_invalid')
             }

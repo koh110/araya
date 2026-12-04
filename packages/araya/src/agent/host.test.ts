@@ -866,7 +866,6 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
       userText: string
       assistantItemId: string
       assistantText: string
-      assistantTextTruncated?: boolean
     }[] = []
     const requestId = 'paseo-stable-request-1'
 
@@ -906,7 +905,6 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
         userText: history.items[0]?.text,
         assistantItemId: history.items[1]?.id,
         assistantText: history.items[1]?.text,
-        assistantTextTruncated: false,
       })
       assert.equal(JSON.stringify(projections).includes('secret-value'), false)
       firstHistoryJson = JSON.stringify(history.items)
@@ -956,13 +954,11 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
   }
 })
 
-test('agent host: Paseo answer uses a separate turn budget and marks only clipped projections', async () => {
+test('agent host: Paseo keeps a long answer intact in projection and history', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const shortAnswer = '説'.repeat(2_000)
-  const longAnswer = '長'.repeat(12_000)
-  const shortProjections: { assistantText: string; assistantTextTruncated?: boolean }[] = []
-  const longProjections: { assistantText: string; assistantTextTruncated?: boolean }[] = []
+  const longAnswer = '長'.repeat(50_000)
+  const projections: { assistantText: string }[] = []
 
   try {
     const host = await openArayaAgentHost({
@@ -978,42 +974,24 @@ test('agent host: Paseo answer uses a separate turn budget and marks only clippe
     try {
       const readHistory = host.history
       assert.ok(readHistory)
-      models.script(() => answer(shortAnswer))
-      assert.equal(
-        await host.submit('短い回答', 'paseo-long-answer-1', undefined, (projection) => {
-          shortProjections.push(projection)
-        }),
-        shortAnswer,
-        '元の会話回答は全文のまま',
-      )
       models.script(() => answer(longAnswer))
       assert.equal(
-        await host.submit('長い回答', 'paseo-long-answer-2', undefined, (projection) => {
-          longProjections.push(projection)
+        await host.submit('長い回答', 'paseo-long-answer-1', undefined, (projection) => {
+          projections.push(projection)
         }),
         longAnswer,
-        '元の会話回答はturn projectionの上限に関係なく全文のまま',
+        '返答本文はprojectionのsize制限に関係なく全文のまま',
       )
 
-      const shortProjection = shortProjections[0]
-      const longProjection = longProjections[0]
-      assert.ok(shortProjection && longProjection)
-      assert.equal(Buffer.byteLength(shortProjection.assistantText, 'utf8'), 6_000)
-      assert.equal(shortProjection.assistantText, shortAnswer)
-      assert.equal(shortProjection.assistantTextTruncated, false)
-      assert.ok(Buffer.byteLength(longProjection.assistantText, 'utf8') <= 32_000)
-      assert.ok(longProjection.assistantText.endsWith('…'))
-      assert.equal(longProjection.assistantTextTruncated, true)
+      const projection = projections[0]
+      assert.ok(projection)
+      assert.equal(projection.assistantText, longAnswer)
 
       const history = await readHistory({ cursor: 'latest', limit: 10 })
       const assistantTexts = history.items
         .filter((item) => item.role === 'assistant')
         .map((item) => item.text)
-      assert.equal(assistantTexts.length, 2)
-      assert.equal(assistantTexts[0], shortAnswer)
-      assert.ok(Buffer.byteLength(assistantTexts[1] ?? '', 'utf8') > 1_500)
-      assert.ok(Buffer.byteLength(assistantTexts[1] ?? '', 'utf8') <= 8_000)
-      assert.ok((assistantTexts[1] ?? '').endsWith('…'))
+      assert.deepEqual(assistantTexts, [longAnswer])
     } finally {
       await host.close()
     }

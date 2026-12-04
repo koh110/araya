@@ -161,7 +161,7 @@ test('frontend bridge: duplicate start と別 instance の active socket は拒�
 test('frontend bridge: duplicate request ID を再利用し、長文回答を transcript replay に保持する', async () => {
   const dataDir = await makeDataDir('submission')
   const socketPath = frontendBridgeSocketPath(dataDir)
-  const answer = '返'.repeat(2_000)
+  const answer = '返'.repeat(50_000)
   const transcript = {
     items: [
       { id: '2:0', entryId: 2, role: 'user' as const, text: 'Paseo user said: safe input' },
@@ -291,11 +291,9 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
           receipt: { requestId: 'paseo-client-message-1', submissionId: 18, conversationId: 741 },
           errorCode: null,
           result: null,
-          resultTruncated: false,
           userItemId: null,
           userText: null,
           assistantText: null,
-          assistantTextTruncated: false,
           resultItemId: null,
         },
       },
@@ -326,11 +324,9 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
         receipt: { requestId: 'paseo-client-message-1', submissionId: 18, conversationId: 741 },
         errorCode: null,
         result: answer,
-        resultTruncated: false,
         userItemId: '2:0',
         userText: 'Paseo user said: safe input',
         assistantText: answer,
-        assistantTextTruncated: false,
         resultItemId: '3:0',
       },
     })

@@ -1,1 +1,0 @@
-export const TURN_RESULT_TEXT_MAX_BYTES = 32_000;
