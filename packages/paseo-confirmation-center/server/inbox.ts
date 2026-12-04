@@ -107,6 +107,8 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
   const agents = new Map(agentPage.entries.map((entry) => [entry.agent.id, entry.agent]));
   const handled = await readHandled();
   const items: InboxItem[] = [];
+  let allAgents: Map<string, (typeof agentPage.entries)[number]["agent"]> | undefined;
+  let historicalAgentLookupFailed = false;
 
   for (const request of agentDecisionRequests) {
     const agent = request.agentId ? agents.get(request.agentId) : undefined;
@@ -147,10 +149,6 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
     if (schedule.target.type !== "agent") continue;
     const agentId = schedule.target.agentId;
     const agent = agents.get(agentId);
-    if (!agent) {
-      warnings.push(`${schedule.name ?? schedule.id}: 対象エージェントが見つからないため、回答操作は無効です`);
-      continue;
-    }
     const latestByDecision = new Map<string, { run: Schedule["runs"][number]; decision: Decision }>();
     const legacyRuns: Schedule["runs"] = [];
     const runs = [...schedule.runs].sort((left, right) => right.startedAt.localeCompare(left.startedAt));
@@ -163,6 +161,67 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
         if (!latestByDecision.has(decision.id)) latestByDecision.set(decision.id, { run, decision });
       }
       if (parsed.decisions.length === 0 && !parsed.malformed) legacyRuns.push(run);
+    }
+    if (!agent) {
+      const hasUnhandledDecision = [...latestByDecision.keys()].some(
+        (decisionId) => !handled.has(`decision:${schedule.id}:${decisionId}`),
+      );
+      if (hasUnhandledDecision) {
+        if (!allAgents && !historicalAgentLookupFailed) {
+          try {
+            const historicalAgents = new Map<string, (typeof agentPage.entries)[number]["agent"]>();
+            const seenCursors = new Set<string>();
+            let cursor: string | undefined;
+            while (true) {
+              const allAgentPage = await paseo.agents.list({
+                page: { limit: 200, ...(cursor ? { cursor } : {}) },
+                filter: { includeArchived: true },
+              });
+              for (const entry of allAgentPage.entries) {
+                historicalAgents.set(entry.agent.id, entry.agent);
+              }
+              const pageInfo: unknown = allAgentPage.pageInfo;
+              if (!pageInfo || typeof pageInfo !== "object" || Array.isArray(pageInfo)) {
+                throw new Error("Paseo returned invalid agent pagination state");
+              }
+              const pagination = pageInfo as { hasMore?: unknown; nextCursor?: unknown };
+              if (typeof pagination.hasMore !== "boolean") {
+                throw new Error("Paseo returned invalid agent pagination state");
+              }
+              if (!pagination.hasMore) {
+                allAgents = historicalAgents;
+                break;
+              }
+              const nextCursor = pagination.nextCursor;
+              if (typeof nextCursor !== "string" || nextCursor.length === 0 || seenCursors.has(nextCursor)) {
+                throw new Error("Paseo returned invalid agent pagination state");
+              }
+              seenCursors.add(nextCursor);
+              cursor = nextCursor;
+            }
+          } catch {
+            historicalAgentLookupFailed = true;
+          }
+        }
+        const historicalAgent = allAgents?.get(agentId);
+        let unavailableReason: string;
+        if (historicalAgentLookupFailed) {
+          unavailableReason = "対象エージェントの状態を確認できないため";
+        } else if (
+          historicalAgent?.status === "closed" ||
+          (historicalAgent?.archivedAt !== null && historicalAgent?.archivedAt !== undefined)
+        ) {
+          unavailableReason = "対象エージェントは終了済みまたはアーカイブ済みのため";
+        } else if (historicalAgent) {
+          unavailableReason = "対象エージェントは通常一覧で利用できないため";
+        } else {
+          unavailableReason = "対象エージェントが見つからないため";
+        }
+        warnings.push(
+          `${schedule.name ?? schedule.id}: ${unavailableReason}、判断への回答はできません`,
+        );
+      }
+      continue;
     }
     for (const [decisionId, record] of latestByDecision) {
       const key = `decision:${schedule.id}:${decisionId}`;
