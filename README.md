@@ -38,6 +38,18 @@ araya discord install
 
 `araya discord` の失敗は理由を stderr に出し、終了 code 1 で終わります（その環境で使えない理由による失敗は 69）。`npm run deploy` は、その環境に Discord bot を入れられる host かどうかを確かめません。Linux 以外の環境でも `araya` 自体（Pi coding agent の TUI）は使えます。
 
+## Paseo 用の確認センター（任意）
+
+Araya package には Paseo plugin の source が `packages/paseo-confirmation-center` に含まれます。`npm run deploy` は plugin を導入しないため、使う場合は dependencies を入れてから明示的に Paseo へ登録してください。
+
+```sh
+plugin_dir="$(npm root -g)/araya/packages/paseo-confirmation-center"
+npm ci --prefix "$plugin_dir"
+paseo plugin install "$plugin_dir"
+```
+
+確認センターは、Paseo の承認待ち・明示された判断項目・巡回報告を一覧表示します。詳細は [packages/paseo-confirmation-center/README.md](packages/paseo-confirmation-center/README.md) を参照してください。
+
 ## 1Password に保存した settings を使う（任意）
 
 Discord の settings は平文の `.env` file に保存します。1Password の Desktop アプリに保存した値（`op://` の vault/item/field の参照）を使いたい場合は、unit file に入れた service が起動するたびに 1Password CLI が `.env` の `op://` 参照を解決し、値は unit file、systemd の control command、起動する process の command line に現れません。1Password を使わない利用者が install で迷わないよう、この mode は `--auth-mode 1password` を明示したときだけ使えます。unit file には `araya discord install` を実行した環境の `OP_SERVICE_ACCOUNT_TOKEN` の値は書きません。Service Account token 自体は、systemd が管理する暗号化 credential file として保存します（「1Password Service Account を systemd credential に保存する」）。

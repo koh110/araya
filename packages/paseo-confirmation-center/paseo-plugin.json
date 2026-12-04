@@ -1,0 +1,7 @@
+{
+  "id": "confirmation-center",
+  "name": "確認センター",
+  "requirements": {
+    "paseo": ">=0.18.2"
+  }
+}
