@@ -26,6 +26,8 @@ test('Araya npm package includes confirmation center sources and lockfile withou
       'packages/paseo-confirmation-center/index.server.ts',
       'packages/paseo-confirmation-center/client/inbox.tsx',
       'packages/paseo-confirmation-center/server/inbox.ts',
+      'packages/paseo-confirmation-center/server/decision-mcp.ts',
+      'packages/paseo-confirmation-center/server/decision-requests.ts',
       'packages/paseo-confirmation-center/shared/inbox.ts',
       'packages/paseo-confirmation-center/shared/decision-manifest.ts',
       'packages/paseo-confirmation-center/README.md',

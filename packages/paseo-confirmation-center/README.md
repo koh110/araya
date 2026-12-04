@@ -1,35 +1,40 @@
 # Paseo 確認センター
 
-Paseo サイドバーに承認待ちとユーザー判断を集約するローカルプラグインです。Paseo 標準の permission request を許可・拒否できるほか、既存 agent 向けスケジュールの実行結果に含まれる構造化判断項目へ回答できます。
+Paseo サイドバーにpermissionと人間の判断依頼を集めるローカルプラグインです。スケジュール出力に依存せず、Hermes agentは `request_human_decision` MCP toolを呼び出して判断を直接登録できます。回答が届くまでtool callは待機し、回答後にagentへ返します。
 
-## 動作
+## 判断依頼tool
 
-- `PASEO_HOME/schedules/*.json` を読み、既存 agent を対象とする schedule と run 出力を表示します。新規 agent schedule は対象外です。
-- `paseo-decision-inbox-v1` ブロックがある run は schema validation 後に選択肢として表示します。ブロックがない旧形式は過去の報告として表示し、自由入力を同じ agent へ送るだけです。本文から承認や質問を推測しません。
-- 回答は、元runを再開せず、記録された同じ agent へ follow-up message として送信します。回答後の作業は agent に委ねます。回答送信は merge/deploy/削除等の独立した許可を与えません。
-- Paseo permission はPaseo SDKの `respondToPermission` で応答します。tool 等の許可・拒否に加え、対応可能な `question` 形式は選択肢/自由入力を表示し、回答内容を `updatedInput.answers` として返します。未知形式の質問は誤応答防止のため操作を出しません。
-- 「一覧から削除」は判断項目・過去報告を確認センターから非表示にするだけで、scheduleやrunの記録は削除しません。回答済み・非表示のIDは `PASEO_HOME/plugin-data/confirmation-center/handled.json` に `0600` のファイルで記録します。Paseo標準の承認待ちは隠さず、許可・拒否で応答してください。
+Paseo pluginをインストールした後、Hermes AgentからMCP serverを登録します。
 
-## 判断データの出力形式
-
-スケジュールの prompt に、[REPORT-PROTOCOL.md](./REPORT-PROTOCOL.md) の出力規則を追加してください。出力例:
-
-```paseo-decision-inbox-v1
-{"version":1,"decisions":[{"id":"task-order","title":"タスクの着手順","question":"どちらから始めますか？","context":"候補1は既存状態の調査、候補2は依存更新です。","choices":[{"id":"candidate-1","label":"候補1から","reply":"候補1から着手してください。現在状態を確認してから開始してください。"},{"id":"candidate-2","label":"候補2から","reply":"候補2から着手してください。現在状態を確認してから開始してください。"}],"allowFreeform":true}]}
+```sh
+plugin_dir="/path/to/araya/packages/paseo-confirmation-center"
+npm ci --prefix "$plugin_dir"
+hermes mcp add paseo-confirmation-center --command node --args "$plugin_dir/server/decision-mcp.ts"
 ```
 
-## セキュリティと制限
+toolを複数時間待機可能にするため、Hermesの利用profileにある `mcp_servers.paseo-confirmation-center.timeout` を `21600` 秒に設定してください。`hermes mcp add` の対話では `request_human_decision` を有効にします。MCP serverの作業directoryは、Hermesがsessionに設定したworkspace directoryを使います。
 
-このプラグインはPaseoの信頼済み・非sandbox pluginとしてdaemon OS user権限で動きます。schedule JSONは読み取り専用です。回答済み記録だけをplugin専用ディレクトリへ書き込みます。対象agentが一覧に存在しない場合、回答送信は拒否します。
+agentは `request_human_decision` にタイトル、質問、背景、任意の選択肢を渡します。Paseo agent記録から呼び出し元を一意に特定できる場合は表示名に利用し、複数または記録なしの場合は「Hermes agent」と表示します。依頼は `PASEO_HOME/plugin-data/confirmation-center/agent-decisions/` に0600のファイルとして保存され、確認センターに表示されます。人間が回答するまでtool callは最大6時間待機し、回答は依頼した同じMCP tool callへ返ります。待機が中断・timeoutした場合も、回答を得るまで判断対象の操作を進めてはいけません。
 
-Paseo SDK 0.18.2にはschedule list APIがないため、このプラグインはローカルの schedule JSON ファイルを読み取り専用で参照します。Paseo CLIの管理APIで見えないscheduleが存在するため、定義の更新は行いません。scheduleの実行結果にdecision manifestがない場合は旧形式として扱います。
+## その他の確認待ち
+
+- Paseo permission requestは許可・拒否でき、対応可能な `question` 形式は選択肢/自由入力を `updatedInput.answers` として返します。未知形式の質問は操作しません。
+- `PASEO_HOME/schedules/*.json` を読み、既存agentを対象とするschedule runを表示します。`paseo-decision-inbox-v1` ブロックがあるrunは検証後に判断カードとして表示します。ブロックのない報告は「判断依頼tool未使用の報告」として本文と自由入力を表示します。本文から判断を推測しません。
+- 判断toolへの回答は待機中のtool callへ返されます。スケジュール報告への回答は、完了済みrunを再開せず同じagentへの新しいfollow-upとして送信します。いずれもmerge/deploy/削除等の独立した許可にはなりません。
+- 「一覧から削除」は既存の判断項目・報告を確認センターから非表示にするだけで、元の記録は削除しません。Paseo標準のpermission requestは削除できません。
+
+## 判断依頼toolの制約
+
+このプラグインとMCP serverはPaseo/Hermesのローカル環境で動きます。表示用のagent記録は `PASEO_HOME/agents/` 直下およびworkspace別directory内から探し、実行中agentの `cwd` とMCP serverの作業directoryが一意に一致したときだけ紐づけます。複数候補でも依頼登録は拒否せず、回答は元のtool callへ返します。回答依頼の保存先は `PASEO_HOME/plugin-data/confirmation-center/agent-decisions/` です。
+
+スケジュール専用の構造化判断manifestを利用する場合は、[REPORT-PROTOCOL.md](./REPORT-PROTOCOL.md) を参照してください。これは本文から判断を推測する代替ではなく、toolを利用できないスケジュール向けの出力契約です。
 
 ## インストール
 
 ```sh
-plugin_dir="$(npm root -g)/araya/packages/paseo-confirmation-center"
+plugin_dir="/path/to/araya/packages/paseo-confirmation-center"
 npm ci --prefix "$plugin_dir"
 paseo plugin install "$plugin_dir"
 ```
 
-インストールは plugin を信頼し、daemon OS user 権限で動作させます。
+インストールはpluginを信頼し、daemon OS user権限で動作させます。

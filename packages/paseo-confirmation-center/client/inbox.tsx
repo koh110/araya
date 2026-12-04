@@ -4,7 +4,7 @@ import { Icon, Markdown, SidebarRow, useToast } from "@getpaseo/plugin/client/ui
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
+import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
 
 function CardMarkdown({ children }: { children: string }) {
   return <Markdown>{children}</Markdown>;
@@ -228,17 +228,31 @@ function DecisionCard({ item, theme, onAnswer, onDismiss, busy }: { item: Extrac
   );
 }
 
+function AgentDecisionCard({ item, theme, onAnswer, busy }: { item: Extract<InboxItem, { kind: "agent-decision" }>; theme: PluginScreenProps["theme"]; onAnswer: (answer: string) => void; busy: boolean }) {
+  return (
+    <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
+      <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "700" }}>ユーザー判断 · {item.agentName}</Text>
+      <CardMarkdown>{item.title}</CardMarkdown>
+      <CardMarkdown>{item.question}</CardMarkdown>
+      {item.context ? <CardMarkdown>{item.context}</CardMarkdown> : null}
+      {item.choices.map((choice) => <Pressable key={choice.id} accessibilityRole="button" disabled={busy} onPress={() => onAnswer(choice.reply)} style={{ backgroundColor: theme.colors.surface2, borderRadius: 8, padding: 11, opacity: busy ? 0.55 : 1 }}><CardMarkdown>{choice.label}</CardMarkdown></Pressable>)}
+      <ReplyForm onSend={onAnswer} busy={busy} theme={theme} />
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>回答が届くまで、依頼したagentはこの判断tool内で待機します。</Text>
+    </View>
+  );
+}
+
 function LegacyReportCard({ item, theme, onAnswer, onDismiss, busy }: { item: Extract<InboxItem, { kind: "legacy-report" }>; theme: PluginScreenProps["theme"]; onAnswer: (answer: string) => void; onDismiss: () => void; busy: boolean }) {
   return (
     <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "700", flex: 1 }}>過去の巡回報告 · {item.scheduleName}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "700", flex: 1 }}>巡回報告（判断tool未使用） · {item.scheduleName}</Text>
         <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
       </View>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>run {item.runId.slice(0, 8)} · {item.agentName}</Text>
       <CardMarkdown>{item.output}</CardMarkdown>
       <ReplyForm onSend={onAnswer} busy={busy} theme={theme} />
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>この旧形式の報告から判断項目を自動抽出しません。入力した回答だけを同じエージェントへ送ります。</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>このrunでは判断依頼toolが呼び出されていません。入力した回答を同じエージェントへの新しい指示として送れます。</Text>
     </View>
   );
 }
@@ -248,14 +262,17 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
   const queryClient = useQueryClient();
   const listInbox = useRpc(listInboxRpc);
   const answerDecision = useRpc(answerDecisionRpc);
+  const answerAgentDecision = useRpc(answerAgentDecisionRpc);
   const answerLegacy = useRpc(answerLegacyReportRpc);
   const dismissItem = useRpc(dismissInboxItemRpc);
   const respondPermission = useRpc(respondPermissionRpc);
   const query = useQuery({ queryKey: ["confirmation-center", "inbox"], queryFn: () => listInbox({}) });
   const answerMutation = useMutation({
-    mutationFn: async (input: { item: Extract<InboxItem, { kind: "decision" | "legacy-report" }>; answer: string }) => {
+    mutationFn: async (input: { item: Extract<InboxItem, { kind: "decision" | "agent-decision" | "legacy-report" }>; answer: string }) => {
       if (input.item.kind === "decision") {
         await answerDecision({ scheduleId: input.item.scheduleId, runId: input.item.runId, agentId: input.item.agentId, decisionId: input.item.decisionId, answer: input.answer });
+      } else if (input.item.kind === "agent-decision") {
+        await answerAgentDecision({ requestId: input.item.requestId, answer: input.answer });
       } else {
         await answerLegacy({ scheduleId: input.item.scheduleId, runId: input.item.runId, agentId: input.item.agentId, answer: input.answer });
       }
@@ -285,6 +302,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
   const items = query.data?.items ?? [];
   const permissions = items.filter((item): item is Extract<InboxItem, { kind: "permission" }> => item.kind === "permission");
   const decisions = items.filter((item): item is Extract<InboxItem, { kind: "decision" }> => item.kind === "decision");
+  const agentDecisions = items.filter((item): item is Extract<InboxItem, { kind: "agent-decision" }> => item.kind === "agent-decision");
   const reports = items.filter((item): item is Extract<InboxItem, { kind: "legacy-report" }> => item.kind === "legacy-report");
   const textColor = theme.colors.foreground;
   return (
@@ -300,8 +318,8 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>承認 {permissions.length}</Text></View>
-        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>判断 {decisions.length}</Text></View>
-        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>旧報告 {reports.length}</Text></View>
+        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>判断 {decisions.length + agentDecisions.length}</Text></View>
+        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>報告 {reports.length}</Text></View>
       </View>
       {query.isLoading ? <Text style={{ color: theme.colors.foregroundMuted }}>確認待ちを読み込んでいます…</Text> : null}
       {query.isError ? <Text style={{ color: theme.colors.statusDanger }}>読み込みに失敗しました。更新を押して再試行してください。</Text> : null}
@@ -315,6 +333,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       {decisions.map((item) => {
         return <DecisionCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending || dismissMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
       })}
+      {agentDecisions.map((item) => <AgentDecisionCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} />)}
       {reports.map((item) => {
         return <LegacyReportCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending || dismissMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
       })}
