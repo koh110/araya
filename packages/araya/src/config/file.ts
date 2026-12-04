@@ -8,12 +8,13 @@ import {
   MODEL_REFERENCE_RULE,
   parseModelReference,
   THINKING_LEVEL_RULE,
-  type ConfigModel
+  type ConfigModel,
+  type ThinkingLevel,
 } from './model.ts'
 
 const MAX_CONFIG_FILE_BYTES = 64 * 1024
 const TOP_LEVEL_KEYS = ['agent'] as const
-const AGENT_KEYS = ['model', 'thinkingLevel', 'compactionModel'] as const
+const AGENT_KEYS = ['model', 'thinkingLevel', 'compactionModel', 'compactionThinkingLevel'] as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -143,6 +144,20 @@ function parseAgentModel(configPath: string, value: unknown) {
     throw invalidConfig(configPath, `unknown key(s) in agent: ${unknownAgentKeys.join(', ')}`)
   }
 
+  if ('compactionThinkingLevel' in agent && !('compactionModel' in agent)) {
+    throw invalidConfig(configPath, 'agent.compactionThinkingLevel requires agent.compactionModel')
+  }
+
+  let compactionThinkingLevel: ThinkingLevel | null = null
+
+  if ('compactionThinkingLevel' in agent) {
+    if (!isThinkingLevel(agent.compactionThinkingLevel)) {
+      throw invalidConfig(configPath, `agent.compactionThinkingLevel must be ${THINKING_LEVEL_RULE}`)
+    }
+
+    compactionThinkingLevel = agent.compactionThinkingLevel
+  }
+
   const compactionReference = 'compactionModel' in agent
     ? parseModelReference(agent.compactionModel)
     : null
@@ -153,7 +168,7 @@ function parseAgentModel(configPath: string, value: unknown) {
 
   const compactionModel = compactionReference === null
     ? null
-    : { ...compactionReference, thinkingLevel: null }
+    : { ...compactionReference, thinkingLevel: compactionThinkingLevel }
 
   if (!('model' in agent)) {
     throw invalidConfig(configPath, 'agent.model is required')

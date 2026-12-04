@@ -75,9 +75,11 @@ test("compaction model helper calls the selected model with bounded output and l
 
   const logs: Record<string, unknown>[] = [];
   let observedMaxTokens: number | undefined;
+  let observedReasoning: string | undefined;
   summarizer.setResponses([
     (_context, options) => {
       observedMaxTokens = options?.maxTokens;
+      observedReasoning = options?.reasoning;
       return fauxAssistantMessage("## Goal\nKeep this decision.");
     },
   ]);
@@ -86,6 +88,7 @@ test("compaction model helper calls the selected model with bounded output and l
     const summary = await summarizeWithCompactionModel({
       provider: "faux-compaction",
       modelId: "summary-model",
+      thinkingLevel: "high",
       maxTokens: 65_536,
       messages: fixtureMessages(),
       models: faux.runtime,
@@ -96,6 +99,7 @@ test("compaction model helper calls the selected model with bounded output and l
     assert.equal(summary, "## Goal\nKeep this decision.");
     assert.equal(summarizer.state.callCount, 1);
     assert.equal(observedMaxTokens, 12_000);
+    assert.equal(observedReasoning, "high");
     assert.equal(logs[0]?.type, "araya_compaction_model_result");
     assert.equal(logs[0]?.outcome, "summary");
     assert.doesNotMatch(JSON.stringify(logs), /PRIVATE-SENTINEL|Keep this decision/u);
@@ -121,6 +125,7 @@ test("compaction model helper falls back on a non-summary response without loggi
     const summary = await summarizeWithCompactionModel({
       provider: "faux-compaction",
       modelId: "summary-model",
+      thinkingLevel: "high",
       maxTokens: 65_536,
       messages: fixtureMessages(),
       models: faux.runtime,
