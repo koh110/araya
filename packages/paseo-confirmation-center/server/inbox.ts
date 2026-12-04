@@ -1,0 +1,271 @@
+import { homedir } from "node:os";
+import { readdir, readFile, mkdir, writeFile, rename } from "node:fs/promises";
+import { join } from "node:path";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import {
+  answerDecisionRpc,
+  answerLegacyReportRpc,
+  dismissInboxItemRpc,
+  listInboxRpc,
+  respondPermissionRpc,
+  type InboxItem,
+} from "../shared/inbox";
+import { parseDecisionManifest, type DecisionRequest } from "../shared/decision-manifest";
+
+const scheduleSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable().optional(),
+  status: z.enum(["active", "paused", "completed"]),
+  target: z.union([
+    z.object({ type: z.literal("agent"), agentId: z.string() }),
+    z.object({ type: z.literal("new-agent"), config: z.object({ provider: z.string(), cwd: z.string() }) }),
+  ]),
+  runs: z.array(z.object({
+    id: z.string(),
+    startedAt: z.string(),
+    status: z.enum(["running", "succeeded", "failed"]),
+    agentId: z.string().nullable(),
+    output: z.string().nullable(),
+  })),
+});
+
+const OUTPUT_LIMIT = 60_000;
+const SENT_LIMIT = 5_000;
+
+type Schedule = z.output<typeof scheduleSchema>;
+type Decision = DecisionRequest;
+type AnswerInput = { scheduleId: string; runId: string; agentId: string; decisionId: string; answer: string };
+type LegacyAnswerInput = { scheduleId: string; runId: string; agentId: string; answer: string };
+
+function paseoHome(): string {
+  return process.env.PASEO_HOME || join(homedir(), ".paseo");
+}
+
+function handledPath(): string {
+  return join(paseoHome(), "plugin-data", "confirmation-center", "handled.json");
+}
+
+async function readHandled(): Promise<Set<string>> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(handledPath(), "utf8"));
+    if (!Array.isArray(raw) || !raw.every((key): key is string => typeof key === "string")) {
+      return new Set();
+    }
+    return new Set(raw.slice(-SENT_LIMIT));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    throw error;
+  }
+}
+
+async function markHandled(key: string): Promise<void> {
+  const handled = await readHandled();
+  handled.add(key);
+  const path = handledPath();
+  const directory = join(path, "..");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, JSON.stringify([...handled].slice(-SENT_LIMIT)), { encoding: "utf8", mode: 0o600 });
+  await rename(temporary, path);
+}
+
+function decisionsFromOutput(output: string): { decisions: Decision[]; malformed: boolean } {
+  return parseDecisionManifest(output);
+}
+
+async function readSchedules(): Promise<{ schedules: Schedule[]; warnings: string[] }> {
+  const directory = join(paseoHome(), "schedules");
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const schedules: Schedule[] = [];
+  const warnings: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    try {
+      const raw: unknown = JSON.parse(await readFile(join(directory, entry.name), "utf8"));
+      const parsed = scheduleSchema.safeParse(raw);
+      if (parsed.success) schedules.push(parsed.data);
+      else warnings.push(`${entry.name}: スケジュール形式を認識できません`);
+    } catch {
+      warnings.push(`${entry.name}: 読み取りまたはJSON解析に失敗しました`);
+    }
+  }
+  return { schedules, warnings };
+}
+
+async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: InboxItem[]; warnings: string[] }> {
+  const [scheduleResult, agentPage] = await Promise.all([
+    readSchedules(),
+    paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } }),
+  ]);
+  const agents = new Map(agentPage.entries.map((entry) => [entry.agent.id, entry.agent]));
+  const handled = await readHandled();
+  const items: InboxItem[] = [];
+
+  for (const entry of agentPage.entries) {
+    const agent = entry.agent;
+    for (const permission of agent.pendingPermissions ?? []) {
+      items.push({
+        id: `permission:${agent.id}:${permission.id}`,
+        kind: "permission",
+        agentId: agent.id,
+        agentName: agent.title ?? agent.id,
+        permissionId: permission.id,
+        permissionKind: permission.kind,
+        title: permission.title ?? permission.name,
+        description: permission.description ?? "",
+        ...(permission.input ? { input: permission.input } : {}),
+        actions: (permission.actions ?? []).map((action) => ({ id: action.id, label: action.label, behavior: action.behavior })),
+      });
+    }
+  }
+
+  const warnings = [...scheduleResult.warnings];
+  for (const schedule of scheduleResult.schedules) {
+    if (schedule.target.type !== "agent") continue;
+    const agentId = schedule.target.agentId;
+    const agent = agents.get(agentId);
+    if (!agent) {
+      warnings.push(`${schedule.name ?? schedule.id}: 対象エージェントが見つからないため、回答操作は無効です`);
+      continue;
+    }
+    const latestByDecision = new Map<string, { run: Schedule["runs"][number]; decision: Decision }>();
+    const legacyRuns: Schedule["runs"] = [];
+    const runs = [...schedule.runs].sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+    for (const run of runs) {
+      if (run.status !== "succeeded" || !run.output || run.agentId !== agentId) continue;
+      const output = run.output.slice(0, OUTPUT_LIMIT);
+      const parsed = decisionsFromOutput(output);
+      if (parsed.malformed) warnings.push(`${schedule.name ?? schedule.id} / ${run.id.slice(0, 8)}: 判断データが不正です。回答は表示していません`);
+      for (const decision of parsed.decisions) {
+        if (!latestByDecision.has(decision.id)) latestByDecision.set(decision.id, { run, decision });
+      }
+      if (parsed.decisions.length === 0 && !parsed.malformed) legacyRuns.push(run);
+    }
+    for (const [decisionId, record] of latestByDecision) {
+      const key = `decision:${schedule.id}:${decisionId}`;
+      if (handled.has(key)) continue;
+      items.push({
+        id: key,
+        kind: "decision",
+        scheduleId: schedule.id,
+        scheduleName: schedule.name ?? schedule.id,
+        runId: record.run.id,
+        agentId,
+        agentName: agent.title ?? agent.id,
+        decisionId,
+        title: record.decision.title,
+        question: record.decision.question,
+        context: record.decision.context,
+        choices: record.decision.choices,
+        allowFreeform: record.decision.allowFreeform,
+      });
+    }
+    for (const run of legacyRuns.slice(0, 3)) {
+      const key = `legacy:${schedule.id}:${run.id}`;
+      if (handled.has(key)) continue;
+      items.push({
+        id: key,
+        kind: "legacy-report",
+        scheduleId: schedule.id,
+        scheduleName: schedule.name ?? schedule.id,
+        runId: run.id,
+        agentId,
+        agentName: agent.title ?? agent.id,
+        output: run.output?.slice(0, OUTPUT_LIMIT) ?? "",
+      });
+    }
+  }
+  items.sort((left, right) => left.kind === "permission" ? -1 : right.kind === "permission" ? 1 : 0);
+  return { items, warnings };
+}
+
+async function sendToAgent(paseo: PluginHandlerContext["paseo"], agentId: string, body: string): Promise<void> {
+  const agents = await paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } });
+  const target = agents.entries.map((entry) => entry.agent).find((agent) => agent.id === agentId);
+  if (!target || target.status === "closed") throw new Error("対象エージェントが現在の一覧にありません。回答は送信していません。");
+  await paseo.agents.ref(agentId).send(body);
+}
+
+async function findRun(scheduleId: string, runId: string, agentId: string): Promise<{ schedule: Schedule; output: string }> {
+  const { schedules } = await readSchedules();
+  const schedule = schedules.find((item) => item.id === scheduleId);
+  if (!schedule || schedule.target.type !== "agent" || schedule.target.agentId !== agentId) throw new Error("対象スケジュールが一致しません。回答は送信していません。");
+  const run = schedule.runs.find((item) => item.id === runId && item.agentId === agentId && item.status === "succeeded");
+  if (!run?.output) throw new Error("対象runの報告が見つからないため、回答は送信していません。");
+  return { schedule, output: run.output.slice(0, OUTPUT_LIMIT) };
+}
+
+async function answerDecision(input: AnswerInput, context: PluginHandlerContext): Promise<{ sent: true }> {
+  const key = `decision:${input.scheduleId}:${input.decisionId}`;
+  if ((await readHandled()).has(key)) throw new Error("この判断にはすでに回答済みです。");
+  const { schedule, output } = await findRun(input.scheduleId, input.runId, input.agentId);
+  const { decisions } = decisionsFromOutput(output);
+  const decision = decisions.find((item) => item.id === input.decisionId);
+  if (!decision) throw new Error("判断データが報告に見つかりません。回答は送信していません。");
+  const answer = input.answer.trim();
+  if (!answer || answer.length > 4000) throw new Error("回答は1〜4000文字で入力してください。");
+  const message = [
+    `ユーザー回答: ${decision.title}`,
+    `schedule=${schedule.name ?? schedule.id} (${schedule.id}) / run=${input.runId}`,
+    `decisionId=${decision.id}`,
+    decision.question,
+    answer,
+    "このrunは完了済みです。前回の作業状態を確認し、回答の範囲だけを同じ会話で続行してください。過去run全体を再実行せず、明示されていないmerge・deploy・不可逆操作は行わないでください。",
+  ].join("\n\n");
+  await sendToAgent(context.paseo, input.agentId, message);
+  await markHandled(key);
+  return { sent: true };
+}
+
+async function answerLegacy(input: LegacyAnswerInput, context: PluginHandlerContext): Promise<{ sent: true }> {
+  const key = `legacy:${input.scheduleId}:${input.runId}`;
+  if ((await readHandled()).has(key)) throw new Error("この報告にはすでに回答済みです。");
+  const { schedule } = await findRun(input.scheduleId, input.runId, input.agentId);
+  const answer = input.answer.trim();
+  if (!answer || answer.length > 4000) throw new Error("回答は1〜4000文字で入力してください。");
+  const message = [
+    `巡回報告へのユーザー回答: ${schedule.name ?? schedule.id}`,
+    `schedule=${schedule.id} / run=${input.runId}`,
+    answer,
+    "このrunは完了済みです。これはrunの再開ではなく、回答を新しい指示として受け取る操作です。現在の状態を確認して続行してください。過去run全体を再実行せず、明示されていないmerge・deploy・不可逆操作は行わないでください。",
+  ].join("\n\n");
+  await sendToAgent(context.paseo, input.agentId, message);
+  await markHandled(key);
+  return { sent: true };
+}
+
+async function dismissInboxItem(input: { id: string }, context: PluginHandlerContext): Promise<{ dismissed: true }> {
+  const { items } = await listInbox(context);
+  const item = items.find((candidate) => candidate.id === input.id);
+  if (!item) throw new Error("対象項目がすでに削除済み、または一覧にありません。");
+  if (item.kind === "permission") throw new Error("Paseoの承認待ちは削除できません。許可または拒否で応答してください。");
+  await markHandled(item.id);
+  return { dismissed: true };
+}
+
+async function respondPermission(input: { agentId: string; permissionId: string; behavior: "allow" | "deny"; selectedActionId?: string; updatedInput?: Record<string, unknown> }, context: PluginHandlerContext): Promise<{ resolved: true }> {
+  const agents = await context.paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } });
+  const target = agents.entries.map((entry) => entry.agent).find((agent) => agent.id === input.agentId);
+  const permission = target?.pendingPermissions?.find((request) => request.id === input.permissionId);
+  if (!target || !permission) throw new Error("承認待ちが更新済み、または存在しません。");
+  const action = input.selectedActionId ? permission.actions?.find((item) => item.id === input.selectedActionId) : undefined;
+  if (input.selectedActionId && (!action || action.behavior !== input.behavior)) throw new Error("選択した操作が承認待ちの内容と一致しません。");
+  if (input.updatedInput && input.behavior !== "allow") throw new Error("質問への回答は許可応答にのみ添付できます。");
+  await context.paseo.agents.ref(input.agentId).respondToPermission({
+    requestId: input.permissionId,
+    response: { behavior: input.behavior, ...(input.selectedActionId ? { selectedActionId: input.selectedActionId } : {}), ...(input.updatedInput ? { updatedInput: input.updatedInput } : {}) },
+  });
+  return { resolved: true };
+}
+
+export function registerInboxHandlers(server: PluginServerContext): void {
+  server.handle(listInboxRpc, (_input, context) => listInbox(context));
+  server.handle(answerDecisionRpc, (input, context) => answerDecision(input, context));
+  server.handle(answerLegacyReportRpc, (input, context) => answerLegacy(input, context));
+  server.handle(dismissInboxItemRpc, (input, context) => dismissInboxItem(input, context));
+  server.handle(respondPermissionRpc, (input, context) => respondPermission(input, context));
+}

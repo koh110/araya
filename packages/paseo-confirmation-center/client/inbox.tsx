@@ -1,0 +1,329 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { Icon, SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Controller, useForm } from "react-hook-form";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
+
+function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; busy: boolean; theme: PluginScreenProps["theme"] }) {
+  const { control, handleSubmit } = useForm<{ answer: string }>({ defaultValues: { answer: "" } });
+  function submit(data: { answer: string }) {
+    onSend(data.answer);
+  }
+  return (
+    <View style={{ gap: 8, marginTop: 12 }}>
+      <Controller
+        control={control}
+        name="answer"
+        rules={{ required: true, maxLength: 4000 }}
+        render={({ field }) => (
+          <TextInput
+            accessibilityLabel="回答内容"
+            placeholder="回答を入力して、同じエージェントへ送信"
+            placeholderTextColor={theme.colors.foregroundMuted}
+            multiline
+            numberOfLines={4}
+            value={field.value}
+            onChangeText={field.onChange}
+            style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, minHeight: 88, textAlignVertical: "top" }}
+          />
+        )}
+      />
+      <Pressable accessibilityRole="button" disabled={busy} onPress={handleSubmit(submit)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
+        <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+type QuestionOption = { label: string; description?: string };
+type PermissionQuestion = { header: string; question: string; options: QuestionOption[]; multiSelect: boolean; allowOther: boolean; allowEmpty: boolean; placeholder: string };
+
+function parsePermissionQuestions(input: Record<string, unknown> | undefined): PermissionQuestion[] {
+  const rawQuestions = input?.questions;
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) return [];
+  const questions: PermissionQuestion[] = [];
+  for (const raw of rawQuestions) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [];
+    const record = raw as Record<string, unknown>;
+    if (typeof record.header !== "string" || typeof record.question !== "string" || !Array.isArray(record.options)) return [];
+    const options: QuestionOption[] = [];
+    for (const rawOption of record.options) {
+      if (typeof rawOption !== "object" || rawOption === null || Array.isArray(rawOption)) return [];
+      const option = rawOption as Record<string, unknown>;
+      if (typeof option.label !== "string") return [];
+      options.push({ label: option.label, ...(typeof option.description === "string" ? { description: option.description } : {}) });
+    }
+    const question = {
+      header: record.header,
+      question: record.question,
+      options,
+      multiSelect: record.multiSelect === true,
+      allowOther: record.allowOther === true,
+      allowEmpty: record.allowEmpty === true,
+      placeholder: typeof record.placeholder === "string" ? record.placeholder : "回答を入力",
+    };
+    if (!question.allowEmpty && question.options.length === 0 && !question.allowOther) return [];
+    questions.push(question);
+  }
+  return questions;
+}
+
+function splitQuestionAnswer(answer: string, options: QuestionOption[]): { selected: string[]; custom: string } {
+  let remaining = answer;
+  const selected: string[] = [];
+  while (remaining.length > 0) {
+    const label = options.map((option) => option.label)
+      .filter((candidate) => !selected.includes(candidate))
+      .sort((left, right) => right.length - left.length)
+      .find((candidate) => remaining === candidate || remaining.startsWith(`${candidate}, `));
+    if (!label) break;
+    selected.push(label);
+    remaining = remaining === label ? "" : remaining.slice(label.length + 2);
+  }
+  return { selected, custom: remaining };
+}
+
+function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { questions: PermissionQuestion[]; theme: PluginScreenProps["theme"]; busy: boolean; onSubmit: (updatedInput: Record<string, unknown>) => void }) {
+  const { control, handleSubmit } = useForm<{ answers: string[] }>({ defaultValues: { answers: questions.map(() => "") } });
+  function submit(data: { answers: string[] }) {
+    const answers = Object.fromEntries(questions.map((question, index) => [question.header, data.answers[index] ?? ""]));
+    onSubmit({ answers });
+  }
+  return (
+    <View style={{ gap: 12, marginTop: 4 }}>
+      {questions.map((question, index) => {
+        return (
+          <View key={`${question.header}:${index}`} style={{ gap: 7 }}>
+            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{question.question}</Text>
+            <Controller
+              control={control}
+              name={`answers.${index}`}
+              rules={{ validate: (value) => question.allowEmpty || value.trim().length > 0 }}
+              render={({ field, fieldState }) => (
+                <View style={{ gap: 7 }}>
+                  {question.options.map((option) => {
+                    const parsedAnswer = splitQuestionAnswer(field.value, question.options);
+                    const selected = question.multiSelect ? parsedAnswer.selected.includes(option.label) : field.value === option.label;
+                    return (
+                      <Pressable
+                        key={option.label}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        disabled={busy}
+                        onPress={() => {
+                          if (!question.multiSelect) field.onChange(option.label);
+                          else {
+                            const parsed = splitQuestionAnswer(field.value, question.options);
+                            const next = selected ? parsed.selected.filter((value) => value !== option.label) : [...parsed.selected, option.label];
+                            field.onChange([...next, parsed.custom].filter(Boolean).join(", "));
+                          }
+                        }}
+                        style={{ borderColor: selected ? theme.colors.accent : theme.colors.border, borderWidth: 1, borderRadius: 7, padding: 9, backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1 }}
+                      >
+                        <Text style={{ color: theme.colors.foreground }}>{selected ? "✓ " : "○ "}{option.label}</Text>
+                        {option.description ? <Text style={{ color: theme.colors.foregroundMuted, marginTop: 3 }}>{option.description}</Text> : null}
+                      </Pressable>
+                    );
+                  })}
+                  {question.allowOther ? (
+                    <TextInput
+                      accessibilityLabel={`${question.header} の自由入力`}
+                      placeholder={question.placeholder}
+                      placeholderTextColor={theme.colors.foregroundMuted}
+                      value={field.value}
+                      onChangeText={field.onChange}
+                      style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 10 }}
+                    />
+                  ) : null}
+                  {fieldState.error ? <Text style={{ color: theme.colors.statusDanger }}>回答を入力してください。</Text> : null}
+                </View>
+              )}
+            />
+          </View>
+        );
+      })}
+      <Pressable accessibilityRole="button" disabled={busy} onPress={handleSubmit(submit)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
+        <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function PermissionCard({ item, theme, onRespond, busy }: { item: Extract<InboxItem, { kind: "permission" }>; theme: PluginScreenProps["theme"]; onRespond: (permissionId: string, behavior: "allow" | "deny", selectedActionId?: string, updatedInput?: Record<string, unknown>) => void; busy: boolean }) {
+  function textStyle() {
+    return { color: theme.colors.foreground };
+  }
+  const questions = item.permissionKind === "question" ? parsePermissionQuestions(item.input) : [];
+  const isQuestion = item.permissionKind === "question";
+  return (
+    <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
+      <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "700" }}>PASEO PERMISSION · {item.permissionKind}</Text>
+      <Text style={{ ...textStyle(), fontSize: 17, fontWeight: "700" }}>{item.title}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted }}>{item.agentName}</Text>
+      {item.description ? <Text style={textStyle()}>{item.description}</Text> : null}
+      {isQuestion && questions.length > 0 ? (
+        <PermissionQuestionForm questions={questions} theme={theme} busy={busy} onSubmit={(updatedInput) => onRespond(item.permissionId, "allow", undefined, updatedInput)} />
+      ) : null}
+      {isQuestion && questions.length === 0 ? <Text style={{ color: theme.colors.statusWarning }}>質問形式を認識できないため、誤った回答を送らないよう操作を止めています。</Text> : null}
+      {!isQuestion ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+          {item.actions.map((action) => {
+            return (
+              <Pressable key={action.id} accessibilityRole="button" disabled={busy} onPress={() => onRespond(item.permissionId, action.behavior, action.id)} style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 7, backgroundColor: action.behavior === "allow" ? theme.colors.accent : theme.colors.surface2, opacity: busy ? 0.55 : 1 }}>
+                <Text style={{ color: action.behavior === "allow" ? theme.colors.accentForeground : theme.colors.foreground, fontWeight: "600" }}>{action.label}</Text>
+              </Pressable>
+            );
+          })}
+          {item.actions.some((action) => action.behavior === "allow") ? null : (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => onRespond(item.permissionId, "allow")} style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 7, backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1 }}>
+              <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>許可</Text>
+            </Pressable>
+          )}
+          {item.actions.some((action) => action.behavior === "deny") ? null : (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => onRespond(item.permissionId, "deny")} style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 7, backgroundColor: theme.colors.surface2, opacity: busy ? 0.55 : 1 }}>
+              <Text style={textStyle()}>拒否</Text>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function DismissButton({ theme, busy, onDismiss }: { theme: PluginScreenProps["theme"]; busy: boolean; onDismiss: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel="確認センターの一覧から削除" accessibilityHint="元の報告データは削除せず、この一覧からのみ非表示にします" disabled={busy} onPress={onDismiss} style={{ width: 38, height: 38, alignItems: "center", justifyContent: "center", borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, opacity: busy ? 0.55 : 1 }}>
+      <Icon name="Trash2" size={17} color={theme.colors.statusDanger} />
+    </Pressable>
+  );
+}
+
+function DecisionCard({ item, theme, onAnswer, onDismiss, busy }: { item: Extract<InboxItem, { kind: "decision" }>; theme: PluginScreenProps["theme"]; onAnswer: (answer: string) => void; onDismiss: () => void; busy: boolean }) {
+  return (
+    <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+        <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "700", flex: 1 }}>ユーザー判断 · {item.scheduleName}</Text>
+        <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
+      </View>
+      <Text style={{ color: theme.colors.foreground, fontSize: 17, fontWeight: "700" }}>{item.title}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted }}>{item.agentName} · run {item.runId.slice(0, 8)}</Text>
+      <Text style={{ color: theme.colors.foreground }}>{item.question}</Text>
+      {item.context ? <Text style={{ color: theme.colors.foregroundMuted }}>{item.context}</Text> : null}
+      {item.choices.map((choice) => {
+        return (
+          <Pressable key={choice.id} accessibilityRole="button" disabled={busy} onPress={() => onAnswer(choice.reply)} style={{ backgroundColor: theme.colors.surface2, borderRadius: 8, padding: 11, opacity: busy ? 0.55 : 1 }}>
+            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{choice.label}</Text>
+          </Pressable>
+        );
+      })}
+      {item.allowFreeform ? <ReplyForm onSend={onAnswer} busy={busy} theme={theme} /> : null}
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>送信すると、完了済みrunの再開ではなく、同じエージェントへの新しい指示になります。</Text>
+    </View>
+  );
+}
+
+function LegacyReportCard({ item, theme, onAnswer, onDismiss, busy }: { item: Extract<InboxItem, { kind: "legacy-report" }>; theme: PluginScreenProps["theme"]; onAnswer: (answer: string) => void; onDismiss: () => void; busy: boolean }) {
+  return (
+    <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "700", flex: 1 }}>過去の巡回報告 · {item.scheduleName}</Text>
+        <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
+      </View>
+      <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>run {item.runId.slice(0, 8)} · {item.agentName}</Text>
+      <Text selectable style={{ color: theme.colors.foreground, lineHeight: 21 }}>{item.output}</Text>
+      <ReplyForm onSend={onAnswer} busy={busy} theme={theme} />
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>この旧形式の報告から判断項目を自動抽出しません。入力した回答だけを同じエージェントへ送ります。</Text>
+    </View>
+  );
+}
+
+function InboxScreen({ theme, layout }: PluginScreenProps) {
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const listInbox = useRpc(listInboxRpc);
+  const answerDecision = useRpc(answerDecisionRpc);
+  const answerLegacy = useRpc(answerLegacyReportRpc);
+  const dismissItem = useRpc(dismissInboxItemRpc);
+  const respondPermission = useRpc(respondPermissionRpc);
+  const query = useQuery({ queryKey: ["confirmation-center", "inbox"], queryFn: () => listInbox({}) });
+  const answerMutation = useMutation({
+    mutationFn: async (input: { item: Extract<InboxItem, { kind: "decision" | "legacy-report" }>; answer: string }) => {
+      if (input.item.kind === "decision") {
+        await answerDecision({ scheduleId: input.item.scheduleId, runId: input.item.runId, agentId: input.item.agentId, decisionId: input.item.decisionId, answer: input.answer });
+      } else {
+        await answerLegacy({ scheduleId: input.item.scheduleId, runId: input.item.runId, agentId: input.item.agentId, answer: input.answer });
+      }
+    },
+    onSuccess: async () => {
+      toast.show("回答を同じエージェントへ送りました", { variant: "success" });
+      await queryClient.invalidateQueries({ queryKey: ["confirmation-center", "inbox"] });
+    },
+    onError: (error) => toast.show(error instanceof Error ? error.message : "回答を送信できませんでした", { variant: "error" }),
+  });
+  const permissionMutation = useMutation({
+    mutationFn: respondPermission,
+    onSuccess: async () => {
+      toast.show("承認待ちに応答しました", { variant: "success" });
+      await queryClient.invalidateQueries({ queryKey: ["confirmation-center", "inbox"] });
+    },
+    onError: (error) => toast.show(error instanceof Error ? error.message : "承認待ちに応答できませんでした", { variant: "error" }),
+  });
+  const dismissMutation = useMutation({
+    mutationFn: dismissItem,
+    onSuccess: async () => {
+      toast.show("一覧から削除しました。元の報告データは保持されています", { variant: "success" });
+      await queryClient.invalidateQueries({ queryKey: ["confirmation-center", "inbox"] });
+    },
+    onError: (error) => toast.show(error instanceof Error ? error.message : "一覧から削除できませんでした", { variant: "error" }),
+  });
+  const items = query.data?.items ?? [];
+  const permissions = items.filter((item): item is Extract<InboxItem, { kind: "permission" }> => item.kind === "permission");
+  const decisions = items.filter((item): item is Extract<InboxItem, { kind: "decision" }> => item.kind === "decision");
+  const reports = items.filter((item): item is Extract<InboxItem, { kind: "legacy-report" }> => item.kind === "legacy-report");
+  const textColor = theme.colors.foreground;
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: 14 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: textColor, fontSize: 24, fontWeight: "700" }}>確認センター</Text>
+          <Text style={{ color: theme.colors.foregroundMuted }}>承認とユーザー判断をまとめて確認</Text>
+        </View>
+        <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={{ backgroundColor: theme.colors.surface2, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 8 }}>
+          <Text style={{ color: textColor }}>更新</Text>
+        </Pressable>
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>承認 {permissions.length}</Text></View>
+        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>判断 {decisions.length}</Text></View>
+        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>旧報告 {reports.length}</Text></View>
+      </View>
+      {query.isLoading ? <Text style={{ color: theme.colors.foregroundMuted }}>確認待ちを読み込んでいます…</Text> : null}
+      {query.isError ? <Text style={{ color: theme.colors.statusDanger }}>読み込みに失敗しました。更新を押して再試行してください。</Text> : null}
+      {query.data?.warnings.map((warning, index) => {
+        return <Text key={`${index}:${warning}`} style={{ color: theme.colors.statusWarning }}>{warning}</Text>;
+      })}
+      {items.length === 0 && !query.isLoading && !query.isError ? <Text style={{ color: theme.colors.foregroundMuted }}>現在、確認待ちはありません。</Text> : null}
+      {permissions.map((item) => {
+        return <PermissionCard key={item.id} item={item} theme={theme} busy={permissionMutation.isPending} onRespond={(permissionId, behavior, selectedActionId, updatedInput) => permissionMutation.mutate({ agentId: item.agentId, permissionId, behavior, selectedActionId, updatedInput })} />;
+      })}
+      {decisions.map((item) => {
+        return <DecisionCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending || dismissMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
+      })}
+      {reports.map((item) => {
+        return <LegacyReportCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending || dismissMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
+      })}
+    </ScrollView>
+  );
+}
+
+function InboxSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  return <SidebarRow icon="CheckCircle2" active={currentScreen?.screenId === "inbox"} onPress={() => openScreen({ screenId: "inbox" })} />;
+}
+
+export default function contribute(client: PluginClientContext) {
+  client.addScreen({ id: "inbox", title: "確認センター", Component: InboxScreen });
+  client.addSidebarHeaderItem({ id: "confirmation-center", title: "確認センター", Component: InboxSidebarItem });
+  return () => {};
+}

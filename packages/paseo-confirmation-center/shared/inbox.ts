@@ -1,0 +1,82 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const permissionItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("permission"),
+  agentId: z.string(),
+  agentName: z.string(),
+  permissionId: z.string(),
+  permissionKind: z.string(),
+  title: z.string(),
+  description: z.string(),
+  input: z.record(z.string(), z.unknown()).optional(),
+  actions: z.array(z.object({ id: z.string(), label: z.string(), behavior: z.enum(["allow", "deny"]) })),
+});
+
+export const decisionItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("decision"),
+  scheduleId: z.string(),
+  scheduleName: z.string(),
+  runId: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  decisionId: z.string(),
+  title: z.string(),
+  question: z.string(),
+  context: z.string(),
+  choices: z.array(z.object({ id: z.string(), label: z.string(), reply: z.string() })),
+  allowFreeform: z.boolean(),
+});
+
+export const legacyItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("legacy-report"),
+  scheduleId: z.string(),
+  scheduleName: z.string(),
+  runId: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  output: z.string(),
+});
+
+export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, legacyItemSchema]);
+
+export const listInboxRpc = defineRpc({
+  name: "confirmation-center.list",
+  input: z.object({}),
+  output: z.object({ items: z.array(inboxItemSchema), warnings: z.array(z.string()) }),
+});
+
+export const answerDecisionRpc = defineRpc({
+  name: "confirmation-center.answer",
+  input: z.object({
+    scheduleId: z.string(),
+    runId: z.string(),
+    agentId: z.string(),
+    decisionId: z.string(),
+    answer: z.string(),
+  }),
+  output: z.object({ sent: z.literal(true) }),
+});
+
+export const answerLegacyReportRpc = defineRpc({
+  name: "confirmation-center.answer-legacy-report",
+  input: z.object({ scheduleId: z.string(), runId: z.string(), agentId: z.string(), answer: z.string() }),
+  output: z.object({ sent: z.literal(true) }),
+});
+
+export const dismissInboxItemRpc = defineRpc({
+  name: "confirmation-center.dismiss-item",
+  input: z.object({ id: z.string() }),
+  output: z.object({ dismissed: z.literal(true) }),
+});
+
+export const respondPermissionRpc = defineRpc({
+  name: "confirmation-center.respond-permission",
+  input: z.object({ agentId: z.string(), permissionId: z.string(), behavior: z.enum(["allow", "deny"]), selectedActionId: z.optional(z.string()), updatedInput: z.optional(z.record(z.string(), z.unknown())) }),
+  output: z.object({ resolved: z.literal(true) }),
+});
+
+export type InboxItem = z.output<typeof inboxItemSchema>;

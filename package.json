@@ -10,6 +10,18 @@
   ],
   "files": [
     "packages/araya/dist",
+    "packages/paseo-confirmation-center/paseo-plugin.json",
+    "packages/paseo-confirmation-center/OVERVIEW.md",
+    "packages/paseo-confirmation-center/README.md",
+    "packages/paseo-confirmation-center/REPORT-PROTOCOL.md",
+    "packages/paseo-confirmation-center/index.client.tsx",
+    "packages/paseo-confirmation-center/index.server.ts",
+    "packages/paseo-confirmation-center/package.json",
+    "packages/paseo-confirmation-center/package-lock.json",
+    "packages/paseo-confirmation-center/tsconfig.json",
+    "packages/paseo-confirmation-center/client",
+    "packages/paseo-confirmation-center/server",
+    "packages/paseo-confirmation-center/shared",
     "scripts/configure-pi-package.mjs",
     "plugins/pi-durable-paseo-provider/paseo-plugin.json",
     "plugins/pi-durable-paseo-provider/README.md",
@@ -27,7 +39,7 @@
     "postbuild": "node scripts/copy-package-metadata.mjs && node plugins/pi-durable-paseo-provider/scripts/build.mjs",
     "deploy": "sh scripts/deploy.sh",
     "prepack": "npm run build",
-    "test": "npm run build && vp test run --config=./vite.config.ts && node --test packages/araya/test/paseo-provider.test.mjs packages/araya/test/paseo-pi-durable-provider.test.mjs",
+    "test": "npm run build && vp test run --config=./vite.config.ts && node --test packages/araya/test/paseo-provider.test.mjs packages/araya/test/paseo-pi-durable-provider.test.mjs packages/araya/test/confirmation-center-package.test.mjs && npm ci --prefix packages/paseo-confirmation-center --ignore-scripts --no-audit --no-fund && npm run typecheck --prefix packages/paseo-confirmation-center && npm test --prefix packages/paseo-confirmation-center",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
