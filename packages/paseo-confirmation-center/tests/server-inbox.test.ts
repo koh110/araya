@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile as readTextFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile as readTextFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -17,7 +17,7 @@ function makeHarness(
   agent: Record<string, unknown> | undefined,
   archivedAgents: Record<string, unknown>[] = [],
   archivedLookupFailure = false,
-  historicalPageInfo?: unknown,
+  historicalPageInfo?: unknown | ((cursor: string | undefined) => unknown),
 ) {
   const handlers = new Map<string, Handler>();
   const server = {
@@ -46,10 +46,13 @@ function makeHarness(
           const pageEntries = allAgents.slice(offset, offset + limit);
           const nextOffset = offset + pageEntries.length;
           const hasMore = nextOffset < allAgents.length;
+          const configuredPageInfo = includeArchived && typeof historicalPageInfo === "function"
+            ? historicalPageInfo(cursor)
+            : historicalPageInfo;
           return {
             entries: pageEntries.map((listedAgent) => ({ agent: listedAgent })),
             pageInfo: includeArchived && historicalPageInfo !== undefined
-              ? historicalPageInfo
+              ? configuredPageInfo
               : { hasMore, nextCursor: hasMore ? String(nextOffset) : null },
           };
         },
@@ -84,13 +87,14 @@ function makeSchedule(
   id = scheduleId,
   scheduledRunId = runId,
   status: "active" | "paused" | "completed" = "active",
+  targetAgentId = agentId,
 ) {
   return {
     id,
     name: "巡回報告",
     status,
-    target: { type: "agent", agentId },
-    runs: [{ id: scheduledRunId, startedAt: "2026-12-04T00:00:00.000Z", status: "succeeded", agentId, output }],
+    target: { type: "agent", agentId: targetAgentId },
+    runs: [{ id: scheduledRunId, startedAt: "2026-12-04T00:00:00.000Z", status: "succeeded", agentId: targetAgentId, output }],
   };
 }
 
@@ -237,6 +241,91 @@ test("searches later archived-agent pages before reporting that the agent is mis
     harness.agentListCalls.filter((call) => call.includeArchived).map((call) => call.cursor),
     [undefined, "200"],
   );
+});
+
+test("stops historical lookup after finding the target on a page with more results", async (t) => {
+  await createHome(t, [makeSchedule(makeDecisionOutput("early-match-agent"))]);
+  const closedAgent = { ...makeAgent(), status: "closed" };
+  const otherAgents = Array.from({ length: 200 }, (_, index) => ({
+    id: `other-archived-agent-${index}`,
+    status: "closed",
+  }));
+  const harness = makeHarness(undefined, [closedAgent, ...otherAgents]);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { warnings: string[] };
+  assert.deepEqual(result.warnings, [
+    "巡回報告: 対象エージェントは終了済みまたはアーカイブ済みのため、判断への回答はできません",
+  ]);
+  assert.equal(harness.agentListCalls.filter((call) => call.includeArchived).length, 1);
+});
+
+test("continues historical lookup for later schedules after an early target match", async (t) => {
+  const firstAgentId = "early-match-agent";
+  const laterAgentId = "later-page-agent";
+  const firstSchedule = makeSchedule(
+    makeDecisionOutput("early-match-decision"),
+    "early-match-schedule",
+    "early-match-run",
+    "completed",
+    firstAgentId,
+  );
+  firstSchedule.name = "first-page schedule";
+  const laterSchedule = makeSchedule(
+    makeDecisionOutput("later-page-decision"),
+    "later-page-schedule",
+    "later-page-run",
+    "completed",
+    laterAgentId,
+  );
+  laterSchedule.name = "later-page schedule";
+  const root = await createHome(t, [firstSchedule, laterSchedule]);
+  const scheduleFiles = await readdir(join(root, "schedules"));
+  assert.equal(scheduleFiles.length, 2);
+  await writeFile(join(root, "schedules", scheduleFiles[0]!), JSON.stringify(firstSchedule));
+  await writeFile(join(root, "schedules", scheduleFiles[1]!), JSON.stringify(laterSchedule));
+
+  const firstAgent = { id: firstAgentId, status: "closed" };
+  const earlierAgents = Array.from({ length: 199 }, (_, index) => ({
+    id: `earlier-archived-agent-${index}`,
+    status: "closed",
+  }));
+  const laterAgent = { id: laterAgentId, status: "closed" };
+  const harness = makeHarness(undefined, [firstAgent, ...earlierAgents, laterAgent]);
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { items: unknown[]; warnings: string[] };
+
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.warnings, [
+    "first-page schedule: 対象エージェントは終了済みまたはアーカイブ済みのため、判断への回答はできません",
+    "later-page schedule: 対象エージェントは終了済みまたはアーカイブ済みのため、判断への回答はできません",
+  ]);
+  assert.deepEqual(
+    harness.agentListCalls.filter((call) => call.includeArchived).map((call) => call.cursor),
+    [undefined, "200"],
+  );
+});
+
+test("bounds historical lookup when every page returns a fresh cursor", async (t) => {
+  await createHome(t, [makeSchedule(makeDecisionOutput("fresh-cursor-loop"))]);
+  let pageNumber = 0;
+  const harness = makeHarness(undefined, [], false, () => {
+    pageNumber += 1;
+    if (pageNumber > 25) throw new Error("historical pagination exceeded the test bound");
+    return { hasMore: true, nextCursor: `fresh-${pageNumber}` };
+  });
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { warnings: string[] };
+  assert.deepEqual(result.warnings, [
+    "巡回報告: 対象エージェントの状態を確認できないため、判断への回答はできません",
+  ]);
+  assert.equal(pageNumber, 25);
+  assert.equal(harness.agentListCalls.filter((call) => call.includeArchived).length, 25);
 });
 
 for (const [caseName, pageInfo] of [
