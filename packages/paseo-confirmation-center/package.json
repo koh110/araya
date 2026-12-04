@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.18.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^26.6.11",
     "@types/react": "~19.2.0",
@@ -29,9 +30,5 @@
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "zod": "^4.4.3"
-  },
-  "dependencies": {
-    "markdown-it": "^15.0.3",
-    "react-native-markdown-display": "^7.0.2"
   }
 }

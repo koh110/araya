@@ -5,6 +5,7 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import { z } from "zod";
 import {
   answerDecisionRpc,
+  answerAgentDecisionRpc,
   answerLegacyReportRpc,
   dismissInboxItemRpc,
   listInboxRpc,
@@ -12,6 +13,7 @@ import {
   type InboxItem,
 } from "../shared/inbox";
 import { parseDecisionManifest, type DecisionRequest } from "../shared/decision-manifest";
+import { answerAgentDecisionRequest, listAgentDecisionRequests, readAgentDecisionRequest } from "./decision-requests";
 
 const scheduleSchema = z.object({
   id: z.string(),
@@ -97,13 +99,30 @@ async function readSchedules(): Promise<{ schedules: Schedule[]; warnings: strin
 }
 
 async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: InboxItem[]; warnings: string[] }> {
-  const [scheduleResult, agentPage] = await Promise.all([
+  const [scheduleResult, agentPage, agentDecisionRequests] = await Promise.all([
     readSchedules(),
     paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } }),
+    listAgentDecisionRequests(),
   ]);
   const agents = new Map(agentPage.entries.map((entry) => [entry.agent.id, entry.agent]));
   const handled = await readHandled();
   const items: InboxItem[] = [];
+
+  for (const request of agentDecisionRequests) {
+    const agent = request.agentId ? agents.get(request.agentId) : undefined;
+    items.push({
+      id: `agent-decision:${request.id}`,
+      kind: "agent-decision",
+      agentId: request.agentId,
+      agentName: agent?.title ?? request.agentName,
+      requestId: request.id,
+      title: request.title,
+      question: request.question,
+      context: request.context,
+      choices: request.choices,
+      createdAt: request.createdAt,
+    });
+  }
 
   for (const entry of agentPage.entries) {
     const agent = entry.agent;
@@ -221,6 +240,14 @@ async function answerDecision(input: AnswerInput, context: PluginHandlerContext)
   return { sent: true };
 }
 
+async function answerAgentDecision(input: { requestId: string; answer: string }): Promise<{ answered: true }> {
+  const answer = input.answer.trim();
+  if (!answer || answer.length > 4000) throw new Error("回答は1〜4000文字で入力してください。");
+  if (!(await readAgentDecisionRequest(input.requestId))) throw new Error("判断依頼が見つかりません。");
+  await answerAgentDecisionRequest(input.requestId, answer);
+  return { answered: true };
+}
+
 async function answerLegacy(input: LegacyAnswerInput, context: PluginHandlerContext): Promise<{ sent: true }> {
   const key = `legacy:${input.scheduleId}:${input.runId}`;
   if ((await readHandled()).has(key)) throw new Error("この報告にはすでに回答済みです。");
@@ -265,6 +292,7 @@ async function respondPermission(input: { agentId: string; permissionId: string;
 export function registerInboxHandlers(server: PluginServerContext): void {
   server.handle(listInboxRpc, (_input, context) => listInbox(context));
   server.handle(answerDecisionRpc, (input, context) => answerDecision(input, context));
+  server.handle(answerAgentDecisionRpc, (input) => answerAgentDecision(input));
   server.handle(answerLegacyReportRpc, (input, context) => answerLegacy(input, context));
   server.handle(dismissInboxItemRpc, (input, context) => dismissInboxItem(input, context));
   server.handle(respondPermissionRpc, (input, context) => respondPermission(input, context));

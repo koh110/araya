@@ -30,6 +30,19 @@ export const decisionItemSchema = z.object({
   allowFreeform: z.boolean(),
 });
 
+export const agentDecisionItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("agent-decision"),
+  agentId: z.string().optional(),
+  agentName: z.string(),
+  requestId: z.string(),
+  title: z.string(),
+  question: z.string(),
+  context: z.string(),
+  choices: z.array(z.object({ id: z.string(), label: z.string(), reply: z.string() })),
+  createdAt: z.string(),
+});
+
 export const legacyItemSchema = z.object({
   id: z.string(),
   kind: z.literal("legacy-report"),
@@ -41,7 +54,7 @@ export const legacyItemSchema = z.object({
   output: z.string(),
 });
 
-export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, legacyItemSchema]);
+export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, agentDecisionItemSchema, legacyItemSchema]);
 
 export const listInboxRpc = defineRpc({
   name: "confirmation-center.list",
@@ -59,6 +72,12 @@ export const answerDecisionRpc = defineRpc({
     answer: z.string(),
   }),
   output: z.object({ sent: z.literal(true) }),
+});
+
+export const answerAgentDecisionRpc = defineRpc({
+  name: "confirmation-center.answer-agent-decision",
+  input: z.object({ requestId: z.string(), answer: z.string() }),
+  output: z.object({ answered: z.literal(true) }),
 });
 
 export const answerLegacyReportRpc = defineRpc({
