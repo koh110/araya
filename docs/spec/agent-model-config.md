@@ -4,7 +4,7 @@
 
 ## 概要
 
-Discord 会話の agent session（main も child も）が使う model と thinking level を、Araya の設定ファイルで指定します。任意で compaction 専用 model も指定できます。指定した model が使えないときは別の model に切り替えず、会話 session を開始しません。
+Araya の agent session（main と child）が使う model と thinking level を、Araya の設定ファイルで指定します。main session は Discord と Paseo frontend の両方から参照・操作されますが、入口ごとに別の session や model を作るのではなく、同じ agent host の main session を使います。設定は入口に依存せず agent host 作成時に適用されます。任意で compaction 専用 model も指定できます。指定した model が使えないときは別の model に切り替えず、agent session を開始しません。
 
 ## 設定ファイル
 
@@ -38,11 +38,11 @@ TUI の `/model` が Pi の `<dataDir>/pi/settings.json` に保存した default
 
 ## model の選び方
 
-- `agent.model` があれば、その provider と model id を Pi の model runtime から検索します。
+- `agent.model` があれば、その provider と model id を Pi の model runtime から検索します。解決した model は agent host の main / child session に適用され、Discord と Paseo frontend で異なる設定にはなりません。
 - `agent.compaction.model` があれば、同じ model runtime と認証から compaction model を解決します。解決に失敗した場合は session を開始しません。
 - `agent.compaction` が無ければ、通常会話 model を compaction にも使います。
 - `agent.model` が無い（config 無い・`agent` 省略）なら、Pi の `SettingsManager` が持つ default provider/model を使います。
-- provider・model id が決まらない、model が Pi の一覧に無い、認証が設定されていない場合は、会話 session を開始せず、理由を channel に伝えます（例: `model が設定されていません。araya pi で /login と /model を実行してください`）。別 model への fallback はしません。
+- provider・model id が決まらない、model が Pi の一覧に無い、認証が設定されていない場合は、agent session を開始せず、利用可能な入口に理由を伝えます（例: `model が設定されていません。araya pi で /login と /model を実行してください`）。別 model への fallback はしません。
 - thinking level は、設定ファイルの値 → Pi の model ごとの設定 → Pi の default → `medium` の順で決め、選ばれた model の対応範囲に丸めます。設定が `off` のときは Pi 側の最小の thinking に写像します。
 - 設定ファイルの model 指定が無いことを `null` として扱い、source は `araya-config`・`pi-settings` のいずれかとして保持します。
 
@@ -50,6 +50,7 @@ TUI の `/model` が Pi の `<dataDir>/pi/settings.json` に保存した default
 
 - `loadConfig(env)` は環境変数と data directory を解決します。`loadConfigFile(configPath)` は設定ファイルを読み、model の値を検証します。
 - `resolveAgentModel(models, configured, piSettings)`（`src/agent/model.ts`）が config の model 指定と Pi の既定から model を決め、使えないときは `{ ok: false, message }` を返します。host は失敗を `araya_agent_model_unavailable` に変えて会話 session を開きません。
+- `createDefaultArayaAgentSession()`（`src/agent/host.ts`）が Discord bot process の agent host 作成時に main / child session 共通の通常会話 model を解決します。Paseo frontend bridge はこの main session を参照し、独自の model 解決はしません。専用 compaction model があれば同じ host 作成時に解決されます。いずれかが利用できない場合、host は `araya_agent_model_unavailable` として session を開きません。
 - `agentModel` は `{ provider, id, thinkingLevel } | null`、`compaction` は `{ model: { provider, id, thinkingLevel } } | null` です。`null` の `agentModel` は設定ファイルに通常会話 model 指定が無いことを表し、`null` の `compaction` は専用 model が未指定であることを表します。
 
 ## 今回の対象外

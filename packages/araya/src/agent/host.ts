@@ -1336,7 +1336,8 @@ export async function openArayaAgentHost(
   }
 }
 
-// bot process から見た既定 session。model 解決は settings ファイル -> Pi の既定の順
+// 入口（Discord / Paseo）を共有する agent host の既定 session。
+// model 解決はここで一度行い、main / child session に同じ設定を適用する。
 export async function createDefaultArayaAgentSession(input: {
   dataDir: string
   env: Readonly<Record<string, string | undefined>>
