@@ -98,6 +98,31 @@ test('config file: 7種類の thinkingLevel をすべて受け付ける', async 
   }
 })
 
+test('config file: compactionModel の thinking level を独立して設定できる', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compactionModel: 'openrouter/moonshotai/kimi-k2.6',
+          compactionThinkingLevel: 'low',
+        },
+      }),
+      'utf8',
+    )
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
+      compactionModel: { provider: 'openrouter', id: 'moonshotai/kimi-k2.6', thinkingLevel: 'low' },
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('config file: symlink の先が通常の file なら読む', async () => {
   const root = await makeTempDir()
   const target = path.join(root, 'real-config.json')
@@ -203,6 +228,33 @@ test('config file: 不正な内容は path と理由を含む message で拒否�
       name: 'compactionModel の provider が無い',
       content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compactionModel: 'model-only' } }),
       reason: /agent\.compactionModel must be/u,
+    },
+    {
+      name: 'compactionThinkingLevel に compactionModel が必要',
+      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compactionThinkingLevel: 'low' } }),
+      reason: /agent\.compactionThinkingLevel requires agent\.compactionModel/u,
+    },
+    {
+      name: 'compactionThinkingLevel が不正',
+      content: JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compactionModel: 'openrouter/moonshotai/kimi-k2.6',
+          compactionThinkingLevel: 'extreme',
+        },
+      }),
+      reason: /agent\.compactionThinkingLevel must be one of/u,
+    },
+    {
+      name: 'compactionThinkingLevel が null',
+      content: JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compactionModel: 'openrouter/moonshotai/kimi-k2.6',
+          compactionThinkingLevel: null,
+        },
+      }),
+      reason: /agent\.compactionThinkingLevel must be one of/u,
     },
     {
       name: '不正な thinkingLevel',

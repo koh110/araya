@@ -720,7 +720,11 @@ export type OpenArayaAgentHostInput = {
   devRoot: string
   models: ModelRuntime
   model: { provider: string; modelId: string; thinkingLevel: ThinkingLevel }
-  compactionModel?: { provider: string; modelId: string }
+  compactionModel?: {
+    provider: string
+    modelId: string
+    thinkingLevel: Exclude<ThinkingLevel, 'off'>
+  }
   redactor: Redactor
   deliverReport: (name: string, text: string, nonce: string) => Promise<void>
   deliverProgress?: (text: string, nonce: string) => Promise<void>
@@ -1360,7 +1364,11 @@ export async function createDefaultArayaAgentSession(input: {
     throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
   }
 
-  let compactionModel: { provider: string; modelId: string } | undefined
+  let compactionModel: {
+    provider: string
+    modelId: string
+    thinkingLevel: Exclude<ThinkingLevel, 'off'>
+  } | undefined
 
   if (agentConfig.compactionModel !== null) {
     const resolvedCompactionModel = resolveAgentModel(runtime, agentConfig.compactionModel, piSettings)
@@ -1372,6 +1380,7 @@ export async function createDefaultArayaAgentSession(input: {
     compactionModel = {
       provider: resolvedCompactionModel.model.provider,
       modelId: resolvedCompactionModel.model.id,
+      thinkingLevel: resolvedCompactionModel.model.thinkingLevel,
     }
   }
 

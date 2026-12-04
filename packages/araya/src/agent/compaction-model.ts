@@ -3,7 +3,10 @@ import type { Context } from "@earendil-works/chord";
 import type { Models } from "@earendil-works/pi-ai";
 import { CompactionTask, hook } from "@earendil-works/pi-durable";
 
+import type { ThinkingLevel } from "../config/model.ts";
+
 const TOOL_RESULT_MAX_CHARS = 2_000;
+type CompactionThinkingLevel = Exclude<ThinkingLevel, "off">;
 
 const SUMMARIZATION_SYSTEM_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
 
@@ -45,6 +48,7 @@ Keep each section concise. Preserve exact file paths, function names, and error 
 type CompactionModelInput = {
   provider: string;
   modelId: string;
+  thinkingLevel: CompactionThinkingLevel;
   maxTokens: number;
   log?: (entry: Record<string, unknown>) => void;
 };
@@ -198,6 +202,7 @@ export async function summarizeWithCompactionModel(input: CompactionSummaryInput
           input.maxTokens,
           model.maxTokens > 0 ? model.maxTokens : input.maxTokens,
         ),
+        reasoning: input.thinkingLevel,
         signal: input.context.abortSignal,
         telemetry: input.context.telemetry,
       },
