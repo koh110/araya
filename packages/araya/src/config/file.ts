@@ -14,7 +14,7 @@ import {
 
 const MAX_CONFIG_FILE_BYTES = 64 * 1024
 const TOP_LEVEL_KEYS = ['agent'] as const
-const AGENT_KEYS = ['model', 'thinkingLevel', 'compactionModel', 'compactionThinkingLevel'] as const
+const AGENT_KEYS = ['model', 'thinkingLevel', 'compaction'] as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -129,7 +129,7 @@ function parseAgentModel(configPath: string, value: unknown) {
   }
 
   if (!('agent' in value)) {
-    return { agentModel: null, compactionModel: null }
+    return { agentModel: null, compaction: null }
   }
 
   const agent = value.agent
@@ -144,31 +144,43 @@ function parseAgentModel(configPath: string, value: unknown) {
     throw invalidConfig(configPath, `unknown key(s) in agent: ${unknownAgentKeys.join(', ')}`)
   }
 
-  if ('compactionThinkingLevel' in agent && !('compactionModel' in agent)) {
-    throw invalidConfig(configPath, 'agent.compactionThinkingLevel requires agent.compactionModel')
-  }
+  let compaction: { model: ConfigModel } | null = null
 
-  let compactionThinkingLevel: ThinkingLevel | null = null
-
-  if ('compactionThinkingLevel' in agent) {
-    if (!isThinkingLevel(agent.compactionThinkingLevel)) {
-      throw invalidConfig(configPath, `agent.compactionThinkingLevel must be ${THINKING_LEVEL_RULE}`)
+  if ('compaction' in agent) {
+    if (!isRecord(agent.compaction)) {
+      throw invalidConfig(configPath, 'agent.compaction must be an object')
     }
 
-    compactionThinkingLevel = agent.compactionThinkingLevel
+    const unknownCompactionKeys = findUnknownKeys(agent.compaction, ['model', 'thinkingLevel'])
+
+    if (unknownCompactionKeys.length > 0) {
+      throw invalidConfig(configPath, `unknown key(s) in agent.compaction: ${unknownCompactionKeys.join(', ')}`)
+    }
+
+    if (!('model' in agent.compaction)) {
+      throw invalidConfig(configPath, 'agent.compaction.model is required')
+    }
+
+    const compactionReference = parseModelReference(agent.compaction.model)
+
+    if (compactionReference === undefined) {
+      throw invalidConfig(configPath, `agent.compaction.model must be ${MODEL_REFERENCE_RULE}`)
+    }
+
+    let compactionThinkingLevel: ThinkingLevel | null = null
+
+    if ('thinkingLevel' in agent.compaction) {
+      if (!isThinkingLevel(agent.compaction.thinkingLevel)) {
+        throw invalidConfig(configPath, `agent.compaction.thinkingLevel must be ${THINKING_LEVEL_RULE}`)
+      }
+
+      compactionThinkingLevel = agent.compaction.thinkingLevel
+    }
+
+    compaction = {
+      model: { ...compactionReference, thinkingLevel: compactionThinkingLevel },
+    }
   }
-
-  const compactionReference = 'compactionModel' in agent
-    ? parseModelReference(agent.compactionModel)
-    : null
-
-  if (compactionReference === undefined) {
-    throw invalidConfig(configPath, `agent.compactionModel must be ${MODEL_REFERENCE_RULE}`)
-  }
-
-  const compactionModel = compactionReference === null
-    ? null
-    : { ...compactionReference, thinkingLevel: compactionThinkingLevel }
 
   if (!('model' in agent)) {
     throw invalidConfig(configPath, 'agent.model is required')
@@ -183,7 +195,7 @@ function parseAgentModel(configPath: string, value: unknown) {
   if (!('thinkingLevel' in agent)) {
     const model: ConfigModel = { ...reference, thinkingLevel: null }
 
-    return { agentModel: model, compactionModel }
+    return { agentModel: model, compaction }
   }
 
   const thinkingLevel = agent.thinkingLevel
@@ -194,7 +206,7 @@ function parseAgentModel(configPath: string, value: unknown) {
 
   const model: ConfigModel = { ...reference, thinkingLevel }
 
-  return { agentModel: model, compactionModel }
+  return { agentModel: model, compaction }
 }
 
 // Araya の設定ファイルを読み、検証する。agent session の開始時に呼ぶ
@@ -202,7 +214,7 @@ export async function loadConfigFile(configPath: string) {
   const text = await readConfigText(configPath)
 
   if (text === undefined) {
-    return { agentModel: null, compactionModel: null }
+    return { agentModel: null, compaction: null }
   }
 
   let parsed: unknown

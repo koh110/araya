@@ -18,7 +18,7 @@ test('config file: path に何も無ければ設定なしとして扱う', async
   const root = await makeTempDir()
 
   try {
-    assert.deepEqual(await loadConfigFile(path.join(root, 'config.json')), { agentModel: null, compactionModel: null })
+    assert.deepEqual(await loadConfigFile(path.join(root, 'config.json')), { agentModel: null, compaction: null })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
@@ -30,7 +30,7 @@ test('config file: 空の object と agent の無い設定は設定なしと同�
 
   try {
     await fs.writeFile(configPath, '{}\n', 'utf8')
-    assert.deepEqual(await loadConfigFile(configPath), { agentModel: null, compactionModel: null })
+    assert.deepEqual(await loadConfigFile(configPath), { agentModel: null, compaction: null })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
@@ -48,7 +48,7 @@ test('config file: agent の model と thinkingLevel を読み、model は最初
     )
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: 'high' },
-      compactionModel: null,
+      compaction: null,
     })
 
     await fs.writeFile(
@@ -58,7 +58,7 @@ test('config file: agent の model と thinkingLevel を読み、model は最初
     )
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'openrouter', id: 'moonshotai/kimi-k2.6', thinkingLevel: null },
-      compactionModel: null,
+      compaction: null,
     })
 
     // 200文字ちょうどの model は受け付ける
@@ -66,7 +66,7 @@ test('config file: agent の model と thinkingLevel を読み、model は最初
     await fs.writeFile(configPath, JSON.stringify({ agent: { model: longModel } }), 'utf8')
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'p', id: 'm'.repeat(198), thinkingLevel: null },
-      compactionModel: null,
+      compaction: null,
     })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
@@ -88,7 +88,7 @@ test('config file: 7種類の thinkingLevel をすべて受け付ける', async 
         await loadConfigFile(configPath),
         {
           agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel },
-          compactionModel: null,
+          compaction: null,
         },
         thinkingLevel,
       )
@@ -98,7 +98,7 @@ test('config file: 7種類の thinkingLevel をすべて受け付ける', async 
   }
 })
 
-test('config file: compactionModel の thinking level を独立して設定できる', async () => {
+test('config file: agent.compaction.thinkingLevel を独立して設定できる', async () => {
   const root = await makeTempDir()
   const configPath = path.join(root, 'config.json')
 
@@ -108,15 +108,19 @@ test('config file: compactionModel の thinking level を独立して設定で�
       JSON.stringify({
         agent: {
           model: 'openai/gpt-5.5',
-          compactionModel: 'openrouter/moonshotai/kimi-k2.6',
-          compactionThinkingLevel: 'low',
+          compaction: {
+            model: 'openrouter/moonshotai/kimi-k2.6',
+            thinkingLevel: 'low',
+          },
         },
       }),
       'utf8',
     )
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
-      compactionModel: { provider: 'openrouter', id: 'moonshotai/kimi-k2.6', thinkingLevel: 'low' },
+      compaction: {
+        model: { provider: 'openrouter', id: 'moonshotai/kimi-k2.6', thinkingLevel: 'low' },
+      },
     })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
@@ -133,7 +137,7 @@ test('config file: symlink の先が通常の file なら読む', async () => {
     await fs.symlink(target, configPath)
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
-      compactionModel: null,
+      compaction: null,
     })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
@@ -225,36 +229,40 @@ test('config file: 不正な内容は path と理由を含む message で拒否�
       reason: /agent\.model must be/u,
     },
     {
-      name: 'compactionModel の provider が無い',
-      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compactionModel: 'model-only' } }),
-      reason: /agent\.compactionModel must be/u,
+      name: 'compaction.model の provider が無い',
+      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compaction: { model: 'model-only' } } }),
+      reason: /agent\.compaction\.model must be/u,
     },
     {
-      name: 'compactionThinkingLevel に compactionModel が必要',
-      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compactionThinkingLevel: 'low' } }),
-      reason: /agent\.compactionThinkingLevel requires agent\.compactionModel/u,
+      name: 'compaction.model が必須',
+      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compaction: { thinkingLevel: 'low' } } }),
+      reason: /agent\.compaction\.model is required/u,
     },
     {
-      name: 'compactionThinkingLevel が不正',
+      name: 'compaction.thinkingLevel が不正',
       content: JSON.stringify({
         agent: {
           model: 'openai/gpt-5.5',
-          compactionModel: 'openrouter/moonshotai/kimi-k2.6',
-          compactionThinkingLevel: 'extreme',
+          compaction: {
+            model: 'openrouter/moonshotai/kimi-k2.6',
+            thinkingLevel: 'extreme',
+          },
         },
       }),
-      reason: /agent\.compactionThinkingLevel must be one of/u,
+      reason: /agent\.compaction\.thinkingLevel must be one of/u,
     },
     {
-      name: 'compactionThinkingLevel が null',
+      name: 'compaction.thinkingLevel が null',
       content: JSON.stringify({
         agent: {
           model: 'openai/gpt-5.5',
-          compactionModel: 'openrouter/moonshotai/kimi-k2.6',
-          compactionThinkingLevel: null,
+          compaction: {
+            model: 'openrouter/moonshotai/kimi-k2.6',
+            thinkingLevel: null,
+          },
         },
       }),
-      reason: /agent\.compactionThinkingLevel must be one of/u,
+      reason: /agent\.compaction\.thinkingLevel must be one of/u,
     },
     {
       name: '不正な thinkingLevel',
@@ -335,7 +343,7 @@ test('config file: 64 KiB を超える file、UTF-8 でない file、directory�
     await fs.writeFile(configPath, `${padded}${' '.repeat(64 * 1024 - padded.length)}`, 'utf8')
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
-      compactionModel: null,
+      compaction: null,
     })
 
     for (const sample of cases) {
