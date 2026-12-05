@@ -1,9 +1,10 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginClientContext, PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { Icon, Markdown, SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Markdown, Modal, SidebarRow, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useState } from "react";
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { LEGACY_REPORT_STATUS_NOTICE, LEGACY_REPORT_STATUS_TITLE } from "./legacy-report-copy";
 import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
 
@@ -13,8 +14,10 @@ function CardMarkdown({ children }: { children: string }) {
 
 function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; busy: boolean; theme: PluginScreenProps["theme"] }) {
   const { control, handleSubmit } = useForm<{ answer: string }>({ defaultValues: { answer: "" } });
+  const [editorOpen, setEditorOpen] = useState(false);
   function submit(data: { answer: string }) {
     onSend(data.answer);
+    setEditorOpen(false);
   }
   return (
     <View style={{ gap: 8, marginTop: 12 }}>
@@ -23,21 +26,30 @@ function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; 
         name="answer"
         rules={{ required: true, maxLength: 4000 }}
         render={({ field }) => (
-          <TextInput
-            accessibilityLabel="回答内容"
-            placeholder="回答を入力して、同じエージェントへ送信"
-            placeholderTextColor={theme.colors.foregroundMuted}
-            multiline
-            numberOfLines={4}
-            value={field.value}
-            onChangeText={field.onChange}
-            style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, minHeight: 88, textAlignVertical: "top" }}
-          />
+          <>
+            <Pressable accessibilityRole="button" accessibilityLabel="回答を入力" disabled={busy} onPress={() => setEditorOpen(true)} style={{ minHeight: 48, justifyContent: "center", borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, backgroundColor: theme.colors.surface1 }}>
+              <Text numberOfLines={3} style={{ color: field.value ? theme.colors.foreground : theme.colors.foregroundMuted }}>{field.value || "回答を入力して、同じエージェントへ送信"}</Text>
+            </Pressable>
+            <Modal title="回答を入力" open={editorOpen} onOpenChange={setEditorOpen}>
+              <Modal.Content>
+                <PaseoTextInput
+                  accessibilityLabel="回答内容"
+                  placeholder="回答を入力して、同じエージェントへ送信"
+                  placeholderTextColor={theme.colors.foregroundMuted}
+                  multiline
+                  numberOfLines={6}
+                  value={field.value}
+                  onChangeText={field.onChange}
+                  style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, minHeight: 132, textAlignVertical: "top" }}
+                />
+                <Pressable accessibilityRole="button" disabled={busy} onPress={handleSubmit(submit)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
+                  <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
+                </Pressable>
+              </Modal.Content>
+            </Modal>
+          </>
         )}
       />
-      <Pressable accessibilityRole="button" disabled={busy} onPress={handleSubmit(submit)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
-        <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
-      </Pressable>
     </View>
   );
 }
@@ -92,6 +104,7 @@ function splitQuestionAnswer(answer: string, options: QuestionOption[]): { selec
 
 function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { questions: PermissionQuestion[]; theme: PluginScreenProps["theme"]; busy: boolean; onSubmit: (updatedInput: Record<string, unknown>) => void }) {
   const { control, handleSubmit } = useForm<{ answers: string[] }>({ defaultValues: { answers: questions.map(() => "") } });
+  const [permissionEditor, setPermissionEditor] = useState<{ title: string; value: string; onChange: (value: string) => void; placeholder: string } | null>(null);
   function submit(data: { answers: string[] }) {
     const answers = Object.fromEntries(questions.map((question, index) => [question.header, data.answers[index] ?? ""]));
     onSubmit({ answers });
@@ -133,14 +146,9 @@ function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { question
                     );
                   })}
                   {question.allowOther ? (
-                    <TextInput
-                      accessibilityLabel={`${question.header} の自由入力`}
-                      placeholder={question.placeholder}
-                      placeholderTextColor={theme.colors.foregroundMuted}
-                      value={field.value}
-                      onChangeText={field.onChange}
-                      style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 10 }}
-                    />
+                    <Pressable accessibilityRole="button" accessibilityLabel={`${question.header} の自由入力`} disabled={busy} onPress={() => setPermissionEditor({ title: question.header, value: field.value, onChange: field.onChange, placeholder: question.placeholder })} style={{ minHeight: 44, justifyContent: "center", borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 10, backgroundColor: theme.colors.surface1 }}>
+                      <Text style={{ color: field.value ? theme.colors.foreground : theme.colors.foregroundMuted }}>{field.value || question.placeholder}</Text>
+                    </Pressable>
                   ) : null}
                   {fieldState.error ? <Text style={{ color: theme.colors.statusDanger }}>回答を入力してください。</Text> : null}
                 </View>
@@ -152,6 +160,27 @@ function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { question
       <Pressable accessibilityRole="button" disabled={busy} onPress={handleSubmit(submit)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
         <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
       </Pressable>
+      <Modal title={permissionEditor?.title ?? "回答を入力"} open={permissionEditor !== null} onOpenChange={(open) => { if (!open) setPermissionEditor(null); }}>
+        <Modal.Content>
+          {permissionEditor ? (
+            <PaseoTextInput
+              accessibilityLabel={`${permissionEditor.title} の自由入力`}
+              placeholder={permissionEditor.placeholder}
+              placeholderTextColor={theme.colors.foregroundMuted}
+              multiline
+              value={permissionEditor.value}
+              onChangeText={(value) => {
+                permissionEditor.onChange(value);
+                setPermissionEditor({ ...permissionEditor, value });
+              }}
+              style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, minHeight: 112, textAlignVertical: "top" }}
+            />
+          ) : null}
+          <Pressable accessibilityRole="button" onPress={() => setPermissionEditor(null)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
+            <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>入力を反映</Text>
+          </Pressable>
+        </Modal.Content>
+      </Modal>
     </View>
   );
 }
