@@ -3,7 +3,7 @@ import type { PluginClientContext, PluginScreenProps, PluginSidebarItemProps } f
 import { Icon, Markdown, SidebarRow, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
 
 function CardMarkdown({ children }: { children: string }) {
@@ -306,7 +306,8 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
   const reports = items.filter((item): item is Extract<InboxItem, { kind: "legacy-report" }> => item.kind === "legacy-report");
   const textColor = theme.colors.foreground;
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: 14 }}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: 14 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
         <View style={{ flex: 1 }}>
           <Text style={{ color: textColor, fontSize: 24, fontWeight: "700" }}>確認センター</Text>
@@ -337,7 +338,8 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       {reports.map((item) => {
         return <LegacyReportCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending || dismissMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
       })}
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
