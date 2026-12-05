@@ -475,10 +475,10 @@ export type DiscordChatHandler = {
   // slash command（/araya ... / /hoot ...）を queue の外で処理する。会話の実行中でも効く
   handleCommand(request: DiscordCommandRequest, reply: DiscordCommandReply): Promise<void>
   // CLI の control request を slash command と同じ kernel で処理し、reply text を返す（Discord へは送らない）
-  runControl(request: DiscordCommandRequest): Promise<string>
+  runControl(request: DiscordCommandRequest, expectedConversationId?: number): Promise<string>
   inject(injection: DiscordChatInjection, reply: DiscordChatReply): Promise<string>
   submitExternal(
-    input: { content: string; requestId: string },
+    input: { content: string; requestId: string; conversationId?: number },
     onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
     onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
   ): Promise<string>
@@ -687,9 +687,29 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
   // slash command は queue の外で処理する（会話の実行中・待ちでも常に効く制御系）。
   // send だけ差し替え可能にして、Discord の ephemeral reply と CLI の control request で同じ kernel を通す
-  async function runCommand(request: DiscordCommandRequest, send: (text: string) => Promise<void>) {
+  async function runCommand(
+    request: DiscordCommandRequest,
+    send: (text: string) => Promise<void>,
+    expectedConversationId?: number,
+  ) {
     const cancelledCount = { value: 0 }
+    const session = deps.session
     const description = sessionDescription()
+    if (
+      expectedConversationId !== undefined &&
+      description?.conversationId !== expectedConversationId
+    ) {
+      throw new Error('conversation_identity_changed')
+    }
+
+    const assertConversationIdentity = () => {
+      if (
+        expectedConversationId !== undefined &&
+        session?.describe?.().conversationId !== expectedConversationId
+      ) {
+        throw new Error('conversation_identity_changed')
+      }
+    }
 
     await control.handle(request, {
       conversationId: description?.conversationId ?? null,
@@ -721,20 +741,22 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         return cancelled
       },
       stopSession: async () => {
-        if (deps.session === null) {
+        if (session === null) {
           return '会話 session が開いていないので、中止を要求できませんでした'
         }
 
-        await deps.session.stop?.()
+        assertConversationIdentity()
+        await session.stop?.()
 
         return '実行中・実行待ちの作業があれば中止を要求しました'
       },
       resetSession: async (requestId) => {
-        if (deps.session === null) {
+        if (session === null) {
           return '会話 session が開いていないので、リセットできませんでした'
         }
 
-        await deps.session.reset(requestId)
+        assertConversationIdentity()
+        await session.reset(requestId)
 
         return 'この channel の会話をリセットしました'
       },
@@ -805,12 +827,19 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     },
     // CLI の `araya status・stop・reset`（src/infrastructure/control-bus.ts の request）を slash command と
     // 同じ operation で走らせる。Discord へは送らず、ephemeral reply と同じ規則で redact した text を返す
-    runControl: async (request: DiscordCommandRequest) => {
+    runControl: async (request: DiscordCommandRequest, expectedConversationId?: number) => {
       const chunks: string[] = []
       // slash command と同じで queue を通さない（会話の実行中でも止める／リセットできる）
-      const operation = runCommand(request, async (text) => {
-        chunks.push(deps.redactor.redact(text))
-      }).catch((error: unknown) => {
+      const operation = runCommand(
+        request,
+        async (text) => {
+          chunks.push(deps.redactor.redact(text))
+        },
+        expectedConversationId,
+      ).catch((error: unknown) => {
+        if (error instanceof Error && error.message === 'conversation_identity_changed') {
+          throw error
+        }
         deps.log({ type: 'discord_control_failed', message: errorName(error) })
 
         return chunks.push(
@@ -930,7 +959,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     // Paseo からの input も Discord message / HOOT injection と同じ FIFO を通す。
     // durable receipt callback は pi-durable の root.submit が受理を確定した後に呼ばれる。
     submitExternal: (
-      input: { content: string; requestId: string },
+      input: { content: string; requestId: string; conversationId?: number },
       onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
       onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
     ) => {
@@ -951,6 +980,12 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
         if (item.cancelled || !accepting || deps.session === null) {
           throw new Error('conversation_input_unavailable')
+        }
+        if (
+          input.conversationId !== undefined &&
+          deps.session.describe?.().conversationId !== input.conversationId
+        ) {
+          throw new Error('conversation_identity_changed')
         }
 
         const requestContent = deps.redactor.redact(input.content.trim())

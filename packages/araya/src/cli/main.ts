@@ -1,7 +1,9 @@
 import os from 'node:os'
 
 import { parseCliArguments } from './arguments.ts'
+import { runAcpAgent } from './acp.ts'
 import { loadConfig, loadPiSdk, withPiEnvironment } from '../config/environment.ts'
+import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
 import { runHootCommand } from './hoot-commands.ts'
 import { CLI_CONTROL_SUBCOMMANDS, runControlCommand } from './control-commands.ts'
 import {
@@ -29,6 +31,10 @@ function printHelp() {
 
   araya pi [arguments...]
     Pi に指定した引数を渡して起動する。
+
+  araya acp
+    ACP stdio agent として稼働中の Araya main conversation に接続する。
+    ARAYA_FRONTEND_BRIDGE_ENABLED=1 で Discord bot が稼働している必要がある。
 
   araya --help
     このヘルプを表示する。
@@ -201,6 +207,16 @@ export async function runCli(
 
   if (args[0] === 'pi') {
     await startPi(args.slice(1), loadConfig(env).piAgentDir)
+    return
+  }
+
+  if (args[0] === 'acp') {
+    if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
+      printHelp()
+      return
+    }
+    const config = loadConfig(env)
+    await runAcpAgent(frontendBridgeSocketPath(config.dataDir))
     return
   }
 

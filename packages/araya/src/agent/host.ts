@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { Context } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
-import type { ThinkingLevel } from '@earendil-works/pi-ai'
+import type { Message, ThinkingLevel } from '@earendil-works/pi-ai'
 import { obj, opt, str, int } from '@earendil-works/pi-schema'
 import {
   configure,
@@ -480,7 +480,41 @@ const CONVERSATION_READ_SCAN_LIMIT = 80
 // 直近 100 entry で text を持つ user/assistant は 1 件、400 entry で 19 件という実測）。10 item を
 // 満たせるよう scan 範囲を広げる（400 entry の record 合計は実測 1.35MB）。
 const TRANSCRIPT_HISTORY_SCAN_LIMIT = 400
-const TRANSCRIPT_CURSOR_PATTERN = /^(\d+):(-1|\d+)$/u
+const TRANSCRIPT_TOOL_INPUT_MAX_CHARS = 2_000
+const TRANSCRIPT_TOOL_OUTPUT_MAX_CHARS = 4_000
+const TRANSCRIPT_TOOL_NAME_MAX_CHARS = 128
+const TRANSCRIPT_HISTORY_TOOL_CALLS_PER_ITEM = 16
+const TRANSCRIPT_HISTORY_CHUNK_BYTES = 512 * 1024
+const TRANSCRIPT_CURSOR_PATTERN = /^(\d+):(-1|\d+)(?::(\d+))?(?::t:(\d+))?$/u
+
+function textChunkEnd(value: string, start: number, maxBytes: number) {
+  let end = start
+  let bytes = 0
+  for (const character of value.slice(start)) {
+    const characterBytes = Buffer.byteLength(JSON.stringify(character) ?? '', 'utf8') - 2
+    if (bytes > 0 && bytes + characterBytes > maxBytes) break
+    bytes += characterBytes
+    end += character.length
+  }
+  return end
+}
+
+function redactTranscriptValue(value: unknown, redactor: Redactor): unknown {
+  if (typeof value === 'string') return redactor.redact(value)
+  if (typeof value === 'number') {
+    const redacted = redactor.redact(String(value))
+    return redacted === String(value) ? value : redacted
+  }
+  if (Array.isArray(value)) return value.map((item) => redactTranscriptValue(item, redactor))
+  if (typeof value !== 'object' || value === null) return value
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      redactor.redact(key),
+      redactTranscriptValue(item, redactor),
+    ]),
+  )
+}
 
 // 判断 run 1 回の tool 使用量。hootDecide が run ごとに作り替え、結果を HootRun に残す
 export type ConversationReadBudget = {
@@ -742,6 +776,18 @@ export type ArayaAgentTranscriptItem = {
   entryId: number
   role: 'user' | 'assistant'
   text: string
+  messageId?: string
+  textOffset?: number
+  textComplete?: boolean
+  toolCalls?: ArayaAgentToolTranscriptItem[]
+}
+
+export type ArayaAgentToolTranscriptItem = {
+  id: string
+  name: string
+  input: Record<string, unknown>
+  output: string | null
+  isError: boolean
 }
 
 export type ArayaAgentHistory = {
@@ -763,7 +809,12 @@ export type ArayaAgentSession = {
   // control command の status 表示用。main conversation と live progress
   describe(): { conversationId: number | null; progress?: ProgressSnapshot }
   // redacted な durable transcript を entry/message cursor から再生する。古い session fake は未対応でもよい
-  history?(input: { cursor: string | null; limit: number }): Promise<ArayaAgentHistory>
+  history?(input: {
+    cursor: string | null
+    limit: number
+    includeTools?: boolean
+    chunkLargeItems?: boolean
+  }): Promise<ArayaAgentHistory>
   // Bridge 再起動後に requestId から durable submission を照会する
   submissionStatus?(requestId: string): Promise<ArayaAgentSubmissionStatus>
   // HOOT 判断 run を 1 回走らせる。main 会話とは別の、tool を持たない専用の会話を使う
@@ -1120,46 +1171,126 @@ export async function openArayaAgentHost(
           result: input.redactor.redact(assistantText),
         }
       },
-      history: async ({ cursor, limit }) => {
+      history: async ({ cursor, limit, includeTools = false, chunkLargeItems = false }) => {
         const latest = cursor === 'latest'
+        if (latest && (includeTools || chunkLargeItems)) {
+          throw new Error('araya_transcript_latest_options_unsupported')
+        }
         let cursorEntryId: number | undefined
         let cursorMessageIndex = -1
+        let cursorTextOffset: number | undefined
+        let cursorToolCallOffset: number | undefined
 
         if (cursor !== null && !latest) {
           const match = TRANSCRIPT_CURSOR_PATTERN.exec(cursor)
           const entryId = Number(match?.[1])
           const messageIndex = Number(match?.[2])
+          const textOffset = match?.[3] === undefined ? undefined : Number(match[3])
+          const toolCallOffset = match?.[4] === undefined ? undefined : Number(match[4])
 
           if (
             match === null ||
             !Number.isSafeInteger(entryId) ||
             entryId < 0 ||
             !Number.isSafeInteger(messageIndex) ||
-            messageIndex < -1
+            messageIndex < -1 ||
+            (textOffset !== undefined && (!Number.isSafeInteger(textOffset) || textOffset < 0)) ||
+            (toolCallOffset !== undefined &&
+              (textOffset === undefined ||
+                !Number.isSafeInteger(toolCallOffset) ||
+                toolCallOffset < 0))
           ) {
             throw new Error('araya_transcript_cursor_invalid')
           }
 
           cursorEntryId = entryId
           cursorMessageIndex = messageIndex
+          cursorTextOffset = textOffset
+          cursorToolCallOffset = toolCallOffset
         }
 
         const normalizedLimit = Math.max(1, Math.min(50, Math.floor(limit)))
+        const entryQuery = {
+          order: latest ? ('descending' as const) : ('ascending' as const),
+          ...(cursorEntryId === undefined
+            ? {}
+            : latest
+              ? { maxEntryId: cursorEntryId as EntryId }
+              : { minEntryId: cursorEntryId as EntryId }),
+        }
         const page = await root.entries(
-          {
-            order: latest ? 'descending' : 'ascending',
-            ...(cursorEntryId === undefined
-              ? {}
-              : latest
-                ? { maxEntryId: cursorEntryId as EntryId }
-                : { minEntryId: cursorEntryId as EntryId }),
-          },
+          entryQuery,
           TRANSCRIPT_HISTORY_SCAN_LIMIT + 1,
           undefined,
           input.context,
         )
         const entries = page.items.slice(0, TRANSCRIPT_HISTORY_SCAN_LIMIT)
         const items: ArayaAgentTranscriptItem[] = []
+        const toolResults = new Map<string, Extract<Message, { role: 'toolResult' }>>()
+        if (includeTools) {
+          const pendingToolCalls = new Map<string, string[]>()
+          const targetToolCallKeys = new Set<string>()
+          for (const entry of entries) {
+            for (const [messageIndex, message] of (entry.model ?? []).entries()) {
+              if (message.role !== 'assistant') continue
+              for (const [blockIndex, block] of message.content.entries()) {
+                if (block.type === 'toolCall') {
+                  targetToolCallKeys.add(`${entry.id}:${messageIndex}:${blockIndex}`)
+                }
+              }
+            }
+          }
+
+          const unresolvedTargetToolCalls = new Set(targetToolCallKeys)
+          const scanToolEntries = (toolEntries: typeof page.items) => {
+            for (const entry of [...toolEntries].sort(
+              (left, right) => Number(left.id) - Number(right.id),
+            )) {
+              for (const [messageIndex, message] of (entry.model ?? []).entries()) {
+                if (message.role === 'user') {
+                  for (const calls of pendingToolCalls.values()) {
+                    for (const key of calls) unresolvedTargetToolCalls.delete(key)
+                  }
+                  pendingToolCalls.clear()
+                } else if (message.role === 'assistant') {
+                  for (const [blockIndex, block] of message.content.entries()) {
+                    if (block.type !== 'toolCall') continue
+                    const key = `${entry.id}:${messageIndex}:${blockIndex}`
+                    const calls = pendingToolCalls.get(block.id) ?? []
+                    calls.push(key)
+                    pendingToolCalls.set(block.id, calls)
+                  }
+                } else if (message.role === 'toolResult') {
+                  const calls = pendingToolCalls.get(message.toolCallId)
+                  const key = calls?.shift()
+                  if (key !== undefined) {
+                    toolResults.set(key, message)
+                    unresolvedTargetToolCalls.delete(key)
+                  }
+                }
+              }
+            }
+          }
+
+          scanToolEntries(page.items)
+          let scanCursor = latest ? undefined : page.next
+          const seenScanCursors = new Set<string>()
+          while (scanCursor !== undefined && unresolvedTargetToolCalls.size > 0) {
+            const cursorKey = JSON.stringify(scanCursor) ?? String(scanCursor)
+            if (seenScanCursors.has(cursorKey)) {
+              throw new Error('araya_transcript_tool_result_cursor_invalid')
+            }
+            seenScanCursors.add(cursorKey)
+            const nextPage = await root.entries(
+              entryQuery,
+              TRANSCRIPT_HISTORY_SCAN_LIMIT,
+              scanCursor,
+              input.context,
+            )
+            scanToolEntries(nextPage.items)
+            scanCursor = nextPage.next
+          }
+        }
         let nextCursor = latest ? null : cursor
         let hasMore = page.items.length > entries.length
 
@@ -1183,7 +1314,8 @@ export async function openArayaAgentHost(
               !latest &&
               cursorEntryId !== undefined &&
               entry.id === cursorEntryId &&
-              index <= cursorMessageIndex
+              (index < cursorMessageIndex ||
+                (index === cursorMessageIndex && cursorTextOffset === undefined))
             ) {
               continue
             }
@@ -1212,21 +1344,166 @@ export async function openArayaAgentHost(
                     .join('\n')
             const trimmed = text.trim()
 
-            if (trimmed === '') {
+            if (
+              trimmed === '' &&
+              (message.role !== 'assistant' || (!includeTools && !chunkLargeItems))
+            ) {
               continue
             }
 
-            items.push({
-              id: `${entry.id}:${index}`,
-              entryId: entry.id,
-              role: message.role,
-              text: input.redactor.redact(trimmed),
-            })
+            const toolCalls =
+              includeTools && message.role === 'assistant'
+                ? message.content.flatMap((block, blockIndex) => {
+                    if (block.type !== 'toolCall') return []
+                    const serializedInput =
+                      JSON.stringify(redactTranscriptValue(block.arguments, input.redactor)) ??
+                      'null'
+                    let safeInput: Record<string, unknown>
+                    try {
+                      const parsed: unknown = JSON.parse(
+                        serializedInput.slice(0, TRANSCRIPT_TOOL_INPUT_MAX_CHARS),
+                      )
+                      safeInput =
+                        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+                          ? (parsed as Record<string, unknown>)
+                          : {
+                              redactedInput: serializedInput.slice(
+                                0,
+                                TRANSCRIPT_TOOL_INPUT_MAX_CHARS,
+                              ),
+                              truncated: true,
+                            }
+                    } catch {
+                      safeInput = {
+                        redactedInput: serializedInput.slice(0, TRANSCRIPT_TOOL_INPUT_MAX_CHARS),
+                        truncated: serializedInput.length > TRANSCRIPT_TOOL_INPUT_MAX_CHARS,
+                      }
+                    }
+                    const result = toolResults.get(`${entry.id}:${index}:${blockIndex}`)
+                    const output =
+                      result === undefined
+                        ? null
+                        : input.redactor
+                            .redact(
+                              result.content
+                                .flatMap((part) => {
+                                  return part.type === 'text' ? [part.text] : []
+                                })
+                                .join('\n'),
+                            )
+                            .slice(0, TRANSCRIPT_TOOL_OUTPUT_MAX_CHARS)
+                    return [
+                      {
+                        id: `araya-${entry.id}-${index}-${blockIndex}`,
+                        name: input.redactor
+                          .redact(block.name)
+                          .slice(0, TRANSCRIPT_TOOL_NAME_MAX_CHARS),
+                        input: safeInput,
+                        output,
+                        isError: result?.isError ?? false,
+                      },
+                    ]
+                  })
+                : []
 
-            if (items.length >= normalizedLimit) {
-              hasMore = true
-              break
+            const safeText = input.redactor.redact(trimmed === '' ? text : trimmed)
+            const textOffset =
+              !latest && entry.id === cursorEntryId && index === cursorMessageIndex
+                ? (cursorTextOffset ?? 0)
+                : 0
+            const currentToolCallOffset =
+              !latest && entry.id === cursorEntryId && index === cursorMessageIndex
+                ? cursorToolCallOffset
+                : undefined
+            const firstToolCallOffset =
+              currentToolCallOffset ?? (textOffset > 0 ? TRANSCRIPT_HISTORY_TOOL_CALLS_PER_ITEM : 0)
+            const initialToolCalls =
+              currentToolCallOffset !== undefined
+                ? toolCalls.slice(
+                    currentToolCallOffset,
+                    currentToolCallOffset + TRANSCRIPT_HISTORY_TOOL_CALLS_PER_ITEM,
+                  )
+                : textOffset === 0
+                  ? toolCalls.slice(0, TRANSCRIPT_HISTORY_TOOL_CALLS_PER_ITEM)
+                  : []
+            const chunked =
+              chunkLargeItems &&
+              !latest &&
+              (Buffer.byteLength(safeText, 'utf8') > TRANSCRIPT_HISTORY_CHUNK_BYTES ||
+                textChunkEnd(safeText, 0, TRANSCRIPT_HISTORY_CHUNK_BYTES) < safeText.length)
+            let offset = textOffset
+            for (;;) {
+              const end = chunked
+                ? textChunkEnd(safeText, offset, TRANSCRIPT_HISTORY_CHUNK_BYTES)
+                : safeText.length
+              const text = safeText.slice(offset, end)
+              const nextTextOffset = chunked && end < safeText.length ? end : undefined
+              items.push({
+                id: `${entry.id}:${index}`,
+                entryId: entry.id,
+                role: message.role,
+                text,
+                ...(chunked
+                  ? {
+                      messageId: `${entry.id}:${index}`,
+                      textOffset: offset,
+                      textComplete: nextTextOffset === undefined,
+                    }
+                  : {}),
+                ...(offset === textOffset && initialToolCalls.length > 0
+                  ? { toolCalls: initialToolCalls }
+                  : {}),
+              })
+              if (latest) {
+                if (nextCursor === null) nextCursor = `${entry.id}:${index}`
+              } else {
+                const nextToolCallOffset = firstToolCallOffset + initialToolCalls.length
+                nextCursor =
+                  nextTextOffset !== undefined
+                    ? `${entry.id}:${index}:${nextTextOffset}`
+                    : nextToolCallOffset < toolCalls.length
+                      ? `${entry.id}:${index}:${safeText.length}:t:${nextToolCallOffset}`
+                      : `${entry.id}:${index}`
+              }
+              offset = end
+              if (items.length >= normalizedLimit) {
+                hasMore = true
+                break
+              }
+              if (nextTextOffset === undefined) break
             }
+
+            if (offset >= safeText.length) {
+              let toolCallOffset = firstToolCallOffset + initialToolCalls.length
+              while (toolCallOffset < toolCalls.length && items.length < normalizedLimit) {
+                const pageToolCalls = toolCalls.slice(
+                  toolCallOffset,
+                  toolCallOffset + TRANSCRIPT_HISTORY_TOOL_CALLS_PER_ITEM,
+                )
+                toolCallOffset += pageToolCalls.length
+                items.push({
+                  id: `${entry.id}:${index}`,
+                  entryId: entry.id,
+                  role: message.role,
+                  text: '',
+                  ...(chunked
+                    ? {
+                        messageId: `${entry.id}:${index}`,
+                        textOffset: safeText.length,
+                        textComplete: true,
+                      }
+                    : {}),
+                  toolCalls: pageToolCalls,
+                })
+                nextCursor =
+                  toolCallOffset < toolCalls.length
+                    ? `${entry.id}:${index}:${safeText.length}:t:${toolCallOffset}`
+                    : `${entry.id}:${index}`
+                if (items.length >= normalizedLimit) hasMore = true
+              }
+            }
+
+            if (items.length >= normalizedLimit) break
           }
 
           if (items.length >= normalizedLimit) {
@@ -1340,17 +1617,25 @@ export async function createDefaultArayaAgentSession(input: {
     throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
   }
 
-  let compaction: {
-    provider: string
-    modelId: string
-    thinkingLevel: Exclude<ThinkingLevel, 'off'>
-  } | undefined
+  let compaction:
+    | {
+        provider: string
+        modelId: string
+        thinkingLevel: Exclude<ThinkingLevel, 'off'>
+      }
+    | undefined
 
   if (agentConfig.compaction !== null) {
-    const resolvedCompactionModel = resolveAgentModel(runtime, agentConfig.compaction.model, piSettings)
+    const resolvedCompactionModel = resolveAgentModel(
+      runtime,
+      agentConfig.compaction.model,
+      piSettings,
+    )
 
     if (!resolvedCompactionModel.ok) {
-      throw new Error(`araya_agent_model_unavailable: compaction model: ${resolvedCompactionModel.message}`)
+      throw new Error(
+        `araya_agent_model_unavailable: compaction model: ${resolvedCompactionModel.message}`,
+      )
     }
 
     compaction = {

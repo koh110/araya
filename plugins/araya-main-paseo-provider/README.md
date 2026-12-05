@@ -27,6 +27,34 @@ Paseo のチャットUIを、別Harnessを起動せず Araya の既存 `araya:ma
 
 Provider は設定済みの場合だけ有効化されます (`requiresConfiguration: true`)。設定変更は `paseo reload` で反映してください。
 
+## ACP 接続（標準providerを使う場合）
+
+Araya は `araya acp` で ACP v1 の stdio agent として起動できます。Paseo の ACP provider はこの command を起動し、Araya は Bridge 経由で稼働中の `araya:main` に attach します。ACP の `session/new` で別の Pi conversation は作りません。
+
+```json
+{
+  "agents": {
+    "providers": {
+      "araya-main-acp": {
+        "extends": "acp",
+        "label": "Araya main (ACP)",
+        "command": ["araya", "acp"]
+      }
+    }
+  }
+}
+```
+
+Paseo daemon の `PATH` から `araya` が解決できること、Araya bot が `ARAYA_FRONTEND_BRIDGE_ENABLED=1` で稼働していることが必要です。ACP provider の session update buffering を使うため、Paseo 0.18.2 以降を使用してください。`paseo reload` 後、新しいagentを `Araya main (ACP)` providerで作成してください。ACP agent は履歴を10 itemずつページングして再生し、Pi の tool call/result を標準 `session/update` tool event として表示します。session 作成後は idle 中も10秒間隔でBridge履歴の新規item・実行中tool callを再確認します。ACP prompt は `resource_link` のテキスト展開後で最大6 KiBです。tool input はredaction後に最大2,000文字、tool output は最大4,000文字へ切り詰め、tool result はテキスト部分のみ表示します。
+
+Bridge応答上限を超える大きな履歴本文は、最大512 KiBの断片に分けて同じ ACP message として順に再生します。`session/load` は進行中のidle同期を中断してから全履歴を直列に再生します。submit と wait は attach 時に確認した conversation ID に固定され、会話が切り替わった場合は別会話へ送信・通知せず失敗します。
+
+Araya が既定以外の data directory を使う場合、Paseo daemon とそこから起動する `araya acp` process に、Araya bot と同じ `ARAYA_DATA_DIR` を継承させてください。環境変数が一致しないと `araya acp` が別の Bridge socket を探し、既存 main session に接続できません。ACP agent は `resource_link` を名前・URI・説明等のテキスト情報として会話へ渡しますが、リンク先の取得は行いません。image と embedded resource には対応しません。
+
+ACP の `session/cancel` は Paseo 側の待機を中断しますが、共有中の Araya main turn は停止しません。共有conversation全体を止める場合は、影響を確認したうえで `/araya stop` を明示的に実行してください。
+
+ACP provider は標準 text prompt と `/araya`・`/hoot` control command を扱います。既存のProvider pluginが持つ HOOT 専用timeline cardなどProvider固有UIが必要な場合は **Araya Main** providerを引き続き使ってください。両方とも同じmain conversationに接続し、新しいAraya sessionは作りません。
+
 ## インストール
 
 ```sh

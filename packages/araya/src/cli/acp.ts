@@ -1,0 +1,910 @@
+import { createHash, randomUUID, type Hash } from 'node:crypto'
+import { createConnection } from 'node:net'
+import { Readable, Writable } from 'node:stream'
+
+import { agent, ndJsonStream } from '@agentclientprotocol/sdk'
+
+const MAX_REQUEST_FRAME_BYTES = 16 * 1024
+const MAX_RESPONSE_FRAME_BYTES = 2 * 1024 * 1024
+const MAX_HISTORY_PAGE_ITEMS = 10
+const ACP_HISTORY_POLL_INTERVAL_MS = 10_000
+const MAX_PROMPT_BYTES = 6 * 1024
+const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
+const BRIDGE_PROTOCOL_VERSION = 1
+const ARAYA_SESSION_ID = 'araya:main'
+
+type BridgeResponse = {
+  version: number
+  id: string | null
+  ok: boolean
+  result?: Record<string, unknown>
+  error?: { code?: unknown }
+}
+
+type BridgeRequest = Record<string, unknown> & { op: string }
+
+class AcpBridgeError extends Error {
+  readonly code: string
+
+  constructor(code: string) {
+    super(code)
+    this.code = code
+  }
+}
+
+async function requestBridge(
+  socketPath: string,
+  body: BridgeRequest,
+  timeoutMs = 15_000,
+  signal?: AbortSignal,
+) {
+  const id = randomUUID()
+  const frame = Buffer.from(
+    `${JSON.stringify({ version: BRIDGE_PROTOCOL_VERSION, id, ...body })}\n`,
+  )
+  if (frame.byteLength > MAX_REQUEST_FRAME_BYTES)
+    throw new AcpBridgeError('bridge_request_too_large')
+
+  return await new Promise<BridgeResponse>((resolve, reject) => {
+    const socket = createConnection(socketPath)
+    let response = Buffer.alloc(0)
+    let settled = false
+    const timer = setTimeout(() => fail(new AcpBridgeError('bridge_timeout')), timeoutMs)
+    const onAbort = () => fail(new AcpBridgeError('bridge_request_cancelled'))
+
+    function cleanup() {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      socket.destroy()
+    }
+    function fail(error: Error) {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+
+    if (signal?.aborted) {
+      onAbort()
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    socket.once('connect', () => socket.write(frame))
+    socket.on('data', (chunk: Buffer) => {
+      response = Buffer.concat([response, chunk])
+      if (response.byteLength > MAX_RESPONSE_FRAME_BYTES) {
+        fail(new AcpBridgeError('bridge_response_too_large'))
+        return
+      }
+      const newline = response.indexOf(0x0a)
+      if (newline < 0) return
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(response.subarray(0, newline).toString('utf8'))
+      } catch {
+        fail(new AcpBridgeError('bridge_response_invalid'))
+        return
+      }
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        (parsed as BridgeResponse).id !== id ||
+        typeof (parsed as BridgeResponse).ok !== 'boolean'
+      ) {
+        fail(new AcpBridgeError('bridge_response_invalid'))
+        return
+      }
+      const result = parsed as BridgeResponse
+      if (!result.ok) {
+        const code =
+          typeof result.error?.code === 'string' ? result.error.code : 'bridge_request_failed'
+        fail(new AcpBridgeError(code))
+        return
+      }
+      settled = true
+      cleanup()
+      resolve(result)
+    })
+    socket.once('end', () => fail(new AcpBridgeError('bridge_connection_closed')))
+    socket.once('error', () => fail(new AcpBridgeError('bridge_unavailable')))
+  })
+}
+
+function resultOf(response: BridgeResponse) {
+  if (response.result === undefined) throw new AcpBridgeError('bridge_response_invalid')
+  return response.result
+}
+
+function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new AcpBridgeError('bridge_request_cancelled'))
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup()
+      reject(new AcpBridgeError('bridge_request_cancelled'))
+    }
+    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    signal.addEventListener('abort', onAbort, { once: true })
+    void promise.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
+  })
+}
+
+function textPrompt(blocks: unknown) {
+  if (!Array.isArray(blocks) || blocks.length === 0) throw new AcpBridgeError('prompt_empty')
+  const texts: string[] = []
+  for (const block of blocks) {
+    const content = asRecord(block)
+    if (content === undefined) {
+      throw new AcpBridgeError('prompt_content_unsupported')
+    }
+    if (content.type === 'text') {
+      if (typeof content.text !== 'string') throw new AcpBridgeError('prompt_content_invalid')
+      texts.push(content.text)
+      continue
+    }
+    if (content.type !== 'resource_link') {
+      throw new AcpBridgeError('prompt_content_unsupported')
+    }
+    if (typeof content.uri !== 'string' || typeof content.name !== 'string') {
+      throw new AcpBridgeError('prompt_content_invalid')
+    }
+    const details = [
+      '[ACP resource link]',
+      `Name: ${content.name}`,
+      `URI: ${content.uri}`,
+      ...(typeof content.title === 'string' ? [`Title: ${content.title}`] : []),
+      ...(typeof content.description === 'string' ? [`Description: ${content.description}`] : []),
+      ...(typeof content.mimeType === 'string' ? [`MIME type: ${content.mimeType}`] : []),
+      ...(typeof content.size === 'number' ? [`Size: ${content.size}`] : []),
+    ]
+    texts.push(details.join('\n'))
+  }
+  const content = texts.join('\n')
+  if (Buffer.byteLength(content, 'utf8') > MAX_PROMPT_BYTES)
+    throw new AcpBridgeError('prompt_too_large')
+  return content
+}
+
+function tokenizeControlArguments(value: string) {
+  if (Buffer.byteLength(value, 'utf8') > MAX_CONTROL_ARGUMENT_BYTES)
+    throw new AcpBridgeError('control_arguments_invalid')
+  const tokens: string[] = []
+  let token = ''
+  let quote: '"' | "'" | null = null
+  let escaped = false
+  let started = false
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0
+    if (codePoint < 0x20 || codePoint === 0x7f)
+      throw new AcpBridgeError('control_arguments_invalid')
+    if (escaped) {
+      token += character
+      escaped = false
+      started = true
+    } else if (character === '\\' && quote !== "'") {
+      escaped = true
+      started = true
+    } else if (quote !== null) {
+      if (character === quote) quote = null
+      else token += character
+      started = true
+    } else if (character === '"' || character === "'") {
+      quote = character
+      started = true
+    } else if (character.trim() === '') {
+      if (started) {
+        tokens.push(token)
+        token = ''
+        started = false
+      }
+    } else {
+      token += character
+      started = true
+    }
+  }
+  if (escaped || quote !== null) throw new AcpBridgeError('control_arguments_invalid')
+  if (started) tokens.push(token)
+  if (tokens.length > 64 || tokens.some((part) => Buffer.byteLength(part, 'utf8') > 1_000)) {
+    throw new AcpBridgeError('control_arguments_invalid')
+  }
+  return tokens
+}
+
+function parseControlCommand(content: string, requestId: string, conversationId: number) {
+  const commandMatch = /^\/(araya|hoot)(?:\s+([\s\S]*))?$/u.exec(content.trim())
+  if (commandMatch === null) return undefined
+  const commandName = commandMatch[1]
+  const tokens = tokenizeControlArguments(commandMatch[2] ?? '')
+  const first = tokens.shift()?.toLowerCase()
+  if (commandName === 'araya') {
+    if (
+      first === undefined ||
+      !['status', 'stop', 'reset', 'help'].includes(first) ||
+      tokens.length > 0
+    ) {
+      throw new AcpBridgeError('control_command_invalid')
+    }
+    return {
+      op: 'control.execute',
+      requestId,
+      commandName,
+      conversationId,
+      subcommandGroup: null,
+      subcommand: first,
+      options: {},
+    }
+  }
+  if (first === undefined) throw new AcpBridgeError('control_command_invalid')
+  const group = ['inject', 'goal', 'settings', 'proposal'].includes(first) ? first : null
+  const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
+  if (subcommand === undefined) throw new AcpBridgeError('control_command_invalid')
+  const options: Record<string, string> = {}
+  while (tokens.length > 0) {
+    const name = tokens.shift()
+    const value = tokens.shift()
+    if (
+      name === undefined ||
+      !/^--[a-z][a-z0-9-]{0,31}$/u.test(name) ||
+      value === undefined ||
+      value.startsWith('--')
+    ) {
+      throw new AcpBridgeError('control_arguments_invalid')
+    }
+    const key = name.slice(2)
+    if (Object.hasOwn(options, key)) throw new AcpBridgeError('control_arguments_invalid')
+    options[key] = value
+  }
+  return {
+    op: 'control.execute',
+    requestId,
+    commandName: 'hoot',
+    conversationId,
+    subcommandGroup: group,
+    subcommand,
+    options,
+  }
+}
+
+function asText(value: unknown) {
+  return typeof value === 'string' ? value : ''
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function toolKind(name: string): 'read' | 'edit' | 'execute' | 'other' {
+  if (name === 'read') return 'read'
+  if (name === 'write' || name === 'edit') return 'edit'
+  if (name === 'bash') return 'execute'
+  return 'other'
+}
+
+function normalizedToolCalls(value: unknown) {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((candidate) => {
+    const tool = asRecord(candidate)
+    if (
+      tool === undefined ||
+      typeof tool.id !== 'string' ||
+      typeof tool.name !== 'string' ||
+      typeof tool.isError !== 'boolean' ||
+      (tool.output !== null && typeof tool.output !== 'string')
+    )
+      return []
+    return [
+      {
+        id: tool.id,
+        name: tool.name,
+        input: asRecord(tool.input) ?? {},
+        output: tool.output as string | null,
+        isError: tool.isError,
+      },
+    ]
+  })
+}
+
+async function emitToolCall(
+  client: { notify(method: 'session/update', params: unknown): Promise<void> },
+  transcriptItemId: string,
+  tool: ReturnType<typeof normalizedToolCalls>[number],
+  update = false,
+) {
+  const id = `${transcriptItemId}:${tool.id}`
+  const status = tool.output === null ? 'in_progress' : tool.isError ? 'failed' : 'completed'
+  const outputContent =
+    tool.output === null
+      ? undefined
+      : [
+          {
+            type: 'content',
+            content: { type: 'text', text: tool.output },
+          },
+        ]
+  await client.notify('session/update', {
+    sessionId: ARAYA_SESSION_ID,
+    update: update
+      ? {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: id,
+          status,
+          ...(outputContent === undefined
+            ? {}
+            : { content: outputContent, rawOutput: tool.output }),
+        }
+      : {
+          sessionUpdate: 'tool_call',
+          toolCallId: id,
+          name: tool.name,
+          title: tool.name,
+          kind: toolKind(tool.name),
+          status,
+          rawInput: tool.input,
+          ...(outputContent === undefined
+            ? {}
+            : { content: outputContent, rawOutput: tool.output }),
+        },
+  })
+}
+
+export function createAcpAgent(
+  socketPath: string,
+  options: { historyPollIntervalMs?: number } = {},
+) {
+  const sessionId = ARAYA_SESSION_ID
+  const pendingTurns = new Map<string, AbortController>()
+  const emittedTools = new Map<string, 'in_progress' | 'completed' | 'failed'>()
+  const emittedMessages = new Set<string>()
+  const emittedHistoryMessages = new Set<string>()
+  const emittedHistoryTexts = new Map<string, { hash: Hash; length: number }>()
+  const emittedFallbackMessages = new Set<string>()
+  const incompleteHistoryMessages = new Set<string>()
+  const pendingToolCursors = new Map<string, string>()
+  let transcriptCursor: string | null = null
+  let attachedConversationId: number | undefined
+  let initialReplay: Promise<void> | undefined
+  let connectionSignal: AbortSignal | undefined
+  let historyPollTimer: ReturnType<typeof setInterval> | undefined
+  let historyPollInFlight = false
+  let historyPollController: AbortController | undefined
+  let historySyncTail: Promise<void> = Promise.resolve()
+
+  async function attach() {
+    const result = resultOf(await requestBridge(socketPath, { op: 'conversation.attach' }))
+    if (result.sessionId !== sessionId || typeof result.conversationId !== 'number') {
+      throw new AcpBridgeError('session_identity_mismatch')
+    }
+    if (attachedConversationId !== undefined && result.conversationId !== attachedConversationId) {
+      throw new AcpBridgeError('conversation_identity_changed')
+    }
+    attachedConversationId = result.conversationId
+    return result
+  }
+
+  async function readHistory(cursor: string | null, signal?: AbortSignal) {
+    let limit = MAX_HISTORY_PAGE_ITEMS
+    for (;;) {
+      try {
+        const history = resultOf(
+          await requestBridge(
+            socketPath,
+            {
+              op: 'conversation.history',
+              cursor,
+              limit,
+              includeTools: true,
+              chunkLargeItems: true,
+            },
+            15_000,
+            signal,
+          ),
+        )
+        if (
+          typeof history.conversationId !== 'number' ||
+          history.conversationId !== attachedConversationId
+        ) {
+          throw new AcpBridgeError('conversation_identity_changed')
+        }
+        return history
+      } catch (error) {
+        if (
+          !(error instanceof AcpBridgeError) ||
+          error.code !== 'bridge_response_too_large' ||
+          limit === 1
+        ) {
+          throw error
+        }
+        limit = Math.max(1, Math.floor(limit / 2))
+      }
+    }
+  }
+
+  function cursorBeforeTranscriptItem(itemId: string) {
+    const match = /^(\d+):(\d+)$/u.exec(itemId)
+    if (match === null) throw new AcpBridgeError('history_cursor_invalid')
+    return `${match[1]}:${Number(match[2]) - 1}`
+  }
+
+  async function emitHistoryItems(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    items: unknown[],
+  ) {
+    for (const item of items) {
+      const candidate = asRecord(item)
+      if (candidate === undefined || typeof candidate.id !== 'string') continue
+      const update =
+        candidate.role === 'user'
+          ? 'user_message_chunk'
+          : candidate.role === 'assistant'
+            ? 'agent_message_chunk'
+            : null
+      const textOffset = typeof candidate.textOffset === 'number' ? candidate.textOffset : 0
+      const messageKey = `${candidate.id}:${candidate.role}:${textOffset}`
+      const messageId = typeof candidate.messageId === 'string' ? candidate.messageId : candidate.id
+      const historyMessageKey = `${messageId}:${candidate.role}`
+      if (candidate.role === 'assistant') {
+        if (candidate.textComplete === false) {
+          if (!emittedHistoryMessages.has(historyMessageKey)) {
+            incompleteHistoryMessages.add(historyMessageKey)
+          }
+        } else {
+          incompleteHistoryMessages.delete(historyMessageKey)
+        }
+      }
+      if (
+        candidate.role === 'assistant' &&
+        candidate.text === '' &&
+        candidate.textComplete !== false
+      ) {
+        emittedHistoryMessages.add(historyMessageKey)
+      }
+      if (
+        update !== null &&
+        typeof candidate.text === 'string' &&
+        candidate.text !== '' &&
+        !emittedMessages.has(messageKey) &&
+        !emittedFallbackMessages.has(historyMessageKey)
+      ) {
+        emittedMessages.add(messageKey)
+        if (candidate.role === 'assistant') {
+          const emittedText = emittedHistoryTexts.get(historyMessageKey) ?? {
+            hash: createHash('sha256'),
+            length: 0,
+          }
+          emittedText.hash.update(candidate.text)
+          emittedText.length += candidate.text.length
+          emittedHistoryTexts.set(historyMessageKey, emittedText)
+          if (candidate.textComplete !== false) emittedHistoryMessages.add(historyMessageKey)
+        }
+        await client.notify('session/update', {
+          sessionId,
+          update: {
+            sessionUpdate: update,
+            messageId,
+            content: { type: 'text', text: candidate.text },
+          },
+        })
+      }
+      for (const tool of normalizedToolCalls(candidate.toolCalls)) {
+        const key = `${candidate.id}:${tool.id}`
+        const status = tool.output === null ? 'in_progress' : tool.isError ? 'failed' : 'completed'
+        const previous = emittedTools.get(key)
+        if (previous !== undefined && previous !== 'in_progress' && previous !== status) continue
+        if (previous === undefined) {
+          emittedTools.set(key, status)
+          await emitToolCall(client, candidate.id, tool)
+        } else if (previous !== status) {
+          emittedTools.set(key, status)
+          await emitToolCall(client, candidate.id, tool, true)
+        }
+        if (status === 'in_progress') {
+          pendingToolCursors.set(key, cursorBeforeTranscriptItem(candidate.id))
+        } else {
+          pendingToolCursors.delete(key)
+        }
+      }
+    }
+  }
+
+  async function refreshPendingTools(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    signal?: AbortSignal,
+  ) {
+    for (const pendingCursor of new Set(pendingToolCursors.values())) {
+      let cursor: string | null = pendingCursor
+      const seenCursors = new Set<string>([pendingCursor])
+      for (;;) {
+        const history = await readHistory(cursor, signal)
+        await emitHistoryItems(client, Array.isArray(history.items) ? history.items : [])
+        if (
+          !Array.from(pendingToolCursors.values()).includes(pendingCursor) ||
+          history.hasMore === false
+        ) {
+          break
+        }
+        const nextCursor = typeof history.cursor === 'string' ? history.cursor : null
+        if (history.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
+          throw new AcpBridgeError('history_cursor_invalid')
+        }
+        seenCursors.add(nextCursor)
+        cursor = nextCursor
+      }
+    }
+  }
+
+  async function performHistorySync(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    signal?: AbortSignal,
+  ) {
+    let cursor = transcriptCursor
+    const seenCursors = new Set<string>()
+    for (;;) {
+      const history = await readHistory(cursor, signal)
+      if (history.cursorReset === true) {
+        cursor = null
+        transcriptCursor = null
+        seenCursors.clear()
+        continue
+      }
+      await emitHistoryItems(client, Array.isArray(history.items) ? history.items : [])
+      const nextCursor = typeof history.cursor === 'string' ? history.cursor : null
+      if (history.hasMore === false) {
+        if (nextCursor !== null) transcriptCursor = nextCursor
+        break
+      }
+      if (history.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
+        throw new AcpBridgeError('history_cursor_invalid')
+      }
+      seenCursors.add(nextCursor)
+      transcriptCursor = nextCursor
+      cursor = nextCursor
+    }
+
+    await refreshPendingTools(client, signal)
+  }
+
+  function serializeHistory<T>(operation: () => Promise<T>) {
+    const syncing = historySyncTail.then(operation)
+    historySyncTail = syncing.then(
+      () => {},
+      () => {},
+    )
+    return syncing
+  }
+
+  function syncHistory(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    signal?: AbortSignal,
+  ) {
+    return serializeHistory(() => performHistorySync(client, signal))
+  }
+
+  function pauseHistoryPolling() {
+    if (historyPollTimer !== undefined) clearInterval(historyPollTimer)
+    historyPollTimer = undefined
+    historyPollController?.abort()
+    historyPollController = undefined
+  }
+
+  function startHistoryPolling(client: {
+    notify(method: 'session/update', params: unknown): Promise<void>
+  }) {
+    if (historyPollTimer !== undefined || connectionSignal?.aborted) return
+    const intervalMs = options.historyPollIntervalMs ?? ACP_HISTORY_POLL_INTERVAL_MS
+    historyPollTimer = setInterval(() => {
+      if (connectionSignal?.aborted || pendingTurns.has(sessionId) || historyPollInFlight) {
+        return
+      }
+      historyPollInFlight = true
+      const controller = new AbortController()
+      historyPollController = controller
+      const signal =
+        connectionSignal === undefined
+          ? controller.signal
+          : AbortSignal.any([connectionSignal, controller.signal])
+      void syncHistory(client, signal)
+        .catch(() => {})
+        .finally(() => {
+          historyPollInFlight = false
+          if (historyPollController === controller) historyPollController = undefined
+        })
+    }, intervalMs)
+  }
+
+  async function performReplay(
+    client: {
+      notify(method: 'session/update', params: unknown): Promise<void>
+    },
+    alreadyAttached = false,
+  ) {
+    if (!alreadyAttached) await attach()
+    emittedMessages.clear()
+    emittedHistoryMessages.clear()
+    emittedHistoryTexts.clear()
+    emittedFallbackMessages.clear()
+    pendingToolCursors.clear()
+    transcriptCursor = null
+    const seenCursors = new Set<string>()
+    let cursor: string | null = null
+    for (;;) {
+      const history = await readHistory(cursor)
+      const items = Array.isArray(history.items) ? history.items : []
+      await emitHistoryItems(client, items)
+      if (typeof history.cursor === 'string') transcriptCursor = history.cursor
+      if (history.hasMore === false) break
+      const nextCursor = typeof history.cursor === 'string' ? history.cursor : null
+      if (history.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
+        throw new AcpBridgeError('history_cursor_invalid')
+      }
+      seenCursors.add(nextCursor)
+      cursor = nextCursor
+    }
+    await refreshPendingTools(client)
+    await client.notify('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [
+          {
+            name: 'araya',
+            description: 'Araya main session を操作',
+            input: { hint: 'status | stop | reset | help' },
+          },
+          {
+            name: 'hoot',
+            description: 'HOOT の状態・履歴・goal・proposal を操作',
+            input: {
+              hint: 'status | runs | dispatch ... | goal ... | settings ... | proposal ... | inject ...',
+            },
+          },
+        ],
+      },
+    })
+    startHistoryPolling(client)
+  }
+
+  function replay(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    alreadyAttached = false,
+  ) {
+    return serializeHistory(async () => {
+      if (!alreadyAttached) await attach()
+      await performReplay(client, true)
+    })
+  }
+
+  function scheduleInitialReplay(client: {
+    notify(method: 'session/update', params: unknown): Promise<void>
+  }) {
+    initialReplay = new Promise<void>((resolve, reject) => {
+      setImmediate(() => {
+        if (connectionSignal?.aborted) {
+          resolve()
+          return
+        }
+        void replay(client, true).then(resolve, reject)
+      })
+    })
+    void initialReplay.catch(() => {})
+  }
+
+  return agent()
+    .onConnect(({ signal }) => {
+      connectionSignal = signal
+      signal.addEventListener(
+        'abort',
+        () => {
+          pauseHistoryPolling()
+        },
+        { once: true },
+      )
+    })
+    .onRequest('initialize', () => ({
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: true },
+      agentInfo: { name: 'Araya', version: '0.0.1' },
+    }))
+    .onRequest('session/new', async ({ client }) => {
+      await attach()
+      scheduleInitialReplay(client)
+      return { sessionId }
+    })
+    .onRequest('session/load', async ({ params, client }) => {
+      if (params.sessionId !== sessionId) throw new AcpBridgeError('session_not_found')
+      pauseHistoryPolling()
+      const pendingReplay = initialReplay
+      if (pendingReplay !== undefined) await pendingReplay.catch(() => {})
+      pauseHistoryPolling()
+      await replay(client)
+      if (initialReplay === pendingReplay) initialReplay = undefined
+    })
+    .onRequest('session/prompt', async ({ params, client, signal }) => {
+      if (params.sessionId !== sessionId) throw new AcpBridgeError('session_not_found')
+      const content = textPrompt(params.prompt)
+      const requestId = randomUUID()
+      const cancellation = new AbortController()
+      const onRequestAbort = () => cancellation.abort()
+      if (signal.aborted) cancellation.abort()
+      else signal.addEventListener('abort', onRequestAbort, { once: true })
+      pendingTurns.set(sessionId, cancellation)
+      try {
+        if (initialReplay !== undefined) {
+          const pendingReplay = initialReplay
+          try {
+            await awaitWithSignal(pendingReplay, cancellation.signal)
+          } catch {
+            if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
+            if (initialReplay === pendingReplay) initialReplay = undefined
+            await awaitWithSignal(replay(client), cancellation.signal)
+          }
+        }
+        if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
+        await attach()
+        if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
+
+        const controlConversationId = attachedConversationId
+        if (controlConversationId === undefined)
+          throw new AcpBridgeError('conversation_unavailable')
+        const command = parseControlCommand(content, requestId, controlConversationId)
+        if (command !== undefined) {
+          const control = resultOf(
+            await requestBridge(socketPath, command, 15_000, cancellation.signal),
+          )
+          const text = asText(control.text)
+          if (text !== '') {
+            await client.notify('session/update', {
+              sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: requestId,
+                content: { type: 'text', text },
+              },
+            })
+          }
+          return { stopReason: 'end_turn' }
+        }
+
+        resultOf(
+          await requestBridge(
+            socketPath,
+            {
+              op: 'conversation.submit',
+              requestId,
+              content,
+              conversationId: attachedConversationId,
+            },
+            15_000,
+            cancellation.signal,
+          ),
+        )
+        let result: Record<string, unknown>
+        let historySyncError: unknown
+        for (;;) {
+          if (signal.aborted || cancellation.signal.aborted) {
+            return { stopReason: 'cancelled' }
+          }
+          try {
+            result = resultOf(
+              await requestBridge(
+                socketPath,
+                {
+                  op: 'conversation.wait',
+                  requestId,
+                  waitMs: 10_000,
+                  conversationId: attachedConversationId,
+                  includeResult: false,
+                },
+                15_000,
+                cancellation.signal,
+              ),
+            )
+          } catch (error) {
+            if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
+            throw error
+          }
+          if (signal.aborted || cancellation.signal.aborted) {
+            return { stopReason: 'cancelled' }
+          }
+          try {
+            await syncHistory(client, cancellation.signal)
+            historySyncError = undefined
+          } catch (error) {
+            if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
+            if (error instanceof AcpBridgeError && error.code === 'conversation_identity_changed')
+              throw error
+            if (!(error instanceof AcpBridgeError)) throw error
+            historySyncError = error
+          }
+          if (result.status === 'done' || result.status === 'failed') break
+        }
+        if (result.status !== 'done') throw new AcpBridgeError('araya_turn_failed')
+        const answer = asText(result.assistantText) || asText(result.result)
+        const messageId = asText(result.resultItemId) || requestId
+        const messageKey = `${messageId}:assistant`
+        const emittedText = emittedHistoryTexts.get(messageKey)
+        if (answer !== '' && emittedHistoryMessages.has(messageKey)) {
+          const digest = emittedText?.hash.copy().digest('hex')
+          if (
+            emittedText === undefined ||
+            emittedText.length !== answer.length ||
+            digest !== createHash('sha256').update(answer).digest('hex')
+          ) {
+            throw new AcpBridgeError('history_answer_mismatch')
+          }
+        }
+        if (answer !== '' && !emittedHistoryMessages.has(messageKey)) {
+          const emittedLength = emittedText?.length ?? 0
+          const emittedPrefix = answer.slice(0, emittedLength)
+          const emittedPrefixHash = createHash('sha256').update(emittedPrefix).digest('hex')
+          if (
+            emittedPrefix.length !== emittedLength ||
+            (emittedText !== undefined &&
+              emittedPrefixHash !== emittedText.hash.copy().digest('hex'))
+          ) {
+            throw new AcpBridgeError('history_answer_mismatch')
+          }
+          const remaining = answer.slice(emittedLength)
+          if (remaining !== '' && !emittedFallbackMessages.has(messageKey)) {
+            emittedFallbackMessages.add(messageKey)
+            emittedHistoryMessages.add(messageKey)
+            emittedHistoryTexts.set(messageKey, {
+              hash: createHash('sha256').update(answer),
+              length: answer.length,
+            })
+            emittedMessages.add(messageKey)
+            await client.notify('session/update', {
+              sessionId,
+              update: {
+                sessionUpdate: 'agent_message_chunk',
+                messageId,
+                content: { type: 'text', text: remaining },
+              },
+            })
+          } else if (remaining === '') {
+            emittedHistoryMessages.add(messageKey)
+          }
+        }
+        if (answer === '') {
+          if (historySyncError !== undefined) throw historySyncError
+          if (result.resultItemId === null && incompleteHistoryMessages.size > 0) {
+            throw new AcpBridgeError('history_answer_unavailable')
+          }
+          if (!emittedHistoryMessages.has(messageKey)) {
+            if (result.resultItemId === null) return { stopReason: 'end_turn' }
+            throw new AcpBridgeError('history_answer_unavailable')
+          }
+        }
+        return { stopReason: 'end_turn' }
+      } catch (error) {
+        if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
+        throw error
+      } finally {
+        signal.removeEventListener('abort', onRequestAbort)
+        if (pendingTurns.get(sessionId) === cancellation) pendingTurns.delete(sessionId)
+      }
+    })
+    .onNotification('session/cancel', async ({ params }) => {
+      if (params.sessionId !== sessionId || !pendingTurns.has(sessionId)) return
+      pendingTurns.get(sessionId)?.abort()
+    })
+}
+
+export async function runAcpAgent(socketPath: string) {
+  const stream = ndJsonStream(
+    Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
+    Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+  )
+  createAcpAgent(socketPath).connect(stream)
+}

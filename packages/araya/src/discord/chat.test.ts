@@ -669,6 +669,56 @@ test('discord chat: Paseo submit は durable receipt を返し、Discord と同�
   assert.deepEqual(handler.pendingCount(), { queued: 0, processing: 0, elapsedMs: null })
 })
 
+test('discord chat: queued Paseo submit refuses a changed conversation identity', async () => {
+  const submittedRequestIds: string[] = []
+  let conversationId = 741
+  let markHumanStarted!: () => void
+  const humanStarted = new Promise<void>((resolve) => {
+    markHumanStarted = resolve
+  })
+  let releaseHuman!: () => void
+  const humanGate = new Promise<void>((resolve) => {
+    releaseHuman = resolve
+  })
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor([]),
+    session: {
+      describe: () => ({ conversationId }),
+      submit: async (_content, requestId) => {
+        submittedRequestIds.push(requestId)
+        if (requestId === '92345678901234568') {
+          markHumanStarted()
+          await humanGate
+        }
+        return `answer for ${requestId}`
+      },
+      reset: async () => {},
+    },
+    log: () => {},
+  })
+
+  const human = handler.handle(
+    { ...message, messageId: '92345678901234568', content: 'active human turn' },
+    async () => {},
+  )
+  await humanStarted
+  const external = handler.submitExternal(
+    { content: 'queued Paseo turn', requestId: 'queued-paseo-identity', conversationId: 741 },
+    () => {},
+  )
+  conversationId = 742
+  releaseHuman()
+
+  await human
+  await assert.rejects(external, (error: unknown) => {
+    return error instanceof Error && error.message === 'conversation_identity_changed'
+  })
+  assert.deepEqual(submittedRequestIds, ['92345678901234568'])
+})
+
 test('discord chat: araya stop cancels queued Paseo input but preserves an approved HOOT inject', async () => {
   const submittedRequestIds: string[] = []
   const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
@@ -1599,6 +1649,35 @@ test('discord chat: runControl は Discord の allowlist を要求しない（CL
   // runControl は bot process 内の control 経路なので Discord の allowlist は通さない（境界は control dir を書ける OS user）
   const text = await handler.runControl(commandRequest({ subcommand: 'status', userId: 'cli' }))
   assert.match(text, /main conversation #3/)
+})
+
+test('discord chat: runControl は会話切替を検出し stale conversation への stop を拒否する', async () => {
+  let describeCalls = 0
+  let stopCalls = 0
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor([]),
+    session: {
+      submit: async () => 'ok',
+      reset: async () => {},
+      stop: async () => {
+        stopCalls += 1
+      },
+      describe: () => {
+        describeCalls += 1
+        return { conversationId: describeCalls === 1 ? 7 : 8 }
+      },
+    },
+    log: () => {},
+  })
+
+  await assert.rejects(
+    handler.runControl(commandRequest({ subcommand: 'stop', userId: 'cli' }), 7),
+    /conversation_identity_changed/u,
+  )
+  assert.equal(stopCalls, 0)
 })
 
 test('discord chat: 実行中の turn が CHAT_STALL_WARN_MS を超えたら discord_chat_stalled を 1 回だけ log に出す', async () => {
