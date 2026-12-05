@@ -54,7 +54,19 @@ export const legacyItemSchema = z.object({
   output: z.string(),
 });
 
-export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, agentDecisionItemSchema, legacyItemSchema]);
+export const failedReportItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("failed-report"),
+  scheduleId: z.string(),
+  scheduleName: z.string(),
+  runId: z.string(),
+  agentId: z.string(),
+  agentName: z.string(),
+  error: z.string(),
+  output: z.string().nullable(),
+});
+
+export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, agentDecisionItemSchema, legacyItemSchema, failedReportItemSchema]);
 
 export const listInboxRpc = defineRpc({
   name: "confirmation-center.list",
