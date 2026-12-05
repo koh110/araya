@@ -33,7 +33,8 @@ const DURABLE_STATUS_POLL_INTERVAL_MS = 250
 const BRIDGE_DIRECTORY_MODE = 0o700
 const BRIDGE_SOCKET_MODE = 0o600
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
-const TRANSCRIPT_CURSOR_PATTERN = /^\d+:(?:-1|\d+)$/u
+const TRANSCRIPT_CURSOR_PATTERN = /^\d+:(?:-1|\d+)(?::\d+)?$/u
+const TRANSCRIPT_HISTORY_CURSOR_PATTERN = /^\d+:(?:-1|\d+)(?::\d+)?(?::t:\d+)?$/u
 const HOOT_HISTORY_CURSOR_PATTERN = /^hoot:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 
 type FrontendBridgeSession = Pick<ArayaAgentSession, 'describe' | 'history' | 'submissionStatus'>
@@ -52,14 +53,38 @@ type BridgeRequest =
       op: 'control.execute'
       requestId: string
       commandName: 'araya' | 'hoot'
+      conversationId?: number
       subcommandGroup: string | null
       subcommand: string
       options: Record<string, string | number | boolean>
     }
   | { version: 1; id: string; op: 'hoot.history'; cursor: string | null; limit: number }
-  | { version: 1; id: string; op: 'conversation.history'; cursor: string | null; limit: number }
-  | { version: 1; id: string; op: 'conversation.submit'; requestId: string; content: string }
-  | { version: 1; id: string; op: 'conversation.wait'; requestId: string; waitMs: number }
+  | {
+      version: 1
+      id: string
+      op: 'conversation.history'
+      cursor: string | null
+      limit: number
+      includeTools?: boolean
+      chunkLargeItems?: boolean
+    }
+  | {
+      version: 1
+      id: string
+      op: 'conversation.submit'
+      requestId: string
+      content: string
+      conversationId?: number
+    }
+  | {
+      version: 1
+      id: string
+      op: 'conversation.wait'
+      requestId: string
+      waitMs: number
+      conversationId?: number
+      includeResult?: boolean
+    }
 type BridgeResponse =
   | {
       version: 1
@@ -270,6 +295,7 @@ function validateRequest(
           'op',
           'requestId',
           'commandName',
+          'conversationId',
           'subcommandGroup',
           'subcommand',
           'options',
@@ -278,6 +304,9 @@ function validateRequest(
       typeof value.requestId !== 'string' ||
       !REQUEST_ID_PATTERN.test(value.requestId) ||
       (value.commandName !== 'araya' && value.commandName !== 'hoot') ||
+      (value.conversationId !== undefined &&
+        (typeof value.conversationId !== 'number' ||
+          !Number.isSafeInteger(value.conversationId))) ||
       (value.subcommandGroup !== null &&
         (typeof value.subcommandGroup !== 'string' ||
           !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommandGroup))) ||
@@ -307,6 +336,7 @@ function validateRequest(
         op: 'control.execute',
         requestId: value.requestId,
         commandName: value.commandName,
+        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
         subcommandGroup: value.subcommandGroup,
         subcommand: value.subcommand,
         options: value.options as Record<string, string | number | boolean>,
@@ -343,7 +373,15 @@ function validateRequest(
   if (value.op === 'conversation.history') {
     if (
       Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+        return ![
+          'version',
+          'id',
+          'op',
+          'cursor',
+          'limit',
+          'includeTools',
+          'chunkLargeItems',
+        ].includes(key)
       })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
@@ -356,25 +394,37 @@ function validateRequest(
       (cursor !== null &&
         (typeof cursor !== 'string' ||
           cursor.length > 64 ||
-          (cursor !== 'latest' && !TRANSCRIPT_CURSOR_PATTERN.test(cursor)))) ||
+          (cursor !== 'latest' && !TRANSCRIPT_HISTORY_CURSOR_PATTERN.test(cursor)))) ||
+      (value.includeTools !== undefined && typeof value.includeTools !== 'boolean') ||
+      (value.chunkLargeItems !== undefined && typeof value.chunkLargeItems !== 'boolean') ||
+      (typeof cursor === 'string' && /:t:\d+$/u.test(cursor) && value.includeTools !== true) ||
       typeof limit !== 'number' ||
       !Number.isInteger(limit) ||
       limit < 1 ||
-      limit > MAX_HISTORY_ITEMS
+      limit > MAX_HISTORY_ITEMS ||
+      (cursor === 'latest' && (value.includeTools === true || value.chunkLargeItems === true))
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
     return {
       ok: true,
-      request: { version: 1, id, op: 'conversation.history', cursor, limit },
+      request: {
+        version: 1,
+        id,
+        op: 'conversation.history',
+        cursor,
+        limit,
+        ...(value.includeTools === undefined ? {} : { includeTools: value.includeTools }),
+        ...(value.chunkLargeItems === undefined ? {} : { chunkLargeItems: value.chunkLargeItems }),
+      },
     }
   }
 
   if (value.op === 'conversation.submit') {
     if (
       Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'requestId', 'content'].includes(key)
+        return !['version', 'id', 'op', 'requestId', 'content', 'conversationId'].includes(key)
       })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
@@ -385,7 +435,9 @@ function validateRequest(
       !REQUEST_ID_PATTERN.test(value.requestId) ||
       typeof value.content !== 'string' ||
       value.content.trim() === '' ||
-      Buffer.byteLength(value.content, 'utf8') > FRONTEND_BRIDGE_MAX_CONTENT_BYTES
+      Buffer.byteLength(value.content, 'utf8') > FRONTEND_BRIDGE_MAX_CONTENT_BYTES ||
+      (value.conversationId !== undefined &&
+        (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -398,6 +450,7 @@ function validateRequest(
         op: 'conversation.submit',
         requestId: value.requestId,
         content: value.content,
+        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
       },
     }
   }
@@ -405,7 +458,15 @@ function validateRequest(
   if (value.op === 'conversation.wait') {
     if (
       Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'requestId', 'waitMs'].includes(key)
+        return ![
+          'version',
+          'id',
+          'op',
+          'requestId',
+          'waitMs',
+          'conversationId',
+          'includeResult',
+        ].includes(key)
       })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
@@ -419,14 +480,26 @@ function validateRequest(
       typeof waitMs !== 'number' ||
       !Number.isInteger(waitMs) ||
       waitMs < 0 ||
-      waitMs > MAX_SUBMISSION_WAIT_MS
+      waitMs > MAX_SUBMISSION_WAIT_MS ||
+      (value.conversationId !== undefined &&
+        (typeof value.conversationId !== 'number' ||
+          !Number.isSafeInteger(value.conversationId))) ||
+      (value.includeResult !== undefined && typeof value.includeResult !== 'boolean')
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
     return {
       ok: true,
-      request: { version: 1, id, op: 'conversation.wait', requestId: value.requestId, waitMs },
+      request: {
+        version: 1,
+        id,
+        op: 'conversation.wait',
+        requestId: value.requestId,
+        waitMs,
+        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
+        ...(value.includeResult === undefined ? {} : { includeResult: value.includeResult }),
+      },
     }
   }
 
@@ -616,12 +689,13 @@ export function createFrontendBridge(deps: {
   control?: (input: {
     requestId: string
     commandName: 'araya' | 'hoot'
+    conversationId?: number
     subcommandGroup: string | null
     subcommand: string
     options: Record<string, string | number | boolean>
   }) => Promise<string>
   submit?: (
-    input: { content: string; requestId: string },
+    input: { content: string; requestId: string; conversationId?: number },
     onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
     onCompleted: (projection: ArayaAgentSubmissionProjection) => void,
   ) => Promise<string>
@@ -726,6 +800,13 @@ export function createFrontendBridge(deps: {
     request: Extract<BridgeRequest, { op: 'conversation.submit' }>,
   ) {
     socket.setTimeout(0)
+    if (
+      request.conversationId !== undefined &&
+      deps.session.describe().conversationId !== request.conversationId
+    ) {
+      respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+      return
+    }
     const contentDigest = createHash('sha256').update(request.content).digest('hex')
     const existing = submissions.get(request.requestId)
 
@@ -733,6 +814,13 @@ export function createFrontendBridge(deps: {
       if (existing.contentDigest !== contentDigest) {
         respondIfConnected(socket, errorResponse(request.id, 'request_id_conflict'))
       } else if (existing.receipt !== undefined) {
+        if (
+          request.conversationId !== undefined &&
+          existing.receipt.conversationId !== request.conversationId
+        ) {
+          respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+          return
+        }
         respondIfConnected(socket, submissionAcceptedResponse(request.id, existing.receipt))
       } else if (existing.status === 'failed') {
         respondIfConnected(
@@ -769,11 +857,19 @@ export function createFrontendBridge(deps: {
 
     try {
       operation = deps.submit(
-        { content: request.content, requestId: request.requestId },
+        {
+          content: request.content,
+          requestId: request.requestId,
+          ...(request.conversationId === undefined
+            ? {}
+            : { conversationId: request.conversationId }),
+        },
         (receipt) => {
           if (
             accepted ||
             receipt.requestId !== request.requestId ||
+            (request.conversationId !== undefined &&
+              receipt.conversationId !== request.conversationId) ||
             !Number.isSafeInteger(receipt.submissionId) ||
             !Number.isSafeInteger(receipt.conversationId)
           ) {
@@ -819,9 +915,14 @@ export function createFrontendBridge(deps: {
           notifySubmission(submission)
         }
       },
-      () => {
+      (error: unknown) => {
         submission.status = 'failed'
-        submission.errorCode = accepted ? 'submission_failed' : 'submission_rejected'
+        submission.errorCode =
+          error instanceof Error && error.message === 'conversation_identity_changed'
+            ? 'conversation_identity_changed'
+            : accepted
+              ? 'submission_failed'
+              : 'submission_rejected'
         respondSubmissionFailure(submission, submission.errorCode)
 
         if (!accepted) {
@@ -870,16 +971,28 @@ export function createFrontendBridge(deps: {
     }
 
     try {
+      const conversationId = deps.session.describe().conversationId
+      if (conversationId === null) {
+        respondIfConnected(socket, errorResponse(request.id, 'session_unavailable'))
+        return
+      }
       const history: ArayaAgentHistory = await deps.session.history({
         cursor: request.cursor,
         limit: request.limit,
+        includeTools: request.includeTools,
+        chunkLargeItems: request.chunkLargeItems,
       })
+      if (deps.session.describe().conversationId !== conversationId) {
+        respondIfConnected(socket, errorResponse(request.id, 'session_changed'))
+        return
+      }
       respondIfConnected(
         socket,
         successResponse(request.id, {
           items: history.items,
           cursor: history.cursor,
           hasMore: history.hasMore,
+          conversationId,
         }),
       )
     } catch {
@@ -891,6 +1004,7 @@ export function createFrontendBridge(deps: {
     id: string,
     requestId: string,
     status: ArayaAgentSubmissionStatus,
+    includeResult = true,
   ): BridgeResponse {
     if (status.status === 'unknown') {
       return successResponse(id, {
@@ -963,10 +1077,10 @@ export function createFrontendBridge(deps: {
       status: 'done',
       receipt,
       errorCode: null,
-      result: status.result,
+      result: includeResult ? status.result : null,
       userItemId: projection.userItemId,
-      userText: projection.userText,
-      assistantText: projection.assistantText,
+      userText: includeResult ? projection.userText : null,
+      assistantText: includeResult ? projection.assistantText : null,
       resultItemId: projection.assistantItemId,
     })
   }
@@ -994,6 +1108,13 @@ export function createFrontendBridge(deps: {
     socket: Socket,
     request: Extract<BridgeRequest, { op: 'conversation.wait' }>,
   ) {
+    if (
+      request.conversationId !== undefined &&
+      deps.session.describe().conversationId !== request.conversationId
+    ) {
+      respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+      return
+    }
     const readStatus = deps.session.submissionStatus
 
     if (readStatus === undefined) {
@@ -1025,9 +1146,23 @@ export function createFrontendBridge(deps: {
         status = await readStatus(request.requestId)
       }
 
+      if (
+        request.conversationId !== undefined &&
+        (deps.session.describe().conversationId !== request.conversationId ||
+          (status.status !== 'unknown' && status.receipt.conversationId !== request.conversationId))
+      ) {
+        respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+        return
+      }
+
       respondIfConnected(
         socket,
-        durableSubmissionStatusResponse(request.id, request.requestId, status),
+        durableSubmissionStatusResponse(
+          request.id,
+          request.requestId,
+          status,
+          request.includeResult !== false,
+        ),
       )
     } catch {
       respondIfConnected(socket, errorResponse(request.id, 'submission_status_unavailable'))
@@ -1039,6 +1174,13 @@ export function createFrontendBridge(deps: {
     request: Extract<BridgeRequest, { op: 'conversation.wait' }>,
   ) {
     socket.setTimeout(0)
+    if (
+      request.conversationId !== undefined &&
+      deps.session.describe().conversationId !== request.conversationId
+    ) {
+      respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+      return
+    }
     const submission = submissions.get(request.requestId)
 
     if (submission === undefined) {
@@ -1047,6 +1189,15 @@ export function createFrontendBridge(deps: {
     }
 
     await waitForSubmission(submission, request.waitMs, socket)
+    if (
+      request.conversationId !== undefined &&
+      (deps.session.describe().conversationId !== request.conversationId ||
+        (submission.receipt !== undefined &&
+          submission.receipt.conversationId !== request.conversationId))
+    ) {
+      respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+      return
+    }
     respondIfConnected(
       socket,
       successResponse(request.id, {
@@ -1054,10 +1205,10 @@ export function createFrontendBridge(deps: {
         status: submission.status,
         receipt: submission.receipt ?? null,
         errorCode: submission.errorCode ?? null,
-        result: submission.result ?? null,
+        result: request.includeResult === false ? null : (submission.result ?? null),
         userItemId: submission.userItemId ?? null,
-        userText: submission.userText ?? null,
-        assistantText: submission.assistantText ?? null,
+        userText: request.includeResult === false ? null : (submission.userText ?? null),
+        assistantText: request.includeResult === false ? null : (submission.assistantText ?? null),
         resultItemId: submission.resultItemId ?? null,
       }),
     )
@@ -1129,19 +1280,34 @@ export function createFrontendBridge(deps: {
       socket.setTimeout(0)
       void (async () => {
         try {
+          if (
+            request.conversationId !== undefined &&
+            deps.session.describe().conversationId !== request.conversationId
+          ) {
+            respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+            return
+          }
           const text = await executeControl({
             requestId: request.requestId,
             commandName: request.commandName,
+            ...(request.conversationId === undefined
+              ? {}
+              : { conversationId: request.conversationId }),
             subcommandGroup: request.subcommandGroup,
             subcommand: request.subcommand,
             options: request.options,
           })
+          respondIfConnected(socket, successResponse(request.id, { text }))
+        } catch (error) {
           respondIfConnected(
             socket,
-            successResponse(request.id, { text }),
+            errorResponse(
+              request.id,
+              error instanceof Error && error.message === 'conversation_identity_changed'
+                ? 'conversation_identity_changed'
+                : 'control_failed',
+            ),
           )
-        } catch {
-          respondIfConnected(socket, errorResponse(request.id, 'control_failed'))
         }
       })()
       return

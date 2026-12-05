@@ -660,16 +660,19 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
           throw new Error('frontend_bridge_control_unavailable')
         }
 
-        return await chatHandler.runControl({
-          interactionId: input.requestId,
-          commandName: input.commandName,
-          userId: 'paseo-local',
-          guildId: null,
-          channelId: null,
-          subcommandGroup: input.subcommandGroup,
-          subcommand: input.subcommand,
-          options: input.options,
-        })
+        return await chatHandler.runControl(
+          {
+            interactionId: input.requestId,
+            commandName: input.commandName,
+            userId: 'paseo-local',
+            guildId: null,
+            channelId: null,
+            subcommandGroup: input.subcommandGroup,
+            subcommand: input.subcommand,
+            options: input.options,
+          },
+          input.conversationId,
+        )
       },
       submit: (input, onAccepted, onCompleted) => {
         const chatHandler = chatHandlerRef.current

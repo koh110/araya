@@ -1,82 +1,107 @@
-import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import { createConnection } from "node:net";
-import os from "node:os";
-import path from "node:path";
-import { test } from "vite-plus/test";
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import { createConnection } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'vite-plus/test'
 
-import { createFrontendBridge, frontendBridgeSocketPath } from "./bridge.ts";
+import { createFrontendBridge, frontendBridgeSocketPath } from './bridge.ts'
 
-const session = { describe: () => ({ conversationId: 1 }) };
+const session = { describe: () => ({ conversationId: 1 }) }
 
 async function requestFrame(socketPath: string, frame: string) {
   return await new Promise((resolve, reject) => {
-    const socket = createConnection(socketPath);
-    const chunks: Buffer[] = [];
+    const socket = createConnection(socketPath)
+    const chunks: Buffer[] = []
 
-    socket.on("connect", () => socket.write(frame));
-    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
-    socket.once("end", () => {
+    socket.on('connect', () => socket.write(frame))
+    socket.on('data', (chunk: Buffer) => chunks.push(chunk))
+    socket.once('end', () => {
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown);
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
       } catch (error) {
-        reject(error);
+        reject(error)
       }
-    });
-    socket.once("error", reject);
-    socket.setTimeout(5_000, () => socket.destroy(new Error("bridge response timeout")));
-  });
+    })
+    socket.once('error', reject)
+    socket.setTimeout(5_000, () => socket.destroy(new Error('bridge response timeout')))
+  })
 }
 
-test("frontend bridge: forwards a structured Paseo control command to the injected kernel", async () => {
+test('frontend bridge: forwards a structured Paseo control command to the injected kernel', async () => {
   const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-bridge-control-")),
-  );
-  const socketPath = frontendBridgeSocketPath(dataDir);
-  const resultText = "長".repeat(50_000);
-  const calls: unknown[] = [];
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-control-')),
+  )
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const resultText = '長'.repeat(50_000)
+  const calls: unknown[] = []
   const bridge = createFrontendBridge({
     dataDir,
     session,
     control: async (request) => {
-      calls.push(request);
-      return resultText;
+      calls.push(request)
+      return resultText
     },
-  });
+  })
 
   try {
-    await bridge.start();
+    await bridge.start()
     const response = await requestFrame(
       socketPath,
       `${JSON.stringify({
         version: 1,
-        id: "rpc-1",
-        op: "control.execute",
-        requestId: "paseo-client-command-1",
-        commandName: "araya",
+        id: 'rpc-1',
+        op: 'control.execute',
+        requestId: 'paseo-client-command-1',
+        commandName: 'araya',
+        conversationId: 1,
         subcommandGroup: null,
-        subcommand: "status",
+        subcommand: 'status',
         options: {},
       })}\n`,
-    );
+    )
     assert.deepEqual(response, {
       version: 1,
-      id: "rpc-1",
+      id: 'rpc-1',
       ok: true,
       result: { text: resultText },
-    });
-    assert.ok(Buffer.byteLength(JSON.stringify(response), "utf8") > 128 * 1024);
+    })
+    assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') > 128 * 1024)
     assert.deepEqual(calls, [
       {
-        requestId: "paseo-client-command-1",
-        commandName: "araya",
+        requestId: 'paseo-client-command-1',
+        commandName: 'araya',
+        conversationId: 1,
         subcommandGroup: null,
-        subcommand: "status",
+        subcommand: 'status',
         options: {},
       },
-    ]);
+    ])
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'rpc-stale-conversation',
+          op: 'control.execute',
+          requestId: 'paseo-client-command-2',
+          commandName: 'araya',
+          conversationId: 2,
+          subcommandGroup: null,
+          subcommand: 'stop',
+          options: {},
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'rpc-stale-conversation',
+        ok: false,
+        error: { code: 'conversation_identity_changed' },
+      },
+    )
+    assert.equal(calls.length, 1, 'stale control requests do not reach the command handler')
   } finally {
-    await bridge.close();
-    await fs.rm(dataDir, { recursive: true, force: true });
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
   }
-});
+})

@@ -78,7 +78,11 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
       }
 
       if (view.toolResults.length === 0) {
-        return toolCall('task', { action: 'spawn', name: 'worker-1', message: 'CHILD-WORK を実施' })
+        return toolCall('task', {
+          action: 'spawn',
+          name: 'worker-1',
+          message: 'CHILD-WORK を実施',
+        })
       }
 
       return answer('main まとめ secret-value')
@@ -948,6 +952,119 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
       assert.equal(JSON.stringify(replay.items), firstHistoryJson)
     } finally {
       await reopened.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent host: history にredacted tool callと結果を含める', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  let called = false
+
+  try {
+    models.script(() => {
+      if (!called) {
+        called = true
+        const message = toolCall('bash', {
+          command: `printf 'secret"quoted'; printf 'a%.0s' {1..3984}; printf 'secret-crossing'`,
+          timeout: 42,
+        })
+        const call = message.content.find((block) => block.type === 'toolCall')
+        assert.ok(call)
+        Object.assign(call, { id: 'call_42' })
+        return message
+      }
+      return answer('tool 結果を確認しました')
+    })
+
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor(['secret-crossing', 'secret"quoted', '42']),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      await host.submit('tool 履歴を記録', 'tool-history-redaction-1')
+      const textHistory = await host.history?.({ cursor: 'latest', limit: 10 })
+      assert.ok(textHistory?.items.every((item) => item.toolCalls === undefined))
+      const history = await host.history?.({ cursor: null, limit: 20, includeTools: true })
+      const toolItem = history?.items.find((item) => item.toolCalls?.length)
+      const tool = toolItem?.toolCalls?.[0]
+
+      assert.equal(tool?.name, 'bash')
+      assert.equal(tool?.input.timeout, '[REDACTED]')
+      assert.equal(tool?.id.includes('42'), false)
+      assert.equal(
+        tool?.input.command,
+        "printf '[REDACTED]'; printf 'a%.0s' {1..3984}; printf '[REDACTED]'",
+      )
+      assert.equal(tool?.output?.length, 4_000)
+      assert.notEqual(
+        tool?.output?.at(-1),
+        's',
+        'secret prefix must not cross the output truncation boundary',
+      )
+      assert.equal(tool?.isError, false)
+      assert.equal(JSON.stringify(history).includes('secret-crossing'), false)
+      assert.equal(JSON.stringify(history).includes('secret"quoted'), false)
+      assert.equal(JSON.stringify(history).includes('call_42'), false)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent host: 別turnで同じtool call IDを再利用しても結果を混同しない', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  let called = false
+  let command = "printf 'first-result'"
+
+  try {
+    models.script(() => {
+      if (called) return answer('command completed')
+      called = true
+      const message = toolCall('bash', { command })
+      const call = message.content.find((block) => block.type === 'toolCall')
+      assert.ok(call)
+      Object.assign(call, { id: 'reused-tool-call-id' })
+      return message
+    })
+
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      await host.submit('first turn', 'reused-tool-call-id-1')
+      called = false
+      command = "printf 'second-error' >&2; exit 1"
+      await host.submit('second turn', 'reused-tool-call-id-2')
+
+      const history = await host.history?.({ cursor: null, limit: 20, includeTools: true })
+      const calls = history?.items.flatMap((item) => item.toolCalls ?? []) ?? []
+
+      assert.equal(calls.length, 2)
+      assert.equal(calls[0]?.output, 'first-result')
+      assert.equal(calls[0]?.isError, false)
+      assert.equal(calls[1]?.isError, true)
+      assert.match(calls[1]?.output ?? '', /second-error/)
+    } finally {
+      await host.close()
     }
   } finally {
     await removeTempFixture(fixture)

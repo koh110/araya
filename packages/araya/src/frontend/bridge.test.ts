@@ -54,6 +54,45 @@ function requestFrame(socketPath: string, frame: string | Buffer) {
   })
 }
 
+test('frontend bridge: submission queue identity change is returned as a hard rejection', async () => {
+  const dataDir = await makeDataDir('submit-identity')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const bridge = createFrontendBridge({
+    dataDir,
+    session,
+    submit: async ({ conversationId }) => {
+      assert.equal(conversationId, 741)
+      throw new Error('conversation_identity_changed')
+    },
+  })
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'submit-identity-change',
+          op: 'conversation.submit',
+          requestId: 'submit-identity-change',
+          content: 'must not reach another conversation',
+          conversationId: 741,
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'submit-identity-change',
+        ok: false,
+        error: { code: 'conversation_identity_changed' },
+      },
+    )
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 function hasErrorCode(code: string) {
   return (error: unknown) => {
     return error instanceof Error && 'code' in error && error.code === code
@@ -175,15 +214,20 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
     releaseSubmission = resolve
   })
   let submitCount = 0
+  let historyIncludedTools = false
+  let historyChunkLargeItems = false
+  let bridgeConversationId = 741
   const bridge = createFrontendBridge({
     dataDir,
     session: {
       describe: () => {
-        return { conversationId: 741 }
+        return { conversationId: bridgeConversationId }
       },
-      history: async ({ cursor, limit }) => {
-        assert.equal(cursor, 'latest')
+      history: async ({ cursor, limit, includeTools, chunkLargeItems }) => {
+        assert.ok(cursor === null || cursor === 'latest' || cursor === '3:0:100:t:16')
         assert.equal(limit, 3)
+        historyIncludedTools = includeTools === true
+        historyChunkLargeItems = chunkLargeItems === true
 
         return transcript
       },
@@ -268,7 +312,88 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
         version: 1,
         id: 'history-1',
         ok: true,
-        result: transcript,
+        result: { ...transcript, conversationId: 741 },
+      },
+    )
+    const toolHistory = await requestFrame(
+      socketPath,
+      `${JSON.stringify({
+        version: 1,
+        id: 'history-tools',
+        op: 'conversation.history',
+        cursor: null,
+        limit: 3,
+        includeTools: true,
+        chunkLargeItems: true,
+      })}\n`,
+    )
+    assert.deepEqual(toolHistory, {
+      version: 1,
+      id: 'history-tools',
+      ok: true,
+      result: {
+        items: transcript.items,
+        cursor: transcript.cursor,
+        hasMore: transcript.hasMore,
+        conversationId: 741,
+      },
+    })
+    assert.equal(historyIncludedTools, true)
+    assert.equal(historyChunkLargeItems, true)
+    const continuedToolHistory = await requestFrame(
+      socketPath,
+      `${JSON.stringify({
+        version: 1,
+        id: 'history-continued-tools',
+        op: 'conversation.history',
+        cursor: '3:0:100:t:16',
+        limit: 3,
+        includeTools: true,
+        chunkLargeItems: true,
+      })}\n`,
+    )
+    assert.deepEqual(continuedToolHistory, {
+      version: 1,
+      id: 'history-continued-tools',
+      ok: true,
+      result: { ...transcript, conversationId: 741 },
+    })
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'history-continued-tools-missing-option',
+          op: 'conversation.history',
+          cursor: '3:0:100:t:16',
+          limit: 3,
+          chunkLargeItems: true,
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'history-continued-tools-missing-option',
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'history-latest-tools-unsupported',
+          op: 'conversation.history',
+          cursor: 'latest',
+          limit: 3,
+          includeTools: true,
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'history-latest-tools-unsupported',
+        ok: false,
+        error: { code: 'invalid_request' },
       },
     )
     assert.deepEqual(
@@ -330,6 +455,71 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
         resultItemId: '3:0',
       },
     })
+
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'wait-without-result',
+          op: 'conversation.wait',
+          requestId: 'paseo-client-message-1',
+          waitMs: 0,
+          conversationId: 741,
+          includeResult: false,
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'wait-without-result',
+        ok: true,
+        result: {
+          requestId: 'paseo-client-message-1',
+          status: 'done',
+          receipt: { requestId: 'paseo-client-message-1', submissionId: 18, conversationId: 741 },
+          errorCode: null,
+          result: null,
+          userItemId: '2:0',
+          userText: null,
+          assistantText: null,
+          resultItemId: '3:0',
+        },
+      },
+    )
+
+    bridgeConversationId = 742
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ ...request, id: 'stale-submit', conversationId: 741 })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'stale-submit',
+        ok: false,
+        error: { code: 'conversation_identity_changed' },
+      },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'stale-wait',
+          op: 'conversation.wait',
+          requestId: 'paseo-client-message-1',
+          waitMs: 0,
+          conversationId: 741,
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'stale-wait',
+        ok: false,
+        error: { code: 'conversation_identity_changed' },
+      },
+    )
+    assert.equal(submitCount, 1)
   } finally {
     releaseSubmission()
     await bridge.close()
