@@ -35,7 +35,12 @@ import {
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile } from '../config/file.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
-import { createModelRuntime, createPiModelSettings, resolveAgentModel } from './model.ts'
+import {
+  createModelRuntime,
+  createPiModelSettings,
+  resolveAgentModel,
+  withAgentModelFallbacks,
+} from './model.ts'
 import { createCompactionModelHook } from './compaction-model.ts'
 import {
   createArayaProgressMonitorBestEffort,
@@ -1334,23 +1339,70 @@ export async function createDefaultArayaAgentSession(input: {
     agentDir: config.piAgentDir,
     settingsDir: path.join(config.dataDir, 'agent', 'agent-settings'),
   })
-  const resolved = resolveAgentModel(runtime, agentConfig.agentModel, piSettings)
+  const fallbackPrimary =
+    agentConfig.agentModel ??
+    (() => {
+      const provider = piSettings.getDefaultProvider()
+      const id = piSettings.getDefaultModel()
+
+      return provider === undefined || id === undefined
+        ? null
+        : { provider, id, thinkingLevel: null }
+    })()
+  const fallbackCandidates =
+    ('fallbackModels' in agentConfig ? agentConfig.fallbackModels : undefined) ?? []
+  const candidates = [fallbackPrimary, ...fallbackCandidates].filter(
+    (candidate) => candidate !== null,
+  )
+  let resolved = resolveAgentModel(runtime, agentConfig.agentModel, piSettings)
+  let selectedIndex = 0
+
+  if (!resolved.ok) {
+    for (let index = 1; index < candidates.length; index += 1) {
+      const candidate = candidates[index]
+
+      if (candidate === undefined) {
+        continue
+      }
+
+      const attempt = resolveAgentModel(runtime, candidate, piSettings)
+
+      if (attempt.ok) {
+        resolved = attempt
+        selectedIndex = index
+        break
+      }
+    }
+  }
 
   if (!resolved.ok) {
     throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
   }
 
-  let compaction: {
-    provider: string
-    modelId: string
-    thinkingLevel: Exclude<ThinkingLevel, 'off'>
-  } | undefined
+  const agentModels = withAgentModelFallbacks(
+    runtime,
+    candidates.slice(selectedIndex).map(({ provider, id }) => ({ provider, id })),
+  )
+
+  let compaction:
+    | {
+        provider: string
+        modelId: string
+        thinkingLevel: Exclude<ThinkingLevel, 'off'>
+      }
+    | undefined
 
   if (agentConfig.compaction !== null) {
-    const resolvedCompactionModel = resolveAgentModel(runtime, agentConfig.compaction.model, piSettings)
+    const resolvedCompactionModel = resolveAgentModel(
+      runtime,
+      agentConfig.compaction.model,
+      piSettings,
+    )
 
     if (!resolvedCompactionModel.ok) {
-      throw new Error(`araya_agent_model_unavailable: compaction model: ${resolvedCompactionModel.message}`)
+      throw new Error(
+        `araya_agent_model_unavailable: compaction model: ${resolvedCompactionModel.message}`,
+      )
     }
 
     compaction = {
@@ -1363,7 +1415,7 @@ export async function createDefaultArayaAgentSession(input: {
   return await openArayaAgentHost({
     dataDir: config.dataDir,
     devRoot: config.devRoot,
-    models: runtime,
+    models: agentModels,
     model: {
       provider: resolved.model.provider,
       modelId: resolved.model.id,
