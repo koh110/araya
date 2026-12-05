@@ -4,10 +4,22 @@ import type { CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent'
 
 export type ThinkingLevel = NonNullable<CreateAgentSessionOptions['thinkingLevel']>
 
-export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly ThinkingLevel[]
+export const THINKING_LEVELS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const satisfies readonly ThinkingLevel[]
 
 // Pi に thinking level が増えて一覧から漏れると、ここが typecheck で失敗する
-const THINKING_LEVELS_COVER_PI: [Exclude<ThinkingLevel, (typeof THINKING_LEVELS)[number]>] extends [never] ? true : never = true
+const THINKING_LEVELS_COVER_PI: [Exclude<ThinkingLevel, (typeof THINKING_LEVELS)[number]>] extends [
+  never,
+]
+  ? true
+  : never = true
 
 // 設定ファイルで指定した model。thinkingLevel が null なら Pi の設定に従う
 export type ConfigModel = {
@@ -15,6 +27,8 @@ export type ConfigModel = {
   id: string
   thinkingLevel: ThinkingLevel | null
 }
+
+export type ConfigModelReference = Pick<ConfigModel, 'provider' | 'id'>
 
 // Pi session が実際に使う model と丸めた後の thinking level
 export type SessionModel = {
@@ -38,10 +52,12 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
 
 // provider は最初の / より前なので / を含めない。model id は / を含めてよい
 function isConfigurableModel(provider: string, id: string) {
-  return !provider.includes('/') &&
+  return (
+    !provider.includes('/') &&
     CONFIGURABLE_MODEL_PART_PATTERN.test(provider) &&
     CONFIGURABLE_MODEL_PART_PATTERN.test(id) &&
     formatModel({ provider, id }).length <= MAX_MODEL_CHARS
+  )
 }
 
 export function formatModel(model: { provider: string; id: string }) {
