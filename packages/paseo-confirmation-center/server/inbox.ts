@@ -182,7 +182,7 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
     const failedRuns = runs.filter((run) => run.status === "failed" && (!run.agentId || run.agentId === agentId)).slice(0, 3);
     let timelineEntries: Array<{ item: { type: string; text?: string } }> = [];
     const needsTimelineRecovery = failedRuns.some((run) => !handled.has(`failed:${schedule.id}:${run.id}`) && !run.output?.trim());
-    if (needsTimelineRecovery && agent?.status === "idle") {
+    if (needsTimelineRecovery) {
       try {
         const timeline = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
         timelineEntries = timeline.entries;

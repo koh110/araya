@@ -207,6 +207,15 @@ test("inbox recovers a correlated timeline report when the saved output is empty
   assert.equal(result.items[0]?.output, output);
 });
 
+test("inbox recovers a correlated timeline report while the agent is running", async (t) => {
+  await createHome(t, [makeFailedSchedule("Internal error", "")]);
+  const output = `schedule ${scheduleId} / run ${runId}\n復元対象の報告`;
+  const harness = makeHarness({ ...makeAgent(), status: "running" }, [], false, undefined, [{ item: { type: "assistant_message", text: output } }]);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ output?: string | null }> };
+  assert.equal(harness.timelineRefetchCalls.length, 1);
+  assert.equal(result.items[0]?.output, output);
+});
+
 test("failed report can be dismissed without changing the failed schedule record", async (t) => {
   const root = await createHome(t, [makeFailedSchedule("Internal error")]);
   const harness = makeHarness(makeAgent());
