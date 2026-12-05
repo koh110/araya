@@ -66,7 +66,17 @@ export const failedReportItemSchema = z.object({
   output: z.string().nullable(),
 });
 
-export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, agentDecisionItemSchema, legacyItemSchema, failedReportItemSchema]);
+export const publishedResultItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("published-result"),
+  source: z.object({ system: z.string(), type: z.enum(["cron", "session"]), id: z.string() }),
+  execution: z.object({ id: z.string(), startedAt: z.string() }),
+  result: z.object({ status: z.enum(["completed", "failed"]), title: z.string(), body: z.string() }),
+  revision: z.number().int().positive(),
+  updatedAt: z.string(),
+});
+
+export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, agentDecisionItemSchema, legacyItemSchema, failedReportItemSchema, publishedResultItemSchema]);
 
 export const listInboxRpc = defineRpc({
   name: "confirmation-center.list",
@@ -100,7 +110,7 @@ export const answerLegacyReportRpc = defineRpc({
 
 export const dismissInboxItemRpc = defineRpc({
   name: "confirmation-center.dismiss-item",
-  input: z.object({ id: z.string() }),
+  input: z.object({ id: z.string(), revision: z.number().int().positive().optional() }),
   output: z.object({ dismissed: z.literal(true) }),
 });
 

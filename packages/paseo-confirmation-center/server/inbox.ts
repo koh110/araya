@@ -14,6 +14,7 @@ import {
 } from "../shared/inbox";
 import { parseDecisionManifest, type DecisionRequest } from "../shared/decision-manifest";
 import { answerAgentDecisionRequest, listAgentDecisionRequests, readAgentDecisionRequest } from "./decision-requests";
+import { dismissPublishedResult, listPublishedResults, toPublishedResultItem } from "./published-results";
 
 const scheduleSchema = z.object({
   id: z.string(),
@@ -122,14 +123,24 @@ async function readSchedules(): Promise<{ schedules: Schedule[]; warnings: strin
 }
 
 async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: InboxItem[]; warnings: string[] }> {
-  const [scheduleResult, agentPage, agentDecisionRequests] = await Promise.all([
+  const [scheduleResult, agentPage, agentDecisionRequests, publishedResultResponse] = await Promise.all([
     readSchedules(),
     paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } }),
     listAgentDecisionRequests(),
+    listPublishedResults().then((records) => ({ records })).catch(() => ({ records: null })),
   ]);
   const agents = new Map(agentPage.entries.map((entry) => [entry.agent.id, entry.agent]));
   const handled = await readHandled();
   const items: InboxItem[] = [];
+  const warnings = [...scheduleResult.warnings];
+  if (!publishedResultResponse.records) {
+    warnings.push("外部実行結果を読み取れませんでした。確認センターの保存データを確認してください。");
+  } else {
+    for (const record of publishedResultResponse.records) {
+      if (record.dismissedRevision === record.revision) continue;
+      items.push(toPublishedResultItem(record));
+    }
+  }
   const historicalAgents = new Map<string, (typeof agentPage.entries)[number]["agent"]>();
   const seenCursors = new Set<string>();
   let historicalAgentCursor: string | undefined;
@@ -171,7 +182,6 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
     }
   }
 
-  const warnings = [...scheduleResult.warnings];
   for (const schedule of scheduleResult.schedules) {
     if (schedule.target.type !== "agent") continue;
     const agentId = schedule.target.agentId;
@@ -383,12 +393,19 @@ async function answerLegacy(input: LegacyAnswerInput, context: PluginHandlerCont
   return { sent: true };
 }
 
-async function dismissInboxItem(input: { id: string }, context: PluginHandlerContext): Promise<{ dismissed: true }> {
+async function dismissInboxItem(input: { id: string; revision?: number }, context: PluginHandlerContext): Promise<{ dismissed: true }> {
   const { items } = await listInbox(context);
   const item = items.find((candidate) => candidate.id === input.id);
   if (!item) throw new Error("対象項目がすでに削除済み、または一覧にありません。");
   if (item.kind === "permission") throw new Error("Paseoの承認待ちは削除できません。許可または拒否で応答してください。");
-  await markHandled(item.id);
+  if (item.kind === "published-result") {
+    if (input.revision !== item.revision) {
+      throw new Error("外部結果が更新されています。最新の内容を確認してから操作してください。");
+    }
+    await dismissPublishedResult(item.id, input.revision);
+  } else {
+    await markHandled(item.id);
+  }
   return { dismissed: true };
 }
 
