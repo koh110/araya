@@ -4,6 +4,7 @@ import { Icon, Markdown, SidebarRow, useToast } from "@getpaseo/plugin/client/ui
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { LEGACY_REPORT_STATUS_NOTICE, LEGACY_REPORT_STATUS_TITLE } from "./legacy-report-copy";
 import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
 
 function CardMarkdown({ children }: { children: string }) {
@@ -246,13 +247,13 @@ function LegacyReportCard({ item, theme, onAnswer, onDismiss, busy }: { item: Ex
   return (
     <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "700", flex: 1 }}>巡回報告（判断tool未使用） · {item.scheduleName}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "700", flex: 1 }}>{LEGACY_REPORT_STATUS_TITLE} · {item.scheduleName}</Text>
         <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
       </View>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>run {item.runId.slice(0, 8)} · {item.agentName}</Text>
       <CardMarkdown>{item.output}</CardMarkdown>
       <ReplyForm onSend={onAnswer} busy={busy} theme={theme} />
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>このrunでは判断依頼toolが呼び出されていません。入力した回答を同じエージェントへの新しい指示として送れます。</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{LEGACY_REPORT_STATUS_NOTICE}</Text>
     </View>
   );
 }
