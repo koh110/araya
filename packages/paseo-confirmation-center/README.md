@@ -19,7 +19,7 @@ agentは `request_human_decision` にタイトル、質問、背景、任意の�
 ## その他の確認待ち
 
 - Paseo permission requestは許可・拒否でき、対応可能な `question` 形式は選択肢/自由入力を `updatedInput.answers` として返します。未知形式の質問は操作しません。
-- `PASEO_HOME/schedules/*.json` を読み、既存agentを対象とするschedule runを表示します。`paseo-decision-inbox-v1` ブロックがあるrunは検証後に判断カードとして表示します。ブロックのない報告は「判断依頼tool未使用の報告」として本文と自由入力を表示します。本文から判断を推測しません。
+- `PASEO_HOME/schedules/*.json` を読み、既存agentを対象とするschedule runを表示します。`paseo-decision-inbox-v1` ブロックがあるrunは検証後に判断カードとして表示します。ブロックのない報告は構造化判断項目のない通常報告として本文と自由入力を表示します。ブロックの不在だけでは判断依頼toolの呼び出し有無を判定せず、本文から判断を推測しません。
 - 失敗runもエラー状態として表示します。保存された出力がない場合は、agentの直近timelineに同じschedule IDとrun ID（先頭8文字はschedule内で一意な場合のみ）を明記したassistant報告があるときだけ本文を復元表示します。復元表示してもrunを成功扱いにせず、失敗runへの回答送信も行いません。
 - 判断toolへの回答は待機中のtool callへ返されます。スケジュール報告への回答は、完了済みrunを再開せず同じagentへの新しいfollow-upとして送信します。いずれもmerge/deploy/削除等の独立した許可にはなりません。
 - 「一覧から削除」は既存の判断項目・報告を確認センターから非表示にするだけで、元の記録は削除しません。Paseo標準のpermission requestは削除できません。
