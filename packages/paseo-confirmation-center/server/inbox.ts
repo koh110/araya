@@ -29,6 +29,7 @@ const scheduleSchema = z.object({
     status: z.enum(["running", "succeeded", "failed"]),
     agentId: z.string().nullable(),
     output: z.string().nullable(),
+    error: z.string().nullable().optional(),
   })),
 });
 
@@ -75,6 +76,27 @@ async function markHandled(key: string): Promise<void> {
 
 function decisionsFromOutput(output: string): { decisions: Decision[]; malformed: boolean } {
   return parseDecisionManifest(output);
+}
+
+function hasRunReference(text: string, label: "schedule" | "run", value: string): boolean {
+  const escapedValue = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(?:^|[^A-Za-z0-9_-])${label}(?:\\s+|=)${escapedValue}(?![A-Za-z0-9_-])`);
+  return pattern.test(text);
+}
+
+function recoverFailedReport(entries: Array<{ item: { type: string; text?: string } }>, scheduleId: string, runId: string, scheduleRunIds: string[]): string | null {
+  const shortRunId = runId.slice(0, 8);
+  const shortRunIdIsUnique = scheduleRunIds.filter((candidate) => candidate.startsWith(shortRunId)).length === 1;
+  for (const entry of entries) {
+    if (entry.item.type !== "assistant_message" || typeof entry.item.text !== "string") continue;
+    if (
+      hasRunReference(entry.item.text, "schedule", scheduleId) &&
+      (hasRunReference(entry.item.text, "run", runId) || (shortRunIdIsUnique && hasRunReference(entry.item.text, "run", shortRunId)))
+    ) {
+      return entry.item.text.slice(0, OUTPUT_LIMIT);
+    }
+  }
+  return null;
 }
 
 async function readSchedules(): Promise<{ schedules: Schedule[]; warnings: string[] }> {
@@ -157,6 +179,17 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
     const latestByDecision = new Map<string, { run: Schedule["runs"][number]; decision: Decision }>();
     const legacyRuns: Schedule["runs"] = [];
     const runs = [...schedule.runs].sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+    const failedRuns = runs.filter((run) => run.status === "failed" && (!run.agentId || run.agentId === agentId)).slice(0, 3);
+    let timelineEntries: Array<{ item: { type: string; text?: string } }> = [];
+    const needsTimelineRecovery = failedRuns.some((run) => !handled.has(`failed:${schedule.id}:${run.id}`) && !run.output?.trim());
+    if (needsTimelineRecovery && agent?.status === "idle") {
+      try {
+        const timeline = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+        timelineEntries = timeline.entries;
+      } catch {
+        // Failed-run status remains visible even if timeline recovery is unavailable.
+      }
+    }
     for (const run of runs) {
       if (run.status !== "succeeded" || !run.output || run.agentId !== agentId) continue;
       const output = run.output.slice(0, OUTPUT_LIMIT);
@@ -166,6 +199,23 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
         if (!latestByDecision.has(decision.id)) latestByDecision.set(decision.id, { run, decision });
       }
       if (parsed.decisions.length === 0 && !parsed.malformed) legacyRuns.push(run);
+    }
+    for (const run of failedRuns) {
+      const key = `failed:${schedule.id}:${run.id}`;
+      if (handled.has(key)) continue;
+      items.push({
+        id: key,
+        kind: "failed-report",
+        scheduleId: schedule.id,
+        scheduleName: schedule.name ?? schedule.id,
+        runId: run.id,
+        agentId,
+        agentName: agent?.title ?? agentId,
+        error: run.error ?? "実行に失敗しました",
+        output: run.output?.trim()
+          ? run.output.slice(0, OUTPUT_LIMIT)
+          : recoverFailedReport(timelineEntries, schedule.id, run.id, runs.map((candidate) => candidate.id)),
+      });
     }
     if (!agent) {
       const hasUnhandledDecision = [...latestByDecision.keys()].some(

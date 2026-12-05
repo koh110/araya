@@ -257,6 +257,25 @@ function LegacyReportCard({ item, theme, onAnswer, onDismiss, busy }: { item: Ex
   );
 }
 
+function FailedReportCard({ item, theme, onDismiss, busy }: { item: Extract<InboxItem, { kind: "failed-report" }>; theme: PluginScreenProps["theme"]; onDismiss: () => void; busy: boolean }) {
+  return (
+    <View style={{ backgroundColor: theme.colors.surface1, borderColor: theme.colors.statusWarning, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+        <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "700", flex: 1 }}>巡回run失敗 · {item.scheduleName}</Text>
+        <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
+      </View>
+      <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>run {item.runId.slice(0, 8)} · {item.agentName}</Text>
+      <Text style={{ color: theme.colors.statusWarning }}>記録されたエラー: {item.error}</Text>
+      {item.output ? (
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>同じschedule/run IDが明記されたagent履歴から復元（run記録は失敗のまま）</Text>
+          <CardMarkdown>{item.output}</CardMarkdown>
+        </View>
+      ) : <Text style={{ color: theme.colors.foregroundMuted }}>このrunに明示的に紐づく報告本文は履歴から確認できません。</Text>}
+    </View>
+  );
+}
+
 function InboxScreen({ theme, layout }: PluginScreenProps) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -304,6 +323,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
   const decisions = items.filter((item): item is Extract<InboxItem, { kind: "decision" }> => item.kind === "decision");
   const agentDecisions = items.filter((item): item is Extract<InboxItem, { kind: "agent-decision" }> => item.kind === "agent-decision");
   const reports = items.filter((item): item is Extract<InboxItem, { kind: "legacy-report" }> => item.kind === "legacy-report");
+  const failedReports = items.filter((item): item is Extract<InboxItem, { kind: "failed-report" }> => item.kind === "failed-report");
   const textColor = theme.colors.foreground;
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: 14 }}>
@@ -319,7 +339,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>承認 {permissions.length}</Text></View>
         <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>判断 {decisions.length + agentDecisions.length}</Text></View>
-        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>報告 {reports.length}</Text></View>
+        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>報告 {reports.length + failedReports.length}</Text></View>
       </View>
       {query.isLoading ? <Text style={{ color: theme.colors.foregroundMuted }}>確認待ちを読み込んでいます…</Text> : null}
       {query.isError ? <Text style={{ color: theme.colors.statusDanger }}>読み込みに失敗しました。更新を押して再試行してください。</Text> : null}
@@ -336,6 +356,9 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       {agentDecisions.map((item) => <AgentDecisionCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} />)}
       {reports.map((item) => {
         return <LegacyReportCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending || dismissMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
+      })}
+      {failedReports.map((item) => {
+        return <FailedReportCard key={item.id} item={item} theme={theme} busy={dismissMutation.isPending} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
       })}
     </ScrollView>
   );

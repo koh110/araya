@@ -18,6 +18,7 @@ function makeHarness(
   archivedAgents: Record<string, unknown>[] = [],
   archivedLookupFailure = false,
   historicalPageInfo?: unknown | ((cursor: string | undefined) => unknown),
+  timelineEntries: Array<{ item: { type: string; text?: string } }> = [],
 ) {
   const handlers = new Map<string, Handler>();
   const server = {
@@ -29,6 +30,7 @@ function makeHarness(
   const sent: string[] = [];
   const permissions: unknown[] = [];
   const agentListCalls: Array<{ includeArchived: boolean; cursor?: string }> = [];
+  const timelineRefetchCalls: unknown[] = [];
   const activeAgents = agent ? [agent] : [];
   const context = {
     paseo: {
@@ -59,11 +61,12 @@ function makeHarness(
         ref: () => ({
           send: async (message: string) => { sent.push(message); },
           respondToPermission: async (response: unknown) => { permissions.push(response); },
+          timeline: { refetch: async (options: unknown) => { timelineRefetchCalls.push(options); return { entries: timelineEntries }; } },
         }),
       },
     },
   };
-  return { handlers, context, sent, permissions, agentListCalls };
+  return { handlers, context, sent, permissions, agentListCalls, timelineRefetchCalls };
 }
 
 async function createHome(t: { after(callback: () => void | Promise<void>): void }, schedules: unknown[]) {
@@ -98,6 +101,16 @@ function makeSchedule(
   };
 }
 
+function makeFailedSchedule(error: string, output: string | null = null) {
+  return {
+    id: scheduleId,
+    name: "巡回報告",
+    status: "active",
+    target: { type: "agent", agentId },
+    runs: [{ id: runId, startedAt: "2026-12-05T02:00:00.000Z", status: "failed", agentId: null, output, error }],
+  };
+}
+
 function makeAgent(pendingPermissions: unknown[] = []) {
   return { id: agentId, title: "巡回エージェント", status: "idle", pendingPermissions };
 }
@@ -126,6 +139,90 @@ test("inbox lists a legacy completed report without inferring a pending decision
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0]?.kind, "legacy-report");
   assert.equal(result.items[0]?.runId, runId);
+});
+
+test("inbox shows a failed schedule run and recovers only its explicitly correlated agent report", async (t) => {
+  const output = `# 巡回報告\n\nschedule ${scheduleId} / run ${runId.slice(0, 8)}\n\n実測結果`;
+  await createHome(t, [makeFailedSchedule("Internal error")]);
+  const harness = makeHarness(makeAgent(), [], false, undefined, [{ item: { type: "assistant_message", text: output } }]);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ id: string; kind: string; runId?: string; output?: string | null; error?: string }> };
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.kind, "failed-report");
+  assert.equal(result.items[0]?.id, `failed:${scheduleId}:${runId}`);
+  assert.equal(result.items[0]?.runId, runId);
+  assert.equal(result.items[0]?.output, output);
+  assert.equal(result.items[0]?.error, "Internal error");
+  assert.deepEqual(harness.timelineRefetchCalls, [{ direction: "tail", limit: 1, wholeTurns: true }]);
+});
+
+test("inbox does not attach an uncorrelated timeline message to a failed schedule run", async (t) => {
+  await createHome(t, [makeFailedSchedule("Internal error")]);
+  const harness = makeHarness(makeAgent(), [], false, undefined, [{ item: { type: "assistant_message", text: "別のrunの報告" } }]);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ kind: string; output?: string | null; error?: string }> };
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.kind, "failed-report");
+  assert.equal(result.items[0]?.output, null);
+  assert.equal(result.items[0]?.error, "Internal error");
+});
+
+test("inbox rejects a longer schedule ID when recovering a failed report", async (t) => {
+  await createHome(t, [makeFailedSchedule("Internal error")]);
+  const text = `schedule ${scheduleId}-other / run ${runId}\n別scheduleの報告`;
+  const harness = makeHarness(makeAgent(), [], false, undefined, [{ item: { type: "assistant_message", text } }]);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ output?: string | null }> };
+  assert.equal(result.items[0]?.output, null);
+});
+
+test("inbox rejects a longer run ID when recovering a failed report", async (t) => {
+  await createHome(t, [makeFailedSchedule("Internal error")]);
+  const text = `schedule ${scheduleId} / run ${runId}-other\n別runの報告`;
+  const harness = makeHarness(makeAgent(), [], false, undefined, [{ item: { type: "assistant_message", text } }]);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ output?: string | null }> };
+  assert.equal(result.items[0]?.output, null);
+});
+
+test("inbox does not use an ambiguous run ID prefix to recover a timeline report", async (t) => {
+  const schedule = makeFailedSchedule("Internal error");
+  schedule.runs.push({
+    id: `${runId.slice(0, 8)}-0000-0000-0000-000000000000`,
+    startedAt: "2026-12-05T01:00:00.000Z",
+    status: "failed",
+    agentId: null,
+    output: null,
+    error: "Internal error",
+  });
+  const text = `schedule ${scheduleId} / run ${runId.slice(0, 8)}\n本文`;
+  await createHome(t, [schedule]);
+  const harness = makeHarness(makeAgent(), [], false, undefined, [{ item: { type: "assistant_message", text } }]);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ kind: string; output?: string | null }> };
+  assert.equal(result.items.length, 2);
+  assert.ok(result.items.every((item) => item.kind === "failed-report" && item.output === null));
+});
+
+test("inbox recovers a correlated timeline report when the saved output is empty", async (t) => {
+  await createHome(t, [makeFailedSchedule("Internal error", "")]);
+  const output = `schedule ${scheduleId} / run ${runId}\n復元対象の報告`;
+  const harness = makeHarness(makeAgent(), [], false, undefined, [{ item: { type: "assistant_message", text: output } }]);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ output?: string | null }> };
+  assert.equal(result.items[0]?.output, output);
+});
+
+test("failed report can be dismissed without changing the failed schedule record", async (t) => {
+  const root = await createHome(t, [makeFailedSchedule("Internal error")]);
+  const harness = makeHarness(makeAgent());
+  const listHandler = harness.handlers.get(listInboxRpc.name);
+  const dismissHandler = harness.handlers.get(dismissInboxItemRpc.name);
+  assert.ok(listHandler);
+  assert.ok(dismissHandler);
+  const before = await listHandler({} as never, harness.context as never) as { items: Array<{ id: string; kind: string }> };
+  const failedReport = before.items.find((item) => item.kind === "failed-report");
+  assert.ok(failedReport);
+  await dismissHandler({ id: failedReport.id } as never, harness.context as never);
+  const after = await listHandler({} as never, harness.context as never) as { items: Array<{ kind: string }> };
+  assert.equal(after.items.some((item) => item.kind === "failed-report"), false);
+  const stored = JSON.parse(await readTextFile(join(root, "schedules", `${scheduleId}-0.json`), "utf8")) as { runs: Array<{ status: string; output: string | null }> };
+  assert.equal(stored.runs[0]?.status, "failed");
+  assert.equal(stored.runs[0]?.output, null);
 });
 
 test("dismiss hides a report from this inbox without deleting its schedule or hiding a native permission", async (t) => {
