@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -92,4 +92,119 @@ test("request_human_decision registers a request and waits until Confirmation Ce
   const ambiguousResponse = await ambiguousResponsePromise;
   assert.equal(ambiguousResponse.isError, undefined);
   assert.match(JSON.stringify(ambiguousResponse.content), /はい/u);
+});
+
+test("upsert_inbox_result keeps one latest result per namespaced source and rejects older runs", async (t) => {
+  const root = await mkdtemp(
+    join(process.env.TMPDIR ?? process.cwd(), "confirmation-center-result-test-"),
+  );
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const serverPath = join(import.meta.dirname, "../server/decision-mcp.ts");
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    cwd: process.cwd(),
+    env: { ...process.env, PASEO_HOME: root },
+  });
+  const client = new Client({ name: "confirmation-center-result-test", version: "1.0.0" });
+  await client.connect(transport);
+  t.after(async () => {
+    await client.close();
+  });
+
+  const tools = await client.listTools();
+  assert.ok(tools.tools.some((tool) => tool.name === "upsert_inbox_result"));
+  const publish = (executionId: string, startedAt: string, body: string) => {
+    return client.callTool({
+      name: "upsert_inbox_result",
+      arguments: {
+        source: { system: "hermes", type: "cron", id: "weekly-audit" },
+        execution: { id: executionId, startedAt },
+        result: { status: "completed", title: "週次監査結果", body },
+      },
+    });
+  };
+  const outcomeStatus = (response: Awaited<ReturnType<typeof client.callTool>>) => {
+    const content = (response.content as Array<{ type: string; text?: string }>).find(
+      (item) => item.type === "text",
+    );
+    if (!content || content.type !== "text" || typeof content.text !== "string") {
+      throw new Error("MCP tool response did not contain text");
+    }
+    return (JSON.parse(content.text) as { status: string }).status;
+  };
+  const first = await publish("cron-session-1", "2026-12-01T01:00:00.000Z", "古い結果");
+  assert.equal(first.isError, undefined);
+  assert.equal(outcomeStatus(first), "created");
+  const second = await publish("cron-session-2", "2026-12-02T01:00:00.000Z", "最新結果");
+  assert.equal(second.isError, undefined);
+  assert.equal(outcomeStatus(second), "updated");
+  const duplicate = await publish("cron-session-2", "2026-12-02T01:00:00.000Z", "最新結果");
+  assert.equal(outcomeStatus(duplicate), "unchanged");
+  const stale = await publish("cron-session-1", "2026-12-01T01:00:00.000Z", "遅れて届いた古い結果");
+  assert.equal(stale.isError, undefined);
+  assert.equal(outcomeStatus(stale), "stale");
+
+  const resultDirectory = join(root, "plugin-data", "confirmation-center", "results");
+  const storedRecords = JSON.parse(
+    await readFile(join(resultDirectory, "results.json"), "utf8"),
+  ) as Array<{
+    source: { system: string; type: string; id: string };
+    execution: { id: string; startedAt: string };
+    result: { status: string; title: string; body: string };
+    revision: number;
+  }>;
+  assert.equal(storedRecords.length, 1);
+  const stored = storedRecords[0]!;
+  assert.deepEqual(stored.source, { system: "hermes", type: "cron", id: "weekly-audit" });
+  assert.deepEqual(stored.execution, {
+    id: "cron-session-2",
+    startedAt: "2026-12-02T01:00:00.000Z",
+  });
+  assert.equal(stored.result.body, "最新結果");
+  assert.equal(stored.revision, 2);
+
+  const secondTransport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    cwd: process.cwd(),
+    env: { ...process.env, PASEO_HOME: root },
+  });
+  const secondClient = new Client({
+    name: "confirmation-center-concurrent-test",
+    version: "1.0.0",
+  });
+  await secondClient.connect(secondTransport);
+  t.after(async () => {
+    await secondClient.close();
+  });
+  const publishSession = (target: Client, system: string, executionId: string) => {
+    return target.callTool({
+      name: "upsert_inbox_result",
+      arguments: {
+        source: { system, type: "session", id: "shared-session-id" },
+        execution: { id: executionId, startedAt: "2026-12-03T01:00:00.000Z" },
+        result: { status: "completed", title: "セッション結果", body: system },
+      },
+    });
+  };
+  const concurrentResults = await Promise.all([
+    publishSession(client, "hermes", "hermes-session"),
+    publishSession(secondClient, "araya", "araya-session"),
+  ]);
+  assert.deepEqual(concurrentResults.map(outcomeStatus), ["created", "created"]);
+  const allRecords = JSON.parse(
+    await readFile(join(resultDirectory, "results.json"), "utf8"),
+  ) as Array<{
+    source: { system: string; type: string; id: string };
+  }>;
+  assert.equal(allRecords.length, 3);
+  assert.deepEqual(allRecords.map((record) => record.source.system).sort(), [
+    "araya",
+    "hermes",
+    "hermes",
+  ]);
 });

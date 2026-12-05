@@ -12,9 +12,25 @@ npm ci --prefix "$plugin_dir"
 hermes mcp add paseo-confirmation-center --command node --args "$plugin_dir/server/decision-mcp.ts"
 ```
 
-toolを複数時間待機可能にするため、Hermesの利用profileにある `mcp_servers.paseo-confirmation-center.timeout` を `21600` 秒に設定してください。`hermes mcp add` の対話では `request_human_decision` を有効にします。MCP serverの作業directoryは、Hermesがsessionに設定したworkspace directoryを使います。
+判断依頼を複数時間待機可能にするため、Hermesの利用profileにある `mcp_servers.paseo-confirmation-center.timeout` を `21600` 秒に設定してください。`hermes mcp add` の対話では利用するtool（`request_human_decision`、`upsert_inbox_result`）を有効にします。MCP serverの作業directoryは、Hermesがsessionに設定したworkspace directoryを使います。
 
 agentは `request_human_decision` にタイトル、質問、背景、任意の選択肢を渡します。Paseo agent記録から呼び出し元を一意に特定できる場合は表示名に利用し、複数または記録なしの場合は「Hermes agent」と表示します。依頼は `PASEO_HOME/plugin-data/confirmation-center/agent-decisions/` に0600のファイルとして保存され、確認センターに表示されます。人間が回答するまでtool callは最大6時間待機し、回答は依頼した同じMCP tool callへ返ります。待機が中断・timeoutした場合も、回答を得るまで判断対象の操作を進めてはいけません。
+
+## 実行結果登録tool
+
+同じMCP serverは `upsert_inbox_result` toolも提供します。人間の回答を待つ判断依頼とは別に、HermesやArayaなどの実行結果を確認センターに表示する用途です。tool callは結果を保存してすぐ返り、カードから元のagentへ回答を送る操作はありません。
+
+```json
+{
+  "source": { "system": "hermes", "type": "cron", "id": "weekly-audit" },
+  "execution": { "id": "cron-session-2026-12-05", "startedAt": "2026-12-05T01:00:00.000Z" },
+  "result": { "status": "completed", "title": "週次監査", "body": "確認した内容と結果を記載" }
+}
+```
+
+`source`がupsert対象の安定した識別子です。同じcronは毎回同じ`system`/`type`/`id`（例: `hermes`/`cron`/ジョブID）を使い、`execution.id`と`startedAt`は実行ごとに更新します。session単位の結果なら`type`を`session`、`source.id`をそのsession IDにします（例: `araya`/`session`/`araya:idxxt`）。同じsourceには最新の1件だけを保持し、同一実行の同じ内容は再登録しても重複しません。古い`startedAt`の結果や、現在の実行と開始時刻が同じ別execution IDは上書きされません。異なる`system`は別sourceとして扱います。
+
+結果は`PASEO_HOME/plugin-data/confirmation-center/results/results.json`にローカル保存し、同時に複数のMCP serverから更新しても書き込みが失われないようロックして置換します。カードを一覧から削除すると現在のrevisionだけを非表示にし、同じsourceに新しい結果が登録されると再表示します。結果本文は最大60,000文字、時刻はISO 8601形式で指定してください。
 
 ## その他の確認待ち
 

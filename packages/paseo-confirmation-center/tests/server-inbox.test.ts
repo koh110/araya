@@ -6,6 +6,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { answerAgentDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
 import { registerInboxHandlers } from "../server/inbox";
 import { createAgentDecisionRequest, listAgentDecisionRequests, readAgentDecisionRequest } from "../server/decision-requests";
+import { upsertPublishedResult } from "../server/published-results";
 
 const agentId = "22222222-2222-4222-8222-222222222222";
 const scheduleId = "33333333-3333-4333-8333-333333333333";
@@ -232,6 +233,56 @@ test("failed report can be dismissed without changing the failed schedule record
   const stored = JSON.parse(await readTextFile(join(root, "schedules", `${scheduleId}-0.json`), "utf8")) as { runs: Array<{ status: string; output: string | null }> };
   assert.equal(stored.runs[0]?.status, "failed");
   assert.equal(stored.runs[0]?.output, null);
+});
+
+test("published results appear in the inbox, dismiss by revision, and reappear when updated", async (t) => {
+  await createHome(t, []);
+  const source = { system: "araya", type: "session" as const, id: "araya:session-123" };
+  const first = await upsertPublishedResult({
+    source,
+    execution: { id: "run-1", startedAt: "2026-12-01T01:00:00.000Z" },
+    result: { status: "completed", title: "初回結果", body: "最初の本文" },
+  });
+  assert.equal(first.status, "created");
+  const harness = makeHarness(makeAgent());
+  const listHandler = harness.handlers.get(listInboxRpc.name);
+  const dismissHandler = harness.handlers.get(dismissInboxItemRpc.name);
+  assert.ok(listHandler);
+  assert.ok(dismissHandler);
+
+  const firstList = await listHandler({} as never, harness.context as never) as {
+    items: Array<{ id: string; kind: string; revision?: number }>;
+  };
+  const firstItem = firstList.items.find((item) => item.kind === "published-result");
+  assert.ok(firstItem);
+  assert.equal(firstItem.id, first.itemId);
+  assert.equal(firstItem.revision, 1);
+  await dismissHandler({ id: firstItem.id, revision: firstItem.revision } as never, harness.context as never);
+
+  const hiddenList = await listHandler({} as never, harness.context as never) as { items: Array<{ kind: string }> };
+  assert.equal(hiddenList.items.some((item) => item.kind === "published-result"), false);
+
+  const updated = await upsertPublishedResult({
+    source,
+    execution: { id: "run-2", startedAt: "2026-12-02T01:00:00.000Z" },
+    result: { status: "failed", title: "最新結果", body: "更新された本文" },
+  });
+  assert.equal(updated.status, "updated");
+  assert.equal(updated.revision, 2);
+  const latestList = await listHandler({} as never, harness.context as never) as {
+    items: Array<{ id: string; kind: string; revision?: number }>;
+  };
+  const latestItem = latestList.items.find((item) => item.kind === "published-result");
+  assert.ok(latestItem);
+  assert.equal(latestItem.id, firstItem.id);
+  assert.equal(latestItem.revision, 2);
+  await assert.rejects(
+    dismissHandler({ id: latestItem.id, revision: firstItem.revision } as never, harness.context as never),
+    /更新されています/u,
+  );
+  await dismissHandler({ id: latestItem.id, revision: latestItem.revision } as never, harness.context as never);
+  const dismissedList = await listHandler({} as never, harness.context as never) as { items: Array<{ kind: string }> };
+  assert.equal(dismissedList.items.some((item) => item.kind === "published-result"), false);
 });
 
 test("dismiss hides a report from this inbox without deleting its schedule or hiding a native permission", async (t) => {

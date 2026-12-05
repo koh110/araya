@@ -10,6 +10,7 @@ import {
   expireAgentDecisionRequest,
   readAgentDecisionRequest,
 } from "./decision-requests.ts";
+import { upsertInboxResultInputSchema, upsertPublishedResult } from "./published-results.ts";
 
 const MAX_WAIT_MS = 6 * 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 1000;
@@ -77,6 +78,24 @@ async function resolveCurrentAgent(): Promise<{ id: string; name: string } | und
 }
 
 const server = new McpServer({ name: "paseo-confirmation-center", version: "0.1.0" });
+server.registerTool(
+  "upsert_inbox_result",
+  {
+    title: "確認センターへ実行結果を登録",
+    description:
+      "実行結果を確認センターに登録または更新します。source.system/type/idは結果の安定した識別子です。同じcronジョブは毎回同じsource.idを使い、session単位ならsession IDを使ってください。execution.idとstartedAtには今回の実行を指定します。新しい実行結果は同じsourceの既存結果を更新し、古い実行の遅延到着は無視します。結果本文はユーザー向けに要点をまとめてください。",
+    inputSchema: {
+      source: upsertInboxResultInputSchema.shape.source,
+      execution: upsertInboxResultInputSchema.shape.execution,
+      result: upsertInboxResultInputSchema.shape.result,
+    },
+  },
+  async (input) => {
+    const outcome = await upsertPublishedResult(input);
+    return { content: [{ type: "text", text: JSON.stringify(outcome) }] };
+  },
+);
+
 server.registerTool(
   "request_human_decision",
   {
