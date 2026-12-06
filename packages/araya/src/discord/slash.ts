@@ -4,6 +4,8 @@
 // 型は discord.js の実行時 import を避けるため REST payload の形のまま手で書く。
 // option type: 1 = SUB_COMMAND / 2 = SUB_COMMAND_GROUP / 3 = STRING / 4 = INTEGER / 5 = BOOLEAN
 
+import { THINKING_LEVELS } from '../config/model.ts'
+
 export const SLASH_SUB_COMMAND_TYPE = 1 as const
 export const SLASH_SUB_COMMAND_GROUP_TYPE = 2 as const
 export const SLASH_STRING_TYPE = 3 as const
@@ -111,6 +113,16 @@ export const SESSION_COMMAND: SlashCommand = {
     subcommand('status', '会話 session と HOOT の状態を 1 画面で返す'),
     subcommand('stop', '実行中の submit と実行待ちの依頼へ中止を要求する'),
     subcommand('reset', 'この channel の会話 session を作り直す（inject 済みの文脈も切れる）'),
+    subcommand('model', 'main conversation の model を切り替える（設定ファイルにも書き戻す）', [
+      stringOption('model', 'model reference <provider>/<model id>（例: anthropic/claude-sonnet-4-5）', true),
+      {
+        name: 'thinking',
+        description: 'thinking level（省略時は設定ファイルの値を保つ）',
+        type: SLASH_STRING_TYPE,
+        required: false,
+        choices: THINKING_LEVELS.map((level) => ({ name: level, value: level })),
+      },
+    ]),
     subcommand('help', 'command 一覧と HOOT の使い方を返す'),
   ],
 }

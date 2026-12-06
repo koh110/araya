@@ -17,8 +17,14 @@ import {
   type SlashSubCommand,
 } from './slash.ts'
 import { readHootState, setGoal, setGoalStatus, updateSettings, upsertProposal } from '../hoot/store.ts'
+import type { ConfigModel } from '../config/model.ts'
 
-function fakeContext(options: { dataDir?: string } = {}) {
+function fakeContext(
+  options: {
+    dataDir?: string
+    setModel?: DiscordControlContext['setModel']
+  } = {},
+) {
   const sends: string[] = []
   const context: DiscordControlContext & { sends: string[] } = {
     conversationId: 41,
@@ -32,6 +38,7 @@ function fakeContext(options: { dataDir?: string } = {}) {
     cancelQueued: () => 3,
     stopSession: async () => '実行中・実行待ちの作業があれば中止を要求しました',
     resetSession: async (requestId) => `reset ${requestId}`,
+    ...(options.setModel === undefined ? {} : { setModel: options.setModel }),
   }
 
   return context
@@ -932,6 +939,245 @@ test('Discord control command: /hoot goal purge は retired 済み goal だけ�
       }),
       true,
     )
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Discord control command: /araya model は model を切り替え、config.json へ書き戻して既存の key を保つ', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-model-')))
+
+  try {
+    await fs.writeFile(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compaction: { model: 'openrouter/moonshotai/kimi-k2.6', thinkingLevel: 'low' },
+        },
+      }),
+      'utf8',
+    )
+
+    const logs: Record<string, unknown>[] = []
+    const control = createDiscordControlCommands({
+      dataDir,
+      nowMs: (): number => Date.parse('2026-06-30T09:00:00.000Z'),
+      log: (entry) => {
+        logs.push(entry)
+      },
+    })
+
+    const applied: ConfigModel[] = []
+    const context = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        applied.push(model)
+
+        return {
+          provider: model.provider,
+          id: model.id,
+          thinkingLevel: model.thinkingLevel ?? 'medium',
+        }
+      },
+    })
+
+    await control.handle(
+      {
+        interactionId: 'm1',
+        commandName: 'araya',
+        userId: 'u',
+        guildId: 'g',
+        channelId: 'c',
+        subcommandGroup: null,
+        subcommand: 'model',
+        options: { model: 'anthropic/claude-sonnet-5', thinking: 'high' },
+      },
+      context,
+    )
+
+    assert.equal(context.sends.length, 1)
+    assert.match(
+      context.sends[0] ?? '',
+      /model を anthropic\/claude-sonnet-5（thinking: high） に切り替えました/u,
+    )
+    assert.match(context.sends[0] ?? '', /設定ファイルにも書き戻しました/u)
+    assert.deepEqual(applied, [
+      { provider: 'anthropic', id: 'claude-sonnet-5', thinkingLevel: 'high' },
+    ])
+
+    // 書き戻し: model と thinkingLevel が差し替わり、compaction は残る
+    const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
+    assert.deepEqual(saved, {
+      agent: {
+        model: 'anthropic/claude-sonnet-5',
+        thinkingLevel: 'high',
+        compaction: { model: 'openrouter/moonshotai/kimi-k2.6', thinkingLevel: 'low' },
+      },
+    })
+
+    const commandLog = logs.find((entry) => {
+      return entry.type === 'discord_control_command' && entry.command === 'araya model'
+    })
+    assert.ok(commandLog)
+    assert.equal(commandLog.model, 'anthropic/claude-sonnet-5')
+    assert.equal(commandLog.thinkingLevel, 'high')
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Discord control command: /araya model は thinking 指定が無いとき設定ファイルの現在の thinkingLevel を保つ', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-model-')))
+
+  try {
+    await fs.writeFile(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({ agent: { model: 'openai/gpt-5.5', thinkingLevel: 'low' } }),
+      'utf8',
+    )
+
+    const control = createDiscordControlCommands({
+      dataDir,
+      nowMs: (): number => Date.parse('2026-06-30T09:00:00.000Z'),
+      log: () => {},
+    })
+
+    const applied: ConfigModel[] = []
+    const context = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        applied.push(model)
+
+        return {
+          provider: model.provider,
+          id: model.id,
+          thinkingLevel: model.thinkingLevel ?? 'medium',
+        }
+      },
+    })
+
+    await control.handle(
+      {
+        interactionId: 'm2',
+        commandName: 'araya',
+        userId: 'u',
+        guildId: 'g',
+        channelId: 'c',
+        subcommandGroup: null,
+        subcommand: 'model',
+        options: { model: 'openai/gpt-6' },
+      },
+      context,
+    )
+
+    assert.deepEqual(applied, [{ provider: 'openai', id: 'gpt-6', thinkingLevel: 'low' }])
+    assert.match(context.sends[0] ?? '', /thinking: low/u)
+
+    const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
+    assert.deepEqual(saved, {
+      agent: { model: 'openai/gpt-6', thinkingLevel: 'low' },
+    })
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Discord control command: /araya model は不正な model・thinking、session 不在、未対応 session、切り替え失敗を拒否する', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-model-')))
+
+  try {
+    const control = createDiscordControlCommands({
+      dataDir,
+      nowMs: (): number => Date.parse('2026-06-30T09:00:00.000Z'),
+      log: () => {},
+    })
+
+    const modelRequest = (
+      interactionId: string,
+      options: Record<string, string | number | boolean>,
+    ) => {
+      return {
+        interactionId,
+        commandName: 'araya',
+        userId: 'u',
+        guildId: 'g',
+        channelId: 'c',
+        subcommandGroup: null,
+        subcommand: 'model',
+        options,
+      }
+    }
+
+    // model option の欠落（setModel は配線されているが呼ばれない）
+    const missingApplied: ConfigModel[] = []
+    const missing = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        missingApplied.push(model)
+
+        return { provider: model.provider, id: model.id, thinkingLevel: 'medium' }
+      },
+    })
+    await control.handle(modelRequest('e1', {}), missing)
+    assert.match(missing.sends[0] ?? '', /\/araya model は model が必要です/u)
+    assert.deepEqual(missingApplied, [])
+
+    // 不正な model reference: setModel は呼ばれない
+    const invalidRefApplied: ConfigModel[] = []
+    const invalidRef = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        invalidRefApplied.push(model)
+
+        return { provider: model.provider, id: model.id, thinkingLevel: 'medium' }
+      },
+    })
+    await control.handle(modelRequest('e2', { model: 'gpt-5.5' }), invalidRef)
+    assert.match(invalidRef.sends[0] ?? '', /model の形が不正です/u)
+    assert.deepEqual(invalidRefApplied, [])
+
+    // 不正な thinking level
+    const invalidThinkingApplied: ConfigModel[] = []
+    const invalidThinking = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        invalidThinkingApplied.push(model)
+
+        return { provider: model.provider, id: model.id, thinkingLevel: 'medium' }
+      },
+    })
+    await control.handle(
+      modelRequest('e3', { model: 'openai/gpt-5.5', thinking: 'extreme' }),
+      invalidThinking,
+    )
+    assert.match(invalidThinking.sends[0] ?? '', /thinking は .+ のどれかで指定してください/u)
+    assert.deepEqual(invalidThinkingApplied, [])
+
+    // agent session が無い
+    const noSession = fakeContext({ dataDir })
+    noSession.sessionAvailable = false
+    await control.handle(modelRequest('e4', { model: 'openai/gpt-5.5' }), noSession)
+    assert.match(noSession.sends[0] ?? '', /agent session がありません/u)
+
+    // session が切り替え未対応（setModel が配線されていない）
+    const unsupported = fakeContext({ dataDir })
+    await control.handle(modelRequest('e5', { model: 'openai/gpt-5.5' }), unsupported)
+    assert.match(unsupported.sends[0] ?? '', /model 切り替えに対応していません/u)
+
+    // setModel の失敗（一覧に無い model 等）は設定ファイルへ書き戻さない
+    const failing = fakeContext({
+      dataDir,
+      setModel: async () => {
+        throw new Error('faux/nope は Pi の model 一覧にありません')
+      },
+    })
+    await control.handle(modelRequest('e6', { model: 'faux/nope' }), failing)
+    assert.match(
+      failing.sends[0] ?? '',
+      /model を切り替えられませんでした: faux\/nope は Pi の model 一覧にありません/u,
+    )
+    await assert.rejects(fs.stat(path.join(dataDir, 'config.json')), /ENOENT/u)
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

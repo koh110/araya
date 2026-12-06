@@ -1,9 +1,11 @@
 import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
 import { TextDecoder } from 'node:util'
 
 import {
+  formatModel,
   isThinkingLevel,
   MODEL_REFERENCE_RULE,
   parseModelReference,
@@ -226,4 +228,95 @@ export async function loadConfigFile(configPath: string) {
   }
 
   return parseAgentModel(configPath, parsed)
+}
+
+// agent.model（と thinkingLevel）を設定ファイルへ書き戻す。/araya model の選択を永続化する
+// file の無いところでは { agent: { model } } を作る。既存の key（agent.compaction など）はそのまま保つ。
+// 壊れた既存 file は上書きせず拒否する。書き込みは同じ directory の一時 file + rename で原子的に行う
+export async function saveAgentModel(configPath: string, model: ConfigModel) {
+  const composed = formatModel(model)
+  const reparsed = parseModelReference(composed)
+
+  if (
+    reparsed === undefined ||
+    reparsed.provider !== model.provider ||
+    reparsed.id !== model.id
+  ) {
+    throw invalidConfig(configPath, `agent.model must be ${MODEL_REFERENCE_RULE}`)
+  }
+
+  if (model.thinkingLevel !== null && !isThinkingLevel(model.thinkingLevel)) {
+    throw invalidConfig(configPath, `agent.thinkingLevel must be ${THINKING_LEVEL_RULE}`)
+  }
+
+  const text = await readConfigText(configPath)
+  let root: Record<string, unknown> = {}
+
+  if (text !== undefined) {
+    let parsed: unknown
+
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw invalidConfig(configPath, 'the file is not valid JSON')
+    }
+
+    if (!isRecord(parsed)) {
+      throw invalidConfig(configPath, 'the top level must be a JSON object')
+    }
+
+    const unknownTopLevelKeys = findUnknownKeys(parsed, TOP_LEVEL_KEYS)
+
+    if (unknownTopLevelKeys.length > 0) {
+      throw invalidConfig(configPath, `unknown key(s): ${unknownTopLevelKeys.join(', ')}`)
+    }
+
+    root = parsed
+  }
+
+  const agent = isRecord(root.agent) ? root.agent : {}
+  const unknownAgentKeys = findUnknownKeys(agent, AGENT_KEYS)
+
+  if (unknownAgentKeys.length > 0) {
+    throw invalidConfig(configPath, `unknown key(s) in agent: ${unknownAgentKeys.join(', ')}`)
+  }
+
+  const nextAgent: Record<string, unknown> = { ...agent, model: composed }
+
+  if (model.thinkingLevel === null) {
+    // thinkingLevel の指定が無いときは key 自体を消す（Pi の default へ戻す）
+    delete nextAgent.thinkingLevel
+  } else {
+    nextAgent.thinkingLevel = model.thinkingLevel
+  }
+
+  const nextText = `${JSON.stringify({ ...root, agent: nextAgent }, null, 2)}\n`
+
+  if (Buffer.byteLength(nextText, 'utf8') > MAX_CONFIG_FILE_BYTES) {
+    throw invalidConfig(configPath, `the file exceeds ${MAX_CONFIG_FILE_BYTES} bytes`)
+  }
+
+  // config.json が symlink のときは link 先へ書く（rename だと symlink を通常 file に置き換えてしまう）
+  let writePath = configPath
+
+  try {
+    if ((await fs.lstat(configPath)).isSymbolicLink()) {
+      writePath = await fs.realpath(configPath)
+    }
+  } catch (error) {
+    if (!isErrno(error, 'ENOENT')) {
+      throw invalidConfig(configPath, `could not be inspected (${describeErrno(error)})`)
+    }
+  }
+
+  const tempPath = `${writePath}.tmp-${randomBytes(6).toString('hex')}`
+
+  try {
+    await fs.writeFile(tempPath, nextText, { mode: 0o600 })
+    await fs.rename(tempPath, writePath)
+  } catch (error) {
+    await fs.rm(tempPath, { force: true }).catch(() => undefined)
+
+    throw invalidConfig(configPath, `could not be written (${describeErrno(error)})`)
+  }
 }
