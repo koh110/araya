@@ -1428,6 +1428,53 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       key: 'issue-watch',
       objective: 'Review open issues weekly',
     })
+
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-model-control-message-1',
+        delivery: 'auto',
+        input: {
+          type: 'command',
+          name: 'araya',
+          arguments: 'model --model anthropic/claude-sonnet-5 --thinking high',
+        },
+      },
+    })
+    await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-model-control-message-1' &&
+        event.result.type === 'completed'
+      )
+    })
+    const modelControl = bridge.requests.findLast((request) => request.op === 'control.execute')
+    assert.equal(modelControl.commandName, 'araya')
+    assert.equal(modelControl.subcommandGroup, null)
+    assert.equal(modelControl.subcommand, 'model')
+    assert.deepEqual(modelControl.options, {
+      model: 'anthropic/claude-sonnet-5',
+      thinking: 'high',
+    })
+
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-model-control-message-2',
+        delivery: 'auto',
+        input: { type: 'command', name: 'araya', arguments: 'model --model' },
+      },
+    })
+    const modelArgFailure = await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-model-control-message-2' &&
+        event.result.type === 'failed'
+      )
+    })
+    assert.equal(modelArgFailure.result.error.code, 'control_arguments_invalid')
     const controlCallsBeforeInvalid = bridge.requests.filter(
       (request) => request.op === 'control.execute',
     ).length

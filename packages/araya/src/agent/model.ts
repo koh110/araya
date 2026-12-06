@@ -32,23 +32,19 @@ export type AgentModel = {
   source: 'araya-config' | 'pi-settings'
 }
 
+// Pi の model 一覧から 1 つ引いた model。Model<Api> の Api 束縛を名前で運ぶための別名
+type PiModel = NonNullable<ReturnType<ModelLookup['getModel']>>
+
+type UsableModelLookup =
+  | { ok: true; model: PiModel }
+  | { ok: false; message: string }
+
 export type AgentModelResolution =
   | { ok: true; model: AgentModel }
   | { ok: false; message: string }
 
-// 設定ファイルの model、無ければ Pi の既定 model を使う。使えない model から別の model へは切り替えない
-export function resolveAgentModel(
-  models: ModelLookup,
-  configured: ConfigModel | null,
-  piSettings: PiModelSettings,
-): AgentModelResolution {
-  const provider = configured === null ? piSettings.getDefaultProvider() : configured.provider
-  const id = configured === null ? piSettings.getDefaultModel() : configured.id
-
-  if (provider === undefined || id === undefined) {
-    return { ok: false, message: 'model が設定されていません。araya pi で /login と /model を実行してください' }
-  }
-
+// model 一覧にあって認証も使える model を引く。無ければ利用不可の理由を message で返す
+function lookupUsableModel(models: ModelLookup, provider: string, id: string): UsableModelLookup {
   const found = models.getModel(provider, id)
 
   if (found === undefined) {
@@ -65,22 +61,85 @@ export function resolveAgentModel(
     return { ok: false, message: `${formatModel({ provider, id })} の認証がありません。araya pi で /login を実行してください` }
   }
 
-  // Pi の agent 設定に 'off' は無い。設定が 'off' のときは最小の thinking に写像する
-  const requestedRaw =
-    configured?.thinkingLevel ??
-    piSettings.getModelThinkingLevel(provider, id) ??
-    piSettings.getDefaultThinkingLevel() ??
-    DEFAULT_THINKING_LEVEL
+  return { ok: true, model: found }
+}
+
+// Pi の agent 設定に 'off' は無い。設定が 'off' のときは最小の thinking に写像する。
+// model が対応しない level は clamp してから返す（clamp 後 'off' なら 'minimal'）
+function resolveThinkingLevel(model: PiModel, requestedRaw: ThinkingLevel): PiThinkingLevel {
   const requested = requestedRaw === 'off' ? 'minimal' : requestedRaw
-  const clamped = clampThinkingLevel(found, requested)
+  const clamped = clampThinkingLevel(model, requested)
+
+  return clamped === 'off' ? 'minimal' : clamped
+}
+
+// 設定ファイルの model、無ければ Pi の既定 model を使う。使えない model から別の model へは切り替えない
+export function resolveAgentModel(
+  models: ModelLookup,
+  configured: ConfigModel | null,
+  piSettings: PiModelSettings,
+): AgentModelResolution {
+  const provider = configured === null ? piSettings.getDefaultProvider() : configured.provider
+  const id = configured === null ? piSettings.getDefaultModel() : configured.id
+
+  if (provider === undefined || id === undefined) {
+    return { ok: false, message: 'model が設定されていません。araya pi で /login と /model を実行してください' }
+  }
+
+  const lookup = lookupUsableModel(models, provider, id)
+
+  if (!lookup.ok) {
+    return lookup
+  }
+
+  const thinkingLevel = resolveThinkingLevel(
+    lookup.model,
+    configured?.thinkingLevel ??
+      piSettings.getModelThinkingLevel(provider, id) ??
+      piSettings.getDefaultThinkingLevel() ??
+      DEFAULT_THINKING_LEVEL,
+  )
 
   return {
     ok: true,
     model: {
       provider,
       id,
-      thinkingLevel: clamped === 'off' ? 'minimal' : clamped,
+      thinkingLevel,
       source: configured === null ? 'pi-settings' : 'araya-config',
+    },
+  }
+}
+
+// /araya model など、実行中の session へ切り替える model 選択を解決する。
+// model は configured 固定（Pi の既定へは戻さない）。thinking level の fallback だけ
+// resolveAgentModel と同じ順（Pi settings の model 別 → 既定 → DEFAULT_THINKING_LEVEL）で補う
+export function resolveConfiguredModel(
+  models: ModelLookup,
+  configured: ConfigModel,
+  piSettings?: PiModelSettings,
+): AgentModelResolution {
+  const lookup = lookupUsableModel(models, configured.provider, configured.id)
+
+  if (!lookup.ok) {
+    return lookup
+  }
+
+  const thinkingLevel = resolveThinkingLevel(
+    lookup.model,
+    configured.thinkingLevel ??
+      piSettings?.getModelThinkingLevel(configured.provider, configured.id) ??
+      piSettings?.getDefaultThinkingLevel() ??
+      DEFAULT_THINKING_LEVEL,
+  )
+
+  return {
+    ok: true,
+    model: {
+      provider: configured.provider,
+      id: configured.id,
+      thinkingLevel,
+      source: 'araya-config',
     },
   }
 }

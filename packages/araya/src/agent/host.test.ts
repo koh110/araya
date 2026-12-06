@@ -5,6 +5,7 @@ import path from 'node:path'
 import { test, vi } from 'vite-plus/test'
 
 import { Harness } from '@earendil-works/pi-durable'
+import { fauxProvider } from '@earendil-works/pi-ai'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
 import { openArayaAgentHost } from './host.ts'
@@ -1109,6 +1110,79 @@ test('agent host: Paseo keeps a long answer intact in projection and history', a
         .filter((item) => item.role === 'assistant')
         .map((item) => item.text)
       assert.deepEqual(assistantTexts, [longAnswer])
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent host: setModel で model を切り替え、次の submit から新しい model を使い、一覧に無い model は拒否して active model を変えない', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+
+  try {
+    models.script(() => answer('initial model response'))
+
+    // 切り替え先の 2 つ目の provider/model。次の submit がこれ使ったときだけ callCount が増える
+    const second = fauxProvider({
+      provider: 'faux-second',
+      models: [{ id: 'faux-second-model', reasoning: false }],
+    })
+    models.runtime.registerNativeProvider(second.provider)
+    await models.runtime.refresh({ allowNetwork: false })
+    second.setResponses(Array.from({ length: 50 }, () => answer('second model response')))
+
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: {
+        provider: models.model.provider,
+        modelId: models.model.id,
+        thinkingLevel: 'medium',
+      },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      const setModel = host.setModel
+
+      if (setModel === undefined) {
+        throw new Error('host.setModel がありません')
+      }
+
+      assert.equal(await host.submit('first', 'model-switch-1'), 'initial model response')
+      assert.equal(models.faux.state.callCount, 1)
+      assert.equal(second.state.callCount, 0)
+
+      // 2 つ目の model へ切り替える。reasoning 非対応なので high は minimal に clamp される
+      assert.deepEqual(
+        await setModel({
+          provider: 'faux-second',
+          id: 'faux-second-model',
+          thinkingLevel: 'high',
+        }),
+        { provider: 'faux-second', id: 'faux-second-model', thinkingLevel: 'minimal' },
+      )
+
+      assert.equal(await host.submit('second', 'model-switch-2'), 'second model response')
+      assert.equal(second.state.callCount, 1)
+      // 1 つ目の model は使われない
+      assert.equal(models.faux.state.callCount, 1)
+
+      // 一覧に無い model は拒否され、active model は変わらない
+      await assert.rejects(
+        setModel({ provider: 'faux', id: 'no-such-model', thinkingLevel: null }),
+        /araya_agent_model_unavailable/u,
+      )
+
+      assert.equal(await host.submit('third', 'model-switch-3'), 'second model response')
+      assert.equal(second.state.callCount, 2)
+      assert.equal(models.faux.state.callCount, 1)
     } finally {
       await host.close()
     }

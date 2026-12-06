@@ -34,8 +34,15 @@ import {
 
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile } from '../config/file.ts'
+import type { ConfigModel, SessionModel } from '../config/model.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
-import { createModelRuntime, createPiModelSettings, resolveAgentModel } from './model.ts'
+import {
+  createModelRuntime,
+  createPiModelSettings,
+  resolveAgentModel,
+  resolveConfiguredModel,
+  type PiModelSettings,
+} from './model.ts'
 import { createCompactionModelHook } from './compaction-model.ts'
 import {
   createArayaProgressMonitorBestEffort,
@@ -731,6 +738,8 @@ export type OpenArayaAgentHostInput = {
   devRoot: string
   models: ModelRuntime
   model: { provider: string; modelId: string; thinkingLevel: ThinkingLevel }
+  // setModel の thinking level fallback に使う Pi settings。省略時は DEFAULT_THINKING_LEVEL にフォールバックする
+  piSettings?: PiModelSettings
   compaction?: {
     provider: string
     modelId: string
@@ -808,6 +817,9 @@ export type ArayaAgentSession = {
   close(): Promise<void>
   // control command の status 表示用。main conversation と live progress
   describe(): { conversationId: number | null; progress?: ProgressSnapshot }
+  // /araya model: main conversation の model を切り替える（設定ファイルへの書き戻しは呼び出し側の仕事）。
+  // 実行中の turn は前の model のまま残り、次の submit から新しい model を使う。古い session fake は未対応でもよい
+  setModel?(model: ConfigModel): Promise<SessionModel>
   // redacted な durable transcript を entry/message cursor から再生する。古い session fake は未対応でもよい
   history?(input: {
     cursor: string | null
@@ -975,6 +987,12 @@ export async function openArayaAgentHost(
     // HOOT 判断 run 用の conversation。coding tool・task tool を持たないので、判断 run は file も
     // child も変更できない。id を覚えておき、再起動後は同じ transcript を続ける
     let hootConversation: Conversation | undefined
+    // main conversation が現在使っている model。/araya model はこれを差し替え、HOOT 判断 run も追随する
+    let activeModel = {
+      provider: input.model.provider,
+      modelId: input.model.modelId,
+      thinkingLevel: input.model.thinkingLevel,
+    }
     // 判断 run ごとに作り替える使用量（tool 側は毎回これを読む）
     let readBudget = emptyConversationReadBudget()
 
@@ -1023,8 +1041,8 @@ export async function openArayaAgentHost(
           tools: [...readTools],
           modelTools: [...readTools],
           cwd: input.devRoot,
-          model: { provider: input.model.provider, modelId: input.model.modelId },
-          thinkingLevel: input.model.thinkingLevel,
+          model: { provider: activeModel.provider, modelId: activeModel.modelId },
+          thinkingLevel: activeModel.thinkingLevel,
         },
         input.context,
       )
@@ -1520,6 +1538,34 @@ export async function openArayaAgentHost(
       reset: async () => {
         await root.reset(undefined, input.context)
       },
+      // /araya model: main conversation の model を切り替える。実行中の turn は前の model のまま残り、
+      // 次の submit から新しい model を使う。HOOT 判断 run も次の run から同じ model に追随する
+      setModel: async (model: ConfigModel) => {
+        const resolved = resolveConfiguredModel(input.models, model, input.piSettings)
+
+        if (!resolved.ok) {
+          throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
+        }
+
+        await root.configure(
+          {
+            model: { provider: resolved.model.provider, modelId: resolved.model.id },
+            thinkingLevel: resolved.model.thinkingLevel,
+          },
+          input.context,
+        )
+        activeModel = {
+          provider: resolved.model.provider,
+          modelId: resolved.model.id,
+          thinkingLevel: resolved.model.thinkingLevel,
+        }
+
+        return {
+          provider: resolved.model.provider,
+          id: resolved.model.id,
+          thinkingLevel: resolved.model.thinkingLevel,
+        }
+      },
       hootDecide: async (request: HootDecideRequest) => {
         // 使用量は run ごとに零から。前の run の実績を引くと上限が動かなくなる
         readBudget = emptyConversationReadBudget()
@@ -1654,6 +1700,7 @@ export async function createDefaultArayaAgentSession(input: {
       modelId: resolved.model.id,
       thinkingLevel: resolved.model.thinkingLevel,
     },
+    piSettings,
     ...(compaction === undefined ? {} : { compaction }),
     redactor: input.redactor,
     deliverReport: input.deliverReport,
