@@ -13,3 +13,9 @@ test("confirmation-center freeform input uses Paseo's keyboard-aware modal input
   assert.match(inboxSource, /accessibilityLabel=\{`\$\{permissionEditor\.title\} の自由入力`\}/);
   assert.doesNotMatch(inboxSource, /import\s*\{[^}]*\bTextInput\b[^}]*\}\s*from\s*"react-native"/);
 });
+
+test("new-agent schedule results render automatically and the inbox refreshes periodically", () => {
+  assert.match(inboxSource, /function NewAgentReportCard/);
+  assert.match(inboxSource, /newAgentReports\.map/);
+  assert.match(inboxSource, /refetchInterval:\s*60_000/);
+});

@@ -306,6 +306,22 @@ function FailedReportCard({ item, theme, onDismiss, busy }: { item: Extract<Inbo
   );
 }
 
+function NewAgentReportCard({ item, theme, onDismiss, busy }: { item: Extract<InboxItem, { kind: "new-agent-report" }>; theme: PluginScreenProps["theme"]; onDismiss: () => void; busy: boolean }) {
+  const failed = item.status === "failed";
+  return (
+    <View style={{ backgroundColor: theme.colors.surface1, borderColor: failed ? theme.colors.statusWarning : theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+        <Text style={{ color: failed ? theme.colors.statusWarning : theme.colors.accent, fontSize: 12, fontWeight: "700", flex: 1 }}>新規agentスケジュール · {failed ? "失敗" : "完了"} · {item.scheduleName}</Text>
+        <DismissButton theme={theme} busy={busy} onDismiss={onDismiss} />
+      </View>
+      <Text style={{ color: theme.colors.foregroundMuted }}>run {item.runId.slice(0, 8)} · 開始 {item.startedAt}</Text>
+      {item.error ? <Text style={{ color: theme.colors.statusWarning }}>記録されたエラー: {item.error}</Text> : null}
+      {item.output ? <CardMarkdown>{item.output}</CardMarkdown> : <Text style={{ color: theme.colors.foregroundMuted }}>このrunに報告本文はありません。</Text>}
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>最新の完了結果を表示しています。新しいrunが完了すると差し替わります。</Text>
+    </View>
+  );
+}
+
 function PublishedResultCard({ item, theme, onDismiss, busy }: { item: Extract<InboxItem, { kind: "published-result" }>; theme: PluginScreenProps["theme"]; onDismiss: () => void; busy: boolean }) {
   const failed = item.result.status === "failed";
   return (
@@ -330,7 +346,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
   const answerLegacy = useRpc(answerLegacyReportRpc);
   const dismissItem = useRpc(dismissInboxItemRpc);
   const respondPermission = useRpc(respondPermissionRpc);
-  const query = useQuery({ queryKey: ["confirmation-center", "inbox"], queryFn: () => listInbox({}) });
+  const query = useQuery({ queryKey: ["confirmation-center", "inbox"], queryFn: () => listInbox({}), refetchInterval: 60_000, refetchIntervalInBackground: false });
   const answerMutation = useMutation({
     mutationFn: async (input: { item: Extract<InboxItem, { kind: "decision" | "agent-decision" | "legacy-report" }>; answer: string }) => {
       if (input.item.kind === "decision") {
@@ -369,6 +385,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
   const agentDecisions = items.filter((item): item is Extract<InboxItem, { kind: "agent-decision" }> => item.kind === "agent-decision");
   const reports = items.filter((item): item is Extract<InboxItem, { kind: "legacy-report" }> => item.kind === "legacy-report");
   const failedReports = items.filter((item): item is Extract<InboxItem, { kind: "failed-report" }> => item.kind === "failed-report");
+  const newAgentReports = items.filter((item): item is Extract<InboxItem, { kind: "new-agent-report" }> => item.kind === "new-agent-report");
   const publishedResults = items.filter((item): item is Extract<InboxItem, { kind: "published-result" }> => item.kind === "published-result");
   const textColor = theme.colors.foreground;
   return (
@@ -377,7 +394,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
         <View style={{ flex: 1 }}>
           <Text style={{ color: textColor, fontSize: 24, fontWeight: "700" }}>確認センター</Text>
-          <Text style={{ color: theme.colors.foregroundMuted }}>承認とユーザー判断をまとめて確認</Text>
+          <Text style={{ color: theme.colors.foregroundMuted }}>承認・ユーザー判断・実行結果をまとめて確認</Text>
         </View>
         <Pressable accessibilityRole="button" onPress={() => void query.refetch()} style={{ backgroundColor: theme.colors.surface2, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 8 }}>
           <Text style={{ color: textColor }}>更新</Text>
@@ -386,7 +403,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>承認 {permissions.length}</Text></View>
         <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>判断 {decisions.length + agentDecisions.length}</Text></View>
-        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>報告 {reports.length + failedReports.length + publishedResults.length}</Text></View>
+        <View style={{ backgroundColor: theme.colors.surface1, borderRadius: 8, padding: 9 }}><Text style={{ color: textColor }}>報告 {reports.length + failedReports.length + newAgentReports.length + publishedResults.length}</Text></View>
       </View>
       {query.isLoading ? <Text style={{ color: theme.colors.foregroundMuted }}>確認待ちを読み込んでいます…</Text> : null}
       {query.isError ? <Text style={{ color: theme.colors.statusDanger }}>読み込みに失敗しました。更新を押して再試行してください。</Text> : null}
@@ -406,6 +423,9 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
       })}
       {failedReports.map((item) => {
         return <FailedReportCard key={item.id} item={item} theme={theme} busy={dismissMutation.isPending} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
+      })}
+      {newAgentReports.map((item) => {
+        return <NewAgentReportCard key={item.id} item={item} theme={theme} busy={dismissMutation.isPending} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
       })}
       {publishedResults.map((item) => {
         return <PublishedResultCard key={item.id} item={item} theme={theme} busy={dismissMutation.isPending} onDismiss={() => dismissMutation.mutate({ id: item.id, revision: item.revision })} />;
