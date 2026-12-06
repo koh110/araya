@@ -220,34 +220,7 @@ function tokenizeControlArguments(value: string) {
   return tokens
 }
 
-function parseControlCommand(content: string, requestId: string, conversationId: number) {
-  const commandMatch = /^\/(araya|hoot)(?:\s+([\s\S]*))?$/u.exec(content.trim())
-  if (commandMatch === null) return undefined
-  const commandName = commandMatch[1]
-  const tokens = tokenizeControlArguments(commandMatch[2] ?? '')
-  const first = tokens.shift()?.toLowerCase()
-  if (commandName === 'araya') {
-    if (
-      first === undefined ||
-      !['status', 'stop', 'reset', 'help'].includes(first) ||
-      tokens.length > 0
-    ) {
-      throw new AcpBridgeError('control_command_invalid')
-    }
-    return {
-      op: 'control.execute',
-      requestId,
-      commandName,
-      conversationId,
-      subcommandGroup: null,
-      subcommand: first,
-      options: {},
-    }
-  }
-  if (first === undefined) throw new AcpBridgeError('control_command_invalid')
-  const group = ['inject', 'goal', 'settings', 'proposal'].includes(first) ? first : null
-  const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
-  if (subcommand === undefined) throw new AcpBridgeError('control_command_invalid')
+function parseControlOptions(tokens: string[]) {
   const options: Record<string, string> = {}
   while (tokens.length > 0) {
     const name = tokens.shift()
@@ -264,6 +237,39 @@ function parseControlCommand(content: string, requestId: string, conversationId:
     if (Object.hasOwn(options, key)) throw new AcpBridgeError('control_arguments_invalid')
     options[key] = value
   }
+  return options
+}
+
+function parseControlCommand(content: string, requestId: string, conversationId: number) {
+  const commandMatch = /^\/(araya|hoot)(?:\s+([\s\S]*))?$/u.exec(content.trim())
+  if (commandMatch === null) return undefined
+  const commandName = commandMatch[1]
+  const tokens = tokenizeControlArguments(commandMatch[2] ?? '')
+  const first = tokens.shift()?.toLowerCase()
+  if (commandName === 'araya') {
+    if (first === undefined || !['status', 'stop', 'reset', 'model', 'help'].includes(first)) {
+      throw new AcpBridgeError('control_command_invalid')
+    }
+    // model だけ --model / --thinking の option を受ける（hoot と同じ --key value 規約）。
+    // 他の subcommand は引数を従来どおり拒否する
+    if (first !== 'model' && tokens.length > 0) {
+      throw new AcpBridgeError('control_command_invalid')
+    }
+    return {
+      op: 'control.execute',
+      requestId,
+      commandName,
+      conversationId,
+      subcommandGroup: null,
+      subcommand: first,
+      options: first === 'model' ? parseControlOptions(tokens) : {},
+    }
+  }
+  if (first === undefined) throw new AcpBridgeError('control_command_invalid')
+  const group = ['inject', 'goal', 'settings', 'proposal'].includes(first) ? first : null
+  const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
+  if (subcommand === undefined) throw new AcpBridgeError('control_command_invalid')
+  const options = parseControlOptions(tokens)
   return {
     op: 'control.execute',
     requestId,
@@ -660,7 +666,7 @@ export function createAcpAgent(
           {
             name: 'araya',
             description: 'Araya main session を操作',
-            input: { hint: 'status | stop | reset | help' },
+            input: { hint: 'status | stop | reset | model | help' },
           },
           {
             name: 'hoot',

@@ -107,7 +107,7 @@ Discord developer portal で application を作成し、`araya discord init` の
 - main agent が report delivery（channel への送信依頼）を宣言した送信は、設定 channel へ届くまで再送されます
 - 送信は 1 件の message を 2000 文字ごとに分割して届けます。Discord へ出る文字列と log には既知の secret 相当の文字列を伏字（`[REDACTED]`）して書きます。channel への入力（user message・reply 待ち）も伏字します
 - 会話と HOOT の操作は **Discord の slash command** に統一しています（入力した option はそのまま会話の text にはならず、model を通しません。queue の外で処理するので会話の実行中でも効き、応答は ephemeral であなただけに見えます）:
-  - `/araya status`（main conversation と HOOT の状態を 1 画面） / `/araya stop`（進行中の処理と queue の依頼を中止） / `/araya reset`（会話 session を作り直す。inject 済みの文脈も切れる） / `/araya help`
+  - `/araya status`（main conversation と HOOT の状態を 1 画面） / `/araya stop`（進行中の処理と queue の依頼を中止） / `/araya reset`（会話 session を作り直す。inject 済みの文脈も切れる） / `/araya model`（main conversation の使う model を切り替える。次の submit から生效で設定ファイルにも書き戻す） / `/araya help`
   - `/hoot status` / `/hoot dispatch key:<proposal key>`（承認） / `/hoot runs` / `/hoot evidence`（delivery 前後の観測差。read-only） / `/hoot reset-schedule` / `/hoot inject list` / `/hoot goal list・add・update・pause・resume・retire` / `/hoot settings show・set` / `/hoot proposal list・history・resolve`（`araya hoot` と同じ operation。`--data-dir` は Discord からは指定できません）
   - `status`・`stop`・`reset`・`hoot ...` と channel に **text で書く**と、それは予約語ではなくそのまま会話として model に渡ります（制御は slash command だけ）
   - 会話 session の operation は CLI からも同じ名前で打てます: `araya status` / `araya stop` / `araya reset`（Discord の `/araya status`・`/araya stop`・`/araya reset` が通る bot process 内の同じ kernel を呼ぶ）。会話 session を操作できるのは稼働中の bot だけなので、CLI は要求を `<dataDir>/control/requests/` に書き、bot が次の poll（既定 1 秒）で実行して `<dataDir>/control/results/` に応答を書きます。要求 file を書ける OS user が許可の境界です
