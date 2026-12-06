@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile as readTextFile, readdir, rm, writeFile } from
 import { join } from "node:path";
 import test from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { answerAgentDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
+import { answerAgentDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, inboxItemSchema, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
 import { registerInboxHandlers } from "../server/inbox";
 import { createAgentDecisionRequest, listAgentDecisionRequests, readAgentDecisionRequest } from "../server/decision-requests";
 import { upsertPublishedResult } from "../server/published-results";
@@ -112,6 +112,16 @@ function makeFailedSchedule(error: string, output: string | null = null) {
   };
 }
 
+function makeNewAgentSchedule(runs: unknown[], id = scheduleId) {
+  return {
+    id,
+    name: "新規agent巡回",
+    status: "active",
+    target: { type: "new-agent", config: { provider: "hermes", cwd: "/workspace" } },
+    runs,
+  };
+}
+
 function makeAgent(pendingPermissions: unknown[] = []) {
   return { id: agentId, title: "巡回エージェント", status: "idle", pendingPermissions };
 }
@@ -140,6 +150,117 @@ test("inbox lists a legacy completed report without inferring a pending decision
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0]?.kind, "legacy-report");
   assert.equal(result.items[0]?.runId, runId);
+});
+
+test("inbox automatically lists a new-agent schedule result without MCP publication", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "new-agent-id", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as {
+    items: Array<{ kind: string; id: string; scheduleId?: string; scheduleName?: string; runId?: string; startedAt?: string; status?: string; output?: string | null; error?: string | null }>;
+  };
+  assert.equal(result.items.length, 1);
+  assert.deepEqual(result.items[0], {
+    id: `new-agent-report:${scheduleId}:new-agent-run`,
+    kind: "new-agent-report",
+    scheduleId,
+    scheduleName: "新規agent巡回",
+    runId: "new-agent-run",
+    startedAt: "2026-12-06T00:00:00.000Z",
+    status: "succeeded",
+    output: "巡回結果",
+    error: null,
+  });
+});
+
+test("new-agent inbox keeps the latest completed result visible while a newer run is running", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "completed-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "agent-1", output: "前回の結果" },
+    { id: "running-run", startedAt: "2026-12-06T01:00:00.000Z", status: "running", agentId: null, output: null },
+  ])]);
+  const harness = makeHarness(undefined);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as {
+    items: Array<{ id: string; kind: string; runId?: string; output?: string | null }>;
+  };
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.kind, "new-agent-report");
+  assert.equal(result.items[0]?.runId, "completed-run");
+  assert.equal(result.items[0]?.output, "前回の結果");
+});
+
+test("new-agent failed run appears with its error even when it has no output", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "failed-run", startedAt: "2026-12-06T02:00:00.000Z", status: "failed", agentId: null, output: null, error: "Internal error" },
+  ])]);
+  const harness = makeHarness(undefined);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as {
+    items: Array<{ kind: string; runId?: string; status?: string; output?: string | null; error?: string | null }>;
+  };
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.kind, "new-agent-report");
+  assert.equal(result.items[0]?.runId, "failed-run");
+  assert.equal(result.items[0]?.status, "failed");
+  assert.equal(result.items[0]?.output, null);
+  assert.equal(result.items[0]?.error, "Internal error");
+});
+
+test("new-agent failed error is truncated to the inbox text limit", async (t) => {
+  const error = "e".repeat(60_123);
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "long-error-run", startedAt: "2026-12-06T02:00:00.000Z", status: "failed", agentId: null, output: null, error },
+  ])]);
+  const harness = makeHarness(undefined);
+  const result = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as {
+    items: Array<{ kind: string; error?: string | null }>;
+  };
+  const failedReport = result.items.find((item) => item.kind === "new-agent-report");
+  assert.ok(failedReport);
+  assert.equal(failedReport.error?.length, 60_000);
+  assert.equal(failedReport.error, error.slice(0, 60_000));
+});
+
+test("new-agent report schema rejects oversized output and error text", () => {
+  const item = {
+    id: "new-agent-report",
+    kind: "new-agent-report",
+    scheduleId,
+    scheduleName: "新規agent巡回",
+    runId: "run-1",
+    startedAt: "2026-12-06T02:00:00.000Z",
+    status: "failed",
+    output: null,
+    error: null,
+  };
+  assert.equal(inboxItemSchema.safeParse({ ...item, output: "o".repeat(60_001) }).success, false);
+  assert.equal(inboxItemSchema.safeParse({ ...item, error: "e".repeat(60_001) }).success, false);
+});
+
+test("dismissing a new-agent result hides that run but a later run appears", async (t) => {
+  const root = await createHome(t, [makeNewAgentSchedule([
+    { id: "first-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "agent-1", output: "初回" },
+  ])]);
+  const harness = makeHarness(undefined);
+  const listHandler = harness.handlers.get(listInboxRpc.name);
+  const dismissHandler = harness.handlers.get(dismissInboxItemRpc.name);
+  assert.ok(listHandler);
+  assert.ok(dismissHandler);
+  const before = await listHandler({} as never, harness.context as never) as { items: Array<{ id: string; kind: string }> };
+  const firstResult = before.items.find((item) => item.kind === "new-agent-report");
+  assert.ok(firstResult);
+  await dismissHandler({ id: firstResult.id } as never, harness.context as never);
+  const dismissed = await listHandler({} as never, harness.context as never) as { items: Array<{ kind: string }> };
+  assert.equal(dismissed.items.some((item) => item.kind === "new-agent-report"), false);
+
+  await writeFile(join(root, "schedules", `${scheduleId}-0.json`), JSON.stringify(makeNewAgentSchedule([
+    { id: "first-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "agent-1", output: "初回" },
+    { id: "second-run", startedAt: "2026-12-06T01:00:00.000Z", status: "succeeded", agentId: "agent-2", output: "次回" },
+  ])));
+  const nextRun = await listHandler({} as never, harness.context as never) as { items: Array<{ id: string; kind: string; runId?: string }> };
+  const nextResult = nextRun.items.find((item) => item.kind === "new-agent-report");
+  assert.ok(nextResult);
+  assert.equal(nextResult.id, `new-agent-report:${scheduleId}:second-run`);
+  assert.equal(nextResult.runId, "second-run");
 });
 
 test("inbox shows a failed schedule run and recovers only its explicitly correlated agent report", async (t) => {

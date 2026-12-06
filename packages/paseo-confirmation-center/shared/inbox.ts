@@ -1,6 +1,8 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
+export const INBOX_TEXT_LIMIT = 60_000;
+
 export const permissionItemSchema = z.object({
   id: z.string(),
   kind: z.literal("permission"),
@@ -66,6 +68,18 @@ export const failedReportItemSchema = z.object({
   output: z.string().nullable(),
 });
 
+export const newAgentReportItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("new-agent-report"),
+  scheduleId: z.string(),
+  scheduleName: z.string(),
+  runId: z.string(),
+  startedAt: z.string(),
+  status: z.enum(["succeeded", "failed"]),
+  output: z.string().max(INBOX_TEXT_LIMIT).nullable(),
+  error: z.string().max(INBOX_TEXT_LIMIT).nullable(),
+});
+
 export const publishedResultItemSchema = z.object({
   id: z.string(),
   kind: z.literal("published-result"),
@@ -76,7 +90,7 @@ export const publishedResultItemSchema = z.object({
   updatedAt: z.string(),
 });
 
-export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, agentDecisionItemSchema, legacyItemSchema, failedReportItemSchema, publishedResultItemSchema]);
+export const inboxItemSchema = z.union([permissionItemSchema, decisionItemSchema, agentDecisionItemSchema, legacyItemSchema, failedReportItemSchema, newAgentReportItemSchema, publishedResultItemSchema]);
 
 export const listInboxRpc = defineRpc({
   name: "confirmation-center.list",

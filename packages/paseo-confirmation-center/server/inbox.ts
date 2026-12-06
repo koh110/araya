@@ -8,6 +8,7 @@ import {
   answerAgentDecisionRpc,
   answerLegacyReportRpc,
   dismissInboxItemRpc,
+  INBOX_TEXT_LIMIT,
   listInboxRpc,
   respondPermissionRpc,
   type InboxItem,
@@ -34,7 +35,7 @@ const scheduleSchema = z.object({
   })),
 });
 
-const OUTPUT_LIMIT = 60_000;
+const OUTPUT_LIMIT = INBOX_TEXT_LIMIT;
 const SENT_LIMIT = 5_000;
 const MAX_HISTORICAL_AGENT_PAGES = 50;
 
@@ -183,6 +184,26 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
   }
 
   for (const schedule of scheduleResult.schedules) {
+    if (schedule.target.type === "new-agent") {
+      const latestRun = [...schedule.runs]
+        .filter((run) => run.status !== "running" && (run.status === "failed" || Boolean(run.output?.trim())))
+        .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0];
+      if (!latestRun || latestRun.status === "running") continue;
+      const key = `new-agent-report:${schedule.id}:${latestRun.id}`;
+      if (handled.has(key)) continue;
+      items.push({
+        id: key,
+        kind: "new-agent-report",
+        scheduleId: schedule.id,
+        scheduleName: schedule.name ?? schedule.id,
+        runId: latestRun.id,
+        startedAt: latestRun.startedAt,
+        status: latestRun.status,
+        output: latestRun.output?.trim() ? latestRun.output.slice(0, OUTPUT_LIMIT) : null,
+        error: latestRun.status === "failed" ? latestRun.error?.trim().slice(0, OUTPUT_LIMIT) || "実行に失敗しました" : null,
+      });
+      continue;
+    }
     if (schedule.target.type !== "agent") continue;
     const agentId = schedule.target.agentId;
     const agent = agents.get(agentId);
