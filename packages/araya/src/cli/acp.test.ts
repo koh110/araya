@@ -1191,6 +1191,29 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       )
       assert.equal(requests.filter((request) => request.op === 'conversation.submit').length, 11)
 
+      const modelCommandResult = await connection.agent.request('session/prompt', {
+        sessionId: session.sessionId,
+        prompt: [
+          {
+            type: 'text',
+            text: '/araya model --model anthropic/claude-sonnet-5 --thinking high',
+          },
+        ],
+      })
+      assert.equal(modelCommandResult.stopReason, 'end_turn')
+      assert.ok(
+        requests.some((request) => {
+          if (request.op !== 'control.execute' || request.subcommand !== 'model') return false
+          const options = request.options as Record<string, string> | undefined
+          return (
+            request.commandName === 'araya' &&
+            request.conversationId === 77 &&
+            options?.model === 'anthropic/claude-sonnet-5' &&
+            options?.thinking === 'high'
+          )
+        }),
+      )
+
       const priorFailedReplayCount = failedNullHistoryCount
       failNullHistoryOnce = true
       await connection.agent.request('session/new', { cwd: root, mcpServers: [] })

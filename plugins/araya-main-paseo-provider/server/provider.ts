@@ -111,7 +111,7 @@ const PASEO_COMMANDS = [
   {
     name: 'araya',
     description: 'Araya の main conversation を操作する',
-    argumentHint: 'status | stop | reset | help',
+    argumentHint: 'status | stop | reset | model | help',
   },
   {
     name: 'hoot',
@@ -120,7 +120,7 @@ const PASEO_COMMANDS = [
       'status | runs | dispatch ... | goal ... | settings ... | proposal ... | inject ...',
   },
 ] as const
-const ARAYA_COMMANDS = new Set(['status', 'stop', 'reset', 'help'])
+const ARAYA_COMMANDS = new Set(['status', 'stop', 'reset', 'model', 'help'])
 const HOOT_GROUPS = new Set(['inject', 'goal', 'settings', 'proposal'])
 const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
 
@@ -193,32 +193,7 @@ function tokenizeControlArguments(value: string) {
   return tokens
 }
 
-function parseControlCommand(name: string, argumentsText: string, requestId: string) {
-  const tokens = tokenizeControlArguments(argumentsText)
-  const first = tokens.shift()?.toLowerCase()
-
-  if (name === 'araya') {
-    if (first === undefined || !ARAYA_COMMANDS.has(first) || tokens.length > 0) {
-      throw new BridgeError('control_command_invalid')
-    }
-    return {
-      op: 'control.execute' as const,
-      requestId,
-      commandName: 'araya' as const,
-      subcommandGroup: null,
-      subcommand: first,
-      options: {},
-    }
-  }
-
-  if (name !== 'hoot' || first === undefined) {
-    throw new BridgeError('control_command_invalid')
-  }
-
-  const group = HOOT_GROUPS.has(first) ? first : null
-  const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
-  if (subcommand === undefined) throw new BridgeError('control_command_invalid')
-
+function parseControlOptions(tokens: string[]) {
   const options: Record<string, string> = {}
   while (tokens.length > 0) {
     const optionName = tokens.shift()
@@ -233,6 +208,41 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
     if (Object.hasOwn(options, key)) throw new BridgeError('control_arguments_invalid')
     options[key] = optionValue
   }
+  return options
+}
+
+function parseControlCommand(name: string, argumentsText: string, requestId: string) {
+  const tokens = tokenizeControlArguments(argumentsText)
+  const first = tokens.shift()?.toLowerCase()
+
+  if (name === 'araya') {
+    if (first === undefined || !ARAYA_COMMANDS.has(first)) {
+      throw new BridgeError('control_command_invalid')
+    }
+    // model だけ --model / --thinking の option を受ける（hoot と同じ --key value 規約）。
+    // 他の subcommand は引数を従来どおり拒否する
+    if (first !== 'model' && tokens.length > 0) {
+      throw new BridgeError('control_command_invalid')
+    }
+    return {
+      op: 'control.execute' as const,
+      requestId,
+      commandName: 'araya' as const,
+      subcommandGroup: null,
+      subcommand: first,
+      options: first === 'model' ? parseControlOptions(tokens) : {},
+    }
+  }
+
+  if (name !== 'hoot' || first === undefined) {
+    throw new BridgeError('control_command_invalid')
+  }
+
+  const group = HOOT_GROUPS.has(first) ? first : null
+  const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
+  if (subcommand === undefined) throw new BridgeError('control_command_invalid')
+
+  const options = parseControlOptions(tokens)
 
   return {
     op: 'control.execute' as const,
