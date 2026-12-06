@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile as readTextFile, readdir, rm, writeFile } from
 import { join } from "node:path";
 import test from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { answerAgentDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, inboxItemSchema, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
+import { answerAgentDecisionRpc, answerLegacyReportRpc, answerNewAgentReportRpc, dismissInboxItemRpc, inboxItemSchema, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
 import { registerInboxHandlers } from "../server/inbox";
 import { createAgentDecisionRequest, listAgentDecisionRequests, readAgentDecisionRequest } from "../server/decision-requests";
 import { upsertPublishedResult } from "../server/published-results";
@@ -30,12 +30,17 @@ function makeHarness(
   registerInboxHandlers(server);
   const sent: string[] = [];
   const permissions: unknown[] = [];
+  const created: Array<Record<string, unknown>> = [];
   const agentListCalls: Array<{ includeArchived: boolean; cursor?: string }> = [];
   const timelineRefetchCalls: unknown[] = [];
   const activeAgents = agent ? [agent] : [];
   const context = {
     paseo: {
       agents: {
+        create: async (options: Record<string, unknown>) => {
+          created.push(options);
+          return { id: "followup-agent" };
+        },
         list: async (options?: { filter?: { includeArchived?: boolean }; page?: { limit?: number; cursor?: string } }) => {
           if (options?.filter?.includeArchived && archivedLookupFailure) {
             throw new Error("archived agent lookup unavailable");
@@ -67,7 +72,7 @@ function makeHarness(
       },
     },
   };
-  return { handlers, context, sent, permissions, agentListCalls, timelineRefetchCalls };
+  return { handlers, context, sent, permissions, created, agentListCalls, timelineRefetchCalls };
 }
 
 async function createHome(t: { after(callback: () => void | Promise<void>): void }, schedules: unknown[]) {
@@ -234,6 +239,89 @@ test("new-agent report schema rejects oversized output and error text", () => {
   };
   assert.equal(inboxItemSchema.safeParse({ ...item, output: "o".repeat(60_001) }).success, false);
   assert.equal(inboxItemSchema.safeParse({ ...item, error: "e".repeat(60_001) }).success, false);
+});
+
+test("new-agent report instruction creates a follow-up agent with the report and instruction", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果: 変更なし", error: null },
+  ])]);
+  const harness = makeHarness(undefined);
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  const result = await handler?.({ scheduleId, runId: "new-agent-run", answer: "プロジェクト2も確認して" } as never, harness.context as never) as { sent: true; agentId: string };
+  assert.equal(result.sent, true);
+  assert.equal(result.agentId, "followup-agent");
+  assert.equal(harness.created.length, 1);
+  const creation = harness.created[0] as { config: { provider: string }; cwd: string; title: string; prompt: string; idempotencyKey: string };
+  assert.equal(creation.config.provider, "hermes");
+  assert.equal(creation.cwd, "/workspace");
+  assert.match(creation.title, /新規agent巡回/);
+  assert.match(creation.prompt, /巡回結果: 変更なし/);
+  assert.match(creation.prompt, /プロジェクト2も確認して/);
+  assert.match(creation.prompt, /スケジュール/);
+  assert.equal(creation.idempotencyKey, `confirmation-center-new-agent-answer:${scheduleId}:new-agent-run`);
+  const listed = await harness.handlers.get(listInboxRpc.name)?.({} as never, harness.context as never) as { items: Array<{ kind: string }> };
+  assert.equal(listed.items.filter((item) => item.kind === "new-agent-report").length, 0);
+});
+
+test("second new-agent report instruction is rejected and does not create another agent", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined);
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await handler?.({ scheduleId, runId: "new-agent-run", answer: "最初の指示" } as never, harness.context as never);
+  await assert.rejects(
+    async () => { await handler?.({ scheduleId, runId: "new-agent-run", answer: "2回目の指示" } as never, harness.context as never); },
+    /すでに/,
+  );
+  assert.equal(harness.created.length, 1);
+});
+
+test("new-agent report instruction rejects unknown and running runs", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "running-run", startedAt: "2026-12-06T01:00:00.000Z", status: "running", agentId: null, output: null },
+  ])]);
+  const harness = makeHarness(undefined);
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await assert.rejects(
+    async () => { await handler?.({ scheduleId, runId: "missing-run", answer: "指示" } as never, harness.context as never); },
+    /run/,
+  );
+  await assert.rejects(
+    async () => { await handler?.({ scheduleId, runId: "running-run", answer: "指示" } as never, harness.context as never); },
+    /run/,
+  );
+  assert.equal(harness.created.length, 0);
+});
+
+test("new-agent report instruction requires a non-empty answer", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined);
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await assert.rejects(
+    async () => { await handler?.({ scheduleId, runId: "new-agent-run", answer: "   " } as never, harness.context as never); },
+    /1〜4000文字/,
+  );
+  assert.equal(harness.created.length, 0);
+});
+
+test("new-agent report instruction uses the failed run error when there is no output", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "failed-run", startedAt: "2026-12-06T02:00:00.000Z", status: "failed", agentId: null, output: null, error: "Internal error" },
+  ])]);
+  const harness = makeHarness(undefined);
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await handler?.({ scheduleId, runId: "failed-run", answer: "失敗原因を調査して" } as never, harness.context as never);
+  const creation = harness.created[0] as { prompt: string };
+  assert.match(creation.prompt, /Internal error/);
+  assert.match(creation.prompt, /失敗原因を調査して/);
 });
 
 test("dismissing a new-agent result hides that run but a later run appears", async (t) => {

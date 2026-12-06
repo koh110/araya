@@ -7,6 +7,7 @@ import {
   answerDecisionRpc,
   answerAgentDecisionRpc,
   answerLegacyReportRpc,
+  answerNewAgentReportRpc,
   dismissInboxItemRpc,
   INBOX_TEXT_LIMIT,
   listInboxRpc,
@@ -414,6 +415,37 @@ async function answerLegacy(input: LegacyAnswerInput, context: PluginHandlerCont
   return { sent: true };
 }
 
+async function answerNewAgentReport(input: { scheduleId: string; runId: string; answer: string }, context: PluginHandlerContext): Promise<{ sent: true; agentId: string }> {
+  const key = `new-agent-report:${input.scheduleId}:${input.runId}`;
+  if ((await readHandled()).has(key)) throw new Error("この報告にはすでに指示を送付済みです。");
+  const { schedules } = await readSchedules();
+  const schedule = schedules.find((item) => item.id === input.scheduleId);
+  if (!schedule || schedule.target.type !== "new-agent") throw new Error("対象のnew-agentスケジュールが見つからないため、指示は送信していません。");
+  const run = schedule.runs.find((item) => item.id === input.runId && item.status !== "running");
+  if (!run) throw new Error("対象runの報告が見つからないため、指示は送信していません。");
+  const answer = input.answer.trim();
+  if (!answer || answer.length > 4000) throw new Error("指示は1〜4000文字で入力してください。");
+  const report = (run.output?.trim() || run.error?.trim() || "報告本文はありません。").slice(0, OUTPUT_LIMIT);
+  const message = [
+    `新規agentスケジュール報告への追加指示: ${schedule.name ?? schedule.id}`,
+    `schedule=${schedule.id} / run=${input.runId} / status=${run.status}`,
+    "---",
+    `報告内容:\n${report}`,
+    "---",
+    answer,
+    "このrunは完了済みで、報告を受けて新しい指示を実行する操作です。runの再開やスケジュール自体の再実行・変更はせず、指示の範囲だけを実施し、最終回答に結果をまとめてください。",
+  ].join("\n\n");
+  const handle = await context.paseo.agents.create({
+    config: { provider: schedule.target.config.provider },
+    cwd: schedule.target.config.cwd,
+    title: `報告への指示: ${schedule.name ?? schedule.id}`,
+    prompt: message,
+    idempotencyKey: `confirmation-center-new-agent-answer:${schedule.id}:${input.runId}`,
+  });
+  await markHandled(key);
+  return { sent: true, agentId: handle.id };
+}
+
 async function dismissInboxItem(input: { id: string; revision?: number }, context: PluginHandlerContext): Promise<{ dismissed: true }> {
   const { items } = await listInbox(context);
   const item = items.find((candidate) => candidate.id === input.id);
@@ -450,6 +482,7 @@ export function registerInboxHandlers(server: PluginServerContext): void {
   server.handle(answerDecisionRpc, (input, context) => answerDecision(input, context));
   server.handle(answerAgentDecisionRpc, (input) => answerAgentDecision(input));
   server.handle(answerLegacyReportRpc, (input, context) => answerLegacy(input, context));
+  server.handle(answerNewAgentReportRpc, (input, context) => answerNewAgentReport(input, context));
   server.handle(dismissInboxItemRpc, (input, context) => dismissInboxItem(input, context));
   server.handle(respondPermissionRpc, (input, context) => respondPermission(input, context));
 }
