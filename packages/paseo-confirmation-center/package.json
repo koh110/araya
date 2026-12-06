@@ -25,7 +25,7 @@
     "@types/node": "^26.6.11",
     "@types/proper-lockfile": "^4.1.4",
     "@types/react": "~19.2.0",
-    "react": "19.1.0",
+    "react": "19.3.1",
     "react-hook-form": "^7.92.0",
     "react-native": "0.88.1",
     "tsx": "^4.23.15",

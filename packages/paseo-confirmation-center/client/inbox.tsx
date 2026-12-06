@@ -42,7 +42,7 @@ function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; 
                   onChangeText={field.onChange}
                   style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, minHeight: 132, textAlignVertical: "top" }}
                 />
-                <Pressable accessibilityRole="button" disabled={busy} onPress={handleSubmit(submit)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
+                <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void handleSubmit(submit)(); }} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
                   <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
                 </Pressable>
               </Modal.Content>
@@ -157,7 +157,7 @@ function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { question
           </View>
         );
       })}
-      <Pressable accessibilityRole="button" disabled={busy} onPress={handleSubmit(submit)} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
+      <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void handleSubmit(submit)(); }} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
         <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
       </Pressable>
       <Modal title={permissionEditor?.title ?? "回答を入力"} open={permissionEditor !== null} onOpenChange={(open) => { if (!open) setPermissionEditor(null); }}>
