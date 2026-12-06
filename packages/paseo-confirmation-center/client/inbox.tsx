@@ -6,13 +6,17 @@ import { Controller, useForm } from "react-hook-form";
 import { useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { LEGACY_REPORT_STATUS_NOTICE, LEGACY_REPORT_STATUS_TITLE } from "./legacy-report-copy";
-import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
+import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, answerNewAgentReportRpc, dismissInboxItemRpc, listInboxRpc, respondPermissionRpc, type InboxItem } from "../shared/inbox";
 
 function CardMarkdown({ children }: { children: string }) {
   return <Markdown>{children}</Markdown>;
 }
 
-function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; busy: boolean; theme: PluginScreenProps["theme"] }) {
+type ReplyLabels = { trigger: string; placeholder: string; modalTitle: string; inputLabel: string; submit: string };
+const REPLY_LABELS: ReplyLabels = { trigger: "回答を入力", placeholder: "回答を入力して、同じエージェントへ送信", modalTitle: "回答を入力", inputLabel: "回答内容", submit: "回答を送信" };
+const INSTRUCTION_LABELS: ReplyLabels = { trigger: "指示を入力", placeholder: "指示を入力して、フォローアップエージェントへ送信", modalTitle: "指示を入力", inputLabel: "指示内容", submit: "指示を送信" };
+
+function ReplyForm({ onSend, busy, theme, labels = REPLY_LABELS }: { onSend: (answer: string) => void; busy: boolean; theme: PluginScreenProps["theme"]; labels?: ReplyLabels }) {
   const { control, handleSubmit } = useForm<{ answer: string }>({ defaultValues: { answer: "" } });
   const [editorOpen, setEditorOpen] = useState(false);
   function submit(data: { answer: string }) {
@@ -27,14 +31,14 @@ function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; 
         rules={{ required: true, maxLength: 4000 }}
         render={({ field }) => (
           <>
-            <Pressable accessibilityRole="button" accessibilityLabel="回答を入力" disabled={busy} onPress={() => setEditorOpen(true)} style={{ minHeight: 48, justifyContent: "center", borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, backgroundColor: theme.colors.surface1 }}>
-              <Text numberOfLines={3} style={{ color: field.value ? theme.colors.foreground : theme.colors.foregroundMuted }}>{field.value || "回答を入力して、同じエージェントへ送信"}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={labels.trigger} disabled={busy} onPress={() => setEditorOpen(true)} style={{ minHeight: 48, justifyContent: "center", borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, backgroundColor: theme.colors.surface1 }}>
+              <Text numberOfLines={3} style={{ color: field.value ? theme.colors.foreground : theme.colors.foregroundMuted }}>{field.value || labels.placeholder}</Text>
             </Pressable>
-            <Modal title="回答を入力" open={editorOpen} onOpenChange={setEditorOpen}>
+            <Modal title={labels.modalTitle} open={editorOpen} onOpenChange={setEditorOpen}>
               <Modal.Content>
                 <PaseoTextInput
-                  accessibilityLabel="回答内容"
-                  placeholder="回答を入力して、同じエージェントへ送信"
+                  accessibilityLabel={labels.inputLabel}
+                  placeholder={labels.placeholder}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   multiline
                   numberOfLines={6}
@@ -43,7 +47,7 @@ function ReplyForm({ onSend, busy, theme }: { onSend: (answer: string) => void; 
                   style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, minHeight: 132, textAlignVertical: "top" }}
                 />
                 <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void handleSubmit(submit)(); }} style={{ alignSelf: "flex-start", backgroundColor: theme.colors.accent, opacity: busy ? 0.55 : 1, paddingVertical: 9, paddingHorizontal: 14, borderRadius: 7 }}>
-                  <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : "回答を送信"}</Text>
+                  <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "送信中…" : labels.submit}</Text>
                 </Pressable>
               </Modal.Content>
             </Modal>
@@ -306,7 +310,7 @@ function FailedReportCard({ item, theme, onDismiss, busy }: { item: Extract<Inbo
   );
 }
 
-function NewAgentReportCard({ item, theme, onDismiss, busy }: { item: Extract<InboxItem, { kind: "new-agent-report" }>; theme: PluginScreenProps["theme"]; onDismiss: () => void; busy: boolean }) {
+function NewAgentReportCard({ item, theme, onAnswer, onDismiss, busy }: { item: Extract<InboxItem, { kind: "new-agent-report" }>; theme: PluginScreenProps["theme"]; onAnswer: (answer: string) => void; onDismiss: () => void; busy: boolean }) {
   const failed = item.status === "failed";
   return (
     <View style={{ backgroundColor: theme.colors.surface1, borderColor: failed ? theme.colors.statusWarning : theme.colors.border, borderWidth: 1, borderRadius: 12, padding: 16, gap: 8 }}>
@@ -317,7 +321,8 @@ function NewAgentReportCard({ item, theme, onDismiss, busy }: { item: Extract<In
       <Text style={{ color: theme.colors.foregroundMuted }}>run {item.runId.slice(0, 8)} · 開始 {item.startedAt}</Text>
       {item.error ? <Text style={{ color: theme.colors.statusWarning }}>記録されたエラー: {item.error}</Text> : null}
       {item.output ? <CardMarkdown>{item.output}</CardMarkdown> : <Text style={{ color: theme.colors.foregroundMuted }}>このrunに報告本文はありません。</Text>}
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>最新の完了結果を表示しています。新しいrunが完了すると差し替わります。</Text>
+      <ReplyForm labels={INSTRUCTION_LABELS} onSend={onAnswer} busy={busy} theme={theme} />
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>最新の完了結果を表示しています。指示はフォローアップエージェントが1件だけ作成し、スケジュール自体は再実行されません。新しいrunが完了すると差し替わります。</Text>
     </View>
   );
 }
@@ -344,21 +349,24 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
   const answerDecision = useRpc(answerDecisionRpc);
   const answerAgentDecision = useRpc(answerAgentDecisionRpc);
   const answerLegacy = useRpc(answerLegacyReportRpc);
+  const answerNewAgent = useRpc(answerNewAgentReportRpc);
   const dismissItem = useRpc(dismissInboxItemRpc);
   const respondPermission = useRpc(respondPermissionRpc);
   const query = useQuery({ queryKey: ["confirmation-center", "inbox"], queryFn: () => listInbox({}), refetchInterval: 60_000, refetchIntervalInBackground: false });
   const answerMutation = useMutation({
-    mutationFn: async (input: { item: Extract<InboxItem, { kind: "decision" | "agent-decision" | "legacy-report" }>; answer: string }) => {
+    mutationFn: async (input: { item: Extract<InboxItem, { kind: "decision" | "agent-decision" | "legacy-report" | "new-agent-report" }>; answer: string }) => {
       if (input.item.kind === "decision") {
         await answerDecision({ scheduleId: input.item.scheduleId, runId: input.item.runId, agentId: input.item.agentId, decisionId: input.item.decisionId, answer: input.answer });
       } else if (input.item.kind === "agent-decision") {
         await answerAgentDecision({ requestId: input.item.requestId, answer: input.answer });
+      } else if (input.item.kind === "new-agent-report") {
+        await answerNewAgent({ scheduleId: input.item.scheduleId, runId: input.item.runId, answer: input.answer });
       } else {
         await answerLegacy({ scheduleId: input.item.scheduleId, runId: input.item.runId, agentId: input.item.agentId, answer: input.answer });
       }
     },
-    onSuccess: async () => {
-      toast.show("回答を同じエージェントへ送りました", { variant: "success" });
+    onSuccess: async (_data, variables) => {
+      toast.show(variables.item.kind === "new-agent-report" ? "指示を送り、フォローアップエージェントを作成しました" : "回答を同じエージェントへ送りました", { variant: "success" });
       await queryClient.invalidateQueries({ queryKey: ["confirmation-center", "inbox"] });
     },
     onError: (error) => toast.show(error instanceof Error ? error.message : "回答を送信できませんでした", { variant: "error" }),
@@ -425,7 +433,7 @@ function InboxScreen({ theme, layout }: PluginScreenProps) {
         return <FailedReportCard key={item.id} item={item} theme={theme} busy={dismissMutation.isPending} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
       })}
       {newAgentReports.map((item) => {
-        return <NewAgentReportCard key={item.id} item={item} theme={theme} busy={dismissMutation.isPending} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
+        return <NewAgentReportCard key={item.id} item={item} theme={theme} busy={answerMutation.isPending || dismissMutation.isPending} onAnswer={(answer) => answerMutation.mutate({ item, answer })} onDismiss={() => dismissMutation.mutate({ id: item.id })} />;
       })}
       {publishedResults.map((item) => {
         return <PublishedResultCard key={item.id} item={item} theme={theme} busy={dismissMutation.isPending} onDismiss={() => dismissMutation.mutate({ id: item.id, revision: item.revision })} />;

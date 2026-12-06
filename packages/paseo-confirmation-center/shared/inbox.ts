@@ -122,6 +122,12 @@ export const answerLegacyReportRpc = defineRpc({
   output: z.object({ sent: z.literal(true) }),
 });
 
+export const answerNewAgentReportRpc = defineRpc({
+  name: "confirmation-center.answer-new-agent-report",
+  input: z.object({ scheduleId: z.string(), runId: z.string(), answer: z.string() }),
+  output: z.object({ sent: z.literal(true), agentId: z.string() }),
+});
+
 export const dismissInboxItemRpc = defineRpc({
   name: "confirmation-center.dismiss-item",
   input: z.object({ id: z.string(), revision: z.number().int().positive().optional() }),
