@@ -2,8 +2,20 @@
 // channel からの操作は slash command に統一する（message 解析はしない。解析は Discord が行う）。
 // interaction は queue の外で処理するので、会話の実行中・待ち状態でも常に効く。
 // 人間の interaction だけがこの function 群に到達するので、HOOT の承認は agent 経由ではない
+import path from 'node:path'
 import { runHootCommand } from '../cli/hoot-commands.ts'
 import { PROGRESS_OPERATION_LABELS, type ProgressSnapshot } from '../agent/progress.ts'
+import { loadConfigFile, saveAgentModel } from '../config/file.ts'
+import {
+  formatModel,
+  isThinkingLevel,
+  MODEL_REFERENCE_RULE,
+  parseModelReference,
+  THINKING_LEVELS,
+  type ConfigModel,
+  type SessionModel,
+  type ThinkingLevel,
+} from '../config/model.ts'
 import {
   HOOT_COMMAND_NAME,
   REMOVED_COMMAND_REPLY,
@@ -29,6 +41,9 @@ export type DiscordControlContext = {
   cancelQueued(): number
   stopSession(): Promise<string>
   resetSession(requestId: string): Promise<string>
+  // /araya model: main conversation の model を切り替える。設定ファイルへの書き戻しは
+  // この control plane の仕事。session が切り替え未対応のときは省略される
+  setModel?(model: ConfigModel): Promise<SessionModel>
 }
 
 export type DiscordControlDependencies = {
@@ -46,6 +61,7 @@ export const DISCORD_CONTROL_USAGE = [
   '  /araya status  … 会話 session と HOOT の状態（1 画面）',
   '  /araya stop    … 実行中の submit と実行待ちの依頼へ中止を要求',
   '  /araya reset   … この channel の会話を作り直す（inject 済みの文脈も切れる）',
+  '  /araya model <provider>/<model id> [thinking:<level>] … main conversation の model を切り替える（設定ファイルにも書き戻す）',
   '  /araya help    … この一覧',
   '  /hoot status   … HOOT の状態（goal / proposal / inject queue / 歯止め）',
   '  /hoot dispatch key:<proposal key> … 承認済みの dispatch を main 会話へ inject する承認',
@@ -87,6 +103,9 @@ const HOOT_SETTINGS_FLAGS = [
 ] as const
 
 const MAX_CONTROL_ARGUMENT_CHARS = 4_000
+
+// session が model 切り替え未対応のとき（古い session fake や未配線の session）に log へ残す印
+export const MODEL_SWITCH_UNSUPPORTED = 'araya_model_switch_unsupported'
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
@@ -326,6 +345,9 @@ export function hootArgumentsOf(request: DiscordCommandRequest): string[] {
 export function createDiscordControlCommands(
   deps: DiscordControlDependencies,
 ): DiscordControlCommands {
+  // /araya model の書き戻し先。config.ts の loadConfig と同じ位置の file とする
+  const configPath = path.join(deps.dataDir, 'config.json')
+
   async function runHoot(args: readonly string[]) {
     const lines: string[] = []
 
@@ -345,6 +367,115 @@ export function createDiscordControlCommands(
     const subcommand = request.subcommand ?? ''
 
     return `${request.commandName} ${group} ${subcommand}`.replace(/\s+/gu, ' ').trim().slice(0, 200)
+  }
+
+  // /araya model <provider>/<model id> [thinking:<level>]: main conversation の model を切り替える。
+  // 実行中の turn は前の model のまま残り、次の submit から新しい model を使う。切り替えた model は
+  // config.json へ書き戻す（agent.compaction などの既存 key はそのまま保つ）
+  async function handleModel(request: DiscordCommandRequest, context: DiscordControlContext) {
+    const options = request.options ?? {}
+    let model: ConfigModel
+
+    try {
+      if (!context.sessionAvailable) {
+        throw new Error('切り替え先の agent session がありません（/araya status で状態を見られます）')
+      }
+
+      if (context.setModel === undefined) {
+        throw new Error('この session は model 切り替えに対応していません')
+      }
+
+      // requiredOptionValue は hoot 用の error code を付けるので、ここは素の Error で返す
+      const modelRef = optionValue(options, 'model')
+
+      if (modelRef === undefined || modelRef.trim() === '') {
+        throw new Error('/araya model は model が必要です')
+      }
+
+      const reference = parseModelReference(modelRef)
+
+      if (reference === undefined) {
+        throw new Error(`model の形が不正です（${MODEL_REFERENCE_RULE}）`)
+      }
+
+      const thinking = optionValue(options, 'thinking')
+      let thinkingLevel: ThinkingLevel | undefined
+
+      if (thinking !== undefined) {
+        if (!isThinkingLevel(thinking)) {
+          throw new Error(`thinking は ${THINKING_LEVELS.join(' / ')} のどれかで指定してください`)
+        }
+
+        thinkingLevel = thinking
+      }
+
+      // thinking の指定が無いときは設定ファイルの現在の thinkingLevel を保つ（null なら Pi の既定へ委ねる）。
+      // file が壊れているときは session も config も触らず、ここで失敗として伝える
+      const current = await loadConfigFile(configPath)
+      model = {
+        provider: reference.provider,
+        id: reference.id,
+        thinkingLevel: thinkingLevel ?? current.agentModel?.thinkingLevel ?? null,
+      }
+    } catch (error) {
+      deps.log({
+        type: 'discord_control_failed',
+        command: 'araya model',
+        message: errorMessage(error).slice(0, 500),
+      })
+      await context.send(`できませんでした: ${errorMessage(error)}`)
+
+      return
+    }
+
+    let applied: SessionModel
+
+    try {
+      applied = await context.setModel(model)
+    } catch (error) {
+      const message = errorMessage(error)
+
+      deps.log({
+        type: 'discord_control_failed',
+        command: 'araya model',
+        message: message.slice(0, 500),
+      })
+      await context.send(
+        message.includes(MODEL_SWITCH_UNSUPPORTED)
+          ? 'できませんでした: この session は model 切り替えに対応していません'
+          : `できませんでした: model を切り替えられませんでした: ${message}`,
+      )
+
+      return
+    }
+
+    // 設定ファイルへの書き戻し。失敗しても live session の切り替えは取り消さず、混在状態をそのまま伝える
+    let configNote = ''
+
+    try {
+      await saveAgentModel(configPath, model)
+    } catch (error) {
+      configNote = `（ただし設定ファイルへの書き戻しに失敗しました: ${errorMessage(error)}）`
+      deps.log({
+        type: 'discord_control_failed',
+        command: 'araya model config',
+        message: errorMessage(error).slice(0, 500),
+      })
+    }
+
+    const label = formatModel({ provider: applied.provider, id: applied.id })
+    const thinkingNote = `（thinking: ${applied.thinkingLevel}）`
+
+    deps.log({
+      type: 'discord_control_command',
+      command: 'araya model',
+      model: label,
+      thinkingLevel: applied.thinkingLevel,
+    })
+    await context.send(
+      `model を ${label}${thinkingNote} に切り替えました。実行中の turn は前の model のままで、` +
+        `次の依頼から新しい model を使います。設定ファイルにも書き戻しました${configNote}`,
+    )
   }
 
   async function handle(request: DiscordCommandRequest, context: DiscordControlContext) {
@@ -419,6 +550,12 @@ export function createDiscordControlCommands(
         const text = await context.resetSession(request.interactionId)
         deps.log({ type: 'discord_control_command', command: 'araya reset' })
         await context.send(text)
+
+        return
+      }
+
+      if (subcommand === 'model') {
+        await handleModel(request, context)
 
         return
       }

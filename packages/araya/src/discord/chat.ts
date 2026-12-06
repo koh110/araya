@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import type { ProgressSnapshot } from '../agent/progress.ts'
+import type { ConfigModel, SessionModel } from '../config/model.ts'
 import { createArayaInputQueue, type ArayaInputQueue } from '../agent/conversation-queue.ts'
 import type { ArayaAgentSubmissionProjection, ArayaAgentSubmissionReceipt } from '../agent/host.ts'
-import { createDiscordControlCommands, type DiscordControlCommands } from './commands.ts'
+import {
+  createDiscordControlCommands,
+  MODEL_SWITCH_UNSUPPORTED,
+  type DiscordControlCommands,
+} from './commands.ts'
 import type { DiscordConfig } from './config.ts'
 import type { DiscordCommandRequest } from './gateway.ts'
 
@@ -436,6 +441,8 @@ export type DiscordChatSession = {
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
   close?(): Promise<void>
+  // /araya model 用: main conversation の model を切り替える。古い session は未対応でもよい
+  setModel?(model: ConfigModel): Promise<SessionModel>
   // control command の status 表示用。main conversation の durable id を返す
   describe?(): { conversationId: number | null; progress?: ProgressSnapshot | null }
 }
@@ -759,6 +766,15 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         await session.reset(requestId)
 
         return 'この channel の会話をリセットしました'
+      },
+      setModel: async (model: ConfigModel) => {
+        if (session === null || session.setModel === undefined) {
+          throw new Error(MODEL_SWITCH_UNSUPPORTED)
+        }
+
+        assertConversationIdentity()
+
+        return session.setModel(model)
       },
     })
   }

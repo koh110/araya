@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { loadConfigFile } from './file.ts'
+import { loadConfigFile, saveAgentModel } from './file.ts'
+import type { ConfigModel } from './model.ts'
 
 async function makeTempDir() {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-config-file-test-')))
@@ -364,6 +365,174 @@ test('config file: 64 KiB を超える file、UTF-8 でない file、directory�
         sample.name,
       )
     }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('saveAgentModel: file の無いところに { agent: { model } } を作って書き戻す', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await saveAgentModel(configPath, { provider: 'openai', id: 'gpt-5.5', thinkingLevel: 'high' })
+
+    assert.deepEqual(JSON.parse(await fs.readFile(configPath, 'utf8')), {
+      agent: { model: 'openai/gpt-5.5', thinkingLevel: 'high' },
+    })
+    // 一時 file + rename の書き込みは 0600
+    assert.equal((await fs.stat(configPath)).mode & 0o777, 0o600)
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: 'high' },
+      compaction: null,
+    })
+
+    // thinkingLevel が null のときは key 自体が消える（Pi の既定へ戻る）
+    await saveAgentModel(configPath, { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null })
+
+    assert.deepEqual(JSON.parse(await fs.readFile(configPath, 'utf8')), {
+      agent: { model: 'openai/gpt-5.5' },
+    })
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
+      compaction: null,
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('saveAgentModel: 既存の key（agent.compaction など）を保ち、model と thinkingLevel だけ差し替える', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          thinkingLevel: 'low',
+          compaction: {
+            model: 'openrouter/moonshotai/kimi-k2.6',
+            thinkingLevel: 'low',
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    await saveAgentModel(configPath, {
+      provider: 'anthropic',
+      id: 'claude-sonnet-5',
+      thinkingLevel: 'xhigh',
+    })
+
+    assert.deepEqual(JSON.parse(await fs.readFile(configPath, 'utf8')), {
+      agent: {
+        model: 'anthropic/claude-sonnet-5',
+        thinkingLevel: 'xhigh',
+        compaction: {
+          model: 'openrouter/moonshotai/kimi-k2.6',
+          thinkingLevel: 'low',
+        },
+      },
+    })
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'anthropic', id: 'claude-sonnet-5', thinkingLevel: 'xhigh' },
+      compaction: {
+        model: { provider: 'openrouter', id: 'moonshotai/kimi-k2.6', thinkingLevel: 'low' },
+      },
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('saveAgentModel: symlink のときは link 先へ書き、symlink は symlink のまま保つ', async () => {
+  const root = await makeTempDir()
+  const target = path.join(root, 'real-config.json')
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(target, JSON.stringify({ agent: { model: 'openai/gpt-5.5' } }), 'utf8')
+    await fs.symlink(target, configPath)
+
+    await saveAgentModel(configPath, {
+      provider: 'openai',
+      id: 'gpt-6',
+      thinkingLevel: 'medium',
+    })
+
+    assert.equal((await fs.lstat(configPath)).isSymbolicLink(), true)
+    assert.deepEqual(JSON.parse(await fs.readFile(target, 'utf8')), {
+      agent: { model: 'openai/gpt-6', thinkingLevel: 'medium' },
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('saveAgentModel: 不正な model・thinkingLevel、壊れた既存 file、64 KiB 超は拒否して既存 file を触らない', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+  const original = JSON.stringify({ agent: { model: 'openai/gpt-5.5' } })
+  const cases = [
+    {
+      name: 'provider の無い model',
+      model: { provider: '', id: 'gpt-5.5', thinkingLevel: null },
+      reason: /agent\.model must be/u,
+    },
+    {
+      name: '空白を含む model id',
+      model: { provider: 'openai', id: 'gpt 5.5', thinkingLevel: null },
+      reason: /agent\.model must be/u,
+    },
+    {
+      name: '不正な thinkingLevel',
+      model: {
+        provider: 'openai',
+        id: 'gpt-5.5',
+        thinkingLevel: 'extreme' as ConfigModel['thinkingLevel'],
+      },
+      reason: /agent\.thinkingLevel must be/u,
+    },
+  ]
+
+  try {
+    for (const sample of cases) {
+      await fs.writeFile(configPath, original, 'utf8')
+      await assert.rejects(saveAgentModel(configPath, sample.model), sample.reason, sample.name)
+      // 拒否のときに既存 file を上書きしない
+      assert.equal(await fs.readFile(configPath, 'utf8'), original, sample.name)
+    }
+
+    // 壊れた既存 file は拒否し、上書きしない
+    await fs.writeFile(configPath, '{"agent": ', 'utf8')
+    await assert.rejects(
+      saveAgentModel(configPath, { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null }),
+      /not valid JSON/u,
+    )
+    assert.equal(await fs.readFile(configPath, 'utf8'), '{"agent": ')
+
+    // 未知の key を持つ既存 file は拒否し、上書きしない
+    await fs.writeFile(configPath, JSON.stringify({ model: 'openai/gpt-5.5' }), 'utf8')
+    await assert.rejects(
+      saveAgentModel(configPath, { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null }),
+      /unknown key\(s\): model/u,
+    )
+    assert.deepEqual(JSON.parse(await fs.readFile(configPath, 'utf8')), { model: 'openai/gpt-5.5' })
+
+    // 64 KiB を超える file は拒否する
+    await fs.writeFile(
+      configPath,
+      `${original}${' '.repeat(64 * 1024 + 1 - original.length)}`,
+      'utf8',
+    )
+    await assert.rejects(
+      saveAgentModel(configPath, { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null }),
+      /exceeds 65536 bytes/u,
+    )
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
