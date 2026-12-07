@@ -113,8 +113,8 @@ export const SESSION_COMMAND: SlashCommand = {
     subcommand('status', '会話 session と HOOT の状態を 1 画面で返す'),
     subcommand('stop', '実行中の submit と実行待ちの依頼へ中止を要求する'),
     subcommand('reset', 'この channel の会話 session を作り直す（inject 済みの文脈も切れる）'),
-    subcommand('model', 'main conversation の model を切り替える（設定ファイルにも書き戻す）', [
-      stringOption('model', 'model reference <provider>/<model id>（例: anthropic/claude-sonnet-4-5）', true),
+    subcommand('model', 'main conversation の model を切り替える（引数なしなら選択できる model の一覧。設定ファイルにも書き戻す）', [
+      stringOption('model', 'model reference <provider>/<model id>（例: anthropic/claude-sonnet-4-5）。省略すると選択できる model の一覧', false),
       {
         name: 'thinking',
         description: 'thinking level（省略時は設定ファイルの値を保つ）',

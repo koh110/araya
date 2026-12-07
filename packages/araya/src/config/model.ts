@@ -23,6 +23,12 @@ export type SessionModel = {
   thinkingLevel: ThinkingLevel
 }
 
+// model 参照: <provider>/<model id> を分けた形。formatModel の引数や一覧の項目もこの形
+export type ModelReference = {
+  provider: string
+  id: string
+}
+
 const MAX_MODEL_CHARS = 200
 // 設定できる provider と model id は、空でなく、空白（\s）と制御文字を含まない
 const CONFIGURABLE_MODEL_PART_PATTERN = /^[^\s\p{Cc}]+$/u
@@ -44,7 +50,7 @@ function isConfigurableModel(provider: string, id: string) {
     formatModel({ provider, id }).length <= MAX_MODEL_CHARS
 }
 
-export function formatModel(model: { provider: string; id: string }) {
+export function formatModel(model: ModelReference) {
   return `${model.provider}/${model.id}`
 }
 

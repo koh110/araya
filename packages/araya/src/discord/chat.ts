@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import type { ProgressSnapshot } from '../agent/progress.ts'
-import type { ConfigModel, SessionModel } from '../config/model.ts'
+import type { ConfigModel, ModelReference, SessionModel } from '../config/model.ts'
 import { createArayaInputQueue, type ArayaInputQueue } from '../agent/conversation-queue.ts'
 import type { ArayaAgentSubmissionProjection, ArayaAgentSubmissionReceipt } from '../agent/host.ts'
 import {
@@ -443,6 +443,8 @@ export type DiscordChatSession = {
   close?(): Promise<void>
   // /araya model 用: main conversation の model を切り替える。古い session は未対応でもよい
   setModel?(model: ConfigModel): Promise<SessionModel>
+  // /araya model（引数なし）用: 選択できる model の一覧。古い session は未対応でもよい
+  listModels?(): Promise<readonly ModelReference[]>
   // control command の status 表示用。main conversation の durable id を返す
   describe?(): { conversationId: number | null; progress?: ProgressSnapshot | null }
 }
@@ -776,6 +778,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
         return session.setModel(model)
       },
+      // /araya model（引数なし）用: 選択できる model の一覧。session が一覧未対応のときは省略される
+      listModels:
+        session === null || session.listModels === undefined
+          ? undefined
+          : session.listModels.bind(session),
     })
   }
 
