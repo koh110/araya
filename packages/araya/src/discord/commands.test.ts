@@ -23,6 +23,7 @@ function fakeContext(
   options: {
     dataDir?: string
     setModel?: DiscordControlContext['setModel']
+    listModels?: DiscordControlContext['listModels']
   } = {},
 ) {
   const sends: string[] = []
@@ -39,6 +40,7 @@ function fakeContext(
     stopSession: async () => '実行中・実行待ちの作業があれば中止を要求しました',
     resetSession: async (requestId) => `reset ${requestId}`,
     ...(options.setModel === undefined ? {} : { setModel: options.setModel }),
+    ...(options.listModels === undefined ? {} : { listModels: options.listModels }),
   }
 
   return context
@@ -1022,6 +1024,161 @@ test('Discord control command: /araya model は model を切り替え、config.j
     assert.ok(commandLog)
     assert.equal(commandLog.model, 'anthropic/claude-sonnet-5')
     assert.equal(commandLog.thinkingLevel, 'high')
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Discord control command: /araya model 引数なしは選択できる model の一覧を送り、現在の model に（current）を付け、切り替えない', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-model-list-')))
+
+  try {
+    await fs.writeFile(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({ agent: { model: 'faux/current-model' } }),
+      'utf8',
+    )
+
+    const logs: Record<string, unknown>[] = []
+    const control = createDiscordControlCommands({
+      dataDir,
+      nowMs: (): number => Date.parse('2026-06-30T09:00:00.000Z'),
+      log: (entry) => {
+        logs.push(entry)
+      },
+    })
+
+    const applied: ConfigModel[] = []
+    const context = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        applied.push(model)
+
+        return {
+          provider: model.provider,
+          id: model.id,
+          thinkingLevel: model.thinkingLevel ?? 'medium',
+        }
+      },
+      listModels: async () => {
+        return [
+          { provider: 'anthropic', id: 'claude-sonnet-5' },
+          { provider: 'faux', id: 'current-model' },
+        ]
+      },
+    })
+
+    await control.handle(
+      {
+        interactionId: 'm-list-1',
+        commandName: 'araya',
+        userId: 'u',
+        guildId: 'g',
+        channelId: 'c',
+        subcommandGroup: null,
+        subcommand: 'model',
+        options: {},
+      },
+      context,
+    )
+
+    assert.equal(context.sends.length, 1)
+    assert.match(context.sends[0] ?? '', /- anthropic\/claude-sonnet-5/u)
+    assert.match(context.sends[0] ?? '', /- faux\/current-model（current）/u)
+    // 切り替えず、config.json への書き戻しもしない
+    assert.deepEqual(applied, [])
+    const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
+    assert.deepEqual(saved, { agent: { model: 'faux/current-model' } })
+
+    const listLog = logs.find((entry) => {
+      return entry.type === 'discord_control_command' && entry.command === 'araya model list'
+    })
+    assert.ok(listLog)
+    assert.equal(listLog.count, 2)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Discord control command: /araya model 引数なしは session が一覧未対応のとき「model が必要です」error に戻る', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-model-list-none-')))
+
+  try {
+    const control = createDiscordControlCommands({
+      dataDir,
+      nowMs: (): number => Date.parse('2026-06-30T09:00:00.000Z'),
+      log: () => {},
+    })
+
+    // setModel は配線されているが listModels は無い（古い session の形）
+    const context = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        return {
+          provider: model.provider,
+          id: model.id,
+          thinkingLevel: model.thinkingLevel ?? 'medium',
+        }
+      },
+    })
+
+    await control.handle(
+      {
+        interactionId: 'm-list-2',
+        commandName: 'araya',
+        userId: 'u',
+        guildId: 'g',
+        channelId: 'c',
+        subcommandGroup: null,
+        subcommand: 'model',
+        options: {},
+      },
+      context,
+    )
+
+    assert.match(context.sends[0] ?? '', /\/araya model は model が必要です/u)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Discord control command: /araya model 引数なしで一覧が空のときは認証済み provider がないことを伝える', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-model-list-empty-')))
+
+  try {
+    const control = createDiscordControlCommands({
+      dataDir,
+      nowMs: (): number => Date.parse('2026-06-30T09:00:00.000Z'),
+      log: () => {},
+    })
+
+    const context = fakeContext({
+      dataDir,
+      setModel: async (model: ConfigModel) => {
+        return {
+          provider: model.provider,
+          id: model.id,
+          thinkingLevel: model.thinkingLevel ?? 'medium',
+        }
+      },
+      listModels: async () => [],
+    })
+
+    await control.handle(
+      {
+        interactionId: 'm-list-3',
+        commandName: 'araya',
+        userId: 'u',
+        guildId: 'g',
+        channelId: 'c',
+        subcommandGroup: null,
+        subcommand: 'model',
+        options: {},
+      },
+      context,
+    )
+
+    assert.match(context.sends[0] ?? '', /選択できる model がありません/u)
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

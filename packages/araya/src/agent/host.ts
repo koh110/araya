@@ -34,7 +34,7 @@ import {
 
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile } from '../config/file.ts'
-import type { ConfigModel, SessionModel } from '../config/model.ts'
+import type { ConfigModel, ModelReference, SessionModel } from '../config/model.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import {
   createModelRuntime,
@@ -820,6 +820,9 @@ export type ArayaAgentSession = {
   // /araya model: main conversation の model を切り替える（設定ファイルへの書き戻しは呼び出し側の仕事）。
   // 実行中の turn は前の model のまま残り、次の submit から新しい model を使う。古い session fake は未対応でもよい
   setModel?(model: ConfigModel): Promise<SessionModel>
+  // /araya model（引数なし）: 選択できる model の一覧（設定済み provider の snapshot。ネットワークには行かない）。
+  // 古い session fake は未対応でもよい
+  listModels?(): Promise<readonly ModelReference[]>
   // redacted な durable transcript を entry/message cursor から再生する。古い session fake は未対応でもよい
   history?(input: {
     cursor: string | null
@@ -1565,6 +1568,16 @@ export async function openArayaAgentHost(
           id: resolved.model.id,
           thinkingLevel: resolved.model.thinkingLevel,
         }
+      },
+      // /araya model（引数なし）: 選択できる model の一覧。ローカル snapshot を更新してから
+      // （ネットワークには行かない）、表示が安定するよう provider/model id でソートして返す
+      listModels: async () => {
+        await input.models.refresh({ allowNetwork: false })
+
+        return input.models
+          .getAvailableSnapshot()
+          .map((model) => ({ provider: model.provider, id: model.id }))
+          .sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`))
       },
       hootDecide: async (request: HootDecideRequest) => {
         // 使用量は run ごとに零から。前の run の実績を引くと上限が動かなくなる

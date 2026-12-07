@@ -13,6 +13,7 @@ import {
   parseModelReference,
   THINKING_LEVELS,
   type ConfigModel,
+  type ModelReference,
   type SessionModel,
   type ThinkingLevel,
 } from '../config/model.ts'
@@ -44,6 +45,8 @@ export type DiscordControlContext = {
   // /araya model: main conversation の model を切り替える。設定ファイルへの書き戻しは
   // この control plane の仕事。session が切り替え未対応のときは省略される
   setModel?(model: ConfigModel): Promise<SessionModel>
+  // /araya model（引数なし）: 選択できる model の一覧。session が一覧未対応のときは省略される
+  listModels?(): Promise<readonly ModelReference[]>
 }
 
 export type DiscordControlDependencies = {
@@ -61,7 +64,7 @@ export const DISCORD_CONTROL_USAGE = [
   '  /araya status  … 会話 session と HOOT の状態（1 画面）',
   '  /araya stop    … 実行中の submit と実行待ちの依頼へ中止を要求',
   '  /araya reset   … この channel の会話を作り直す（inject 済みの文脈も切れる）',
-  '  /araya model <provider>/<model id> [thinking:<level>] … main conversation の model を切り替える（設定ファイルにも書き戻す）',
+  '  /araya model [<provider>/<model id>] [thinking:<level>] … 引数なしなら選択できる model の一覧、指定なら main conversation の model を切り替える（設定ファイルにも書き戻す）',
   '  /araya help    … この一覧',
   '  /hoot status   … HOOT の状態（goal / proposal / inject queue / 歯止め）',
   '  /hoot dispatch key:<proposal key> … 承認済みの dispatch を main 会話へ inject する承認',
@@ -369,9 +372,37 @@ export function createDiscordControlCommands(
     return `${request.commandName} ${group} ${subcommand}`.replace(/\s+/gu, ' ').trim().slice(0, 200)
   }
 
+  // /araya model（引数なし）の一覧の上限。超えたら残件数を示す
+  const MODEL_LIST_MAX_ITEMS = 50
+
+  // 選択できる model を 1 行 1 件で並べる。設定ファイルに書かれている model には（current）を付ける
+  function formatModelList(
+    models: readonly ModelReference[],
+    current: { provider: string; id: string } | null,
+  ) {
+    if (models.length === 0) {
+      return '選択できる model がありません（認証済みの provider が設定されていません）'
+    }
+
+    const shown = models.slice(0, MODEL_LIST_MAX_ITEMS)
+    const lines = shown.map((model) => {
+      const isCurrent =
+        current !== null && current.provider === model.provider && current.id === model.id
+
+      return isCurrent ? `- ${formatModel(model)}（current）` : `- ${formatModel(model)}`
+    })
+
+    if (models.length > shown.length) {
+      lines.push(`… ほか ${String(models.length - shown.length)} 件`)
+    }
+
+    return lines.join('\n')
+  }
+
   // /araya model <provider>/<model id> [thinking:<level>]: main conversation の model を切り替える。
   // 実行中の turn は前の model のまま残り、次の submit から新しい model を使う。切り替えた model は
-  // config.json へ書き戻す（agent.compaction などの既存 key はそのまま保つ）
+  // config.json へ書き戻す（agent.compaction などの既存 key はそのまま保つ）。
+  // 引数なしのときは選択できる model の一覧を出す（切り替えないし、書き戻しもしない）
   async function handleModel(request: DiscordCommandRequest, context: DiscordControlContext) {
     const options = request.options ?? {}
     let model: ConfigModel
@@ -389,7 +420,24 @@ export function createDiscordControlCommands(
       const modelRef = optionValue(options, 'model')
 
       if (modelRef === undefined || modelRef.trim() === '') {
-        throw new Error('/araya model は model が必要です')
+        // 引数なし: 選択できる model の一覧を出す（切り替えない）。session が一覧未対応のときは
+        // 従来どおり「model が必要です」の error に戻す
+        if (context.listModels === undefined) {
+          throw new Error('/araya model は model が必要です')
+        }
+
+        const models = await context.listModels()
+        // （current） mark は best-effort: 設定ファイルが壊れていても一覧だけは成功させる
+        const currentConfig = await loadConfigFile(configPath).catch(() => null)
+
+        deps.log({
+          type: 'discord_control_command',
+          command: 'araya model list',
+          count: models.length,
+        })
+        await context.send(formatModelList(models, currentConfig?.agentModel ?? null))
+
+        return
       }
 
       const reference = parseModelReference(modelRef)

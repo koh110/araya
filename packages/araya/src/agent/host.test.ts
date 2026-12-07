@@ -1190,3 +1190,62 @@ test('agent host: setModel で model を切り替え、次の submit から新�
     await removeTempFixture(fixture)
   }
 })
+
+test('agent host: listModels は選択できる model の一覧を provider/model id の snapshot として返す', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+
+  try {
+    // 2 つ目の provider を登録して、一覧に複数件ある状態にする
+    const second = fauxProvider({
+      provider: 'faux-second',
+      models: [{ id: 'faux-second-model', reasoning: false }],
+    })
+    models.runtime.registerNativeProvider(second.provider)
+    await models.runtime.refresh({ allowNetwork: false })
+
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: {
+        provider: models.model.provider,
+        modelId: models.model.id,
+        thinkingLevel: 'medium',
+      },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      const listModels = host.listModels
+
+      if (listModels === undefined) {
+        throw new Error('host.listModels がありません')
+      }
+
+      const listed = await listModels()
+      const labels = listed.map((model) => {
+        return `${model.provider}/${model.id}`
+      })
+
+      // 登録済み両 provider の model が一覧に出る
+      assert.ok(labels.includes(`${models.model.provider}/${models.model.id}`))
+      assert.ok(labels.includes('faux-second/faux-second-model'))
+      // 表示が安定するよう label 順にソートされている
+      assert.deepEqual(
+        labels,
+        [...labels].sort((a, b) => {
+          return a.localeCompare(b)
+        }),
+      )
+      // 呼び直しても同じ結果（ローカル snapshot を読み、ネットワークには行かない）
+      assert.deepEqual(await listModels(), listed)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
