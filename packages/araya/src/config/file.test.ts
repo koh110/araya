@@ -19,7 +19,10 @@ test('config file: path に何も無ければ設定なしとして扱う', async
   const root = await makeTempDir()
 
   try {
-    assert.deepEqual(await loadConfigFile(path.join(root, 'config.json')), { agentModel: null, compaction: null })
+    assert.deepEqual(await loadConfigFile(path.join(root, 'config.json')), {
+      agentModel: null,
+      compaction: null,
+    })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
@@ -67,6 +70,54 @@ test('config file: agent の model と thinkingLevel を読み、model は最初
     await fs.writeFile(configPath, JSON.stringify({ agent: { model: longModel } }), 'utf8')
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'p', id: 'm'.repeat(198), thinkingLevel: null },
+      compaction: null,
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('config file: fallbackModels を指定順で読み、model reference に正規化する', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          fallbackModels: ['local/qwen3', 'openrouter/vendor/model'],
+        },
+      }),
+      'utf8',
+    )
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
+      fallbackModels: [
+        { provider: 'local', id: 'qwen3', thinkingLevel: null },
+        { provider: 'openrouter', id: 'vendor/model', thinkingLevel: null },
+      ],
+      compaction: null,
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('config file: fallbackModels のみを指定し、Pi の default model を primary として使う', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ agent: { fallbackModels: ['local/qwen3'] } }),
+      'utf8',
+    )
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: null,
+      fallbackModels: [{ provider: 'local', id: 'qwen3', thinkingLevel: null }],
       compaction: null,
     })
   } finally {
@@ -174,9 +225,35 @@ test('config file: 不正な内容は path と理由を含む message で拒否�
       reason: /agent\.model is required/u,
     },
     {
-      name: 'fallbackModels は未対応の key',
-      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', fallbackModels: [] } }),
-      reason: /unknown key\(s\) in agent: fallbackModels/u,
+      name: 'fallbackModels と thinkingLevel があり model が無い',
+      content: JSON.stringify({
+        agent: { fallbackModels: ['local/qwen3'], thinkingLevel: 'high' },
+      }),
+      reason: /agent\.model is required/u,
+    },
+    {
+      name: 'fallbackModels の型が不正',
+      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', fallbackModels: 'local/qwen' } }),
+      reason: /agent\.fallbackModels must be an array/u,
+    },
+    {
+      name: 'fallbackModels のmodel参照が不正',
+      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', fallbackModels: ['local'] } }),
+      reason: /agent\.fallbackModels\[0\] must be/u,
+    },
+    {
+      name: 'fallbackModels が重複',
+      content: JSON.stringify({
+        agent: { model: 'openai/gpt-5.5', fallbackModels: ['local/qwen', 'local/qwen'] },
+      }),
+      reason: /fallbackModels must not contain duplicate/u,
+    },
+    {
+      name: 'fallbackModels が primary model と重複',
+      content: JSON.stringify({
+        agent: { model: 'openai/gpt-5.5', fallbackModels: ['openai/gpt-5.5'] },
+      }),
+      reason: /fallbackModels must not repeat agent\.model/u,
     },
     {
       name: '撤去済みの development key は agent への移行案内を添える',
@@ -231,12 +308,16 @@ test('config file: 不正な内容は path と理由を含む message で拒否�
     },
     {
       name: 'compaction.model の provider が無い',
-      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compaction: { model: 'model-only' } } }),
+      content: JSON.stringify({
+        agent: { model: 'openai/gpt-5.5', compaction: { model: 'model-only' } },
+      }),
       reason: /agent\.compaction\.model must be/u,
     },
     {
       name: 'compaction.model が必須',
-      content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', compaction: { thinkingLevel: 'low' } } }),
+      content: JSON.stringify({
+        agent: { model: 'openai/gpt-5.5', compaction: { thinkingLevel: 'low' } },
+      }),
       reason: /agent\.compaction\.model is required/u,
     },
     {

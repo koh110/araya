@@ -5,7 +5,7 @@ import {
   fauxProvider,
   fauxToolCall,
   type AssistantMessage,
-  type Message
+  type Message,
 } from '@earendil-works/pi-ai'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 
@@ -36,9 +36,11 @@ function textOf(content: Message['content']) {
     return content
   }
 
-  return content.map((block) => {
-    return block.type === 'text' ? block.text : ''
-  }).join('')
+  return content
+    .map((block) => {
+      return block.type === 'text' ? block.text : ''
+    })
+    .join('')
 }
 
 function viewOf(messages: readonly Message[]) {
@@ -73,25 +75,41 @@ export function modelError(text: string) {
   return fauxAssistantMessage('', { stopReason: 'error', errorMessage: text })
 }
 
-export async function createFauxModels(input: { agentDir: string; dataDir: string }, options: { reasoning?: boolean } = {}) {
-  const faux = fauxProvider(options.reasoning === true ? { models: [{ id: 'faux-reasoning-1', reasoning: true }] } : {})
+export async function createFauxModels(
+  input: { agentDir: string; dataDir: string },
+  options: { reasoning?: boolean; modelIds?: string[] } = {},
+) {
+  const modelDefinitions = options.modelIds?.map((id) => ({ id }))
+  const faux = fauxProvider(
+    options.reasoning === true
+      ? { models: [{ id: 'faux-reasoning-1', reasoning: true }] }
+      : modelDefinitions === undefined
+        ? {}
+        : { models: modelDefinitions },
+  )
   const runtime = await ModelRuntime.create({
     authPath: path.join(input.agentDir, 'auth.json'),
     modelsPath: path.join(input.agentDir, 'models.json'),
     modelsStorePath: path.join(input.dataDir, 'agent', 'models-store.json'),
     allowModelNetwork: false,
-    refreshOnCreate: false
+    refreshOnCreate: false,
   })
   runtime.registerNativeProvider(faux.provider)
   await runtime.refresh({ allowNetwork: false })
-  const model: ConfigModel = { provider: faux.models[0].provider, id: faux.models[0].id, thinkingLevel: null }
+  const model: ConfigModel = {
+    provider: faux.models[0].provider,
+    id: faux.models[0].id,
+    thinkingLevel: null,
+  }
 
   function script(step: FauxStep) {
-    faux.setResponses(Array.from({ length: MAX_RESPONSES }, () => {
-      return (context: { messages: Message[] }) => {
-        return step(viewOf(context.messages))
-      }
-    }))
+    faux.setResponses(
+      Array.from({ length: MAX_RESPONSES }, () => {
+        return (context: { messages: Message[] }) => {
+          return step(viewOf(context.messages))
+        }
+      }),
+    )
   }
 
   return { faux, runtime, model, script }

@@ -16,7 +16,7 @@ import {
 
 const MAX_CONFIG_FILE_BYTES = 64 * 1024
 const TOP_LEVEL_KEYS = ['agent'] as const
-const AGENT_KEYS = ['model', 'thinkingLevel', 'compaction'] as const
+const AGENT_KEYS = ['model', 'thinkingLevel', 'fallbackModels', 'compaction'] as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -127,7 +127,10 @@ function parseAgentModel(configPath: string, value: unknown) {
       ? '（`development` は撤去されました。`development.model` を使っていたときは `model` と `thinkingLevel` を `agent` に移してください。file 内の設定が不要なら file を消すと Pi の default model を使います）'
       : ''
 
-    throw invalidConfig(configPath, `unknown key(s): ${unknownTopLevelKeys.join(', ')}${migrationHint}`)
+    throw invalidConfig(
+      configPath,
+      `unknown key(s): ${unknownTopLevelKeys.join(', ')}${migrationHint}`,
+    )
   }
 
   if (!('agent' in value)) {
@@ -148,6 +151,45 @@ function parseAgentModel(configPath: string, value: unknown) {
 
   let compaction: { model: ConfigModel } | null = null
 
+  let fallbackModels: ConfigModel[] = []
+
+  if ('fallbackModels' in agent) {
+    if (!Array.isArray(agent.fallbackModels) || agent.fallbackModels.length > 8) {
+      throw invalidConfig(
+        configPath,
+        'agent.fallbackModels must be an array of at most 8 model references',
+      )
+    }
+
+    fallbackModels = agent.fallbackModels.map((value, index) => {
+      const reference = parseModelReference(value)
+
+      if (reference === undefined) {
+        throw invalidConfig(
+          configPath,
+          `agent.fallbackModels[${index}] must be ${MODEL_REFERENCE_RULE}`,
+        )
+      }
+
+      return { ...reference, thinkingLevel: null }
+    })
+
+    const seen = new Set<string>()
+
+    for (const fallback of fallbackModels) {
+      const reference = `${fallback.provider}/${fallback.id}`
+
+      if (seen.has(reference)) {
+        throw invalidConfig(
+          configPath,
+          `agent.fallbackModels must not contain duplicate model ${reference}`,
+        )
+      }
+
+      seen.add(reference)
+    }
+  }
+
   if ('compaction' in agent) {
     if (!isRecord(agent.compaction)) {
       throw invalidConfig(configPath, 'agent.compaction must be an object')
@@ -156,7 +198,10 @@ function parseAgentModel(configPath: string, value: unknown) {
     const unknownCompactionKeys = findUnknownKeys(agent.compaction, ['model', 'thinkingLevel'])
 
     if (unknownCompactionKeys.length > 0) {
-      throw invalidConfig(configPath, `unknown key(s) in agent.compaction: ${unknownCompactionKeys.join(', ')}`)
+      throw invalidConfig(
+        configPath,
+        `unknown key(s) in agent.compaction: ${unknownCompactionKeys.join(', ')}`,
+      )
     }
 
     if (!('model' in agent.compaction)) {
@@ -173,7 +218,10 @@ function parseAgentModel(configPath: string, value: unknown) {
 
     if ('thinkingLevel' in agent.compaction) {
       if (!isThinkingLevel(agent.compaction.thinkingLevel)) {
-        throw invalidConfig(configPath, `agent.compaction.thinkingLevel must be ${THINKING_LEVEL_RULE}`)
+        throw invalidConfig(
+          configPath,
+          `agent.compaction.thinkingLevel must be ${THINKING_LEVEL_RULE}`,
+        )
       }
 
       compactionThinkingLevel = agent.compaction.thinkingLevel
@@ -185,7 +233,15 @@ function parseAgentModel(configPath: string, value: unknown) {
   }
 
   if (!('model' in agent)) {
-    throw invalidConfig(configPath, 'agent.model is required')
+    if (!('fallbackModels' in agent) || 'thinkingLevel' in agent) {
+      throw invalidConfig(configPath, 'agent.model is required')
+    }
+
+    return {
+      agentModel: null,
+      ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
+      compaction,
+    }
   }
 
   const reference = parseModelReference(agent.model)
@@ -194,10 +250,22 @@ function parseAgentModel(configPath: string, value: unknown) {
     throw invalidConfig(configPath, `agent.model must be ${MODEL_REFERENCE_RULE}`)
   }
 
+  if (
+    fallbackModels.some(
+      (fallback) => fallback.provider === reference.provider && fallback.id === reference.id,
+    )
+  ) {
+    throw invalidConfig(configPath, 'agent.fallbackModels must not repeat agent.model')
+  }
+
   if (!('thinkingLevel' in agent)) {
     const model: ConfigModel = { ...reference, thinkingLevel: null }
 
-    return { agentModel: model, compaction }
+    return {
+      agentModel: model,
+      ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
+      compaction,
+    }
   }
 
   const thinkingLevel = agent.thinkingLevel
@@ -208,7 +276,11 @@ function parseAgentModel(configPath: string, value: unknown) {
 
   const model: ConfigModel = { ...reference, thinkingLevel }
 
-  return { agentModel: model, compaction }
+  return {
+    agentModel: model,
+    ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
+    compaction,
+  }
 }
 
 // Araya の設定ファイルを読み、検証する。agent session の開始時に呼ぶ

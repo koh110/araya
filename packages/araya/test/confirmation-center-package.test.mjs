@@ -1,12 +1,25 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url))
+
+test('Araya installable package declares every workspace runtime dependency', async () => {
+  const [rootManifestText, arayaManifestText] = await Promise.all([
+    readFile(join(repositoryRoot, 'package.json'), 'utf8'),
+    readFile(join(repositoryRoot, 'packages/araya/package.json'), 'utf8'),
+  ])
+  const rootManifest = JSON.parse(rootManifestText)
+  const arayaManifest = JSON.parse(arayaManifestText)
+
+  for (const [name, version] of Object.entries(arayaManifest.dependencies)) {
+    assert.equal(rootManifest.dependencies[name], version, `root package is missing ${name}`)
+  }
+})
 
 test('Araya npm package includes confirmation center sources and lockfile without installed dependencies', async () => {
   const destination = await mkdtemp(join(tmpdir(), 'araya-confirmation-center-pack-'))
