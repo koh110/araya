@@ -36,13 +36,14 @@ function ReplyForm({ onSend, busy, theme, labels = REPLY_LABELS }: { onSend: (an
             </Pressable>
             <Modal title={labels.modalTitle} open={editorOpen} onOpenChange={setEditorOpen}>
               <Modal.Content>
+                {/* controlled value はキー入力するたびに DOM へ書き戻し、日本語 IME の変換を途中で確定させるため、uncontrolled のまま onChangeText だけへ同期する */}
                 <PaseoTextInput
                   accessibilityLabel={labels.inputLabel}
                   placeholder={labels.placeholder}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   multiline
                   numberOfLines={6}
-                  value={field.value}
+                  defaultValue={field.value}
                   onChangeText={field.onChange}
                   style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, borderColor: theme.colors.border, borderWidth: 1, borderRadius: 8, padding: 12, minHeight: 132, textAlignVertical: "top" }}
                 />
@@ -172,7 +173,7 @@ function PermissionQuestionForm({ questions, theme, busy, onSubmit }: { question
               placeholder={permissionEditor.placeholder}
               placeholderTextColor={theme.colors.foregroundMuted}
               multiline
-              value={permissionEditor.value}
+              defaultValue={permissionEditor.value}
               onChangeText={(value) => {
                 permissionEditor.onChange(value);
                 setPermissionEditor({ ...permissionEditor, value });
