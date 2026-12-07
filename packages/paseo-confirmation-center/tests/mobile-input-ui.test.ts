@@ -31,3 +31,16 @@ test("new-agent report cards offer a follow-up instruction form", () => {
   assert.match(cardSource, /<ReplyForm/);
   assert.match(cardSource, /onAnswer/);
 });
+
+test("reply and freeform inputs stay uncontrolled so Japanese IME composition is not committed mid-typing", () => {
+  // controlled value prop writes form state back into the DOM on every keystroke.
+  // During Japanese IME composition that write-back cancels the active composition
+  // and commits partial romaji, so the inputs must use defaultValue (uncontrolled)
+  // and sync to the form only through onChangeText.
+  assert.match(inboxSource, /<PaseoTextInput[\s\S]*?defaultValue=\{field\.value\}/);
+  assert.match(inboxSource, /<PaseoTextInput[\s\S]*?onChangeText=\{field\.onChange\}/);
+  assert.match(inboxSource, /<PaseoTextInput[\s\S]*?defaultValue=\{permissionEditor\.value\}/);
+  assert.match(inboxSource, /permissionEditor\.onChange\(value\)/);
+  assert.doesNotMatch(inboxSource, /\bvalue=\{field\.value\}/);
+  assert.doesNotMatch(inboxSource, /\bvalue=\{permissionEditor\.value\}/);
+});
