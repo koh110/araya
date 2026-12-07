@@ -14,12 +14,18 @@ const runId = "44444444-4444-4444-8444-444444444444";
 
 type Handler = (input: never, context: never) => Promise<unknown>;
 
+type ProviderModelsResult = {
+  models: Array<{ provider: string; id: string; label: string; isDefault?: boolean; isSelectable?: boolean; legacy?: boolean }>;
+  error?: string | null;
+};
+
 function makeHarness(
   agent: Record<string, unknown> | undefined,
   archivedAgents: Record<string, unknown>[] = [],
   archivedLookupFailure = false,
   historicalPageInfo?: unknown | ((cursor: string | undefined) => unknown),
   timelineEntries: Array<{ item: { type: string; text?: string } }> = [],
+  listModelsImpl?: (provider: string, cwd?: string) => Promise<ProviderModelsResult>,
 ) {
   const handlers = new Map<string, Handler>();
   const server = {
@@ -33,6 +39,7 @@ function makeHarness(
   const created: Array<Record<string, unknown>> = [];
   const agentListCalls: Array<{ includeArchived: boolean; cursor?: string }> = [];
   const timelineRefetchCalls: unknown[] = [];
+  const providerModelCalls: Array<{ provider: string; cwd?: string }> = [];
   const activeAgents = agent ? [agent] : [];
   const context = {
     paseo: {
@@ -70,9 +77,19 @@ function makeHarness(
           timeline: { refetch: async (options: unknown) => { timelineRefetchCalls.push(options); return { entries: timelineEntries }; } },
         }),
       },
+      providers: {
+        listModels: async (provider: string, options?: { cwd?: string }) => {
+          providerModelCalls.push({ provider, cwd: options?.cwd });
+          if (listModelsImpl) return listModelsImpl(provider, options?.cwd);
+          return {
+            models: [{ provider, id: "hermes-default", label: "既定モデル", isDefault: true, isSelectable: true }],
+            error: null,
+          };
+        },
+      },
     },
   };
-  return { handlers, context, sent, permissions, created, agentListCalls, timelineRefetchCalls };
+  return { handlers, context, sent, permissions, created, agentListCalls, timelineRefetchCalls, providerModelCalls };
 }
 
 async function createHome(t: { after(callback: () => void | Promise<void>): void }, schedules: unknown[]) {
@@ -117,12 +134,12 @@ function makeFailedSchedule(error: string, output: string | null = null) {
   };
 }
 
-function makeNewAgentSchedule(runs: unknown[], id = scheduleId) {
+function makeNewAgentSchedule(runs: unknown[], id = scheduleId, provider = "hermes") {
   return {
     id,
     name: "新規agent巡回",
     status: "active",
-    target: { type: "new-agent", config: { provider: "hermes", cwd: "/workspace" } },
+    target: { type: "new-agent", config: { provider, cwd: "/workspace" } },
     runs,
   };
 }
@@ -253,7 +270,8 @@ test("new-agent report instruction creates a follow-up agent with the report and
   assert.equal(result.agentId, "followup-agent");
   assert.equal(harness.created.length, 1);
   const creation = harness.created[0] as { config: { provider: string }; cwd: string; title: string; prompt: string; idempotencyKey: string };
-  assert.equal(creation.config.provider, "hermes");
+  assert.equal(creation.config.provider, "hermes/hermes-default");
+  assert.deepEqual(harness.providerModelCalls, [{ provider: "hermes", cwd: "/workspace" }]);
   assert.equal(creation.cwd, "/workspace");
   assert.match(creation.title, /新規agent巡回/);
   assert.match(creation.prompt, /巡回結果: 変更なし/);
@@ -322,6 +340,114 @@ test("new-agent report instruction uses the failed run error when there is no ou
   const creation = harness.created[0] as { prompt: string };
   assert.match(creation.prompt, /Internal error/);
   assert.match(creation.prompt, /失敗原因を調査して/);
+});
+
+test("new-agent report instruction prefers the provider default model over other selectable models", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined, [], false, undefined, [], async (provider) => ({
+    models: [
+      { provider, id: "plain-model", label: "通常モデル", isSelectable: true },
+      { provider, id: "default-model", label: "既定モデル", isDefault: true, isSelectable: true },
+    ],
+    error: null,
+  }));
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await handler?.({ scheduleId, runId: "new-agent-run", answer: "指示" } as never, harness.context as never);
+  const creation = harness.created[0] as { config: { provider: string } };
+  assert.equal(creation.config.provider, "hermes/default-model");
+});
+
+test("new-agent report instruction falls back to the first selectable model when no default exists", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined, [], false, undefined, [], async (provider) => ({
+    models: [
+      { provider, id: "first-model", label: "最初", isSelectable: true },
+      { provider, id: "second-model", label: "二番目", isSelectable: true },
+    ],
+    error: null,
+  }));
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await handler?.({ scheduleId, runId: "new-agent-run", answer: "指示" } as never, harness.context as never);
+  const creation = harness.created[0] as { config: { provider: string } };
+  assert.equal(creation.config.provider, "hermes/first-model");
+});
+
+test("new-agent report instruction skips non-selectable and legacy models", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined, [], false, undefined, [], async (provider) => ({
+    models: [
+      { provider, id: "legacy-default", label: "旧既定", isDefault: true, isSelectable: false },
+      { provider, id: "legacy-hidden", label: "非表示", isSelectable: true, legacy: true },
+      { provider, id: "usable-model", label: "利用可能", isSelectable: true },
+    ],
+    error: null,
+  }));
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await handler?.({ scheduleId, runId: "new-agent-run", answer: "指示" } as never, harness.context as never);
+  const creation = harness.created[0] as { config: { provider: string } };
+  assert.equal(creation.config.provider, "hermes/usable-model");
+});
+
+test("new-agent report instruction fails closed when the model list cannot be fetched", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined, [], false, undefined, [], async () => ({
+    models: [],
+    error: "provider snapshot unavailable",
+  }));
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await assert.rejects(
+    async () => { await handler?.({ scheduleId, runId: "new-agent-run", answer: "指示" } as never, harness.context as never); },
+    /モデル一覧を取得できなかった.*provider snapshot unavailable/,
+  );
+  assert.equal(harness.created.length, 0);
+  // fail-closed: handled記録も残さないため、再試行時はモデル解決からやり直す
+  await assert.rejects(
+    async () => { await handler?.({ scheduleId, runId: "new-agent-run", answer: "指示" } as never, harness.context as never); },
+    /モデル一覧を取得できなかった/,
+  );
+  assert.equal(harness.providerModelCalls.length, 2);
+});
+
+test("new-agent report instruction fails closed when no selectable model exists", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ])]);
+  const harness = makeHarness(undefined, [], false, undefined, [], async (provider) => ({
+    models: [{ provider, id: "hidden-model", label: "非表示", isSelectable: false }],
+    error: null,
+  }));
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await assert.rejects(
+    async () => { await handler?.({ scheduleId, runId: "new-agent-run", answer: "指示" } as never, harness.context as never); },
+    /利用可能なモデルが見つからない/,
+  );
+  assert.equal(harness.created.length, 0);
+});
+
+test("new-agent report instruction passes a provider/model target through without a model lookup", async (t) => {
+  await createHome(t, [makeNewAgentSchedule([
+    { id: "new-agent-run", startedAt: "2026-12-06T00:00:00.000Z", status: "succeeded", agentId: "archived-agent", output: "巡回結果", error: null },
+  ], scheduleId, "codex/gpt-5")]);
+  const harness = makeHarness(undefined);
+  const handler = harness.handlers.get(answerNewAgentReportRpc.name);
+  assert.ok(handler);
+  await handler?.({ scheduleId, runId: "new-agent-run", answer: "指示" } as never, harness.context as never);
+  assert.equal(harness.providerModelCalls.length, 0);
+  const creation = harness.created[0] as { config: { provider: string } };
+  assert.equal(creation.config.provider, "codex/gpt-5");
 });
 
 test("dismissing a new-agent result hides that run but a later run appears", async (t) => {
