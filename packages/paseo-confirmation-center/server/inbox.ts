@@ -415,6 +415,30 @@ async function answerLegacy(input: LegacyAnswerInput, context: PluginHandlerCont
   return { sent: true };
 }
 
+/**
+ * SDKクライアントのagents.createはconfig.providerが"provider/model"形式を要求する
+ * （parseProviderModelがdaemonへのリクエスト前にthrowする）が、scheduleのnew-agent
+ * targetはprovider名-onlyしか持たない。daemonのschedule実行経路は内部で既定モデルを
+ * 解決できるがpluginからはその経路を使えないため、作成前にprovider snapshotから
+ * モデルを解決する: isDefaultを優先し、なければ最初のselectable（legacy以外）モデルを
+ * 使う。解決できない場合はfail-closed（エージェントもhandled記録も作らず、再試行可能に
+ * 保つ）する。
+ */
+async function resolveProviderModel(
+  context: PluginHandlerContext,
+  provider: string,
+  cwd: string,
+): Promise<string> {
+  const trimmed = provider.trim();
+  if (trimmed.includes("/")) return trimmed;
+  const { models, error } = await context.paseo.providers.listModels(trimmed, { cwd });
+  if (error) throw new Error(`プロバイダー ${trimmed} のモデル一覧を取得できなかったため、指示は送信していません: ${error}`);
+  const selectable = (models ?? []).filter((model) => model.isSelectable !== false && model.legacy !== true);
+  const chosen = selectable.find((model) => model.isDefault === true) ?? selectable[0];
+  if (!chosen) throw new Error(`プロバイダー ${trimmed} で利用可能なモデルが見つからないため、指示は送信していません。`);
+  return `${trimmed}/${chosen.id}`;
+}
+
 async function answerNewAgentReport(input: { scheduleId: string; runId: string; answer: string }, context: PluginHandlerContext): Promise<{ sent: true; agentId: string }> {
   const key = `new-agent-report:${input.scheduleId}:${input.runId}`;
   if ((await readHandled()).has(key)) throw new Error("この報告にはすでに指示を送付済みです。");
@@ -435,8 +459,9 @@ async function answerNewAgentReport(input: { scheduleId: string; runId: string; 
     answer,
     "このrunは完了済みで、報告を受けて新しい指示を実行する操作です。runの再開やスケジュール自体の再実行・変更はせず、指示の範囲だけを実施し、最終回答に結果をまとめてください。",
   ].join("\n\n");
+  const providerModel = await resolveProviderModel(context, schedule.target.config.provider, schedule.target.config.cwd);
   const handle = await context.paseo.agents.create({
-    config: { provider: schedule.target.config.provider },
+    config: { provider: providerModel },
     cwd: schedule.target.config.cwd,
     title: `報告への指示: ${schedule.name ?? schedule.id}`,
     prompt: message,
