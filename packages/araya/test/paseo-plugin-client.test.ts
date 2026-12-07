@@ -32,3 +32,17 @@ test('araya-main timeline card client uses React Native primitives instead of DO
     `DOM tag ${forbidden?.[0]} は React Native でクラッシュする；View/Text を使うこと`,
   )
 })
+
+// timeline card のテキストはユーザーが選択してコピーできるようにする。RN の Text は既定で
+// selectable=false のため、各 <Text> オープニングタグに selectable が必要。
+test('araya-main timeline card client marks every Text selectable for copy', async () => {
+  const source = await fs.readFile(PLUGIN_CLIENT, 'utf8')
+  const textOpenTags = source.match(/<Text[^]*?>/g) ?? []
+  assert.ok(textOpenTags.length > 0, 'client は <Text> を描画する必要がある')
+  for (const tag of textOpenTags) {
+    assert.ok(
+      tag.includes('selectable'),
+      `各 <Text> はテキスト選択・コピーのため selectable が必要: ${JSON.stringify(tag).slice(0, 100)}`,
+    )
+  }
+})

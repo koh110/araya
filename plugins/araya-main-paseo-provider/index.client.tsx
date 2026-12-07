@@ -33,26 +33,26 @@ function HootRunCard({ item, theme }: PluginTimelineItemProps<HootRunCardData>) 
           gap: 8,
         }}
       >
-        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>
+        <Text selectable style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>
           HOOT · {run.decision}
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {new Date(run.decidedAt).toLocaleString()}
         </Text>
       </View>
-      <Text style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 19 }}>
+      <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 19 }}>
         {run.summary}
       </Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+      <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
         {run.reason}
       </Text>
       <View style={{ gap: 3 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>情報源: {run.source}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>対象 goal: {goalKeys}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>情報源: {run.source}</Text>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>対象 goal: {goalKeys}</Text>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           未処理 occurrence: {run.missedOccurrences}
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           dispatch: {run.dispatched ? "済み" : "未実施"}
         </Text>
       </View>
@@ -89,17 +89,17 @@ function ModelListCard({ item, theme }: PluginTimelineItemProps<ModelListCardDat
           gap: 8,
         }}
       >
-        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>
+        <Text selectable style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>
           選択できる model（{list.total}）
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {list.shown} 件を表示{list.overflow > 0 ? `・ほか ${list.overflow} 件` : ""}
         </Text>
       </View>
       {list.groups.map((group) => {
         return (
           <View key={group.provider} style={{ gap: 6 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+            <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
               {group.provider}（{group.models.length}）
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -115,6 +115,7 @@ function ModelListCard({ item, theme }: PluginTimelineItemProps<ModelListCardDat
                     }}
                   >
                     <Text
+                      selectable
                       style={{
                         color: model.current
                           ? theme.colors.accentForeground
