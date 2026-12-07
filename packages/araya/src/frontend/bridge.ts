@@ -134,6 +134,13 @@ export type FrontendBridge = {
   close(): Promise<void>
 }
 
+// control.execute の結果。text は常に返り、card は構造化表示を持つ edge（Paseo plugin 等）向けの
+// 追加 payload。中身の検証は受け手（plugin 側 schema）の責任で、bridge は透過的に転送する
+export type FrontendBridgeControlResult = {
+  text: string
+  card?: Record<string, unknown>
+}
+
 export function frontendBridgeSocketPath(dataDir: string) {
   return path.join(dataDir, 'frontend', 'bridge.sock')
 }
@@ -693,7 +700,7 @@ export function createFrontendBridge(deps: {
     subcommandGroup: string | null
     subcommand: string
     options: Record<string, string | number | boolean>
-  }) => Promise<string>
+  }) => Promise<FrontendBridgeControlResult>
   submit?: (
     input: { content: string; requestId: string; conversationId?: number },
     onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
@@ -1287,7 +1294,7 @@ export function createFrontendBridge(deps: {
             respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
             return
           }
-          const text = await executeControl({
+          const result = await executeControl({
             requestId: request.requestId,
             commandName: request.commandName,
             ...(request.conversationId === undefined
@@ -1297,7 +1304,16 @@ export function createFrontendBridge(deps: {
             subcommand: request.subcommand,
             options: request.options,
           })
-          respondIfConnected(socket, successResponse(request.id, { text }))
+          // card は追加 payload: 無いときは従来どおり { text } のみ（text 契約は不変）
+          respondIfConnected(
+            socket,
+            successResponse(
+              request.id,
+              result.card === undefined
+                ? { text: result.text }
+                : { text: result.text, card: result.card },
+            ),
+          )
         } catch (error) {
           respondIfConnected(
             socket,

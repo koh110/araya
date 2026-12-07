@@ -212,7 +212,7 @@ function createBackfillHarness(
     },
     async handleCommand() {},
     async runControl() {
-      return ''
+      return { text: '' }
     },
     async inject() {
       return ''

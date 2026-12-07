@@ -770,7 +770,7 @@ test('discord chat: araya stop cancels queued Paseo input but preserves an appro
     async () => {},
   )
 
-  const stopText = await handler.runControl(commandRequest({ subcommand: 'stop' }))
+  const stopText = (await handler.runControl(commandRequest({ subcommand: 'stop' }))).text
   assert.match(stopText, /実行待ち 1 件を取り消しました/u)
 
   releaseHuman()
@@ -1582,30 +1582,38 @@ test('discord chat: runControl は CLI の control request を slash command と
   })
 
   // status: 会話 session の状態と HOOT status が同じ kernel から出てくる（/araya status と 1:1）
-  const statusText = await handler.runControl(
-    commandRequest({ subcommand: 'status', userId: 'cli', interactionId: 'cli-status-1' }),
-  )
+  const statusText = (
+    await handler.runControl(
+      commandRequest({ subcommand: 'status', userId: 'cli', interactionId: 'cli-status-1' }),
+    )
+  ).text
   assert.match(statusText, /会話: main conversation #7/)
   assert.match(statusText, /enabled/)
   assert.equal(stopCalls, 0)
 
-  const stopText = await handler.runControl(
-    commandRequest({ subcommand: 'stop', userId: 'cli', interactionId: 'cli-stop-1' }),
-  )
+  const stopText = (
+    await handler.runControl(
+      commandRequest({ subcommand: 'stop', userId: 'cli', interactionId: 'cli-stop-1' }),
+    )
+  ).text
   assert.equal(stopCalls, 1)
   assert.match(stopText, /中止を要求/)
 
   // reset の requestId は CLI の request id（同じ request を 2 回実行しないための識別子）
-  const resetText = await handler.runControl(
-    commandRequest({ subcommand: 'reset', userId: 'cli', interactionId: 'cli-reset-1' }),
-  )
+  const resetText = (
+    await handler.runControl(
+      commandRequest({ subcommand: 'reset', userId: 'cli', interactionId: 'cli-reset-1' }),
+    )
+  ).text
   assert.deepEqual(resetRequestIds, ['cli-reset-1'])
   assert.match(resetText, /リセットしました/)
 
   // 未知の subcommand は throw せず応答 text になる（CLI 側は ok:true で受け取る）
-  const unknownText = await handler.runControl(
-    commandRequest({ subcommand: 'dispatch', userId: 'cli', interactionId: 'cli-unknown-1' }),
-  )
+  const unknownText = (
+    await handler.runControl(
+      commandRequest({ subcommand: 'dispatch', userId: 'cli', interactionId: 'cli-unknown-1' }),
+    )
+  ).text
   assert.match(unknownText, /知りません/)
 
   // log は command 名だけ（option の値・本文を書かない）。unknown subcommand は discord_control_failed
@@ -1648,7 +1656,9 @@ test('discord chat: runControl は Discord の allowlist を要求しない（CL
   assert.match(replies.join(''), /使える channel/)
 
   // runControl は bot process 内の control 経路なので Discord の allowlist は通さない（境界は control dir を書ける OS user）
-  const text = await handler.runControl(commandRequest({ subcommand: 'status', userId: 'cli' }))
+  const text = (
+    await handler.runControl(commandRequest({ subcommand: 'status', userId: 'cli' }))
+  ).text
   assert.match(text, /main conversation #3/)
 })
 

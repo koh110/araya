@@ -7,6 +7,7 @@ import type { ArayaAgentSubmissionProjection, ArayaAgentSubmissionReceipt } from
 import {
   createDiscordControlCommands,
   MODEL_SWITCH_UNSUPPORTED,
+  type ControlCardPayload,
   type DiscordControlCommands,
 } from './commands.ts'
 import type { DiscordConfig } from './config.ts'
@@ -486,12 +487,21 @@ export type DiscordChatHandlerDependencies = {
   inputQueue?: ArayaInputQueue
 }
 
+// CLI / bridge からの control request の結果。text は常に返り、card は構造化表示を持つ edge 向けの追加 payload
+export type DiscordControlRunResult = {
+  text: string
+  card?: ControlCardPayload
+}
+
 export type DiscordChatHandler = {
   handle(message: DiscordChatMessage, reply: DiscordChatReply): Promise<void>
   // slash command（/araya ... / /hoot ...）を queue の外で処理する。会話の実行中でも効く
   handleCommand(request: DiscordCommandRequest, reply: DiscordCommandReply): Promise<void>
-  // CLI の control request を slash command と同じ kernel で処理し、reply text を返す（Discord へは送らない）
-  runControl(request: DiscordCommandRequest, expectedConversationId?: number): Promise<string>
+  // CLI の control request を slash command と同じ kernel で処理し、reply text（と card）を返す（Discord へは送らない）
+  runControl(
+    request: DiscordCommandRequest,
+    expectedConversationId?: number,
+  ): Promise<DiscordControlRunResult>
   inject(injection: DiscordChatInjection, reply: DiscordChatReply): Promise<string>
   submitExternal(
     input: { content: string; requestId: string; conversationId?: number },
@@ -705,7 +715,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   // send だけ差し替え可能にして、Discord の ephemeral reply と CLI の control request で同じ kernel を通す
   async function runCommand(
     request: DiscordCommandRequest,
-    send: (text: string, embeds?: readonly DiscordCommandEmbed[]) => Promise<void>,
+    send: (
+      text: string,
+      embeds?: readonly DiscordCommandEmbed[],
+      card?: ControlCardPayload,
+    ) => Promise<void>,
     expectedConversationId?: number,
   ) {
     const cancelledCount = { value: 0 }
@@ -876,15 +890,23 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
       await operation
     },
-    // CLI の `araya status・stop・reset`（src/infrastructure/control-bus.ts の request）を slash command と
-    // 同じ operation で走らせる。Discord へは送らず、ephemeral reply と同じ規則で redact した text を返す
-    runControl: async (request: DiscordCommandRequest, expectedConversationId?: number) => {
+    // CLI の `araya status・stop・reset`（src/infrastructure/control-bus.ts の request）と bridge の
+    // control.execute を slash command と同じ operation で走らせる。Discord へは送らず、ephemeral reply と
+    // 同じ規則で redact した text（と command が渡した card）を返す
+    runControl: async (
+      request: DiscordCommandRequest,
+      expectedConversationId?: number,
+    ): Promise<DiscordControlRunResult> => {
       const chunks: string[] = []
+      let card: ControlCardPayload | undefined
       // slash command と同じで queue を通さない（会話の実行中でも止める／リセットできる）
       const operation = runCommand(
         request,
-        async (text) => {
+        async (text, _embeds, cardPayload) => {
           chunks.push(deps.redactor.redact(text))
+          if (cardPayload !== undefined) {
+            card = cardPayload
+          }
         },
         expectedConversationId,
       ).catch((error: unknown) => {
@@ -900,7 +922,9 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
       await operation
 
-      return chunks.join('\n')
+      const text = chunks.join('\n')
+
+      return card === undefined ? { text } : { text, card }
     },
     handle: (message: DiscordChatMessage, reply: DiscordChatReply) => {
       if (!accepting) {

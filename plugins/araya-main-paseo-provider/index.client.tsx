@@ -47,11 +47,75 @@ function HootRunCard({ item }: PluginTimelineItemProps<HootRunCardData>) {
   );
 }
 
+const modelListSchema = z.object({
+  kind: z.literal("model-list"),
+  total: z.number(),
+  shown: z.number(),
+  overflow: z.number(),
+  current: z.object({ provider: z.string(), id: z.string() }).nullable(),
+  groups: z.array(
+    z.object({
+      provider: z.string(),
+      models: z.array(z.object({ id: z.string(), current: z.boolean() })),
+    }),
+  ),
+});
+
+type ModelListCardData = z.infer<typeof modelListSchema>;
+
+function ModelListCard({ item }: PluginTimelineItemProps<ModelListCardData>) {
+  const list = item.data;
+
+  return (
+    <article aria-label="選択できる model の一覧">
+      <header>
+        <strong>選択できる model（{list.total}）</strong>
+        <span>
+          {list.shown} 件を表示{list.overflow > 0 ? `・ほか ${list.overflow} 件` : ""}
+        </span>
+      </header>
+      {list.groups.map((group) => {
+        return (
+          <section key={group.provider} aria-label={`${group.provider} の model`}>
+            <h4>
+              {group.provider}（{group.models.length}）
+            </h4>
+            <ul>
+              {group.models.map((model) => {
+                return (
+                  <li key={model.id}>
+                    {model.id}
+                    {model.current ? "（current）" : ""}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        );
+      })}
+    </article>
+  );
+}
+
 export default function contribute(client: PluginClientContext) {
-  return client.addTimelineRenderer({
-    kind: "hoot-run",
-    version: 1,
-    schema: hootRunSchema,
-    Component: HootRunCard,
-  });
+  const cleanups = [
+    client.addTimelineRenderer({
+      kind: "hoot-run",
+      version: 1,
+      schema: hootRunSchema,
+      Component: HootRunCard,
+    }),
+    client.addTimelineRenderer({
+      kind: "model-list",
+      version: 1,
+      schema: modelListSchema,
+      Component: ModelListCard,
+    }),
+  ];
+
+  return () => {
+    for (const cleanup of cleanups) {
+      void cleanup();
+    }
+  };
 }

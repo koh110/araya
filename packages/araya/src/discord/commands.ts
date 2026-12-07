@@ -25,10 +25,22 @@ import {
 } from './slash.ts'
 import type { DiscordCommandEmbed, DiscordCommandRequest } from './gateway.ts'
 
-// 送信 edge が表現を選ぶ: Discord edge は embeds、bridge edge は content（markdown）を使う
+// bridge（Paseo）向けの構造化 timeline card。text / embeds が基本契約で、card は追加 payload。
+// host 側 renderer（plugin client）が kind に応じて描画し、巨大な text blob を避ける
+export type ControlCardPayload = {
+  kind: 'model-list'
+  total: number
+  shown: number
+  overflow: number
+  current: { provider: string; id: string } | null
+  groups: { provider: string; models: { id: string; current: boolean }[] }[]
+}
+
+// 送信 edge が表現を選ぶ: Discord edge は embeds、bridge edge は content（markdown）+ card
 export type DiscordControlSend = (
   content: string,
   embeds?: readonly DiscordCommandEmbed[],
+  card?: ControlCardPayload,
 ) => Promise<void>
 
 export type DiscordControlContext = {
@@ -410,13 +422,13 @@ export function createDiscordControlCommands(
     }
   }
 
-  // bridge（Paseo）向けの text: provider ごとに見出しと code fence で grouping して、
-  // 60 行超の blob を一度に見せない
-  function formatModelListMarkdown(
+  // model 一覧を provider ごとに grouping した構造（上限適用済み）。markdown と card で共有する
+  function modelListGroupings(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ): string {
-    const groups = new Map<string, string[]>()
+  ): { groups: { provider: string; models: { id: string; current: boolean }[] }[]; shown: number } {
+    const groups: { provider: string; models: { id: string; current: boolean }[] }[] = []
+    const index = new Map<string, { provider: string; models: { id: string; current: boolean }[] }>()
     let shown = 0
 
     for (const model of models) {
@@ -425,16 +437,53 @@ export function createDiscordControlCommands(
       }
       shown += 1
 
-      const lines = groups.get(model.provider) ?? []
       const isCurrent =
         current !== null && current.provider === model.provider && current.id === model.id
 
-      lines.push(isCurrent ? `- ${model.id}（current）` : `- ${model.id}`)
-      groups.set(model.provider, lines)
+      let group = index.get(model.provider)
+      if (group === undefined) {
+        group = { provider: model.provider, models: [] }
+        index.set(model.provider, group)
+        groups.push(group)
+      }
+      group.models.push({ id: model.id, current: isCurrent })
     }
 
-    const sections = [...groups.entries()].map(([provider, lines]) => {
-      return `### ${provider}（${String(lines.length)} 件）\n\`\`\`\n${lines.join('\n')}\n\`\`\``
+    return { groups, shown }
+  }
+
+  // bridge（Paseo）向けの構造化 card: host 側 renderer が provider ごとに grouping し、
+  // current を強調する。text blob を描画させないのが目的。current は contract 上 {provider, id} のみ
+  function formatModelListCard(
+    models: readonly ModelReference[],
+    current: { provider: string; id: string } | null,
+  ): ControlCardPayload {
+    const { groups, shown } = modelListGroupings(models, current)
+
+    return {
+      kind: 'model-list',
+      total: models.length,
+      shown,
+      overflow: models.length - shown,
+      current: current === null ? null : { provider: current.provider, id: current.id },
+      groups,
+    }
+  }
+
+  // bridge（Paseo）向けの text: provider ごとに見出しと code fence で grouping して、
+  // 60 行超の blob を一度に見せない（card renderer が無い host への fallback 兼 CLI 用）
+  function formatModelListMarkdown(
+    models: readonly ModelReference[],
+    current: { provider: string; id: string } | null,
+  ): string {
+    const { groups, shown } = modelListGroupings(models, current)
+
+    const sections = groups.map((group) => {
+      const lines = group.models.map((model) => {
+        return model.current ? `- ${model.id}（current）` : `- ${model.id}`
+      })
+
+      return `### ${group.provider}（${String(group.models.length)} 件）\n\`\`\`\n${lines.join('\n')}\n\`\`\``
     })
 
     if (models.length > shown) {
@@ -488,10 +537,12 @@ export function createDiscordControlCommands(
           return
         }
 
-        // 2 通りの表現を渡す: Discord edge は embed、bridge edge は markdown grouping された text
-        await context.send(formatModelListMarkdown(models, current), [
-          formatModelListEmbed(models, current),
-        ])
+        // 3 通りの表現を渡す: Discord edge は embed、bridge edge は markdown text + 構造化 card
+        await context.send(
+          formatModelListMarkdown(models, current),
+          [formatModelListEmbed(models, current)],
+          formatModelListCard(models, current),
+        )
 
         return
       }
