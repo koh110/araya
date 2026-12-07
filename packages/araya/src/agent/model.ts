@@ -367,14 +367,14 @@ const RETRYABLE_ERROR_CODE_PATTERN = /^(?:rate[_\s-]?limit(?:[_\s-]?(?:exceeded|
 const CLIENT_ERROR_CODE_PATTERN = /^(?:invalid[_\s-]?request(?:[_\s-]?error)?|validation[_\s-]?error|bad[_\s-]?request|invalid[_\s-]?prompt[_\s-]?error)$/iu
 
 // 検証文などが引用するフレーズは、実際のerrorとして本文heuristicにhitさせない。
-// 単語内アポストロフィ（You've、doesn't、provider's等）は引用を開始しない:
-// 語文字の直後の ' は直後に縮約suffix（s/t/re/ve/ll/d/m）と語境界が続く場合のみ保持し、
-// b'rate limit' 等の語接頭辞付き引用リテラルは排除する。
+// 単語内アポストロフィ（You've、doesn't、provider's、YOU'VE等）は引用を開始しない:
+// 語文字の直後の ' は直後に縮約suffix（s/t/re/ve/ll/d/m、大文字小文字を区別しない）と語境界が続く場合、
+// または直後に空白（projects' 等の複数所有格）が続く場合は保持し、b'rate limit' 等の語接頭辞付き引用リテラルは排除する。
 // `|` 等の記号で区切られた引用union（例: expected one of "ok"|"rate limit"）も排除できる。
 function stripQuotedLiterals(body: string) {
   return body
     .replace(
-      /(^|[^A-Za-z0-9_])'[^'\n]*'|([A-Za-z0-9_])'(?!(?:s|t|re|ve|ll|d|m)\b)[^'\n]*'/g,
+      /(^|[^A-Za-z0-9_])'[^'\n]*'|([A-Za-z0-9_])'(?!(?:s|t|re|ve|ll|d|m)\b)(?!\s)[^'\n]*'/gi,
       '$1$2',
     )
     .replace(/(^|[^A-Za-z0-9_])"[^"\n]*"/g, '')
@@ -407,16 +407,18 @@ function isRetryableModelFailure(message: string, cause?: unknown) {
   if (errorCode !== undefined && RETRYABLE_ERROR_CODE_PATTERN.test(errorCode)) {
     return true
   }
-  // 明示的なclient error code（invalid_request_error等）は再試行しても解決しないため、
-  // heuristicへ通さずfalseを返す。validation本文の "forbidden" 等の認証error誤判定を防ぐ。
-  if (errorCode !== undefined && CLIENT_ERROR_CODE_PATTERN.test(errorCode)) {
-    return false
-  }
   // 構造化codeだけでretry可否を確定しない: 汎用code（request_failed等）が
   // body/restに残る明示的な接続error（ECONNREFUSED等）を隠さないため。
-  // short-circuitの決定打はHTTP statusのみとし、retry対象外のcodeはheuristicへ通す。
+  // short-circuitの決定打はHTTP statusのみとし、確認済みのretryable HTTP status（429等）は
+  // client error codeの早期returnより優先する。
   if (httpStatus !== undefined) {
     return retryableStatus
+  }
+  // 明示的なclient error code（invalid_request_error等）は再試行しても解決しないため、
+  // heuristicへ通さずfalseを返す。validation本文の "forbidden" 等の認証error誤判定を防ぐ。
+  // HTTP statusで確定しない場合のみ判定し、429等のretryable statusを潰さない。
+  if (errorCode !== undefined && CLIENT_ERROR_CODE_PATTERN.test(errorCode)) {
+    return false
   }
 
   // 構造化errorにmessageがある場合は抽出済み本文とJSON後のテキストだけを使い、JSONの引用表現自体を判定しない
