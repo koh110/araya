@@ -287,6 +287,49 @@ function readBridgeResult(response: BridgeResponse) {
   return response.result
 }
 
+// bridge の control 応答に載る構造化 card（追加 payload）。text 契約は不変で、card が
+// 有れば timeline の plugin item として流し、巨大な text blob の描画を避ける
+type ModelListCard = {
+  kind: 'model-list'
+  total: number
+  shown: number
+  overflow: number
+  current: { provider: string; id: string } | null
+  groups: { provider: string; models: { id: string; current: boolean }[] }[]
+}
+
+function isModelListCard(value: unknown): value is ModelListCard {
+  if (!isRecord(value) || value.kind !== 'model-list') return false
+  if (
+    typeof value.total !== 'number' ||
+    typeof value.shown !== 'number' ||
+    typeof value.overflow !== 'number'
+  ) {
+    return false
+  }
+
+  if (value.current !== null) {
+    if (!isRecord(value.current)) return false
+    if (typeof value.current.provider !== 'string' || typeof value.current.id !== 'string') {
+      return false
+    }
+  }
+
+  if (!Array.isArray(value.groups)) return false
+  for (const group of value.groups) {
+    if (!isRecord(group) || typeof group.provider !== 'string' || !Array.isArray(group.models)) {
+      return false
+    }
+    for (const model of group.models) {
+      if (!isRecord(model) || typeof model.id !== 'string' || typeof model.current !== 'boolean') {
+        return false
+      }
+    }
+  }
+
+  return true
+}
+
 async function requestBridge(
   socketPath: string,
   body: BridgeRequestBody,
@@ -1196,11 +1239,25 @@ export function createProvider() {
             text: visibleCommand,
             clientMessageId: prompt.clientMessageId,
           })
-          emitTimelineItem(session, {
-            type: 'assistant_message',
-            id: `paseo:control:${prompt.clientMessageId}:result`,
-            text: result.text === '' ? 'コマンドの出力はありません。' : result.text,
-          })
+          // 構造化 card が載っていれば plugin item として流し、text blob の描画を避ける。
+          // card が無い・schema 違反のときは従来どおり assistant_message の text に fallback する
+          const card = isModelListCard(result.card) ? result.card : null
+          if (card !== null) {
+            emitTimelineItem(session, {
+              type: 'plugin',
+              id: `paseo:control:${prompt.clientMessageId}:model-list`,
+              pluginId: MODEL_ID,
+              kind: 'model-list',
+              version: 1,
+              data: card,
+            })
+          } else {
+            emitTimelineItem(session, {
+              type: 'assistant_message',
+              id: `paseo:control:${prompt.clientMessageId}:result`,
+              text: result.text === '' ? 'コマンドの出力はありません。' : result.text,
+            })
+          }
           emit({
             type: 'session.prompt_result',
             sessionId: session.sessionId,

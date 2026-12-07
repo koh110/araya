@@ -1257,7 +1257,7 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
           throw new Error('chat_session_unavailable: 会話 session がまだ ready ではありません')
         }
 
-        return await chatHandler.runControl({
+        const result = await chatHandler.runControl({
           interactionId: requestId,
           commandName: SESSION_COMMAND_NAME,
           userId: CLI_CONTROL_USER,
@@ -1267,6 +1267,9 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
           subcommand: command,
           options: {},
         })
+
+        // CLI は text 契約のみを使う（card は Paseo などの構造化 edge 向け）
+        return result.text
       },
     })
     cliControl.start()

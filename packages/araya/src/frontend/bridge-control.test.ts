@@ -40,7 +40,7 @@ test('frontend bridge: forwards a structured Paseo control command to the inject
     session,
     control: async (request) => {
       calls.push(request)
-      return resultText
+      return { text: resultText }
     },
   })
 
@@ -100,6 +100,58 @@ test('frontend bridge: forwards a structured Paseo control command to the inject
       },
     )
     assert.equal(calls.length, 1, 'stale control requests do not reach the command handler')
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: passes a structured control card through to the response result', async () => {
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-control-card-')),
+  )
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const card = {
+    kind: 'model-list',
+    total: 2,
+    shown: 2,
+    overflow: 0,
+    current: { provider: 'faux', id: 'current-model' },
+    groups: [
+      { provider: 'faux', models: [{ id: 'current-model', current: true }] },
+    ],
+  }
+  const bridge = createFrontendBridge({
+    dataDir,
+    session,
+    control: async () => {
+      return { text: '一覧', card }
+    },
+  })
+
+  try {
+    await bridge.start()
+    const response = await requestFrame(
+      socketPath,
+      `${JSON.stringify({
+        version: 1,
+        id: 'rpc-card',
+        op: 'control.execute',
+        requestId: 'paseo-client-command-card',
+        commandName: 'araya',
+        conversationId: 1,
+        subcommandGroup: null,
+        subcommand: 'model',
+        options: {},
+      })}\n`,
+    )
+    // text 契約は不変。card は追加 payload としてそのまま載る（検証は plugin 側の責任）
+    assert.deepEqual(response, {
+      version: 1,
+      id: 'rpc-card',
+      ok: true,
+      result: { text: '一覧', card },
+    })
   } finally {
     await bridge.close()
     await fs.rm(dataDir, { recursive: true, force: true })

@@ -7,6 +7,7 @@ import {
   DISCORD_CONTROL_USAGE,
   createDiscordControlCommands,
   hootArgumentsOf,
+  type ControlCardPayload,
   type DiscordControlContext,
 } from './commands.ts'
 import {
@@ -29,9 +30,11 @@ function fakeContext(
 ) {
   const sends: string[] = []
   const embedSends: DiscordCommandEmbed[][] = []
+  const cardSends: ControlCardPayload[] = []
   const context: DiscordControlContext & {
     sends: string[]
     embedSends: DiscordCommandEmbed[][]
+    cardSends: ControlCardPayload[]
   } = {
     conversationId: 41,
     runningCount: 1,
@@ -39,11 +42,16 @@ function fakeContext(
     sessionAvailable: true,
     sends,
     embedSends,
-    send: async (content, embeds) => {
+    cardSends,
+    send: async (content, embeds, card) => {
       sends.push(content)
 
       if (embeds !== undefined) {
         embedSends.push([...embeds])
+      }
+
+      if (card !== undefined) {
+        cardSends.push(card)
       }
     },
     cancelQueued: () => 3,
@@ -1107,6 +1115,19 @@ test('Discord control command: /araya model 引数なしは選択できる model
       embed.description,
       /^```\n- anthropic\/claude-sonnet-5\n- faux\/current-model（current）\n```$/u,
     )
+    // bridge edge の構造化 card: provider 別 groups・current・件数（text 契約は不変のまま追加 payload）
+    assert.equal(context.cardSends.length, 1)
+    assert.deepEqual(context.cardSends[0], {
+      kind: 'model-list',
+      total: 2,
+      shown: 2,
+      overflow: 0,
+      current: { provider: 'faux', id: 'current-model' },
+      groups: [
+        { provider: 'anthropic', models: [{ id: 'claude-sonnet-5', current: false }] },
+        { provider: 'faux', models: [{ id: 'current-model', current: true }] },
+      ],
+    })
     // 切り替えず、config.json への書き戻しもしない
     assert.deepEqual(applied, [])
     const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
