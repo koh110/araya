@@ -23,7 +23,13 @@ export type DiscordCommandRequest = {
   options: Record<string, string | number | boolean | undefined>
 }
 
-export type DiscordCommandReplyFn = (content: string) => Promise<void>
+// command reply の embed。description はコードブロック（等幅）の本文。上限は Discord の 4096 字
+export type DiscordCommandEmbed = { title: string; description: string }
+export const DISCORD_EMBED_DESCRIPTION_MAX_CHARS = 4096
+export type DiscordCommandReplyFn = (
+  content: string,
+  embeds?: readonly DiscordCommandEmbed[],
+) => Promise<void>
 export type DiscordMessageReplyFn = (content: string, nonce: string) => Promise<void>
 
 // 許可条件に落ちて session に渡らなかった message の証跡（IDs のみ・本文を含めない）
@@ -216,7 +222,33 @@ export async function routeSlashCommandInteraction(
 
   // group と subcommand を再帰的に除き、実際に指定された option だけを渡す
   let replied = false
-  async function reply(content: string) {
+  async function reply(content: string, embeds?: readonly DiscordCommandEmbed[]) {
+    // embeds があれば 1 message（description ≤4096）として送る。無ければ ephemeral text。
+    // 1 回目だけ reply、2 回目以降は followUp。payload は inline で渡す（const に切り出すと
+    // flags の enum が widened して discord.js の option 型に入らない）
+    if (embeds !== undefined && embeds.length > 0) {
+      const embedsPayload = embeds.map((embed) =>
+        new discord.EmbedBuilder().setTitle(embed.title).setDescription(embed.description),
+      )
+
+      if (!replied) {
+        replied = true
+        await commandInteraction.reply({
+          embeds: embedsPayload,
+          flags: discord.MessageFlags.Ephemeral,
+        })
+
+        return
+      }
+
+      await commandInteraction.followUp({
+        embeds: embedsPayload,
+        flags: discord.MessageFlags.Ephemeral,
+      })
+
+      return
+    }
+
     if (!replied) {
       replied = true
       await commandInteraction.reply({ content, flags: discord.MessageFlags.Ephemeral })

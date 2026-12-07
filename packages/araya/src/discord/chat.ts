@@ -10,7 +10,11 @@ import {
   type DiscordControlCommands,
 } from './commands.ts'
 import type { DiscordConfig } from './config.ts'
-import type { DiscordCommandRequest } from './gateway.ts'
+import {
+  DISCORD_EMBED_DESCRIPTION_MAX_CHARS,
+  type DiscordCommandEmbed,
+  type DiscordCommandRequest,
+} from './gateway.ts'
 
 export type DiscordChatMessageMetadata = {
   guildId: string | null
@@ -452,7 +456,10 @@ export type DiscordChatSession = {
 export type DiscordChatReply = (content: string, nonce: string) => Promise<void>
 
 // slash command の応答（ephemeral）。nonce は不要なので本文だけ渡す
-export type DiscordCommandReply = (content: string) => Promise<void>
+export type DiscordCommandReply = (
+  content: string,
+  embeds?: readonly DiscordCommandEmbed[],
+) => Promise<void>
 
 // HOOT が承認済みの dispatch を main 会話へ流すための input（Issue #31）。
 // 人間の message と同じ queue で直列化するので、会話の途中に別の agent が割り込まない
@@ -698,7 +705,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   // send だけ差し替え可能にして、Discord の ephemeral reply と CLI の control request で同じ kernel を通す
   async function runCommand(
     request: DiscordCommandRequest,
-    send: (text: string) => Promise<void>,
+    send: (text: string, embeds?: readonly DiscordCommandEmbed[]) => Promise<void>,
     expectedConversationId?: number,
   ) {
     const cancelledCount = { value: 0 }
@@ -825,16 +832,37 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         return
       }
 
-      // 応答は ephemeral（command を打った人だけに見える）。長い output は 2000 字で切って followUp する
-      const operation = runCommand(request, async (text) => {
-        for (const chunk of splitDiscordChatReply(deps.redactor.redact(text))) {
-          try {
-            await reply(chunk)
-          } catch (error) {
-            deps.log({ type: 'discord_command_reply_failed', errorName: errorName(error) })
+      // 応答は ephemeral（command を打った人だけに見える）。embeds があれば 1 message
+      // （description ≤4096）として送り、無ければあるいは収まらなければ長い output を
+      // 2000 字で切って followUp する
+      const operation = runCommand(request, async (text, embeds) => {
+        try {
+          if (embeds !== undefined && embeds.length > 0) {
+            const fits = embeds.every(
+              (embed) => embed.description.length <= DISCORD_EMBED_DESCRIPTION_MAX_CHARS,
+            )
 
-            return
+            if (fits) {
+              // model id などの公開情報のみを含むので redaction は embed 側でも通す（壊れない想定）
+              await reply(
+                '',
+                embeds.map((embed) => {
+                  return {
+                    title: deps.redactor.redact(embed.title),
+                    description: deps.redactor.redact(embed.description),
+                  }
+                }),
+              )
+
+              return
+            }
           }
+
+          for (const chunk of splitDiscordChatReply(deps.redactor.redact(text))) {
+            await reply(chunk)
+          }
+        } catch (error) {
+          deps.log({ type: 'discord_command_reply_failed', errorName: errorName(error) })
         }
       }).catch((error: unknown) => {
         deps.log({ type: 'discord_control_failed', message: errorName(error) })

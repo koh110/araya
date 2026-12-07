@@ -16,6 +16,7 @@ import {
   validateArayaSlashCommands,
   type SlashSubCommand,
 } from './slash.ts'
+import type { DiscordCommandEmbed } from './gateway.ts'
 import { readHootState, setGoal, setGoalStatus, updateSettings, upsertProposal } from '../hoot/store.ts'
 import type { ConfigModel } from '../config/model.ts'
 
@@ -27,14 +28,23 @@ function fakeContext(
   } = {},
 ) {
   const sends: string[] = []
-  const context: DiscordControlContext & { sends: string[] } = {
+  const embedSends: DiscordCommandEmbed[][] = []
+  const context: DiscordControlContext & {
+    sends: string[]
+    embedSends: DiscordCommandEmbed[][]
+  } = {
     conversationId: 41,
     runningCount: 1,
     queuedCount: 2,
     sessionAvailable: true,
     sends,
-    send: async (content) => {
+    embedSends,
+    send: async (content, embeds) => {
       sends.push(content)
+
+      if (embeds !== undefined) {
+        embedSends.push([...embeds])
+      }
     },
     cancelQueued: () => 3,
     stopSession: async () => '実行中・実行待ちの作業があれば中止を要求しました',
@@ -1083,8 +1093,20 @@ test('Discord control command: /araya model 引数なしは選択できる model
     )
 
     assert.equal(context.sends.length, 1)
-    assert.match(context.sends[0] ?? '', /- anthropic\/claude-sonnet-5/u)
-    assert.match(context.sends[0] ?? '', /- faux\/current-model（current）/u)
+    // bridge/CLI edge の text: provider ごとに見出しと code fence で grouping する
+    assert.match(context.sends[0] ?? '', /### anthropic（1 件）/u)
+    assert.match(context.sends[0] ?? '', /### faux（1 件）/u)
+    assert.match(context.sends[0] ?? '', /- claude-sonnet-5/u)
+    assert.match(context.sends[0] ?? '', /- current-model（current）/u)
+    // Discord edge の embed: コードブロック本文と件数タイトル
+    assert.equal(context.embedSends.length, 1)
+    const embed = context.embedSends[0]?.[0]
+    assert.ok(embed)
+    assert.equal(embed.title, '選択できる model（2）')
+    assert.match(
+      embed.description,
+      /^```\n- anthropic\/claude-sonnet-5\n- faux\/current-model（current）\n```$/u,
+    )
     // 切り替えず、config.json への書き戻しもしない
     assert.deepEqual(applied, [])
     const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))

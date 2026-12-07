@@ -16,6 +16,7 @@ import {
   stripDiscordBotMention,
   type DiscordChatMessageMetadata,
 } from './chat.ts'
+import type { DiscordCommandEmbed } from './gateway.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { readHootState, upsertProposal } from '../hoot/store.ts'
 import type { DiscordConfig } from './config.ts'
@@ -1899,4 +1900,50 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
     }),
     JSON.stringify(logs),
   )
+})
+
+test('discord chat: handleCommand の model 一覧は embed を 1 回の reply で送る', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'araya-discord-chat-model-list-')))
+
+  try {
+    await fs.writeFile(
+      join(dataDir, 'config.json'),
+      JSON.stringify({ agent: { model: 'faux/current-model' } }),
+      'utf8',
+    )
+
+    const replies: { content: string; embeds?: readonly DiscordCommandEmbed[] }[] = []
+    const handler = createDiscordChatHandler({
+      config,
+      botUserId: '12345678901234567',
+      dataDir,
+      redactor: createRedactor([]),
+      session: {
+        submit: async () => 'ok',
+        reset: async () => {},
+        listModels: async () => [
+          { provider: 'anthropic', id: 'claude-sonnet-5' },
+          { provider: 'faux', id: 'current-model' },
+        ],
+      },
+      log: () => {},
+    })
+
+    await handler.handleCommand(
+      commandRequest({ subcommand: 'model' }),
+      async (content, embeds) => {
+        replies.push({ content, ...(embeds === undefined ? {} : { embeds }) })
+      },
+    )
+
+    assert.equal(replies.length, 1)
+    assert.equal(replies[0]?.content, '')
+    const embed = replies[0]?.embeds?.[0]
+    assert.ok(embed)
+    assert.equal(embed.title, '選択できる model（2）')
+    assert.match(embed.description, /- anthropic\/claude-sonnet-5/u)
+    assert.match(embed.description, /- faux\/current-model（current）/u)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
 })
