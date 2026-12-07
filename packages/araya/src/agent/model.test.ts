@@ -284,6 +284,11 @@ test("agent model: request error の前に応答がなければ fallback model �
       '{"error":{"message":"Rate limit exceeded"}}\nrequest metadata: {"attempt":1}',
       '{"error":{"message":"You\'ve hit the rate limit and can\'t retry yet."}}',
       '{"error":{"code":"request_failed","message":"Request failed"}}\nconnect ECONNREFUSED 127.0.0.1:11434\nrequest metadata: {"attempt":1}',
+      // round-14: 大文字縮約（YOU'VE/CAN'T）がretry可能句を隠さない; 所有格（projects'）は引用を開始しない
+      '{"error":{"message":"YOU\'VE HIT THE RATE LIMIT AND CAN\'T RETRY YET."}}',
+      "The projects' rate limit for 'qwen3' has been exceeded.",
+      // round-14: 確認済みのretryable HTTP status（429）はclient error codeより優先
+      '429 {"error":{"code":"invalid_request_error","message":"Rate limit exceeded"}}',
     ]) {
       models.faux.setResponses([modelError(error), answer("fallback response")]);
       const result = await runtime
@@ -300,7 +305,7 @@ test("agent model: request error の前に応答がなければ fallback model �
         error,
       );
     }
-    assert.equal(models.faux.state.callCount, 54);
+    assert.equal(models.faux.state.callCount, 60);
   } finally {
     await removeTempFixture(fixture);
   }
