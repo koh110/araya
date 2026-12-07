@@ -245,7 +245,17 @@ test('discord gateway: closing the typing indicator stops an active heartbeat', 
   await pending[0]
 })
 
-type FakeCommandReply = { content: string; flags: number | undefined }
+type FakeCommandReply = {
+  content?: string
+  flags: number | undefined
+  embeds?: { title?: string; description?: string }[]
+}
+
+type FakeCommandPayload = {
+  content?: string
+  flags?: number
+  embeds?: readonly { toJSON(): { title?: string; description?: string } }[]
+}
 
 function makeFakeSlashCommandInteraction(options: {
   commandName: string
@@ -258,8 +268,14 @@ function makeFakeSlashCommandInteraction(options: {
     resolveReply = resolve
   })
 
-  function capture(payload: { content: string; flags?: number }) {
-    replies.push({ content: payload.content, flags: payload.flags })
+  function capture(payload: FakeCommandPayload) {
+    replies.push({
+      ...(payload.content === undefined ? {} : { content: payload.content }),
+      flags: payload.flags,
+      ...(payload.embeds === undefined
+        ? {}
+        : { embeds: payload.embeds.map((embed) => embed.toJSON()) }),
+    })
     resolveReply()
   }
 
@@ -284,10 +300,10 @@ function makeFakeSlashCommandInteraction(options: {
         },
         getSubcommand: () => options.subcommand,
       },
-      reply: async (payload: { content: string; flags?: number }) => {
+      reply: async (payload: FakeCommandPayload) => {
         capture(payload)
       },
-      followUp: async (payload: { content: string; flags?: number }) => {
+      followUp: async (payload: FakeCommandPayload) => {
         capture(payload)
       },
     },
@@ -344,6 +360,50 @@ test('discord gateway: interactionCreate 配線は撤去済み command に ephem
   assert.equal(removed.replies[0]?.content.includes('17'), false)
   assert.deepEqual(otherCommand.replies, [])
   assert.deepEqual(errors, [])
+})
+
+test('discord gateway: onInteraction の reply は embeds を渡されると ephemeral embed を 1 回で送り、text は followUp する', async () => {
+  let interactionListener: ((interaction: never) => void) | undefined
+
+  const client = {
+    on(event: 'interactionCreate', listener: (interaction: never) => void) {
+      assert.equal(event, 'interactionCreate')
+      interactionListener = listener
+    },
+  }
+
+  wireSlashCommandInteractions(
+    client as unknown as Parameters<typeof wireSlashCommandInteractions>[0],
+    {
+      onReady: () => {},
+      onMessage: () => {},
+      onError: () => {},
+      onInteraction: async (_request, reply) => {
+        await reply('', [{ title: '一覧', description: '```\nbody\n```' }])
+        await reply('2 回目')
+      },
+    },
+  )
+
+  const command = makeFakeSlashCommandInteraction({
+    commandName: 'araya',
+    subcommand: 'model',
+    leafOptions: [],
+  })
+
+  interactionListener?.(command.interaction as never)
+  await command.replied
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20)
+  })
+
+  assert.deepEqual(command.replies, [
+    {
+      flags: MessageFlags.Ephemeral,
+      embeds: [{ title: '一覧', description: '```\nbody\n```' }],
+    },
+    { content: '2 回目', flags: MessageFlags.Ephemeral },
+  ])
 })
 
 const gatewayConfig: DiscordConfig = {

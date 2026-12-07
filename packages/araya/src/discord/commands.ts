@@ -23,9 +23,13 @@ import {
   REMOVED_TASK_SUBCOMMANDS,
   SESSION_COMMAND_NAME,
 } from './slash.ts'
-import type { DiscordCommandRequest } from './gateway.ts'
+import type { DiscordCommandEmbed, DiscordCommandRequest } from './gateway.ts'
 
-export type DiscordControlSend = (content: string) => Promise<void>
+// 送信 edge が表現を選ぶ: Discord edge は embeds、bridge edge は content（markdown）を使う
+export type DiscordControlSend = (
+  content: string,
+  embeds?: readonly DiscordCommandEmbed[],
+) => Promise<void>
 
 export type DiscordControlContext = {
   // main conversation の durable id（session が未開なら null）
@@ -36,7 +40,7 @@ export type DiscordControlContext = {
   queuedCount: number
   sessionAvailable: boolean
   progress?: ProgressSnapshot | null
-  // 応答は chat handler 側で redaction・分割して ephemeral に送る
+  // 応答は chat handler 側で redaction して送る。Discord edge は embeds を 1 message、bridge edge は content を text として使う
   send: DiscordControlSend
   // 受付済みで未開始の message を無効化し、件数を返す
   cancelQueued(): number
@@ -375,15 +379,11 @@ export function createDiscordControlCommands(
   // /araya model（引数なし）の一覧の上限。超えたら残件数を示す
   const MODEL_LIST_MAX_ITEMS = 50
 
-  // 選択できる model を 1 行 1 件で並べる。設定ファイルに書かれている model には（current）を付ける
-  function formatModelList(
+  // model 一覧の本文行（provider 付き・（current） marker・残件数）。embed と plain text で共有する
+  function modelListLines(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ) {
-    if (models.length === 0) {
-      return '選択できる model がありません（認証済みの provider が設定されていません）'
-    }
-
+  ): string[] {
     const shown = models.slice(0, MODEL_LIST_MAX_ITEMS)
     const lines = shown.map((model) => {
       const isCurrent =
@@ -396,7 +396,52 @@ export function createDiscordControlCommands(
       lines.push(`… ほか ${String(models.length - shown.length)} 件`)
     }
 
-    return lines.join('\n')
+    return lines
+  }
+
+  // Discord embed: description は等幅表示のコードブロック（≤4096 字。一覧は約 1.2k 字で余裕がある）
+  function formatModelListEmbed(
+    models: readonly ModelReference[],
+    current: { provider: string; id: string } | null,
+  ): DiscordCommandEmbed {
+    return {
+      title: `選択できる model（${String(models.length)}）`,
+      description: '```\n' + modelListLines(models, current).join('\n') + '\n```',
+    }
+  }
+
+  // bridge（Paseo）向けの text: provider ごとに見出しと code fence で grouping して、
+  // 60 行超の blob を一度に見せない
+  function formatModelListMarkdown(
+    models: readonly ModelReference[],
+    current: { provider: string; id: string } | null,
+  ): string {
+    const groups = new Map<string, string[]>()
+    let shown = 0
+
+    for (const model of models) {
+      if (shown >= MODEL_LIST_MAX_ITEMS) {
+        break
+      }
+      shown += 1
+
+      const lines = groups.get(model.provider) ?? []
+      const isCurrent =
+        current !== null && current.provider === model.provider && current.id === model.id
+
+      lines.push(isCurrent ? `- ${model.id}（current）` : `- ${model.id}`)
+      groups.set(model.provider, lines)
+    }
+
+    const sections = [...groups.entries()].map(([provider, lines]) => {
+      return `### ${provider}（${String(lines.length)} 件）\n\`\`\`\n${lines.join('\n')}\n\`\`\``
+    })
+
+    if (models.length > shown) {
+      sections.push(`… ほか ${String(models.length - shown)} 件`)
+    }
+
+    return sections.join('\n\n')
   }
 
   // /araya model <provider>/<model id> [thinking:<level>]: main conversation の model を切り替える。
@@ -429,13 +474,24 @@ export function createDiscordControlCommands(
         const models = await context.listModels()
         // （current） mark は best-effort: 設定ファイルが壊れていても一覧だけは成功させる
         const currentConfig = await loadConfigFile(configPath).catch(() => null)
+        const current = currentConfig?.agentModel ?? null
 
         deps.log({
           type: 'discord_control_command',
           command: 'araya model list',
           count: models.length,
         })
-        await context.send(formatModelList(models, currentConfig?.agentModel ?? null))
+
+        if (models.length === 0) {
+          await context.send('選択できる model がありません（認証済みの provider が設定されていません）')
+
+          return
+        }
+
+        // 2 通りの表現を渡す: Discord edge は embed、bridge edge は markdown grouping された text
+        await context.send(formatModelListMarkdown(models, current), [
+          formatModelListEmbed(models, current),
+        ])
 
         return
       }
