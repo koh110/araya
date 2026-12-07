@@ -40,7 +40,10 @@ import {
   createModelRuntime,
   createPiModelSettings,
   resolveAgentModel,
+  resolveAgentModelChain,
+  resolveAgentModelFallback,
   resolveConfiguredModel,
+  withAgentModelFallbacks,
   type PiModelSettings,
 } from './model.ts'
 import { createCompactionModelHook } from './compaction-model.ts'
@@ -1670,12 +1673,29 @@ export async function createDefaultArayaAgentSession(input: {
     agentDir: config.piAgentDir,
     settingsDir: path.join(config.dataDir, 'agent', 'agent-settings'),
   })
-  const resolved = resolveAgentModel(runtime, agentConfig.agentModel, piSettings)
+  const fallbackCandidates =
+    ('fallbackModels' in agentConfig ? agentConfig.fallbackModels : undefined) ?? []
+  const resolved = resolveAgentModelChain(
+    runtime,
+    agentConfig.agentModel,
+    fallbackCandidates,
+    piSettings,
+  )
 
   if (!resolved.ok) {
     throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
   }
 
+  const agentModels = withAgentModelFallbacks(runtime, resolved.candidates, (candidate) => {
+    const attempt = resolveAgentModelFallback(
+      runtime,
+      candidate,
+      agentConfig.agentModel,
+      piSettings,
+    )
+
+    return attempt.ok ? attempt.model.thinkingLevel : undefined
+  })
   let compaction:
     | {
         provider: string
@@ -1707,7 +1727,7 @@ export async function createDefaultArayaAgentSession(input: {
   return await openArayaAgentHost({
     dataDir: config.dataDir,
     devRoot: config.devRoot,
-    models: runtime,
+    models: agentModels,
     model: {
       provider: resolved.model.provider,
       modelId: resolved.model.id,
