@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Text, View } from "react-native";
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
 
 const hootRunSchema = z.object({
@@ -16,34 +17,46 @@ const hootRunSchema = z.object({
 
 type HootRunCardData = z.infer<typeof hootRunSchema>;
 
-function HootRunCard({ item }: PluginTimelineItemProps<HootRunCardData>) {
+// timeline card は web/iOS/Android の全 client で描画されるため、DOM 固有のタグではなく
+// React Native プリミティブ（View/Text）と theme 色を使う。HTML タグは RN でクラッシュする。
+function HootRunCard({ item, theme }: PluginTimelineItemProps<HootRunCardData>) {
   const run = item.data;
-
+  const goalKeys = run.goalKeys.length === 0 ? "なし" : run.goalKeys.join("、");
   return (
-    <article aria-label="HOOT heartbeat の実行結果">
-      <header>
-        <strong>HOOT · {run.decision}</strong>
-        <time dateTime={run.decidedAt}>{new Date(run.decidedAt).toLocaleString()}</time>
-      </header>
-      <p>{run.summary}</p>
-      <p>{run.reason}</p>
-      <dl>
-        <dt>情報源</dt>
-        <dd>{run.source}</dd>
-        <dt>対象 goal</dt>
-        <dd>
-          {run.goalKeys.length === 0
-            ? "なし"
-            : run.goalKeys.map((goalKey) => {
-                return <span key={goalKey}>{goalKey} </span>;
-              })}
-        </dd>
-        <dt>未処理 occurrence</dt>
-        <dd>{run.missedOccurrences}</dd>
-        <dt>dispatch</dt>
-        <dd>{run.dispatched ? "済み" : "未実施"}</dd>
-      </dl>
-    </article>
+    <View style={{ gap: 8, paddingVertical: 2 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
+        }}
+      >
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>
+          HOOT · {run.decision}
+        </Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          {new Date(run.decidedAt).toLocaleString()}
+        </Text>
+      </View>
+      <Text style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 19 }}>
+        {run.summary}
+      </Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+        {run.reason}
+      </Text>
+      <View style={{ gap: 3 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>情報源: {run.source}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>対象 goal: {goalKeys}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          未処理 occurrence: {run.missedOccurrences}
+        </Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          dispatch: {run.dispatched ? "済み" : "未実施"}
+        </Text>
+      </View>
+    </View>
   );
 }
 
@@ -63,37 +76,63 @@ const modelListSchema = z.object({
 
 type ModelListCardData = z.infer<typeof modelListSchema>;
 
-function ModelListCard({ item }: PluginTimelineItemProps<ModelListCardData>) {
+function ModelListCard({ item, theme }: PluginTimelineItemProps<ModelListCardData>) {
   const list = item.data;
-
   return (
-    <article aria-label="選択できる model の一覧">
-      <header>
-        <strong>選択できる model（{list.total}）</strong>
-        <span>
+    <View style={{ gap: 12, paddingVertical: 2 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
+        }}
+      >
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>
+          選択できる model（{list.total}）
+        </Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {list.shown} 件を表示{list.overflow > 0 ? `・ほか ${list.overflow} 件` : ""}
-        </span>
-      </header>
+        </Text>
+      </View>
       {list.groups.map((group) => {
         return (
-          <section key={group.provider} aria-label={`${group.provider} の model`}>
-            <h4>
+          <View key={group.provider} style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
               {group.provider}（{group.models.length}）
-            </h4>
-            <ul>
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               {group.models.map((model) => {
                 return (
-                  <li key={model.id}>
-                    {model.id}
-                    {model.current ? "（current）" : ""}
-                  </li>
+                  <View
+                    key={model.id}
+                    style={{
+                      backgroundColor: model.current ? theme.colors.accent : theme.colors.surface2,
+                      borderRadius: 6,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: model.current
+                          ? theme.colors.accentForeground
+                          : theme.colors.foreground,
+                        fontSize: 12,
+                      }}
+                    >
+                      {model.id}
+                      {model.current ? "（current）" : ""}
+                    </Text>
+                  </View>
                 );
               })}
-            </ul>
-          </section>
+            </View>
+          </View>
         );
       })}
-    </article>
+    </View>
   );
 }
 
