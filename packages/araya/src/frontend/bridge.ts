@@ -96,7 +96,9 @@ type BridgeResponse =
       version: 1
       id: string | null
       ok: false
-      error: { code: string }
+      // message は原因表示用（command handler の validation message など）。code は機械判定で
+      // 従来どおり。message は無いとき { code } のみのまま（wire format は後方互換）
+      error: { code: string; message?: string }
     }
 type BridgeSubmissionState = {
   requestId: string
@@ -513,12 +515,12 @@ function validateRequest(
   return { ok: false, response: errorResponse(id, 'unsupported_operation') }
 }
 
-function errorResponse(id: string | null, code: string): BridgeResponse {
+function errorResponse(id: string | null, code: string, message?: string): BridgeResponse {
   return {
     version: FRONTEND_BRIDGE_PROTOCOL_VERSION,
     id,
     ok: false,
-    error: { code },
+    error: message === undefined ? { code } : { code, message },
   }
 }
 
@@ -1315,13 +1317,18 @@ export function createFrontendBridge(deps: {
             ),
           )
         } catch (error) {
+          // command handler の validation error（hoot_invalid_argument など）は message を
+          // そのまま運ぶ。Discord 側と同じ原因を client にも見せる（code だけだと原因が
+          // 追えない）。conversation_identity_changed は内部状態の合図なので message を載せない
+          const identityChanged =
+            error instanceof Error && error.message === 'conversation_identity_changed'
+          const message = identityChanged || !(error instanceof Error) ? undefined : error.message
           respondIfConnected(
             socket,
             errorResponse(
               request.id,
-              error instanceof Error && error.message === 'conversation_identity_changed'
-                ? 'conversation_identity_changed'
-                : 'control_failed',
+              identityChanged ? 'conversation_identity_changed' : 'control_failed',
+              message,
             ),
           )
         }

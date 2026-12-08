@@ -96,7 +96,12 @@ async function createMockBridge(handler) {
               version: 1,
               id: request.id,
               ok: false,
-              error: { code: bridgeResult.bridgeError },
+              error: {
+                code: bridgeResult.bridgeError,
+                ...(typeof bridgeResult.bridgeErrorMessage === 'string'
+                  ? { message: bridgeResult.bridgeErrorMessage }
+                  : {}),
+              },
             }) + '\n',
           )
           return
@@ -1341,7 +1346,22 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         cursorReset: false,
       }
     }
-    if (request.op === 'control.execute') return { text: 'Araya is idle', truncated: false }
+    if (request.op === 'control.execute') {
+      // /hoot list のような未知の subcommand は bridge（CLI 側）が reject する。
+      // validation message を載せた control_failed 応答をシミュレートする
+      if (
+        request.commandName === 'hoot' &&
+        request.subcommandGroup === null &&
+        request.subcommand === 'list'
+      ) {
+        return {
+          bridgeError: 'control_failed',
+          bridgeErrorMessage:
+            'hoot_invalid_argument: /hoot list は知りません（/araya help で一覧）',
+        }
+      }
+      return { text: 'Araya is idle', truncated: false }
+    }
     return { bridgeError: 'unsupported_operation' }
   })
   const connection = await createProvider().connect({
@@ -1553,10 +1573,85 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       )
     })
     assert.equal(invalidControl.result.error.code, 'control_command_invalid')
+    // code だけでなく使い方の message を表出する（host は message を表示する）
+    assert.match(invalidControl.result.error.message, /araya の使い方/u)
     assert.equal(
       bridge.requests.filter((request) => request.op === 'control.execute').length,
       controlCallsBeforeInvalid,
     )
+
+    // bare /hoot と group だけの場合も code ではなく使い方の message を表出する。
+    // parser で reject するため bridge には届かない
+    const controlCallsBeforeBareHoot = bridge.requests.filter(
+      (request) => request.op === 'control.execute',
+    ).length
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-bare-hoot-message',
+        delivery: 'auto',
+        input: { type: 'command', name: 'hoot', arguments: '' },
+      },
+    })
+    const bareHootFailure = await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-bare-hoot-message' &&
+        event.result.type === 'failed'
+      )
+    })
+    assert.equal(bareHootFailure.result.error.code, 'control_command_invalid')
+    assert.match(bareHootFailure.result.error.message, /hoot の使い方: status/u)
+
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-hoot-group-message',
+        delivery: 'auto',
+        input: { type: 'command', name: 'hoot', arguments: 'goal' },
+      },
+    })
+    const hootGroupFailure = await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-hoot-group-message' &&
+        event.result.type === 'failed'
+      )
+    })
+    assert.equal(hootGroupFailure.result.error.code, 'control_command_invalid')
+    assert.match(hootGroupFailure.result.error.message, /hoot の使い方: status/u)
+    assert.equal(
+      bridge.requests.filter((request) => request.op === 'control.execute').length,
+      controlCallsBeforeBareHoot,
+      'parser rejects do not reach the bridge',
+    )
+
+    // bridge（CLI 側）の validation error は message を運ぶ。plugin は code ではなく
+    // message を表出する（Discord 側の hoot_invalid_argument と同じ原因を見せる）
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-hoot-list-message',
+        delivery: 'auto',
+        input: { type: 'command', name: 'hoot', arguments: 'list' },
+      },
+    })
+    const hootListFailure = await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-hoot-list-message' &&
+        event.result.type === 'failed'
+      )
+    })
+    assert.equal(hootListFailure.result.error.code, 'control_failed')
+    assert.match(
+      hootListFailure.result.error.message,
+      /hoot_invalid_argument: \/hoot list は知りません/u,
+    )
+
     await new Promise((resolve) => setTimeout(resolve, 5_200))
     assert.equal(
       stream.events.filter((event) => {

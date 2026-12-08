@@ -58,7 +58,7 @@ type BridgeResponse = {
   id: string | null
   ok: boolean
   result?: unknown
-  error?: { code?: unknown }
+  error?: { code?: unknown; message?: unknown }
 }
 type ProviderSession = {
   sessionId: string
@@ -124,9 +124,21 @@ const ARAYA_COMMANDS = new Set(['status', 'stop', 'reset', 'model', 'help'])
 const HOOT_GROUPS = new Set(['inject', 'goal', 'settings', 'proposal'])
 const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
 
+// parser が拒否したとき code ではなく使い方を示す message を添える（host は message を表出する）。
+// subcommand の一覧は Discord 側（packages/araya/src/discord/commands.ts）が基準。plugin は
+// forwarded する subcommand を検証しないため、一覧の同期は control.execute 応答の message が担う
+const ARAYA_COMMAND_USAGE = 'araya の使い方: status / stop / reset / model [<provider>/<model id>] / help'
+const HOOT_COMMAND_USAGE =
+  'hoot の使い方: status / runs / evidence / reset-schedule / dispatch --key <key> / ' +
+  'goal list / add / update / pause / resume / retire / purge / ' +
+  'settings show / set / proposal list / history / resolve / inject list'
+const CONTROL_ARGUMENTS_USAGE =
+  'コマンド引数の形式が不正です。オプションは --key <value> の形で指定してください'
+const CONTROL_ARGUMENTS_TOO_LARGE = 'コマンド引数が長すぎます'
+
 function tokenizeControlArguments(value: string) {
   if (Buffer.byteLength(value, 'utf8') > MAX_CONTROL_ARGUMENT_BYTES) {
-    throw new BridgeError('control_arguments_too_large')
+    throw new BridgeError('control_arguments_too_large', CONTROL_ARGUMENTS_TOO_LARGE)
   }
 
   const tokens: string[] = []
@@ -138,7 +150,7 @@ function tokenizeControlArguments(value: string) {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0
     if (codePoint < 0x20 || codePoint === 0x7f) {
-      throw new BridgeError('control_arguments_invalid')
+      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
     }
 
     if (escaped) {
@@ -184,11 +196,11 @@ function tokenizeControlArguments(value: string) {
   }
 
   if (escaped || quote !== null) {
-    throw new BridgeError('control_arguments_invalid')
+    throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   if (started) tokens.push(token)
   if (tokens.length > 64 || tokens.some((part) => Buffer.byteLength(part, 'utf8') > 1_000)) {
-    throw new BridgeError('control_arguments_invalid')
+    throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   return tokens
 }
@@ -198,14 +210,16 @@ function parseControlOptions(tokens: string[]) {
   while (tokens.length > 0) {
     const optionName = tokens.shift()
     if (optionName === undefined || !/^--[a-z][a-z0-9-]{0,31}$/u.test(optionName)) {
-      throw new BridgeError('control_arguments_invalid')
+      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
     }
     const optionValue = tokens.shift()
     if (optionValue === undefined || optionValue.startsWith('--')) {
-      throw new BridgeError('control_arguments_invalid')
+      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
     }
     const key = optionName.slice(2)
-    if (Object.hasOwn(options, key)) throw new BridgeError('control_arguments_invalid')
+    if (Object.hasOwn(options, key)) {
+      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
+    }
     options[key] = optionValue
   }
   return options
@@ -271,12 +285,12 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
 
   if (name === 'araya') {
     if (first === undefined || !ARAYA_COMMANDS.has(first)) {
-      throw new BridgeError('control_command_invalid')
+      throw new BridgeError('control_command_invalid', ARAYA_COMMAND_USAGE)
     }
     // model だけ positional <provider>/<model id> と --model / --thinking option を受ける。
     // 他の subcommand は引数を従来どおり拒否する
     if (first !== 'model' && tokens.length > 0) {
-      throw new BridgeError('control_command_invalid')
+      throw new BridgeError('control_command_invalid', ARAYA_COMMAND_USAGE)
     }
     return {
       op: 'control.execute' as const,
@@ -288,13 +302,18 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
     }
   }
 
-  if (name !== 'hoot' || first === undefined) {
-    throw new BridgeError('control_command_invalid')
+  if (name !== 'hoot') {
+    throw new BridgeError('control_command_invalid', 'コマンドが不正です。/araya か /hoot を使ってください')
+  }
+  if (first === undefined) {
+    throw new BridgeError('control_command_invalid', HOOT_COMMAND_USAGE)
   }
 
   const group = HOOT_GROUPS.has(first) ? first : null
   const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
-  if (subcommand === undefined) throw new BridgeError('control_command_invalid')
+  if (subcommand === undefined) {
+    throw new BridgeError('control_command_invalid', HOOT_COMMAND_USAGE)
+  }
 
   const options = parseControlOptions(tokens)
 
@@ -334,8 +353,15 @@ function readBridgeResult(response: BridgeResponse) {
       isRecord(response.error) && typeof response.error.code === 'string'
         ? response.error.code
         : 'bridge_request_failed'
+    // bridge の error 応答は command handler の validation message を運ぶことがある
+    // （control_failed の hoot_invalid_argument など）。code だけだと原因が追えないため、
+    // message があればそのまま表出する（無いときは従来どおり code を message に使う）
+    const message =
+      isRecord(response.error) && typeof response.error.message === 'string'
+        ? response.error.message
+        : undefined
 
-    throw new BridgeError(code)
+    throw new BridgeError(code, message)
   }
 
   return response.result
@@ -464,7 +490,15 @@ async function requestBridge(
           isRecord(parsed.error) && typeof parsed.error.code === 'string'
             ? parsed.error.code
             : 'bridge_request_failed'
-        fail(new BridgeError(code))
+        // bridge の error 応答は command handler の validation message を運ぶことがある
+        // （control_failed の hoot_invalid_argument など）。code だけだと原因が追えないため、
+        // message があればそのまま BridgeError に載せる（readBridgeResult より先にここが
+        // error 応答を処理する）
+        const message =
+          isRecord(parsed.error) && typeof parsed.error.message === 'string'
+            ? parsed.error.message
+            : undefined
+        fail(new BridgeError(code, message))
         return
       }
 

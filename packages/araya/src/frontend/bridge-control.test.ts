@@ -157,3 +157,49 @@ test('frontend bridge: passes a structured control card through to the response 
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('frontend bridge: control.execute の validation error は code だけでなく message も運ぶ', async () => {
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-control-message-')),
+  )
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const bridge = createFrontendBridge({
+    dataDir,
+    session,
+    control: async () => {
+      throw new Error('hoot_invalid_argument: /hoot list は知りません（/araya help で一覧）')
+    },
+  })
+
+  try {
+    await bridge.start()
+    const response = await requestFrame(
+      socketPath,
+      `${JSON.stringify({
+        version: 1,
+        id: 'rpc-control-message',
+        op: 'control.execute',
+        requestId: 'paseo-client-command-message',
+        commandName: 'hoot',
+        conversationId: 1,
+        subcommandGroup: null,
+        subcommand: 'list',
+        options: {},
+      })}\n`,
+    )
+    // command handler の validation message（Discord 側と同じ原因）をそのまま載せる。
+    // code は機械判定で従来どおり control_failed
+    assert.deepEqual(response, {
+      version: 1,
+      id: 'rpc-control-message',
+      ok: false,
+      error: {
+        code: 'control_failed',
+        message: 'hoot_invalid_argument: /hoot list は知りません（/araya help で一覧）',
+      },
+    })
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
