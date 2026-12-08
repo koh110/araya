@@ -5,6 +5,7 @@ import path from 'node:path'
 import { test } from 'vite-plus/test'
 import {
   DISCORD_CONTROL_USAGE,
+  MODEL_LIST_USAGE_HINT,
   createDiscordControlCommands,
   hootArgumentsOf,
   type ControlCardPayload,
@@ -1106,6 +1107,8 @@ test('Discord control command: /araya model 引数なしは選択できる model
     assert.match(context.sends[0] ?? '', /### faux（1 件）/u)
     assert.match(context.sends[0] ?? '', /- claude-sonnet-5/u)
     assert.match(context.sends[0] ?? '', /- current-model（current）/u)
+    // 選択構文のヒントを text にも載せる（card payload と同じ値）
+    assert.match(context.sends[0] ?? '', /切りかた: \/araya model <provider>\/<model id>/u)
     // Discord edge の embed: コードブロック本文と件数タイトル
     assert.equal(context.embedSends.length, 1)
     const embed = context.embedSends[0]?.[0]
@@ -1127,6 +1130,7 @@ test('Discord control command: /araya model 引数なしは選択できる model
         { provider: 'anthropic', models: [{ id: 'claude-sonnet-5', current: false }] },
         { provider: 'faux', models: [{ id: 'current-model', current: true }] },
       ],
+      hint: MODEL_LIST_USAGE_HINT,
     })
     // 切り替えず、config.json への書き戻しもしない
     assert.deepEqual(applied, [])

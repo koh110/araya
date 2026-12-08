@@ -9,7 +9,6 @@ import { loadConfigFile, saveAgentModel } from '../config/file.ts'
 import {
   formatModel,
   isThinkingLevel,
-  MODEL_REFERENCE_RULE,
   parseModelReference,
   THINKING_LEVELS,
   type ConfigModel,
@@ -34,7 +33,14 @@ export type ControlCardPayload = {
   overflow: number
   current: { provider: string; id: string } | null
   groups: { provider: string; models: { id: string; current: boolean }[] }[]
+  // 選択構文の使い方のヒント。host の renderer が一覧の下に表示する（card と text の両方に載せる）
+  hint: string
 }
+
+// model 一覧（card / markdown text）に添える選択構文のヒント。positional も受理するので一番単純な
+// form を示す。provider は一覧の見出し、model id はその中の項目
+export const MODEL_LIST_USAGE_HINT =
+  '切りかた: /araya model <provider>/<model id> [--thinking <level>]'
 
 // 送信 edge が表現を選ぶ: Discord edge は embeds、bridge edge は content（markdown）+ card
 export type DiscordControlSend = (
@@ -467,6 +473,7 @@ export function createDiscordControlCommands(
       overflow: models.length - shown,
       current: current === null ? null : { provider: current.provider, id: current.id },
       groups,
+      hint: MODEL_LIST_USAGE_HINT,
     }
   }
 
@@ -489,6 +496,8 @@ export function createDiscordControlCommands(
     if (models.length > shown) {
       sections.push(`… ほか ${String(models.length - shown)} 件`)
     }
+
+    sections.push(MODEL_LIST_USAGE_HINT)
 
     return sections.join('\n\n')
   }
@@ -550,7 +559,9 @@ export function createDiscordControlCommands(
       const reference = parseModelReference(modelRef)
 
       if (reference === undefined) {
-        throw new Error(`model の形が不正です（${MODEL_REFERENCE_RULE}）`)
+        throw new Error(
+          'model の形が不正です。<provider>/<model id> の形で指定してください（一覧は /araya model）',
+        )
       }
 
       const thinking = optionValue(options, 'thinking')

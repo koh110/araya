@@ -72,6 +72,7 @@ const modelListSchema = z.object({
       models: z.array(z.object({ id: z.string(), current: z.boolean() })),
     }),
   ),
+  hint: z.string(),
 });
 
 type ModelListCardData = z.infer<typeof modelListSchema>;
@@ -133,6 +134,9 @@ function ModelListCard({ item, theme }: PluginTimelineItemProps<ModelListCardDat
           </View>
         );
       })}
+      <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        {list.hint}
+      </Text>
     </View>
   );
 }
