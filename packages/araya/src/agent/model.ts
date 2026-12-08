@@ -224,20 +224,6 @@ export function resolveAgentModelChain(
   return last
 }
 
-function hasExecutedToolSinceLatestUser(messages: Parameters<ModelRuntime['stream']>[1]['messages']) {
-  let executed = false
-
-  for (const message of messages) {
-    if (message.role === 'user') {
-      executed = false
-    } else if (message.role === 'toolResult') {
-      executed = true
-    }
-  }
-
-  return executed
-}
-
 function createModelFailure(
   model: Parameters<ModelRuntime['stream']>[0],
   errorMessage: string,
@@ -272,7 +258,7 @@ function createTerminalErrorStream(model: Parameters<ModelRuntime['stream']>[0],
 }
 
 // Pi Durable の generation は models.streamSimple() を呼ぶため、response error の前に fallback stream を試す。
-// 回答内容をすでに出力した後は二重応答を避けて切り替えない。
+// 既存toolResultを含む同じcontextで切り替え、回答内容をすでに出力した後は二重応答を避けて切り替えない。
 export function withAgentModelFallbacks(
   models: ModelRuntime,
   candidates: readonly ConfigModelReference[],
@@ -294,7 +280,7 @@ export function withAgentModelFallbacks(
       return candidate.provider === model.provider && candidate.id === model.id
     })
 
-    if (firstIndex < 0 || hasExecutedToolSinceLatestUser(context.messages)) {
+    if (firstIndex < 0) {
       try {
         return startStream(model, context, options)
       } catch (cause) {

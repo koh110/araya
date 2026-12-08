@@ -451,7 +451,7 @@ test("agent model: request時fallbackはfallback model用のthinkingLevelを使�
   }
 });
 
-test("agent model: このturnでtoolを実行した後はfallbackしない", async () => {
+test("agent model: tool実行後のgeneration errorでもfallback modelで回答する", async () => {
   const root = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-after-tool-test-")),
   );
@@ -467,9 +467,30 @@ test("agent model: このturnでtoolを実行した後はfallbackしない", asy
     }),
   );
   const models = await createFauxModels(fixture, { modelIds: ["faux-primary", "faux-fallback"] });
+  const startedModelIds: string[] = [];
+  const runtimeWithStructured404 = new Proxy(models.runtime, {
+    get(target, property) {
+      if (property === "streamSimple") {
+        return (...args: Parameters<typeof target.streamSimple>) => {
+          const [model] = args;
+          startedModelIds.push(model.id);
+          if (model.id === "faux-primary") {
+            throw Object.assign(new Error("provider request failed"), {
+              status: 404,
+              code: "model_not_found",
+            });
+          }
+          return target.streamSimple(...args);
+        };
+      }
+
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 
   try {
-    const runtime = withAgentModelFallbacks(models.runtime, [
+    const runtime = withAgentModelFallbacks(runtimeWithStructured404, [
       models.model,
       { provider: models.model.provider, id: "faux-fallback" },
     ]);
@@ -487,13 +508,17 @@ test("agent model: このturnでtoolを実行した後はfallbackしない", asy
         timestamp: Date.now(),
       },
     ];
-    models.faux.setResponses([structuredModelError(429), answer("must not fallback")]);
+    models.faux.setResponses([answer("fallback response after tool")]);
 
     const result = await runtime.streamSimple(primary, { messages }).result();
 
-    assert.equal(result.model, "faux-primary");
-    assert.equal(result.stopReason, "error");
-    assert.equal(models.faux.state.callCount, 1);
+    assert.equal(result.model, "faux-fallback");
+    assert.equal(result.content[0]?.type, "text");
+    assert.equal(
+      result.content[0]?.type === "text" ? result.content[0].text : "",
+      "fallback response after tool",
+    );
+    assert.deepEqual(startedModelIds, ["faux-primary", "faux-fallback"]);
   } finally {
     await removeTempFixture(fixture);
   }
