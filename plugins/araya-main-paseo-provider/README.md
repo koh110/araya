@@ -66,7 +66,7 @@ paseo reload
 
 ## コマンドとHOOT履歴
 
-- `/araya status`・`/araya stop`・`/araya reset`・`/araya model`（引数なしなら選択できる model の一覧）・`/araya model --model <provider/model-id> [--thinking <level>]`・`/araya help`
+- `/araya status`・`/araya stop`・`/araya reset`・`/araya model`（引数なしなら選択できる model の一覧）・`/araya model <provider>/<model-id> [--thinking <level>]`（positional 引数で切り替え。`--model <provider>/<model-id>` option 形も可）・`/araya help`
 - `/hoot status`・`runs`・`dispatch`・`goal`・`settings`・`proposal`・`inject` の各operation
 - command は `control.execute` Bridge operation から既存のAraya control handlerへ直接渡し、model turnには送信しません。
 - Providerは既存のHOOT run stateをread-onlyでpollし、timelineへHOOT run cardを表示します。Paseo専用のconversationやschedulerは作成しません。

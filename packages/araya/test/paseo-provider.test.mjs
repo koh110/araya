@@ -1458,6 +1458,37 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       thinking: 'high',
     })
 
+    // positional <provider>/<model id> も受理する（--model と同じ options.model に変換）
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-model-control-positional',
+        delivery: 'auto',
+        input: {
+          type: 'command',
+          name: 'araya',
+          arguments: 'model anthropic/claude-sonnet-5',
+        },
+      },
+    })
+    await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-model-control-positional' &&
+        event.result.type === 'completed'
+      )
+    })
+    const positionalModelControl = bridge.requests.findLast(
+      (request) => request.op === 'control.execute',
+    )
+    assert.equal(positionalModelControl.commandName, 'araya')
+    assert.equal(positionalModelControl.subcommandGroup, null)
+    assert.equal(positionalModelControl.subcommand, 'model')
+    assert.deepEqual(positionalModelControl.options, {
+      model: 'anthropic/claude-sonnet-5',
+    })
+
     await connection.send({
       type: 'session.prompt',
       sessionId,
@@ -1475,6 +1506,33 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       )
     })
     assert.equal(modelArgFailure.result.error.code, 'control_arguments_invalid')
+
+    // bare id（provider 無し）は parser で拒否され、使い方の message を添える。Bridge には届かない
+    const controlCallsBeforeBareId = bridge.requests.filter(
+      (request) => request.op === 'control.execute',
+    ).length
+    await connection.send({
+      type: 'session.prompt',
+      sessionId,
+      prompt: {
+        clientMessageId: 'paseo-model-control-bare-id',
+        delivery: 'auto',
+        input: { type: 'command', name: 'araya', arguments: 'model bare-model' },
+      },
+    })
+    const bareIdFailure = await stream.waitFor((event) => {
+      return (
+        event.type === 'session.prompt_result' &&
+        event.clientMessageId === 'paseo-model-control-bare-id' &&
+        event.result.type === 'failed'
+      )
+    })
+    assert.equal(bareIdFailure.result.error.code, 'control_arguments_invalid')
+    assert.match(bareIdFailure.result.error.message, /\/araya model <provider>\/<model id>/u)
+    assert.equal(
+      bridge.requests.filter((request) => request.op === 'control.execute').length,
+      controlCallsBeforeBareId,
+    )
     const controlCallsBeforeInvalid = bridge.requests.filter(
       (request) => request.op === 'control.execute',
     ).length

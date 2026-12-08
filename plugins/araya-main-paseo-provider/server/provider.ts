@@ -101,8 +101,8 @@ type PersistedBinding = {
 class BridgeError extends Error {
   code: string
 
-  constructor(code: string) {
-    super(code)
+  constructor(code: string, message?: string) {
+    super(message ?? code)
     this.code = code
   }
 }
@@ -211,6 +211,60 @@ function parseControlOptions(tokens: string[]) {
   return options
 }
 
+// /araya model の引数パーサ。positional <provider>/<model id> と --model / --thinking option の
+// 両方を受け付ける。不正なとき code ではなく使い方を示す message を添える（host は message を表出する）
+const MODEL_COMMAND_USAGE =
+  'model の指定が不正です。切り替えは /araya model <provider>/<model id> [--thinking <level>]、一覧は /araya model'
+
+// model 参照は <provider>/<model id>。provider（最初の / より前）と model id はどちらも空でなく
+// 空白を含まない。bridge の parseModelReference と同じ形を parser で先行検証し、bare id などを
+// code ではなく使い方の message を添えて拒否する（bridge の error 応答は code のみ運ぶため）
+const MODEL_REFERENCE_SHAPE = /^[^\s/]+\/[^\s]+$/u
+
+function parseModelArguments(tokens: string[]) {
+  const options: Record<string, string> = {}
+  let positionalModel: string | undefined
+
+  while (tokens.length > 0) {
+    const token = tokens.shift()
+    if (token === undefined) break
+
+    if (token.startsWith('--')) {
+      if (!/^--[a-z][a-z0-9-]{0,31}$/u.test(token)) {
+        throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+      }
+      const optionValue = tokens.shift()
+      if (optionValue === undefined || optionValue.startsWith('--')) {
+        throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+      }
+      const key = token.slice(2)
+      if (Object.hasOwn(options, key)) {
+        throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+      }
+      options[key] = optionValue
+    } else if (positionalModel !== undefined) {
+      throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+    } else {
+      positionalModel = token
+    }
+  }
+
+  if (positionalModel !== undefined) {
+    if (Object.hasOwn(options, 'model')) {
+      throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+    }
+    options.model = positionalModel
+  }
+
+  // positional でも --model でも options.model になる。格式不正（bare id など）は使い方を示す
+  // message を添えて拒否する
+  if (options.model !== undefined && !MODEL_REFERENCE_SHAPE.test(options.model)) {
+    throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+  }
+
+  return options
+}
+
 function parseControlCommand(name: string, argumentsText: string, requestId: string) {
   const tokens = tokenizeControlArguments(argumentsText)
   const first = tokens.shift()?.toLowerCase()
@@ -219,7 +273,7 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
     if (first === undefined || !ARAYA_COMMANDS.has(first)) {
       throw new BridgeError('control_command_invalid')
     }
-    // model だけ --model / --thinking の option を受ける（hoot と同じ --key value 規約）。
+    // model だけ positional <provider>/<model id> と --model / --thinking option を受ける。
     // 他の subcommand は引数を従来どおり拒否する
     if (first !== 'model' && tokens.length > 0) {
       throw new BridgeError('control_command_invalid')
@@ -230,7 +284,7 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
       commandName: 'araya' as const,
       subcommandGroup: null,
       subcommand: first,
-      options: first === 'model' ? parseControlOptions(tokens) : {},
+      options: first === 'model' ? parseModelArguments(tokens) : {},
     }
   }
 
@@ -1266,7 +1320,8 @@ export function createProvider() {
           })
         } catch (error) {
           const code = error instanceof BridgeError ? error.code : 'control_failed'
-          emit(promptFailed(session.sessionId, prompt.clientMessageId, code, code))
+          const message = error instanceof BridgeError ? error.message : 'control_failed'
+          emit(promptFailed(session.sessionId, prompt.clientMessageId, message, code))
         }
       }
 
