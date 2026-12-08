@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
-import { createAssistantMessageEventStream, type Message } from '@earendil-works/pi-ai'
+import { createAssistantMessageEventStream, type FauxResponseFactory, type Message } from '@earendil-works/pi-ai'
 
 import {
   resolveAgentModelChain,
@@ -18,6 +18,13 @@ import { removeTempFixture } from '../../test/support/temp-fixture-removal.ts'
 
 // /araya model の解決（resolveConfiguredModel）の test。
 // faux provider の model（faux-1: reasoning なし、faux-reasoning-1: reasoning あり）を使う
+
+function structuredModelError(status: number): FauxResponseFactory {
+  return async (_context, options, _state, model) => {
+    await options?.onResponse?.({ status, headers: {} }, model)
+    return modelError('provider request failed')
+  }
+}
 
 async function makeTempDir() {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-agent-model-test-')))
@@ -256,45 +263,9 @@ test("agent model: request error の前に応答がなければ fallback model �
     const primary = runtime.getModel(models.model.provider, models.model.id);
     assert.ok(primary);
 
-    for (const error of [
-      "HTTP 429 rate limit",
-      "429 You exceeded your current quota.",
-      "API error: HTTP 429: You exceeded your current quota.",
-      '429 {"error":{"code":"rate_limit_exceeded"}}',
-      '429: {"error":{"code":"rate_limit_exceeded"}}',
-      "429 Request failed",
-      "connect ECONNREFUSED 127.0.0.1:11434",
-      "No models loaded",
-      '{"error":{"message":"Model \'qwen3\' is not running."}}',
-      "HTTP 400: No models loaded",
-      'HTTP 404: The model "qwen3" does not exist',
-      'HTTP 404: Model "qwen3" is not loaded',
-      'HTTP 404: {"error":{"code":"model_not_found"}}',
-      `HTTP 404: ${JSON.stringify({ error: { code: "not_found", message: 'Model "qwen3" is not loaded' } })}`,
-      'HTTP 404: {"error":"Model \'qwen3\' is not loaded"}',
-      'HTTP 404: {"error":{"code":"404","message":"Model \'qwen3\' is not loaded"}}',
-      "404 Model 'qwen3' is not loaded",
-      'Request failed with status code 404: Model "qwen3" is not loaded',
-      "401 Incorrect API key provided",
-      "Forbidden",
-      "429: request failed",
-      'HTTP 404: {"message":"Not Found","error":"Model qwen3 is not loaded"}',
-      '{"error":{"code":"rate_limit_exceeded","message":"Rate limit exceeded"}}',
-      '{"error": {"message": "Rate limit exceeded"}}',
-      "429: 60 seconds until retry",
-      '{"error":{"message":"Request failed"}}\nconnect ECONNREFUSED 127.0.0.1:11434',
-      '{"error":{"message":"Rate limit exceeded"}}\nrequest metadata: {"attempt":1}',
-      '{"error":{"message":"You\'ve hit the rate limit and can\'t retry yet."}}',
-      '{"error":{"code":"request_failed","message":"Request failed"}}\nconnect ECONNREFUSED 127.0.0.1:11434\nrequest metadata: {"attempt":1}',
-      // round-14: 大文字縮約（YOU'VE/CAN'T）がretry可能句を隠さない; 所有格（projects'）は引用を開始しない
-      '{"error":{"message":"YOU\'VE HIT THE RATE LIMIT AND CAN\'T RETRY YET."}}',
-      "The projects' rate limit for 'qwen3' has been exceeded.",
-      '{"error":{"message":"Provider B\'s rate limit for \'qwen3\' has been exceeded."}}',
-      // round-14: 確認済みのretryable HTTP status（429）はclient error codeより優先
-      'HTTP 429: {"error":{"code":"validation_error","message":"request failed"}}',
-      '429 {"error":{"code":"invalid_request_error","message":"Rate limit exceeded"}}',
-    ]) {
-      models.faux.setResponses([modelError(error), answer("fallback response")]);
+    for (const status of [401, 403, 408, 425, 429, 500, 502, 503, 504]) {
+      const error = String(status)
+      models.faux.setResponses([structuredModelError(status), answer("fallback response")]);
       const result = await runtime
         .streamSimple(primary, {
           messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
@@ -309,7 +280,7 @@ test("agent model: request error の前に応答がなければ fallback model �
         error,
       );
     }
-    assert.equal(models.faux.state.callCount, 68);
+    assert.equal(models.faux.state.callCount, 18);
   } finally {
     await removeTempFixture(fixture);
   }
@@ -461,7 +432,7 @@ test("agent model: request時fallbackはfallback model用のthinkingLevelを使�
     );
     const primary = runtime.getModel(models.model.provider, models.model.id);
     assert.ok(primary);
-    models.faux.setResponses([modelError("HTTP 429 rate limit"), answer("fallback response")]);
+    models.faux.setResponses([structuredModelError(429), answer("fallback response")]);
 
     await runtime
       .streamSimple(
@@ -516,7 +487,7 @@ test("agent model: このturnでtoolを実行した後はfallbackしない", asy
         timestamp: Date.now(),
       },
     ];
-    models.faux.setResponses([modelError("HTTP 429 rate limit"), answer("must not fallback")]);
+    models.faux.setResponses([structuredModelError(429), answer("must not fallback")]);
 
     const result = await runtime.streamSimple(primary, { messages }).result();
 
@@ -553,6 +524,8 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
     const primary = runtime.getModel(models.model.provider, models.model.id);
     assert.ok(primary);
     for (const error of [
+      "HTTP 429 rate limit",
+      "connect ECONNREFUSED 127.0.0.1:11434",
       "HTTP 400: this field must be at most 500 characters",
       "400 Invalid status code: 500",
       "500 characters is the maximum allowed for this field",
@@ -595,7 +568,7 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       assert.equal(result.model, "faux-primary", error);
       assert.equal(result.stopReason, "error", error);
     }
-    assert.equal(models.faux.state.callCount, 26);
+    assert.equal(models.faux.state.callCount, 28);
   } finally {
     await removeTempFixture(fixture);
   }
@@ -642,7 +615,7 @@ test("agent model: 認証のないfallback候補を飛ばして次の候補を�
     ]);
     const primary = runtime.getModel(models.model.provider, models.model.id);
     assert.ok(primary);
-    models.faux.setResponses([modelError("HTTP 429 rate limit"), answer("fallback response")]);
+    models.faux.setResponses([structuredModelError(429), answer("fallback response")]);
 
     const result = await runtime
       .streamSimple(primary, {
@@ -690,8 +663,8 @@ test("agent model: 認証errorのfallback候補から次のmodelへ進む", asyn
     const primary = runtime.getModel(models.model.provider, models.model.id);
     assert.ok(primary);
     models.faux.setResponses([
-      modelError("HTTP 429 rate limit"),
-      modelError("401 Incorrect API key provided"),
+      structuredModelError(429),
+      structuredModelError(401),
       answer("last fallback response"),
     ]);
 
@@ -814,7 +787,7 @@ test("agent model: fallback候補のstream開始が再試行可能なerrorを投
             );
           }
           if (model.id === "faux-throws") {
-            throw new Error("No API key found for provider");
+            throw Object.assign(new Error("provider request failed"), { status: 401 });
           }
           return target.streamSimple(...args);
         };
@@ -834,7 +807,7 @@ test("agent model: fallback候補のstream開始が再試行可能なerrorを投
     ]);
     const primary = runtime.getModel(models.model.provider, models.model.id);
     assert.ok(primary);
-    models.faux.setResponses([modelError("HTTP 429 rate limit"), answer("last fallback response")]);
+    models.faux.setResponses([structuredModelError(429), answer("last fallback response")]);
 
     const result = await runtime
       .streamSimple(primary, {
@@ -877,8 +850,9 @@ test("agent model: structured model 404の同期例外でも次の候補へ進�
         return (...args: Parameters<typeof target.streamSimple>) => {
           const [model] = args;
           if (model.id === "faux-primary") {
-            throw Object.assign(new Error('404 {"error":"Model qwen3 is not loaded"}'), {
+            throw Object.assign(new Error('provider request failed'), {
               status: 404,
+              code: 'model_not_found',
             });
           }
           return target.streamSimple(...args);
