@@ -1047,7 +1047,10 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせて判断�
       objective: 'open issue と draft PR を拾う',
       scope: ['github:koh110/araya'],
     })
-    await updateSettings(dataDir, { enabled: true, tickMinutes: 5 })
+    // digestHourUtc 既定 21 は「test 実行 UTC hour と一致すると daily digest が 2 件目の
+    // notice を送る」ため、notices.length===1 が実行時刻依存で落ちる（21 時台の CI で再現）。
+    // この test は wakeup loop の判断 notice のみを検証する対象なので digest を無効化する。
+    await updateSettings(dataDir, { enabled: true, tickMinutes: 5, digestHourUtc: null })
 
     const exitCode = await runDiscordBot({
       fetch: noticeStubFetch,
