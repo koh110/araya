@@ -10,6 +10,7 @@ import {
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 
 import { loadPiSdk } from '../config/environment.ts'
+import { createFallbackEvidence } from './fallback-evidence.ts'
 import {
   formatModel,
   type ConfigModel,
@@ -237,258 +238,6 @@ function hasExecutedToolSinceLatestUser(messages: Parameters<ModelRuntime['strea
   return executed
 }
 
-// ステータスprefixと本文を同じ規則で認識し、statusと本文の判定が食い違わないようにする。
-// コロン形式は本文の大文字小文字に依存させず、スペース形式は本文誤検知を避けるため大文字制約を残す。
-// コロン形式はcolon後に「数字+コロン」の行:列diagnosticや、セパレータ直後の数字（例: 500:17 の行:列）を
-// ステータスとして扱わない。
-const STATUS_PATTERNS = [
-  /^\s*(?:[\w .-]*\bAPI error:\s*)?HTTP(?:\/\d(?:\.\d)?)?\s*(?:status(?:\s+code)?\s*)?[:=]?\s*(\d{3})\b/iu,
-  /^\s*(?:request failed with\s+)?status(?:\s+code)?(?:\s*[:=]\s*|\s+)(\d{3})\b/iu,
-  /^\s*(\d{3})\s*[:=](?!\s*\d+\s*[:=])(?!\d)\s*/u,
-  /^\s*(\d{3})\s+(?=[A-Z{])/u,
-]
-
-function matchStatusPrefix(message: string) {
-  for (const [index, pattern] of STATUS_PATTERNS.entries()) {
-    const match = pattern.exec(message)
-    if (match !== null) {
-      return {
-        status: Number(match[1]),
-        confirmed: index < 2,
-        body: message.slice(match[0].length).replace(/^[\s,:;-]+/, ''),
-      }
-    }
-  }
-  return undefined
-}
-
-function splitStatusPrefix(message: string, cause?: unknown): { status?: number; body: string; confirmed?: boolean } {
-  if (typeof cause === 'object' && cause !== null) {
-    for (const property of ['status', 'statusCode']) {
-      const value = Reflect.get(cause, property)
-      if (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599) {
-        // message にステータスprefixが重複していても除去し、本文のJSONを解析できるようにする
-        return { status: value, body: matchStatusPrefix(message)?.body ?? message, confirmed: true }
-      }
-    }
-  }
-
-  return matchStatusPrefix(message) ?? { body: message }
-}
-
-function getStructuredError(body: string) {
-  // 本文先頭の JSON だけを provider error 情報として扱い、検証文に引用された JSON は解析しない
-  if (!body.trimStart().startsWith('{')) {
-    return undefined
-  }
-  const start = body.indexOf('{')
-  if (start < 0) {
-    return undefined
-  }
-  // 文字列とエスケープを認識する括弧マッチングで最初の完全なJSONオブジェクトの終端を求める。
-  // lastIndexOf('}') は後続text（例: request metadata）の閉じ括弧を選んで解析に失敗する。
-  let depth = 0
-  let inString = false
-  let escaped = false
-  let end = -1
-  for (let index = start; index < body.length; index += 1) {
-    const char = body[index]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (char === '\\' && inString) {
-      escaped = true
-      continue
-    }
-    if (char === '"') {
-      inString = !inString
-      continue
-    }
-    if (inString) {
-      continue
-    }
-    if (char === '{') {
-      depth += 1
-    } else if (char === '}') {
-      depth -= 1
-      if (depth === 0) {
-        end = index
-        break
-      }
-    }
-  }
-  if (end <= start) {
-    return undefined
-  }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(body.slice(start, end + 1))
-  } catch {
-    return undefined
-  }
-
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return undefined
-  }
-
-  const error = Reflect.get(parsed, 'error')
-  const nested =
-    typeof error === 'object' && error !== null && !Array.isArray(error) ? error : undefined
-  const nestedCode = nested === undefined ? undefined : Reflect.get(nested, 'code')
-  const code = nestedCode ?? Reflect.get(parsed, 'code')
-  const nestedMessage = nested === undefined ? undefined : Reflect.get(nested, 'message')
-  // 具体的なmodel unavailableなメッセージが汎用messageに隠れないよう、文字列messageをすべて集める
-  const messages = [
-    nestedMessage,
-    Reflect.get(parsed, 'message'),
-    typeof error === 'string' ? error : undefined,
-  ].filter((value): value is string => {
-    return typeof value === 'string' && value.length > 0
-  })
-
-  return {
-    code: typeof code === 'string' ? code : undefined,
-    message: messages[0],
-    messages,
-    // 解析したJSONの後にあるテキスト（接続errorなどのretry cause）
-    rest: body.slice(end + 1),
-  }
-}
-
-// model unavailableなフレーズをstatus prefixと同じ規則で認識する
-const MODEL_UNAVAILABLE_PATTERN = /^\s*(?:(?:(?:API error:\s*)?HTTP(?:\/\d(?:\.\d)?)?\s*(?:status(?:\s+code)?\s*)?[:=]?\s*\d{3}|(?:request failed with\s+)?status(?:\s+code)?\s*[:=]?\s*\d{3}|\d{3})\s*[:,-]?\s*)?(?:the\s+)?(?:no models loaded|model\s+['"]?[^'"\s]+['"]?\s+(?:does not exist|(?:is\s+)?not found|(?:is\s+)?not loaded|(?:is\s+)?not running|(?:is\s+)?unavailable)|model(?:\s+is)?\s+not found|models?\s+(?:not found|not loaded|unavailable))\b/iu
-
-// 明示的なrate limit・overload・quota系のerror codeはHTTP statusがなくてもretry対象にする
-const RETRYABLE_ERROR_CODE_PATTERN = /^(?:rate[_\s-]?limit(?:[_\s-]?(?:exceeded|error))?|too[_\s-]?many[_\s-]?requests|(?:usage|quota)[_\s-]?limit(?:[_\s-]?exceeded)?|quota[_\s-]?exceeded|insufficient[_\s-]?quota|(?:provider|server)[_\s-]?overloaded|server[_\s-]?is[_\s-]?overloaded|overloaded[_\s-]?error|service[_\s-]?unavailable)$/iu
-
-// 明示的なclient error code（入力検証等）は再試行しても解決しないためretry対象外。
-// heuristicへ通すとvalidation本文の "forbidden" 等が認証errorと誤判定される。
-const CLIENT_ERROR_CODE_PATTERN = /^(?:invalid[_\s-]?request(?:[_\s-]?error)?|validation[_\s-]?error|bad[_\s-]?request|invalid[_\s-]?prompt[_\s-]?error)$/iu
-
-// 明示的なvalidation error codeは入力検証の永続的失敗であり、本文冒頭数字から推定された
-// retryable status（例: diagnosticの行番号 "500:"）より優先してfalseを返す。これにより
-// "500: {...validation_error...}" の行番号がHTTP 500と誤推定されてfallbackするのを防ぐ。
-// 汎用client code（invalid_request_error等）はretryable statusを潰さないためここには含めない。
-const VALIDATION_ERROR_CODE_PATTERN = /^(?:validation[_\s-]?error|invalid[_\s-]?prompt[_\s-]?error)$/iu
-
-// 引用範囲を左から一度だけ読み、異なる引用符の中にある記号を開始位置と誤認しない。
-// 解釈できない未終端の引用はそのまま残す。
-function stripQuotedLiterals(body: string) {
-  let result = ''
-  for (let index = 0; index < body.length; index += 1) {
-    const quote = body[index]
-    if (quote !== "'" && quote !== '"' && quote !== '`') {
-      result += quote
-      continue
-    }
-    const previous = body[index - 1] ?? ''
-    if (quote === "'" && /[A-Za-z0-9_]/u.test(previous)) {
-      const suffix = body.slice(index + 1)
-      const prefixedLiteral = /[bBrRfFuU]/u.test(previous) &&
-        (index === 1 || !/[A-Za-z0-9_]/u.test(body[index - 2] ?? '')) &&
-        !/^s\b/u.test(suffix)
-      if (!prefixedLiteral && (/^(?:s|t|re|ve|ll|d|m)\b/iu.test(suffix) || /^\s/u.test(suffix))) {
-        result += quote
-        continue
-      }
-    }
-    let end = index + 1
-    while (end < body.length) {
-      if (body[end] === '\\') {
-        end += 2
-      } else if (body[end] === quote) {
-        break
-      } else {
-        end += 1
-      }
-    }
-    if (end === body.length || end > body.length) {
-      result += quote
-    } else {
-      index = end
-    }
-  }
-  return result
-}
-
-function isRetryableModelFailure(message: string, cause?: unknown) {
-  const { status: httpStatus, body, confirmed } = splitStatusPrefix(message, cause)
-  const structuredError = getStructuredError(body)
-  const errorCode = structuredError?.code
-  const modelUnavailableCode =
-    errorCode !== undefined &&
-    /^(?:model[_\s-]+(?:not[_\s-]+(?:found|loaded)|unavailable))$/iu.test(errorCode)
-  const retryableStatus = [401, 403, 408, 425, 429, 500, 502, 503, 504].includes(
-    httpStatus ?? 0,
-  )
-
-  if (modelUnavailableCode) {
-    return true
-  }
-
-  // 明示的なmodel unavailableなメッセージは汎用error codeやstatusより優先する
-  const modelUnavailableMessage = [...(structuredError?.messages ?? []), body].some((text) => {
-    return MODEL_UNAVAILABLE_PATTERN.test(text)
-  })
-
-  if (modelUnavailableMessage) {
-    return true
-  }
-  // 実際の例外属性または明示的な HTTP/status 表記を、構造化 code や推定より優先する。
-  if (confirmed && httpStatus !== undefined) {
-    return retryableStatus
-  }
-  if (errorCode !== undefined && RETRYABLE_ERROR_CODE_PATTERN.test(errorCode)) {
-    return true
-  }
-  // 明示的なvalidation error code（validation_error等）は永続的な入力検証失敗。本文冒頭数字から
-  // 推定されたretryable status（例: diagnosticの行番号 "500:"）より優先し、status short-circuit
-  // より前にfalseを返す。これにより "500: {...validation_error...}" がHTTP 500と誤推定されて
-  // fallbackするのを防ぐ。汎用client code（invalid_request_error等）はここには該当しない。
-  if (errorCode !== undefined && VALIDATION_ERROR_CODE_PATTERN.test(errorCode)) {
-    return false
-  }
-  // 構造化codeだけでretry可否を確定しない: 汎用code（request_failed等）が
-  // body/restに残る明示的な接続error（ECONNREFUSED等）を隠さないため。
-  // short-circuitの決定打はHTTP statusのみとし、確認済みのretryable HTTP status（429等）は
-  // client error codeの早期returnより優先する。
-  if (httpStatus !== undefined) {
-    return retryableStatus
-  }
-  // 明示的なclient error code（invalid_request_error等）は再試行しても解決しないため、
-  // heuristicへ通さずfalseを返す。validation本文の "forbidden" 等の認証error誤判定を防ぐ。
-  // HTTP statusで確定しない場合のみ判定し、429等のretryable statusを潰さない。
-  if (errorCode !== undefined && CLIENT_ERROR_CODE_PATTERN.test(errorCode)) {
-    return false
-  }
-
-  // 構造化errorにmessageがある場合は抽出済み本文とJSON後のテキストだけを使い、JSONの引用表現自体を判定しない
-  const structuredMessages = structuredError?.messages ?? []
-  const heuristicTexts =
-    structuredMessages.length > 0
-      ? [
-          ...structuredMessages.map((text) => stripQuotedLiterals(text)),
-          stripQuotedLiterals(structuredError?.rest ?? ''),
-        ]
-      : [stripQuotedLiterals(body)]
-  return heuristicTexts.some((text) => {
-    return (
-      /\b(?:rate[\s_-]?limit(?:ed)?|too many requests|usage[\s_-]?limit|quota (?:exceeded|reached)|(?:you\s+)?(?:exceeded|reached)\s+(?:your\s+)?(?:current\s+)?quota|overloaded|service unavailable)\b/iu.test(
-        text,
-      ) ||
-      /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|fetch failed|connection refused)\b/iu.test(
-        text,
-      ) ||
-      /\b(?:no api key found|no credentials(?: found)?|provider is not configured|incorrect api key|invalid api key|unauthorized)\b/iu.test(
-        text,
-      ) ||
-      /^\s*forbidden\b/iu.test(text)
-    )
-  })
-}
-
 function createModelFailure(
   model: Parameters<ModelRuntime['stream']>[0],
   errorMessage: string,
@@ -565,6 +314,13 @@ export function withAgentModelFallbacks(
       let lastRetryableFailure: AssistantMessage | undefined
 
       for (let index = firstIndex; index < chain.length; index += 1) {
+        if (index > firstIndex && options?.signal?.aborted) {
+          const aborted = createModelFailure(model, 'Request was aborted')
+          aborted.stopReason = 'aborted'
+          output.push({ type: 'error', reason: 'aborted', error: aborted })
+          output.end(aborted)
+          return
+        }
         const target = chain[index]
         const targetModel =
           target === undefined ? undefined : models.getModel(target.provider, target.id)
@@ -590,13 +346,30 @@ export function withAgentModelFallbacks(
             : ({ ...options, reasoning: fallbackReasoning } as Parameters<
                 ModelRuntime['stream']
               >[2])
+        const evidence = createFallbackEvidence(targetOptions?.fetch ?? globalThis.fetch)
+        const observedApis = new Set([
+          'openai-completions', 'openai-responses', 'openai-codex-responses',
+          'azure-openai-responses', 'anthropic-messages', 'mistral-conversations', 'pi-messages',
+        ])
+        const observedOptions: Parameters<ModelRuntime['stream']>[2] = {
+          ...targetOptions,
+          ...(observedApis.has(targetModel.api) ? { fetch: evidence.fetch } : {}),
+          ...(targetModel.api === 'openai-codex-responses' && targetOptions?.transport === undefined
+            ? { transport: 'sse' as const }
+            : {}),
+          onResponse: async (response, model) => {
+            evidence.recordStatus(response.status)
+            await targetOptions?.onResponse?.(response, model)
+          },
+        }
         let response: ReturnType<typeof startStream>
         try {
-          response = startStream(targetModel, context, targetOptions)
+          response = startStream(targetModel, context, observedOptions)
         } catch (cause) {
           const message = cause instanceof Error ? cause.message : String(cause)
           const failure = createModelFailure(targetModel, message)
-          if (index < chain.length - 1 && isRetryableModelFailure(message, cause)) {
+          evidence.recordFailure(cause)
+          if (index < chain.length - 1 && !targetOptions?.signal?.aborted && evidence.shouldFallback()) {
             lastRetryableFailure = failure
             continue
           }
@@ -611,9 +384,11 @@ export function withAgentModelFallbacks(
         for await (const event of response) {
           if (
             event.type === 'error' &&
+            event.reason !== 'aborted' &&
+            !targetOptions?.signal?.aborted &&
             !emitted &&
             index < chain.length - 1 &&
-            isRetryableModelFailure(event.error.errorMessage ?? '')
+            evidence.shouldFallback()
           ) {
             useFallback = true
             break
