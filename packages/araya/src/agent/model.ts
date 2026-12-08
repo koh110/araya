@@ -249,11 +249,12 @@ const STATUS_PATTERNS = [
 ]
 
 function matchStatusPrefix(message: string) {
-  for (const pattern of STATUS_PATTERNS) {
+  for (const [index, pattern] of STATUS_PATTERNS.entries()) {
     const match = pattern.exec(message)
     if (match !== null) {
       return {
         status: Number(match[1]),
+        confirmed: index < 2,
         body: message.slice(match[0].length).replace(/^[\s,:;-]+/, ''),
       }
     }
@@ -261,13 +262,13 @@ function matchStatusPrefix(message: string) {
   return undefined
 }
 
-function splitStatusPrefix(message: string, cause?: unknown): { status?: number; body: string } {
+function splitStatusPrefix(message: string, cause?: unknown): { status?: number; body: string; confirmed?: boolean } {
   if (typeof cause === 'object' && cause !== null) {
     for (const property of ['status', 'statusCode']) {
       const value = Reflect.get(cause, property)
       if (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599) {
         // message にステータスprefixが重複していても除去し、本文のJSONを解析できるようにする
-        return { status: value, body: matchStatusPrefix(message)?.body ?? message }
+        return { status: value, body: matchStatusPrefix(message)?.body ?? message, confirmed: true }
       }
     }
   }
@@ -372,28 +373,48 @@ const CLIENT_ERROR_CODE_PATTERN = /^(?:invalid[_\s-]?request(?:[_\s-]?error)?|va
 // 汎用client code（invalid_request_error等）はretryable statusを潰さないためここには含めない。
 const VALIDATION_ERROR_CODE_PATTERN = /^(?:validation[_\s-]?error|invalid[_\s-]?prompt[_\s-]?error)$/iu
 
-// 検証文などが引用するフレーズは、実際のerrorとして本文heuristicにhitさせない。
-// 単語内アポストロフィ（You've、doesn't、provider's、YOU'VE等）は引用を開始しない:
-// 語文字の直後の ' は直後に縮約suffix（s/t/re/ve/ll/d/m、大文字小文字を区別しない）と語境界が続く場合、
-// または直後に空白（projects' 等の複数所有格）が続く場合は保持し、b'rate limit' 等の語接頭辞付き引用リテラルは排除する。
-// `|` 等の記号で区切られた引用union（例: expected one of "ok"|"rate limit"）も排除できる。
+// 引用範囲を左から一度だけ読み、異なる引用符の中にある記号を開始位置と誤認しない。
+// 解釈できない未終端の引用はそのまま残す。
 function stripQuotedLiterals(body: string) {
-  return body
-    // 語接頭辞付きリテラル（Pythonの b'...' / r'...' / f'...' / u'...' 等）: 接頭辞が独立トークン
-    // （直前に非語文字または文字列先頭）であれば、後続が空白（b' rate limit'）や縮約風大文字列
-    // （b'T RATE LIMIT'）でもリテラル全体を除去する。所有格（club' / provider's）は接頭辞文字が
-    // 語内にあり直前が語文字になるため誤除去されない。
-    .replace(/(^|[^A-Za-z0-9_])([bBrRfFuU])'[^'\n]*'/g, '$1$2')
-    .replace(
-      /(^|[^A-Za-z0-9_])'[^'\n]*'|([A-Za-z0-9_])'(?!(?:s|t|re|ve|ll|d|m)\b)(?!\s)[^'\n]*'/gi,
-      '$1$2',
-    )
-    .replace(/(^|[^A-Za-z0-9_])"[^"\n]*"/g, '')
-    .replace(/(^|[^A-Za-z0-9_])`[^`\n]*`/g, '')
+  let result = ''
+  for (let index = 0; index < body.length; index += 1) {
+    const quote = body[index]
+    if (quote !== "'" && quote !== '"' && quote !== '`') {
+      result += quote
+      continue
+    }
+    const previous = body[index - 1] ?? ''
+    if (quote === "'" && /[A-Za-z0-9_]/u.test(previous)) {
+      const suffix = body.slice(index + 1)
+      const prefixedLiteral = /[bBrRfFuU]/u.test(previous) &&
+        (index === 1 || !/[A-Za-z0-9_]/u.test(body[index - 2] ?? '')) &&
+        !/^s\b/u.test(suffix)
+      if (!prefixedLiteral && (/^(?:s|t|re|ve|ll|d|m)\b/iu.test(suffix) || /^\s/u.test(suffix))) {
+        result += quote
+        continue
+      }
+    }
+    let end = index + 1
+    while (end < body.length) {
+      if (body[end] === '\\') {
+        end += 2
+      } else if (body[end] === quote) {
+        break
+      } else {
+        end += 1
+      }
+    }
+    if (end === body.length || end > body.length) {
+      result += quote
+    } else {
+      index = end
+    }
+  }
+  return result
 }
 
 function isRetryableModelFailure(message: string, cause?: unknown) {
-  const { status: httpStatus, body } = splitStatusPrefix(message, cause)
+  const { status: httpStatus, body, confirmed } = splitStatusPrefix(message, cause)
   const structuredError = getStructuredError(body)
   const errorCode = structuredError?.code
   const modelUnavailableCode =
@@ -414,6 +435,10 @@ function isRetryableModelFailure(message: string, cause?: unknown) {
 
   if (modelUnavailableMessage) {
     return true
+  }
+  // 実際の例外属性または明示的な HTTP/status 表記を、構造化 code や推定より優先する。
+  if (confirmed && httpStatus !== undefined) {
+    return retryableStatus
   }
   if (errorCode !== undefined && RETRYABLE_ERROR_CODE_PATTERN.test(errorCode)) {
     return true

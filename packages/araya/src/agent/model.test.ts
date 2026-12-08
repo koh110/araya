@@ -287,7 +287,9 @@ test("agent model: request error の前に応答がなければ fallback model �
       // round-14: 大文字縮約（YOU'VE/CAN'T）がretry可能句を隠さない; 所有格（projects'）は引用を開始しない
       '{"error":{"message":"YOU\'VE HIT THE RATE LIMIT AND CAN\'T RETRY YET."}}',
       "The projects' rate limit for 'qwen3' has been exceeded.",
+      '{"error":{"message":"Provider B\'s rate limit for \'qwen3\' has been exceeded."}}',
       // round-14: 確認済みのretryable HTTP status（429）はclient error codeより優先
+      'HTTP 429: {"error":{"code":"validation_error","message":"request failed"}}',
       '429 {"error":{"code":"invalid_request_error","message":"Rate limit exceeded"}}',
     ]) {
       models.faux.setResponses([modelError(error), answer("fallback response")]);
@@ -305,7 +307,7 @@ test("agent model: request error の前に応答がなければ fallback model �
         error,
       );
     }
-    assert.equal(models.faux.state.callCount, 60);
+    assert.equal(models.faux.state.callCount, 64);
   } finally {
     await removeTempFixture(fixture);
   }
@@ -567,6 +569,7 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       '400: 17: invalid response_format schema: expected {"mode":"rate limit"}',
       "500:17  error  invalid response_format schema",
       '{"error":{"message":"Invalid response_format schema"}}\nexpected one of "ok"|"rate limit"',
+      "Invalid response_format: expected one of \"rate limit for 'model b'\" or 'ok'",
       "Invalid response_format: field doesn't accept \"provider's rate limit\"",
       // round-13: 語接頭辞付き引用リテラル（b'rate limit'等）はheuristicにhitさせない
       "Invalid response_format: expected a string, got b'rate limit'",
@@ -589,7 +592,7 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       assert.equal(result.model, "faux-primary", error);
       assert.equal(result.stopReason, "error", error);
     }
-    assert.equal(models.faux.state.callCount, 24);
+    assert.equal(models.faux.state.callCount, 25);
   } finally {
     await removeTempFixture(fixture);
   }
@@ -802,7 +805,10 @@ test("agent model: fallback候補のstream開始が再試行可能なerrorを投
         return (...args: Parameters<typeof target.streamSimple>) => {
           const [model] = args;
           if (model.id === "faux-status-throws") {
-            throw Object.assign(new Error("request failed"), { status: 429 });
+            throw Object.assign(
+              new Error('{"error":{"code":"validation_error","message":"Rate limit exceeded"}}'),
+              { status: 429 },
+            );
           }
           if (model.id === "faux-throws") {
             throw new Error("No API key found for provider");
