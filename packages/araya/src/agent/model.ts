@@ -366,6 +366,12 @@ const RETRYABLE_ERROR_CODE_PATTERN = /^(?:rate[_\s-]?limit(?:[_\s-]?(?:exceeded|
 // heuristicへ通すとvalidation本文の "forbidden" 等が認証errorと誤判定される。
 const CLIENT_ERROR_CODE_PATTERN = /^(?:invalid[_\s-]?request(?:[_\s-]?error)?|validation[_\s-]?error|bad[_\s-]?request|invalid[_\s-]?prompt[_\s-]?error)$/iu
 
+// 明示的なvalidation error codeは入力検証の永続的失敗であり、本文冒頭数字から推定された
+// retryable status（例: diagnosticの行番号 "500:"）より優先してfalseを返す。これにより
+// "500: {...validation_error...}" の行番号がHTTP 500と誤推定されてfallbackするのを防ぐ。
+// 汎用client code（invalid_request_error等）はretryable statusを潰さないためここには含めない。
+const VALIDATION_ERROR_CODE_PATTERN = /^(?:validation[_\s-]?error|invalid[_\s-]?prompt[_\s-]?error)$/iu
+
 // 検証文などが引用するフレーズは、実際のerrorとして本文heuristicにhitさせない。
 // 単語内アポストロフィ（You've、doesn't、provider's、YOU'VE等）は引用を開始しない:
 // 語文字の直後の ' は直後に縮約suffix（s/t/re/ve/ll/d/m、大文字小文字を区別しない）と語境界が続く場合、
@@ -373,6 +379,11 @@ const CLIENT_ERROR_CODE_PATTERN = /^(?:invalid[_\s-]?request(?:[_\s-]?error)?|va
 // `|` 等の記号で区切られた引用union（例: expected one of "ok"|"rate limit"）も排除できる。
 function stripQuotedLiterals(body: string) {
   return body
+    // 語接頭辞付きリテラル（Pythonの b'...' / r'...' / f'...' / u'...' 等）: 接頭辞が独立トークン
+    // （直前に非語文字または文字列先頭）であれば、後続が空白（b' rate limit'）や縮約風大文字列
+    // （b'T RATE LIMIT'）でもリテラル全体を除去する。所有格（club' / provider's）は接頭辞文字が
+    // 語内にあり直前が語文字になるため誤除去されない。
+    .replace(/(^|[^A-Za-z0-9_])([bBrRfFuU])'[^'\n]*'/g, '$1$2')
     .replace(
       /(^|[^A-Za-z0-9_])'[^'\n]*'|([A-Za-z0-9_])'(?!(?:s|t|re|ve|ll|d|m)\b)(?!\s)[^'\n]*'/gi,
       '$1$2',
@@ -406,6 +417,13 @@ function isRetryableModelFailure(message: string, cause?: unknown) {
   }
   if (errorCode !== undefined && RETRYABLE_ERROR_CODE_PATTERN.test(errorCode)) {
     return true
+  }
+  // 明示的なvalidation error code（validation_error等）は永続的な入力検証失敗。本文冒頭数字から
+  // 推定されたretryable status（例: diagnosticの行番号 "500:"）より優先し、status short-circuit
+  // より前にfalseを返す。これにより "500: {...validation_error...}" がHTTP 500と誤推定されて
+  // fallbackするのを防ぐ。汎用client code（invalid_request_error等）はここには該当しない。
+  if (errorCode !== undefined && VALIDATION_ERROR_CODE_PATTERN.test(errorCode)) {
+    return false
   }
   // 構造化codeだけでretry可否を確定しない: 汎用code（request_failed等）が
   // body/restに残る明示的な接続error（ECONNREFUSED等）を隠さないため。

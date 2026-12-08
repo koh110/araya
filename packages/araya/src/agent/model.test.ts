@@ -572,6 +572,11 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       "Invalid response_format: expected a string, got b'rate limit'",
       // round-13: HTTP statusなしのclient error codeは本文の "forbidden" 等で認証errorと誤判定しない
       '{"error":{"code":"invalid_request_error","message":"Invalid response_format: additional properties are forbidden by the schema"}}',
+      // round-16: 語接頭辞付きリテラルでも空白・縮約風大文字列内容では除去が効かずfallbackする回帰
+      "Invalid response_format: expected a string, got b' rate limit'",
+      "Invalid response_format: expected a string, got b'T RATE LIMIT'",
+      // round-16: 本文冒頭数字（行番号）由来の推定statusは構造化validation codeより優先しない
+      '500: {"error":{"code":"validation_error","line":500,"column":17,"message":"Invalid response_format schema"}}',
     ]) {
       models.faux.setResponses([modelError(error), answer("must not fallback")]);
 
@@ -584,7 +589,7 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       assert.equal(result.model, "faux-primary", error);
       assert.equal(result.stopReason, "error", error);
     }
-    assert.equal(models.faux.state.callCount, 21);
+    assert.equal(models.faux.state.callCount, 24);
   } finally {
     await removeTempFixture(fixture);
   }
