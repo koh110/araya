@@ -125,6 +125,35 @@ test('config file: fallbackModels のみを指定し、Pi の default model を 
   }
 })
 
+test('config file: agent.model と fallbackModels の重複を許容する', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          fallbackModels: ['openai/gpt-5.5', 'local/qwen3'],
+        },
+      }),
+      'utf8',
+    )
+    // parser は重複をそのまま読む。primary と同じ fallback の実行時除外は resolveAgentModelChain が担う
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
+      fallbackModels: [
+        { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
+        { provider: 'local', id: 'qwen3', thinkingLevel: null },
+      ],
+      compaction: null,
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('config file: 7種類の thinkingLevel をすべて受け付ける', async () => {
   const root = await makeTempDir()
   const configPath = path.join(root, 'config.json')
@@ -247,13 +276,6 @@ test('config file: 不正な内容は path と理由を含む message で拒否�
         agent: { model: 'openai/gpt-5.5', fallbackModels: ['local/qwen', 'local/qwen'] },
       }),
       reason: /fallbackModels must not contain duplicate/u,
-    },
-    {
-      name: 'fallbackModels が primary model と重複',
-      content: JSON.stringify({
-        agent: { model: 'openai/gpt-5.5', fallbackModels: ['openai/gpt-5.5'] },
-      }),
-      reason: /fallbackModels must not repeat agent\.model/u,
     },
     {
       name: '撤去済みの development key は agent への移行案内を添える',
