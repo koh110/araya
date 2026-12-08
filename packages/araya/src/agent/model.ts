@@ -358,7 +358,7 @@ function getStructuredError(body: string) {
 }
 
 // model unavailableなフレーズをstatus prefixと同じ規則で認識する
-const MODEL_UNAVAILABLE_PATTERN = /^\s*(?:(?:(?:API error:\s*)?HTTP(?:\/\d(?:\.\d)?)?\s*(?:status(?:\s+code)?\s*)?[:=]?\s*\d{3}|(?:request failed with\s+)?status(?:\s+code)?\s*[:=]?\s*\d{3}|\d{3})\s*[:,-]?\s*)?(?:the\s+)?(?:no models loaded|model\s+['"]?[^'"\s]+['"]?\s+(?:does not exist|(?:is\s+)?not found|(?:is\s+)?not loaded|(?:is\s+)?unavailable)|model(?:\s+is)?\s+not found|models?\s+(?:not found|not loaded|unavailable))\b/iu
+const MODEL_UNAVAILABLE_PATTERN = /^\s*(?:(?:(?:API error:\s*)?HTTP(?:\/\d(?:\.\d)?)?\s*(?:status(?:\s+code)?\s*)?[:=]?\s*\d{3}|(?:request failed with\s+)?status(?:\s+code)?\s*[:=]?\s*\d{3}|\d{3})\s*[:,-]?\s*)?(?:the\s+)?(?:no models loaded|model\s+['"]?[^'"\s]+['"]?\s+(?:does not exist|(?:is\s+)?not found|(?:is\s+)?not loaded|(?:is\s+)?not running|(?:is\s+)?unavailable)|model(?:\s+is)?\s+not found|models?\s+(?:not found|not loaded|unavailable))\b/iu
 
 // 明示的なrate limit・overload・quota系のerror codeはHTTP statusがなくてもretry対象にする
 const RETRYABLE_ERROR_CODE_PATTERN = /^(?:rate[_\s-]?limit(?:[_\s-]?(?:exceeded|error))?|too[_\s-]?many[_\s-]?requests|(?:usage|quota)[_\s-]?limit(?:[_\s-]?exceeded)?|quota[_\s-]?exceeded|insufficient[_\s-]?quota|(?:provider|server)[_\s-]?overloaded|server[_\s-]?is[_\s-]?overloaded|overloaded[_\s-]?error|service[_\s-]?unavailable)$/iu
@@ -481,9 +481,10 @@ function isRetryableModelFailure(message: string, cause?: unknown) {
       /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|fetch failed|connection refused)\b/iu.test(
         text,
       ) ||
-      /\b(?:no api key found|no credentials(?: found)?|provider is not configured|incorrect api key|invalid api key|unauthorized|forbidden)\b/iu.test(
+      /\b(?:no api key found|no credentials(?: found)?|provider is not configured|incorrect api key|invalid api key|unauthorized)\b/iu.test(
         text,
-      )
+      ) ||
+      /^\s*forbidden\b/iu.test(text)
     )
   })
 }

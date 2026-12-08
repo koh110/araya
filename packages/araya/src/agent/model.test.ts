@@ -265,6 +265,7 @@ test("agent model: request error の前に応答がなければ fallback model �
       "429 Request failed",
       "connect ECONNREFUSED 127.0.0.1:11434",
       "No models loaded",
+      '{"error":{"message":"Model \'qwen3\' is not running."}}',
       "HTTP 400: No models loaded",
       'HTTP 404: The model "qwen3" does not exist',
       'HTTP 404: Model "qwen3" is not loaded',
@@ -275,6 +276,7 @@ test("agent model: request error の前に応答がなければ fallback model �
       "404 Model 'qwen3' is not loaded",
       'Request failed with status code 404: Model "qwen3" is not loaded',
       "401 Incorrect API key provided",
+      "Forbidden",
       "429: request failed",
       'HTTP 404: {"message":"Not Found","error":"Model qwen3 is not loaded"}',
       '{"error":{"code":"rate_limit_exceeded","message":"Rate limit exceeded"}}',
@@ -307,7 +309,7 @@ test("agent model: request error の前に応答がなければ fallback model �
         error,
       );
     }
-    assert.equal(models.faux.state.callCount, 64);
+    assert.equal(models.faux.state.callCount, 68);
   } finally {
     await removeTempFixture(fixture);
   }
@@ -574,6 +576,7 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       // round-13: 語接頭辞付き引用リテラル（b'rate limit'等）はheuristicにhitさせない
       "Invalid response_format: expected a string, got b'rate limit'",
       // round-13: HTTP statusなしのclient error codeは本文の "forbidden" 等で認証errorと誤判定しない
+      '{"error":{"message":"Invalid response_format: additional properties are forbidden by the schema"}}',
       '{"error":{"code":"invalid_request_error","message":"Invalid response_format: additional properties are forbidden by the schema"}}',
       // round-16: 語接頭辞付きリテラルでも空白・縮約風大文字列内容では除去が効かずfallbackする回帰
       "Invalid response_format: expected a string, got b' rate limit'",
@@ -592,7 +595,7 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       assert.equal(result.model, "faux-primary", error);
       assert.equal(result.stopReason, "error", error);
     }
-    assert.equal(models.faux.state.callCount, 25);
+    assert.equal(models.faux.state.callCount, 26);
   } finally {
     await removeTempFixture(fixture);
   }
