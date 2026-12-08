@@ -250,14 +250,6 @@ function parseAgentModel(configPath: string, value: unknown) {
     throw invalidConfig(configPath, `agent.model must be ${MODEL_REFERENCE_RULE}`)
   }
 
-  if (
-    fallbackModels.some(
-      (fallback) => fallback.provider === reference.provider && fallback.id === reference.id,
-    )
-  ) {
-    throw invalidConfig(configPath, 'agent.fallbackModels must not repeat agent.model')
-  }
-
   if (!('thinkingLevel' in agent)) {
     const model: ConfigModel = { ...reference, thinkingLevel: null }
 
