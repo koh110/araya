@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createServer } from 'node:net'
+import { createServer, type Socket } from 'node:net'
 import { test } from 'vite-plus/test'
 
 import { client } from '@agentclientprotocol/sdk'
@@ -102,6 +102,33 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
   })
   let historyHold: ReturnType<typeof makeHistoryHold> | undefined
   const releaseHistoryHolds: (() => void)[] = []
+  const historyWatchers = new Map<Socket, { id: string; conversationId: number }>()
+  function notifyHistoryWatchers() {
+    for (const [socket, watcher] of historyWatchers) {
+      if (socket.destroyed) continue
+      if (watcher.conversationId !== bridgeConversationId) {
+        expectedDisconnects.add(socket)
+        socket.end(
+          `${JSON.stringify({
+            version: 1,
+            id: watcher.id,
+            ok: false,
+            error: { code: 'conversation_identity_changed' },
+          })}\n`,
+        )
+        historyWatchers.delete(socket)
+      } else {
+        socket.write(
+          `${JSON.stringify({
+            version: 1,
+            id: watcher.id,
+            ok: true,
+            result: { changed: true, conversationId: watcher.conversationId },
+          })}\n`,
+        )
+      }
+    }
+  }
   const server = createServer((socket) => {
     socket.on('error', (error) => {
       const code = (error as NodeJS.ErrnoException).code
@@ -116,6 +143,23 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       if (newline < 0) return
       const request = JSON.parse(frame.slice(0, newline)) as Record<string, unknown>
       requests.push(request)
+      if (request.op === 'conversation.watch') {
+        const watcher = {
+          id: String(request.id),
+          conversationId: bridgeConversationId,
+        }
+        historyWatchers.set(socket, watcher)
+        socket.once('close', () => historyWatchers.delete(socket))
+        socket.write(
+          `${JSON.stringify({
+            version: 1,
+            id: watcher.id,
+            ok: true,
+            result: { ready: true, conversationId: watcher.conversationId },
+          })}\n`,
+        )
+        return
+      }
       if (request.op === 'conversation.history') expectedDisconnects.add(socket)
       if (request.op === 'conversation.submit' && request.content === 'cancel me') {
         cancelRequestId = request.requestId
@@ -505,7 +549,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       }
       updates.push(params as unknown as Record<string, unknown>)
     })
-    const connection = clientApp.connect(createAcpAgent(socketPath, { historyPollIntervalMs: 10 }))
+    const connection = clientApp.connect(createAcpAgent(socketPath))
 
     try {
       const initializeResponse = await connection.agent.request('initialize', {
@@ -632,53 +676,14 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         }).length,
         50,
       )
-      const pendingStateHold = makeHistoryHold('0:-1')
-      const pendingCursorRequestCount = requests.filter(
-        (request) => request.op === 'conversation.history' && request.cursor === '0:-1',
-      ).length
-      historyHold = pendingStateHold
-      releaseHistoryHolds.push(pendingStateHold.release)
-      for (let attempt = 0; attempt < 100 && !pendingStateHold.isHeld(); attempt += 1) {
+      const watchDeadline = Date.now() + 3_000
+      while (historyWatchers.size === 0 && Date.now() < watchDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 5))
       }
-      assert.equal(
-        pendingStateHold.isHeld(),
-        true,
-        'idle poll is held with the persisted pending tool state',
-      )
+      assert.ok(historyWatchers.size > 0, 'session/load reconnects the history watch')
+      updates.length = 0
       storedToolCall.output = 'hello'
-      const racedPrompt = connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'flush tool completion' }],
-      })
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (
-          requests.some(
-            (request) =>
-              request.op === 'conversation.submit' && request.content === 'flush tool completion',
-          )
-        ) {
-          break
-        }
-        await new Promise((resolve) => setTimeout(resolve, 5))
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25))
-      assert.equal(
-        requests.filter(
-          (request) => request.op === 'conversation.history' && request.cursor === '0:-1',
-        ).length,
-        pendingCursorRequestCount + 1,
-        'prompt synchronization waits behind the in-flight poll instead of overlapping it',
-      )
-      assert.equal(
-        updates.some((event) => {
-          const update = event.update as { sessionUpdate?: string; status?: string }
-          return update.sessionUpdate === 'tool_call_update' && update.status === 'completed'
-        }),
-        false,
-      )
-      pendingStateHold.release()
-      assert.equal((await racedPrompt).stopReason, 'end_turn')
+      notifyHistoryWatchers()
       for (let attempt = 0; attempt < 100; attempt += 1) {
         if (
           updates.some((event) => {
@@ -703,7 +708,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
             update.rawOutput === 'hello'
           )
         }),
-        'idle ACP session observes tool completion without another prompt',
+        'Pi Durable watch change updates a pending ACP command without another prompt',
       )
       const toolStatuses = updates.flatMap((event) => {
         const update = event.update as {
@@ -723,6 +728,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         text: `idle burst ${index}`,
       }))
       historyItems.push(...burstItems)
+      notifyHistoryWatchers()
       for (let attempt = 0; attempt < 100; attempt += 1) {
         const burstCount = updates.filter((event) => {
           const update = event.update as { sessionUpdate?: string; content?: { text?: string } }
@@ -761,6 +767,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         { id: '62:0', role: 'user', text: 'load race tail' },
         { id: '63:0', role: 'assistant', text: '', toolCalls: [lateToolCall] },
       )
+      notifyHistoryWatchers()
       for (let attempt = 0; attempt < 100 && !loadRaceHold.isHeld(); attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 5))
       }
@@ -786,20 +793,25 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       assert.equal(loadedUserMessages[0]?.startsWith('prior user turn 0'), true)
       assert.equal(loadedUserMessages.at(-1), 'load race tail')
 
-      const pendingToolHold = makeHistoryHold('63:-1')
-      historyHold = pendingToolHold
-      releaseHistoryHolds.push(pendingToolHold.release)
-      for (let attempt = 0; attempt < 100 && !pendingToolHold.isHeld(); attempt += 1) {
+      const reconnectedWatchDeadline = Date.now() + 3_000
+      while (historyWatchers.size === 0 && Date.now() < reconnectedWatchDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 5))
       }
-      assert.equal(pendingToolHold.isHeld(), true, 'pending tool refresh is held for session/load')
+      assert.ok(historyWatchers.size > 0, 'watch reconnects after session/load')
       lateToolCall.output = 'late result'
       updates.length = 0
-      await connection.agent.request('session/load', {
-        sessionId: session.sessionId,
-        cwd: root,
-        mcpServers: [],
-      })
+      notifyHistoryWatchers()
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (
+          updates.some((event) => {
+            const update = event.update as { toolCallId?: string; status?: string }
+            return update.toolCallId === '63:0:late-tool-1' && update.status === 'completed'
+          })
+        ) {
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
       const lateToolStatuses = updates.flatMap((event) => {
         const update = event.update as {
           sessionUpdate?: string
@@ -812,6 +824,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
 
       boundaryToolReplay = true
       boundaryIdlePending = true
+      notifyHistoryWatchers()
       const boundaryIdleUpdateStart = updates.length
       for (let attempt = 0; attempt < 100; attempt += 1) {
         if (
@@ -979,6 +992,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         textComplete: false,
       })
       updates.length = 0
+      notifyHistoryWatchers()
       for (let attempt = 0; attempt < 100; attempt += 1) {
         if (
           updates.some((event) => {
@@ -1095,7 +1109,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
           .slice(chunkedAnswerRequestStart)
           .filter((request) => request.op === 'conversation.history')
           .map((request) => request.cursor),
-        ['80:0', `67:0:${chunkedAnswerText.length}`, '67:-1'],
+        ['80:0', '80:0', `67:0:${chunkedAnswerText.length}`, '67:-1'],
       )
       assert.deepEqual(
         updates.flatMap((event) => {
@@ -1189,7 +1203,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
             request.conversationId === 77,
         ),
       )
-      assert.equal(requests.filter((request) => request.op === 'conversation.submit').length, 11)
+      assert.equal(requests.filter((request) => request.op === 'conversation.submit').length, 10)
 
       const modelCommandResult = await connection.agent.request('session/prompt', {
         sessionId: session.sessionId,
@@ -1250,6 +1264,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
 
       pagedToolReplay = true
       updates.length = 0
+      notifyHistoryWatchers()
       for (let attempt = 0; attempt < 200; attempt += 1) {
         const pendingCount = updates.filter((event) => {
           const update = event.update as { sessionUpdate?: string; status?: string }
@@ -1267,6 +1282,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       )
       updates.length = 0
       pagedToolResultsComplete = true
+      notifyHistoryWatchers()
       for (let attempt = 0; attempt < 200; attempt += 1) {
         const completedCount = updates.filter((event) => {
           const update = event.update as { sessionUpdate?: string; status?: string }
@@ -1311,19 +1327,18 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       const historyRequestCount = requests.filter(
         (request) => request.op === 'conversation.history',
       ).length
+      assert.ok(historyWatchers.size > 0, 'watch remains attached to the original conversation')
       bridgeConversationId = 88
       historyItems.push({ id: '62:0', role: 'user', text: 'foreign main conversation' })
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (
-          requests.filter((request) => request.op === 'conversation.history').length >
-          historyRequestCount
-        )
-          break
+      notifyHistoryWatchers()
+      for (let attempt = 0; attempt < 100 && historyWatchers.size > 0; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 5))
       }
-      assert.ok(
-        requests.filter((request) => request.op === 'conversation.history').length >
-          historyRequestCount,
+      assert.equal(historyWatchers.size, 0, 'identity change closes the old conversation watch')
+      assert.equal(
+        requests.filter((request) => request.op === 'conversation.history').length,
+        historyRequestCount,
+        'identity change does not read another conversation history',
       )
       assert.equal(
         updates.some((event) => {
