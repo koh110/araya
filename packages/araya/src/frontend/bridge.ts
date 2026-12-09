@@ -27,6 +27,8 @@ const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
 const MAX_BRIDGE_CLIENTS = 32
+const MAX_BRIDGE_WATCH_CLIENTS = 8
+const MAX_BRIDGE_CONNECTIONS = MAX_BRIDGE_CLIENTS + MAX_BRIDGE_WATCH_CLIENTS
 const MAX_HOOT_HISTORY_REASON_BYTES = 300
 const MAX_HOOT_HISTORY_SUMMARY_BYTES = 700
 const DURABLE_STATUS_POLL_INTERVAL_MS = 250
@@ -37,7 +39,41 @@ const TRANSCRIPT_CURSOR_PATTERN = /^\d+:(?:-1|\d+)(?::\d+)?$/u
 const TRANSCRIPT_HISTORY_CURSOR_PATTERN = /^\d+:(?:-1|\d+)(?::\d+)?(?::t:\d+)?$/u
 const HOOT_HISTORY_CURSOR_PATTERN = /^hoot:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 
-type FrontendBridgeSession = Pick<ArayaAgentSession, 'describe' | 'history' | 'submissionStatus'>
+/** @internal Keep over-capacity sockets outside both pools until their close event. */
+export function classifyBridgeClient<T>(
+  socket: T,
+  kind: 'rpc' | 'history-watch',
+  clients: ReadonlySet<T>,
+  historyWatchClients: Set<T>,
+  unclassifiedClients: Set<T>,
+) {
+  const ordinaryClientCount = clients.size - historyWatchClients.size - unclassifiedClients.size
+
+  if (kind === 'history-watch') {
+    if (
+      historyWatchClients.size >= MAX_BRIDGE_WATCH_CLIENTS ||
+      ordinaryClientCount > MAX_BRIDGE_CLIENTS
+    ) {
+      return false
+    }
+
+    unclassifiedClients.delete(socket)
+    historyWatchClients.add(socket)
+    return true
+  }
+
+  if (ordinaryClientCount >= MAX_BRIDGE_CLIENTS) {
+    return false
+  }
+
+  unclassifiedClients.delete(socket)
+  return true
+}
+
+type FrontendBridgeSession = Pick<
+  ArayaAgentSession,
+  'describe' | 'history' | 'submissionStatus' | 'subscribeHistory'
+>
 type FrontendBridgeSessionDescription = ReturnType<FrontendBridgeSession['describe']>
 type ProgressView = {
   operation: ProgressActivity['operation']
@@ -47,6 +83,7 @@ type ProgressView = {
 type BridgeRequest =
   | { version: 1; id: string; op: 'bridge.status' }
   | { version: 1; id: string; op: 'conversation.attach' }
+  | { version: 1; id: string; op: 'conversation.watch'; conversationId?: number }
   | {
       version: 1
       id: string
@@ -293,6 +330,28 @@ function validateRequest(
     }
 
     return { ok: true, request: { version: 1, id, op: 'conversation.attach' } }
+  }
+
+  if (value.op === 'conversation.watch') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'conversationId'].includes(key)
+      }) ||
+      (value.conversationId !== undefined &&
+        (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: 'conversation.watch',
+        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
+      },
+    }
   }
 
   if (value.op === 'control.execute') {
@@ -717,6 +776,8 @@ export function createFrontendBridge(deps: {
   let startPromise: Promise<void> | undefined
   let socketIdentity: SocketIdentity | undefined
   const clients = new Set<Socket>()
+  const historyWatchClients = new Set<Socket>()
+  const unclassifiedClients = new Set<Socket>()
   const submissions = new Map<string, BridgeSubmissionState>()
 
   function notifySubmission(state: BridgeSubmissionState) {
@@ -732,6 +793,13 @@ export function createFrontendBridge(deps: {
     if (!socket.destroyed && !socket.writableEnded) {
       respond(socket, response)
     }
+  }
+
+  function writeIfConnected(socket: Socket, response: BridgeResponse) {
+    if (!socket.destroyed && !socket.writableEnded) {
+      return socket.write(encodeResponse(response))
+    }
+    return false
   }
 
   function submissionAcceptedResponse(id: string, receipt: ArayaAgentSubmissionReceipt) {
@@ -1009,6 +1077,124 @@ export function createFrontendBridge(deps: {
     }
   }
 
+  async function sendHistoryWatch(
+    socket: Socket,
+    request: Extract<BridgeRequest, { op: 'conversation.watch' }>,
+  ) {
+    socket.setTimeout(0)
+    const subscribe = deps.session.subscribeHistory
+    if (subscribe === undefined) {
+      respondIfConnected(socket, errorResponse(request.id, 'history_watch_unavailable'))
+      return
+    }
+
+    let conversationId: number | null
+    try {
+      conversationId = deps.session.describe().conversationId
+    } catch {
+      respondIfConnected(socket, errorResponse(request.id, 'session_unavailable'))
+      return
+    }
+    if (
+      conversationId === null ||
+      (request.conversationId !== undefined && request.conversationId !== conversationId)
+    ) {
+      respondIfConnected(
+        socket,
+        errorResponse(
+          request.id,
+          conversationId === null ? 'session_unavailable' : 'conversation_identity_changed',
+        ),
+      )
+      return
+    }
+
+    let unsubscribe: (() => void) | undefined
+    let closed = false
+    let ready = false
+    let pendingChange = false
+    let waitingForDrain = false
+
+    const stop = () => {
+      if (closed) return
+      closed = true
+      try {
+        unsubscribe?.()
+      } catch {
+        // disconnect cleanup must not affect the session
+      }
+      unsubscribe = undefined
+    }
+
+    const endWithError = (code: string) => {
+      if (closed) return
+      if (!socket.destroyed && !socket.writableEnded) {
+        socket.end(encodeResponse(errorResponse(request.id, code)))
+      }
+      stop()
+    }
+
+    const isCurrentConversation = () => {
+      try {
+        return deps.session.describe().conversationId === conversationId
+      } catch {
+        return false
+      }
+    }
+
+    const flushChange = () => {
+      if (closed || !ready || !pendingChange || waitingForDrain) return
+      if (!isCurrentConversation()) {
+        endWithError('conversation_identity_changed')
+        return
+      }
+      pendingChange = false
+      if (
+        !writeIfConnected(socket, successResponse(request.id, { changed: true, conversationId }))
+      ) {
+        waitingForDrain = true
+        socket.once('drain', () => {
+          waitingForDrain = false
+          flushChange()
+        })
+      }
+    }
+
+    const onChange = () => {
+      pendingChange = true
+      flushChange()
+    }
+
+    socket.once('close', stop)
+
+    try {
+      unsubscribe = await subscribe(onChange)
+      if (closed) {
+        const cleanup = unsubscribe
+        unsubscribe = undefined
+        try {
+          cleanup()
+        } catch {
+          // disconnect cleanup must not affect the session
+        }
+        return
+      }
+      if (!isCurrentConversation()) {
+        endWithError('conversation_identity_changed')
+        return
+      }
+      if (!writeIfConnected(socket, successResponse(request.id, { ready: true, conversationId }))) {
+        stop()
+        return
+      }
+      ready = true
+      flushChange()
+    } catch {
+      respondIfConnected(socket, errorResponse(request.id, 'history_watch_unavailable'))
+      stop()
+    }
+  }
+
   function durableSubmissionStatusResponse(
     id: string,
     requestId: string,
@@ -1263,6 +1449,31 @@ export function createFrontendBridge(deps: {
 
     const request = validated.request
 
+    if (request.op === 'conversation.watch') {
+      if (
+        !classifyBridgeClient(
+          socket,
+          'history-watch',
+          clients,
+          historyWatchClients,
+          unclassifiedClients,
+        )
+      ) {
+        respondIfConnected(socket, errorResponse(request.id, 'bridge_busy'))
+        return
+      }
+      socket.once('close', () => {
+        historyWatchClients.delete(socket)
+      })
+      void sendHistoryWatch(socket, request)
+      return
+    }
+
+    if (!classifyBridgeClient(socket, 'rpc', clients, historyWatchClients, unclassifiedClients)) {
+      respondIfConnected(socket, errorResponse(request.id, 'bridge_busy'))
+      return
+    }
+
     if (request.op === 'conversation.history') {
       void sendHistory(socket, request)
       return
@@ -1398,14 +1609,16 @@ export function createFrontendBridge(deps: {
       return
     }
 
-    if (clients.size >= MAX_BRIDGE_CLIENTS) {
+    if (clients.size >= MAX_BRIDGE_CONNECTIONS) {
       respond(socket, errorResponse(null, 'bridge_busy'))
       return
     }
 
     clients.add(socket)
+    unclassifiedClients.add(socket)
     socket.once('close', () => {
       removeClient(socket)
+      unclassifiedClients.delete(socket)
     })
     let frame = Buffer.alloc(0)
     let handled = false

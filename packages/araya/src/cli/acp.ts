@@ -7,7 +7,6 @@ import { agent, ndJsonStream } from '@agentclientprotocol/sdk'
 const MAX_REQUEST_FRAME_BYTES = 16 * 1024
 const MAX_RESPONSE_FRAME_BYTES = 2 * 1024 * 1024
 const MAX_HISTORY_PAGE_ITEMS = 10
-const ACP_HISTORY_POLL_INTERVAL_MS = 10_000
 const MAX_PROMPT_BYTES = 6 * 1024
 const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
 const BRIDGE_PROTOCOL_VERSION = 1
@@ -108,6 +107,175 @@ async function requestBridge(
     })
     socket.once('end', () => fail(new AcpBridgeError('bridge_connection_closed')))
     socket.once('error', () => fail(new AcpBridgeError('bridge_unavailable')))
+  })
+}
+
+type BridgeHistoryWatch = {
+  nextChange(): Promise<void>
+  close(): void
+}
+
+function openHistoryWatch(
+  socketPath: string,
+  conversationId: number,
+  signal?: AbortSignal,
+): Promise<BridgeHistoryWatch> {
+  const id = randomUUID()
+  const frame = Buffer.from(
+    `${JSON.stringify({ version: BRIDGE_PROTOCOL_VERSION, id, op: 'conversation.watch', conversationId })}\n`,
+  )
+  if (frame.byteLength > MAX_REQUEST_FRAME_BYTES) {
+    return Promise.reject(new AcpBridgeError('bridge_request_too_large'))
+  }
+
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath)
+    const waiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
+    let response = Buffer.alloc(0)
+    let ready = false
+    let closed = false
+    let pendingChange = false
+    let terminalError: Error | undefined
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined
+
+    const removeSignal = () => signal?.removeEventListener('abort', onAbort)
+    const onAbort = () => finish(new AcpBridgeError('bridge_request_cancelled'))
+
+    function finish(error: Error) {
+      if (closed) return
+      closed = true
+      terminalError = error
+      if (handshakeTimer !== undefined) clearTimeout(handshakeTimer)
+      removeSignal()
+      socket.destroy()
+      for (const waiter of waiters) {
+        waiters.delete(waiter)
+        waiter.reject(error)
+      }
+      if (!ready) {
+        ready = true
+        reject(error)
+      }
+    }
+
+    function wake() {
+      const waiter = waiters.values().next().value
+      if (waiter === undefined) {
+        pendingChange = true
+        return
+      }
+      waiters.delete(waiter)
+      waiter.resolve()
+    }
+
+    function nextChange() {
+      if (pendingChange) {
+        pendingChange = false
+        return Promise.resolve()
+      }
+      if (terminalError !== undefined) return Promise.reject(terminalError)
+      return new Promise<void>((resolveChange, rejectChange) => {
+        waiters.add({ resolve: resolveChange, reject: rejectChange })
+      })
+    }
+
+    function receiveFrame(line: Buffer) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line.toString('utf8'))
+      } catch {
+        finish(new AcpBridgeError('bridge_response_invalid'))
+        return
+      }
+      const responseRecord = asRecord(parsed)
+      if (
+        responseRecord === undefined ||
+        responseRecord.id !== id ||
+        responseRecord.version !== BRIDGE_PROTOCOL_VERSION ||
+        typeof responseRecord.ok !== 'boolean'
+      ) {
+        finish(new AcpBridgeError('bridge_response_invalid'))
+        return
+      }
+      if (responseRecord.ok === false) {
+        const error = asRecord(responseRecord.error)
+        finish(
+          new AcpBridgeError(
+            typeof error?.code === 'string' ? error.code : 'bridge_request_failed',
+          ),
+        )
+        return
+      }
+      const result = asRecord(responseRecord.result)
+      if (result === undefined || result.conversationId !== conversationId) {
+        finish(new AcpBridgeError('conversation_identity_changed'))
+        return
+      }
+      if (!ready) {
+        if (result.ready !== true) {
+          finish(new AcpBridgeError('bridge_response_invalid'))
+          return
+        }
+        if (signal?.aborted) {
+          finish(new AcpBridgeError('bridge_request_cancelled'))
+          return
+        }
+        ready = true
+        if (handshakeTimer !== undefined) clearTimeout(handshakeTimer)
+        removeSignal()
+        signal?.addEventListener('abort', onAbort, { once: true })
+        resolve({
+          nextChange,
+          close: () => finish(new AcpBridgeError('bridge_request_cancelled')),
+        })
+        return
+      }
+      if (result.changed !== true) {
+        finish(new AcpBridgeError('bridge_response_invalid'))
+        return
+      }
+      wake()
+    }
+
+    handshakeTimer = setTimeout(() => finish(new AcpBridgeError('bridge_timeout')), 15_000)
+    handshakeTimer.unref?.()
+    socket.once('connect', () => socket.write(frame))
+    socket.on('data', (chunk: Buffer) => {
+      response = Buffer.concat([response, chunk])
+      for (;;) {
+        const newline = response.indexOf(0x0a)
+        if (newline < 0) break
+        if (newline > MAX_RESPONSE_FRAME_BYTES) {
+          finish(new AcpBridgeError('bridge_response_too_large'))
+          return
+        }
+        const line = response.subarray(0, newline)
+        response = response.subarray(newline + 1)
+        receiveFrame(line)
+        if (closed) return
+      }
+      if (response.byteLength > MAX_RESPONSE_FRAME_BYTES) {
+        finish(new AcpBridgeError('bridge_response_too_large'))
+      }
+    })
+    socket.once('end', () => finish(new AcpBridgeError('bridge_connection_closed')))
+    socket.once('close', () => finish(new AcpBridgeError('bridge_connection_closed')))
+    socket.once('error', () => finish(new AcpBridgeError('bridge_unavailable')))
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function waitForRetry(delayMs: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, delayMs)
+    signal.addEventListener('abort', finish, { once: true })
   })
 }
 
@@ -365,10 +533,7 @@ async function emitToolCall(
   })
 }
 
-export function createAcpAgent(
-  socketPath: string,
-  options: { historyPollIntervalMs?: number } = {},
-) {
+export function createAcpAgent(socketPath: string) {
   const sessionId = ARAYA_SESSION_ID
   const pendingTurns = new Map<string, AbortController>()
   const emittedTools = new Map<string, 'in_progress' | 'completed' | 'failed'>()
@@ -382,9 +547,8 @@ export function createAcpAgent(
   let attachedConversationId: number | undefined
   let initialReplay: Promise<void> | undefined
   let connectionSignal: AbortSignal | undefined
-  let historyPollTimer: ReturnType<typeof setInterval> | undefined
-  let historyPollInFlight = false
-  let historyPollController: AbortController | undefined
+  let historyWatchController: AbortController | undefined
+  let historyWatchTask: Promise<void> | undefined
   let historySyncTail: Promise<void> = Promise.resolve()
 
   async function attach() {
@@ -597,36 +761,59 @@ export function createAcpAgent(
     return serializeHistory(() => performHistorySync(client, signal))
   }
 
-  function pauseHistoryPolling() {
-    if (historyPollTimer !== undefined) clearInterval(historyPollTimer)
-    historyPollTimer = undefined
-    historyPollController?.abort()
-    historyPollController = undefined
+  async function pauseHistoryWatching() {
+    const controller = historyWatchController
+    historyWatchController = undefined
+    controller?.abort()
+    const task = historyWatchTask
+    if (task !== undefined) await task.catch(() => {})
   }
 
-  function startHistoryPolling(client: {
+  function startHistoryWatching(client: {
     notify(method: 'session/update', params: unknown): Promise<void>
   }) {
-    if (historyPollTimer !== undefined || connectionSignal?.aborted) return
-    const intervalMs = options.historyPollIntervalMs ?? ACP_HISTORY_POLL_INTERVAL_MS
-    historyPollTimer = setInterval(() => {
-      if (connectionSignal?.aborted || pendingTurns.has(sessionId) || historyPollInFlight) {
-        return
+    if (historyWatchTask !== undefined || connectionSignal?.aborted) return
+    const controller = new AbortController()
+    historyWatchController = controller
+    const signal =
+      connectionSignal === undefined
+        ? controller.signal
+        : AbortSignal.any([connectionSignal, controller.signal])
+    const task = (async () => {
+      let retryDelayMs = 250
+      while (!signal.aborted) {
+        let watch: BridgeHistoryWatch | undefined
+        try {
+          const conversationId = attachedConversationId
+          if (conversationId === undefined) return
+          watch = await openHistoryWatch(socketPath, conversationId, signal)
+          await syncHistory(client, signal)
+          retryDelayMs = 250
+          while (!signal.aborted) {
+            await watch.nextChange()
+            if (signal.aborted) return
+            await syncHistory(client, signal)
+          }
+        } catch (error) {
+          if (signal.aborted) return
+          if (error instanceof AcpBridgeError && error.code === 'conversation_identity_changed') {
+            return
+          }
+        } finally {
+          watch?.close()
+        }
+        if (signal.aborted) return
+        await waitForRetry(retryDelayMs, signal)
+        retryDelayMs = Math.min(retryDelayMs * 2, 10_000)
       }
-      historyPollInFlight = true
-      const controller = new AbortController()
-      historyPollController = controller
-      const signal =
-        connectionSignal === undefined
-          ? controller.signal
-          : AbortSignal.any([connectionSignal, controller.signal])
-      void syncHistory(client, signal)
-        .catch(() => {})
-        .finally(() => {
-          historyPollInFlight = false
-          if (historyPollController === controller) historyPollController = undefined
-        })
-    }, intervalMs)
+    })()
+    historyWatchTask = task
+    void task
+      .finally(() => {
+        if (historyWatchController === controller) historyWatchController = undefined
+        if (historyWatchTask === task) historyWatchTask = undefined
+      })
+      .catch(() => {})
   }
 
   async function performReplay(
@@ -678,7 +865,7 @@ export function createAcpAgent(
         ],
       },
     })
-    startHistoryPolling(client)
+    startHistoryWatching(client)
   }
 
   function replay(
@@ -712,7 +899,7 @@ export function createAcpAgent(
       signal.addEventListener(
         'abort',
         () => {
-          pauseHistoryPolling()
+          void pauseHistoryWatching()
         },
         { once: true },
       )
@@ -729,10 +916,10 @@ export function createAcpAgent(
     })
     .onRequest('session/load', async ({ params, client }) => {
       if (params.sessionId !== sessionId) throw new AcpBridgeError('session_not_found')
-      pauseHistoryPolling()
+      await pauseHistoryWatching()
       const pendingReplay = initialReplay
       if (pendingReplay !== undefined) await pendingReplay.catch(() => {})
-      pauseHistoryPolling()
+      await pauseHistoryWatching()
       await replay(client)
       if (initialReplay === pendingReplay) initialReplay = undefined
     })
@@ -823,17 +1010,18 @@ export function createAcpAgent(
           if (signal.aborted || cancellation.signal.aborted) {
             return { stopReason: 'cancelled' }
           }
-          try {
-            await syncHistory(client, cancellation.signal)
-            historySyncError = undefined
-          } catch (error) {
-            if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
-            if (error instanceof AcpBridgeError && error.code === 'conversation_identity_changed')
-              throw error
-            if (!(error instanceof AcpBridgeError)) throw error
-            historySyncError = error
+          if (result.status === 'done' || result.status === 'failed') {
+            try {
+              await syncHistory(client, cancellation.signal)
+            } catch (error) {
+              if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
+              if (error instanceof AcpBridgeError && error.code === 'conversation_identity_changed')
+                throw error
+              if (!(error instanceof AcpBridgeError)) throw error
+              historySyncError = error
+            }
+            break
           }
-          if (result.status === 'done' || result.status === 'failed') break
         }
         if (result.status !== 'done') throw new AcpBridgeError('araya_turn_failed')
         const answer = asText(result.assistantText) || asText(result.result)

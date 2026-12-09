@@ -833,6 +833,8 @@ export type ArayaAgentSession = {
     includeTools?: boolean
     chunkLargeItems?: boolean
   }): Promise<ArayaAgentHistory>
+  // Pi Durable のcommitを通知する。初期再生・再接続時の復旧は history cursor を使う
+  subscribeHistory?(listener: () => void): Promise<() => void>
   // Bridge 再起動後に requestId から durable submission を照会する
   submissionStatus?(requestId: string): Promise<ArayaAgentSubmissionStatus>
   // HOOT 判断 run を 1 回走らせる。main 会話とは別の、tool を持たない専用の会話を使う
@@ -973,6 +975,60 @@ export async function openArayaAgentHost(
     })
     mainConversation = root
     const activeHarness = harness
+    const historyListeners = new Set<() => void>()
+    let historyWatch: Awaited<ReturnType<Conversation['watch']>> | undefined
+    let historyWatchStartup: Promise<void> | undefined
+    let hostClosed = false
+
+    function ensureHistoryWatch() {
+      if (historyWatch !== undefined) return Promise.resolve()
+      if (historyWatchStartup !== undefined) return historyWatchStartup
+
+      const startup = (async () => {
+        let watch: Awaited<ReturnType<Conversation['watch']>> | undefined
+        try {
+          watch = await root.watch(input.context, { min: 1, max: 8 })
+          if (hostClosed) {
+            await watch.stop()
+            return
+          }
+
+          let latestEntryId = watch.value.entries.at(-1)?.id
+          watch.start(async (call) => {
+            if (hostClosed || call.kind !== 'value') return
+            const nextEntryId = call.value.entries.at(-1)?.id
+            if (nextEntryId === latestEntryId) return
+            latestEntryId = nextEntryId
+
+            for (const listener of historyListeners) {
+              try {
+                listener()
+              } catch {
+                // subscriber の失敗で durable conversation を止めない
+              }
+            }
+          })
+          historyWatch = watch
+        } catch (error) {
+          if (watch !== undefined) {
+            try {
+              await watch.stop()
+            } catch {
+              // start() の例外を優先して返す
+            }
+          }
+          throw error
+        }
+      })()
+      historyWatchStartup = startup
+      void startup
+        .finally(() => {
+          if (historyWatchStartup === startup) historyWatchStartup = undefined
+        })
+        .catch(() => {})
+      return startup
+    }
+
     progressMonitor = await createArayaProgressMonitorBestEffort({
       harness: activeHarness,
       root,
@@ -1628,11 +1684,26 @@ export async function openArayaAgentHost(
           ...(progressMonitor === undefined ? {} : { progress: progressMonitor.snapshot() }),
         }
       },
+      subscribeHistory: async (listener) => {
+        if (hostClosed) throw new Error('araya_session_closed')
+        historyListeners.add(listener)
+        try {
+          await ensureHistoryWatch()
+          return () => historyListeners.delete(listener)
+        } catch (error) {
+          historyListeners.delete(listener)
+          throw error
+        }
+      },
       // main の実行中 run・queued input と、その background child まで止める
       stop: async () => {
         await root.abort(input.context, { background: true })
       },
       close: async () => {
+        hostClosed = true
+        historyListeners.clear()
+        await historyWatchStartup?.catch(() => {})
+        await historyWatch?.stop()
         await progressMonitor?.close()
         await activeHarness.close(input.context)
       },
