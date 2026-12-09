@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hootOverview } from "../shared/core/hoot-overview.ts";
+import { hootOverview } from "../server/core/hoot-overview.ts";
 
 const NOW = Date.parse("2026-06-01T00:00:00Z");
 

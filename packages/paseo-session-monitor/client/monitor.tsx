@@ -4,7 +4,7 @@ import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import type { SessionSummary } from "../shared/core/agent-db.ts";
+import type { SessionSummary } from "../shared/core/types.ts";
 import { hootOverviewRpc, listSessionsRpc, tailSessionRpc } from "../shared/monitor.ts";
 
 const SESSION_POLL_MS = 5_000;

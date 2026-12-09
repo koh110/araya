@@ -14,44 +14,12 @@
  *   格納される (table column ではない)。
  */
 import { DatabaseSync } from "node:sqlite";
-import type { SessionState, StateThresholds } from "./classify.ts";
-import { classifySessionState } from "./classify.ts";
+import type { SessionState, StateThresholds } from "../../shared/core/classify.ts";
+import { classifySessionState } from "../../shared/core/classify.ts";
+import type { SessionSummary, TailEntry, TailEntryKind } from "../../shared/core/types.ts";
 import { redactSecrets, truncate } from "./redact.ts";
 
-export interface SessionSummary {
-  readonly conversationId: number;
-  readonly role: "main" | "child";
-  /** child session の名前 (reporter task の input.name)。main は null。 */
-  readonly name: string | null;
-  /** child session の親 (main) conversation id。main は null。 */
-  readonly parentConversationId: number | null;
-  readonly state: SessionState;
-  /** 最終 entry の書き込み時刻 (epoch ms)。entry が無ければ null。 */
-  readonly lastActivityAt: number | null;
-  readonly activeTaskCount: number;
-  readonly waitingTaskCount: number;
-  readonly terminalTaskCount: number;
-}
-
-export type TailEntryKind =
-  | "assistant"
-  | "user"
-  | "tool-result"
-  | "compaction"
-  | "reset"
-  | "system"
-  | "unknown";
-
-export interface TailEntry {
-  readonly entryId: number;
-  readonly conversationId: number;
-  readonly timestamp: number | null;
-  readonly kind: TailEntryKind;
-  /** redaction 済み・切り詰め済みの要約。 */
-  readonly summary: string;
-  readonly toolName: string | null;
-  readonly isError: boolean | null;
-}
+export type { SessionSummary, TailEntry, TailEntryKind };
 
 const MAX_SUMMARY_CHARS = 240;
 
