@@ -13,6 +13,7 @@ import {
   DIGEST_HOUR_UTC_MIN,
   GOAL_PATROL_HOURS_MAX,
   GOAL_PATROL_HOURS_MIN,
+  GOAL_PATROL_HOURS_STEP,
   GOAL_REVIEW_DAYS_MAX,
   GOAL_REVIEW_DAYS_MIN,
   HOOT_DECISIONS,
@@ -493,10 +494,11 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
   }
 
   if (patch.goalPatrolHours !== undefined) {
-    assertBoundedInt(
+    assertBoundedStep(
       patch.goalPatrolHours,
       GOAL_PATROL_HOURS_MIN,
       GOAL_PATROL_HOURS_MAX,
+      GOAL_PATROL_HOURS_STEP,
       'goalPatrolHours',
     )
     next.goalPatrolHours = patch.goalPatrolHours
@@ -558,6 +560,27 @@ function assertBoundedInt(value: unknown, min: number, max: number, name: string
     throw hootError(
       'hoot_settings_invalid',
       `${name} は ${min}〜${max} の integer にしてください（${String(value)}）`,
+    )
+  }
+}
+
+function assertBoundedStep(
+  value: unknown,
+  min: number,
+  max: number,
+  step: number,
+  name: string,
+) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < min ||
+    value > max ||
+    Math.abs(value / step - Math.round(value / step)) >= 1e-9
+  ) {
+    throw hootError(
+      'hoot_settings_invalid',
+      `${name} は ${min}〜${max} の ${step}刻みにしてください（${String(value)}）`,
     )
   }
 }

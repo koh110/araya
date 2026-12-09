@@ -44,6 +44,7 @@ import {
   MAX_GOALS,
   GOAL_PATROL_HOURS_MAX,
   GOAL_PATROL_HOURS_MIN,
+  GOAL_PATROL_HOURS_STEP,
   GOAL_PATROL_MIN_INTERVAL_MS,
   MAX_GOAL_EVIDENCE_DELIVERIES,
   MAX_INJECTS_KEPT,
@@ -3581,13 +3582,20 @@ test('hoot store: goalPatrolHours は 0..720 の range で検証し、既定は 
       goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: 1 }),
       HOUR_MS,
     )
+    // 0.5 刻み。0.5 時間は 30 分間隔（GOAL_PATROL_MIN_INTERVAL_MS と一致）
+    assert.equal(
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: GOAL_PATROL_HOURS_STEP }),
+      GOAL_PATROL_MIN_INTERVAL_MS,
+    )
 
     const zero = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MIN })
     assert.equal(zero.goalPatrolHours, GOAL_PATROL_HOURS_MIN)
     const max = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MAX })
     assert.equal(max.goalPatrolHours, GOAL_PATROL_HOURS_MAX)
+    const half = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_STEP })
+    assert.equal(half.goalPatrolHours, GOAL_PATROL_HOURS_STEP)
 
-    for (const invalid of [GOAL_PATROL_HOURS_MIN - 1, GOAL_PATROL_HOURS_MAX + 1, '7', 1.5]) {
+    for (const invalid of [GOAL_PATROL_HOURS_MIN - 1, GOAL_PATROL_HOURS_MAX + 1, '7', 1.2, 0.3]) {
       await assert.rejects(() => {
         return updateSettings(
           fixture.dataDir,
@@ -3618,6 +3626,25 @@ test('hoot store: goalPatrolHours は 0..720 の range で検証し、既定は 
       ),
       true,
       'lastPatrolAt があればそこから数える',
+    )
+    // 0.5 時間（30 分）刻みの巡査間隔
+    assert.equal(
+      goalPatrolDue(
+        goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
+        { ...settings, goalPatrolHours: GOAL_PATROL_HOURS_STEP },
+        Date.parse('2026-11-25T00:29:59.999Z'),
+      ),
+      false,
+      '0.5 時間未満では期限が来ない',
+    )
+    assert.equal(
+      goalPatrolDue(
+        goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
+        { ...settings, goalPatrolHours: GOAL_PATROL_HOURS_STEP },
+        Date.parse('2026-11-25T00:30:00.000Z'),
+      ),
+      true,
+      'lastPatrolAt から 0.5 時間（30 分）たつと期限が来る',
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
