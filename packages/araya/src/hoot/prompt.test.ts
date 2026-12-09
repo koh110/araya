@@ -451,6 +451,42 @@ test('hoot prompt: buildGoalPatrolPrompt は goal の現状と巡査の進め方
   assert.match(prompt.notice, new RegExp(`HOOT goal 定期巡査を main 会話に渡しました（goal: ${goal.key} / inject request: ${request.key}）`, 'u'))
 })
 
+test('hoot prompt: buildGoalPatrolPrompt は main 自身が巡回せず task tool（background child）への委譲を指示し、read-only と propose は main が行う', () => {
+  const goal = goalFixture()
+  const request = injectFixture(1, {
+    patrolGoalKey: goal.key,
+    proposalKey: '',
+    decision: 'noop',
+    authorizedBy: 'mode_active',
+    status: 'pending',
+    injectedAt: null,
+  })
+  const prompt = buildGoalPatrolPrompt({ goal, request })
+
+  // main session は受付で、巡回本体は task tool（background child）に委譲する
+  assert.match(prompt.content, /patrol \*\*受付\*\*です/u)
+  assert.match(prompt.content, /巡回本体は task tool（background child）に委譲すること/u)
+  assert.match(prompt.content, /main の会話を塞いではいけません/u)
+  // child への依頼文に含めるもの（goal の key / objective / constraints と巡回手順・前回巡査からの比較）
+  assert.match(prompt.content, /child への依頼文には、goal の key・objective・constraints/u)
+  assert.match(prompt.content, /GitHub issue \/ PR の最新状態を確認する/u)
+  assert.match(prompt.content, /`gh project item-list` で read-only 確認する/u)
+  assert.match(prompt.content, /lastStatus \/ requiresAttention \/ attentionReason を read する/u)
+  assert.match(prompt.content, /前回巡回（上の「前回巡査」）からの比較/u)
+  assert.match(prompt.content, /初回ベースラインとして現状を記録/u)
+  // child は read-only。propose するのは main だけ（child 自身は propose しない）
+  assert.match(prompt.content, /child は \*\*read-only\*\* です/u)
+  assert.match(prompt.content, /main が `araya hoot propose` で提案する。child 自身は propose しない/u)
+  // main の返信は「patrol child 起動」 report だけで、即座にキューを空ける
+  assert.match(prompt.content, /「patrol child 起動」の report だけでよく/u)
+  assert.match(prompt.content, /即座にキューを空けてください/u)
+  // 従来どおりの歯止めも残っている
+  assert.match(prompt.content, /この巡査は作業承認ではありません/u)
+  assert.match(prompt.content, /goal の status を自分で動かすことは禁止です/u)
+  assert.match(prompt.content, /merge \/ deploy \/ 外部送信は人間承認必須のままです/u)
+  assert.match(prompt.content, /秘密（token・password・credential file の値）を出力に書き写さない/u)
+})
+
 test('hoot prompt: buildGoalPatrolPrompt は前回巡査時刻と review 期限をそのまま出す', () => {
   const goal = {
     ...goalFixture(),
