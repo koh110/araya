@@ -106,9 +106,11 @@ export const DEFAULT_GOAL_REVIEW_DAYS = 30
 // 期限ごとの main 会話への check-in inject を作る（外部 state を直接観測する plugin は持たせない）
 export const GOAL_PATROL_HOURS_MIN = 0
 export const GOAL_PATROL_HOURS_MAX = 720
+// goalPatrolHours の刻み。0.5 で 30 分間隔の巡査を許可する
+export const GOAL_PATROL_HOURS_STEP = 0.5
 export const DEFAULT_GOAL_PATROL_HOURS = 1
 // patrol の下限間隔。goalPatrolHours が小さくても goal ごとにこの間隔より高頻度で inject しない
-//（整合性チェック。settings 下限 1 時間で実質覆盖されるが、コード側の歯止めとして残す）
+//（刻み 0.5h = 30 分と一致。コード側の歯止めとして残す）
 export const GOAL_PATROL_MIN_INTERVAL_MS = 30 * 60_000
 export const PROPOSAL_TTL_HOURS_MIN = 1
 export const PROPOSAL_TTL_HOURS_MAX = 720
@@ -945,6 +947,20 @@ function isBoundedInt(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
+// 刻み step の倍数かどうか（浮動小数の丸め誤差を許容）
+function isBoundedStep(
+  value: unknown,
+  min: number,
+  max: number,
+  step: number,
+) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    return false
+  }
+
+  return Math.abs(value / step - Math.round(value / step)) < 1e-9
+}
+
 // v2 までの settings 形（inject 用の 3 field は任意）。無いものは migration で既定を埋める
 function isSettingsShapeBase(value: unknown) {
   if (!isRecord(value)) {
@@ -1033,10 +1049,11 @@ export function isSettingsShape(value: unknown): value is HootSettings {
     return false
   }
 
-  return isBoundedInt(
+  return isBoundedStep(
     (value as Record<string, unknown>).goalPatrolHours,
     GOAL_PATROL_HOURS_MIN,
     GOAL_PATROL_HOURS_MAX,
+    GOAL_PATROL_HOURS_STEP,
   )
 }
 
