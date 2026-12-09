@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { redactSecrets, truncate } from "../core/redact.ts";
+import { redactSecrets, truncate } from "../shared/core/redact.ts";
 
 // GitHub push protection（secrets scanning）に弾かれないよう、
 // マスキング対象のダミー値は実行時に組み立ててから検証する。

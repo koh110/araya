@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { listSessions, tailSession } from "../core/agent-db.ts";
+import { listSessions, tailSession } from "../shared/core/agent-db.ts";
 import {
   createFixtureDb,
   insertAssistantEntry,

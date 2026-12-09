@@ -9,7 +9,6 @@
     "index.client.tsx",
     "index.server.ts",
     "client/",
-    "core/",
     "server/",
     "shared/"
   ],

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { classifySessionState, DEFAULT_THRESHOLDS } from "../core/classify.ts";
+import { classifySessionState, DEFAULT_THRESHOLDS } from "../shared/core/classify.ts";
 
 const NOW = 1_000_000_000_000;
 

@@ -4,9 +4,9 @@
  */
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import type { SessionState } from "../core/classify.ts";
-import type { HootGoalSummary, HootInjectSummary, HootOverview, HootProposalSummary } from "../core/hoot-overview.ts";
-import type { SessionSummary, TailEntry, TailEntryKind } from "../core/agent-db.ts";
+import type { SessionState } from "./core/classify.ts";
+import type { HootGoalSummary, HootInjectSummary, HootOverview, HootProposalSummary } from "./core/hoot-overview.ts";
+import type { SessionSummary, TailEntry, TailEntryKind } from "./core/agent-db.ts";
 
 const sessionStateSchema = z.enum(["running", "waiting", "idle", "finished"]);
 const sessionRoleSchema = z.enum(["main", "child"]);
