@@ -1980,13 +1980,13 @@ function patrolInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootIn
 }
 
 test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限が来た active goal の request を 1 件 queue する（autoDispatch の制約を受けない）', async () => {
-  // updatedAt（2026-11-12T09:00Z）から 7 日（既定の goalPatrolDays）たつと期限が来る
+  // updatedAt（2026-11-12T09:00Z）は既定 goalPatrolHours=1 時間を超えて経過しているので due
   const dueGoal = goalFixture('araya-quality', { updatedAt: '2026-11-12T09:00:00.000Z' })
 
   const fixtures: { root: string }[] = []
 
   try {
-    // enabled=false / mode=dry_run / goalPatrolDays=0 は disabled
+    // enabled=false / mode=dry_run / goalPatrolHours=0 は disabled
     const off = await makeHootLoopFixture({
       settings: { enabled: false, mode: 'active' },
       goals: [dueGoal],
@@ -2004,17 +2004,17 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
     assert.deepEqual((await dry.readState()).injectRequests, [])
 
     const zero = await makeHootLoopFixture({
-      settings: { enabled: true, mode: 'active', goalPatrolDays: 0 },
+      settings: { enabled: true, mode: 'active', goalPatrolHours: 0 },
       goals: [dueGoal],
     })
     fixtures.push(zero)
     assert.equal((await zero.loop.patrolOnce()).kind, 'disabled')
     assert.deepEqual((await zero.readState()).injectRequests, [])
 
-    // 期限が来ていない goal は nothing（既定 goal の updatedAt は now と同じ日）
+    // 期限が来ていない goal は nothing（fixture の now は 2026-11-19T09:00Z。updatedAt を 30 分前にして既定 goalPatrolHours=1 時間に届かせない）
     const notDue = await makeHootLoopFixture({
       settings: { enabled: true, mode: 'active' },
-      goals: [goalFixture()],
+      goals: [goalFixture('araya-quality', { updatedAt: '2026-11-19T08:30:00.000Z' })],
     })
     fixtures.push(notDue)
     assert.equal((await notDue.loop.patrolOnce()).kind, 'nothing')

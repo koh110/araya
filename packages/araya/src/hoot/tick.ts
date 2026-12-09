@@ -2055,7 +2055,7 @@ export function createHootLoop(deps: HootTickDeps) {
   async function patrolOnce(): Promise<HootPatrolOutcome> {
     const state = await readHootState(deps.dataDir)
 
-    if (!state.settings.enabled || state.settings.mode !== 'active' || state.settings.goalPatrolDays === 0) {
+    if (!state.settings.enabled || state.settings.mode !== 'active' || state.settings.goalPatrolHours === 0) {
       return { kind: 'disabled' }
     }
 

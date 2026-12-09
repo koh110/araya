@@ -29,7 +29,7 @@ import {
   writeHootState,
 } from './store.ts'
 import {
-  DEFAULT_GOAL_PATROL_DAYS,
+  DEFAULT_GOAL_PATROL_HOURS,
   DEFAULT_GOAL_REVIEW_DAYS,
   DEFAULT_INJECT_COOLDOWN_MINUTES,
   DEFAULT_MAX_INJECTS_PER_DAY,
@@ -42,8 +42,8 @@ import {
   HOOT_STATE_VERSION_PRE_GOAL_PATROL,
   HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
   MAX_GOALS,
-  GOAL_PATROL_DAYS_MAX,
-  GOAL_PATROL_DAYS_MIN,
+  GOAL_PATROL_HOURS_MAX,
+  GOAL_PATROL_HOURS_MIN,
   GOAL_PATROL_MIN_INTERVAL_MS,
   MAX_GOAL_EVIDENCE_DELIVERIES,
   MAX_INJECTS_KEPT,
@@ -3565,49 +3565,50 @@ test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state �
 
 // ---- goal 定期巡査（patrol）----
 
-test('hoot store: goalPatrolDays は 0..90 の range で検証し、既定は DEFAULT_GOAL_PATROL_DAYS', async () => {
+test('hoot store: goalPatrolHours は 0..720 の range で検証し、既定は DEFAULT_GOAL_PATROL_HOURS', async () => {
   const fixture = await makeHootFixture()
 
   try {
-    assert.equal(defaultSettings().goalPatrolDays, DEFAULT_GOAL_PATROL_DAYS)
-    assert.equal(goalPatrolIntervalMs(defaultSettings()), DEFAULT_GOAL_PATROL_DAYS * DAY_MS)
-    // goalPatrolDays=0 では goalPatrolDue が never を返す（間隔 helper 自体は下限に丸まる）
+    assert.equal(defaultSettings().goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
+    assert.equal(goalPatrolIntervalMs(defaultSettings()), DEFAULT_GOAL_PATROL_HOURS * HOUR_MS)
+    // goalPatrolHours=0 では goalPatrolDue が never を返す（間隔 helper 自体は下限に丸まる）
     assert.equal(
-      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolDays: 0 }),
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: 0 }),
       GOAL_PATROL_MIN_INTERVAL_MS,
     )
+    // 1 時間は GOAL_PATROL_MIN_INTERVAL_MS（30 分）より大きいのでそのまま
     assert.equal(
-      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolDays: 1 }),
-      DAY_MS,
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: 1 }),
+      HOUR_MS,
     )
 
-    const zero = await updateSettings(fixture.dataDir, { goalPatrolDays: GOAL_PATROL_DAYS_MIN })
-    assert.equal(zero.goalPatrolDays, GOAL_PATROL_DAYS_MIN)
-    const max = await updateSettings(fixture.dataDir, { goalPatrolDays: GOAL_PATROL_DAYS_MAX })
-    assert.equal(max.goalPatrolDays, GOAL_PATROL_DAYS_MAX)
+    const zero = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MIN })
+    assert.equal(zero.goalPatrolHours, GOAL_PATROL_HOURS_MIN)
+    const max = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MAX })
+    assert.equal(max.goalPatrolHours, GOAL_PATROL_HOURS_MAX)
 
-    for (const invalid of [GOAL_PATROL_DAYS_MIN - 1, GOAL_PATROL_DAYS_MAX + 1, '7', 1.5]) {
+    for (const invalid of [GOAL_PATROL_HOURS_MIN - 1, GOAL_PATROL_HOURS_MAX + 1, '7', 1.5]) {
       await assert.rejects(() => {
         return updateSettings(
           fixture.dataDir,
-          { goalPatrolDays: invalid } as unknown as Partial<HootSettings>,
+          { goalPatrolHours: invalid } as unknown as Partial<HootSettings>,
         )
       }, /hoot_settings_invalid/)
     }
 
-    // goalPatrolDue は goalPatrolDays=0 では never。基準は lastPatrolAt → updatedAt → createdAt
+    // goalPatrolDue は goalPatrolHours=0 では never。基準は lastPatrolAt → updatedAt → createdAt
     const settings = defaultSettings()
     const goal = goalFixture('quality', { updatedAt: '2026-11-19T00:00:00.000Z' })
-    assert.equal(goalPatrolDue(goal, { ...settings, goalPatrolDays: 0 }, 0), false)
+    assert.equal(goalPatrolDue(goal, { ...settings, goalPatrolHours: 0 }, 0), false)
     assert.equal(
-      goalPatrolDue(goal, settings, Date.parse('2026-11-25T00:00:00.000Z')),
+      goalPatrolDue(goal, settings, Date.parse('2026-11-19T00:30:00.000Z')),
       false,
-      '7 日未満では期限が来ない',
+      '既定 1 時間未満では期限が来ない',
     )
     assert.equal(
-      goalPatrolDue(goal, settings, Date.parse('2026-11-26T00:00:00.000Z')),
+      goalPatrolDue(goal, settings, Date.parse('2026-11-19T01:00:00.000Z')),
       true,
-      'updatedAt から 7 日たつと期限が来る',
+      'updatedAt から 1 時間（既定 goalPatrolHours）たつと期限が来る',
     )
     assert.equal(
       goalPatrolDue(
@@ -3756,12 +3757,12 @@ test('hoot store: patrol request の finish は delivery 成功只在り goal.la
   }
 })
 
-test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / goalPatrolDays を得る（読み取りでは file を書換えない）', async () => {
+test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / goalPatrolHours を得る（読み取りでは file を書換えない）', async () => {
   const fixture = await makeHootFixture()
 
   try {
     // v5 の形の file を raw で書く（goal に lastPatrolAt が無く、request に patrolGoalKey が無く、
-    // settings に goalPatrolDays が無い）
+    // settings に goalPatrolHours が無い）
     const v5 = JSON.parse(
       JSON.stringify({
         ...defaultState(),
@@ -3770,7 +3771,7 @@ test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / go
         injectRequests: [],
       }),
     )
-    delete v5.settings.goalPatrolDays
+    delete v5.settings.goalPatrolHours
     for (const goal of v5.goals) {
       delete goal.lastPatrolAt
     }
@@ -3801,7 +3802,7 @@ test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / go
 
     const state = await readHootState(fixture.dataDir)
     assert.equal(state.version, HOOT_STATE_VERSION)
-    assert.equal(state.settings.goalPatrolDays, DEFAULT_GOAL_PATROL_DAYS)
+    assert.equal(state.settings.goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
     // 一度も巡査していない goal の lastPatrolAt は null のまま（migration で時刻を埋めない）
     assert.equal(state.goals[0]?.lastPatrolAt, null)
     assert.equal(state.injectRequests[0]?.patrolGoalKey, null)
@@ -3810,13 +3811,13 @@ test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / go
     // 読み取りだけでは file を書き換えない
     const before = await readStateFile(fixture.dataDir)
     assert.equal(before.version, HOOT_STATE_VERSION_PRE_GOAL_PATROL)
-    assert.equal((before.settings as Record<string, unknown>).goalPatrolDays, undefined)
+    assert.equal((before.settings as Record<string, unknown>).goalPatrolHours, undefined)
 
     // 次の update で現在の version で保存される
     await resetSchedule(fixture.dataDir)
     const saved = await readStateFile(fixture.dataDir)
     assert.equal(saved.version, HOOT_STATE_VERSION)
-    assert.equal((saved.settings as Record<string, unknown>).goalPatrolDays, DEFAULT_GOAL_PATROL_DAYS)
+    assert.equal((saved.settings as Record<string, unknown>).goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
     assert.equal(
       (saved.goals as Record<string, unknown>[])[0]?.lastPatrolAt,
       null,

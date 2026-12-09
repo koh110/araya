@@ -11,8 +11,8 @@ import {
   DEFAULT_NOTIFY_DECISIONS,
   DIGEST_HOUR_UTC_MAX,
   DIGEST_HOUR_UTC_MIN,
-  GOAL_PATROL_DAYS_MAX,
-  GOAL_PATROL_DAYS_MIN,
+  GOAL_PATROL_HOURS_MAX,
+  GOAL_PATROL_HOURS_MIN,
   GOAL_REVIEW_DAYS_MAX,
   GOAL_REVIEW_DAYS_MIN,
   HOOT_DECISIONS,
@@ -235,7 +235,7 @@ function migrateStateV5(state: HootStateV5): HootState {
     version: HOOT_STATE_VERSION,
     settings: {
       ...state.settings,
-      goalPatrolDays: defaultSettings().goalPatrolDays,
+      goalPatrolHours: defaultSettings().goalPatrolHours,
     },
     goals: state.goals.map((goal) => {
       return { ...goal, lastPatrolAt: null }
@@ -492,14 +492,14 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
     next.goalReviewDays = patch.goalReviewDays
   }
 
-  if (patch.goalPatrolDays !== undefined) {
+  if (patch.goalPatrolHours !== undefined) {
     assertBoundedInt(
-      patch.goalPatrolDays,
-      GOAL_PATROL_DAYS_MIN,
-      GOAL_PATROL_DAYS_MAX,
-      'goalPatrolDays',
+      patch.goalPatrolHours,
+      GOAL_PATROL_HOURS_MIN,
+      GOAL_PATROL_HOURS_MAX,
+      'goalPatrolHours',
     )
-    next.goalPatrolDays = patch.goalPatrolDays
+    next.goalPatrolHours = patch.goalPatrolHours
   }
 
   if (patch.proposalTtlHours !== undefined) {
