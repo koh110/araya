@@ -5,6 +5,7 @@ import path from 'node:path'
 import { test } from 'vite-plus/test'
 
 import {
+  enqueueGoalPatrolInject,
   enqueueHootInject,
   finishHootInject,
   goalEvidenceOf,
@@ -28,6 +29,7 @@ import {
   writeHootState,
 } from './store.ts'
 import {
+  DEFAULT_GOAL_PATROL_HOURS,
   DEFAULT_GOAL_REVIEW_DAYS,
   DEFAULT_INJECT_COOLDOWN_MINUTES,
   DEFAULT_MAX_INJECTS_PER_DAY,
@@ -37,8 +39,12 @@ import {
   HOOT_STATE_VERSION,
   HOOT_STATE_VERSION_INJECT,
   HOOT_STATE_VERSION_PRE_CONVERSATION_READ,
+  HOOT_STATE_VERSION_PRE_GOAL_PATROL,
   HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
   MAX_GOALS,
+  GOAL_PATROL_HOURS_MAX,
+  GOAL_PATROL_HOURS_MIN,
+  GOAL_PATROL_MIN_INTERVAL_MS,
   MAX_GOAL_EVIDENCE_DELIVERIES,
   MAX_INJECTS_KEPT,
   MAX_INJECT_ATTEMPTS,
@@ -51,6 +57,9 @@ import {
   defaultSettings,
   defaultState,
   goalFingerprintsOf,
+  goalPatrolDue,
+  goalPatrolIntervalMs,
+  goalPatrolKeyOf,
   injectKeyOf,
   isoUtc,
   pinnedEvidenceKeysOf,
@@ -111,6 +120,7 @@ function goalFixture(key: string, overrides: Partial<HootGoal> = {}): HootGoal {
     createdAt: '2026-11-19T00:00:00.000Z',
     updatedAt: '2026-11-19T00:00:00.000Z',
     reviewAt: null,
+    lastPatrolAt: null,
     ...overrides,
   }
 }
@@ -1832,6 +1842,7 @@ test('hoot store: inject request は直近保持で prune しても pending を�
         injectedAt: `2026-11-19T0${index % 10}:00:05.000Z`,
         lastError: null,
         deliveredEvidenceKey: null,
+        patrolGoalKey: null,
       })
     }
 
@@ -2341,6 +2352,7 @@ function evidenceInjectFixture(
     injectedAt: null,
     lastError: null,
     deliveredEvidenceKey: null,
+    patrolGoalKey: null,
     ...overrides,
   }
 }
@@ -2384,11 +2396,11 @@ async function writeEvidenceState(
   })
 }
 
-test('hoot store evidence migration: version 4 の file は observations と deliveredEvidenceKey を埋めて v5 に読む', async () => {
+test('hoot store evidence migration: version 4 の file は observations と deliveredEvidenceKey を埋めて現在の version まで寄せる', async () => {
   const fixture = await makeHootFixture()
 
   try {
-    assert.equal(HOOT_STATE_VERSION, HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE + 1)
+    assert.ok(HOOT_STATE_VERSION > HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
 
     // v4 の file（observation snapshot も evidence key も無い）を raw で書く
     const v4 = JSON.parse(
@@ -2403,8 +2415,13 @@ test('hoot store evidence migration: version 4 の file は observations と del
     )
     delete v4.loop.observations
 
+    // v4 の形の goal（lastPatrolAt は v6 で入る field）と request（patrolGoalKey は同じく）を削る
+    for (const goal of v4.goals) {
+      delete goal.lastPatrolAt
+    }
     for (const request of v4.injectRequests) {
       delete request.deliveredEvidenceKey
+      delete request.patrolGoalKey
     }
 
     await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
@@ -2415,9 +2432,10 @@ test('hoot store evidence migration: version 4 の file は observations と del
     // 無い field だけ empty / null で埋める。壊れた値を migration で勝手に直さない
     assert.deepEqual(state.loop.observations, [])
     assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, null)
+    assert.equal(state.injectRequests[0]?.patrolGoalKey, null)
     assert.equal(state.injectRequests[0]?.status, 'injected')
 
-    // 読み取りだけでは file を書き換えない。次の update で v5 で保存される
+    // 読み取りだけでは file を書き換えない。次の update で現在の version で保存される
     const beforeUpdate = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8'))
     assert.equal(beforeUpdate.version, HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
 
@@ -2443,8 +2461,9 @@ test('hoot store evidence migration: version 4 の file は observations と del
     assert.deepEqual(migratedV3.loop.observations, [])
     assert.equal(migratedV3.settings.conversationRead, defaultSettings().conversationRead)
     assert.equal(migratedV3.injectRequests[0]?.deliveredEvidenceKey, null)
+    assert.equal(state.goals[0]?.lastPatrolAt, null)
 
-    // v2 は inject を持たない version（injectRequests は empty のまま v5 へ寄る）
+    // v2 は inject を持たない version（injectRequests は empty のまま現在 version へ寄る）
     const v2 = JSON.parse(JSON.stringify({ ...v4, version: HOOT_STATE_VERSION_INJECT }))
     delete v2.settings.conversationRead
     v2.injectRequests = []
@@ -3539,6 +3558,300 @@ test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state �
       }),
       false,
     )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+// ---- goal 定期巡査（patrol）----
+
+test('hoot store: goalPatrolHours は 0..720 の range で検証し、既定は DEFAULT_GOAL_PATROL_HOURS', async () => {
+  const fixture = await makeHootFixture()
+
+  try {
+    assert.equal(defaultSettings().goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
+    assert.equal(goalPatrolIntervalMs(defaultSettings()), DEFAULT_GOAL_PATROL_HOURS * HOUR_MS)
+    // goalPatrolHours=0 では goalPatrolDue が never を返す（間隔 helper 自体は下限に丸まる）
+    assert.equal(
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: 0 }),
+      GOAL_PATROL_MIN_INTERVAL_MS,
+    )
+    // 1 時間は GOAL_PATROL_MIN_INTERVAL_MS（30 分）より大きいのでそのまま
+    assert.equal(
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: 1 }),
+      HOUR_MS,
+    )
+
+    const zero = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MIN })
+    assert.equal(zero.goalPatrolHours, GOAL_PATROL_HOURS_MIN)
+    const max = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MAX })
+    assert.equal(max.goalPatrolHours, GOAL_PATROL_HOURS_MAX)
+
+    for (const invalid of [GOAL_PATROL_HOURS_MIN - 1, GOAL_PATROL_HOURS_MAX + 1, '7', 1.5]) {
+      await assert.rejects(() => {
+        return updateSettings(
+          fixture.dataDir,
+          { goalPatrolHours: invalid } as unknown as Partial<HootSettings>,
+        )
+      }, /hoot_settings_invalid/)
+    }
+
+    // goalPatrolDue は goalPatrolHours=0 では never。基準は lastPatrolAt → updatedAt → createdAt
+    const settings = defaultSettings()
+    const goal = goalFixture('quality', { updatedAt: '2026-11-19T00:00:00.000Z' })
+    assert.equal(goalPatrolDue(goal, { ...settings, goalPatrolHours: 0 }, 0), false)
+    assert.equal(
+      goalPatrolDue(goal, settings, Date.parse('2026-11-19T00:30:00.000Z')),
+      false,
+      '既定 1 時間未満では期限が来ない',
+    )
+    assert.equal(
+      goalPatrolDue(goal, settings, Date.parse('2026-11-19T01:00:00.000Z')),
+      true,
+      'updatedAt から 1 時間（既定 goalPatrolHours）たつと期限が来る',
+    )
+    assert.equal(
+      goalPatrolDue(
+        goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
+        settings,
+        Date.parse('2026-12-02T00:00:00.000Z'),
+      ),
+      true,
+      'lastPatrolAt があればそこから数える',
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・inactive goal skip・pending 重複・cooldown と daily limit', async () => {
+  const fixture = await makeHootFixture()
+  const nowMs = Date.parse('2026-11-20T00:00:00.000Z')
+
+  try {
+    await setGoal(fixture.dataDir, {
+      key: 'quality',
+      objective: 'quality の objective',
+      scope: ['github:koh110/araya'],
+    })
+
+    // dry_run では request を一切作らない（patrol も mode gate を通る）
+    await assert.rejects(() => {
+      return enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
+    }, /hoot_mode_dry_run/)
+
+    await updateSettings(fixture.dataDir, { mode: 'active', injectCooldownMinutes: 0 })
+    await assert.rejects(() => {
+      return enqueueGoalPatrolInject(fixture.dataDir, 'no-such-goal', nowMs)
+    }, /hoot_goal_not_found/)
+
+    // autoDispatch=false でも patrol は autoDispatch の対象外なので作れる
+    const enqueued = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
+    assert.equal(enqueued.skipped, null)
+    const request = enqueued.request
+    assert.notEqual(request, null)
+    assert.equal(request?.status, 'pending')
+    assert.equal(request?.patrolGoalKey, 'quality')
+    assert.equal(request?.proposalKey, '')
+    assert.equal(request?.decision, 'noop')
+    assert.deepEqual(request?.goalKeys, ['quality'])
+    assert.equal(request?.key, goalPatrolKeyOf('quality', 1))
+    assert.equal(request?.requestId, request?.key)
+    assert.equal(request?.authorizedBy, 'mode_active')
+    assert.equal(request?.attempts, 0)
+
+    // 同じ goal の巡査が pending の間重ねない
+    const again = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 60_000)
+    assert.equal(again.request, null)
+    assert.equal(again.skipped, 'already_pending')
+
+    // delivery 成功で lastPatrolAt が進む
+    await finishHootInject(fixture.dataDir, request?.key ?? '', { ok: true, nowMs })
+    const after = await readHootState(fixture.dataDir)
+    assert.equal(after.goals[0]?.lastPatrolAt, isoUtc(nowMs))
+
+    // cooldown と maxInjectsPerDay は proposal 経由と同じ枠を共有する
+    await updateSettings(fixture.dataDir, { injectCooldownMinutes: 60 })
+    const cooled = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 60_000)
+    assert.equal(cooled.request, null)
+    assert.equal(cooled.skipped, 'cooldown')
+
+    await updateSettings(fixture.dataDir, { injectCooldownMinutes: 0, maxInjectsPerDay: 1 })
+    const limited = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 2 * HOUR_MS)
+    assert.equal(limited.request, null)
+    assert.equal(limited.skipped, 'daily_limit')
+
+    // inactive goal は skip（error にしない）
+    await updateSettings(fixture.dataDir, { maxInjectsPerDay: DEFAULT_MAX_INJECTS_PER_DAY })
+    await setGoalStatus(fixture.dataDir, 'quality', 'paused')
+    const paused = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 3 * HOUR_MS)
+    assert.equal(paused.request, null)
+    assert.equal(paused.skipped, 'goal_not_active')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot store: patrol request の finish は delivery 成功只在り goal.lastPatrolAt を進め、retry では進めない', async () => {
+  const fixture = await makeHootFixture()
+  const nowMs = Date.parse('2026-11-20T00:00:00.000Z')
+
+  try {
+    await setGoal(fixture.dataDir, { key: 'quality', objective: 'quality の objective' })
+    await updateSettings(fixture.dataDir, { mode: 'active', injectCooldownMinutes: 0 })
+    const enqueued = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
+    const key = enqueued.request?.key ?? ''
+
+    // 失敗（retry）では lastPatrolAt は進まない
+    const failed = await finishHootInject(fixture.dataDir, key, {
+      ok: false,
+      nowMs,
+      error: 'discord bot が落ちていた',
+    })
+    assert.equal(failed.request.status, 'pending')
+    assert.equal(failed.request.attempts, 1)
+    assert.equal((await readHootState(fixture.dataDir)).goals[0]?.lastPatrolAt, null)
+
+    // 2 回目の失敗で attempts 上限に達し failed になる（pending に戻らない）
+    await takePendingInject(fixture.dataDir, nowMs + 60_000)
+    const failedAgain = await finishHootInject(fixture.dataDir, key, {
+      ok: false,
+      nowMs: nowMs + 60_000,
+      error: 'まだ届かない',
+    })
+    assert.equal(failedAgain.request.status, 'failed')
+    assert.equal((await readHootState(fixture.dataDir)).goals[0]?.lastPatrolAt, null)
+
+    // delivery 成功只在り lastPatrolAt が進む（markGoalPatrolDelivered は goal 不在でも失敗しない）
+    await updateHootState(fixture.dataDir, (state) => {
+      const target = state.injectRequests.find((entry) => entry.key === key)
+      if (target === undefined) {
+        throw new Error('test setup: request missing')
+      }
+      target.status = 'pending'
+      target.attempts = 1
+      target.lastError = null
+    })
+    const ok = await finishHootInject(fixture.dataDir, key, { ok: true, nowMs: nowMs + 2 * HOUR_MS })
+    assert.equal(ok.request.status, 'injected')
+    assert.equal((await readHootState(fixture.dataDir)).goals[0]?.lastPatrolAt, isoUtc(nowMs + 2 * HOUR_MS))
+
+    // goal が消えていても finishHootInject は失敗しない（no-op）
+    await updateHootState(fixture.dataDir, (state) => {
+      state.injectRequests.push({
+        ...(state.injectRequests[0] as HootInjectRequest),
+        key: goalPatrolKeyOf('gone-goal', 1),
+        patrolGoalKey: 'gone-goal',
+        status: 'pending',
+        injectedAt: null,
+        attempts: 0,
+      })
+    })
+    const orphan = await finishHootInject(fixture.dataDir, goalPatrolKeyOf('gone-goal', 1), {
+      ok: true,
+      nowMs,
+    })
+    assert.equal(orphan.request.status, 'injected')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / goalPatrolHours を得る（読み取りでは file を書換えない）', async () => {
+  const fixture = await makeHootFixture()
+
+  try {
+    // v5 の形の file を raw で書く（goal に lastPatrolAt が無く、request に patrolGoalKey が無く、
+    // settings に goalPatrolHours が無い）
+    const v5 = JSON.parse(
+      JSON.stringify({
+        ...defaultState(),
+        version: HOOT_STATE_VERSION_PRE_GOAL_PATROL,
+        goals: [goalFixture('quality', { scope: ['github:koh110/araya'] })],
+        injectRequests: [],
+      }),
+    )
+    delete v5.settings.goalPatrolHours
+    for (const goal of v5.goals) {
+      delete goal.lastPatrolAt
+    }
+
+    // proposal 経由の inject request（v5 では patrolGoalKey を持たない）
+    const proposalKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'dispatch' })
+    v5.injectRequests = [
+      {
+        key: injectKeyOf(proposalKey, 1),
+        proposalKey,
+        goalKeys: ['quality'],
+        decision: 'dispatch',
+        authorizedBy: 'human',
+        authorizedAt: '2026-11-19T08:00:00.000Z',
+        status: 'injected',
+        requestId: injectKeyOf(proposalKey, 1),
+        createdAt: '2026-11-19T08:00:00.000Z',
+        updatedAt: '2026-11-19T08:30:00.000Z',
+        attempts: 1,
+        injectedAt: '2026-11-19T08:30:00.000Z',
+        lastError: null,
+        deliveredEvidenceKey: null,
+      },
+    ]
+
+    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v5, null, 2), 'utf8')
+
+    const state = await readHootState(fixture.dataDir)
+    assert.equal(state.version, HOOT_STATE_VERSION)
+    assert.equal(state.settings.goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
+    // 一度も巡査していない goal の lastPatrolAt は null のまま（migration で時刻を埋めない）
+    assert.equal(state.goals[0]?.lastPatrolAt, null)
+    assert.equal(state.injectRequests[0]?.patrolGoalKey, null)
+    assert.equal(state.injectRequests[0]?.status, 'injected')
+
+    // 読み取りだけでは file を書き換えない
+    const before = await readStateFile(fixture.dataDir)
+    assert.equal(before.version, HOOT_STATE_VERSION_PRE_GOAL_PATROL)
+    assert.equal((before.settings as Record<string, unknown>).goalPatrolHours, undefined)
+
+    // 次の update で現在の version で保存される
+    await resetSchedule(fixture.dataDir)
+    const saved = await readStateFile(fixture.dataDir)
+    assert.equal(saved.version, HOOT_STATE_VERSION)
+    assert.equal((saved.settings as Record<string, unknown>).goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
+    assert.equal(
+      (saved.goals as Record<string, unknown>[])[0]?.lastPatrolAt,
+      null,
+    )
+    assert.equal(
+      (saved.injectRequests as Record<string, unknown>[])[0]?.patrolGoalKey,
+      null,
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot store: setGoal の更新は createdAt / lastPatrolAt を保持する（patrol 基準を goal 編集でリセットしない）', async () => {
+  const fixture = await makeHootFixture()
+
+  try {
+    const added = await setGoal(fixture.dataDir, { key: 'quality', objective: 'quality の objective' })
+    await updateHootState(fixture.dataDir, (state) => {
+      const goal = state.goals.find((entry) => entry.key === 'quality')
+      if (goal === undefined) {
+        throw new Error('test setup: goal missing')
+      }
+      goal.lastPatrolAt = '2026-11-20T00:00:00.000Z'
+      goal.updatedAt = '2026-11-20T00:00:00.000Z'
+    })
+
+    const updated = await setGoal(
+      fixture.dataDir,
+      { key: 'quality', objective: 'quality の objective（更新）' },
+      { replace: true },
+    )
+    assert.equal(updated.goal.createdAt, added.goal.createdAt)
+    assert.equal(updated.goal.lastPatrolAt, '2026-11-20T00:00:00.000Z')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

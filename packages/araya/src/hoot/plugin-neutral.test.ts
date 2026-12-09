@@ -28,6 +28,7 @@ function probeGoal(): HootGoal {
     createdAt: now,
     updatedAt: now,
     reviewAt: new Date('2027-01-01T00:00:00.000Z').toISOString(),
+    lastPatrolAt: null,
   }
 }
 

@@ -46,6 +46,7 @@ function testGoal(scope: string[]): HootGoal {
     createdAt: now,
     updatedAt: now,
     reviewAt: '2027-01-01T00:00:00.000Z',
+    lastPatrolAt: null,
   }
 }
 
