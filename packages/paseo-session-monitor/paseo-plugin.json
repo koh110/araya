@@ -1,0 +1,7 @@
+{
+  "id": "session-monitor",
+  "name": "セッションモニター",
+  "requirements": {
+    "paseo": ">=0.18.2"
+  }
+}
