@@ -1204,6 +1204,8 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
             type: 'hoot_inject_delivered',
             injectKey: input.injectKey,
             proposalKey: input.proposalKey,
+            // goal 定期巡査の inject は proposalKey が空で goal を持つ
+            patrolGoalKey: input.patrolGoalKey ?? null,
             answerChars: answer.length,
           })
         },
