@@ -1,0 +1,278 @@
+/**
+ * Araya agent DB (`~/.araya/agent/agent.sqlite`) の read-only データアクセス。
+ *
+ * 開くのは必ず `readOnly: true`。書き込み・WAL cache 生成を防ぐため、
+ * journal mode の変更などは行わない。
+ *
+ * 構造の要点 (packages/araya/src/infrastructure/persistence/schema.ts):
+ * - `conversations`: owner_conversation_id が null なら main、非 null なら
+ *   child session (owner_task_id は reporter task)。
+ * - `tasks`: kind "araya-task-report" の input に child session の名前と
+ *   main/child conversation id が乘る。status は
+ *   pending/running/waiting/sleeping/completing/terminal。
+ * - `entries`: pi.* レコード。時刻は `record.model[0].timestamp` (epoch ms) に
+ *   格納される (table column ではない)。
+ */
+import { DatabaseSync } from "node:sqlite";
+import type { SessionState, StateThresholds } from "./classify.ts";
+import { classifySessionState } from "./classify.ts";
+import { redactSecrets, truncate } from "./redact.ts";
+
+export interface SessionSummary {
+  readonly conversationId: number;
+  readonly role: "main" | "child";
+  /** child session の名前 (reporter task の input.name)。main は null。 */
+  readonly name: string | null;
+  /** child session の親 (main) conversation id。main は null。 */
+  readonly parentConversationId: number | null;
+  readonly state: SessionState;
+  /** 最終 entry の書き込み時刻 (epoch ms)。entry が無ければ null。 */
+  readonly lastActivityAt: number | null;
+  readonly activeTaskCount: number;
+  readonly waitingTaskCount: number;
+  readonly terminalTaskCount: number;
+}
+
+export type TailEntryKind =
+  | "assistant"
+  | "user"
+  | "tool-result"
+  | "compaction"
+  | "reset"
+  | "system"
+  | "unknown";
+
+export interface TailEntry {
+  readonly entryId: number;
+  readonly conversationId: number;
+  readonly timestamp: number | null;
+  readonly kind: TailEntryKind;
+  /** redaction 済み・切り詰め済みの要約。 */
+  readonly summary: string;
+  readonly toolName: string | null;
+  readonly isError: boolean | null;
+}
+
+const MAX_SUMMARY_CHARS = 240;
+
+interface RawEntry {
+  readonly id: number;
+  readonly conversation_id: number;
+  readonly record: string;
+}
+
+function openReadOnly(dbPath: string): DatabaseSync {
+  return new DatabaseSync(dbPath, { readOnly: true });
+}
+
+function childNamesByConversation(db: DatabaseSync): Map<number, { name: string; main: number }> {
+  const rows = db
+    .prepare(`select record from tasks where kind = '"araya-task-report"'`)
+    .all() as Array<{ record: string }>;
+  const result = new Map<number, { name: string; main: number }>();
+  for (const row of rows) {
+    try {
+      const input = JSON.parse(row.record).input as
+        | { name?: string; childConversationId?: number; mainConversationId?: number }
+        | undefined;
+      if (input?.name !== undefined && input.childConversationId !== undefined) {
+        result.set(input.childConversationId, {
+          name: input.name,
+          main: input.mainConversationId ?? 0,
+        });
+      }
+    } catch {
+      // 壊れた record は無視する
+    }
+  }
+  return result;
+}
+
+export function listSessions(
+  dbPath: string,
+  options: { readonly now: number; readonly thresholds?: StateThresholds } = { now: Date.now() },
+): { sessions: SessionSummary[]; warnings: string[] } {
+  const warnings: string[] = [];
+  let db: DatabaseSync;
+  try {
+    db = openReadOnly(dbPath);
+  } catch (error) {
+    warnings.push(`agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`);
+    return { sessions: [], warnings };
+  }
+  try {
+    const conversations = db
+      .prepare(`select id, owner_conversation_id from conversations order by id`)
+      .all() as Array<{ id: number; owner_conversation_id: number | null }>;
+    const taskRows = db
+      .prepare(`select conversation_id, status from tasks`)
+      .all() as Array<{ conversation_id: number; status: string }>;
+    const activityRows = db
+      .prepare(
+        `select conversation_id, max(cast(json_extract(record, '$.model[0].timestamp') as integer)) as last_activity_at
+         from entries group by conversation_id`,
+      )
+      .all() as Array<{ conversation_id: number; last_activity_at: number | null }>;
+    const childNames = childNamesByConversation(db);
+
+    const tasksByConversation = new Map<number, string[]>();
+    for (const row of taskRows) {
+      const list = tasksByConversation.get(row.conversation_id) ?? [];
+      list.push(row.status);
+      tasksByConversation.set(row.conversation_id, list);
+    }
+    const activityByConversation = new Map<number, number>();
+    for (const row of activityRows) {
+      if (row.last_activity_at !== null) {
+        activityByConversation.set(row.conversation_id, row.last_activity_at);
+      }
+    }
+
+    const sessions: SessionSummary[] = conversations.map((conversation) => {
+      const taskStatuses = tasksByConversation.get(conversation.id) ?? [];
+      const lastActivityAt = activityByConversation.get(conversation.id) ?? null;
+      const child = childNames.get(conversation.id);
+      const isChild = conversation.owner_conversation_id !== null;
+      return {
+        conversationId: conversation.id,
+        role: isChild ? "child" : "main",
+        name: child?.name ?? null,
+        parentConversationId: isChild ? conversation.owner_conversation_id : null,
+        state: classifySessionState({ taskStatuses, lastActivityAt, now: options.now, thresholds: options.thresholds }),
+        lastActivityAt,
+        activeTaskCount: taskStatuses.filter((status) => !["terminal"].includes(status)).length,
+        waitingTaskCount: taskStatuses.filter((status) => status === "waiting" || status === "sleeping").length,
+        terminalTaskCount: taskStatuses.filter((status) => status === "terminal").length,
+      };
+    });
+    // 名前が見つからない child は warning として表面化させる (reporter task 消失時)
+    for (const conversation of conversations) {
+      if (conversation.owner_conversation_id !== null && !childNames.has(conversation.id)) {
+        warnings.push(`child conversation ${conversation.id} の名前を reporter task から解決できませんでした`);
+      }
+    }
+    sessions.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+    return { sessions, warnings };
+  } catch (error) {
+    warnings.push(`agent DB の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`);
+    return { sessions: [], warnings };
+  } finally {
+    db.close();
+  }
+}
+
+function parseEntry(entry: RawEntry): TailEntry {
+  let kindRaw: string;
+  let model: unknown;
+  try {
+    const record = JSON.parse(entry.record) as { kind?: string; model?: unknown };
+    kindRaw = typeof record.kind === "string" ? record.kind : "unknown";
+    model = record.model;
+  } catch {
+    return {
+      entryId: entry.id,
+      conversationId: entry.conversation_id,
+      timestamp: null,
+      kind: "unknown",
+      summary: "(壊れた entry)",
+      toolName: null,
+      isError: null,
+    };
+  }
+  const first = Array.isArray(model) && model.length > 0 && typeof model[0] === "object"
+    ? (model[0] as Record<string, unknown>)
+    : null;
+  const timestamp =
+    first !== null && typeof first.timestamp === "number" ? first.timestamp : null;
+  const content = first !== undefined && first !== null && Array.isArray(first.content)
+    ? (first.content as Array<Record<string, unknown>>)
+    : [];
+
+  const kindMap: Record<string, TailEntryKind> = {
+    "pi.assistant": "assistant",
+    "pi.user": "user",
+    "pi.tool-result": "tool-result",
+    "pi.compaction": "compaction",
+    "pi.reset": "reset",
+    "pi.system": "system",
+  };
+  const kind = kindMap[kindRaw] ?? "unknown";
+
+  let toolName: string | null = null;
+  let isError: boolean | null = null;
+  let summary = "";
+  if (kind === "assistant") {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (block.type === "text" && typeof block.text === "string" && block.text.trim() !== "") {
+        parts.push(truncate(redactSecrets(block.text.trim().replace(/\s+/g, " ")), MAX_SUMMARY_CHARS));
+      } else if (block.type === "toolCall") {
+        toolName = typeof block.name === "string" ? block.name : toolName;
+        const args =
+          typeof block.arguments === "string"
+            ? block.arguments
+            : JSON.stringify(block.arguments ?? {});
+        parts.push(`⚙ ${String(block.name ?? "?")} ${truncate(redactSecrets(args ?? ""), 120)}`);
+      }
+      // thinking block は本文に含めない (長さ・秘密露出の抑止)
+    }
+    summary = parts.length > 0 ? parts.join(" · ") : "(空の assistant entry)";
+  } else if (kind === "tool-result") {
+    toolName = first && typeof first.toolName === "string" ? first.toolName : null;
+    isError = first && typeof first.isError === "boolean" ? first.isError : null;
+    const text = content
+      .map((block) => (typeof block.text === "string" ? block.text : ""))
+      .filter((part) => part !== "")
+      .join(" ")
+      .trim();
+    summary = truncate(redactSecrets(text.replace(/\s+/g, " ")), MAX_SUMMARY_CHARS);
+  } else if (kind === "user") {
+    const text = content
+      .map((block) => (typeof block.text === "string" ? block.text : ""))
+      .filter((part) => part !== "")
+      .join(" ")
+      .trim();
+    summary = truncate(redactSecrets(text.replace(/\s+/g, " ")), MAX_SUMMARY_CHARS);
+  } else if (kind === "compaction") {
+    summary = "会話を圧縮した";
+  } else if (kind === "reset") {
+    summary = "履歴をリセットした";
+  } else if (kind === "system") {
+    summary = "システム entry";
+  } else {
+    summary = `(${kindRaw})`;
+  }
+  return { entryId: entry.id, conversationId: entry.conversation_id, timestamp, kind, summary, toolName, isError };
+}
+
+export function tailSession(
+  dbPath: string,
+  conversationId: number,
+  options: { readonly limit?: number; readonly beforeEntryId?: number } = {},
+): { entries: TailEntry[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const limit = Math.min(Math.max(options.limit ?? 40, 1), 200);
+  let db: DatabaseSync;
+  try {
+    db = openReadOnly(dbPath);
+  } catch (error) {
+    warnings.push(`agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`);
+    return { entries: [], warnings };
+  }
+  try {
+    const where = options.beforeEntryId === undefined
+      ? `where conversation_id = ?`
+      : `where conversation_id = ? and id < ?`;
+    const params = options.beforeEntryId === undefined ? [conversationId] : [conversationId, options.beforeEntryId];
+    const rows = db
+      .prepare(`select id, conversation_id, record from entries ${where} order by id desc limit ?`)
+      .all(...params, limit) as unknown as RawEntry[];
+    const entries = rows.map(parseEntry).reverse();
+    return { entries, warnings };
+  } catch (error) {
+    warnings.push(`entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`);
+    return { entries: [], warnings };
+  } finally {
+    db.close();
+  }
+}

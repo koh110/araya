@@ -1,0 +1,72 @@
+# paseo-session-monitor
+
+Paseo のサイドバーに Araya agent session の状態と直近アクション、HOOT の概況を表示する read-only プラグイン。
+
+- **表示内容**
+  - HOOT パネル: 有効/無効・mode・tick 間隔、goal 一覧、承認待ち proposal、run 回数と最終 run、連続失敗回数
+  - セッション一覧: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
+  - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) を redaction 済み・切り詰め済みで表示
+- **データアクセスはすべて read-only**
+  - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
+  - HOOT は `~/.araya/hoot/state.json` を読み取り (この checkout の HOOT は sqlite を使わない設定)
+  - 表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
+
+## 状態判定ルール
+
+| 状態 | 条件 |
+| --- | --- |
+| running | 未 terminal の task (pending / running / completing) がある。task が無くても直近 2 分の活動があれば running |
+| waiting | 未 terminal task が waiting / sleeping のみ |
+| idle | 全 task terminal かつ直近 2 分以内に活動 (ちょうど終わった)、または task 無しで 2〜10 分に活動 |
+| finished | 全 task terminal で最終活動が 10 分以上経過 (または不明) |
+
+閾値は `core/classify.ts` の `DEFAULT_THRESHOLDS` (activeWindowMs=120s, idleWindowMs=600s)。
+agent DB の task status は Araya schema (`pending/running/waiting/sleeping/completing/terminal`) と一致。
+session の「最終活動」は `entries.record` 内の `$.model[0].timestamp` (table column ではなく JSON 内) を使う。
+
+## インストール (実行しないこと — 手順のみ)
+
+このプラグインは git worktree 内の package として開発されている。Paseo daemon の plugin は
+`~/.paseo/plugins/<id>/` に copy されて動くため、有効化には以下の手順が必要
+(**Paseo の再起動を伴うため、実施前に確認を取ること**)。
+
+```bash
+# 1. build (依存解決 + 実行チェック)
+cd /home/koh110/dev/araya/.worktree/session-ui-paseo/packages/paseo-session-monitor
+npm install
+npm test
+npm run typecheck
+
+# 2. plugin 本体を install 先へ copy
+mkdir -p ~/.paseo/plugins/session-monitor
+cp -r /home/koh110/dev/araya/.worktree/session-ui-paseo/packages/paseo-session-monitor/{paseo-plugin.json,package.json,package-lock.json,index.client.tsx,index.server.ts,client,core,server,shared} ~/.paseo/plugins/session-monitor/
+cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
+
+# 3. Paseo daemon を再起動 (手動で。この worktree の作業では実行しない)
+#    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせてこと)
+
+# 4. Paseo UI で sidebar の Activity アイコン (セッションモニター) から開く
+```
+
+- plugin id: `session-monitor` (Paseo `>=0.18.2`)
+- 有効/無効は Paseo の plugin 設定で切り替え。無効時は RPC も UI も登録されない
+- 無効化・削除:
+
+```bash
+paseo plugin disable session-monitor   # 無効化
+paseo plugin uninstall session-monitor # 削除
+```
+
+## 開発
+
+- 実行 checks: `npm test` (node:test + tsx、fixture SQLite を使う) / `npm run typecheck`
+- UI 部分は Paseo 本体に依存するため、単体では build しない。Paseo への copy 後に再起動で反映
+- data layer (`core/`) は UI・transport から独立。fixture DB でテストしており、
+  今後の dashboard 等の UI からそのまま再利用できる
+
+## 既知の制約
+
+- HOOT の goal / proposal 履歴は `state.json` 直読み。schema 変更時は `core/hoot-overview.ts` のテストを直すこと
+- assistant の thinking block は表示しない (長さ・秘密露出の抑止)
+- `tailSession` の summary redaction は pattern-based。Araya 本体の環境変数 secret redactor は
+  plugin 単体では使えないため (環境変数 secret と process 環境の結合)、別層の防御として扱う
