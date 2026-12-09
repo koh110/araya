@@ -5,7 +5,7 @@
 
 import { createHash } from 'node:crypto'
 
-export const HOOT_STATE_VERSION = 6
+export const HOOT_STATE_VERSION = 7
 // v1（goal review・precheck・proposal 以前）の file を読み替えるための migration 用 version
 export const HOOT_STATE_VERSION_PRECHECK = 1
 // v2（inject request 以前）の file を読み替えるための migration 用 version
@@ -16,6 +16,8 @@ export const HOOT_STATE_VERSION_PRE_CONVERSATION_READ = 3
 export const HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE = 4
 // v5（goal の定期巡査 goal.lastPatrolAt と inject request の patrolGoalKey 以前）の migration 用 version
 export const HOOT_STATE_VERSION_PRE_GOAL_PATROL = 5
+// v6（goalPatrolHours・分単位化以前）の file を読み替えるための migration 用 version
+export const HOOT_STATE_VERSION_GOAL_PATROL_HOURS = 6
 
 export const HOOT_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 export const HOOT_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
@@ -104,12 +106,11 @@ export const GOAL_REVIEW_DAYS_MAX = 365
 export const DEFAULT_GOAL_REVIEW_DAYS = 30
 // active goal の定期巡査（patrol）間隔（時間）。0 で巡査なし。patrol は proposal ではなく、
 // 期限ごとの main 会話への check-in inject を作る（外部 state を直接観測する plugin は持たせない）
-export const GOAL_PATROL_HOURS_MIN = 0
-export const GOAL_PATROL_HOURS_MAX = 720
-// goalPatrolHours の刻み。0.5 で 30 分間隔の巡査を許可する
-export const GOAL_PATROL_HOURS_STEP = 0.5
-export const DEFAULT_GOAL_PATROL_HOURS = 1
-// patrol の下限間隔。goalPatrolHours が小さくても goal ごとにこの間隔より高頻度で inject しない
+export const GOAL_PATROL_MINUTES_MIN = 0
+export const GOAL_PATROL_MINUTES_MAX = 43200
+// 既定 60 分。tickMinutes と同じく整数分の設定（GOAL_PATROL_MIN_INTERVAL_MS = 30 分が下限）
+export const DEFAULT_GOAL_PATROL_MINUTES = 60
+// patrol の下限間隔。goalPatrolMinutes が小さくても goal ごとにこの間隔より高頻度で inject しない
 //（刻み 0.5h = 30 分と一致。コード側の歯止めとして残す）
 export const GOAL_PATROL_MIN_INTERVAL_MS = 30 * 60_000
 export const PROPOSAL_TTL_HOURS_MIN = 1
@@ -264,7 +265,7 @@ export type HootSettings = {
   // 新しい goal に自動で入れる review 期限（日）。0 で無期限
   goalReviewDays: number
   // active goal の定期巡査間隔（時間）。0 で巡査なし。mode=active のときだけ巡査 inject を作る
-  goalPatrolHours: number
+  goalPatrolMinutes: number
   proposalTtlHours: number
   maxProposalReminders: number
   // mode=active のとき、dispatch 判断を自動で inject request にするか。既定 false（人間の承認が要る）
@@ -572,7 +573,7 @@ export function defaultSettings(): HootSettings {
     digestHourUtc: DEFAULT_DIGEST_HOUR_UTC,
     resetConversationAfterRuns: DEFAULT_RESET_CONVERSATION_AFTER_RUNS,
     goalReviewDays: DEFAULT_GOAL_REVIEW_DAYS,
-    goalPatrolHours: DEFAULT_GOAL_PATROL_HOURS,
+    goalPatrolMinutes: DEFAULT_GOAL_PATROL_MINUTES,
     proposalTtlHours: DEFAULT_PROPOSAL_TTL_HOURS,
     maxProposalReminders: DEFAULT_MAX_PROPOSAL_REMINDERS,
     autoDispatch: false,
@@ -867,15 +868,15 @@ export function reviewPassed(goal: HootGoal, nowMs: number) {
   return reviewAt !== null && reviewAt <= nowMs
 }
 
-// patrol の間隔（settings.goalPatrolHours から。下限は GOAL_PATROL_MIN_INTERVAL_MS）
+// patrol の間隔（settings.goalPatrolMinutes から。下限は GOAL_PATROL_MIN_INTERVAL_MS）
 export function goalPatrolIntervalMs(settings: HootSettings) {
-  return Math.max(GOAL_PATROL_MIN_INTERVAL_MS, settings.goalPatrolHours * 3_600_000)
+  return Math.max(GOAL_PATROL_MIN_INTERVAL_MS, settings.goalPatrolMinutes * 60_000)
 }
 
-// goal の巡査期限到着かどうか。goalPatrolHours=0 では never。基準時刻は lastPatrolAt → updatedAt →
+// goal の巡査期限到着かどうか。goalPatrolMinutes=0 では never。基準時刻は lastPatrolAt → updatedAt →
 // createdAt の順で最初に解析できるものを使う（一度も patrol していない goal は updatedAt から数える）
 export function goalPatrolDue(goal: HootGoal, settings: HootSettings, nowMs: number) {
-  if (settings.goalPatrolHours === 0) {
+  if (settings.goalPatrolMinutes === 0) {
     return false
   }
 
@@ -945,20 +946,6 @@ function isGoalShape(value: unknown): value is HootGoal {
 
 function isBoundedInt(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
-}
-
-// 刻み step の倍数かどうか（浮動小数の丸め誤差を許容）
-function isBoundedStep(
-  value: unknown,
-  min: number,
-  max: number,
-  step: number,
-) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
-    return false
-  }
-
-  return Math.abs(value / step - Math.round(value / step)) < 1e-9
 }
 
 // v2 までの settings 形（inject 用の 3 field は任意）。無いものは migration で既定を埋める
@@ -1044,16 +1031,28 @@ export function isSettingsShapeV5(value: unknown): value is HootSettingsV5 {
   return typeof (value as Record<string, unknown>).conversationRead === 'boolean'
 }
 
+// version 6 の settings（goalPatrolHours あり、goalPatrolMinutes は無い）。migration 入力に使う
+export function isSettingsShapeV6(value: unknown): value is HootSettingsV6 {
+  if (!isSettingsShapeV5(value)) {
+    return false
+  }
+
+  return isBoundedInt(
+    (value as Record<string, unknown>).goalPatrolHours,
+    0,
+    720,
+  )
+}
+
 export function isSettingsShape(value: unknown): value is HootSettings {
   if (!isSettingsShapeV5(value)) {
     return false
   }
 
-  return isBoundedStep(
-    (value as Record<string, unknown>).goalPatrolHours,
-    GOAL_PATROL_HOURS_MIN,
-    GOAL_PATROL_HOURS_MAX,
-    GOAL_PATROL_HOURS_STEP,
+  return isBoundedInt(
+    (value as Record<string, unknown>).goalPatrolMinutes,
+    GOAL_PATROL_MINUTES_MIN,
+    GOAL_PATROL_MINUTES_MAX,
   )
 }
 
@@ -1271,7 +1270,7 @@ export type HootSettingsV2 = Omit<
   | 'maxInjectsPerDay'
   | 'injectCooldownMinutes'
   | 'conversationRead'
-  | 'goalPatrolHours'
+  | 'goalPatrolMinutes'
 >
 
 export type HootStateV2 = {
@@ -1284,7 +1283,7 @@ export type HootStateV2 = {
 }
 
 // version 3（inject request あり、conversationRead と run の conversationReads が無い）
-export type HootSettingsV3 = Omit<HootSettings, 'conversationRead' | 'goalPatrolHours'>
+export type HootSettingsV3 = Omit<HootSettings, 'conversationRead' | 'goalPatrolMinutes'>
 
 export type HootStateV3 = {
   version: number
@@ -1302,7 +1301,7 @@ export type HootInjectRequestV4 = Omit<HootInjectRequest, 'deliveredEvidenceKey'
 
 export type HootStateV4 = {
   version: number
-  settings: Omit<HootSettings, 'goalPatrolHours'>
+  settings: Omit<HootSettings, 'goalPatrolMinutes'>
   goals: HootGoalV5[]
   loop: HootLoopStateV4
   runs: HootRun[]
@@ -1312,7 +1311,7 @@ export type HootStateV4 = {
 
 // version 5（goal patrol 以前）。v6 migration の入力
 export type HootInjectRequestV5 = Omit<HootInjectRequest, 'patrolGoalKey'>
-export type HootSettingsV5 = Omit<HootSettings, 'goalPatrolHours'>
+export type HootSettingsV5 = Omit<HootSettings, 'goalPatrolMinutes'>
 
 export type HootStateV5 = {
   version: number
@@ -1323,6 +1322,13 @@ export type HootStateV5 = {
   proposals: HootProposal[]
   injectRequests: HootInjectRequestV5[]
 }
+
+// version 6（goalPatrolHours の時代。分単位化以前）。v7 migration の入力
+export type HootSettingsV6 = Omit<HootSettings, 'goalPatrolMinutes'> & {
+  goalPatrolHours: number
+}
+
+export type HootStateV6 = Omit<HootState, 'settings'> & { settings: HootSettingsV6 }
 
 export function isHootStateShapeV1(value: unknown): value is HootStateV1 {
   if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_PRECHECK) {
@@ -1529,6 +1535,23 @@ export function isHootStateShapeV5(value: unknown): value is HootStateV5 {
   }
 
   return isInjectRequestsShape(value.injectRequests, isInjectShapeV5)
+}
+
+// version 6 の file（version 6 + goalPatrolHours settings）。migration 入力に使う
+export function isHootStateShapeV6(value: unknown): value is HootStateV6 {
+  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_GOAL_PATROL_HOURS) {
+    return false
+  }
+
+  if (!isStateBodyShape(value, isSettingsShapeV6, isRunShape, isGoalShape)) {
+    return false
+  }
+
+  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+    return false
+  }
+
+  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
 }
 
 export function isHootStateShape(value: unknown): value is HootState {

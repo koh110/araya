@@ -4,7 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { createHootLoop, type HootInjectInput, type HootTickOutcome } from './tick.ts'
+import {
+  HOOT_LOOP_SLEEP_MAX_MS,
+  createHootLoop,
+  nextWakeDelayMs,
+  type HootInjectInput,
+  type HootTickOutcome,
+} from './tick.ts'
 import {
   readHootState,
   finishHootInject,
@@ -1980,13 +1986,13 @@ function patrolInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootIn
 }
 
 test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限が来た active goal の request を 1 件 queue する（autoDispatch の制約を受けない）', async () => {
-  // updatedAt（2026-11-12T09:00Z）は既定 goalPatrolHours=1 時間を超えて経過しているので due
+  // updatedAt（2026-11-12T09:00Z）は既定 goalPatrolMinutes=60 分を超えて経過しているので due
   const dueGoal = goalFixture('araya-quality', { updatedAt: '2026-11-12T09:00:00.000Z' })
 
   const fixtures: { root: string }[] = []
 
   try {
-    // enabled=false / mode=dry_run / goalPatrolHours=0 は disabled
+    // enabled=false / mode=dry_run / goalPatrolMinutes=0 は disabled
     const off = await makeHootLoopFixture({
       settings: { enabled: false, mode: 'active' },
       goals: [dueGoal],
@@ -2004,14 +2010,14 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
     assert.deepEqual((await dry.readState()).injectRequests, [])
 
     const zero = await makeHootLoopFixture({
-      settings: { enabled: true, mode: 'active', goalPatrolHours: 0 },
+      settings: { enabled: true, mode: 'active', goalPatrolMinutes: 0 },
       goals: [dueGoal],
     })
     fixtures.push(zero)
     assert.equal((await zero.loop.patrolOnce()).kind, 'disabled')
     assert.deepEqual((await zero.readState()).injectRequests, [])
 
-    // 期限が来ていない goal は nothing（fixture の now は 2026-11-19T09:00Z。updatedAt を 30 分前にして既定 goalPatrolHours=1 時間に届かせない）
+    // 期限が来ていない goal は nothing（fixture の now は 2026-11-19T09:00Z。updatedAt を 30 分前にして既定 goalPatrolMinutes=60 分に届かせない）
     const notDue = await makeHootLoopFixture({
       settings: { enabled: true, mode: 'active' },
       goals: [goalFixture('araya-quality', { updatedAt: '2026-11-19T08:30:00.000Z' })],
@@ -2133,6 +2139,180 @@ test('hoot tick: patrol 対象の goal が state から消えた request は hoo
     assert.equal(state.injectRequests[0]?.status, 'pending')
     assert.match(state.injectRequests[0]?.lastError ?? '', /hoot_goal_missing/u)
     assert.deepEqual(state.goals, [])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot tick: nextWakeDelayMs は disabled で idle 上限を返す', () => {
+  const state = defaultState()
+  state.settings.enabled = false
+  state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
+
+  assert.equal(
+    nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()),
+    HOOT_LOOP_SLEEP_MAX_MS,
+  )
+})
+
+test('hoot tick: nextWakeDelayMs は delivery 可能な pending inject があれば 0', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
+  state.injectRequests = [
+    {
+      ...pendingInjectFixture(),
+      status: 'pending',
+      attempts: 0,
+    },
+  ]
+
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
+})
+
+test('hoot tick: nextWakeDelayMs は lastOccurrenceAt が無ければ 0（初回 occurrence 即実行）', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.loop.lastOccurrenceAt = null
+
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime()), 0)
+})
+
+test('hoot tick: nextWakeDelayMs は tick occurrence 期限までを返し、期限超過は 0', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.loop.lastOccurrenceAt = '2026-11-19T08:00:00.000Z'
+
+  // tickMinutes=60 → 次 occurrence は 09:00。now=08:50 なら 10 分
+  assert.equal(
+    nextWakeDelayMs(state, new Date('2026-11-19T08:50:00.000Z').getTime()),
+    10 * 60_000,
+  )
+  // now=09:05 は期限超過 → 0（catch-up 発火を妨げない）
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
+})
+
+test('hoot tick: nextWakeDelayMs は goal 巡査期限と tick 期限の早い側を返す', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.settings.mode = 'active'
+  state.settings.goalPatrolMinutes = 60
+  state.loop.lastOccurrenceAt = '2026-11-19T08:00:00.000Z'
+  state.goals = [
+    goalFixture('goal-a', { updatedAt: '2026-11-19T08:40:00.000Z' }), // 巡査期限 09:40 → 50 分後
+    goalFixture('goal-b', { updatedAt: '2026-11-19T08:10:00.000Z' }), // 巡査期限 09:10 → 10 分後
+  ]
+
+  // tick 期限 09:00（10 分）と goal-b 巡査期限 09:10（10 分）の早期側
+  const delay = nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime())
+  assert.equal(delay, 0)
+})
+
+test('hoot tick: nextWakeDelayMs は同一 goal の巡査 pending があるときその goal を期限計算から外す', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.settings.mode = 'active'
+  state.settings.goalPatrolMinutes = 60
+  state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
+  state.goals = [goalFixture('goal-a', { updatedAt: '2026-11-19T08:00:00.000Z' })]
+  // attempts が MAX の pending は deliverable ではない（delivery retry 済みで stuck）。
+  // patrolOnce 側も already_pending で skip するので、wake 期限は tick occurrence のみ
+  state.injectRequests = [
+    {
+      ...pendingInjectFixture(),
+      status: 'pending',
+      attempts: MAX_INJECT_ATTEMPTS,
+      patrolGoalKey: 'goal-a',
+    },
+  ]
+
+  assert.equal(
+    nextWakeDelayMs(state, new Date('2026-11-19T09:30:00.000Z').getTime()),
+    30 * 60_000,
+  )
+})
+
+test('hoot tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を次の期限にする', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.settings.mode = 'active'
+  state.settings.goalPatrolMinutes = 60
+  state.settings.injectCooldownMinutes = 30
+  state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
+  state.goals = [goalFixture('goal-a', { updatedAt: '2026-11-19T07:00:00.000Z' })]
+  // 直近の inject が 10 分前に完了 → cooldown は 20 分後まで。巡査期限（08:00 起算）より早い
+  state.injectRequests = [
+    {
+      ...pendingInjectFixture(),
+      status: 'injected',
+      attempts: 1,
+      createdAt: '2026-11-19T08:50:00.000Z',
+      injectedAt: '2026-11-19T08:50:00.000Z',
+    },
+  ]
+
+  assert.equal(
+    nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime()),
+    20 * 60_000,
+  )
+})
+
+test('hoot tick: nextWakeDelayMs は review 期限切れの active goal があると 0（pause を即処理）', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
+  state.goals = [
+    goalFixture('goal-a', { reviewAt: '2026-11-19T08:00:00.000Z' }),
+    goalFixture('goal-b', { reviewAt: '2026-12-19T00:00:00.000Z' }),
+  ]
+
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
+})
+
+test('hoot tick: run() は watch 有効時に idle 上限まで寝、stop() で即終了する', async () => {
+  const fixture = await makeHootLoopFixture({ settings: { enabled: false } })
+
+  try {
+    const started = fixture.loop.run()
+    // sleep 上限を短くしても deadline 計算は HOOT_LOOP_SLEEP_MAX_MS のまま。wake で interrupt され
+    // loop が再評価を繰り返しても、何も実行されなければ decide は呼ばれない
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50)
+    })
+    fixture.loop.wake()
+    fixture.loop.stop()
+    await started
+    assert.equal(fixture.decideInputs.length, 0)
+    assert.equal(fixture.injectInputs.length, 0)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot tick: state.json の外部変更で sleep が interrupt され次の poll を実行する', async () => {
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: false },
+    env: {},
+  })
+
+  try {
+    const started = fixture.loop.run()
+    // idle（enabled=false）state で run 開始 → 1 回目は即 idle sleep に入る
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50)
+    })
+
+    // 外部（CLI 等）が state.json を書き換えると directory watch が wake する。wake 後も
+    // enabled=false のままなら何もしないので、結果は実行なしで stop できることだけ確認する
+    const state = await fixture.readState()
+    await writeHootState(fixture.dataDir, {
+      ...state,
+      settings: { ...state.settings, goalPatrolMinutes: 45 },
+    })
+    fixture.loop.wake()
+    fixture.loop.stop()
+    await started
+    assert.equal(fixture.decideInputs.length, 0)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

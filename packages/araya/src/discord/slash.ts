@@ -95,7 +95,7 @@ const SETTINGS_SET_OPTIONS: SlashOption[] = [
   stringOption('digest-hour-utc', 'digest を送る UTC 時（0-23）、出さないなら none'),
   integerOption('reset-conversation-after-runs', 'この回数 run を重ねた会話 session を作り直す'),
   integerOption('goal-review-days', '新しい goal の review 期限（日）'),
-  integerOption('goal-patrol-hours', 'active goal の定期巡査間隔（時間。0 で巡査なし）'),
+  integerOption('goal-patrol-minutes', 'active goal の定期巡査間隔（分。0 で巡査なし、30 で 30 分間隔）'),
   integerOption('proposal-ttl-hours', 'open proposal の期限（時間）'),
   integerOption('max-proposal-reminders', 'open proposal の再提醒の上限（回）'),
   booleanOption('auto-dispatch', 'mode=active のとき dispatch を自動 inject する'),

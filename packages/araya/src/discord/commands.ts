@@ -119,7 +119,7 @@ const HOOT_SETTINGS_FLAGS = [
   'digest-hour-utc',
   'reset-conversation-after-runs',
   'goal-review-days',
-  'goal-patrol-hours',
+  'goal-patrol-minutes',
   'proposal-ttl-hours',
   'max-proposal-reminders',
   'auto-dispatch',
