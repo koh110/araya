@@ -11,6 +11,8 @@ import {
   DEFAULT_NOTIFY_DECISIONS,
   DIGEST_HOUR_UTC_MAX,
   DIGEST_HOUR_UTC_MIN,
+  GOAL_PATROL_DAYS_MAX,
+  GOAL_PATROL_DAYS_MIN,
   GOAL_REVIEW_DAYS_MAX,
   GOAL_REVIEW_DAYS_MIN,
   HOOT_DECISIONS,
@@ -19,6 +21,7 @@ import {
   HOOT_STATE_VERSION_PRECHECK,
   GITHUB_SCOPE_PATTERN,
   HOOT_STATE_VERSION_PRE_CONVERSATION_READ,
+  HOOT_STATE_VERSION_PRE_GOAL_PATROL,
   HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
   INJECTABLE_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
@@ -45,6 +48,7 @@ import {
   TICK_MINUTES_MIN,
   WATCHDOG_HOURS_MAX,
   WATCHDOG_HOURS_MIN,
+  goalPatrolKeyOf,
   hootError,
   injectKeyOf,
   isHootStateShape,
@@ -52,6 +56,7 @@ import {
   isHootStateShapeV2,
   isHootStateShapeV3,
   isHootStateShapeV4,
+  isHootStateShapeV5,
   isObservationsShape,
   isOccurrenceKey,
   isSettingsShape,
@@ -76,6 +81,7 @@ import {
   type HootStateV2,
   type HootStateV3,
   type HootStateV4,
+  type HootStateV5,
   defaultSettings,
   defaultState,
   isoUtc,
@@ -125,24 +131,31 @@ export async function readHootState(dataDir: string): Promise<HootState> {
     return value
   }
 
-  // version 4 の file は読み取り時に v5 へ寄せる（書かない）。次の updateHootState で v5 で保存される
+  // version 5 の file は読み取り時に v6 へ寄せる（書かない）。次の updateHootState で v6 で保存される
+  if (isHootStateShapeV5(value)) {
+    return migrateStateV5(value)
+  }
+
+  // version 4 の file は v5 を経由して v6 へ寄せる（書かない）。次の updateHootState で v6 で保存される
   if (isHootStateShapeV4(value)) {
-    return migrateStateV4(value)
+    return migrateStateV5(migrateStateV4(value))
   }
 
-  // version 3 の file は v4 を経由して v5 に寄せる（書かない）。次の updateHootState で v5 で保存される
+  // version 3 の file は v4・v5 を経由して v6 に寄せる（書かない）。次の updateHootState で v6 で保存される
   if (isHootStateShapeV3(value)) {
-    return migrateStateV4(migrateStateV3(value))
+    return migrateStateV5(migrateStateV4(migrateStateV3(value)))
   }
 
-  // version 2 の file は v3・v4 を経由して v5 に寄せる
+  // version 2 の file は v3・v4・v5 を経由して v6 に寄せる
   if (isHootStateShapeV2(value)) {
-    return migrateStateV4(migrateStateV3(migrateStateV2(value)))
+    return migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))
   }
 
-  // version 1 は v2・v3・v4 を経由して v5 に寄せる
+  // version 1 は v2・v3・v4・v5 を経由して v6 に寄せる
   if (isHootStateShapeV1(value) && isSettingsShapeV1(value.settings)) {
-    return migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now()))))
+    return migrateStateV5(
+      migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
+    )
   }
 
   throw hootError('hoot_state_invalid', `${filePath} が HOOT state の形ではありません`)
@@ -175,7 +188,7 @@ function migrateStateV3(state: HootStateV3): HootStateV4 {
 // version 4 -> 5。observation snapshot の list と inject の evidence key を埋める。
 // 無い field は empty / null で埋めるが、値が壊れている field（observations に array 以外や
 // 形が合わない snapshot が入っている file など）は migration で直さず hoot_state_invalid にする
-function migrateStateV4(state: HootStateV4): HootState {
+function migrateStateV4(state: HootStateV4): HootStateV5 {
   const rawLoop = state.loop as unknown as Record<string, unknown>
   // まだ無い file は empty。入っている file は形の検査を通るものだけ使う
   const observations = rawLoop.observations === undefined ? [] : rawLoop.observations
@@ -209,6 +222,26 @@ function migrateStateV4(state: HootStateV4): HootState {
         ...request,
         deliveredEvidenceKey: typeof evidenceKey === 'string' ? evidenceKey : null,
       }
+    }),
+  } satisfies HootStateV5
+}
+
+// version 5 -> 6。goal の定期巡査（goal.lastPatrolAt）と inject request の patrolGoalKey を追加する。
+// 既存の request は proposal 経由なので patrolGoalKey は null。一度も巡査していない goal の
+// lastPatrolAt は null のまま（巡査の基準は updatedAt から数えるため、migration 時点で時刻を埋めない）
+function migrateStateV5(state: HootStateV5): HootState {
+  return {
+    ...state,
+    version: HOOT_STATE_VERSION,
+    settings: {
+      ...state.settings,
+      goalPatrolDays: defaultSettings().goalPatrolDays,
+    },
+    goals: state.goals.map((goal) => {
+      return { ...goal, lastPatrolAt: null }
+    }),
+    injectRequests: state.injectRequests.map((request) => {
+      return { ...request, patrolGoalKey: null }
     }),
   }
 }
@@ -281,7 +314,7 @@ function migrateStateV1(state: HootStateV1, nowMs: number): HootStateV2 {
 // v1 の loop.lastRunAt と goal.updatedAt の新しい方 + goalReviewDays。どちらも読めなければ read 時点の now
 function migratedReviewAt(
   state: HootStateV1,
-  goal: Omit<HootGoal, 'reviewAt'>,
+  goal: Omit<HootGoal, 'reviewAt' | 'lastPatrolAt'>,
   defaultDays: number,
   nowMs: number,
 ) {
@@ -459,6 +492,16 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
     next.goalReviewDays = patch.goalReviewDays
   }
 
+  if (patch.goalPatrolDays !== undefined) {
+    assertBoundedInt(
+      patch.goalPatrolDays,
+      GOAL_PATROL_DAYS_MIN,
+      GOAL_PATROL_DAYS_MAX,
+      'goalPatrolDays',
+    )
+    next.goalPatrolDays = patch.goalPatrolDays
+  }
+
   if (patch.proposalTtlHours !== undefined) {
     assertBoundedInt(
       patch.proposalTtlHours,
@@ -557,7 +600,12 @@ export async function setGoal(
 
     if (existingIndex >= 0) {
       const previous = state.goals[existingIndex]
-      state.goals[existingIndex] = { ...goal, createdAt: previous?.createdAt ?? goal.createdAt }
+      // 編集で巡査の基準時刻をリセットしない（lastPatrolAt / createdAt は既存の値を守る）
+      state.goals[existingIndex] = {
+        ...goal,
+        createdAt: previous?.createdAt ?? goal.createdAt,
+        lastPatrolAt: previous?.lastPatrolAt ?? goal.lastPatrolAt,
+      }
 
       return { goal: state.goals[existingIndex] as HootGoal, created: false }
     }
@@ -924,7 +972,13 @@ export async function resolveProposal(dataDir: string, key: string, nowMs = Date
 // ここに tool は無い。pending を作るのは承認（人間の CLI か mode=active + autoDispatch）で、
 // 実行（main 会話への submit）は bot process だけが行う
 
-export type HootInjectSkip = 'cooldown' | 'daily_limit' | 'auto_dispatch_off' | 'already_pending'
+export type HootInjectSkip =
+  | 'cooldown'
+  | 'daily_limit'
+  | 'auto_dispatch_off'
+  | 'already_pending'
+  // patrol 対象の goal が active でない（paused / retired）
+  | 'goal_not_active'
 
 export type HootInjectEnqueue = {
   request: HootInjectRequest | null
@@ -1038,6 +1092,8 @@ export async function enqueueHootInject(
       key: injectKeyOf(proposal.key, sameProposal.length + 1),
       proposalKey: proposal.key,
       goalKeys: [...proposal.goalKeys],
+      // proposal 経由の inject は patrol ではない
+      patrolGoalKey: null,
       decision: proposal.decision,
       authorizedBy: input.authorizedBy,
       authorizedAt: nowIso,
@@ -1063,6 +1119,130 @@ export async function enqueueHootInject(
 
     return { request, skipped: null }
   })
+}
+
+// goal の定期巡査（patrol）の inject request を作る。proposal を経由しないので autoDispatch /
+// proposal の decision / INJECTABLE_DECISIONS の制約はここでは検査しない。ただし mode=dry_run では
+// 一切 request を作らない（patrol も autoDispatch の対象にしない：tick 側で settings.enabled / mode の
+// gate を通る）。同じ goal の pending request があれば重ねない。cooldown / maxInjectsPerDay は
+// proposal 経由と同じ枠を共有する（1 UTC 日の inject 量を人間の承認と巡査で取り分ける）
+export async function enqueueGoalPatrolInject(
+  dataDir: string,
+  goalKey: string,
+  nowMs: number,
+): Promise<HootInjectEnqueue> {
+  return await updateHootState(dataDir, (state): HootInjectEnqueue => {
+    if (state.settings.mode !== 'active') {
+      throw hootError(
+        'hoot_mode_dry_run',
+        'mode が dry_run の間は main 会話への inject を作りません（araya hoot settings set --mode active / Discord の /hoot settings set mode:active）',
+      )
+    }
+
+    const goal = state.goals.find((entry) => {
+      return entry.key === goalKey.trim()
+    })
+
+    if (goal === undefined) {
+      throw hootError('hoot_goal_not_found', `goal key ${goalKey} がありません`)
+    }
+
+    if (goal.status !== 'active') {
+      return { request: null, skipped: 'goal_not_active' }
+    }
+
+    const sameGoal = state.injectRequests.filter((entry) => {
+      return entry.patrolGoalKey === goal.key
+    })
+
+    // 同じ goal への巡査が未完了のうちに重ねない（前回の巡査が pending のまま次回期限が来ない）
+    if (
+      sameGoal.some((entry) => {
+        return entry.status === 'pending'
+      })
+    ) {
+      return { request: null, skipped: 'already_pending' }
+    }
+
+    const nowIso = isoUtc(nowMs)
+    const cooldownMinutes = state.settings.injectCooldownMinutes
+
+    if (cooldownMinutes > 0) {
+      const createdAts = state.injectRequests
+        .map((entry) => {
+          return parseIso(entry.createdAt)
+        })
+        .filter((entry) => {
+          return entry !== null
+        })
+
+      if (createdAts.length > 0) {
+        const lastAt = Math.max(...createdAts)
+
+        if (lastAt + cooldownMinutes * 60_000 > nowMs) {
+          return { request: null, skipped: 'cooldown' }
+        }
+      }
+    }
+
+    const day = utcDayKey(nowMs)
+    const todayCount = state.injectRequests.filter((entry) => {
+      const createdAt = parseIso(entry.createdAt)
+
+      return createdAt !== null && utcDayKey(createdAt) === day
+    }).length
+
+    if (todayCount >= state.settings.maxInjectsPerDay) {
+      return { request: null, skipped: 'daily_limit' }
+    }
+
+    // patrol request は proposal を持たない（proposalKey は empty）。patrolGoalKey が対象 goal
+    const index = sameGoal.length + 1
+    const request: HootInjectRequest = {
+      key: goalPatrolKeyOf(goal.key, index),
+      proposalKey: '',
+      patrolGoalKey: goal.key,
+      goalKeys: [goal.key],
+      decision: 'noop',
+      // 巡査は人間の review 期限と違って判断 run の提案ではなく schedule 由来。mode=active が
+      // 承認したことになる（authorizedBy の既存の値だけで表す）
+      authorizedBy: 'mode_active',
+      authorizedAt: nowIso,
+      status: 'pending',
+      requestId: goalPatrolKeyOf(goal.key, index),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      attempts: 0,
+      injectedAt: null,
+      lastError: null,
+      // delivery 前なので evidence はまだ未取得
+      deliveredEvidenceKey: null,
+    }
+    state.injectRequests.push(request)
+
+    if (state.injectRequests.length > MAX_INJECTS_KEPT) {
+      // pending を残して terminal（injected / failed）を古い順に落とす
+      const dropIndex = state.injectRequests.findIndex((entry) => {
+        return entry.status !== 'pending'
+      })
+      state.injectRequests.splice(dropIndex < 0 ? 0 : dropIndex, 1)
+    }
+
+    return { request, skipped: null }
+  })
+}
+
+// patrol request の delivery 成功時に goal.lastPatrolAt を更新する（finishHootInject の
+// patrol 分岐から呼ぶ）。goal が無ければ黙って no-op（purge 済みの goal の request が残ることがある）。
+// 失敗した delivery では更新しない（再 attempt が成功したときが基準時刻になる）
+function markGoalPatrolDelivered(state: HootState, goalKey: string, nowIso: string) {
+  const goal = state.goals.find((entry) => {
+    return entry.key === goalKey
+  })
+
+  if (goal !== undefined) {
+    goal.lastPatrolAt = nowIso
+  }
 }
 
 // pending を 1 件取り出して attempts を 1 増やす。取り出しと実行の間に crash しても
@@ -1125,6 +1305,11 @@ export async function finishHootInject(
       // delivery の時点で届いていた最新の観測 occurrence を記録する。以後の snapshot と比較して
       // delivery 後の effect を evidence にする（観測がまだ無い request は null のまま「未取得」）
       request.deliveredEvidenceKey = deliveredEvidenceKeyOf(state, input.nowMs)
+
+      // patrol request は goal の巡査基準時刻を進める（delivery が届いたときに「巡査済み」となる）
+      if (request.patrolGoalKey !== null) {
+        markGoalPatrolDelivered(state, request.patrolGoalKey, nowIso)
+      }
 
       // 同じ key に open があっても closed（resolved / expired）しか無い場合は何もしない。
       // 人間が `hoot dispatch` で同じ案件を承認し直すと新しい open proposal としてやり直せる

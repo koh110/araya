@@ -983,6 +983,7 @@ test('hoot cli: status に open proposals・conversationRuns・lastModelRunAt・
           createdAt: '2026-11-01T00:00:00.000Z',
           updatedAt: '2026-11-19T08:00:00.000Z',
           reviewAt: '2026-12-19T00:00:00.000Z',
+          lastPatrolAt: null,
         },
       ],
       loop: {
@@ -1477,6 +1478,7 @@ const EVIDENCE_GOAL: HootGoal = {
   createdAt: '2026-11-19T00:00:00.000Z',
   updatedAt: '2026-11-19T00:00:00.000Z',
   reviewAt: null,
+  lastPatrolAt: null,
 }
 
 function cliSnapshotFixture(
@@ -1518,6 +1520,7 @@ function cliInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootInjec
     injectedAt: '2026-11-19T08:55:00.000Z',
     lastError: null,
     deliveredEvidenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+    patrolGoalKey: null,
     ...overrides,
   }
 }
