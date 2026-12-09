@@ -1306,21 +1306,49 @@ export function createProvider() {
           return
         }
 
+        const visibleCommand = `/${prompt.input.type === 'command' ? prompt.input.name : ''}${
+          prompt.input.type === 'command' && prompt.input.arguments !== ''
+            ? ` ${prompt.input.arguments}`
+            : ''
+        }`
+
+        // parser reject は使い方の案内でありシステムエラーではない。host は prompt_result
+        // failed に [System Error] を付与するため、案内は completed + assistant_message の
+        // 通常メッセージとして描画し、bridge の実行失敗だけを failed に残す
+        let control
         try {
-          const control = parseControlCommand(
+          control = parseControlCommand(
             prompt.input.type === 'command' ? prompt.input.name : '',
             prompt.input.type === 'command' ? prompt.input.arguments : '',
             prompt.clientMessageId,
           )
+        } catch (error) {
+          const guidance = error instanceof BridgeError ? error.message : 'control_failed'
+          emitTimelineItem(session, {
+            type: 'user_message',
+            id: `paseo:control:${prompt.clientMessageId}:user`,
+            text: visibleCommand,
+            clientMessageId: prompt.clientMessageId,
+          })
+          emitTimelineItem(session, {
+            type: 'assistant_message',
+            id: `paseo:control:${prompt.clientMessageId}:guidance`,
+            text: guidance,
+          })
+          emit({
+            type: 'session.prompt_result',
+            sessionId: session.sessionId,
+            clientMessageId: prompt.clientMessageId,
+            result: { type: 'completed' },
+          })
+          return
+        }
+
+        try {
           const result = readBridgeResult(
             await requestBridge(session.socketPath, control, session.controller.signal),
           )
           if (typeof result.text !== 'string') throw new BridgeError('control_response_invalid')
-          const visibleCommand = `/${prompt.input.type === 'command' ? prompt.input.name : ''}${
-            prompt.input.type === 'command' && prompt.input.arguments !== ''
-              ? ` ${prompt.input.arguments}`
-              : ''
-          }`
           emitTimelineItem(session, {
             type: 'user_message',
             id: `paseo:control:${prompt.clientMessageId}:user`,

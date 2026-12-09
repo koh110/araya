@@ -1518,14 +1518,23 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'araya', arguments: 'model --model' },
       },
     })
-    const modelArgFailure = await stream.waitFor((event) => {
+    // parser reject（引数形式不正）は [System Error] ではなく通常メッセージで使い方を案内する
+    await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-model-control-message-2' &&
-        event.result.type === 'failed'
+        event.result.type === 'completed'
       )
     })
-    assert.equal(modelArgFailure.result.error.code, 'control_arguments_invalid')
+    const modelArgGuidance = stream.events.find((event) => {
+      return (
+        event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-model-control-message-2:guidance'
+      )
+    })
+    assert.ok(modelArgGuidance, 'parser reject renders usage as a normal assistant message')
+    assert.equal(modelArgGuidance.item.type, 'assistant_message')
+    assert.match(modelArgGuidance.item.text, /model の指定が不正/u)
 
     // bare id（provider 無し）は parser で拒否され、使い方の message を添える。Bridge には届かない
     const controlCallsBeforeBareId = bridge.requests.filter(
@@ -1540,15 +1549,22 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'araya', arguments: 'model bare-model' },
       },
     })
-    const bareIdFailure = await stream.waitFor((event) => {
+    await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-model-control-bare-id' &&
-        event.result.type === 'failed'
+        event.result.type === 'completed'
       )
     })
-    assert.equal(bareIdFailure.result.error.code, 'control_arguments_invalid')
-    assert.match(bareIdFailure.result.error.message, /\/araya model <provider>\/<model id>/u)
+    const bareIdGuidance = stream.events.find((event) => {
+      return (
+        event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-model-control-bare-id:guidance'
+      )
+    })
+    assert.ok(bareIdGuidance, 'bare model id renders usage as a normal assistant message')
+    assert.equal(bareIdGuidance.item.type, 'assistant_message')
+    assert.match(bareIdGuidance.item.text, /\/araya model <provider>\/<model id>/u)
     assert.equal(
       bridge.requests.filter((request) => request.op === 'control.execute').length,
       controlCallsBeforeBareId,
@@ -1565,23 +1581,30 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'araya', arguments: 'totally-unknown' },
       },
     })
-    const invalidControl = await stream.waitFor((event) => {
+    await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-invalid-control-message' &&
-        event.result.type === 'failed'
+        event.result.type === 'completed'
       )
     })
-    assert.equal(invalidControl.result.error.code, 'control_command_invalid')
-    // code だけでなく使い方の message を表出する（host は message を表示する）
-    assert.match(invalidControl.result.error.message, /araya の使い方/u)
+    const invalidControlGuidance = stream.events.find((event) => {
+      return (
+        event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-invalid-control-message:guidance'
+      )
+    })
+    assert.ok(invalidControlGuidance, 'invalid command renders usage as a normal assistant message')
+    assert.equal(invalidControlGuidance.item.type, 'assistant_message')
+    // 使い方の message を通常メッセージとして表出する（host は [System Error] を付けない）
+    assert.match(invalidControlGuidance.item.text, /araya の使い方/u)
     assert.equal(
       bridge.requests.filter((request) => request.op === 'control.execute').length,
       controlCallsBeforeInvalid,
     )
 
-    // bare /hoot と group だけの場合も code ではなく使い方の message を表出する。
-    // parser で reject するため bridge には届かない
+    // bare /hoot と group だけの場合も [System Error] ではなく通常メッセージで使い方の
+    // message を表出する。parser で reject するため bridge には届かない
     const controlCallsBeforeBareHoot = bridge.requests.filter(
       (request) => request.op === 'control.execute',
     ).length
@@ -1594,15 +1617,22 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'hoot', arguments: '' },
       },
     })
-    const bareHootFailure = await stream.waitFor((event) => {
+    await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-bare-hoot-message' &&
-        event.result.type === 'failed'
+        event.result.type === 'completed'
       )
     })
-    assert.equal(bareHootFailure.result.error.code, 'control_command_invalid')
-    assert.match(bareHootFailure.result.error.message, /hoot の使い方: status/u)
+    const bareHootGuidance = stream.events.find((event) => {
+      return (
+        event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-bare-hoot-message:guidance'
+      )
+    })
+    assert.ok(bareHootGuidance, 'bare /hoot renders usage as a normal assistant message')
+    assert.equal(bareHootGuidance.item.type, 'assistant_message')
+    assert.match(bareHootGuidance.item.text, /hoot の使い方: status/u)
 
     await connection.send({
       type: 'session.prompt',
@@ -1613,15 +1643,22 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'hoot', arguments: 'goal' },
       },
     })
-    const hootGroupFailure = await stream.waitFor((event) => {
+    await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-hoot-group-message' &&
-        event.result.type === 'failed'
+        event.result.type === 'completed'
       )
     })
-    assert.equal(hootGroupFailure.result.error.code, 'control_command_invalid')
-    assert.match(hootGroupFailure.result.error.message, /hoot の使い方: status/u)
+    const hootGroupGuidance = stream.events.find((event) => {
+      return (
+        event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-hoot-group-message:guidance'
+      )
+    })
+    assert.ok(hootGroupGuidance, 'hoot group-only renders usage as a normal assistant message')
+    assert.equal(hootGroupGuidance.item.type, 'assistant_message')
+    assert.match(hootGroupGuidance.item.text, /hoot の使い方: status/u)
     assert.equal(
       bridge.requests.filter((request) => request.op === 'control.execute').length,
       controlCallsBeforeBareHoot,
