@@ -6,50 +6,14 @@
  * 存在しないため、state.json を正とする。読み取り専用で開き、書かない。
  */
 import { readFileSync, existsSync } from "node:fs";
+import type {
+  HootGoalSummary,
+  HootInjectSummary,
+  HootOverview,
+  HootProposalSummary,
+} from "../../shared/core/types.ts";
 
-export interface HootGoalSummary {
-  readonly key: string;
-  readonly status: string;
-  readonly objective: string;
-  readonly updatedAt: string | null;
-}
-
-export interface HootProposalSummary {
-  readonly key: string;
-  readonly decision: string;
-  readonly goalKeys: string[];
-  readonly status: string;
-  readonly createdAt: string | null;
-  readonly expiresAt: string | null;
-}
-
-export interface HootInjectSummary {
-  readonly key: string;
-  readonly status: string;
-  readonly decision: string;
-  readonly injectedAt: string | null;
-}
-
-export interface HootOverview {
-  readonly statePath: string;
-  readonly available: boolean;
-  readonly settings: {
-    readonly enabled: boolean | null;
-    readonly mode: string | null;
-    readonly tickMinutes: number | null;
-    readonly maxRunsPerDay: number | null;
-  };
-  readonly loop: {
-    readonly consecutiveFailures: number | null;
-    readonly failureCooldownUntil: number | null;
-    readonly observationCount: number;
-  };
-  readonly goals: HootGoalSummary[];
-  readonly pendingProposals: HootProposalSummary[];
-  readonly recentRuns: { readonly count: number; readonly lastRunAt: string | null };
-  readonly injectRequests: HootInjectSummary[];
-  readonly warnings: string[];
-}
+export type { HootGoalSummary, HootInjectSummary, HootOverview, HootProposalSummary };
 
 const MAX_TEXT = 160;
 

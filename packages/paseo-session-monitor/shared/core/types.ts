@@ -1,0 +1,88 @@
+/**
+ * client / shared / server から共有する型のみのモジュール。
+ *
+ * Paseo の plugin build は shared bundle に node 組み込みモジュール
+ * (node:sqlite / node:fs 等) を含められないため、実装
+ * (server/core/agent-db.ts・server/core/hoot-overview.ts) が返すデータを
+ * ここに切り出してある。実行時 import は禁止。
+ */
+import type { SessionState } from "./classify.ts";
+
+export interface SessionSummary {
+  readonly conversationId: number;
+  readonly role: "main" | "child";
+  /** child session の名前 (reporter task の input.name)。main は null。 */
+  readonly name: string | null;
+  /** child session の親 (main) conversation id。main は null。 */
+  readonly parentConversationId: number | null;
+  readonly state: SessionState;
+  /** 最終 entry の書き込み時刻 (epoch ms)。entry が無ければ null。 */
+  readonly lastActivityAt: number | null;
+  readonly activeTaskCount: number;
+  readonly waitingTaskCount: number;
+  readonly terminalTaskCount: number;
+}
+
+export type TailEntryKind =
+  | "assistant"
+  | "user"
+  | "tool-result"
+  | "compaction"
+  | "reset"
+  | "system"
+  | "unknown";
+
+export interface TailEntry {
+  readonly entryId: number;
+  readonly conversationId: number;
+  readonly timestamp: number | null;
+  readonly kind: TailEntryKind;
+  /** redaction 済み・切り詰め済みの要約。 */
+  readonly summary: string;
+  readonly toolName: string | null;
+  readonly isError: boolean | null;
+}
+
+export interface HootGoalSummary {
+  readonly key: string;
+  readonly status: string;
+  readonly objective: string;
+  readonly updatedAt: string | null;
+}
+
+export interface HootProposalSummary {
+  readonly key: string;
+  readonly decision: string;
+  readonly goalKeys: string[];
+  readonly status: string;
+  readonly createdAt: string | null;
+  readonly expiresAt: string | null;
+}
+
+export interface HootInjectSummary {
+  readonly key: string;
+  readonly status: string;
+  readonly decision: string;
+  readonly injectedAt: string | null;
+}
+
+export interface HootOverview {
+  readonly statePath: string;
+  readonly available: boolean;
+  readonly settings: {
+    readonly enabled: boolean | null;
+    readonly mode: string | null;
+    readonly tickMinutes: number | null;
+    readonly maxRunsPerDay: number | null;
+  };
+  readonly loop: {
+    readonly consecutiveFailures: number | null;
+    readonly failureCooldownUntil: number | null;
+    readonly observationCount: number;
+  };
+  readonly goals: HootGoalSummary[];
+  readonly pendingProposals: HootProposalSummary[];
+  readonly recentRuns: { readonly count: number; readonly lastRunAt: string | null };
+  readonly injectRequests: HootInjectSummary[];
+  readonly warnings: string[];
+}
