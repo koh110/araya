@@ -348,7 +348,7 @@ export function buildGoalPatrolPrompt(
 
 # 何が起きたか
 - HOOT（Human Out of the Loop）の定期巡査が、active な goal ${goal.key} の状況確認をあなた（main 会話）に依頼しました。
-- proposal 経由の承認ではなく、mode=active が goal の巡査間隔（settings.goalPatrolHours）に従って schedule したものです。
+- proposal 経由の承認ではなく、mode=active が goal の巡査間隔（settings.goalPatrolMinutes）に従って schedule したものです。
 - 巡回本体は task tool（background child）に委譲し、あなたは受付と判断層です（詳細は「巡査の進め方」参照）。
 
 # 巡査対象の goal

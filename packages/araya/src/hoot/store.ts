@@ -11,13 +11,13 @@ import {
   DEFAULT_NOTIFY_DECISIONS,
   DIGEST_HOUR_UTC_MAX,
   DIGEST_HOUR_UTC_MIN,
-  GOAL_PATROL_HOURS_MAX,
-  GOAL_PATROL_HOURS_MIN,
-  GOAL_PATROL_HOURS_STEP,
+  GOAL_PATROL_MINUTES_MAX,
+  GOAL_PATROL_MINUTES_MIN,
   GOAL_REVIEW_DAYS_MAX,
   GOAL_REVIEW_DAYS_MIN,
   HOOT_DECISIONS,
   HOOT_STATE_VERSION,
+  HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
   HOOT_STATE_VERSION_INJECT,
   HOOT_STATE_VERSION_PRECHECK,
   GITHUB_SCOPE_PATTERN,
@@ -58,6 +58,7 @@ import {
   isHootStateShapeV3,
   isHootStateShapeV4,
   isHootStateShapeV5,
+  isHootStateShapeV6,
   isObservationsShape,
   isOccurrenceKey,
   isSettingsShape,
@@ -83,6 +84,7 @@ import {
   type HootStateV3,
   type HootStateV4,
   type HootStateV5,
+  type HootStateV6,
   defaultSettings,
   defaultState,
   isoUtc,
@@ -132,30 +134,38 @@ export async function readHootState(dataDir: string): Promise<HootState> {
     return value
   }
 
-  // version 5 の file は読み取り時に v6 へ寄せる（書かない）。次の updateHootState で v6 で保存される
+  // version 6 の file は読み取り時に v7 へ寄せる（書かない）。次の updateHootState で v7 で保存される
+  if (isHootStateShapeV6(value)) {
+    return migrateStateV6(value)
+  }
+
+  // version 5 の file は v6 を経由して v7 へ寄せる（書かない）。次の updateHootState で v7 で保存される
   if (isHootStateShapeV5(value)) {
-    return migrateStateV5(value)
+    return migrateStateV6(migrateStateV5(value))
   }
 
-  // version 4 の file は v5 を経由して v6 へ寄せる（書かない）。次の updateHootState で v6 で保存される
+  // version 4 の file は v5・v6 を経由して v7 へ寄せる（書かない）。次の updateHootState で v7 で保存される
   if (isHootStateShapeV4(value)) {
-    return migrateStateV5(migrateStateV4(value))
+    return migrateStateV6(migrateStateV5(migrateStateV4(value)))
   }
 
-  // version 3 の file は v4・v5 を経由して v6 に寄せる（書かない）。次の updateHootState で v6 で保存される
+  // version 3 の file は v4・v5・v6 を経由して v7 に寄せる（書かない）。次の updateHootState で v7 で保存される
   if (isHootStateShapeV3(value)) {
-    return migrateStateV5(migrateStateV4(migrateStateV3(value)))
+    return migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(value))))
   }
 
-  // version 2 の file は v3・v4・v5 を経由して v6 に寄せる
+  // version 2 の file は v3・v4・v5・v6 を経由して v7 に寄せる
   if (isHootStateShapeV2(value)) {
-    return migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))
+    return migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))
+    )
   }
 
-  // version 1 は v2・v3・v4・v5 を経由して v6 に寄せる
+  // version 1 は v2・v3・v4・v5・v6 を経由して v7 に寄せる
   if (isHootStateShapeV1(value) && isSettingsShapeV1(value.settings)) {
-    return migrateStateV5(
-      migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
+    return migrateStateV6(
+      migrateStateV5(
+        migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
+      ),
     )
   }
 
@@ -230,13 +240,13 @@ function migrateStateV4(state: HootStateV4): HootStateV5 {
 // version 5 -> 6。goal の定期巡査（goal.lastPatrolAt）と inject request の patrolGoalKey を追加する。
 // 既存の request は proposal 経由なので patrolGoalKey は null。一度も巡査していない goal の
 // lastPatrolAt は null のまま（巡査の基準は updatedAt から数えるため、migration 時点で時刻を埋めない）
-function migrateStateV5(state: HootStateV5): HootState {
+function migrateStateV5(state: HootStateV5): HootStateV6 {
   return {
     ...state,
-    version: HOOT_STATE_VERSION,
+    version: HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
     settings: {
       ...state.settings,
-      goalPatrolHours: defaultSettings().goalPatrolHours,
+      goalPatrolHours: DEFAULT_GOAL_PATROL_HOURS_V6,
     },
     goals: state.goals.map((goal) => {
       return { ...goal, lastPatrolAt: null }
@@ -244,6 +254,20 @@ function migrateStateV5(state: HootStateV5): HootState {
     injectRequests: state.injectRequests.map((request) => {
       return { ...request, patrolGoalKey: null }
     }),
+  }
+}
+
+// version 6 -> 7。goalPatrolHours（整数時間）を goalPatrolMinutes（整数分）に分単位へ寄せる。
+// 巡査間隔の単位を tickMinutes と揃えるため。値の数は同じ（1h = 60 分）なので意味は変わらない
+function migrateStateV6(state: HootStateV6): HootState {
+  const { goalPatrolHours, ...settings } = state.settings
+  return {
+    ...state,
+    version: HOOT_STATE_VERSION,
+    settings: {
+      ...settings,
+      goalPatrolMinutes: goalPatrolHours * 60,
+    },
   }
 }
 
@@ -493,15 +517,14 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
     next.goalReviewDays = patch.goalReviewDays
   }
 
-  if (patch.goalPatrolHours !== undefined) {
-    assertBoundedStep(
-      patch.goalPatrolHours,
-      GOAL_PATROL_HOURS_MIN,
-      GOAL_PATROL_HOURS_MAX,
-      GOAL_PATROL_HOURS_STEP,
-      'goalPatrolHours',
+  if (patch.goalPatrolMinutes !== undefined) {
+    assertBoundedInt(
+      patch.goalPatrolMinutes,
+      GOAL_PATROL_MINUTES_MIN,
+      GOAL_PATROL_MINUTES_MAX,
+      'goalPatrolMinutes',
     )
-    next.goalPatrolHours = patch.goalPatrolHours
+    next.goalPatrolMinutes = patch.goalPatrolMinutes
   }
 
   if (patch.proposalTtlHours !== undefined) {
@@ -564,26 +587,8 @@ function assertBoundedInt(value: unknown, min: number, max: number, name: string
   }
 }
 
-function assertBoundedStep(
-  value: unknown,
-  min: number,
-  max: number,
-  step: number,
-  name: string,
-) {
-  if (
-    typeof value !== 'number' ||
-    !Number.isFinite(value) ||
-    value < min ||
-    value > max ||
-    Math.abs(value / step - Math.round(value / step)) >= 1e-9
-  ) {
-    throw hootError(
-      'hoot_settings_invalid',
-      `${name} は ${min}〜${max} の ${step}刻みにしてください（${String(value)}）`,
-    )
-  }
-}
+// v6 migration が埋める goalPatrolHours の既定（1 時間）。v7 で goalPatrolMinutes になる前の値
+const DEFAULT_GOAL_PATROL_HOURS_V6 = 1
 
 export async function setGoal(
   dataDir: string,

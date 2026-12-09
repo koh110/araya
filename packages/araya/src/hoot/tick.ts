@@ -4,6 +4,7 @@
 // precheck（変化がなければ model を呼ばない）を deterministic な code だけで通す。
 
 import { createHash } from 'node:crypto'
+import fs from 'node:fs'
 
 import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
 import type { HootObservation } from './observe.ts'
@@ -39,6 +40,7 @@ import {
   OBSERVATION_SNAPSHOT_REPOS_MAX,
   goalHasUnknownFingerprint,
   goalPatrolDue,
+  goalPatrolIntervalMs,
   goalFingerprintsOf,
   isObservationsShape,
   pluginTargetsOf,
@@ -65,6 +67,7 @@ import {
   enqueueGoalPatrolInject,
   enqueueHootInject,
   finishHootInject,
+  hootDirectory,
   goalEvidenceOf,
   pauseExpiredGoals,
   readHootState,
@@ -79,6 +82,9 @@ import {
 } from './store.ts'
 
 export const HOOT_TICK_POLL_MS = 60_000
+// 期限が何も無い（disabled 等）idle 時の sleep 上限。state.json の watch が効いている間だけ
+// この上限まで寝て、外部からの変更（wake）で起きたら期限を再計算する
+export const HOOT_LOOP_SLEEP_MAX_MS = 15 * 60_000
 export const HOOT_NOTICE_MAX_CHARS = 1800
 export const HOOT_FAILURE_NOTICE_AFTER = 3
 export const HOOT_DIGEST_DECISION_LINES = 6
@@ -123,6 +129,9 @@ export type HootTickDeps = {
   nowMs: () => number
   env?: Readonly<Record<string, string | undefined>>
   pollMs?: number
+  // deadline ベース sleep の上限（既定 HOOT_LOOP_SLEEP_MAX_MS）。watch が使えない環境では pollMs に
+  // フォールバックする。test では短い値を渡して loop の再評価間隔を制御できる
+  sleepMaxMs?: number
   runCommand?: PluginContext['runCommand']
   observationTimeoutMs?: number
   // 注入する discovery plugin。class 固有 plugin は host 側 assembly で決める
@@ -340,6 +349,82 @@ export function createHootLoop(deps: HootTickDeps) {
   const controller = new AbortController()
   // 実行中 flag だけ memory。連続失敗・cooldown・fingerprint・proposal は state file（durable）
   let running = false
+
+  // deadline ベース sleep の interrupt 機構。wake() と state.json の directory watch の両方から
+  // requestWake() が呼ばれ、sleep 中の run() を即座に起きた後に期限を再計算させる
+  let wakeWaiters: Array<() => void> = []
+
+  function requestWake() {
+    const waiters = wakeWaiters
+    wakeWaiters = []
+
+    for (const resolve of waiters) {
+      resolve()
+    }
+  }
+
+  async function sleepUntilWake(ms: number) {
+    if (controller.signal.aborted || ms <= 0) {
+      return
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false
+      let timer: NodeJS.Timeout | undefined
+
+      const finish = () => {
+        if (settled) {
+          return
+        }
+
+        settled = true
+
+        if (timer !== undefined) {
+          clearTimeout(timer)
+        }
+
+        controller.signal.removeEventListener('abort', onAbort)
+        wakeWaiters = wakeWaiters.filter((waiter) => {
+          return waiter !== onWake
+        })
+        resolve()
+      }
+
+      const onWake = () => {
+        finish()
+      }
+      const onAbort = () => {
+        finish()
+      }
+
+      timer = setTimeout(finish, ms)
+      wakeWaiters.push(onWake)
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  // hoot directory を watch して state.json の変更（CLI / Discord / 他 process からの書き込み、
+  // 自身含む）で wake する。writeHootState は一時 file に書いてから rename するため、file 単位の
+  // watch は inode が壊れる。directory watch に絞って state.json の event だけ拾う
+  function startStateWatcher(): (() => void) | null {
+    try {
+      const directory = hootDirectory(deps.dataDir)
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+      const watcher = fs.watch(directory, { persistent: false }, (_event, filename) => {
+        if (filename === null || filename === 'state.json') {
+          requestWake()
+        }
+      })
+      // watch 自体の失敗（directory 削除など）は sleep 上限フォールバックに任せる
+      watcher.on('error', () => {})
+
+      return () => {
+        watcher.close()
+      }
+    } catch {
+      return null
+    }
+  }
 
   const plugins = deps.plugins ?? []
   const pluginCtx: PluginContext = Object.freeze({
@@ -2055,7 +2140,7 @@ export function createHootLoop(deps: HootTickDeps) {
   async function patrolOnce(): Promise<HootPatrolOutcome> {
     const state = await readHootState(deps.dataDir)
 
-    if (!state.settings.enabled || state.settings.mode !== 'active' || state.settings.goalPatrolHours === 0) {
+    if (!state.settings.enabled || state.settings.mode !== 'active' || state.settings.goalPatrolMinutes === 0) {
       return { kind: 'disabled' }
     }
 
@@ -2082,37 +2167,65 @@ export function createHootLoop(deps: HootTickDeps) {
   }
 
   async function run() {
-    while (!controller.signal.aborted) {
-      // inject は schedule より先に処理する（承認済みの案件を次の occurrence まで待たない）
-      try {
-        await injectOnce()
-      } catch (error) {
-        deps.log({
-          type: 'hoot_inject_poll_failed',
-          message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
-        })
-      }
+    const stopWatching = startStateWatcher()
+    // watch が効いている間は deadline まで寝る（上限 sleepMaxMs）。効かない環境では従来の pollMs
+    // 上限にフォールバックして、CLI 等からの変更検知の遅延を既存の 60s のままに保つ
+    const capMs = stopWatching === null ? pollMs : (deps.sleepMaxMs ?? HOOT_LOOP_SLEEP_MAX_MS)
 
-      // goal 定期巡査の enqueue も poll ごりに行う（期限が来たら patrol request を 1 件 queue）
-      try {
-        await patrolOnce()
-      } catch (error) {
-        deps.log({
-          type: 'hoot_patrol_poll_failed',
-          message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
-        })
-      }
+    try {
+      while (!controller.signal.aborted) {
+        // inject は schedule より先に処理する（承認済みの案件を次の occurrence まで待たない）
+        try {
+          await injectOnce()
+        } catch (error) {
+          deps.log({
+            type: 'hoot_inject_poll_failed',
+            message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+          })
+        }
 
-      try {
-        await tickOnce()
-      } catch (error) {
-        deps.log({
-          type: 'hoot_tick_failed',
-          message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
-        })
-      }
+        // goal 定期巡査の enqueue も poll ごりに行う（期限が来たら patrol request を 1 件 queue）
+        let patrolSkipped = false
 
-      await sleep(pollMs, controller.signal)
+        try {
+          const patrol = await patrolOnce()
+          patrolSkipped = patrol.kind === 'skipped'
+        } catch (error) {
+          deps.log({
+            type: 'hoot_patrol_poll_failed',
+            message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+          })
+        }
+
+        try {
+          await tickOnce()
+        } catch (error) {
+          deps.log({
+            type: 'hoot_tick_failed',
+            message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+          })
+        }
+
+        // 次の行動期限まで寝る。期限計算は state read に失敗したら pollMs にフォールバック
+        let delayMs: number
+
+        try {
+          const state = await readHootState(deps.dataDir)
+          delayMs = nextWakeDelayMs(state, deps.nowMs())
+
+          // patrol が cooldown / daily limit で skip されて delay 0 になるケース（busy loop）は
+          // pollMs まで引き上げる
+          if (delayMs <= 0 && patrolSkipped) {
+            delayMs = pollMs
+          }
+        } catch {
+          delayMs = pollMs
+        }
+
+        await sleepUntilWake(Math.min(Math.max(delayMs, 0), capMs))
+      }
+    } finally {
+      stopWatching?.()
     }
   }
 
@@ -2120,7 +2233,7 @@ export function createHootLoop(deps: HootTickDeps) {
     controller.abort()
   }
 
-  return { tickOnce, injectOnce, patrolOnce, run, stop }
+  return { tickOnce, injectOnce, patrolOnce, run, stop, wake: requestWake }
 }
 
 function hasOpenProposals(state: HootState) {
@@ -2129,26 +2242,102 @@ function hasOpenProposals(state: HootState) {
   })
 }
 
+// 次の行動期限までの sleep 時間（ms）。tickOnce / patrolOnce / enqueueGoalPatrolInject の gate を
+// mirror した pure 関数で、実際の発火より遅くならない値（期限超過は 0）を返す。期限が何も無い
+// ときは HOOT_LOOP_SLEEP_MAX_MS（idle 上限。state watch / wake() で interrupt される）。
+export function nextWakeDelayMs(state: HootState, nowMs: number): number {
+  if (!state.settings.enabled) {
+    return HOOT_LOOP_SLEEP_MAX_MS
+  }
+
+  // pending inject の delivery（attempts < MAX）は即 wake。retry は MAX までで bounded
+  const deliverable = state.injectRequests.some((entry) => {
+    return entry.status === 'pending' && entry.attempts < MAX_INJECT_ATTEMPTS
+  })
+
+  if (deliverable) {
+    return 0
+  }
+
+  const candidates: number[] = []
+
+  // tick occurrence 期限（tickOnce の no-catch-up 規則を mirror）
+  const everyMs = tickMinutesOf(state.settings)
+  const lastOccurrenceAt = parseIso(state.loop.lastOccurrenceAt)
+
+  if (lastOccurrenceAt === null) {
+    candidates.push(0)
+  } else {
+    const elapsed = Math.floor((nowMs - lastOccurrenceAt) / everyMs)
+    const plannedAt =
+      elapsed < 1 ? lastOccurrenceAt + everyMs : lastOccurrenceAt + elapsed * everyMs
+    candidates.push(plannedAt - nowMs)
+  }
+
+  // goal review 期限切れ（tickOnce が expired goal を pause する）
+  for (const goal of state.goals) {
+    if (goal.status === 'active' && reviewPassed(goal, nowMs)) {
+      candidates.push(0)
+    }
+  }
+
+  // goal 巡査の期限（patrolOnce + enqueueGoalPatrolInject の pending / cooldown gate を mirror）
+  if (state.settings.mode === 'active' && state.settings.goalPatrolMinutes > 0) {
+    let cooldownEndMs: number | null = null
+
+    if (state.settings.injectCooldownMinutes > 0) {
+      const createdAts = state.injectRequests
+        .map((entry) => {
+          return parseIso(entry.createdAt)
+        })
+        .filter((value): value is number => {
+          return value !== null
+        })
+
+      if (createdAts.length > 0) {
+        const end = Math.max(...createdAts) + state.settings.injectCooldownMinutes * 60_000
+
+        if (end > nowMs) {
+          cooldownEndMs = end
+        }
+      }
+    }
+
+    for (const goal of activeGoalsOf(state)) {
+      // 同じ goal の巡査が pending なら enqueue は already_pending で skip する。delivery は
+      // 上の deliverable 候補で別途 wake されるので、ここでは期限 candidate を作らない
+      const hasPending = state.injectRequests.some((entry) => {
+        return entry.patrolGoalKey === goal.key && entry.status === 'pending'
+      })
+
+      if (hasPending) {
+        continue
+      }
+
+      if (cooldownEndMs !== null) {
+        candidates.push(cooldownEndMs - nowMs)
+        continue
+      }
+
+      const lastAt =
+        parseIso(goal.lastPatrolAt) ?? parseIso(goal.updatedAt) ?? parseIso(goal.createdAt)
+
+      if (lastAt === null) {
+        candidates.push(0)
+      } else {
+        candidates.push(lastAt + goalPatrolIntervalMs(state.settings) - nowMs)
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    return HOOT_LOOP_SLEEP_MAX_MS
+  }
+
+  return Math.max(0, Math.min(...candidates))
+}
+
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function sleep(ms: number, signal: AbortSignal) {
-  if (signal.aborted) {
-    return
-  }
-
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-
-    function onAbort() {
-      clearTimeout(timer)
-      resolve()
-    }
-
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}

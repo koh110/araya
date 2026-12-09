@@ -29,7 +29,7 @@ import {
   writeHootState,
 } from './store.ts'
 import {
-  DEFAULT_GOAL_PATROL_HOURS,
+  DEFAULT_GOAL_PATROL_MINUTES,
   DEFAULT_GOAL_REVIEW_DAYS,
   DEFAULT_INJECT_COOLDOWN_MINUTES,
   DEFAULT_MAX_INJECTS_PER_DAY,
@@ -39,12 +39,12 @@ import {
   HOOT_STATE_VERSION,
   HOOT_STATE_VERSION_INJECT,
   HOOT_STATE_VERSION_PRE_CONVERSATION_READ,
+  HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
   HOOT_STATE_VERSION_PRE_GOAL_PATROL,
   HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
   MAX_GOALS,
-  GOAL_PATROL_HOURS_MAX,
-  GOAL_PATROL_HOURS_MIN,
-  GOAL_PATROL_HOURS_STEP,
+  GOAL_PATROL_MINUTES_MAX,
+  GOAL_PATROL_MINUTES_MIN,
   GOAL_PATROL_MIN_INTERVAL_MS,
   MAX_GOAL_EVIDENCE_DELIVERIES,
   MAX_INJECTS_KEPT,
@@ -79,6 +79,7 @@ import {
 
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
+const MINUTE_MS = 60_000
 
 async function makeHootFixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-store-test-')))
@@ -3566,57 +3567,77 @@ test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state �
 
 // ---- goal 定期巡査（patrol）----
 
-test('hoot store: goalPatrolHours は 0..720 の range で検証し、既定は DEFAULT_GOAL_PATROL_HOURS', async () => {
+test('hoot store: goalPatrolMinutes は 0..43200 の range で検証し、既定は DEFAULT_GOAL_PATROL_MINUTES', async () => {
   const fixture = await makeHootFixture()
 
   try {
-    assert.equal(defaultSettings().goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
-    assert.equal(goalPatrolIntervalMs(defaultSettings()), DEFAULT_GOAL_PATROL_HOURS * HOUR_MS)
-    // goalPatrolHours=0 では goalPatrolDue が never を返す（間隔 helper 自体は下限に丸まる）
+    assert.equal(defaultSettings().goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
     assert.equal(
-      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: 0 }),
+      goalPatrolIntervalMs(defaultSettings()),
+      DEFAULT_GOAL_PATROL_MINUTES * MINUTE_MS,
+    )
+    // goalPatrolMinutes=0 では goalPatrolDue が never を返す（間隔 helper 自体は下限に丸まる）
+    assert.equal(
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 0 }),
       GOAL_PATROL_MIN_INTERVAL_MS,
     )
-    // 1 時間は GOAL_PATROL_MIN_INTERVAL_MS（30 分）より大きいのでそのまま
+    // 60 分は GOAL_PATROL_MIN_INTERVAL_MS（30 分）より大きいのでそのまま
     assert.equal(
-      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: 1 }),
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 60 }),
       HOUR_MS,
     )
-    // 0.5 刻み。0.5 時間は 30 分間隔（GOAL_PATROL_MIN_INTERVAL_MS と一致）
+    // 30 分は GOAL_PATROL_MIN_INTERVAL_MS と一致
     assert.equal(
-      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolHours: GOAL_PATROL_HOURS_STEP }),
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 30 }),
+      GOAL_PATROL_MIN_INTERVAL_MS,
+    )
+    // 下限より小さい値は 30 分に丸まる
+    assert.equal(
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 5 }),
       GOAL_PATROL_MIN_INTERVAL_MS,
     )
 
-    const zero = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MIN })
-    assert.equal(zero.goalPatrolHours, GOAL_PATROL_HOURS_MIN)
-    const max = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_MAX })
-    assert.equal(max.goalPatrolHours, GOAL_PATROL_HOURS_MAX)
-    const half = await updateSettings(fixture.dataDir, { goalPatrolHours: GOAL_PATROL_HOURS_STEP })
-    assert.equal(half.goalPatrolHours, GOAL_PATROL_HOURS_STEP)
+    const zero = await updateSettings(
+      fixture.dataDir,
+      { goalPatrolMinutes: GOAL_PATROL_MINUTES_MIN },
+    )
+    assert.equal(zero.goalPatrolMinutes, GOAL_PATROL_MINUTES_MIN)
+    const max = await updateSettings(
+      fixture.dataDir,
+      { goalPatrolMinutes: GOAL_PATROL_MINUTES_MAX },
+    )
+    assert.equal(max.goalPatrolMinutes, GOAL_PATROL_MINUTES_MAX)
+    const half = await updateSettings(fixture.dataDir, { goalPatrolMinutes: 30 })
+    assert.equal(half.goalPatrolMinutes, 30)
 
-    for (const invalid of [GOAL_PATROL_HOURS_MIN - 1, GOAL_PATROL_HOURS_MAX + 1, '7', 1.2, 0.3]) {
+    for (const invalid of [
+      GOAL_PATROL_MINUTES_MIN - 1,
+      GOAL_PATROL_MINUTES_MAX + 1,
+      '7',
+      1.2,
+      0.5,
+    ]) {
       await assert.rejects(() => {
         return updateSettings(
           fixture.dataDir,
-          { goalPatrolHours: invalid } as unknown as Partial<HootSettings>,
+          { goalPatrolMinutes: invalid } as unknown as Partial<HootSettings>,
         )
       }, /hoot_settings_invalid/)
     }
 
-    // goalPatrolDue は goalPatrolHours=0 では never。基準は lastPatrolAt → updatedAt → createdAt
+    // goalPatrolDue は goalPatrolMinutes=0 では never。基準は lastPatrolAt → updatedAt → createdAt
     const settings = defaultSettings()
     const goal = goalFixture('quality', { updatedAt: '2026-11-19T00:00:00.000Z' })
-    assert.equal(goalPatrolDue(goal, { ...settings, goalPatrolHours: 0 }, 0), false)
+    assert.equal(goalPatrolDue(goal, { ...settings, goalPatrolMinutes: 0 }, 0), false)
     assert.equal(
       goalPatrolDue(goal, settings, Date.parse('2026-11-19T00:30:00.000Z')),
       false,
-      '既定 1 時間未満では期限が来ない',
+      '既定 60 分未満では期限が来ない',
     )
     assert.equal(
       goalPatrolDue(goal, settings, Date.parse('2026-11-19T01:00:00.000Z')),
       true,
-      'updatedAt から 1 時間（既定 goalPatrolHours）たつと期限が来る',
+      'updatedAt から 60 分（既定 goalPatrolMinutes）たつと期限が来る',
     )
     assert.equal(
       goalPatrolDue(
@@ -3627,24 +3648,24 @@ test('hoot store: goalPatrolHours は 0..720 の range で検証し、既定は 
       true,
       'lastPatrolAt があればそこから数える',
     )
-    // 0.5 時間（30 分）刻みの巡査間隔
+    // 30 分間隔の巡査
     assert.equal(
       goalPatrolDue(
         goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
-        { ...settings, goalPatrolHours: GOAL_PATROL_HOURS_STEP },
+        { ...settings, goalPatrolMinutes: 30 },
         Date.parse('2026-11-25T00:29:59.999Z'),
       ),
       false,
-      '0.5 時間未満では期限が来ない',
+      '30 分未満では期限が来ない',
     )
     assert.equal(
       goalPatrolDue(
         goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
-        { ...settings, goalPatrolHours: GOAL_PATROL_HOURS_STEP },
+        { ...settings, goalPatrolMinutes: 30 },
         Date.parse('2026-11-25T00:30:00.000Z'),
       ),
       true,
-      'lastPatrolAt から 0.5 時間（30 分）たつと期限が来る',
+      'lastPatrolAt から 30 分たつと期限が来る',
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -3784,7 +3805,7 @@ test('hoot store: patrol request の finish は delivery 成功只在り goal.la
   }
 })
 
-test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / goalPatrolHours を得る（読み取りでは file を書換えない）', async () => {
+test('hoot store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey / goalPatrolMinutes を得る（読み取りでは file を書換えない）', async () => {
   const fixture = await makeHootFixture()
 
   try {
@@ -3798,7 +3819,7 @@ test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / go
         injectRequests: [],
       }),
     )
-    delete v5.settings.goalPatrolHours
+    delete v5.settings.goalPatrolMinutes
     for (const goal of v5.goals) {
       delete goal.lastPatrolAt
     }
@@ -3829,7 +3850,7 @@ test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / go
 
     const state = await readHootState(fixture.dataDir)
     assert.equal(state.version, HOOT_STATE_VERSION)
-    assert.equal(state.settings.goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
+    assert.equal(state.settings.goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
     // 一度も巡査していない goal の lastPatrolAt は null のまま（migration で時刻を埋めない）
     assert.equal(state.goals[0]?.lastPatrolAt, null)
     assert.equal(state.injectRequests[0]?.patrolGoalKey, null)
@@ -3838,13 +3859,13 @@ test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / go
     // 読み取りだけでは file を書き換えない
     const before = await readStateFile(fixture.dataDir)
     assert.equal(before.version, HOOT_STATE_VERSION_PRE_GOAL_PATROL)
-    assert.equal((before.settings as Record<string, unknown>).goalPatrolHours, undefined)
+    assert.equal((before.settings as Record<string, unknown>).goalPatrolMinutes, undefined)
 
     // 次の update で現在の version で保存される
     await resetSchedule(fixture.dataDir)
     const saved = await readStateFile(fixture.dataDir)
     assert.equal(saved.version, HOOT_STATE_VERSION)
-    assert.equal((saved.settings as Record<string, unknown>).goalPatrolHours, DEFAULT_GOAL_PATROL_HOURS)
+    assert.equal((saved.settings as Record<string, unknown>).goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
     assert.equal(
       (saved.goals as Record<string, unknown>[])[0]?.lastPatrolAt,
       null,
@@ -3853,6 +3874,59 @@ test('hoot store: v5 file は v6 migration で lastPatrolAt / patrolGoalKey / go
       (saved.injectRequests as Record<string, unknown>[])[0]?.patrolGoalKey,
       null,
     )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot store: v6 file（goalPatrolHours）は読み取り時に goalPatrolMinutes へ移行する（値の数は同じ）', async () => {
+  const fixture = await makeHootFixture()
+
+  try {
+    // v6 の形の file を raw で書く（goalPatrolHours: 1 = 60 分）
+    const v6 = JSON.parse(
+      JSON.stringify({
+        ...defaultState(),
+        version: HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
+        goals: [goalFixture('quality', { scope: ['github:koh110/araya'] })],
+      }),
+    )
+    delete v6.settings.goalPatrolMinutes
+    v6.settings.goalPatrolHours = 1
+
+    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v6, null, 2), 'utf8')
+
+    const state = await readHootState(fixture.dataDir)
+    assert.equal(state.version, HOOT_STATE_VERSION)
+    assert.equal(state.settings.goalPatrolMinutes, 60)
+
+    // 読み取りだけでは file を書き換えない
+    const before = await readStateFile(fixture.dataDir)
+    assert.equal(before.version, HOOT_STATE_VERSION_GOAL_PATROL_HOURS)
+    assert.equal(
+      (before.settings as Record<string, unknown>).goalPatrolHours,
+      1,
+    )
+
+    // 次の update で v7 として保存される
+    await resetSchedule(fixture.dataDir)
+    const saved = await readStateFile(fixture.dataDir)
+    assert.equal(saved.version, HOOT_STATE_VERSION)
+    assert.equal((saved.settings as Record<string, unknown>).goalPatrolMinutes, 60)
+    assert.equal(
+      (saved.settings as Record<string, unknown>).goalPatrolHours,
+      undefined,
+    )
+
+    // goalPatrolHours=0（巡査なし）は goalPatrolMinutes=0 になる
+    await fs.writeFile(
+      hootStateFilePath(fixture.dataDir),
+      JSON.stringify({ ...v6, version: HOOT_STATE_VERSION_GOAL_PATROL_HOURS, settings: { ...v6.settings, goalPatrolHours: 0 } }, null, 2),
+      'utf8',
+    )
+    const disabled = await readHootState(fixture.dataDir)
+    assert.equal(disabled.settings.goalPatrolMinutes, 0)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

@@ -4,7 +4,6 @@
 import {
   DEFAULT_MAX_RUNS_PER_DAY,
   DEFAULT_TICK_MINUTES,
-  GOAL_PATROL_HOURS_STEP,
   HOOT_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
   MAX_GOAL_EVIDENCE_DELIVERIES,
@@ -140,24 +139,6 @@ function decisionsOf(value: string | undefined) {
   return entries as HootDecision[]
 }
 
-// GOAL_PATROL_HOURS_STEP（0.5）刻みの数値。goalPatrolHours=0.5 で 30 分間隔の巡査
-function stepOf(name: string, value: string | undefined, step: number) {
-  if (value === undefined) {
-    return undefined
-  }
-
-  const parsed = Number(value)
-
-  if (
-    !Number.isFinite(parsed) ||
-    Math.abs(parsed / step - Math.round(parsed / step)) >= 1e-9
-  ) {
-    throw new Error(`hoot_invalid_argument: --${name} は ${step} 刻みにしてください`)
-  }
-
-  return parsed
-}
-
 function integerOf(name: string, value: string | undefined) {
   if (value === undefined) {
     return undefined
@@ -187,7 +168,7 @@ function goalLine(goal: HootGoal) {
   }
 
   lines.push(`  reviewAt: ${goal.reviewAt ?? 'none'}（過ぎていれば自動 paused）`)
-  lines.push(`  lastPatrolAt: ${goal.lastPatrolAt ?? '（未巡査）'}（goalPatrolHours 間隔の定期巡査の基準時刻）`)
+  lines.push(`  lastPatrolAt: ${goal.lastPatrolAt ?? '（未巡査）'}（goalPatrolMinutes 間隔の定期巡査の基準時刻）`)
 
   return lines.join('\n')
 }
@@ -408,7 +389,7 @@ export function formatHootStatus(state: HootState, nowMs: number, dataDir: strin
     }）`,
     `tickMinutes: ${settings.tickMinutes} / maxRunsPerDay: ${settings.maxRunsPerDay}`,
     `notifyDecisions: ${settings.notifyDecisions.join(', ')} / precheck: ${settings.precheckObservation} / watchdogHours: ${settings.watchdogHours}`,
-    `digestHourUtc: ${settings.digestHourUtc ?? 'none'} / resetConversationAfterRuns: ${settings.resetConversationAfterRuns} / goalReviewDays: ${settings.goalReviewDays} / goalPatrolHours: ${settings.goalPatrolHours}`,
+    `digestHourUtc: ${settings.digestHourUtc ?? 'none'} / resetConversationAfterRuns: ${settings.resetConversationAfterRuns} / goalReviewDays: ${settings.goalReviewDays} / goalPatrolMinutes: ${settings.goalPatrolMinutes}`,
     `inject: autoDispatch=${settings.autoDispatch} / maxInjectsPerDay=${settings.maxInjectsPerDay} / cooldown=${settings.injectCooldownMinutes}分`,
     `conversationRead: ${settings.conversationRead}（判断 run が main 会話 transcript を read_conversation で読めるか）`,
     `active goals: ${active.length}/${state.goals.length}（max ${MAX_GOALS}）`,
@@ -477,7 +458,7 @@ function settingsSummary(settings: HootSettings) {
     `digestHourUtc: ${settings.digestHourUtc ?? 'none'}（UTC 1 日 1 回の digest。none で無効）`,
     `resetConversationAfterRuns: ${settings.resetConversationAfterRuns}（この model run 数で HOOT 会話を新しくする）`,
     `goalReviewDays: ${settings.goalReviewDays}（新しい goal の review 期限。0 で無期限）`,
-    `goalPatrolHours: ${settings.goalPatrolHours}（active goal の定期巡査間隔（時間、0.5 刻み）。0 で巡査なし、0.5 で 30 分間隔、mode=active のときだけ main 会話へ巡査 inject を送る。実効間隔は tickMinutes 以降に丸め）`,
+    `goalPatrolMinutes: ${settings.goalPatrolMinutes}（active goal の定期巡査間隔（分、tickMinutes と同じ整数分）。0 で巡査なし、30 で 30 分間隔、mode=active のときだけ main 会話へ巡査 inject を送る。実効間隔の下限は 30 分）`,
     `proposalTtlHours: ${settings.proposalTtlHours} / maxProposalReminders: ${settings.maxProposalReminders}`,
     `autoDispatch: ${settings.autoDispatch}（mode=active のとき dispatch 判断を自動で inject するか。既定 false）`,
     `conversationRead: ${settings.conversationRead}（true で判断 run に main 会話 transcript を読む read-only tool が入る。既定 false）`,
@@ -628,10 +609,9 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
           options['reset-conversation-after-runs'],
         ),
         goalReviewDays: integerOf('goal-review-days', options['goal-review-days']),
-        goalPatrolHours: stepOf(
-          'goal-patrol-hours',
-          options['goal-patrol-hours'],
-          GOAL_PATROL_HOURS_STEP,
+        goalPatrolMinutes: integerOf(
+          'goal-patrol-minutes',
+          options['goal-patrol-minutes'],
         ),
         proposalTtlHours: integerOf('proposal-ttl-hours', options['proposal-ttl-hours']),
         maxProposalReminders: integerOf(
