@@ -16,6 +16,7 @@ import {
   MAX_INJECT_ATTEMPTS,
   OBSERVATION_SNAPSHOTS_KEPT,
   defaultState,
+  goalPatrolKeyOf,
   proposalKeyOf,
   type HootGoal,
   type HootInjectRequest,
@@ -56,6 +57,7 @@ function goalFixture(key = 'araya-quality', overrides: Partial<HootGoal> = {}): 
     updatedAt: now,
     // tick test の now（2026-11-19T09:00Z）より後ろ。review 期限切れで自動 paused させない
     reviewAt: new Date('2026-12-19T00:00:00.000Z').toISOString(),
+    lastPatrolAt: null,
     ...overrides,
   }
 }
@@ -1145,6 +1147,7 @@ function pendingInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootI
     injectedAt: null,
     lastError: null,
     deliveredEvidenceKey: null,
+    patrolGoalKey: null,
     ...overrides,
   }
 }
@@ -1829,6 +1832,7 @@ test('hoot tick: decision 中に delivery が増えても before snapshot を保
     injectedAt: null,
     lastError: null,
     deliveredEvidenceKey: null,
+    patrolGoalKey: null,
   }
   const decisionStarted = Promise.withResolvers<void>()
   let resolveDecision: ((value: { text: string; conversationId: number }) => void) | undefined
@@ -1954,6 +1958,181 @@ test('hoot tick: 判断に失敗した occurrence でも delivery が参照し�
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-19T10:00:00.000Z'))
     assert.equal(evidence[0]?.deliveries[0]?.delta[0]?.beforeKey, prefilled[0]?.occurrenceKey)
     assert.equal(evidence[0]?.deliveries[0]?.delta[0]?.afterKey, outcome.occurrenceKey)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+// ---- goal 定期巡査（patrol）----
+
+function patrolInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootInjectRequest {
+  const key = goalPatrolKeyOf('araya-quality', 1)
+
+  return pendingInjectFixture({
+    key,
+    requestId: key,
+    proposalKey: '',
+    patrolGoalKey: 'araya-quality',
+    decision: 'noop',
+    authorizedBy: 'mode_active',
+    ...overrides,
+  })
+}
+
+test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限が来た active goal の request を 1 件 queue する（autoDispatch の制約を受けない）', async () => {
+  // updatedAt（2026-11-12T09:00Z）から 7 日（既定の goalPatrolDays）たつと期限が来る
+  const dueGoal = goalFixture('araya-quality', { updatedAt: '2026-11-12T09:00:00.000Z' })
+
+  const fixtures: { root: string }[] = []
+
+  try {
+    // enabled=false / mode=dry_run / goalPatrolDays=0 は disabled
+    const off = await makeHootLoopFixture({
+      settings: { enabled: false, mode: 'active' },
+      goals: [dueGoal],
+    })
+    fixtures.push(off)
+    assert.equal((await off.loop.patrolOnce()).kind, 'disabled')
+    assert.deepEqual((await off.readState()).injectRequests, [])
+
+    const dry = await makeHootLoopFixture({
+      settings: { enabled: true, mode: 'dry_run' },
+      goals: [dueGoal],
+    })
+    fixtures.push(dry)
+    assert.equal((await dry.loop.patrolOnce()).kind, 'disabled')
+    assert.deepEqual((await dry.readState()).injectRequests, [])
+
+    const zero = await makeHootLoopFixture({
+      settings: { enabled: true, mode: 'active', goalPatrolDays: 0 },
+      goals: [dueGoal],
+    })
+    fixtures.push(zero)
+    assert.equal((await zero.loop.patrolOnce()).kind, 'disabled')
+    assert.deepEqual((await zero.readState()).injectRequests, [])
+
+    // 期限が来ていない goal は nothing（既定 goal の updatedAt は now と同じ日）
+    const notDue = await makeHootLoopFixture({
+      settings: { enabled: true, mode: 'active' },
+      goals: [goalFixture()],
+    })
+    fixtures.push(notDue)
+    assert.equal((await notDue.loop.patrolOnce()).kind, 'nothing')
+    assert.deepEqual((await notDue.readState()).injectRequests, [])
+
+    // autoDispatch=false でも patrol は queue される（proposal 経由の dispatch とは別枠）
+    const fixture = await makeHootLoopFixture({
+      settings: { enabled: true, mode: 'active', autoDispatch: false },
+      goals: [dueGoal],
+    })
+    const queued = await fixture.loop.patrolOnce()
+    assert.equal(queued.kind, 'queued')
+    assert.equal(queued.goalKey, 'araya-quality')
+    let state = await fixture.readState()
+    assert.equal(state.injectRequests.length, 1)
+    assert.equal(state.injectRequests[0]?.patrolGoalKey, 'araya-quality')
+    assert.equal(state.injectRequests[0]?.status, 'pending')
+
+    // 同じ goal の巡査が pending の間、重ねて queue しない
+    const again = await fixture.loop.patrolOnce()
+    assert.equal(again.kind, 'skipped')
+    assert.equal(again.skipped, 'already_pending')
+    state = await fixture.readState()
+    assert.equal(state.injectRequests.length, 1)
+    fixtures.push(fixture)
+  } finally {
+    for (const fixture of fixtures) {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('hoot tick: patrol request は patrol 用の prompt で main 会話に届き、delivery 成功で lastPatrolAt が進む（次の巡査は期限が来るまで再 queue されない）', async () => {
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [goalFixture('araya-quality', { updatedAt: '2026-11-12T09:00:00.000Z' })],
+    inject: async () => {},
+  })
+
+  try {
+    const queued = await fixture.loop.patrolOnce()
+    assert.equal(queued.kind, 'queued')
+    const outcome = await fixture.loop.injectOnce()
+    assert.equal(outcome.kind, 'injected')
+    assert.equal(fixture.injectInputs.length, 1)
+
+    const injected = fixture.injectInputs[0]
+    assert.equal(injected?.patrolGoalKey, 'araya-quality')
+    assert.equal(injected?.proposalKey, '')
+    assert.match(injected?.content ?? '', /HOOT goal 定期巡査/u)
+    assert.match(injected?.content ?? '', /araya-quality/u)
+    assert.match(injected?.content ?? '', /open issue と draft PR を拾って/u)
+    assert.match(injected?.content ?? '', /merge は人間の承認後だけ/u)
+    assert.match(injected?.notice ?? '', /HOOT goal 定期巡査を main 会話に渡しました/u)
+    assert.equal(fixture.decideInputs.length, 0)
+
+    const state = await fixture.readState()
+    assert.equal(state.injectRequests[0]?.status, 'injected')
+    assert.equal(state.injectRequests[0]?.attempts, 1)
+    // delivery 成功で lastPatrolAt が進む → 次の poll では期限が来ない
+    assert.equal(state.goals[0]?.lastPatrolAt, '2026-11-19T09:00:00.000Z')
+    assert.equal((await fixture.loop.patrolOnce()).kind, 'nothing')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot tick: patrol inject の送信失敗は lastPatrolAt を進めずに pending に戻り、attempt 上限で failed になる', async () => {
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [goalFixture()],
+    injectRequests: [patrolInjectFixture()],
+    inject: async () => {
+      throw new Error('discord send failed: 429')
+    },
+  })
+
+  try {
+    const first = await fixture.loop.injectOnce()
+    assert.equal(first.kind, 'failed')
+    let state = await fixture.readState()
+    // attempt 1 回目は pending（次回 poll で再試行できる）
+    assert.equal(state.injectRequests[0]?.status, 'pending')
+    assert.equal(state.injectRequests[0]?.attempts, 1)
+    assert.match(state.injectRequests[0]?.lastError ?? '', /429/u)
+    assert.equal(state.goals[0]?.lastPatrolAt, null)
+
+    const second = await fixture.loop.injectOnce()
+    assert.equal(second.kind, 'failed')
+    state = await fixture.readState()
+    assert.equal(state.injectRequests[0]?.status, 'failed')
+    assert.equal(state.injectRequests[0]?.attempts, MAX_INJECT_ATTEMPTS)
+    // 失敗では lastPatrolAt は進まない（巡査は goal の next patrol 期限まで自動で retry される）
+    assert.equal(state.goals[0]?.lastPatrolAt, null)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot tick: patrol 対象の goal が state から消えた request は hoot_goal_missing で失敗し、lastPatrolAt は更新されない', async () => {
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [],
+    injectRequests: [patrolInjectFixture()],
+    inject: async () => {},
+  })
+
+  try {
+    const outcome = await fixture.loop.injectOnce()
+    assert.equal(outcome.kind, 'failed')
+    assert.equal(outcome.patrolGoalKey, 'araya-quality')
+    assert.match(outcome.message ?? '', /hoot_goal_missing/u)
+    assert.equal(fixture.injectInputs.length, 0)
+
+    const state = await fixture.readState()
+    assert.equal(state.injectRequests[0]?.status, 'pending')
+    assert.match(state.injectRequests[0]?.lastError ?? '', /hoot_goal_missing/u)
+    assert.deepEqual(state.goals, [])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

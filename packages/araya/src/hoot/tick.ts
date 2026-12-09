@@ -17,6 +17,7 @@ import type {
 import {
   PROMPT_RECENT_RUNS,
   buildDecisionPrompt,
+  buildGoalPatrolPrompt,
   buildInjectPrompt,
   hootConversationInstructions,
 } from './prompt.ts'
@@ -37,6 +38,7 @@ import {
   anyGoalChanged,
   OBSERVATION_SNAPSHOT_REPOS_MAX,
   goalHasUnknownFingerprint,
+  goalPatrolDue,
   goalFingerprintsOf,
   isObservationsShape,
   pluginTargetsOf,
@@ -60,6 +62,7 @@ import {
   type HootState,
 } from './model.ts'
 import {
+  enqueueGoalPatrolInject,
   enqueueHootInject,
   finishHootInject,
   goalEvidenceOf,
@@ -105,6 +108,8 @@ export type HootInjectInput = {
   requestId: string
   proposalKey: string
   injectKey: string
+  // goal の定期巡査 request かどうか（proposal 経由の inject では null / 未設定）
+  patrolGoalKey?: string | null
 }
 
 export type HootTickDeps = {
@@ -126,9 +131,29 @@ export type HootTickDeps = {
 
 export type HootInjectOutcome =
   | { kind: 'nothing' }
-  | { kind: 'injected'; injectKey: string; proposalKey: string; attempts: number }
-  | { kind: 'failed'; injectKey: string; proposalKey: string; attempts: number; message: string }
+  | {
+      kind: 'injected'
+      injectKey: string
+      proposalKey: string
+      attempts: number
+      patrolGoalKey?: string | null
+    }
+  | {
+      kind: 'failed'
+      injectKey: string
+      proposalKey: string
+      attempts: number
+      message: string
+      patrolGoalKey?: string | null
+    }
   | { kind: 'unavailable'; injectKey: string; message: string }
+
+// goal 定期巡査の enqueue 結果（inject の delivery は injectOnce が別の poll で担う）
+export type HootPatrolOutcome =
+  | { kind: 'disabled' }
+  | { kind: 'nothing' }
+  | { kind: 'skipped'; goalKey: string; skipped: HootInjectSkip | null }
+  | { kind: 'queued'; goalKey: string; injectKey: string }
 
 export type HootTickOutcome =
   | { kind: 'disabled' }
@@ -1291,13 +1316,17 @@ export function createHootLoop(deps: HootTickDeps) {
       })
 
       if (settled.request.status === 'failed') {
-        await notify(
-          [
-            `HOOT dispatch の inject をできませんでした（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
-            `hoot inject list（CLI か Discord）で状態を確認し、必要なら hoot dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
-          ].join('\n'),
-          noticeNonce(`inject-unavailable:${taken.key}`),
-        )
+        const guidance =
+          taken.patrolGoalKey === null
+            ? [
+                `HOOT dispatch の inject をできませんでした（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
+                `hoot inject list（CLI か Discord）で状態を確認し、必要なら hoot dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
+              ]
+            : [
+                `HOOT goal 定期巡査の inject をできませんでした（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
+                `hoot inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
+              ]
+        await notify(guidance.join('\n'), noticeNonce(`inject-unavailable:${taken.key}`))
       }
 
       return {
@@ -1309,6 +1338,106 @@ export function createHootLoop(deps: HootTickDeps) {
 
     // prompt を作るための proposal・goal を取り出し後に読み直す（tick 本体や CLI の変更を反映する）
     const fresh = await readHootState(deps.dataDir)
+
+    // goal 定期巡査の request は proposal を持たない。巡査対象 goal の現状を渡す別の prompt を使う
+    if (taken.patrolGoalKey !== null) {
+      const patrolGoal = fresh.goals.find((goal) => {
+        return goal.key === taken.patrolGoalKey
+      })
+
+      if (patrolGoal === undefined) {
+        const settled = await finishHootInject(deps.dataDir, taken.key, {
+          ok: false,
+          nowMs: deps.nowMs(),
+          error: `hoot_goal_missing: patrol 対象の goal ${taken.patrolGoalKey} が state から消えました`,
+        })
+        deps.log({
+          type: 'hoot_patrol_inject_goal_missing',
+          injectKey: taken.key,
+          goalKey: taken.patrolGoalKey,
+          attempts: settled.request.attempts,
+        })
+
+        return {
+          kind: 'failed',
+          injectKey: taken.key,
+          proposalKey: taken.proposalKey,
+          attempts: settled.request.attempts,
+          message: settled.request.lastError ?? 'hoot_goal_missing',
+          patrolGoalKey: taken.patrolGoalKey,
+        }
+      }
+
+      const patrolPrompt = buildGoalPatrolPrompt({ goal: patrolGoal, request: taken })
+
+      try {
+        await deps.dispatchInject({
+          content: patrolPrompt.content,
+          notice: patrolPrompt.notice,
+          requestId: taken.requestId,
+          proposalKey: taken.proposalKey,
+          injectKey: taken.key,
+          patrolGoalKey: taken.patrolGoalKey,
+        })
+      } catch (error) {
+        const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
+        const settled = await finishHootInject(deps.dataDir, taken.key, {
+          ok: false,
+          nowMs: deps.nowMs(),
+          error: message,
+        })
+        deps.log({
+          type: 'hoot_patrol_inject_failed',
+          injectKey: taken.key,
+          goalKey: taken.patrolGoalKey,
+          attempts: settled.request.attempts,
+          status: settled.request.status,
+          message,
+        })
+
+        if (settled.request.status === 'failed') {
+          await notify(
+            [
+              `HOOT goal 定期巡査の inject に失敗しました（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）`,
+              `error: ${message}`,
+              `hoot inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
+            ].join('\n'),
+            noticeNonce(`patrol-inject-failed:${taken.key}`),
+          )
+        }
+
+        return {
+          kind: 'failed',
+          injectKey: taken.key,
+          proposalKey: taken.proposalKey,
+          attempts: settled.request.attempts,
+          message,
+          patrolGoalKey: taken.patrolGoalKey,
+        }
+      }
+
+      const settled = await finishHootInject(deps.dataDir, taken.key, {
+        ok: true,
+        nowMs: deps.nowMs(),
+      })
+      deps.log({
+        type: 'hoot_patrol_inject',
+        injectKey: taken.key,
+        goalKey: taken.patrolGoalKey,
+        authorizedBy: taken.authorizedBy,
+        attempts: settled.request.attempts,
+        contentChars: patrolPrompt.content.length,
+      })
+
+      return {
+        kind: 'injected',
+        injectKey: taken.key,
+        proposalKey: taken.proposalKey,
+        attempts: settled.request.attempts,
+        patrolGoalKey: taken.patrolGoalKey,
+      }
+    }
+
     const proposal = fresh.proposals.find((entry) => {
       return entry.key === taken.proposalKey
     })
@@ -1920,6 +2049,38 @@ export function createHootLoop(deps: HootTickDeps) {
     }
   }
 
+  // 巡査期限が来ている active goal を 1 件選び、patrol inject request を enqueue する。
+  // autoDispatch の対象外（巡査は schedule 由来）。mode=dry_run / enabled=false では何もしない。
+  // delivery は injectOnce が担う（同じ poll 内で patrol を先に queue してから inject する）
+  async function patrolOnce(): Promise<HootPatrolOutcome> {
+    const state = await readHootState(deps.dataDir)
+
+    if (!state.settings.enabled || state.settings.mode !== 'active' || state.settings.goalPatrolDays === 0) {
+      return { kind: 'disabled' }
+    }
+
+    const now = deps.nowMs()
+    const goal = state.goals.find((entry) => {
+      return goalPatrolDue(entry, state.settings, now)
+    })
+
+    if (goal === undefined) {
+      return { kind: 'nothing' }
+    }
+
+    const enqueued = await enqueueGoalPatrolInject(deps.dataDir, goal.key, now)
+    deps.log({
+      type: enqueued.request === null ? 'hoot_patrol_skipped' : 'hoot_patrol_queued',
+      goalKey: goal.key,
+      injectKey: enqueued.request?.key ?? null,
+      skipped: enqueued.skipped,
+    })
+
+    return enqueued.request === null
+      ? { kind: 'skipped', goalKey: goal.key, skipped: enqueued.skipped }
+      : { kind: 'queued', goalKey: goal.key, injectKey: enqueued.request.key }
+  }
+
   async function run() {
     while (!controller.signal.aborted) {
       // inject は schedule より先に処理する（承認済みの案件を次の occurrence まで待たない）
@@ -1928,6 +2089,16 @@ export function createHootLoop(deps: HootTickDeps) {
       } catch (error) {
         deps.log({
           type: 'hoot_inject_poll_failed',
+          message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+        })
+      }
+
+      // goal 定期巡査の enqueue も poll ごりに行う（期限が来たら patrol request を 1 件 queue）
+      try {
+        await patrolOnce()
+      } catch (error) {
+        deps.log({
+          type: 'hoot_patrol_poll_failed',
           message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
         })
       }
@@ -1949,7 +2120,7 @@ export function createHootLoop(deps: HootTickDeps) {
     controller.abort()
   }
 
-  return { tickOnce, injectOnce, run, stop }
+  return { tickOnce, injectOnce, patrolOnce, run, stop }
 }
 
 function hasOpenProposals(state: HootState) {
