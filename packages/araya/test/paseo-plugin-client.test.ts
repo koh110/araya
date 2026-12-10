@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const PLUGIN_CLIENT = path.join(
   REPO_ROOT,
-  'plugins',
+  'packages',
   'araya-main-paseo-provider',
   'index.client.tsx',
 )

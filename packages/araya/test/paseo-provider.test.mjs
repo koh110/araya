@@ -7,8 +7,8 @@ import { createServer } from 'node:net'
 import { test } from 'node:test'
 
 import { readProcessEnvironment } from './config.ts'
-import { readBridgeSocketPath, defaultBridgeSocketPath } from '../../../plugins/araya-main-paseo-provider/server/config.ts'
-import { createProvider } from '../../../plugins/araya-main-paseo-provider/server/provider.ts'
+import { readBridgeSocketPath, defaultBridgeSocketPath } from '../../../packages/araya-main-paseo-provider/server/config.ts'
+import { createProvider } from '../../../packages/araya-main-paseo-provider/server/provider.ts'
 import { createFrontendBridge } from '../src/frontend/bridge.ts'
 
 const sessionId = 'paseo-session-test'

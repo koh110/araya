@@ -106,5 +106,5 @@ Paseo Provider は `prompt.command` capability に structured command `/araya` �
 - `docs/spec/discord-persistent-chat.md`: control command は slash command に限定し、text message は予約語として扱わない。`runControl` は model を通さず queue 外で処理する。local control の境界は filesystem owner。
 - `docs/spec/hoot-minimal.md`: HOOT run の永続記録、CLI/Discord で共通の `runHootCommand`、dispatch approval・autoDispatch・mode・cooldown・dedupe gate。
 - `packages/araya/src/frontend/bridge.ts`: 現行 protocol は Unix socket 上の bounded request/response、transcript history、shared conversation submit。
-- `plugins/araya-main-paseo-provider/server/provider.ts`: Paseo Provider session lifecycle、transcript replay、durable turn status tracking と HOOT history polling。Provider interrupt は shared Araya session を止めない。
+- `packages/araya-main-paseo-provider/server/provider.ts`: Paseo Provider session lifecycle、transcript replay、durable turn status tracking と HOOT history polling。Provider interrupt は shared Araya session を止めない。
 - Paseo 0.18.1 SDK type definitions: Provider `prompt.command` / `session.commands`、client timeline renderer、Provider plugin timeline item。
