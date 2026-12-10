@@ -17,7 +17,7 @@ Transcript は元 DB の内容をそのまま表示するため、credential 等
 
 ```sh
 ARAYA_INSTALL_PREFIX="${ARAYA_INSTALL_PREFIX:-$HOME/.local}"
-PI_DURABLE_PROVIDER_PATH="$(npm root --global --prefix "$ARAYA_INSTALL_PREFIX")/araya/plugins/pi-durable-paseo-provider"
+PI_DURABLE_PROVIDER_PATH="$(npm root --global --prefix "$ARAYA_INSTALL_PREFIX")/araya/packages/pi-durable-paseo-provider"
 paseo plugin install "$PI_DURABLE_PROVIDER_PATH"
 ```
 
@@ -39,7 +39,7 @@ Araya repository root で先に bundle を生成し、その後 plugin の依存
 ```sh
 cd /path/to/araya
 npm run build
-cd plugins/pi-durable-paseo-provider
+cd packages/pi-durable-paseo-provider
 npm install --ignore-scripts --no-audit --no-fund --package-lock=false
 npm run typecheck
 ```

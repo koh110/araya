@@ -10,7 +10,7 @@ import { createModels } from '@earendil-works/pi-ai'
 import { AssistantEntry, createRegistry, Harness, UserEntry } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 
-import { createProvider } from '../../../plugins/pi-durable-paseo-provider/server/provider.ts'
+import { createProvider } from '../../../packages/pi-durable-paseo-provider/server/provider.ts'
 
 const capabilities = ['session.list', 'session.persistence']
 

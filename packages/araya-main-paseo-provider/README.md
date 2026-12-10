@@ -58,11 +58,11 @@ ACP provider は標準 text prompt と `/araya`・`/hoot` control command を扱
 ## インストール
 
 ```sh
-paseo plugin install "$(npm root -g)/araya/plugins/araya-main-paseo-provider"
+paseo plugin install "$(npm root -g)/araya/packages/araya-main-paseo-provider"
 paseo reload
 ```
 
-開発checkoutから試す場合は `paseo plugin install ./plugins/araya-main-paseo-provider` を使います。インストール後、Paseo agent の provider として **Araya Main** を選びます。Bridge が未起動、未設定、または無効の場合は session open を拒否し、Araya 側に別sessionを作りません。
+開発checkoutから試す場合は `paseo plugin install ./packages/araya-main-paseo-provider` を使います。インストール後、Paseo agent の provider として **Araya Main** を選びます。Bridge が未起動、未設定、または無効の場合は session open を拒否し、Araya 側に別sessionを作りません。
 
 ## コマンドとHOOT履歴
 

@@ -56,7 +56,7 @@ updates:
           - patch
 
   - package-ecosystem: npm
-    directory: /plugins/araya-main-paseo-provider
+    directory: /packages/araya-main-paseo-provider
     schedule:
       interval: weekly
       day: monday
@@ -74,7 +74,7 @@ updates:
           - patch
 
   - package-ecosystem: npm
-    directory: /plugins/pi-durable-paseo-provider
+    directory: /packages/pi-durable-paseo-provider
     schedule:
       interval: weekly
       day: monday
