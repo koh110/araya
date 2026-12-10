@@ -22,8 +22,7 @@ import {
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
 import { createDefaultArayaAgentSession, type ArayaAgentSession } from '../agent/host.ts'
-import { createHootLoop } from '../hoot/tick.ts'
-import { githubDiscoveryPlugin } from '../hoot/github-plugin.ts'
+import { createHootHost, type HootHost } from '../hoot/host.ts'
 import type { ObservationDependencies } from '../hoot/observe.ts'
 import { readHootState } from '../hoot/store.ts'
 import {
@@ -1135,123 +1134,54 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
   settleGatewayReady({ ok: true, gateway })
 
   // HOOT（Human Out of the Loop）の wakeup loop。state が無効なら model も gh も呼ばない。
-  // 判断 run は tool を持たない専用 conversation なので、ここで file も child も変わらない
-  let hoot: ReturnType<typeof createHootLoop> | undefined
-  let hootTask: Promise<void> | undefined
+  // loop の組み立てと lifecycle は hoot/host.ts（本体側）が担う。ここに残るのは Discord
+  // 固有の adapter: handler.inject（main 会話 queue）と gatewayReady / gateway.sendText
+  // （viewer への mirror push）。HOOT のロジック自体は viewer を知らない
+  const hootHost: HootHost = createHootHost({
+    dataDir,
+    env: deps.env,
+    session: chatSession,
+    inject: async (input, reply) => {
+      const handler = chatHandlerRef.current
 
-  try {
-    const hootState = await readHootState(dataDir)
-    logSafe({
-      type: 'hoot_state',
-      enabled: hootState.settings.enabled,
-      mode: hootState.settings.mode,
-      activeGoals: hootState.goals.filter((goal) => {
-        return goal.status === 'active'
-      }).length,
-      lastRunAt: hootState.loop.lastRunAt,
-    })
+      if (handler === null) {
+        throw new Error(
+          input.purpose === 'notice'
+            ? 'hoot_notice_unavailable: chat handler がまだ ready ではありません'
+            : 'hoot_inject_unavailable: chat handler がまだ ready ではありません',
+        )
+      }
 
-    if (chatSession === null) {
-      logSafe({ type: 'hoot_disabled', reason: 'no_agent_session' })
-    } else {
-      const session = chatSession
-      hoot = createHootLoop({
-        dataDir,
-        devRoot: path.resolve(
-          deps.env.ARAYA_DEV_ROOT || path.join(deps.env.HOME || os.homedir(), 'dev'),
-        ),
-        // discovery plugin の host 側 assembly（現時点は GitHub class plugin のみ）
-        plugins: [githubDiscoveryPlugin()],
-        decide: async (input) => {
-          if (session.hootDecide === undefined) {
-            throw new Error('hoot_decide_unavailable: agent session に hootDecide がありません')
-          }
+      const settlement = await gatewayReady
 
-          return await session.hootDecide(input)
+      if (!settlement.ok) {
+        throw settlement.error
+      }
+
+      return await handler.inject(
+        { content: input.content, notice: input.notice, requestId: input.requestId },
+        async (answerText, answerNonce) => {
+          await reply(answerText, answerNonce)
         },
-        deliver: async (text, nonce) => {
-          const settlement = await gatewayReady
+      )
+    },
+    pushToViewer: async (text, nonce) => {
+      const settlement = await gatewayReady
 
-          if (!settlement.ok) {
-            throw settlement.error
-          }
+      if (!settlement.ok) {
+        throw settlement.error
+      }
 
-          // 通知（reminder・digest・run 結果など）は main session の queue へ注入する。
-          // main session が本体で、Discord・Paseo・CLI はすべてその写しなので、
-          // channel へ直行すると写し看不到信だが、session に入れば全 view に映る。
-          // Discord への配送は inject の reply callback（notice + answer）が担う
-          const handler = chatHandlerRef.current
-
-          if (handler === null) {
-            throw new Error('hoot_notice_unavailable: chat handler がまだ ready ではありません')
-          }
-
-          await handler.inject(
-            {
-              content: text,
-              notice: 'HOOT 通知',
-              requestId: nonce,
-            },
-            async (answerText, answerNonce) => {
-              await settlement.gateway.sendText(answerText, answerNonce)
-            },
-          )
-        },
-        // Issue #31（1A）: 承認済みの dispatch を main Discord 会話へ submit する。HOOT 判断 run 側には
-        // tool が無く、作業を実行するのはこの main 会話だけ。人間の message と同じ queue で直列化する
-        dispatchInject: async (input) => {
-          const handler = chatHandlerRef.current
-
-          if (handler === null) {
-            throw new Error('hoot_inject_unavailable: chat handler がまだ ready ではありません')
-          }
-
-          const settlement = await gatewayReady
-
-          if (!settlement.ok) {
-            throw settlement.error
-          }
-
-          const answer = await handler.inject(
-            { content: input.content, requestId: input.requestId, notice: input.notice },
-            async (text, nonce) => {
-              await settlement.gateway.sendText(text, nonce)
-            },
-          )
-
-          logSafe({
-            type: 'hoot_inject_delivered',
-            injectKey: input.injectKey,
-            proposalKey: input.proposalKey,
-            // goal 定期巡査の inject は proposalKey が空で goal を持つ
-            patrolGoalKey: input.patrolGoalKey ?? null,
-            answerChars: answer.length,
-          })
-        },
-        redactor,
-        // HOOT の log entry は gh・model 由来の text を含む。書く前に秘密を置き換える
-        log: (entry) => {
-          const redacted = redactor.redactDeep(entry)
-
-          logSafe(
-            typeof redacted === 'object' && redacted !== null
-              ? (redacted as Record<string, unknown>)
-              : { message: String(redacted) },
-          )
-        },
-        nowMs,
-        env: deps.env,
-        pollMs: deps.hootPollMs,
-        runCommand: deps.hootRunCommand,
-        observationTimeoutMs: deps.hootObservationTimeoutMs,
-      })
-      hootTask = hoot.run().catch((error: unknown) => {
-        logError('hoot_loop_failed', error)
-      })
-    }
-  } catch (error) {
-    logError('hoot_state_failed', error)
-  }
+      await settlement.gateway.sendText(text, nonce)
+    },
+    redactor,
+    log: logSafe,
+    nowMs,
+    pollMs: deps.hootPollMs,
+    runCommand: deps.hootRunCommand,
+    observationTimeoutMs: deps.hootObservationTimeoutMs,
+  })
+  await hootHost.start()
 
   // CLI からの control request（`araya status・stop・reset`）。slash command と同じ chat handler の runControl を
   // 呼ぶので operation は Discord 側と 1:1。local file を書ける OS user が許可の境界（Discord の allowlist は通さない）
@@ -1349,14 +1279,10 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     }
 
     // gateway を閉じる前に HOOT loop を止める（送信先の gateway が無くなった後の deliver を避ける）
-    hoot?.stop()
+    hootHost.stop()
 
-    if (hootTask !== undefined) {
-      const waited = await waitWithBudget(hootTask, waits.hootMs)
-
-      if (waited.outcome === 'timeout') {
-        logSafe({ type: 'discord_shutdown_timeout', step: 'hoot_run', budgetMs: waits.hootMs })
-      }
+    if ((await hootHost.settle(waits.hootMs)) === 'timeout') {
+      logSafe({ type: 'discord_shutdown_timeout', step: 'hoot_run', budgetMs: waits.hootMs })
     }
 
     const chatHandler = chatHandlerRef.current
