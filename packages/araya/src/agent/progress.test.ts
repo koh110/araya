@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vite-plus/test'
 
-import type { WatchEnd } from '@earendil-works/chord'
+import type { WatchEnd } from '@earendil-works/chord/watch'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   LiveDoc,

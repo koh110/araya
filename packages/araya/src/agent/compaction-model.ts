@@ -1,5 +1,5 @@
 import type { Message } from "@earendil-works/pi-ai";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import { CompactionTask, hook } from "@earendil-works/pi-durable";
 
@@ -170,7 +170,7 @@ export function createCompactionModelHook(input: CompactionModelInput) {
         context,
       });
 
-      return summary === undefined ? undefined : { summary };
+      return summary === undefined ? undefined : { kind: "summary", summary };
     },
   });
 }

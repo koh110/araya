@@ -62,20 +62,20 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.10.0",
-    "@earendil-works/chord": "1.5.0",
-    "@earendil-works/pi-ai": "1.5.0",
-    "@earendil-works/pi-coding-agent": "1.5.0",
-    "@earendil-works/pi-durable": "1.5.0",
-    "@earendil-works/pi-schema": "1.5.0",
-    "discord.js": "^14.27.0",
+    "@agentclientprotocol/sdk": "2.12.0",
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "discord.js": "^14.28.1",
     "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.11",
     "esbuild": "0.28.2",
     "typescript": "^7.0.2",
-    "vite-plus": "^1.7.0"
+    "vite-plus": "^1.8.0"
   },
   "engines": {
     "node": ">=26.8.0"
