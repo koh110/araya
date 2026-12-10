@@ -2,7 +2,9 @@
 // （prepare → createAppHost → start → runtime の呼び出し順）は src/main.ts（composition root）
 // が所有し、ここは Discord 固有の prepare（config・unit・state の検証と core port の
 // 組み立て）と run（gateway・handlers・backfill・CLI control・shutdown loop）だけを持つ。
-// logger・lock・signal の process wrapper は discord/bot.ts の runDiscordBot が作る。
+// logger・lock・signal・plugin の registry は src/main.ts（composition root）が所有する。
+// この file は Discord plugin（createDiscordPlugin）を 1 つ定義するだけで、main の組み立て手順
+// （prepare → createAppHost → start → runtime）は transport が何を問わず同じまま。
 //
 // log type 名・shutdown 順序・終了 code は transport 移管前と同一動作を保つ
 
@@ -27,9 +29,14 @@ import {
 } from './chat.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
-import type { createDefaultArayaAgentSession } from '../agent/host.ts'
 import type { AppHost, AppHostStart } from '../app/host.ts'
-import type { CorePorts, PreparedProcess, ProcessContext, ProcessRuntime } from '../main.ts'
+import type {
+  CorePorts,
+  PreparedProcess,
+  ProcessContext,
+  ProcessRuntime,
+  TransportPlugin,
+} from '../main.ts'
 import type { ObservationDependencies } from '../hoot/observe.ts'
 import { readHootState } from '../hoot/store.ts'
 import {
@@ -135,24 +142,19 @@ export function decideChatDrainWait(
 // CLI の control request を bot 内部で処理するときの user 識別子（Discord の user ではない。log と session に残す name）
 const CLI_CONTROL_USER = 'cli'
 
-export type DiscordBotDependencies = {
-  dataDir: string
-  env: Readonly<Record<string, string | undefined>>
-  stopSignal: AbortSignal
+// main の deps（dataDir・env・log・nowMs・sleep・stopSignal・createChatSession）之外の
+// Discord 固有 knobs。plugin options として main に渡され、createDiscordPlugin が受け取る。
+// process 単位の値は ProcessContext（main が組み立てて渡す）から来るのでここには持たない
+export type DiscordPluginOptions = {
   // systemd の unit として起動したことを確かめる。foreground（araya discord run）と test では false を渡す
   verifyUnit?: boolean
-  sleep?: (ms: number, signal: AbortSignal) => Promise<void>
   pollMs?: number
-  // 壁時計 ms（backoff の待ち時刻の基準）
-  nowMs?: () => number
   // 通知投稿の REST fetch を test で差し替える。既定は global fetch
   fetch?: RestartNoticeFetch
   createGateway?: (
     config: DiscordConfig,
     handlers: DiscordGatewayHandlers,
   ) => Promise<DiscordGateway>
-  createChatSession?: typeof createDefaultArayaAgentSession
-  log?: (entry: Record<string, unknown>) => void
   // test で shutdown budget を短くする。既定は SHUTDOWN_WAIT_MS（production 値）
   shutdownWaits?: Partial<DiscordShutdownWaits>
   // HOOT loop の poll 間隔（test で短くする）。既定 60000
@@ -209,23 +211,23 @@ async function verifyDiscordUnit(
 // （app/host.ts の shutdown と同一 semantics: budget 超過で timeout、task の throw は failed）
 const waitWithBudget = withBudget
 
-// Discord transport（adapter）の process。main.ts が呼び順を所有し、ここは prepare /
-// run の中身だけを提供する。process 単位で生成し、prepare で確定した値（config・state など）
-// を run で共有する
-export function createDiscordProcess(deps: DiscordBotDependencies): {
-  prepare(ctx: ProcessContext): Promise<PreparedProcess>
-  run(ctx: ProcessContext, runtime: ProcessRuntime): Promise<number>
-} {
+// Discord plugin。main.ts の registry（TRANSPORT_PLUGINS）から transport 名で読み込まれ、
+// ProcessContext（main が所有する logger・lock・signal 込みの process 値）と options（knobs）で
+// 生成する。prepare で確定した値（config・state など）を run で共有する
+export function createDiscordPlugin(
+  ctx: ProcessContext,
+  options: DiscordPluginOptions = {},
+): TransportPlugin {
   // prepare で確定する値（run でも使う）。ctx は prepare / run の最初に受け取ったものを指す
   let processCtx: ProcessContext
   let config: DiscordConfig
   let state: DiscordBotState
   let unit = ''
   let readyId = ''
-  let redactor = createRedactor(collectSecretValues(deps.env))
-  const waits: DiscordShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...deps.shutdownWaits }
-  const shutdownPolicy = shutdownDrainGiveUpAfterMs(deps.env)
-  const pollMs = deps.pollMs ?? DEFAULT_POLL_MS
+  let redactor = createRedactor(collectSecretValues(ctx.env))
+  const waits: DiscordShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...options.shutdownWaits }
+  const shutdownPolicy = shutdownDrainGiveUpAfterMs(ctx.env)
+  const pollMs = options.pollMs ?? DEFAULT_POLL_MS
 
   const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = {
     current: null,
@@ -312,7 +314,7 @@ export function createDiscordProcess(deps: DiscordBotDependencies): {
       totalMs: SHUTDOWN_BUDGET_TOTAL_MS,
     })
 
-    if (deps.verifyUnit !== false) {
+    if (options.verifyUnit !== false) {
       try {
         await verifyDiscordUnit(unit, ctx.env)
       } catch (error) {
@@ -379,9 +381,9 @@ export function createDiscordProcess(deps: DiscordBotDependencies): {
 
             await settlement.gateway.sendText(text, nonce)
           },
-          pollMs: deps.hootPollMs,
-          runCommand: deps.hootRunCommand,
-          observationTimeoutMs: deps.hootObservationTimeoutMs,
+          pollMs: options.hootPollMs,
+          runCommand: options.hootRunCommand,
+          observationTimeoutMs: options.hootObservationTimeoutMs,
         },
       },
     }
@@ -875,7 +877,7 @@ export function createDiscordProcess(deps: DiscordBotDependencies): {
     let gateway: DiscordGateway
 
     try {
-      gateway = await (deps.createGateway ?? createDiscordGateway)(config, handlers)
+      gateway = await (options.createGateway ?? createDiscordGateway)(config, handlers)
     } catch (error) {
       logError('discord_gateway_failed', error)
       settleGatewayReady({
@@ -908,7 +910,7 @@ export function createDiscordProcess(deps: DiscordBotDependencies): {
         dataDir,
         nowMs,
         log: logSafe,
-        pollMs: deps.cliControlPollMs,
+        pollMs: options.cliControlPollMs,
         redact: (text) => {
           return redactor.redact(text)
         },
@@ -942,7 +944,7 @@ export function createDiscordProcess(deps: DiscordBotDependencies): {
       cliControl.start()
       logSafe({
         type: 'discord_cli_control_started',
-        pollMs: deps.cliControlPollMs ?? CLI_CONTROL_POLL_MS,
+        pollMs: options.cliControlPollMs ?? CLI_CONTROL_POLL_MS,
       })
     } catch (error) {
       logError('discord_cli_control_failed', error)
@@ -966,7 +968,7 @@ export function createDiscordProcess(deps: DiscordBotDependencies): {
         botToken: config.botToken,
         channelId: config.channelId,
         text: discordRestartStartedText(previousLastReadyAt),
-        fetchImpl: deps.fetch,
+        fetchImpl: options.fetch,
       }).then((ok) => {
         logSafe({ type: 'discord_restart_notice', ok })
       })
@@ -1118,5 +1120,5 @@ export function createDiscordProcess(deps: DiscordBotDependencies): {
     return 0
   }
 
-  return { prepare, run }
+  return { name: 'discord', prepare, run }
 }

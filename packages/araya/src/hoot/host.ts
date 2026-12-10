@@ -7,8 +7,8 @@
 // 知っていない。viewer 追加は port の実装を変えるだけで済み、HOOT のロジックは変わらない。
 //
 // Phase 1（refactor/hoot-host-extraction）: createHootLoop の組み立てと lifecycle を
-// discord/bot.ts からここへ抽出したもの。discord 側の adapter（handler.inject +
-// gatewayReady + gateway.sendText）は bot.ts に残る。
+// process wrapper からここへ抽出したもの。discord 側の adapter（handler.inject +
+// gatewayReady + gateway.sendText）は transport.ts に残る。
 import path from 'node:path'
 import os from 'node:os'
 import type { ArayaAgentSession } from '../agent/host.ts'
@@ -28,7 +28,7 @@ export type HootHostDependencies = {
   session: ArayaAgentSession | null
   // main 会話の queue への注入 port。reply callback に turn answer が渡り、
   // viewer への mirror push（gateway 送信など）の hook になる。
-  // 実装側（discord/bot.ts）は ready でない時に hoot_notice_unavailable /
+  // 実装側（discord/transport.ts）は ready でない時に hoot_notice_unavailable /
   // hoot_inject_unavailable を投げる
   inject: (
     input: HootInjectInput & { purpose: 'notice' | 'dispatch' },

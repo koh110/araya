@@ -1,7 +1,7 @@
 // budget 付き await の shared helper。
 //
 // shutdown などで「budget を超えたら置きに行く」待機を 1 実装で共有する
-// （discord/bot.ts の shutdown と app/host.ts の shutdown が同一 semantics を使う）。
+// （discord/transport.ts の shutdown と app/host.ts の shutdown が同一 semantics を使う）。
 export type BudgetOutcome =
   | { outcome: 'done' }
   | { outcome: 'failed'; error: unknown }

@@ -234,7 +234,7 @@ export function noteDiscordSeenMessageId(state: DiscordBotState, messageId: stri
 
 // cursor を messageId まで進めてよいかの gate。unfinished に messageId より古い id が残っている間は
 // 進めてはいけない。cursor が unfinished を越えると、その id は backfill の取り直し対象から消えて
-// 二度と処理されない（at-least-once の gate）。live（bot.ts）と backfill で同じ判定を使う
+// 二度と処理されない（at-least-once の gate）。live（transport.ts）と backfill で同じ判定を使う
 export function canAdvanceCursorPast(
   unfinishedMessageIds: Iterable<string>,
   messageId: string,
@@ -252,7 +252,7 @@ export function canAdvanceCursorPast(
 // 返さない。cursor が届いた側の ids を持ち続けると state file が無制限に膨れる：answered は backfill が
 // cursor より新しい物だけを見るので持つ意味が無く、unfinished は cursor がその id を越えた時点で backfill の
 // 取り直し対象から外れる（取り直しを待って持ち続けると cursor が恒久的に止まる）。unfinished を cursor
-// より新しい間（＝まだ取り直し対象）は残す。起動直後の save での pruning だけは bot.ts で例外にしている
+// より新しい間（＝まだ取り直し対象）は残す。起動直後の save での pruning だけは transport.ts で例外にしている
 // （cursor gate 以前に書かれた state の unfinished を、backfill が読む前に消さないため）
 export function idsBehindCursor(ids: Iterable<string>, cursor: string | null): string[] {
   if (cursor === null) {

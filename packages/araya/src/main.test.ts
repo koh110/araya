@@ -1,7 +1,7 @@
 // main（process の composition root）の test。
 // 組み立ての所有権（prepare 失敗なら app host を作らずに exitCode、成功なら
 // runtime の戻り値をそのまま終了 code にする）を main 経由で確認する。
-// 正常系の gateway・chat・shutdown の Details は discord-bot.test.ts（runDiscordBot 経由）が所有する
+// 正常系の gateway・chat・shutdown の Details は discord-bot.test.ts（main 経由）が所有する
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -55,7 +55,7 @@ test('main: Discord が未設定なら app host を作らずに終了 code 1 を
       dataDir,
       env: {},
       stopSignal: controller.signal,
-      verifyUnit: false,
+      discord: { verifyUnit: false },
       log: (entry) => {
         entries.push(entry)
       },
@@ -95,7 +95,7 @@ test('main: config が壊れていれば session を作らずに終了 code 1 �
       // token だけが在って残り absent → validate が reject する
       env: { ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN },
       stopSignal: controller.signal,
-      verifyUnit: false,
+      discord: { verifyUnit: false },
       log: (entry) => {
         entries.push(entry)
       },
@@ -134,16 +134,18 @@ test('main: gateway 生成に失敗すれば session を閉じて runtime の終
       dataDir,
       env: VALID_ENV,
       stopSignal: controller.signal,
-      verifyUnit: false,
-      fetch: async () => ({ ok: true }) as const,
+      discord: {
+        verifyUnit: false,
+        fetch: async () => ({ ok: true }) as const,
+        createGateway: async () => {
+          throw new Error('synthetic gateway failure')
+        },
+      },
       log: (entry) => {
         entries.push(entry)
       },
       createChatSession: async () => {
         return await createInertChatSession(closeCount)
-      },
-      createGateway: async () => {
-        throw new Error('synthetic gateway failure')
       },
     })
 

@@ -1,5 +1,5 @@
 // discord.js との接続。型Importだけにして discord.js の実行時 import は関内に行う（CLI 起動や test で load しない）
-// gateway interface を関数にすることで bot.ts の loop を fake で test できる
+// gateway interface を関数にすることで transport.ts の loop を fake で test できる
 
 import type {
   ApplicationCommandDataResolvable,

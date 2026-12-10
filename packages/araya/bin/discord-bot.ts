@@ -4,7 +4,7 @@
 
 import process from 'node:process'
 import { parseArgs } from 'node:util'
-import { runDiscordBot } from '../src/discord/bot.ts'
+import { main } from '../src/main.ts'
 import { installShutdownSignals } from '../src/discord/shutdown-signals.ts'
 
 const parsed = parseArgs({
@@ -30,7 +30,7 @@ installShutdownSignals(process, () => {
   controller.abort()
 })
 
-const exitCode = await runDiscordBot({
+const exitCode = await main({
   dataDir,
   env: process.env,
   stopSignal: controller.signal,
