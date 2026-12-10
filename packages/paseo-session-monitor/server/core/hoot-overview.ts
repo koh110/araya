@@ -65,8 +65,10 @@ export function hootOverview(statePath: string, now = Date.now()): HootOverview 
   const runs = Array.isArray(raw.runs) ? (raw.runs as Array<Record<string, unknown>>) : [];
   const injects = Array.isArray(raw.injectRequests) ? (raw.injectRequests as Array<Record<string, unknown>>) : [];
 
+  // proposal の status 語彙は open / resolved / expired（araya 側 HOOT_PROPOSAL_STATUSES）。
+  // 「承認待ち」は open。"pending" は inject の語彙で proposal には存在しない
   const pendingProposals = proposals
-    .filter((proposal) => proposal.status === "pending")
+    .filter((proposal) => proposal.status === "open")
     .map((proposal) => ({
       key: String(proposal.key ?? ""),
       decision: String(proposal.decision ?? ""),
@@ -79,8 +81,10 @@ export function hootOverview(statePath: string, now = Date.now()): HootOverview 
   const lastRunAt = runs.length > 0 ? runs[runs.length - 1]?.updatedAt : null;
   const lastRun = runs.length > 0 ? runs[runs.length - 1] : undefined;
 
+  // inject の status 語彙は pending / injected / failed（araya 側 HOOT_INJECT_STATUSES）。
+  // 未解決 = まだ main 会話へ届いていない（pending か failed）。"resolved" は proposal の語彙
   const injectSummaries = injects
-    .filter((inject) => inject.status !== "resolved")
+    .filter((inject) => inject.status === "pending" || inject.status === "failed")
     .slice(-10)
     .map((inject) => ({
       key: String(inject.key ?? ""),
