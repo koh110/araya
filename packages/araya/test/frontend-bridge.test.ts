@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { runDiscordBot } from '../src/discord/bot.ts'
+import { main } from '../src/main.ts'
 
 const BOT_TOKEN = 'synthetic-token'
 const APPLICATION_ID = '12345678901234567'
@@ -58,10 +58,7 @@ test('P1a frontend bridge: status と attach は既存 main session を読み取
   let bridgeSocketMode: number | undefined
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: async () => {
-        return { ok: true }
-      },
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -72,7 +69,6 @@ test('P1a frontend bridge: status と attach は既存 main session を読み取
         ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -112,38 +108,44 @@ test('P1a frontend bridge: status と attach は既存 main session を読み取
           },
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            try {
-              await handlers.onReady('998877665544332211')
-              statusResponse = await requestFrontendBridge(socketPath, {
-                version: 1,
-                id: 'status-1',
-                op: 'bridge.status',
-              })
-              attachResponse = await requestFrontendBridge(socketPath, {
-                version: 1,
-                id: 'attach-1',
-                op: 'conversation.attach',
-              })
-              bridgeDirectoryMode = (await fs.stat(path.dirname(socketPath))).mode & 0o777
-              bridgeSocketMode = (await fs.stat(socketPath)).mode & 0o777
-              disconnectState = { closeCount, resetCount, stopCount }
-            } catch (error) {
-              bridgeError = error
-            } finally {
-              stopController.abort()
-            }
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: () => {},
+      discord: {
+        fetch: async () => {
+          return { ok: true }
+        },
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              try {
+                await handlers.onReady('998877665544332211')
+                statusResponse = await requestFrontendBridge(socketPath, {
+                  version: 1,
+                  id: 'status-1',
+                  op: 'bridge.status',
+                })
+                attachResponse = await requestFrontendBridge(socketPath, {
+                  version: 1,
+                  id: 'attach-1',
+                  op: 'conversation.attach',
+                })
+                bridgeDirectoryMode = (await fs.stat(path.dirname(socketPath))).mode & 0o777
+                bridgeSocketMode = (await fs.stat(socketPath)).mode & 0o777
+                disconnectState = { closeCount, resetCount, stopCount }
+              } catch (error) {
+                bridgeError = error
+              } finally {
+                stopController.abort()
+              }
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
+      },
     })
 
     assert.equal(exitCode, 0)
@@ -209,10 +211,7 @@ test('P1a frontend bridge: flag なしでは directory も socket も作らな�
   let bridgeDirectoryExists: boolean | undefined
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: async () => {
-        return { ok: true }
-      },
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -222,7 +221,6 @@ test('P1a frontend bridge: flag なしでは directory も socket も作らな�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -235,29 +233,35 @@ test('P1a frontend bridge: flag なしでは directory も socket も作らな�
           async close() {},
         }
       },
-      createGateway: async () => {
-        return {
-          async connect() {
-            try {
-              await fs.lstat(bridgeDirectory)
-              bridgeDirectoryExists = true
-            } catch (error) {
-              if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
-                throw error
-              }
-              bridgeDirectoryExists = false
-            }
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         logs.push(entry)
+      },
+      discord: {
+        fetch: async () => {
+          return { ok: true }
+        },
+        verifyUnit: false,
+        createGateway: async () => {
+          return {
+            async connect() {
+              try {
+                await fs.lstat(bridgeDirectory)
+                bridgeDirectoryExists = true
+              } catch (error) {
+                if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
+                  throw error
+                }
+                bridgeDirectoryExists = false
+              }
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -288,10 +292,7 @@ test('P1a frontend bridge: unsafe socket directory で起動を拒否しても D
   await fs.writeFile(bridgeDirectory, originalContent, { mode: 0o600 })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: async () => {
-        return { ok: true }
-      },
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -302,7 +303,6 @@ test('P1a frontend bridge: unsafe socket directory で起動を拒否しても D
         ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -315,20 +315,26 @@ test('P1a frontend bridge: unsafe socket directory で起動を拒否しても D
           async close() {},
         }
       },
-      createGateway: async () => {
-        return {
-          async connect() {
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         logs.push(entry)
+      },
+      discord: {
+        fetch: async () => {
+          return { ok: true }
+        },
+        verifyUnit: false,
+        createGateway: async () => {
+          return {
+            async connect() {
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 

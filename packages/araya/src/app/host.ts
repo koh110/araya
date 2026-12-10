@@ -5,7 +5,7 @@
 // port（report/progress 配送・inject・viewer push）を差し替えるだけで接続でき、
 // session や HOOT の生成順・shutdown 順序はこの module に閉じる。
 //
-// Phase 2（refactor/core-composition-root）: bot.ts が.inline で持っていた
+// Phase 2（refactor/core-composition-root）: 元の process wrapper が inline で持っていた
 // 「session 生成 → gateway 確保後に HOOT start → shutdown は hoot stop → viewer quiesce →
 // session close」の順をここへ抽出したもの。transport 側の log type（discord_*）は
 // 呼び出し側が shutdown outcome を映射して出すので、core は log を出さない。

@@ -8,15 +8,15 @@ import { test } from 'vite-plus/test'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
+import { main } from '../src/main.ts'
 import {
   decideChatDrainWait,
-  runDiscordBot,
   SHUTDOWN_BUDGET_TOTAL_MS,
   SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
   SHUTDOWN_DRAIN_GIVE_UP_MAX_MS,
   SHUTDOWN_WAIT_MS,
   shutdownDrainGiveUpAfterMs,
-} from '../src/discord/bot.ts'
+} from '../src/discord/transport.ts'
 import { discordUnitSections } from '../src/infrastructure/systemd.ts'
 import { DEFAULT_LAUNCHER_STOP_WAIT_MS } from '../src/infrastructure/child-launcher.ts'
 import {
@@ -154,8 +154,7 @@ test('discord bot: 別 process が同じ dataDir を使用中なら2つ目は起
     const stopController = new AbortController()
     let gatewayCreations = 0
     const lockLog: Record<string, unknown>[] = []
-    const secondExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const secondExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -165,25 +164,28 @@ test('discord bot: 別 process が同じ dataDir を使用中なら2つ目は起
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        gatewayCreations += 1
-
-        return {
-          connect: async () => {
-            handlers.onReady()
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
       log: (entry: Record<string, unknown>) => {
         lockLog.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          gatewayCreations += 1
+  
+          return {
+            connect: async () => {
+              handlers.onReady()
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
       },
     })
 
@@ -228,8 +230,7 @@ test('discord bot: crash 後に残った stale process lock を回収する', as
   await fs.utimes(lockPath, new Date(0), new Date(0))
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -239,22 +240,25 @@ test('discord bot: crash 後に残った stale process lock を回収する', as
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady()
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
       log: () => {},
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady()
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
+      },
     })
 
     assert.equal(exitCode, 0)
@@ -281,8 +285,7 @@ test('discord bot: 0664 の既存 discord.log を 0600 に整えて追記し、l
   await fs.chmod(logFile, 0o664)
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -292,20 +295,23 @@ test('discord bot: 0664 の既存 discord.log を 0600 に整えて追記し、l
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady()
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady()
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
       },
     })
 
@@ -359,8 +365,7 @@ test('discord bot: SIGKILL 後の残留 lock を stale 待ちなく起動直後�
     await fs.utimes(lockPath, backdated, backdated)
 
     const stopController = new AbortController()
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -370,23 +375,26 @@ test('discord bot: SIGKILL 後の残留 lock を stale 待ちなく起動直後�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady()
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
       log: (entry: Record<string, unknown>) => {
         entries.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady()
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
       },
     })
 
@@ -430,8 +438,7 @@ test('discord bot: 指定 channel の mention なし投稿を会話 session に�
   const registeredCommands: { name: string }[][] = []
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -441,7 +448,6 @@ test('discord bot: 指定 channel の mention なし投稿を会話 session に�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async function createChatSession() {
         return {
           describe: () => {
@@ -460,58 +466,62 @@ test('discord bot: 指定 channel の mention なし投稿を会話 session に�
           },
         }
       },
-      createGateway: async function createGateway(_config, handlers) {
-        return {
-          async connect() {
-            async function reply(content: string) {
-              replies.push(content)
-            }
-
-            await handlers.onReady('998877665544332211')
-            await handlers.onMessage(
-              {
-                messageId: 'chat-message-1',
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                content: 'hello',
-              },
-              reply,
-            )
-            // 会話を操作する command は slash command（text message の reset は会話として model に渡る）
-            await handlers.onInteraction?.(
-              {
-                interactionId: 'interaction-reset',
-                commandName: 'araya',
-                userId: USER_ID,
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                subcommandGroup: null,
-                subcommand: 'reset',
-                options: {},
-              },
-              reply,
-            )
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands(commands) {
-            registeredCommands.push(
-              commands.map((command) => {
-                return { name: command.name }
-              }),
-            )
-
-            return commands.length
-          },
-          async close() {},
-        }
-      },
       log: () => {},
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async function createGateway(_config, handlers) {
+          return {
+            async connect() {
+              async function reply(content: string) {
+                replies.push(content)
+              }
+  
+              await handlers.onReady('998877665544332211')
+              await handlers.onMessage(
+                {
+                  messageId: 'chat-message-1',
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  content: 'hello',
+                },
+                reply,
+              )
+              // 会話を操作する command は slash command（text message の reset は会話として model に渡る）
+              await handlers.onInteraction?.(
+                {
+                  interactionId: 'interaction-reset',
+                  commandName: 'araya',
+                  userId: USER_ID,
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  subcommandGroup: null,
+                  subcommand: 'reset',
+                  options: {},
+                },
+                reply,
+              )
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands(commands) {
+              registeredCommands.push(
+                commands.map((command) => {
+                  return { name: command.name }
+                }),
+              )
+  
+              return commands.length
+            },
+            async close() {},
+          }
+        },
+      },
     })
 
     assert.equal(exitCode, 0)
@@ -544,8 +554,7 @@ test('discord bot: 会話 session 初期化に失敗すると会話利用不可�
   let interactionHandlerSeen: unknown = 'unset'
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -555,57 +564,60 @@ test('discord bot: 会話 session 初期化に失敗すると会話利用不可�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async function createChatSession() {
         throw new Error(`synthetic chat error: ${BOT_TOKEN}`)
       },
-      createGateway: async function createGateway(_config, handlers) {
-        return {
-          async connect() {
-            async function captureChatReply(content: string) {
-              chatReplies.push(content)
-            }
-
-            await handlers.onReady('998877665544332211')
-            await handlers.onMessage(
-              {
-                messageId: 'chat-unavailable-message',
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                content: 'hello',
-              },
-              captureChatReply,
-            )
-            interactionHandlerSeen = handlers.onInteraction
-            await handlers.onInteraction?.(
-              {
-                interactionId: 'interaction-status',
-                commandName: 'araya',
-                userId: USER_ID,
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                subcommandGroup: null,
-                subcommand: 'status',
-                options: {},
-              },
-              captureChatReply,
-            )
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log(entry) {
         logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async function createGateway(_config, handlers) {
+          return {
+            async connect() {
+              async function captureChatReply(content: string) {
+                chatReplies.push(content)
+              }
+  
+              await handlers.onReady('998877665544332211')
+              await handlers.onMessage(
+                {
+                  messageId: 'chat-unavailable-message',
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  content: 'hello',
+                },
+                captureChatReply,
+              )
+              interactionHandlerSeen = handlers.onInteraction
+              await handlers.onInteraction?.(
+                {
+                  interactionId: 'interaction-status',
+                  commandName: 'araya',
+                  userId: USER_ID,
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  subcommandGroup: null,
+                  subcommand: 'status',
+                  options: {},
+                },
+                captureChatReply,
+              )
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -661,60 +673,62 @@ test('discord bot: 撤去済み slash command の返信と log に bot token を
   )
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: { ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       sleep: async () => {},
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady()
-
-            // 撤去応答は production の routeSlashCommandInteraction -> bot の handler をそのまま通す
-            assert.equal(
-              typeof handlers.onInteraction,
-              'function',
-              'bot は slash command handler を gateway に渡す',
-            )
-
-            for (const subcommand of ['submit', 'cancel', 'retry', 'list', 'show']) {
-              await routeSlashCommandInteraction(
-                makeRemovedCommandInteraction(subcommand, (content, ephemeral) => {
-                  assert.equal(ephemeral, true, '撤去案内は ephemeral で返す')
-                  replies.push(content)
-                }) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
-                handlers,
-              )
-            }
-
-            // handler を渡さない古い gateway 配線でも撤去案内は返る
-            await routeSlashCommandInteraction(
-              makeRemovedCommandInteraction('spawn', (content) => {
-                replies.push(content)
-              }) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
-              {
-                onReady: () => {},
-                onMessage: () => {},
-                onError: (message: string) => {
-                  logs.push({ type: 'synthetic_interaction_error', message })
-                },
-              },
-            )
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
       log(entry) {
         logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady()
+  
+              // 撤去応答は production の routeSlashCommandInteraction -> bot の handler をそのまま通す
+              assert.equal(
+                typeof handlers.onInteraction,
+                'function',
+                'bot は slash command handler を gateway に渡す',
+              )
+  
+              for (const subcommand of ['submit', 'cancel', 'retry', 'list', 'show']) {
+                await routeSlashCommandInteraction(
+                  makeRemovedCommandInteraction(subcommand, (content, ephemeral) => {
+                    assert.equal(ephemeral, true, '撤去案内は ephemeral で返す')
+                    replies.push(content)
+                  }) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
+                  handlers,
+                )
+              }
+  
+              // handler を渡さない古い gateway 配線でも撤去案内は返る
+              await routeSlashCommandInteraction(
+                makeRemovedCommandInteraction('spawn', (content) => {
+                  replies.push(content)
+                }) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
+                {
+                  onReady: () => {},
+                  onMessage: () => {},
+                  onError: (message: string) => {
+                    logs.push({ type: 'synthetic_interaction_error', message })
+                  },
+                },
+              )
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
       },
     })
 
@@ -749,8 +763,7 @@ test('discord bot: shutdown は進行中の chat reply を送ってから gatewa
   const drainLogs: Record<string, unknown>[] = []
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -760,7 +773,6 @@ test('discord bot: shutdown は進行中の chat reply を送ってから gatewa
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async function createChatSession() {
         return {
           describe: () => {
@@ -776,46 +788,50 @@ test('discord bot: shutdown は進行中の chat reply を送ってから gatewa
           async close() {},
         }
       },
-      createGateway: async function createGateway(_config, handlers) {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            messageDone = Promise.resolve(
-              handlers.onMessage(
-                {
-                  messageId: 'chat-drain-message',
-                  guildId: GUILD_ID,
-                  channelId: CHANNEL_ID,
-                  userId: USER_ID,
-                  isBot: false,
-                  isWebhook: false,
-                  isSystem: false,
-                  mentionsBot: false,
-                  content: 'finish this reply',
-                },
-                async (content) => {
-                  replyAfterGatewayClose = gatewayClosed
-                  replies.push(content)
-                },
-              ),
-            )
-            await submitStarted
-            stopController.abort()
-            setImmediate(() => {
-              releaseSubmit?.('reply while connected')
-            })
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {
-            gatewayClosed = true
-          },
-        }
-      },
       log: (entry: Record<string, unknown>) => {
         drainLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async function createGateway(_config, handlers) {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              messageDone = Promise.resolve(
+                handlers.onMessage(
+                  {
+                    messageId: 'chat-drain-message',
+                    guildId: GUILD_ID,
+                    channelId: CHANNEL_ID,
+                    userId: USER_ID,
+                    isBot: false,
+                    isWebhook: false,
+                    isSystem: false,
+                    mentionsBot: false,
+                    content: 'finish this reply',
+                  },
+                  async (content) => {
+                    replyAfterGatewayClose = gatewayClosed
+                    replies.push(content)
+                  },
+                ),
+              )
+              await submitStarted
+              stopController.abort()
+              setImmediate(() => {
+                releaseSubmit?.('reply while connected')
+              })
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {
+              gatewayClosed = true
+            },
+          }
+        },
       },
     })
 
@@ -870,8 +886,7 @@ test('discord bot: shutdown は drain budget で打ち切って gateway と sess
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -881,8 +896,6 @@ test('discord bot: shutdown は drain budget で打ち切って gateway と sess
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
-      shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
       createChatSession: async function createChatSession() {
         return {
           describe: () => {
@@ -900,60 +913,65 @@ test('discord bot: shutdown は drain budget で打ち切って gateway と sess
           },
         }
       },
-      createGateway: async function createGateway(_config, handlers) {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            void handlers.onMessage(
-              {
-                messageId: 'stuck-turn-message',
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                content: 'this turn never finishes',
-              },
-              async (content) => {
-                replies.push({ content, gatewayClosed })
-              },
-            )
-            await submitStarted
-            // 実行中の turn の後ろで待っている message（shutdown で打ち切る側）
-            void handlers.onMessage(
-              {
-                messageId: 'queued-message',
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                content: 'queued behind the stuck turn',
-              },
-              async (content) => {
-                replies.push({ content, gatewayClosed })
-              },
-            )
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, 40)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {
-            gatewayClosed = true
-          },
-        }
-      },
       log: (entry: Record<string, unknown>) => {
         logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
+        createGateway: async function createGateway(_config, handlers) {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              void handlers.onMessage(
+                {
+                  messageId: 'stuck-turn-message',
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  content: 'this turn never finishes',
+                },
+                async (content) => {
+                  replies.push({ content, gatewayClosed })
+                },
+              )
+              await submitStarted
+              // 実行中の turn の後ろで待っている message（shutdown で打ち切る側）
+              void handlers.onMessage(
+                {
+                  messageId: 'queued-message',
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  content: 'queued behind the stuck turn',
+                },
+                async (content) => {
+                  replies.push({ content, gatewayClosed })
+                },
+              )
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 40)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {
+              gatewayClosed = true
+            },
+          }
+        },
       },
     })
 
@@ -1052,8 +1070,7 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
     // この test は wakeup loop の判断 notice のみを検証する対象なので digest を無効化する。
     await updateSettings(dataDir, { enabled: true, tickMinutes: 5, digestHourUtc: null })
 
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1064,23 +1081,6 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
         HOME: dataDir,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
-      cliControlPollMs: 40,
-      hootPollMs: 100,
-      hootRunCommand: async (_command, args) => {
-        observationArgs.push([...args])
-
-        return {
-          exitCode: 0,
-          signal: null,
-          stdout: '[]',
-          stderr: '',
-          stdoutBytes: 2,
-          stderrBytes: 0,
-          terminationReason: undefined,
-          terminationConfirmed: true,
-        }
-      },
       createChatSession: async () => {
         return {
           describe: () => {
@@ -1106,49 +1106,69 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
           },
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await handlers.onMessage(
-              {
-                messageId: 'chat-message-hoot',
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                content: 'hello',
-              },
-              async () => {},
-            )
-
-            // HOOT loop は gateway ready 後に inject を 1 件送り、channel には notice + answer の
-            // 2 件が届く。揃ってから stop する（poll が state を拾うのを待つの実測待ち。
-            // 8 s は CI load で届いたことがあり、余裕を持たせる）
-            const deadline = Date.now() + 20_000
-
-            while (notices.length < 2 && Date.now() < deadline) {
-              await new Promise((resolve) => {
-                setTimeout(resolve, 50)
-              })
-            }
-
-            stopController.abort()
-          },
-          async sendText(content, nonce) {
-            notices.push({ content, nonce })
-          },
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        cliControlPollMs: 40,
+        hootPollMs: 100,
+        hootRunCommand: async (_command, args) => {
+          observationArgs.push([...args])
+  
+          return {
+            exitCode: 0,
+            signal: null,
+            stdout: '[]',
+            stderr: '',
+            stdoutBytes: 2,
+            stderrBytes: 0,
+            terminationReason: undefined,
+            terminationConfirmed: true,
+          }
+        },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await handlers.onMessage(
+                {
+                  messageId: 'chat-message-hoot',
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  content: 'hello',
+                },
+                async () => {},
+              )
+  
+              // HOOT loop は gateway ready 後に inject を 1 件送り、channel には notice + answer の
+              // 2 件が届く。揃ってから stop する（poll が state を拾うのを待つの実測待ち。
+              // 8 s は CI load で届いたことがあり、余裕を持たせる）
+              const deadline = Date.now() + 20_000
+  
+              while (notices.length < 2 && Date.now() < deadline) {
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 50)
+                })
+              }
+  
+              stopController.abort()
+            },
+            async sendText(content, nonce) {
+              notices.push({ content, nonce })
+            },
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -1236,8 +1256,7 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
     assert.equal(queued.skipped, null)
     assert.notEqual(queued.request, null)
 
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1248,19 +1267,6 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
         HOME: dataDir,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
-      cliControlPollMs: 40,
-      hootPollMs: 100,
-      hootRunCommand: async () => ({
-        exitCode: 0,
-        signal: null,
-        stdout: '[]',
-        stderr: '',
-        stdoutBytes: 2,
-        stderrBytes: 0,
-        terminationReason: undefined,
-        terminationConfirmed: true,
-      }),
       createChatSession: async () => {
         return {
           describe: () => {
@@ -1284,52 +1290,68 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
           },
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await handlers.onMessage(
-              {
-                messageId: 'chat-message-inject',
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                content: 'human message',
-              },
-              async () => {},
-            )
-
-            // poll が state を拾うのを待つの実測待ち。8 s は CI load で届いたことがあり、余裕を持たせる
-            const deadline = Date.now() + 20_000
-
-            while (
-              !submissions.some((entry) => {
-                return entry.requestId.startsWith('hoot-inject:')
-              }) &&
-              Date.now() < deadline
-            ) {
-              await new Promise((resolve) => {
-                setTimeout(resolve, 50)
-              })
-            }
-
-            stopController.abort()
-          },
-          async sendText(content, nonce) {
-            notices.push({ content, nonce })
-          },
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        cliControlPollMs: 40,
+        hootPollMs: 100,
+        hootRunCommand: async () => ({
+          exitCode: 0,
+          signal: null,
+          stdout: '[]',
+          stderr: '',
+          stdoutBytes: 2,
+          stderrBytes: 0,
+          terminationReason: undefined,
+          terminationConfirmed: true,
+        }),
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await handlers.onMessage(
+                {
+                  messageId: 'chat-message-inject',
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  content: 'human message',
+                },
+                async () => {},
+              )
+  
+              // poll が state を拾うのを待つの実測待ち。8 s は CI load で届いたことがあり、余裕を持たせる
+              const deadline = Date.now() + 20_000
+  
+              while (
+                !submissions.some((entry) => {
+                  return entry.requestId.startsWith('hoot-inject:')
+                }) &&
+                Date.now() < deadline
+              ) {
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 50)
+                })
+              }
+  
+              stopController.abort()
+            },
+            async sendText(content, nonce) {
+              notices.push({ content, nonce })
+            },
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -1404,8 +1426,7 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
     })
     assert.equal((await readHootState(dataDir)).injectRequests.length, 0)
 
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1416,19 +1437,6 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
         HOME: dataDir,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
-      cliControlPollMs: 40,
-      hootPollMs: 100,
-      hootRunCommand: async () => ({
-        exitCode: 0,
-        signal: null,
-        stdout: '[]',
-        stderr: '',
-        stdoutBytes: 2,
-        stderrBytes: 0,
-        terminationReason: undefined,
-        terminationConfirmed: true,
-      }),
       createChatSession: async () => {
         return {
           describe: () => {
@@ -1450,58 +1458,74 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
           },
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // 人間の承認は Discord の slash command から打つ（CLI を叩きに行かない）
-            await routeSlashCommandInteraction(
-              makeSlashInteraction(
-                {
-                  commandName: 'hoot',
-                  subcommand: 'dispatch',
-                  options: [{ name: 'key', value: proposalKey }],
-                },
-                (content) => {
-                  notices.push({ content, nonce: 'interaction-dispatch' })
-                },
-              ) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
-              handlers,
-            )
-            await routeSlashCommandInteraction(
-              makeSlashInteraction({ commandName: 'araya', subcommand: 'status' }, (content) => {
-                notices.push({ content, nonce: 'interaction-status' })
-              }) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
-              handlers,
-            )
-
-            // poll が state を拾うのを待つの実測待ち。8 s は CI load で届いたことがあり、余裕を持たせる
-            const deadline = Date.now() + 20_000
-
-            while (
-              !notices.some((entry) => {
-                return entry.content.includes('HOOT 案件を進めました')
-              }) &&
-              Date.now() < deadline
-            ) {
-              await new Promise((resolve) => {
-                setTimeout(resolve, 50)
-              })
-            }
-
-            stopController.abort()
-          },
-          async sendText(content, nonce) {
-            notices.push({ content, nonce })
-          },
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        cliControlPollMs: 40,
+        hootPollMs: 100,
+        hootRunCommand: async () => ({
+          exitCode: 0,
+          signal: null,
+          stdout: '[]',
+          stderr: '',
+          stdoutBytes: 2,
+          stderrBytes: 0,
+          terminationReason: undefined,
+          terminationConfirmed: true,
+        }),
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // 人間の承認は Discord の slash command から打つ（CLI を叩きに行かない）
+              await routeSlashCommandInteraction(
+                makeSlashInteraction(
+                  {
+                    commandName: 'hoot',
+                    subcommand: 'dispatch',
+                    options: [{ name: 'key', value: proposalKey }],
+                  },
+                  (content) => {
+                    notices.push({ content, nonce: 'interaction-dispatch' })
+                  },
+                ) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
+                handlers,
+              )
+              await routeSlashCommandInteraction(
+                makeSlashInteraction({ commandName: 'araya', subcommand: 'status' }, (content) => {
+                  notices.push({ content, nonce: 'interaction-status' })
+                }) as unknown as Parameters<typeof routeSlashCommandInteraction>[0],
+                handlers,
+              )
+  
+              // poll が state を拾うのを待つの実測待ち。8 s は CI load で届いたことがあり、余裕を持たせる
+              const deadline = Date.now() + 20_000
+  
+              while (
+                !notices.some((entry) => {
+                  return entry.content.includes('HOOT 案件を進めました')
+                }) &&
+                Date.now() < deadline
+              ) {
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 50)
+                })
+              }
+  
+              stopController.abort()
+            },
+            async sendText(content, nonce) {
+              notices.push({ content, nonce })
+            },
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -1555,8 +1579,7 @@ test('discord bot: gateway の onIgnored は discord_message_ignored を message
   const logs: Record<string, unknown>[] = []
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1566,37 +1589,40 @@ test('discord bot: gateway の onIgnored は discord_message_ignored を message
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       sleep: async () => {},
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady('998877665544332211')
-            handlers.onIgnored?.(
-              {
-                guildId: GUILD_ID,
-                channelId: '62345678901234567',
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                messageId: '92345678901234621',
-              },
-              ['channel_mismatch'],
-            )
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
       log(entry) {
         logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady('998877665544332211')
+              handlers.onIgnored?.(
+                {
+                  guildId: GUILD_ID,
+                  channelId: '62345678901234567',
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  messageId: '92345678901234621',
+                },
+                ['channel_mismatch'],
+              )
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
       },
     })
 
@@ -1624,8 +1650,7 @@ test('discord bot: discord.log の各行は ts timestamp を持つ', async () =>
 
   try {
     // log を inject しない → production の fileLogger が dataDir/logs/discord.log へ書く
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1635,21 +1660,24 @@ test('discord bot: discord.log の各行は ts timestamp を持つ', async () =>
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       sleep: async () => {},
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady('998877665544332211')
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady('998877665544332211')
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
       },
     })
 
@@ -1691,7 +1719,7 @@ test('discord bot: 前回の ready がある起動では 再起動しました �
   })
 
   try {
-    const exitCode = await runDiscordBot({
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1701,28 +1729,30 @@ test('discord bot: 前回の ready がある起動では 再起動しました �
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady('998877665544332211')
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
-      fetch: async (url, init) => {
-        notices.push({ url, init: init as Record<string, unknown> })
-
-        return { ok: true }
-      },
       log: (entry) => {
         logs.push(entry)
+      },
+      discord: {
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady('998877665544332211')
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
+        fetch: async (url, init) => {
+          notices.push({ url, init: init as Record<string, unknown> })
+  
+          return { ok: true }
+        },
       },
     })
 
@@ -1750,7 +1780,7 @@ test('discord bot: 前回の ready が無い最初の起動では 起動しま�
   const notices: { url: string; init: Record<string, unknown> }[] = []
 
   try {
-    const exitCode = await runDiscordBot({
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1760,27 +1790,29 @@ test('discord bot: 前回の ready が無い最初の起動では 起動しま�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady('998877665544332211')
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
-      fetch: async (url, init) => {
-        notices.push({ url, init: init as Record<string, unknown> })
-
-        return { ok: true }
-      },
       log: () => {},
+      discord: {
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady('998877665544332211')
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
+        fetch: async (url, init) => {
+          notices.push({ url, init: init as Record<string, unknown> })
+  
+          return { ok: true }
+        },
+      },
     })
 
     assert.equal(exitCode, 0)
@@ -1801,7 +1833,7 @@ test('discord bot: 通知投稿に失敗しても bot は継続し、失敗だ�
   const logs: Record<string, unknown>[] = []
 
   try {
-    const exitCode = await runDiscordBot({
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1811,28 +1843,30 @@ test('discord bot: 通知投稿に失敗しても bot は継続し、失敗だ�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady('998877665544332211')
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          close: async () => {},
-        }
-      },
-      fetch: async (url) => {
-        notices.push(url)
-
-        return { ok: false }
-      },
       log: (entry) => {
         logs.push(entry)
+      },
+      discord: {
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady('998877665544332211')
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            close: async () => {},
+          }
+        },
+        fetch: async (url) => {
+          notices.push(url)
+  
+          return { ok: false }
+        },
       },
     })
 
@@ -1868,8 +1902,7 @@ test('discord bot: CLI の control request（araya reset）を startup 後の po
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1879,8 +1912,6 @@ test('discord bot: CLI の control request（araya reset）を startup 後の po
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
-      cliControlPollMs: 40,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -1896,33 +1927,38 @@ test('discord bot: CLI の control request（araya reset）を startup 後の po
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-
-            // runControl は queue を通さないので、会話の投稿を待たずに reset が効く
-            for (let index = 0; index < 100; index += 1) {
-              if ((await readControlResult(dataDir, requestId)) !== null) {
-                break
-              }
-
-              await new Promise((resolve) => {
-                return setTimeout(resolve, 25)
-              })
-            }
-
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 0
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        cliControlPollMs: 40,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+  
+              // runControl は queue を通さないので、会話の投稿を待たずに reset が効く
+              for (let index = 0; index < 100; index += 1) {
+                if ((await readControlResult(dataDir, requestId)) !== null) {
+                  break
+                }
+  
+                await new Promise((resolve) => {
+                  return setTimeout(resolve, 25)
+                })
+              }
+  
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 0
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -1978,7 +2014,7 @@ test('discord bot: 再起動中に投稿された message を ready 後に histo
   })
 
   try {
-    const exitCode = await runDiscordBot({
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -1988,7 +2024,6 @@ test('discord bot: 再起動中に投稿された message を ready 後に histo
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           async submit(content: string, requestId: string) {
@@ -2003,52 +2038,55 @@ test('discord bot: 再起動中に投稿された message を ready 後に histo
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          connect: async () => {
-            handlers.onReady('998877665544332211')
-            // backfill の fetch と queue 処理が走ってから shutdown に入る
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            stopController.abort()
-          },
-          sendText: async () => {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [
-              {
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                messageId: duringStopId,
-                content: '再起動中に出ていた message',
-              },
-              {
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: USER_ID,
-                isBot: false,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                messageId: beforeCursorId,
-                content: 'cursor より古い message',
-              },
-            ]
-          },
-          close: async () => {},
-        }
-      },
-      fetch: noticeStubFetch,
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            connect: async () => {
+              handlers.onReady('998877665544332211')
+              // backfill の fetch と queue 処理が走ってから shutdown に入る
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              stopController.abort()
+            },
+            sendText: async () => {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [
+                {
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  messageId: duringStopId,
+                  content: '再起動中に出ていた message',
+                },
+                {
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  messageId: beforeCursorId,
+                  content: 'cursor より古い message',
+                },
+              ]
+            },
+            close: async () => {},
+          }
+        },
+        fetch: noticeStubFetch,
       },
     })
 
@@ -2122,8 +2160,7 @@ test('discord bot: drain で置き去りにした message は cursor を進め�
   })
 
   try {
-    const firstExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const firstExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2133,8 +2170,6 @@ test('discord bot: drain で置き去りにした message は cursor を進め�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: firstStop.signal,
-      verifyUnit: false,
-      shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
       createChatSession: async () => {
         return {
           describe: () => {
@@ -2154,42 +2189,47 @@ test('discord bot: drain で置き去りにした message は cursor を進め�
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // 先に完了する turn は cursor を前に進める
-            await handlers.onMessage(liveChatMessage(doneId, '完了する turn'), async (content) => {
-              firstReplies.push({ content, gatewayClosed: false })
-            })
-            void handlers.onMessage(
-              liveChatMessage(stuckId, '終わらない turn'),
-              async (content) => {
-                firstReplies.push({ content, gatewayClosed: false })
-              },
-            )
-            await stuck
-            // stuck の後ろで待って shutdown で打ち切られる message
-            void handlers.onMessage(
-              liveChatMessage(queuedId, '打ち切られる message'),
-              async (content) => {
-                firstReplies.push({ content, gatewayClosed: false })
-              },
-            )
-            await new Promise((resolve) => {
-              setTimeout(resolve, 60)
-            })
-            firstStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return firstLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // 先に完了する turn は cursor を前に進める
+              await handlers.onMessage(liveChatMessage(doneId, '完了する turn'), async (content) => {
+                firstReplies.push({ content, gatewayClosed: false })
+              })
+              void handlers.onMessage(
+                liveChatMessage(stuckId, '終わらない turn'),
+                async (content) => {
+                  firstReplies.push({ content, gatewayClosed: false })
+                },
+              )
+              await stuck
+              // stuck の後ろで待って shutdown で打ち切られる message
+              void handlers.onMessage(
+                liveChatMessage(queuedId, '打ち切られる message'),
+                async (content) => {
+                  firstReplies.push({ content, gatewayClosed: false })
+                },
+              )
+              await new Promise((resolve) => {
+                setTimeout(resolve, 60)
+              })
+              firstStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2229,8 +2269,7 @@ test('discord bot: drain で置き去りにした message は cursor を進め�
     const secondLogs: Record<string, unknown>[] = []
     const submits: { content: string; requestId: string }[] = []
 
-    const secondExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const secondExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2240,7 +2279,6 @@ test('discord bot: drain で置き去りにした message は cursor を進め�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: secondStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -2255,33 +2293,37 @@ test('discord bot: drain で置き去りにした message は cursor を進め�
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // backfill の queue が終わってから shutdown
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            secondStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            // gateway の history は新しい順
-            return [
-              liveChatMessage(queuedId, '打ち切られる message'),
-              liveChatMessage(stuckId, '終わらない turn'),
-              liveChatMessage(doneId, '完了する turn'),
-            ]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return secondLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // backfill の queue が終わってから shutdown
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              secondStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              // gateway の history は新しい順
+              return [
+                liveChatMessage(queuedId, '打ち切られる message'),
+                liveChatMessage(stuckId, '終わらない turn'),
+                liveChatMessage(doneId, '完了する turn'),
+              ]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2332,8 +2374,7 @@ test('discord bot: state.json の unfinished を restart 後に復元し、self 
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2343,45 +2384,48 @@ test('discord bot: state.json の unfinished を restart 後に復元し、self 
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       sleep: async () => {},
       createChatSession: createInertChatSession,
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // unfinished より新しい bot 自身の message（応答の echo）。discard 経路で cursor を進めようとする
-            handlers.onIgnored?.(
-              {
-                guildId: GUILD_ID,
-                channelId: CHANNEL_ID,
-                userId: '998877665544332211',
-                isBot: true,
-                isWebhook: false,
-                isSystem: false,
-                mentionsBot: false,
-                messageId: selfEchoId,
-              },
-              ['is_bot'],
-            )
-            await new Promise((resolve) => {
-              setTimeout(resolve, 100)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          // unfinished な message は history の fetch 範囲外（削除された・100 件より古い）
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // unfinished より新しい bot 自身の message（応答の echo）。discard 経路で cursor を進めようとする
+              handlers.onIgnored?.(
+                {
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: '998877665544332211',
+                  isBot: true,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  messageId: selfEchoId,
+                },
+                ['is_bot'],
+              )
+              await new Promise((resolve) => {
+                setTimeout(resolve, 100)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            // unfinished な message は history の fetch 範囲外（削除された・100 件より古い）
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2439,8 +2483,7 @@ test('discord bot: 15 分以上前に受理した unfinished を restart 後の 
   })
 
   try {
-    const firstExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const firstExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2450,8 +2493,6 @@ test('discord bot: 15 分以上前に受理した unfinished を restart 後の 
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: firstStop.signal,
-      verifyUnit: false,
-      shutdownWaits: { hootMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
       createChatSession: async () => {
         return {
           describe: () => {
@@ -2470,30 +2511,35 @@ test('discord bot: 15 分以上前に受理した unfinished を restart 後の 
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // 3 時間前に投稿された message が live で届いて turn が終わらない
-            void handlers.onMessage(liveChatMessage(stuckId, '終わらない turn'), async () => {})
-            await stuck
-            await new Promise((resolve) => {
-              setTimeout(resolve, 60)
-            })
-            firstStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return firstLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        shutdownWaits: { hootMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // 3 時間前に投稿された message が live で届いて turn が終わらない
+              void handlers.onMessage(liveChatMessage(stuckId, '終わらない turn'), async () => {})
+              await stuck
+              await new Promise((resolve) => {
+                setTimeout(resolve, 60)
+              })
+              firstStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2516,8 +2562,7 @@ test('discord bot: 15 分以上前に受理した unfinished を restart 後の 
       '置き去りにした ids は state.json に保存する',
     )
 
-    const secondExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const secondExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2527,7 +2572,6 @@ test('discord bot: 15 分以上前に受理した unfinished を restart 後の 
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: secondStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -2542,27 +2586,31 @@ test('discord bot: 15 分以上前に受理した unfinished を restart 後の 
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            secondStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [liveChatMessage(stuckId, '終わらない turn')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return secondLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              secondStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [liveChatMessage(stuckId, '終わらない turn')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2634,8 +2682,7 @@ test('discord bot: 応答を送った message を restart 後の backfill で二
   })
 
   try {
-    const firstExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const firstExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2645,7 +2692,6 @@ test('discord bot: 応答を送った message を restart 後の backfill で二
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: firstStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -2660,29 +2706,33 @@ test('discord bot: 応答を送った message を restart 後の backfill で二
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // turn は終わるが、より古い unfinished が cursor を止める
-            await handlers.onMessage(liveChatMessage(answeredId, '完了する turn'), async () => {})
-            await new Promise((resolve) => {
-              setTimeout(resolve, 100)
-            })
-            firstStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return firstLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // turn は終わるが、より古い unfinished が cursor を止める
+              await handlers.onMessage(liveChatMessage(answeredId, '完了する turn'), async () => {})
+              await new Promise((resolve) => {
+                setTimeout(resolve, 100)
+              })
+              firstStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2704,8 +2754,7 @@ test('discord bot: 応答を送った message を restart 後の backfill で二
       '応答を送った事実を state.json に保存する',
     )
 
-    const secondExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const secondExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2715,7 +2764,6 @@ test('discord bot: 応答を送った message を restart 後の backfill で二
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: secondStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -2730,28 +2778,32 @@ test('discord bot: 応答を送った message を restart 後の backfill で二
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            secondStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            // gateway の history は新しい順（応答済みの message が unfinished より新しい側に残っている）
-            return [liveChatMessage(answeredId, '完了する turn'), liveChatMessage(unfinishedId, '終わらない turn')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return secondLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              secondStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              // gateway の history は新しい順（応答済みの message が unfinished より新しい側に残っている）
+              return [liveChatMessage(answeredId, '完了する turn'), liveChatMessage(unfinishedId, '終わらない turn')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2816,8 +2868,7 @@ test('discord bot: live で処理中の message を backfill は reason:"live_pr
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2827,7 +2878,6 @@ test('discord bot: live で処理中の message を backfill は reason:"live_pr
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -2844,41 +2894,45 @@ test('discord bot: live で処理中の message を backfill は reason:"live_pr
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            void handlers.onMessage(liveChatMessage(liveId, 'live で処理中'), async (content) => {
-              replies.push(content)
-            })
-            await new Promise((resolve) => {
-              setTimeout(resolve, 60)
-            })
-            // live が受理して turn が動いた後に history を返す（同じ id が backfill 側にも出る状態）
-            releaseHistory()
-            await new Promise((resolve) => {
-              setTimeout(resolve, 150)
-            })
-            releaseSubmit()
-            await new Promise((resolve) => {
-              setTimeout(resolve, 150)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            await historyGate
-
-            return [liveChatMessage(liveId, 'live で処理中')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              void handlers.onMessage(liveChatMessage(liveId, 'live で処理中'), async (content) => {
+                replies.push(content)
+              })
+              await new Promise((resolve) => {
+                setTimeout(resolve, 60)
+              })
+              // live が受理して turn が動いた後に history を返す（同じ id が backfill 側にも出る状態）
+              releaseHistory()
+              await new Promise((resolve) => {
+                setTimeout(resolve, 150)
+              })
+              releaseSubmit()
+              await new Promise((resolve) => {
+                setTimeout(resolve, 150)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              await historyGate
+  
+              return [liveChatMessage(liveId, 'live で処理中')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -2945,8 +2999,7 @@ test('discord bot: 会話機能不可の案内だけ送った message は answer
   })
 
   try {
-    const firstExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const firstExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -2956,34 +3009,37 @@ test('discord bot: 会話機能不可の案内だけ送った message は answer
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: firstStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         throw new Error('synthetic chat session failure')
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await handlers.onMessage(liveChatMessage(noticeId, '案内だけ送られる message'), async (content) => {
-              firstReplies.push(content)
-            })
-            await new Promise((resolve) => {
-              setTimeout(resolve, 120)
-            })
-            firstStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return firstLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await handlers.onMessage(liveChatMessage(noticeId, '案内だけ送られる message'), async (content) => {
+                firstReplies.push(content)
+              })
+              await new Promise((resolve) => {
+                setTimeout(resolve, 120)
+              })
+              firstStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3008,8 +3064,7 @@ test('discord bot: 会話機能不可の案内だけ送った message は answer
     )
     assert.equal(stateAfterFirst.lastSeenMessageId, seedCursor, 'より古い unfinished が cursor を止める')
 
-    const secondExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const secondExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3019,7 +3074,6 @@ test('discord bot: 会話機能不可の案内だけ送った message は answer
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: secondStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3034,27 +3088,31 @@ test('discord bot: 会話機能不可の案内だけ送った message は answer
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            secondStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [liveChatMessage(noticeId, '案内だけ送られた message'), liveChatMessage(unfinishedId, '置き去り')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return secondLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              secondStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [liveChatMessage(noticeId, '案内だけ送られた message'), liveChatMessage(unfinishedId, '置き去り')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3103,8 +3161,7 @@ test('discord bot: state.json で unfinished と answered 両方に載った id 
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3114,7 +3171,6 @@ test('discord bot: state.json で unfinished と answered 両方に載った id 
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3129,27 +3185,31 @@ test('discord bot: state.json で unfinished と answered 両方に載った id 
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [liveChatMessage(replayId, 'unfinished として取り直す message')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [liveChatMessage(replayId, 'unfinished として取り直す message')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3198,8 +3258,7 @@ test('discord bot: state.json の unfinished が cursor より古い側にあっ
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3209,7 +3268,6 @@ test('discord bot: state.json の unfinished が cursor より古い側にあっ
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3224,27 +3282,31 @@ test('discord bot: state.json の unfinished が cursor より古い側にあっ
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [liveChatMessage(behindId, 'cursor より古い unfinished')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [liveChatMessage(behindId, 'cursor より古い unfinished')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3303,8 +3365,7 @@ test('discord bot: 同じ message id を 2 度受け取っても会話は 1 回�
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3314,7 +3375,6 @@ test('discord bot: 同じ message id を 2 度受け取っても会話は 1 回�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3331,48 +3391,52 @@ test('discord bot: 同じ message id を 2 度受け取っても会話は 1 回�
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // 1 度目の delivery。turn を実行中に 2 度目が届く（処理中であることを理由に飛ばす）
-            void handlers.onMessage(liveChatMessage(echoId, 'echo 1 度目'), async (content) => {
-              replies.push(content)
-            })
-            await new Promise((resolve) => {
-              setTimeout(resolve, 80)
-            })
-            void handlers.onMessage(liveChatMessage(echoId, 'echo 2 度目'), async (content) => {
-              replies.push(content)
-            })
-            await new Promise((resolve) => {
-              setTimeout(resolve, 80)
-            })
-            releaseSubmit()
-            await new Promise((resolve) => {
-              setTimeout(resolve, 120)
-            })
-            // turn が終わった後にも echo が届く（処理済みであることを理由に飛ばす）
-            void handlers.onMessage(liveChatMessage(echoId, 'echo 3 度目'), async (content) => {
-              replies.push(content)
-            })
-            await new Promise((resolve) => {
-              setTimeout(resolve, 80)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // 1 度目の delivery。turn を実行中に 2 度目が届く（処理中であることを理由に飛ばす）
+              void handlers.onMessage(liveChatMessage(echoId, 'echo 1 度目'), async (content) => {
+                replies.push(content)
+              })
+              await new Promise((resolve) => {
+                setTimeout(resolve, 80)
+              })
+              void handlers.onMessage(liveChatMessage(echoId, 'echo 2 度目'), async (content) => {
+                replies.push(content)
+              })
+              await new Promise((resolve) => {
+                setTimeout(resolve, 80)
+              })
+              releaseSubmit()
+              await new Promise((resolve) => {
+                setTimeout(resolve, 120)
+              })
+              // turn が終わった後にも echo が届く（処理済みであることを理由に飛ばす）
+              void handlers.onMessage(liveChatMessage(echoId, 'echo 3 度目'), async (content) => {
+                replies.push(content)
+              })
+              await new Promise((resolve) => {
+                setTimeout(resolve, 80)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3436,8 +3500,7 @@ test('discord bot: state.json が書けない状況でも受理済みの会話�
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3447,7 +3510,6 @@ test('discord bot: state.json が書けない状況でも受理済みの会話�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3462,35 +3524,39 @@ test('discord bot: state.json が書けない状況でも受理済みの会話�
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 120)
-            })
-            // ready での state 書き込みの後に directory を書き込み不可にする（以降の state 書き込みが失敗する）
-            await fs.chmod(stateDir, 0o500)
-            void handlers.onMessage(liveChatMessage(messageId, 'state が書けない状況'), async (content) => {
-              replies.push(content)
-            })
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 120)
+              })
+              // ready での state 書き込みの後に directory を書き込み不可にする（以降の state 書き込みが失敗する）
+              await fs.chmod(stateDir, 0o500)
+              void handlers.onMessage(liveChatMessage(messageId, 'state が書けない状況'), async (content) => {
+                replies.push(content)
+              })
+              await new Promise((resolve) => {
+                setTimeout(resolve, 200)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3535,8 +3601,7 @@ test('discord bot: 処理を終えた id は state file に溜め続けらない
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3546,7 +3611,6 @@ test('discord bot: 処理を終えた id は state file に溜め続けらない
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3561,32 +3625,36 @@ test('discord bot: 処理を終えた id は state file に溜め続けらない
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-
-            for (const messageId of messageIds) {
-              await handlers.onMessage(liveChatMessage(messageId, 'prune される id'), async () => {})
-            }
-
-            await new Promise((resolve) => {
-              setTimeout(resolve, 150)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+  
+              for (const messageId of messageIds) {
+                await handlers.onMessage(liveChatMessage(messageId, 'prune される id'), async () => {})
+              }
+  
+              await new Promise((resolve) => {
+                setTimeout(resolve, 150)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3631,8 +3699,7 @@ test('discord bot: 取り直せない unfinished（history に届かず cursor �
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3642,7 +3709,6 @@ test('discord bot: 取り直せない unfinished（history に届かず cursor �
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3655,27 +3721,31 @@ test('discord bot: 取り直せない unfinished（history に届かず cursor �
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 200)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3728,8 +3798,7 @@ test('discord bot: history fetch が失敗した起動では cursor より古い
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3739,7 +3808,6 @@ test('discord bot: history fetch が失敗した起動では cursor より古い
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3752,27 +3820,31 @@ test('discord bot: history fetch が失敗した起動では cursor より古い
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          fetchRecentMessages: async () => {
-            throw new Error('synthetic history fetch failure')
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 200)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            fetchRecentMessages: async () => {
+              throw new Error('synthetic history fetch failure')
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3824,8 +3896,7 @@ test('discord bot: cursor が無い起動で unfinished があるとき、seed �
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3835,7 +3906,6 @@ test('discord bot: cursor が無い起動で unfinished があるとき、seed �
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3850,27 +3920,31 @@ test('discord bot: cursor が無い起動で unfinished があるとき、seed �
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [liveChatMessage(newerId, 'unfinished より新しい message')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 200)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [liveChatMessage(newerId, 'unfinished より新しい message')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -3932,8 +4006,7 @@ test('discord bot: 未知 key（cursor / backoff）を持つ state.json でも�
   )
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -3943,7 +4016,6 @@ test('discord bot: 未知 key（cursor / backoff）を持つ state.json でも�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -3956,27 +4028,31 @@ test('discord bot: 未知 key（cursor / backoff）を持つ state.json でも�
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 200)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -4047,8 +4123,7 @@ test('discord bot: backfill 実行中に live が受理した unfinished より�
   }
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -4058,9 +4133,6 @@ test('discord bot: backfill 実行中に live が受理した unfinished より�
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
-      // 実行中の turn を置き去りにして閉じる（drain budget を短くして test を速くする）
-      shutdownWaits: { hootMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
       createChatSession: async () => {
         return {
           describe: () => {
@@ -4085,36 +4157,41 @@ test('discord bot: backfill 実行中に live が受理した unfinished より�
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            // backfill は古い側（backfillOlderId）を処理して cursor をそこへ進め、新しい側の turn にいる
-            await backfillNewerStarted
-            // その最中に live が届いた id（backfill の新しい側より古い）が unfinished に入る。
-            // 実行中の turn を await すると live 側が完了してしまうので、発射して並走させる
-            void handlers.onMessage(liveChatMessage(livePendingId, 'live で受理した実行中の turn'), async () => {})
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          // gateway の history は新しい順
-          async fetchRecentMessages() {
-            return [
-              liveChatMessage(backfillNewerId, 'backfill 新しい側の turn'),
-              liveChatMessage(backfillOlderId, 'backfill 古い側の turn'),
-            ]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        shutdownWaits: { hootMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              // backfill は古い側（backfillOlderId）を処理して cursor をそこへ進め、新しい側の turn にいる
+              await backfillNewerStarted
+              // その最中に live が届いた id（backfill の新しい側より古い）が unfinished に入る。
+              // 実行中の turn を await すると live 側が完了してしまうので、発射して並走させる
+              void handlers.onMessage(liveChatMessage(livePendingId, 'live で受理した実行中の turn'), async () => {})
+              await new Promise((resolve) => {
+                setTimeout(resolve, 200)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            // gateway の history は新しい順
+            async fetchRecentMessages() {
+              return [
+                liveChatMessage(backfillNewerId, 'backfill 新しい側の turn'),
+                liveChatMessage(backfillOlderId, 'backfill 古い側の turn'),
+              ]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -4170,8 +4247,7 @@ test('discord bot: chatHandler が無い状態で受け取った message は log
   })
 
   try {
-    const exitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const exitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -4181,7 +4257,6 @@ test('discord bot: chatHandler が無い状態で受け取った message は log
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: stopController.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -4196,28 +4271,32 @@ test('discord bot: chatHandler が無い状態で受け取った message は log
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onMessage(liveChatMessage(earlyId, 'ready 前に届いた message'), async () => {})
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 200)
-            })
-            stopController.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onMessage(liveChatMessage(earlyId, 'ready 前に届いた message'), async () => {})
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 200)
+              })
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -4274,8 +4353,7 @@ test('discord bot: 実応答の send に失敗した message は answered に記
   })
 
   try {
-    const firstExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const firstExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -4285,7 +4363,6 @@ test('discord bot: 実応答の send に失敗した message は answered に記
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: firstStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -4300,30 +4377,34 @@ test('discord bot: 実応答の send に失敗した message は answered に記
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await handlers.onMessage(liveChatMessage(failedId, '応答の send に失敗する turn'), async () => {
-              throw new Error('synthetic send failure')
-            })
-            await new Promise((resolve) => {
-              setTimeout(resolve, 150)
-            })
-            firstStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return []
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return firstLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await handlers.onMessage(liveChatMessage(failedId, '応答の send に失敗する turn'), async () => {
+                throw new Error('synthetic send failure')
+              })
+              await new Promise((resolve) => {
+                setTimeout(resolve, 150)
+              })
+              firstStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return []
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -4347,8 +4428,7 @@ test('discord bot: 実応答の send に失敗した message は answered に記
     assert.deepEqual(stateAfterFirst.unfinishedMessageIds, [blockerId], 'unfinished が cursor を止める')
     assert.equal(stateAfterFirst.lastSeenMessageId, olderCursor)
 
-    const secondExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const secondExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -4358,7 +4438,6 @@ test('discord bot: 実応答の send に失敗した message は answered に記
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: secondStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -4373,27 +4452,31 @@ test('discord bot: 実応答の send に失敗した message は answered に記
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 250)
-            })
-            secondStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [liveChatMessage(failedId, '応答の send に失敗する turn')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return secondLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 250)
+              })
+              secondStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [liveChatMessage(failedId, '応答の send に失敗する turn')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -4445,8 +4528,7 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
   })
 
   try {
-    const firstExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const firstExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -4457,8 +4539,6 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
         ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS: String(giveUpMs),
       },
       stopSignal: firstStop.signal,
-      verifyUnit: false,
-      shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
       createChatSession: async () => {
         return {
           describe: () => {
@@ -4483,32 +4563,37 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
           },
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            void handlers.onMessage(
-              liveChatMessage(stuckId, '終わらない turn'),
-              async (content) => {
-                firstReplies.push(content)
-              },
-            )
-            await stuck
-            // give-up 基準までは待つ（production の「1 時間以上続いた turn」の縮小版）
-            await new Promise((resolve) => {
-              setTimeout(resolve, giveUpMs + 60)
-            })
-            firstStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return firstLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              void handlers.onMessage(
+                liveChatMessage(stuckId, '終わらない turn'),
+                async (content) => {
+                  firstReplies.push(content)
+                },
+              )
+              await stuck
+              // give-up 基準までは待つ（production の「1 時間以上続いた turn」の縮小版）
+              await new Promise((resolve) => {
+                setTimeout(resolve, giveUpMs + 60)
+              })
+              firstStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -4597,8 +4682,7 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
     const secondLogs: Record<string, unknown>[] = []
     const submits: { content: string; requestId: string }[] = []
 
-    const secondExitCode = await runDiscordBot({
-      fetch: noticeStubFetch,
+    const secondExitCode = await main({
       dataDir,
       env: {
         ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
@@ -4608,7 +4692,6 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
       },
       stopSignal: secondStop.signal,
-      verifyUnit: false,
       createChatSession: async () => {
         return {
           describe: () => {
@@ -4623,27 +4706,31 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
           async close() {},
         }
       },
-      createGateway: async (_config, handlers) => {
-        return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            await new Promise((resolve) => {
-              setTimeout(resolve, 300)
-            })
-            secondStop.abort()
-          },
-          async sendText() {},
-          async registerCommands() {
-            return 2
-          },
-          async fetchRecentMessages() {
-            return [liveChatMessage(stuckId, '終わらない turn')]
-          },
-          async close() {},
-        }
-      },
       log: (entry) => {
         return secondLogs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await new Promise((resolve) => {
+                setTimeout(resolve, 300)
+              })
+              secondStop.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 2
+            },
+            async fetchRecentMessages() {
+              return [liveChatMessage(stuckId, '終わらない turn')]
+            },
+            async close() {},
+          }
+        },
       },
     })
 

@@ -1367,7 +1367,7 @@ test('discord run: foreground では unit 稼働を確かめずに bot を動か
     let captured: Record<string, unknown> | null = null
     const { output } = await runDiscord(installEnv, ['run'], fake, {
       runBot: async (deps) => {
-        captured = { dataDir: deps.dataDir, verifyUnit: deps.verifyUnit }
+        captured = { dataDir: deps.dataDir, verifyUnit: deps.discord?.verifyUnit }
 
         return 0
       },

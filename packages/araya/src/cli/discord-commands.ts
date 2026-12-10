@@ -45,7 +45,7 @@ import {
   postDiscordRestartNotice,
   type RestartNoticeFetch,
 } from '../discord/restart-notice.ts'
-import { runDiscordBot, type DiscordBotDependencies } from '../discord/bot.ts'
+import { main, type MainDependencies } from '../main.ts'
 import {
   commandError,
   parseCommandArgs,
@@ -83,8 +83,8 @@ const LEGACY_RUNNER_UNIT_LIST_ARG = 'araya-runner-*.service'
 export const DISCORD_SUBCOMMANDS = ['init', 'install', 'uninstall', 'run', 'status'] as const
 
 export type DiscordCommandDependencies = CliCommandDependencies & {
-  // test 用に差し替える。既定は実際の bot 実行
-  runBot?: (deps: DiscordBotDependencies) => Promise<number>
+  // test 用に差し替える。既定は実際の bot 実行（composition root の main を直接呼ぶ）
+  runBot?: (deps: MainDependencies) => Promise<number>
   resolveDiscordEnvRunnerEntrypoint?: () => Promise<string>
   resolveDiscordOpRunnerEntrypoint?: () => Promise<string>
   resolveOpCliPath?: (searchPath: string | undefined) => Promise<string>
@@ -940,11 +940,11 @@ async function runForeground(config: CliCommandConfig, deps: DiscordCommandDepen
   process.once('SIGINT', onSignal)
 
   try {
-    const code = await (deps.runBot ?? runDiscordBot)({
+    const code = await (deps.runBot ?? main)({
       dataDir: config.dataDir,
       env: deps.env,
       stopSignal: controller.signal,
-      verifyUnit: false,
+      discord: { verifyUnit: false },
     })
 
     if (code !== 0) {

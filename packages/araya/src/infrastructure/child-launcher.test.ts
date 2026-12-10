@@ -8,7 +8,7 @@ import {
   stderrLineWriter,
 } from './child-launcher.ts'
 import { discordUnitSections } from './systemd.ts'
-import { SHUTDOWN_BUDGET_TOTAL_MS } from '../discord/bot.ts'
+import { SHUTDOWN_BUDGET_TOTAL_MS } from '../discord/transport.ts'
 
 test('child launcher: stderrLineWriter は 1 件を 1 行として書き、改行を二重エスケープしない', () => {
   const chunks: string[] = []

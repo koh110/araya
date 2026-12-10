@@ -279,7 +279,7 @@ test('bot 側の run は slash command と同じ control kernel を通す（runC
     nowMs: () => Date.now(),
     log: () => {},
     pollMs: 20,
-    // bot.ts は chat handler の runControl をここで呼ぶ（fake は同じ応答文を返す）
+    // transport.ts は chat handler の runControl をここで呼ぶ（fake は同じ応答文を返す）
     run: async (command, requestId) => {
       calls.push(`${command}:${requestId}`)
 

@@ -150,11 +150,11 @@ type BackfillHarness = {
   saved: string[]
   handled: { messageId: string; content: string; replyText?: string }[]
   sent: { content: string; nonce: string }[]
-  // runDiscordRestartBackfill が turn を終えたと記録した ids（bot.ts はこれを state.json へ書く）
+  // runDiscordRestartBackfill が turn を終えたと記録した ids（transport.ts はこれを state.json へ書く）
   answered: string[]
-  // bot.ts が state.json から復元した unfinished を模する Set。backfill と共有する object
+  // transport.ts が state.json から復元した unfinished を模する Set。backfill と共有する object
   unfinishedMessageIds: Set<string>
-  // bot.ts が live で受理して turn を実行中にしている ids を模する Set。backfill と共有する object
+  // transport.ts が live で受理して turn を実行中にしている ids を模する Set。backfill と共有する object
   liveProcessingMessageIds: Set<string>
   gateway: DiscordGateway
   chatHandler: DiscordChatHandler
@@ -241,7 +241,7 @@ function createBackfillHarness(
   }
 }
 
-// bot.ts が backfill へ渡す deps の内、harness 側で決まる部分（テストごとに state・saveState・isHandled を足す）
+// transport.ts が backfill へ渡す deps の内、harness 側で決まる部分（テストごとに state・saveState・isHandled を足す）
 function harnessDeps(harness: BackfillHarness) {
   return {
     config,
@@ -1095,7 +1095,7 @@ test('backfill: live で処理中の id は reason:"live_processing" で飛ば�
       state = next
       harness.saved.push(next.lastSeenMessageId ?? '')
     },
-    // bot.ts の isHandled と同じ形（処理中もここで飛ばす）
+    // transport.ts の isHandled と同じ形（処理中もここで飛ばす）
     isHandled: (messageId) => {
       return harness.liveProcessingMessageIds.has(messageId)
     },

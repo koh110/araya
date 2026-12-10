@@ -205,7 +205,7 @@ export type DiscordBackfillOutcome = {
   skipped: BackfillSkip[]
   // cursor が無かった instance。history の newest を cursor に置き、今回は何も処理しない
   seeded: boolean
-  // history の fetch まで辿り着いたか（API 無し・fetch 失敗は false）。bot.ts はこれで「取り直しを試みる
+  // history の fetch まで辿り着いたか（API 無し・fetch 失敗は false）。transport.ts はこれで「取り直しを試みる
   // ことができたか」を判断し、history を読めない起動で cursor より古い unfinished を prune しない
   // （fetch 失敗で prune すると、次の restart で取り直せたはずの id を黙って落とす）
   historyFetched: boolean
@@ -218,9 +218,9 @@ export type DiscordBackfillDependencies = {
   chatHandler: DiscordChatHandler
   log(entry: Record<string, unknown>): void
   nowMs(): number
-  // 起動時 state（cursor の floor）。bot.ts は memory の state を渡す
+  // 起動時 state（cursor の floor）。transport.ts は memory の state を渡す
   state: DiscordBotState
-  // cursor を前に進めた state を保存する（bot.ts は state.json へ書く）
+  // cursor を前に進めた state を保存する（transport.ts は state.json へ書く）
   saveState(state: DiscordBotState): void
   // 同じ message を live で既に処理しているか、前回の process で応答を送り終えた id なら取り直さない。
   // 「受理した事実」だけでは飛ばさない（liveProcessingMessageIds は実行中の id だけ）。unfinished の id は
@@ -232,7 +232,7 @@ export type DiscordBackfillDependencies = {
   // turn はここに記録しない）
   markAnswered(messageId: string): void
   // restart 前に受理して turn が終わっていなかった ids。含まれる id は age 上限を無視して取り直し、
-  // 取り直して処理を終えるまで cursor をその id より後ろへ進めない。bot.ts は state.json から復元した
+  // 取り直して処理を終えるまで cursor をその id より後ろへ進めない。transport.ts は state.json から復元した
   // Set を渡す（backfill が処理を終えた id をここから除く）
   unfinishedMessageIds: Set<string>
   // live（この process）で受理して turn が実行中の ids。同じ message を live と backfill で二重に走らせない
@@ -369,7 +369,7 @@ export async function runDiscordRestartBackfill(
   // 取り直し対象（unfinished）なのに 20 件の上限でこの round に落とされた ids。cursor はこれらの id より
   // 後ろへ進めない（下の canAdvanceCursorPast）ので、取り直しが進まない限り毎 round 同じ fetch 範囲
   // （新しい 100 件）を読み直し、cursor は動かず candidates も同じ 100 件ままになる。黙って cursor を
-  // 止めないため id を log に出す（state file 側の prune は bot.ts が担当し、落とした事は
+  // 止めないため id を log に出す（state file 側の prune は transport.ts が担当し、落とした事は
   // discord_unfinished_pruned に出す）
   if (selection.stuckUnfinishedMessageIds.length > 0) {
     deps.log({
@@ -491,7 +491,7 @@ export async function runDiscordRestartBackfill(
 
     // cursor を 1 件ずつ前に進める。live と同じ規則で turn が終わってから進めるので、
     // 処理中に kill された message は次の restart の backfill が取り直します（at-least-once）。
-    // まだ取り直していない unfinished より後ろへは進めない。gate の向きは live 側（bot.ts の turn 完了・
+    // まだ取り直していない unfinished より後ろへは進めない。gate の向きは live 側（transport.ts の turn 完了・
     // discard 経路）と同じで、「unfinished に messageId より古い id が残っているなら進めない」方向。
     // 逆（unfinished が newer なら止める）にすると、取り直していない古い id を cursor が越えて
     // 二度と取り直せなくなる（2026-11-24 の incident の形）
