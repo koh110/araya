@@ -6,6 +6,7 @@ import { test } from 'vite-plus/test'
 
 import {
   HOOT_LOOP_SLEEP_MAX_MS,
+  HOOT_NOTICE_MAX_CHARS,
   createHootLoop,
   nextWakeDelayMs,
   type HootInjectInput,
@@ -1015,6 +1016,36 @@ test('hoot tick: digest の open proposal 行は上限 3 件で、超過分は a
     // key を出せるのは 3 件まで（人間が proposal resolve --key で応答できる行）
     assert.equal(keyLines.length, 3)
     assert.match(text, /（他 1 件は araya hoot proposal list）/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot tick: digest の proposal 行は reason を全文で含む（120 文字切断しない）', async () => {
+  // 人間报告: digest の reason が途中で切られて読めなかった。全文が出ることを固定する
+  const longReason = `${'調査状況の変化なし。'.repeat(20)}末尾マーカー-END`
+  const proposal = proposalFixture({
+    reminders: 1,
+    lastReminderAt: '2026-11-19T08:50:00.000Z',
+    expiresAt: '2026-11-19T12:00:00.000Z',
+    reason: longReason,
+  })
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
+    goals: [goalFixture()],
+    proposals: [proposal],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 33 }
+    },
+  })
+
+  try {
+    const outcome = await fixture.loop.tickOnce()
+    assert.equal(outcome.kind, 'ran')
+    assert.equal(outcome.digestSent, true)
+    const text = fixture.notices[0]?.text ?? ''
+    assert.ok(text.includes(longReason), `digest に reason 全文が無い: ${text}`)
+    assert.ok(text.length <= HOOT_NOTICE_MAX_CHARS)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
