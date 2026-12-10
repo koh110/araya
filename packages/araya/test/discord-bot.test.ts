@@ -8,15 +8,15 @@ import { test } from 'vite-plus/test'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
+import { runDiscordBot } from '../src/discord/bot.ts'
 import {
   decideChatDrainWait,
-  runDiscordBot,
   SHUTDOWN_BUDGET_TOTAL_MS,
   SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS,
   SHUTDOWN_DRAIN_GIVE_UP_MAX_MS,
   SHUTDOWN_WAIT_MS,
   shutdownDrainGiveUpAfterMs,
-} from '../src/discord/bot.ts'
+} from '../src/discord/transport.ts'
 import { discordUnitSections } from '../src/infrastructure/systemd.ts'
 import { DEFAULT_LAUNCHER_STOP_WAIT_MS } from '../src/infrastructure/child-launcher.ts'
 import {
