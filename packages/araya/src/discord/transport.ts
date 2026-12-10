@@ -1,8 +1,8 @@
 // Discord を 1 つの transport adapter として実装する file。process の組み立て
-// （createAppHost → start）は app/run.ts（本体側）が所有し、ここは Discord 固有の
-// prepare（config・unit・state の検証と core port の組み立て）と run（gateway・handlers・
-// backfill・CLI control・shutdown loop）だけを持つ。logger・lock・signal の process
-// wrapper は discord/bot.ts の runDiscordBot が作る。
+// （prepare → createAppHost → start → runtime の呼び出し順）は src/main.ts（composition root）
+// が所有し、ここは Discord 固有の prepare（config・unit・state の検証と core port の
+// 組み立て）と run（gateway・handlers・backfill・CLI control・shutdown loop）だけを持つ。
+// logger・lock・signal の process wrapper は discord/bot.ts の runDiscordBot が作る。
 //
 // log type 名・shutdown 順序・終了 code は transport 移管前と同一動作を保つ
 
@@ -29,7 +29,7 @@ import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands 
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
 import type { createDefaultArayaAgentSession } from '../agent/host.ts'
 import type { AppHost, AppHostStart } from '../app/host.ts'
-import type { ArayaCorePorts, ArayaProcessContext, ArayaProcessTransport } from '../app/run.ts'
+import type { CorePorts, PreparedProcess, ProcessContext, ProcessRuntime } from '../main.ts'
 import type { ObservationDependencies } from '../hoot/observe.ts'
 import { readHootState } from '../hoot/store.ts'
 import {
@@ -209,9 +209,15 @@ async function verifyDiscordUnit(
 // （app/host.ts の shutdown と同一 semantics: budget 超過で timeout、task の throw は failed）
 const waitWithBudget = withBudget
 
-export function createDiscordTransport(deps: DiscordBotDependencies): ArayaProcessTransport {
+// Discord transport（adapter）の process。main.ts が呼び順を所有し、ここは prepare /
+// run の中身だけを提供する。process 単位で生成し、prepare で確定した値（config・state など）
+// を run で共有する
+export function createDiscordProcess(deps: DiscordBotDependencies): {
+  prepare(ctx: ProcessContext): Promise<PreparedProcess>
+  run(ctx: ProcessContext, runtime: ProcessRuntime): Promise<number>
+} {
   // prepare で確定する値（run でも使う）。ctx は prepare / run の最初に受け取ったものを指す
-  let processCtx: ArayaProcessContext
+  let processCtx: ProcessContext
   let config: DiscordConfig
   let state: DiscordBotState
   let unit = ''
@@ -268,10 +274,7 @@ export function createDiscordTransport(deps: DiscordBotDependencies): ArayaProce
     await settlement.gateway.sendText(redactor.redact(text), nonce)
   }
 
-  async function prepare(ctx: ArayaProcessContext): Promise<
-    | { ok: true; redactor: Redactor; core: ArayaCorePorts }
-    | { ok: false; exitCode: number }
-  > {
+  async function prepare(ctx: ProcessContext): Promise<PreparedProcess> {
     processCtx = ctx
     const dataDir = ctx.dataDir
     let source
@@ -333,7 +336,7 @@ export function createDiscordTransport(deps: DiscordBotDependencies): ArayaProce
     }
 
     // core port（配送・HOOT・readiness gate）の組み立て。app host の assembly は
-    // entry（app/run.ts）がここから得た port だけで行う。HOOT のロジック自体は viewer を知らない
+    // main がここから得た port だけで行う。HOOT のロジック自体は viewer を知らない
     return {
       ok: true,
       redactor,
@@ -384,7 +387,7 @@ export function createDiscordTransport(deps: DiscordBotDependencies): ArayaProce
     }
   }
 
-  async function run(ctx: ArayaProcessContext, runtime: { appHost: AppHost; started: AppHostStart }) {
+  async function run(ctx: ProcessContext, runtime: ProcessRuntime) {
     processCtx = ctx
     const { appHost, started } = runtime
     const dataDir = ctx.dataDir
@@ -891,7 +894,7 @@ export function createDiscordTransport(deps: DiscordBotDependencies): ArayaProce
     settleGatewayReady({ ok: true, gateway })
 
     // HOOT（Human Out of the Loop）の wakeup loop。state が無効なら model も gh も呼ばない。
-    // 起動は entry（app/run.ts）が assembly した app host の transportReady gate（gatewayReady）が
+    // 起動は main が assembly した app host の transportReady gate（gatewayReady）が
     // 解決したあとに core が発火する。loop の組み立て・起動タイミング・lifecycle はすべて
     // app/host.ts が所有し、transport 側は adapter（handler.inject + gatewayReady /
     // gateway.sendText）と readiness を差し込むだけ。HOOT のロジック自体は viewer を知らない
@@ -1115,5 +1118,5 @@ export function createDiscordTransport(deps: DiscordBotDependencies): ArayaProce
     return 0
   }
 
-  return { name: 'discord', prepare, run }
+  return { prepare, run }
 }

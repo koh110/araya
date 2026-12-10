@@ -1,6 +1,6 @@
 // Discord bot process の wrapper: logger、process lock、stop signal の統合だけを持つ。
-// process の組み立て（transport prepare → createAppHost → start）と Discord runtime は
-// app/run.ts（本体側）と discord/transport.ts が所有する。設定が無ければ有効化されない
+// process の組み立て（prepare → createAppHost → start → runtime）は src/main.ts（composition
+// root）が所有し、discord/transport.ts は Discord 固有の adapter。設定が無ければ有効化されない
 // （discord_disabled を log して終了 code 1。unit file を入れるのは人間）
 // log は <dataDir>/logs/discord.log（JSON lines）。external 由来の文字列は秘密を置き換えてから書く
 
@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from '../infrastructure/private-file-mode.ts'
-import { runArayaProcess } from '../app/run.ts'
+import { main } from '../main.ts'
 import {
   currentDiscordLockOwner,
   discordLockPath,
@@ -18,7 +18,7 @@ import {
   writeDiscordLockOwner,
   type DiscordLockReclaim,
 } from './process-lock.ts'
-import { createDiscordTransport, type DiscordBotDependencies } from './transport.ts'
+import { type DiscordBotDependencies } from './transport.ts'
 
 export type { DiscordBotDependencies } from './transport.ts'
 
@@ -235,17 +235,12 @@ export async function runDiscordBot(deps: DiscordBotDependencies) {
   }
 
   try {
-    // process の組み立て（transport prepare → app host assembly → start → transport runtime）は
-    // app/run.ts が所有する。wrapper は logger・lock・signal だけを差し込む
-    return await runArayaProcess({
-      dataDir: deps.dataDir,
-      env: deps.env,
+    // process の組み立て（prepare → app host assembly → start → runtime）は
+    // src/main.ts が所有する。wrapper は logger・lock・signal だけを差し込む
+    return await main({
+      ...deps,
       stopSignal: shutdown.signal,
       log,
-      nowMs: deps.nowMs,
-      sleep: deps.sleep,
-      createChatSession: deps.createChatSession,
-      transport: createDiscordTransport(deps),
     })
   } finally {
     try {
