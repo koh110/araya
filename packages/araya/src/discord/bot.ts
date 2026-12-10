@@ -21,8 +21,9 @@ import {
 } from './chat.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
-import { createDefaultArayaAgentSession, type ArayaAgentSession } from '../agent/host.ts'
-import { createHootHost, type HootHost } from '../hoot/host.ts'
+import type { createDefaultArayaAgentSession } from '../agent/host.ts'
+import { createAppHost } from '../app/host.ts'
+import { withBudget } from '../infrastructure/budget.ts'
 import type { ObservationDependencies } from '../hoot/observe.ts'
 import { readHootState } from '../hoot/store.ts'
 import {
@@ -243,57 +244,11 @@ async function createFileLogger(dataDir: string) {
   return log
 }
 
+// budget 付き待機は infrastructure/budget.ts の shared helper を使う
+// （app/host.ts の shutdown と同一 semantics: budget 超過で timeout、task の throw は failed）
+const waitWithBudget = withBudget
+
 // systemd unit process であることを INVOCATION_ID と cgroup で確かめる
-type WaitOutcome =
-  | { outcome: 'done' }
-  | { outcome: 'failed'; error: unknown }
-  | { outcome: 'timeout' }
-
-// budget 内に task を収める。越えたら timeout を返して置きに行く（実行中の reply 送信を途中で潰すより、
-// 次の SIGKILL に任せる方が被害が小さい。task の throw は here で握らず failed として返す）
-async function waitWithBudget(task: Promise<unknown>, budgetMs: number): Promise<WaitOutcome> {
-  let timer: NodeJS.Timeout | undefined
-
-  const outcome = await new Promise<WaitOutcome>((resolve) => {
-    let settled = false
-
-    timer = setTimeout(() => {
-      if (settled) {
-        return
-      }
-
-      settled = true
-      resolve({ outcome: 'timeout' })
-    }, budgetMs)
-    timer.unref?.()
-
-    void task.then(
-      () => {
-        if (settled) {
-          return
-        }
-
-        settled = true
-        resolve({ outcome: 'done' })
-      },
-      (error: unknown) => {
-        if (settled) {
-          return
-        }
-
-        settled = true
-        resolve({ outcome: 'failed', error })
-      },
-    )
-  })
-
-  if (timer !== undefined) {
-    clearTimeout(timer)
-  }
-
-  return outcome
-}
-
 async function verifyDiscordUnit(
   expectedUnit: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -588,7 +543,6 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
   // 起動通知を「再起動しました」「起動しました」に分ける基準。onReady が state を更新する前の値を使う
   const previousLastReadyAt = state.lastReadyAt
 
-  let chatSession: ArayaAgentSession | null = null
   let frontendBridge: ReturnType<typeof createFrontendBridge> | undefined
   const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = {
     current: null,
@@ -629,18 +583,12 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     await settlement.gateway.sendText(redactor.redact(text), nonce)
   }
 
-  async function closeChatSession() {
-    try {
-      await chatSession?.close?.()
-    } catch (error) {
-      logError('discord_chat_close_failed', error)
-    }
-  }
-
   async function startFrontendBridge() {
     if (!isFrontendBridgeEnabled(deps.env)) {
       return
     }
+
+    const chatSession = appHost.session()
 
     if (chatSession === null) {
       logSafe({ type: 'frontend_bridge_skipped', reason: 'chat_session_unavailable' })
@@ -696,18 +644,68 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     }
   }
 
-  try {
-    chatSession = await (deps.createChatSession ?? createDefaultArayaAgentSession)({
-      dataDir,
-      env: deps.env,
-      redactor,
-      deliverReport,
-      deliverProgress,
-      log: logSafe,
-    })
+  // composition root（Phase 2）: main chat session と HOOT host の assembly・lifecycle は
+  // app/host.ts（本体側）が所有する。ここに残るのは Discord 固有の配線: transport の
+  // report / progress 配送（gatewayReady の late binding）、inject・viewer push port、
+  // discord_* log。HOOT のロジック自体は viewer を知らない。HOOT 起動のタイミング決定
+  // （gateway 確立後）も core の責務なので、transport は readiness gate だけを渡す
+  const appHost = createAppHost({
+    dataDir,
+    env: deps.env,
+    redactor,
+    log: logSafe,
+    nowMs,
+    transport: { deliverReport, deliverProgress },
+    // gateway 生成成功を transportReady として伝え、core が HOOT を自動起動する。
+    // 生成失敗時は ok:false → core は HOOT を起動しない（従来どおり gateway 確認前に return する）
+    transportReady: async () => (await gatewayReady).ok,
+    hoot: {
+      inject: async (input, reply) => {
+        const handler = chatHandlerRef.current
+
+        if (handler === null) {
+          throw new Error(
+            input.purpose === 'notice'
+              ? 'hoot_notice_unavailable: chat handler がまだ ready ではありません'
+              : 'hoot_inject_unavailable: chat handler がまだ ready ではありません',
+          )
+        }
+
+        const settlement = await gatewayReady
+
+        if (!settlement.ok) {
+          throw settlement.error
+        }
+
+        return await handler.inject(
+          { content: input.content, notice: input.notice, requestId: input.requestId },
+          async (answerText, answerNonce) => {
+            await reply(answerText, answerNonce)
+          },
+        )
+      },
+      pushToViewer: async (text, nonce) => {
+        const settlement = await gatewayReady
+
+        if (!settlement.ok) {
+          throw settlement.error
+        }
+
+        await settlement.gateway.sendText(text, nonce)
+      },
+      pollMs: deps.hootPollMs,
+      runCommand: deps.hootRunCommand,
+      observationTimeoutMs: deps.hootObservationTimeoutMs,
+    },
+    createSession: deps.createChatSession,
+  })
+
+  const appHostStart = await appHost.start()
+
+  if (appHostStart.ok) {
     logSafe({ type: 'discord_chat_ready' })
-  } catch (error) {
-    logError('discord_chat_unavailable', error)
+  } else {
+    logError('discord_chat_unavailable', appHostStart.error)
   }
 
   // #36: この process が処理を終えた（turn を完走・破棄した / backfill が処理を始めた）message id。
@@ -902,7 +900,7 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       chatHandlerRef.current = createDiscordChatHandler({
         config,
         botUserId: botUserId ?? '',
-        session: chatSession,
+        session: appHost.session(),
         redactor,
         log: logSafe,
         // Discord の message から会話 session と HOOT を操作する control command（Issue #33）
@@ -1126,7 +1124,11 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       ok: false,
       error: error instanceof Error ? error : new Error('discord gateway creation failed'),
     })
-    await closeChatSession()
+    try {
+      await appHost.closeSession()
+    } catch (error) {
+      logError('discord_chat_close_failed', error)
+    }
 
     return 1
   }
@@ -1134,54 +1136,10 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
   settleGatewayReady({ ok: true, gateway })
 
   // HOOT（Human Out of the Loop）の wakeup loop。state が無効なら model も gh も呼ばない。
-  // loop の組み立てと lifecycle は hoot/host.ts（本体側）が担う。ここに残るのは Discord
-  // 固有の adapter: handler.inject（main 会話 queue）と gatewayReady / gateway.sendText
-  // （viewer への mirror push）。HOOT のロジック自体は viewer を知らない
-  const hootHost: HootHost = createHootHost({
-    dataDir,
-    env: deps.env,
-    session: chatSession,
-    inject: async (input, reply) => {
-      const handler = chatHandlerRef.current
-
-      if (handler === null) {
-        throw new Error(
-          input.purpose === 'notice'
-            ? 'hoot_notice_unavailable: chat handler がまだ ready ではありません'
-            : 'hoot_inject_unavailable: chat handler がまだ ready ではありません',
-        )
-      }
-
-      const settlement = await gatewayReady
-
-      if (!settlement.ok) {
-        throw settlement.error
-      }
-
-      return await handler.inject(
-        { content: input.content, notice: input.notice, requestId: input.requestId },
-        async (answerText, answerNonce) => {
-          await reply(answerText, answerNonce)
-        },
-      )
-    },
-    pushToViewer: async (text, nonce) => {
-      const settlement = await gatewayReady
-
-      if (!settlement.ok) {
-        throw settlement.error
-      }
-
-      await settlement.gateway.sendText(text, nonce)
-    },
-    redactor,
-    log: logSafe,
-    nowMs,
-    pollMs: deps.hootPollMs,
-    runCommand: deps.hootRunCommand,
-    observationTimeoutMs: deps.hootObservationTimeoutMs,
-  })
-  await hootHost.start()
+  // 起動は上の createAppHost の transportReady gate（gatewayReady）が解決したあとに core が
+  // 発火する。loop の組み立て・起動タイミング・lifecycle はすべて app/host.ts が所有し、
+  // Discord 側は adapter（handler.inject + gatewayReady / gateway.sendText）と readiness を
+  // 差し込むだけ。HOOT のロジック自体は viewer を知らない
 
   // CLI からの control request（`araya status・stop・reset`）。slash command と同じ chat handler の runControl を
   // 呼ぶので operation は Discord 側と 1:1。local file を書ける OS user が許可の境界（Discord の allowlist は通さない）
@@ -1278,109 +1236,119 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
       }
     }
 
-    // gateway を閉じる前に HOOT loop を止める（送信先の gateway が無くなった後の deliver を避ける）
-    hootHost.stop()
+    // shutdown 順（hoot stop → settle → viewer quiesce → session close）は app/host.ts が所有する。
+    // gateway を閉じる前に HOOT loop を止める（送信先の gateway が無くなった後の deliver を避ける）。
+    // quiesce（viewer 側の shutdown 作業: handler drain・unfinished 保存・gateway close）は
+    // Discord 固有なので port として core に渡す
+    const quiesceViewer = async () => {
+      const chatHandler = chatHandlerRef.current
+      chatHandler?.stopAccepting()
+      const pending = chatHandler?.pendingCount() ?? { queued: 0, processing: 0, elapsedMs: null }
+      const drainDecision = decideChatDrainWait(pending, shutdownPolicy.giveUpAfterMs)
+      // drain がどこまで進んだかの実測できる証跡（#36: graceful drain が動いているかを log で確かめる）
+      logSafe({
+        type: 'discord_stopping',
+        queued: pending.queued,
+        processing: pending.processing,
+        elapsedMs: Math.max(0, nowMs() - shutdownStartedAtMs),
+      })
 
-    if ((await hootHost.settle(waits.hootMs)) === 'timeout') {
+      if (chatHandler !== null && chatHandler !== undefined) {
+        if (drainDecision.wait) {
+          const waited = await waitWithBudget(chatHandler.drain(), waits.drainMs)
+
+          if (waited.outcome === 'timeout') {
+            logSafe({
+              type: 'discord_shutdown_timeout',
+              step: 'chat_drain',
+              budgetMs: waits.drainMs,
+              queued: pending.queued,
+              processing: pending.processing,
+            })
+          } else if (waited.outcome === 'failed') {
+            logError('discord_drain_failed', waited.error)
+          }
+        } else {
+          // #69: 実行中の turn が give-up 基準まで続いていれば、budget を待たせても終われない。
+          // 待たずに閉じ、gateway が生きているうちに「中断した・再起動後に読み直す」を送る。
+          // 置き去りの ids はそのまま state に残り、restart 後の backfill と durable resume が同じ message を
+          // 取り直す（at-least-once の約束は変えない）。budget を待つ代わりに resume が 10 s 早くなる
+          logSafe({
+            type: 'discord_shutdown_drain_skipped',
+            step: 'chat_drain',
+            reason: drainDecision.reason,
+            budgetMs: waits.drainMs,
+            giveUpAfterMs: shutdownPolicy.giveUpAfterMs,
+            queued: pending.queued,
+            processing: pending.processing,
+            turnElapsedMs: pending.elapsedMs,
+          })
+
+          const notified = await waitWithBudget(chatHandler.abandon(), waits.drainNoticeMs)
+
+          if (notified.outcome === 'timeout') {
+            logSafe({
+              type: 'discord_shutdown_timeout',
+              step: 'chat_abandon_notice',
+              budgetMs: waits.drainNoticeMs,
+              queued: pending.queued,
+              processing: pending.processing,
+            })
+          } else if (notified.outcome === 'failed') {
+            logError('discord_abandon_notice_failed', notified.error)
+          }
+        }
+
+        // #36: 実行中に置き去りにした ids。cursor が動いていないので restart 後の backfill が同じ id から
+        // 取り直します。黙って捨てていないことを log に残し、state.json にも残す（memory だけの状態で
+        // process が消えると restart 後に取り直せない。2026-11-24 の incident）
+        if (unfinishedMessageIds.size > 0) {
+          const ids = sortedMessageIds(unfinishedMessageIds)
+
+          saveDiscordState(state)
+          logSafe({
+            type: 'discord_shutdown_unfinished',
+            count: ids.length,
+            messageIds: ids.slice(0, 20),
+            cursor: state.lastSeenMessageId ?? null,
+          })
+        }
+      }
+
+      const gatewayWaited = await waitWithBudget(gateway.close(), waits.gatewayMs)
+
+      if (gatewayWaited.outcome === 'timeout') {
+        logSafe({
+          type: 'discord_shutdown_timeout',
+          step: 'gateway_close',
+          budgetMs: waits.gatewayMs,
+        })
+      } else if (gatewayWaited.outcome === 'failed') {
+        logError('discord_gateway_close_failed', gatewayWaited.error)
+      }
+    }
+
+    const shutdownOutcome = await appHost.shutdown({
+      hootBudgetMs: waits.hootMs,
+      sessionBudgetMs: waits.sessionMs,
+      onQuiesce: quiesceViewer,
+    })
+
+    if (shutdownOutcome.hoot === 'timeout') {
       logSafe({ type: 'discord_shutdown_timeout', step: 'hoot_run', budgetMs: waits.hootMs })
     }
 
-    const chatHandler = chatHandlerRef.current
-    chatHandler?.stopAccepting()
-    const pending = chatHandler?.pendingCount() ?? { queued: 0, processing: 0, elapsedMs: null }
-    const drainDecision = decideChatDrainWait(pending, shutdownPolicy.giveUpAfterMs)
-    // drain がどこまで進んだかの実測できる証跡（#36: graceful drain が動いているかを log で確かめる）
-    logSafe({
-      type: 'discord_stopping',
-      queued: pending.queued,
-      processing: pending.processing,
-      elapsedMs: Math.max(0, nowMs() - shutdownStartedAtMs),
-    })
-
-    if (chatHandler !== null && chatHandler !== undefined) {
-      if (drainDecision.wait) {
-        const waited = await waitWithBudget(chatHandler.drain(), waits.drainMs)
-
-        if (waited.outcome === 'timeout') {
-          logSafe({
-            type: 'discord_shutdown_timeout',
-            step: 'chat_drain',
-            budgetMs: waits.drainMs,
-            queued: pending.queued,
-            processing: pending.processing,
-          })
-        } else if (waited.outcome === 'failed') {
-          logError('discord_drain_failed', waited.error)
-        }
-      } else {
-        // #69: 実行中の turn が give-up 基準まで続いていれば、budget を待たせても終われない。
-        // 待たずに閉じ、gateway が生きているうちに「中断した・再起動後に読み直す」を送る。
-        // 置き去りの ids はそのまま state に残り、restart 後の backfill と durable resume が同じ message を
-        // 取り直す（at-least-once の約束は変えない）。budget を待つ代わりに resume が 10 s 早くなる
-        logSafe({
-          type: 'discord_shutdown_drain_skipped',
-          step: 'chat_drain',
-          reason: drainDecision.reason,
-          budgetMs: waits.drainMs,
-          giveUpAfterMs: shutdownPolicy.giveUpAfterMs,
-          queued: pending.queued,
-          processing: pending.processing,
-          turnElapsedMs: pending.elapsedMs,
-        })
-
-        const notified = await waitWithBudget(chatHandler.abandon(), waits.drainNoticeMs)
-
-        if (notified.outcome === 'timeout') {
-          logSafe({
-            type: 'discord_shutdown_timeout',
-            step: 'chat_abandon_notice',
-            budgetMs: waits.drainNoticeMs,
-            queued: pending.queued,
-            processing: pending.processing,
-          })
-        } else if (notified.outcome === 'failed') {
-          logError('discord_abandon_notice_failed', notified.error)
-        }
-      }
-
-      // #36: 実行中に置き去りにした ids。cursor が動いていないので restart 後の backfill が同じ id から
-      // 取り直します。黙って捨てていないことを log に残し、state.json にも残す（memory だけの状態で
-      // process が消えると restart 後に取り直せない。2026-11-24 の incident）
-      if (unfinishedMessageIds.size > 0) {
-        const ids = sortedMessageIds(unfinishedMessageIds)
-
-        saveDiscordState(state)
-        logSafe({
-          type: 'discord_shutdown_unfinished',
-          count: ids.length,
-          messageIds: ids.slice(0, 20),
-          cursor: state.lastSeenMessageId ?? null,
-        })
-      }
-    }
-
-    const gatewayWaited = await waitWithBudget(gateway.close(), waits.gatewayMs)
-
-    if (gatewayWaited.outcome === 'timeout') {
-      logSafe({
-        type: 'discord_shutdown_timeout',
-        step: 'gateway_close',
-        budgetMs: waits.gatewayMs,
-      })
-    } else if (gatewayWaited.outcome === 'failed') {
-      logError('discord_gateway_close_failed', gatewayWaited.error)
-    }
-
-    const sessionWaited = await waitWithBudget(closeChatSession(), waits.sessionMs)
-
-    if (sessionWaited.outcome === 'timeout') {
+    if (shutdownOutcome.session === 'timeout') {
       logSafe({
         type: 'discord_shutdown_timeout',
         step: 'agent_session_close',
         budgetMs: waits.sessionMs,
       })
-    } else if (sessionWaited.outcome === 'failed') {
-      logError('discord_session_close_failed', sessionWaited.error)
+    } else if (
+      shutdownOutcome.sessionError !== null &&
+      shutdownOutcome.sessionError !== undefined
+    ) {
+      logError('discord_chat_close_failed', shutdownOutcome.sessionError)
     }
 
     logSafe({
