@@ -46,12 +46,14 @@ describe("hootOverview", () => {
             { updatedAt: "2026-05-31T23:30:00Z" },
           ],
           proposals: [
-            { key: "p1", decision: "goal 追加", goalKeys: ["reduce-waiting"], status: "pending", createdAt: "2026-05-31T23:30:00Z", expiresAt: "2026-06-01T01:00:00Z" },
-            { key: "p0", decision: "古い提案", goalKeys: [], status: "resolved", createdAt: "2026-05-30T10:00:00Z", expiresAt: "2026-05-30T12:00:00Z" },
+            { key: "p1", decision: "dispatch", goalKeys: ["reduce-waiting"], status: "open", createdAt: "2026-05-31T23:30:00Z", expiresAt: "2026-06-01T01:00:00Z" },
+            { key: "p0", decision: "request_human", goalKeys: [], status: "resolved", createdAt: "2026-05-30T10:00:00Z", expiresAt: "2026-05-30T12:00:00Z" },
+            { key: "p2", decision: "investigate", goalKeys: [], status: "expired", createdAt: "2026-05-29T10:00:00Z", expiresAt: "2026-05-29T12:00:00Z" },
           ],
           injectRequests: [
-            { key: "i1", status: "injected", decision: "go", injectedAt: "2026-05-31T23:31:00Z" },
-            { key: "i0", status: "resolved", decision: "stop", injectedAt: null },
+            { key: "i1", status: "injected", decision: "dispatch", injectedAt: "2026-05-31T23:31:00Z" },
+            { key: "i0", status: "pending", decision: "investigate", injectedAt: null },
+            { key: "i2", status: "failed", decision: "investigate", injectedAt: null },
           ],
         }),
         "utf8",
@@ -61,14 +63,18 @@ describe("hootOverview", () => {
       assert.deepEqual(overview.settings, { enabled: true, mode: "propose", tickMinutes: 10, maxRunsPerDay: 24 });
       assert.equal(overview.goals.length, 1);
       assert.equal(overview.goals[0]?.key, "reduce-waiting");
-      assert.equal(overview.pendingProposals.length, 1, "resolved proposal は除外");
-      assert.equal(overview.pendingProposals[0]?.decision, "goal 追加");
+      assert.equal(overview.pendingProposals.length, 1, "resolved / expired proposal は除外され open だけ残る");
+      assert.equal(overview.pendingProposals[0]?.decision, "dispatch");
       assert.equal(overview.recentRuns.count, 2);
       assert.equal(overview.recentRuns.lastRunAt, "2026-05-31T23:30:00Z");
       assert.equal(overview.loop.consecutiveFailures, 2);
       assert.equal(overview.loop.failureCooldownUntil, NOW + 60_000);
       assert.equal(overview.loop.observationCount, 2);
-      assert.equal(overview.injectRequests.length, 1, "resolved inject は除外");
+      assert.equal(overview.injectRequests.length, 2, "injected は除外され pending / failed が残る");
+      assert.deepEqual(
+        overview.injectRequests.map((inject) => inject.key),
+        ["i0", "i2"],
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
