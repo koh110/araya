@@ -46,6 +46,26 @@ function appHostDependencies(overrides: Record<string, unknown> = {}) {
   }
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 1_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+
+  while (Date.now() < deadline) {
+    if (condition()) {
+      return true
+    }
+
+    await delay(10)
+  }
+
+  return condition()
+}
+
 test('start は session を生成して transport port を agent host へ配線する', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-start-'))
 
@@ -241,6 +261,68 @@ test('HOOT loop 実行後の shutdown は stop して settled を返す', async 
     const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
 
     assert.equal(outcome.hoot, 'settled')
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('transportReady が true なら start が HOOT を自動起動し、shutdown は settled を返す', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-gate-on-'))
+
+  try {
+    const { deps, logs } = appHostDependencies({
+      createSession: async () => fakeSession(),
+      // gateway 確立済みを表す gate。startHoot の明示呼び出しなしで core が発火する
+      transportReady: async () => true,
+    })
+    const host = createAppHost({ ...deps, dataDir })
+
+    const result = await host.start()
+
+    assert.equal(result.ok, true)
+    // 自動起動は非同期。hoot host の state log appearance を待つ
+    assert.equal(
+      await waitFor(() => {
+        return logs.some((event) => {
+          return event.type === 'hoot_state' || event.type === 'hoot_disabled'
+        })
+      }),
+      true,
+    )
+
+    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+
+    // 自動起動済みなので not_started ではない（stop → settle が完走する）
+    assert.notEqual(outcome.hoot, 'not_started')
+    assert.equal(outcome.session, 'closed')
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('transportReady が false なら start は HOOT を起動しない（gateway 失敗相当）', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-gate-off-'))
+
+  try {
+    const { deps, logs } = appHostDependencies({
+      createSession: async () => fakeSession(),
+      transportReady: async () => false,
+    })
+    const host = createAppHost({ ...deps, dataDir })
+
+    await host.start()
+    // 起動 task の完了を shutdown の budget 待ちに任せず、ここでは少し待ってから確認する
+    await delay(50)
+
+    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+
+    assert.equal(outcome.hoot, 'not_started')
+    assert.equal(
+      logs.some((event) => {
+        return event.type === 'hoot_state' || event.type === 'hoot_disabled'
+      }),
+      false,
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

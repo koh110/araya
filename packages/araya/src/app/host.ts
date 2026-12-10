@@ -43,6 +43,10 @@ export type AppHostDependencies = {
   nowMs: () => number
   transport: AppHostTransport
   hoot: AppHostHootPorts
+  // transport の readiness gate。提供すると start() がこれを解決待ってから HOOT 起動を
+  // 非同期で発火する（start はブロックしない）。false を返したら起動をスキップする
+  // （例: gateway 生成失敗）。省略時は呼び出し側が startHoot を明示する（test・CLI 向け）
+  transportReady?: () => Promise<boolean>
   // dev checkout の root（hoot host へ中継）。省略時は ARAYA_DEV_ROOT || $HOME/dev
   devRoot?: string
   // test 用差し替え。既定は createDefaultArayaAgentSession
@@ -69,9 +73,11 @@ export type AppHostShutdownOptions = {
 }
 
 export type AppHost = {
-  // main session を作る。transport の report / progress 配送を session へ配線する
+  // main session を作る。transport の report / progress 配送を session へ配線する。
+  // transportReady を渡していれば HOOT 起動も core が gate 解決後に発火する
   start(): Promise<AppHostStart>
-  // session 生成の後に呼ぶ。HOOT host を port 付きで組み立てて loop を起動する
+  // HOOT host を組み立てて loop を起動する。transportReady 省略時の transport（test・CLI）
+  // や test からの明示起動用。transportReady 付きの経路では start() が自動起動するので呼ばない
   startHoot(): Promise<void>
   session(): ArayaAgentSession | null
   // session を閉じる。throw はここでは握らず伝播する（shutdown の withBudget と、
@@ -85,6 +91,9 @@ export type AppHost = {
 export function createAppHost(deps: AppHostDependencies): AppHost {
   let currentSession: ArayaAgentSession | null = null
   let hootHost: HootHost | null = null
+  // transportReady gate 経由の自動 HOOT 起動。shutdown はこの task を待ってから stop する
+  let hootStartTask: Promise<void> | null = null
+  let stopping = false
 
   async function start(): Promise<AppHostStart> {
     try {
@@ -98,9 +107,38 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
         log: deps.log,
       })
 
+      // HOOT 起動のタイミング決定（transport の ready 後に始動する）は core の責務。
+      // gate は start をブロックせず、解決してから発火する
+      if (deps.transportReady !== undefined) {
+        hootStartTask = startHootAfterTransportReady()
+      }
+
       return { ok: true, session: currentSession }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error : new Error(String(error)) }
+    }
+  }
+
+  // gate 解決 → HOOT 起動。失敗は log して握る（session と transport は生かしたままにする）。
+  // shutdown が間に合った場合は起動完了後に stop して loop を残さない
+  async function startHootAfterTransportReady(): Promise<void> {
+    try {
+      if (deps.transportReady !== undefined && (await deps.transportReady()) === false) {
+        return
+      }
+
+      await startHoot()
+
+      if (stopping) {
+        hootHost?.stop()
+      }
+    } catch (error) {
+      deps.log({
+        type: 'app_hoot_start_failed',
+        message: deps.redactor
+          .redact(error instanceof Error ? error.message : String(error))
+          .slice(0, 500),
+      })
     }
   }
 
@@ -131,6 +169,14 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
   }
 
   async function shutdown(options: AppHostShutdownOptions): Promise<AppHostShutdown> {
+    stopping = true
+
+    // gate 解決待ちの HOOT 起動 task があれば先に終える（budget 付き。gate が永遠に
+    // 解決しない場合も stopping flag で起動後の loop を残さない）
+    if (hootStartTask !== null) {
+      await withBudget(hootStartTask, options.hootBudgetMs)
+    }
+
     let hoot: AppHostShutdown['hoot'] = 'not_started'
 
     if (hootHost !== null) {

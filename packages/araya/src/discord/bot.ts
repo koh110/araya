@@ -647,7 +647,8 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
   // composition root（Phase 2）: main chat session と HOOT host の assembly・lifecycle は
   // app/host.ts（本体側）が所有する。ここに残るのは Discord 固有の配線: transport の
   // report / progress 配送（gatewayReady の late binding）、inject・viewer push port、
-  // discord_* log。HOOT のロジック自体は viewer を知らない
+  // discord_* log。HOOT のロジック自体は viewer を知らない。HOOT 起動のタイミング決定
+  // （gateway 確立後）も core の責務なので、transport は readiness gate だけを渡す
   const appHost = createAppHost({
     dataDir,
     env: deps.env,
@@ -655,6 +656,9 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
     log: logSafe,
     nowMs,
     transport: { deliverReport, deliverProgress },
+    // gateway 生成成功を transportReady として伝え、core が HOOT を自動起動する。
+    // 生成失敗時は ok:false → core は HOOT を起動しない（従来どおり gateway 確認前に return する）
+    transportReady: async () => (await gatewayReady).ok,
     hoot: {
       inject: async (input, reply) => {
         const handler = chatHandlerRef.current
@@ -1132,10 +1136,10 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
   settleGatewayReady({ ok: true, gateway })
 
   // HOOT（Human Out of the Loop）の wakeup loop。state が無効なら model も gh も呼ばない。
-  // loop の組み立てと lifecycle は app/host.ts（本体側）が担い、Discord 固有の adapter
-  // （handler.inject + gatewayReady / gateway.sendText）は上の createAppHost の port に
-  // 差し込んである。HOOT のロジック自体は viewer を知らない
-  await appHost.startHoot()
+  // 起動は上の createAppHost の transportReady gate（gatewayReady）が解決したあとに core が
+  // 発火する。loop の組み立て・起動タイミング・lifecycle はすべて app/host.ts が所有し、
+  // Discord 側は adapter（handler.inject + gatewayReady / gateway.sendText）と readiness を
+  // 差し込むだけ。HOOT のロジック自体は viewer を知らない
 
   // CLI からの control request（`araya status・stop・reset`）。slash command と同じ chat handler の runControl を
   // 呼ぶので operation は Discord 側と 1:1。local file を書ける OS user が許可の境界（Discord の allowlist は通さない）
