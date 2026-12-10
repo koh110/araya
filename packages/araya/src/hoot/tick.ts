@@ -318,8 +318,9 @@ function buildDigestNotice(
   lines.push(`open proposals: ${openProposals.length}`)
 
   for (const proposal of openProposals.slice(0, HOOT_DIGEST_PROPOSAL_LINES)) {
-    // 人間が `araya hoot proposal resolve --key <key>` で応答できるよう key をそのまま出す
-    lines.push(`  - [${proposal.decision}] ${proposal.key} ${proposal.reason.slice(0, 120)}`)
+    // 人間が `araya hoot proposal resolve --key <key>` で応答できるよう key をそのまま出す。
+    // reason は途中切断だと意味が読めなくなるため全文を入れる（全体は下の上限で抑える）
+    lines.push(`  - [${proposal.decision}] ${proposal.key}: ${proposal.reason}`)
   }
 
   if (openProposals.length > HOOT_DIGEST_PROPOSAL_LINES) {
@@ -332,7 +333,14 @@ function buildDigestNotice(
     lines.push(`observation gaps: ${gaps} 件`)
   }
 
-  return lines.join('\n').slice(0, HOOT_NOTICE_MAX_CHARS)
+  const text = lines.join('\n')
+  if (text.length <= HOOT_NOTICE_MAX_CHARS) {
+    return text
+  }
+
+  // 全体上限を超えた場合は意味のある位置で切り、全文は CLI で読めることを案内する
+  const tail = '\n…（long、全文は araya hoot proposal list）'
+  return `${text.slice(0, HOOT_NOTICE_MAX_CHARS - tail.length)}${tail}`
 }
 
 // model を呼ばずに 1 日の run を数える。precheck noop は model budget を使わない
