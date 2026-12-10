@@ -212,6 +212,59 @@ function loopStatus(overview: LoopOverview): string {
     : "無効";
 }
 
+/** 長い概要文は一覧で clamp し、操作可能な形で全文表示に切り替える。 */
+function ExpandableText({
+  theme,
+  text,
+  lines,
+}: {
+  theme: PluginScreenProps["theme"];
+  text: string;
+  lines: number;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={expanded ? "全文を閉じる" : "全文を開く"}
+      accessibilityState={{ expanded }}
+      onPress={() => setExpanded((previous) => !previous)}
+    >
+      <Text
+        style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}
+        numberOfLines={expanded ? undefined : lines}
+      >
+        {text}
+      </Text>
+    </Pressable>
+  );
+}
+
+function injectAuthorizerLabel(authorizedBy: string | null): string {
+  if (authorizedBy === "human") {
+    return "人間";
+  }
+  if (authorizedBy === "mode_active") {
+    return "mode=active";
+  }
+  return "承認元不明";
+}
+
+function injectDeliveryLabel(request: LoopInjectSummary): string {
+  const authorizer = injectAuthorizerLabel(request.authorizedBy);
+  const attempts = request.attempts === null ? "不明" : `${request.attempts}回`;
+  switch (request.status) {
+    case "pending":
+      return `main 会話へ未配送 · ${authorizer}が承認済み · 試行 ${attempts}`;
+    case "failed":
+      return `main 会話への配送失敗 · ${authorizer}が承認済み · 試行 ${attempts}`;
+    case "injected":
+      return `main 会話へ配送済み ${request.injectedAt ?? "時刻不明"}`;
+    default:
+      return `Inject 状態不明（${request.status || "不明"}） · ${authorizer}が承認済み · 試行 ${attempts}`;
+  }
+}
+
 function MetadataRow({
   theme,
   label,
@@ -738,15 +791,8 @@ function LoopView({
             ) : null}
             {overview.goals.map((goal) => {
               return (
-                <Pressable
+                <View
                   key={goal.key}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Goal ${goal.key} の詳細を表示`}
-                  onPress={() => {
-                    updateGoalMutation.reset();
-                    setEditingGoal(false);
-                    setSelectedDetail({ kind: "goal", item: goal });
-                  }}
                   style={{
                     gap: 2,
                     borderTopColor: theme.colors.border,
@@ -754,16 +800,24 @@ function LoopView({
                     paddingTop: 6,
                   }}
                 >
-                  <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
-                    [{goal.status}] {goal.key}
-                  </Text>
-                  <Text
-                    style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}
-                    numberOfLines={3}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Goal ${goal.key} の詳細を表示`}
+                    onPress={() => {
+                      updateGoalMutation.reset();
+                      setEditingGoal(false);
+                      setSelectedDetail({ kind: "goal", item: goal });
+                    }}
                   >
-                    {goal.objective}
-                  </Text>
-                </Pressable>
+                    <Text
+                      style={{ color: theme.colors.foreground, fontSize: 12 }}
+                      numberOfLines={1}
+                    >
+                      [{goal.status}] {goal.key}
+                    </Text>
+                  </Pressable>
+                  <ExpandableText theme={theme} text={goal.objective} lines={3} />
+                </View>
               );
             })}
           </View>
@@ -788,15 +842,8 @@ function LoopView({
             ) : null}
             {overview.pendingProposals.map((proposal) => {
               return (
-                <Pressable
+                <View
                   key={proposal.key}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Proposal ${proposal.key} の詳細を表示`}
-                  onPress={() => {
-                    updateGoalMutation.reset();
-                    setEditingGoal(false);
-                    setSelectedDetail({ kind: "proposal", item: proposal });
-                  }}
                   style={{
                     gap: 2,
                     borderTopColor: theme.colors.border,
@@ -804,16 +851,29 @@ function LoopView({
                     paddingTop: 6,
                   }}
                 >
-                  <Text
-                    style={{ color: theme.colors.statusWarning, fontSize: 12 }}
-                    numberOfLines={2}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Proposal ${proposal.key} の詳細を表示`}
+                    onPress={() => {
+                      updateGoalMutation.reset();
+                      setEditingGoal(false);
+                      setSelectedDetail({ kind: "proposal", item: proposal });
+                    }}
                   >
-                    {proposal.decision || proposal.key}
-                  </Text>
+                    <Text
+                      style={{ color: theme.colors.statusWarning, fontSize: 12 }}
+                      numberOfLines={2}
+                    >
+                      {proposal.decision || proposal.key}
+                    </Text>
+                  </Pressable>
+                  {proposal.reason ? (
+                    <ExpandableText theme={theme} text={proposal.reason} lines={4} />
+                  ) : null}
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                     {proposal.goalKeys.length} goal · 期限 {proposal.expiresAt ?? "不明"}
                   </Text>
-                </Pressable>
+                </View>
               );
             })}
           </View>
@@ -829,24 +889,17 @@ function LoopView({
             }}
           >
             <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
-              未解決 Inject 要求 ({overview.injectRequests.length})
+              未配送の Inject 要求 ({overview.injectRequests.length})
             </Text>
             {overview.injectRequests.length === 0 ? (
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                未解決の request はありません。
+                未配送の Inject 要求はありません。
               </Text>
             ) : null}
             {overview.injectRequests.map((request) => {
               return (
-                <Pressable
+                <View
                   key={request.key}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Inject 要求 ${request.key} の詳細を表示`}
-                  onPress={() => {
-                    updateGoalMutation.reset();
-                    setEditingGoal(false);
-                    setSelectedDetail({ kind: "inject", item: request });
-                  }}
                   style={{
                     gap: 2,
                     borderTopColor: theme.colors.border,
@@ -854,13 +907,40 @@ function LoopView({
                     paddingTop: 6,
                   }}
                 >
-                  <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
-                    [{request.status}] {request.key}
-                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Inject 要求 ${request.key} の詳細を表示`}
+                    onPress={() => {
+                      updateGoalMutation.reset();
+                      setEditingGoal(false);
+                      setSelectedDetail({ kind: "inject", item: request });
+                    }}
+                  >
+                    <Text
+                      style={{ color: theme.colors.foreground, fontSize: 12 }}
+                      numberOfLines={1}
+                    >
+                      [{request.status}]{" "}
+                      {request.patrolGoalKey
+                        ? `goal 巡査 (${request.patrolGoalKey})`
+                        : request.decision || request.key}
+                    </Text>
+                  </Pressable>
+                  {request.proposalReason ? (
+                    <ExpandableText theme={theme} text={request.proposalReason} lines={3} />
+                  ) : null}
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                    受信 {request.injectedAt ?? "時刻不明"}
+                    {injectDeliveryLabel(request)}
                   </Text>
-                </Pressable>
+                  {request.status === "failed" && request.lastError ? (
+                    <Text
+                      style={{ color: theme.colors.statusWarning, fontSize: 11 }}
+                      numberOfLines={2}
+                    >
+                      最終エラー: {request.lastError}
+                    </Text>
+                  ) : null}
+                </View>
               );
             })}
           </View>
