@@ -1176,7 +1176,26 @@ async function runDiscordBotUnlocked(deps: DiscordBotDependencies) {
             throw settlement.error
           }
 
-          await settlement.gateway.sendText(text, nonce)
+          // 通知（reminder・digest・run 結果など）は main session の queue へ注入する。
+          // main session が本体で、Discord・Paseo・CLI はすべてその写しなので、
+          // channel へ直行すると写し看不到信だが、session に入れば全 view に映る。
+          // Discord への配送は inject の reply callback（notice + answer）が担う
+          const handler = chatHandlerRef.current
+
+          if (handler === null) {
+            throw new Error('hoot_notice_unavailable: chat handler がまだ ready ではありません')
+          }
+
+          await handler.inject(
+            {
+              content: text,
+              notice: 'HOOT 通知',
+              requestId: nonce,
+            },
+            async (answerText, answerNonce) => {
+              await settlement.gateway.sendText(answerText, answerNonce)
+            },
+          )
         },
         // Issue #31（1A）: 承認済みの dispatch を main Discord 会話へ submit する。HOOT 判断 run 側には
         // tool が無く、作業を実行するのはこの main 会話だけ。人間の message と同じ queue で直列化する

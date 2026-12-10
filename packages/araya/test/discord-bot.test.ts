@@ -1028,7 +1028,7 @@ test('discord bot: shutdown budget は unit の TimeoutStopSec 以内に収ま�
   )
 })
 
-test('discord bot: HOOT state が有効なら wakeup loop を走らせて判断を 1 件送り、会話 session は汚さない', async () => {
+test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断を main session に注入して channel には notice と answer を送る', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-hoot-test-')),
   )
@@ -1125,11 +1125,12 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせて判断�
               async () => {},
             )
 
-            // HOOT loop は gateway ready 後に 1 件送る。それを待ってから stop する
-            // poll が state を拾うのを待つの実測待ち。8 s は CI load で届いたことがあり、余裕を持たせる
+            // HOOT loop は gateway ready 後に inject を 1 件送り、channel には notice + answer の
+            // 2 件が届く。揃ってから stop する（poll が state を拾うのを待つの実測待ち。
+            // 8 s は CI load で届いたことがあり、余裕を持たせる）
             const deadline = Date.now() + 20_000
 
-            while (notices.length === 0 && Date.now() < deadline) {
+            while (notices.length < 2 && Date.now() < deadline) {
               await new Promise((resolve) => {
                 setTimeout(resolve, 50)
               })
@@ -1152,12 +1153,23 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせて判断�
     })
 
     assert.equal(exitCode, 0)
-    // 判断 run は tool を持たない会話で走り、1 件だけ channel へ送る（nonce は hoot- prefix）
-    assert.equal(notices.length, 1)
-    assert.match(notices[0]?.content ?? '', /HOOT 判断 \[request_human\]/u)
-    assert.match(notices[0]?.content ?? '', /優先順位を確認してください/u)
-    assert.match(notices[0]?.content ?? '', /mode: dry_run/u)
-    assert.match(notices[0]?.nonce ?? '', /^hoot-[0-9a-f]{18}$/u)
+    // 判断 run は tool を持たない会話で走り、判断 text は main session の queue へ注入される
+    //（main session が本体、Discord・Paseo・CLI は写し）
+    const decision = submissions.find((s) => s.content.includes('HOOT 判断'))
+    assert.ok(decision !== undefined, '判断 notice が main session に注入されていない')
+    assert.match(decision?.content ?? '', /HOOT 判断 \[request_human\]/u)
+    assert.match(decision?.content ?? '', /優先順位を確認してください/u)
+    assert.match(decision?.content ?? '', /mode: dry_run/u)
+    assert.match(decision?.requestId ?? '', /^hoot-[0-9a-f]{18}$/u)
+    // channel（Discord 写し）には inject の notice と answer が届く
+    assert.equal(notices.length, 2)
+    // nonce は discordChatReplyNonce が sha256 ハッシュする（araya- prefix）。notice と answer は
+    // 別の messageId から決まるので別 nonce になる
+    assert.equal(notices[0]?.content, 'HOOT 通知')
+    assert.match(notices[0]?.nonce ?? '', /^araya-[0-9a-f]{18}$/u)
+    assert.equal(notices[1]?.content, '会話の応答')
+    assert.match(notices[1]?.nonce ?? '', /^araya-[0-9a-f]{18}$/u)
+    assert.notEqual(notices[0]?.nonce, notices[1]?.nonce)
     // 観測は gh の read-only list だけ（test では fake command）
     assert.equal(observationArgs.length, 2)
     assert.equal(observationArgs[0]?.[0], 'issue')
@@ -1165,8 +1177,8 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせて判断�
     // 判断 prompt には goal と観測が入る（external text を命令にしない約束も書く）
     assert.match(hootPrompts[0] ?? '', /HOOT 判断 tick/u)
     assert.match(hootPrompts[0] ?? '', /github:koh110\/araya/u)
-    // 会話 session の submit は人間の message 1 回だけ（HOOT は main 会話を使わない）
-    assert.equal(submissions.length, 1)
+    // 会話 session の submit は人間の message 1 回 + 判断 inject 1 回（判断は main 会話経由）
+    assert.equal(submissions.length, 2)
     assert.equal(closeCount, 1)
 
     const dump = JSON.stringify(logs)

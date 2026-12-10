@@ -122,6 +122,8 @@ export type HootTickDeps = {
   dataDir: string
   devRoot: string
   decide: (input: HootDecideInput) => Promise<HootDecideResult>
+  // 通知の配送。host（bot.ts）は main session への注入で実装する（main session が本体、
+  // Discord・Paseo・CLI は写し）。test・fake では省略できる
   deliver?: (text: string, nonce: string) => Promise<void>
   dispatchInject?: (input: HootInjectInput) => Promise<void>
   redactor: Redactor
