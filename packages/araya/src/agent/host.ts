@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import type { Context } from '@earendil-works/chord'
+import type { Context } from '@earendil-works/chord/context'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Message, ThinkingLevel } from '@earendil-works/pi-ai'
