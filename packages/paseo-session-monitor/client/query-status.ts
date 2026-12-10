@@ -1,0 +1,9 @@
+const STALE_DATA_WARNING =
+  "HOOT の最新状態を取得できませんでした。表示中の情報は前回取得時点です。";
+
+export function staleDataWarning(data: unknown, isError: boolean): string | null {
+  if (data === null || data === undefined || !isError) {
+    return null;
+  }
+  return STALE_DATA_WARNING;
+}

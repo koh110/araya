@@ -1,6 +1,6 @@
 {
   "id": "session-monitor",
-  "name": "セッションモニター",
+  "name": "Araya",
   "requirements": {
     "paseo": ">=0.18.2"
   }
