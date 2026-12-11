@@ -18,11 +18,11 @@ import {
 } from './chat.ts'
 import type { DiscordCommandEmbed } from './gateway.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
-import { readHootState, upsertProposal } from '../hoot/store.ts'
+import { readLoopState, upsertProposal } from '../loop/store.ts'
 import type { DiscordConfig } from './config.ts'
 
 // control command は state file を読むので deps に dataDir が必要（この test の既存ケースは
-// HOOT を触らないので、存在しなくて readHootState は default state を返すだけ）
+// loop を触らないので、存在しなくて readLoopState は default state を返すだけ）
 const chatDataDir = join(tmpdir(), 'araya-discord-chat-control-test')
 
 const config: DiscordConfig = {
@@ -526,7 +526,7 @@ test('discord chat: stop は受付済みで未開始のキュー内 message を�
   assert.deepEqual(submitted, ['Discord user 42345678901234567 said:\nSLOW first'])
 })
 
-test('discord chat: HOOT inject は人間の message と同じ session・queue で submit し、notice と answer を返す', async () => {
+test('discord chat: loop inject は人間の message と同じ session・queue で submit し、notice と answer を返す', async () => {
   const submitted: { content: string; requestId: string }[] = []
   const replies: { content: string; nonce: string }[] = []
   let releaseHuman: () => void = () => {}
@@ -538,7 +538,7 @@ test('discord chat: HOOT inject は人間の message と同じ session・queue �
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
-    redactor: createRedactor(['hoot-secret']),
+    redactor: createRedactor(['loop-secret']),
     session: {
       submit: async (content, requestId) => {
         submitted.push({ content, requestId })
@@ -549,7 +549,7 @@ test('discord chat: HOOT inject は人間の message と同じ session・queue �
 
         return requestId === '82345678901234567'
           ? 'human answer'
-          : 'HOOT 案件を進めました hoot-secret'
+          : 'loop 案件を進めました loop-secret'
       },
       reset: async () => {},
     },
@@ -564,12 +564,12 @@ test('discord chat: HOOT inject は人間の message と同じ session・queue �
     { ...message, messageId: '82345678901234567', content: 'human message' },
     noopReply,
   )
-  // 人間の message が実行中に HOOT inject を積んでも、同じ queue で直列化する
+  // 人間の message が実行中に loop inject を積んでも、同じ queue で直列化する
   const injected = handler.inject(
     {
-      content: 'HOOT dispatch の承認済み案件 hoot-secret',
-      notice: 'HOOT dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
-      requestId: 'hoot-inject:abc:1',
+      content: 'loop dispatch の承認済み案件 loop-secret',
+      notice: 'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
+      requestId: 'loop-inject:abc:1',
     },
     replyLog,
   )
@@ -582,18 +582,18 @@ test('discord chat: HOOT inject は人間の message と同じ session・queue �
     submitted.map((entry) => {
       return entry.requestId
     }),
-    ['82345678901234567', 'hoot-inject:abc:1'],
+    ['82345678901234567', 'loop-inject:abc:1'],
   )
   // main 会話に渡す content は secret を置き換えてある
-  assert.equal(submitted[1]?.content, 'HOOT dispatch の承認済み案件 [REDACTED]')
-  assert.equal(answer, 'HOOT 案件を進めました hoot-secret')
+  assert.equal(submitted[1]?.content, 'loop dispatch の承認済み案件 [REDACTED]')
+  assert.equal(answer, 'loop 案件を進めました loop-secret')
   assert.deepEqual(
     replies.map((entry) => {
       return entry.content
     }),
     [
-      'HOOT dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
-      'HOOT 案件を進めました [REDACTED]',
+      'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
+      'loop 案件を進めました [REDACTED]',
     ],
   )
   // notice と answer の nonce は違う（同じだと gateway の dedupe で answer が落ちる）
@@ -720,7 +720,7 @@ test('discord chat: queued Paseo submit refuses a changed conversation identity'
   assert.deepEqual(submittedRequestIds, ['92345678901234568'])
 })
 
-test('discord chat: araya stop cancels queued Paseo input but preserves an approved HOOT inject', async () => {
+test('discord chat: araya stop cancels queued Paseo input but preserves an approved loop inject', async () => {
   const submittedRequestIds: string[] = []
   const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
   let markHumanStarted!: () => void
@@ -765,8 +765,8 @@ test('discord chat: araya stop cancels queued Paseo input but preserves an appro
     { content: 'queued Paseo turn', requestId: 'queued-paseo-request' },
     (receipt) => accepted.push(receipt),
   )
-  const hoot = handler.inject(
-    { content: 'approved HOOT task', notice: 'approved', requestId: 'queued-hoot-request' },
+  const loop = handler.inject(
+    { content: 'approved loop task', notice: 'approved', requestId: 'queued-loop-request' },
     async () => {},
   )
 
@@ -776,14 +776,14 @@ test('discord chat: araya stop cancels queued Paseo input but preserves an appro
   releaseHuman()
   await human
   await assert.rejects(paseo, /conversation_input_unavailable/u)
-  await hoot
+  await loop
 
-  assert.deepEqual(submittedRequestIds, ['92345678901234580', 'queued-hoot-request'])
+  assert.deepEqual(submittedRequestIds, ['92345678901234580', 'queued-loop-request'])
   assert.deepEqual(accepted, [], '停止されたPaseo inputはdurable submitへ進まない')
   assert.deepEqual(handler.pendingCount(), { queued: 0, processing: 0, elapsedMs: null })
 })
 
-test('discord chat: session が無い / stop 後の HOOT inject は hoot_inject_unavailable', async () => {
+test('discord chat: session が無い / stop 後の loop inject は loop_inject_unavailable', async () => {
   const replyLog = async () => {}
 
   const noSession = createDiscordChatHandler({
@@ -797,10 +797,10 @@ test('discord chat: session が無い / stop 後の HOOT inject は hoot_inject_
 
   await assert.rejects(() => {
     return noSession.inject(
-      { content: 'HOOT dispatch', notice: 'notice', requestId: 'hoot-inject:abc:1' },
+      { content: 'loop dispatch', notice: 'notice', requestId: 'loop-inject:abc:1' },
       replyLog,
     )
-  }, /hoot_inject_unavailable/u)
+  }, /loop_inject_unavailable/u)
 
   let submitted = 0
   const stopped = createDiscordChatHandler({
@@ -822,14 +822,14 @@ test('discord chat: session が無い / stop 後の HOOT inject は hoot_inject_
 
   await assert.rejects(() => {
     return stopped.inject(
-      { content: 'HOOT dispatch', notice: 'notice', requestId: 'hoot-inject:abc:2' },
+      { content: 'loop dispatch', notice: 'notice', requestId: 'loop-inject:abc:2' },
       replyLog,
     )
-  }, /hoot_inject_unavailable/u)
+  }, /loop_inject_unavailable/u)
   assert.equal(submitted, 0)
 })
 
-test('discord chat: HOOT inject の submit が失敗しても queue は止まらず次の message を処理する', async () => {
+test('discord chat: loop inject の submit が失敗しても queue は止まらず次の message を処理する', async () => {
   const submitted: string[] = []
   const replies: string[] = []
   const handler = createDiscordChatHandler({
@@ -841,7 +841,7 @@ test('discord chat: HOOT inject の submit が失敗しても queue は止まら
       submit: async (content) => {
         submitted.push(content)
 
-        if (content.includes('HOOT dispatch')) {
+        if (content.includes('loop dispatch')) {
           throw new Error('discord send failed: 429')
         }
 
@@ -854,7 +854,7 @@ test('discord chat: HOOT inject の submit が失敗しても queue は止まら
 
   await assert.rejects(() => {
     return handler.inject(
-      { content: 'HOOT dispatch の案件', notice: 'notice', requestId: 'hoot-inject:abc:3' },
+      { content: 'loop dispatch の案件', notice: 'notice', requestId: 'loop-inject:abc:3' },
       async (content) => {
         replies.push(content)
       },
@@ -966,7 +966,7 @@ test('discord chat: /araya status は実行中のターンを待たずに応答�
   assert.match(replies[0] ?? '', /長い作業の応答/u)
 })
 
-test('discord chat: status や hoot ... という text message は会話として model に渡す（control は slash だけ）', async () => {
+test('discord chat: status や loop ... という text message は会話として model に渡す（control は slash だけ）', async () => {
   const submitted: string[] = []
   const resetRequestIds: string[] = []
   const replies: string[] = []
@@ -992,8 +992,8 @@ test('discord chat: status や hoot ... という text message は会話とし�
     'status',
     'stop',
     'session reset',
-    'hoot dispatch --key abc',
-    'hoot の状態を教えて',
+    'loop dispatch --key abc',
+    'loop の状態を教えて',
   ]) {
     await handler.handle(
       { ...message, messageId: `923456789012346${submitted.length}`, content },
@@ -1007,8 +1007,8 @@ test('discord chat: status や hoot ... という text message は会話とし�
     'Discord user 42345678901234567 said:\nstatus',
     'Discord user 42345678901234567 said:\nstop',
     'Discord user 42345678901234567 said:\nsession reset',
-    'Discord user 42345678901234567 said:\nhoot dispatch --key abc',
-    'Discord user 42345678901234567 said:\nhoot の状態を教えて',
+    'Discord user 42345678901234567 said:\nloop dispatch --key abc',
+    'Discord user 42345678901234567 said:\nloop の状態を教えて',
   ])
   assert.equal(resetRequestIds.length, 0, 'text message の session reset は reset を走らせない')
   assert.deepEqual(replies, ['会話の応答', '会話の応答', '会話の応答', '会話の応答', '会話の応答'])
@@ -1254,8 +1254,8 @@ test('discord chat: 別 guild / channel 無し interaction の拒否も理由と
   )
 })
 
-test('discord chat: /hoot dispatch は inject request を pending にし、session が無くても HOOT 操作は効く', async () => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'araya-chat-hoot-test-')))
+test('discord chat: /loop dispatch は inject request を pending にし、session が無くても loop 操作は効く', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'araya-chat-loop-test-')))
   const commandReplies: string[] = []
   const submitted: string[] = []
   const handler = createDiscordChatHandler({
@@ -1279,7 +1279,7 @@ test('discord chat: /hoot dispatch は inject request を pending にし、sessi
 
   await handler.handleCommand(
     commandRequest({
-      name: 'hoot',
+      name: 'loop',
       group: 'goal',
       subcommand: 'add',
       options: { key: 'araya-quality', objective: 'diff を見る' },
@@ -1290,7 +1290,7 @@ test('discord chat: /hoot dispatch は inject request を pending にし、sessi
   )
   await handler.handleCommand(
     commandRequest({
-      name: 'hoot',
+      name: 'loop',
       group: 'settings',
       subcommand: 'set',
       options: { enabled: true, mode: 'active' },
@@ -1304,25 +1304,25 @@ test('discord chat: /hoot dispatch は inject request を pending にし、sessi
     decision: 'dispatch',
     goalKeys: ['araya-quality'],
     reason: 'draft PR の diff を渡す',
-    occurrenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+    occurrenceKey: 'loop:2026-11-20T09:00:00.000Z',
     nowMs: Date.parse('2026-11-20T09:00:00.000Z'),
   })
 
   await handler.handleCommand(
-    commandRequest({ name: 'hoot', subcommand: 'dispatch', options: { key: 'dispatch-proposal' } }),
+    commandRequest({ name: 'loop', subcommand: 'dispatch', options: { key: 'dispatch-proposal' } }),
     async (content) => {
       commandReplies.push(content)
     },
   )
 
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(state.injectRequests.length, 1)
   assert.equal(state.injectRequests[0]?.authorizedBy, 'human')
   assert.equal(state.injectRequests[0]?.status, 'pending')
-  assert.match(commandReplies.join('\n'), /hoot-inject:dispatch-proposal:1/u)
+  assert.match(commandReplies.join('\n'), /loop-inject:dispatch-proposal:1/u)
   assert.equal(submitted.length, 0, 'slash command は model に渡さない')
 
-  // session が無ても HOOT の操作は効く
+  // session が無ても loop の操作は効く
   const offline = createDiscordChatHandler({
     config,
     botUserId: '12345678901234567',
@@ -1333,7 +1333,7 @@ test('discord chat: /hoot dispatch は inject request を pending にし、sessi
   })
   const offlineReplies: string[] = []
   await offline.handleCommand(
-    commandRequest({ name: 'hoot', group: 'inject', subcommand: 'list' }),
+    commandRequest({ name: 'loop', group: 'inject', subcommand: 'list' }),
     async (content) => {
       offlineReplies.push(content)
     },
@@ -1581,7 +1581,7 @@ test('discord chat: runControl は CLI の control request を slash command と
     },
   })
 
-  // status: 会話 session の状態と HOOT status が同じ kernel から出てくる（/araya status と 1:1）
+  // status: 会話 session の状態と loop status が同じ kernel から出てくる（/araya status と 1:1）
   const statusText = (
     await handler.runControl(
       commandRequest({ subcommand: 'status', userId: 'cli', interactionId: 'cli-status-1' }),

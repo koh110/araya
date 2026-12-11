@@ -9,13 +9,13 @@ import {
   collectGitHubObservations,
   isObservationRepo,
   observationSnapshotOf,
-  type HootObservation,
-  type HootRepoObservation,
+  type LoopObservation,
+  type LoopRepoObservation,
 } from './observe.ts'
 import { isoUtc } from './model.ts'
 import type { DiscoveryPlugin } from './plugin.ts'
 
-export function githubDiscoveryPlugin(): DiscoveryPlugin<HootRepoObservation> {
+export function githubDiscoveryPlugin(): DiscoveryPlugin<LoopRepoObservation> {
   return {
     id: 'github',
     maxTargets: OBSERVATION_REPOS_MAX,
@@ -52,7 +52,7 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<HootRepoObservation> {
         return null
       }
 
-      const observation: HootObservation = {
+      const observation: LoopObservation = {
         collectedAt:
           observations.find((entry) => entry.observedAt !== undefined)?.observedAt ??
           isoUtc(ctx.nowMs()),

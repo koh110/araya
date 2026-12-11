@@ -3,21 +3,21 @@
  *
  * パス設定:
  * - `ARAYA_AGENT_DB` … agent DB (既定: ~/.araya/agent/agent.sqlite)
- * - `ARAYA_HOOT_STATE` … HOOT state.json (既定: ~/.araya/hoot/state.json)
+ * - `ARAYA_LOOP_STATE` … loop state.json (既定: ~/.araya/loop/state.json)
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { hootOverviewRpc, listSessionsRpc, tailSessionRpc } from "../shared/monitor.ts";
+import { loopOverviewRpc, listSessionsRpc, tailSessionRpc } from "../shared/monitor.ts";
 import { listSessions, tailSession } from "./core/agent-db.ts";
-import { hootOverview } from "./core/hoot-overview.ts";
+import { loopOverview } from "./core/loop-overview.ts";
 
 export function defaultAgentDbPath(): string {
   return process.env.ARAYA_AGENT_DB?.trim() || join(homedir(), ".araya", "agent", "agent.sqlite");
 }
 
-export function defaultHootStatePath(): string {
-  return process.env.ARAYA_HOOT_STATE?.trim() || join(homedir(), ".araya", "hoot", "state.json");
+export function defaultLoopStatePath(): string {
+  return process.env.ARAYA_LOOP_STATE?.trim() || join(homedir(), ".araya", "loop", "state.json");
 }
 
 export function registerMonitorHandlers(server: PluginServerContext): void {
@@ -32,8 +32,8 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
     });
     return { entries, warnings };
   });
-  server.handle(hootOverviewRpc, () => {
-    const overview = hootOverview(defaultHootStatePath(), Date.now());
+  server.handle(loopOverviewRpc, () => {
+    const overview = loopOverview(defaultLoopStatePath(), Date.now());
     return { overview };
   });
 }

@@ -80,16 +80,16 @@ function makeDeps(command: (args: readonly string[]) => BoundedProcessResult) {
   }
 }
 
-test('hoot observe: open list の number list を保持し、snapshot には title など external text を入れない', async () => {
+test('loop observe: open list の number list を保持し、snapshot には title など external text を入れない', async () => {
   const observation = await collectGitHubObservations(
     ['koh110/araya'],
     makeDeps((args) => {
       if (args.includes('issue')) {
         // 重複 number は 1 本に揃える（gh の echo・page 重複で evidence が膨らまない）
         return ghResult([
-          { number: 10, title: 'HOOT discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
+          { number: 10, title: 'loop discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
           { number: 12, title: 'human token leak', updatedAt: '2026-11-17T00:00:00Z' },
-          { number: 10, title: 'HOOT discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
+          { number: 10, title: 'loop discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
         ])
       }
 
@@ -108,9 +108,9 @@ test('hoot observe: open list の number list を保持し、snapshot には tit
   assert.equal(repo?.draftPrs, 1)
   assert.notEqual(repo?.fingerprint, null)
 
-  const snapshot = observationSnapshotOf('hoot:2026-11-19T09:00:00.000Z', observation)
+  const snapshot = observationSnapshotOf('loop:2026-11-19T09:00:00.000Z', observation)
   assert.deepEqual(snapshot, {
-    occurrenceKey: 'hoot:2026-11-19T09:00:00.000Z',
+    occurrenceKey: 'loop:2026-11-19T09:00:00.000Z',
     observedAt: observation.collectedAt,
     repos: [
       {
@@ -128,11 +128,11 @@ test('hoot observe: open list の number list を保持し、snapshot には tit
 
   // title・gap text は snapshot に混ざらない（external text を durable な state に溜めない）
   const serialized = JSON.stringify(snapshot)
-  assert.equal(serialized.includes('HOOT discovery loop'), false)
+  assert.equal(serialized.includes('loop discovery loop'), false)
   assert.equal(serialized.includes('draft evidence'), false)
 })
 
-test('hoot observe: number list は bound で打ち切り、fingerprint は title 変化で動かない', async () => {
+test('loop observe: number list は bound で打ち切り、fingerprint は title 変化で動かない', async () => {
   assert.equal(OBSERVATION_SNAPSHOT_ITEMS_MAX, OBSERVATION_ITEM_LIMIT)
   assert.equal(OBSERVATION_SNAPSHOT_REPOS_MAX, OBSERVATION_REPOS_MAX)
 
@@ -166,7 +166,7 @@ test('hoot observe: number list は bound で打ち切り、fingerprint は titl
   assert.equal(withTitlesA.repos[0]?.fingerprint, withTitlesB.repos[0]?.fingerprint)
 })
 
-test('hoot observe: 観測に gap がある repo は number list が空で fingerprint null（snapshot でも比較できない）', async () => {
+test('loop observe: 観測に gap がある repo は number list が空で fingerprint null（snapshot でも比較できない）', async () => {
   const observation = await collectGitHubObservations(
     ['koh110/araya'],
     makeDeps((args) => {
@@ -181,14 +181,14 @@ test('hoot observe: 観測に gap がある repo は number list が空で finge
   assert.equal(repo?.fingerprint, null)
   assert.equal(repo?.gaps.length, 1)
 
-  const snapshot = observationSnapshotOf('hoot:2026-11-19T09:00:00.000Z', observation)
+  const snapshot = observationSnapshotOf('loop:2026-11-19T09:00:00.000Z', observation)
   assert.equal(snapshot.repos[0]?.fingerprint, null)
   assert.deepEqual(snapshot.repos[0]?.issueNumbers, [])
   // gap text（外部由来の error text）は snapshot に入れない
   assert.equal(JSON.stringify(snapshot).includes('rate limit'), false)
 })
 
-test('hoot observe: snapshot の repo 数と保持 occurrence 数に bound がある', async () => {
+test('loop observe: snapshot の repo 数と保持 occurrence 数に bound がある', async () => {
   const repos = Array.from({ length: OBSERVATION_REPOS_MAX + 3 }, (_entry, index) => {
     return `koh110/repo-${index}`
   })
@@ -200,7 +200,7 @@ test('hoot observe: snapshot の repo 数と保持 occurrence 数に bound が�
   )
 
   assert.equal(observation.repos.length, OBSERVATION_REPOS_MAX)
-  assert.equal(observationSnapshotOf('hoot:2026-11-19T09:00:00.000Z', observation).repos.length, OBSERVATION_SNAPSHOT_REPOS_MAX)
+  assert.equal(observationSnapshotOf('loop:2026-11-19T09:00:00.000Z', observation).repos.length, OBSERVATION_SNAPSHOT_REPOS_MAX)
   // state に保持する snapshot の数も bound がある（evidence の比較材料は直近 occurrence だけ）
   assert.ok(OBSERVATION_SNAPSHOTS_KEPT >= 1)
 })

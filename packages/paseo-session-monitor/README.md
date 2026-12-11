@@ -1,15 +1,15 @@
 # Araya
 
-Paseo のサイドバーに **Araya** として表示される read-only プラグイン。ホーム、セッション、HOOT の Araya 固有ビューをひとつの画面にまとめる。
+Paseo のサイドバーに **Araya** として表示される read-only プラグイン。ホーム、セッション、loop の Araya 固有ビューをひとつの画面にまとめる。
 
 - **表示内容**
-  - ホーム: Main session の状態と HOOT の概要。Main の直近アクション、HOOT 詳細へ移動できる
+  - ホーム: Main session の状態と loop の概要。Main の直近アクション、loop 詳細へ移動できる
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
   - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) を redaction 済み・切り詰め済みで表示
-  - HOOT: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
+  - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
 - **データアクセスはすべて read-only**
   - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
-  - HOOT は `~/.araya/hoot/state.json` を読み取り (この checkout の HOOT は sqlite を使わない設定)
+  - loop は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)
   - 表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
 
 ## 状態判定ルール
@@ -48,7 +48,7 @@ cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
 # 3. Paseo daemon を再起動 (手動で。この worktree の作業では実行しない)
 #    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせてこと)
 
-# 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / HOOT を切り替える
+# 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / loop を切り替える
 ```
 
 - 表示名: `Araya`。plugin id は既存設定との互換性のため `session-monitor` のまま (Paseo `>=0.18.2`)
@@ -69,7 +69,7 @@ paseo plugin remove session-monitor    # 削除
 
 ## 既知の制約
 
-- HOOT の goal / proposal 履歴は `state.json` 直読み。schema 変更時は `core/hoot-overview.ts` のテストを直すこと
+- loop の goal / proposal 履歴は `state.json` 直読み。schema 変更時は `core/loop-overview.ts` のテストを直すこと
 - assistant の thinking block は表示しない (長さ・秘密露出の抑止)
 - `tailSession` の summary redaction は pattern-based。Araya 本体の環境変数 secret redactor は
   plugin 単体では使えないため (環境変数 secret と process 環境の結合)、別層の防御として扱う

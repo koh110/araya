@@ -462,11 +462,11 @@ export type DiscordCommandReply = (
   embeds?: readonly DiscordCommandEmbed[],
 ) => Promise<void>
 
-// HOOT が承認済みの dispatch を main 会話へ流すための input（Issue #31）。
+// loop が承認済みの dispatch を main 会話へ流すための input（Issue #31）。
 // 人間の message と同じ queue で直列化するので、会話の途中に別の agent が割り込まない
 export type DiscordChatInjection = {
   content: string
-  // main 会話の submit の requestId。HOOT の inject request から作る（同じ案件を繰り返さない）
+  // main 会話の submit の requestId。loop の inject request から作る（同じ案件を繰り返さない）
   requestId: string
   // 「何を自動化したか」を人間に返す 1 文
   notice: string
@@ -478,12 +478,12 @@ export type DiscordChatHandlerDependencies = {
   session: DiscordChatSession | null
   redactor: Redactor
   log(entry: Record<string, unknown>): void
-  // control command（status / hoot ...）が読む state file の位置
+  // control command（status / loop ...）が読む state file の位置
   dataDir: string
   nowMs?(): number
   // 省略すると createDiscordControlCommands を使う（test で差し替え可能）
   control?: DiscordControlCommands
-  // Discord / HOOT / frontend の main conversation input を同じ FIFO に通す
+  // Discord / loop / frontend の main conversation input を同じ FIFO に通す
   inputQueue?: ArayaInputQueue
 }
 
@@ -495,7 +495,7 @@ export type DiscordControlRunResult = {
 
 export type DiscordChatHandler = {
   handle(message: DiscordChatMessage, reply: DiscordChatReply): Promise<void>
-  // slash command（/araya ... / /hoot ...）を queue の外で処理する。会話の実行中でも効く
+  // slash command（/araya ... / /loop ...）を queue の外で処理する。会話の実行中でも効く
   handleCommand(request: DiscordCommandRequest, reply: DiscordCommandReply): Promise<void>
   // CLI の control request を slash command と同じ kernel で処理し、reply text（と card）を返す（Discord へは送らない）
   runControl(
@@ -516,7 +516,7 @@ export type DiscordChatHandler = {
   pendingCount(): { queued: number; processing: number; elapsedMs: number | null }
 }
 
-// 「実行中」が続くturn を停滞として log に出す基準。HOOT の dispatch も含む main 会話の turn は
+// 「実行中」が続くturn を停滞として log に出す基準。loop の dispatch も含む main 会話の turn は
 // 数分で終わるのが普通なので、5 分すぎたら人間が気づける証跡を残す
 export const CHAT_STALL_WARN_MS = 5 * 60_000
 
@@ -973,15 +973,15 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
       return operation
     },
-    // HOOT の承認済み dispatch を main 会話へ submit し、notice と answer を Discord に返す。
+    // loop の承認済み dispatch を main 会話へ submit し、notice と answer を Discord に返す。
     // 人間の message と input queue で直列化するので、stop の queue cancel とは別に扱う（承認済みの案件は消さない）
     inject: async (injection: DiscordChatInjection, reply: DiscordChatReply) => {
       if (!accepting) {
-        throw new Error('hoot_inject_unavailable: chat handler が停止中です')
+        throw new Error('loop_inject_unavailable: chat handler が停止中です')
       }
 
       if (deps.session === null) {
-        throw new Error('hoot_inject_unavailable: Discord chat session がありません')
+        throw new Error('loop_inject_unavailable: Discord chat session がありません')
       }
 
       // requestId（dedupe key）は attempt を含まない。同じ案件の再試行では Pi durable が記録済みの
@@ -991,11 +991,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       const answerId = `${injection.requestId}:answer`
       const operation = inputQueue.enqueue(async () => {
         if (!accepting || deps.session === null) {
-          throw new Error('hoot_inject_unavailable: chat session を使えません')
+          throw new Error('loop_inject_unavailable: chat session を使えません')
         }
 
         deps.log({
-          type: 'discord_hoot_inject',
+          type: 'discord_loop_inject',
           requestId: injection.requestId,
           contentChars: injection.content.length,
         })
@@ -1031,7 +1031,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
       return operation
     },
-    // Paseo からの input も Discord message / HOOT injection と同じ FIFO を通す。
+    // Paseo からの input も Discord message / loop injection と同じ FIFO を通す。
     // durable receipt callback は pi-durable の root.submit が受理を確定した後に呼ばれる。
     submitExternal: (
       input: { content: string; requestId: string; conversationId?: number },

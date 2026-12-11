@@ -6,8 +6,8 @@
 // prompt・evidence snapshot への occurrence view 変換は assemble が持つ。snapshot/prompt の class 中立
 // 迁移は実装順 2。それまで view を持たない plugin の観測は fingerprint・gap だけ lifecycle に出す。
 
-import type { HootObservationSnapshot } from './model.ts'
-import type { HootObservation } from './observe.ts'
+import type { LoopObservationSnapshot } from './model.ts'
+import type { LoopObservation } from './observe.ts'
 import type { runBoundedCommand } from '../infrastructure/process.ts'
 
 export type PluginContext = {
@@ -34,8 +34,8 @@ export type PluginObservation<TData = unknown> = {
 // plugin が occurrence ごとに prompt・state へ渡す evidence view。
 // 実装順 2 まで observation・snapshot は GitHub の形のままである（境界 doc の残存結合）
 export type PluginOccurrenceView = {
-  observation: HootObservation
-  snapshot: HootObservationSnapshot | null
+  observation: LoopObservation
+  snapshot: LoopObservationSnapshot | null
 }
 
 export type DiscoveryPlugin<TData = unknown> = {

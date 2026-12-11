@@ -12,11 +12,11 @@ export const SLASH_STRING_TYPE = 3 as const
 export const SLASH_INTEGER_TYPE = 4 as const
 export const SLASH_BOOLEAN_TYPE = 5 as const
 
-// 会話 session を操作する command と、HOOT を操作する command の 2 本。
-// Discord の subcommand は「group -> subcommand」の 2 段までなので `hoot goal add` は /hoot の group にした
-export const ARAYA_COMMAND_NAMES = ['araya', 'hoot'] as const
+// 会話 session を操作する command と、loop を操作する command の 2 本。
+// Discord の subcommand は「group -> subcommand」の 2 段までなので `loop goal add` は /loop の group にした
+export const ARAYA_COMMAND_NAMES = ['araya', 'loop'] as const
 export const SESSION_COMMAND_NAME = 'araya'
-export const HOOT_COMMAND_NAME = 'hoot'
+export const LOOP_COMMAND_NAME = 'loop'
 
 export type SlashOption = {
   name: string
@@ -64,19 +64,19 @@ function subcommand(name: string, description: string, options?: SlashOption[]):
     : { type: SLASH_SUB_COMMAND_TYPE, name, description, options }
 }
 
-// Discord の subcommand は 2 段まで（group -> subcommand）。hoot goal add は group 'goal' 配下にする
+// Discord の subcommand は 2 段まで（group -> subcommand）。loop goal add は group 'goal' 配下にする
 function group(name: string, description: string, options: SlashSubCommand[]): SlashSubCommandGroup {
   return { type: SLASH_SUB_COMMAND_GROUP_TYPE, name, description, options }
 }
 
-const GOAL_KEY_OPTION = stringOption('key', 'goal key（araya hoot goal list で見られる key）', true)
+const GOAL_KEY_OPTION = stringOption('key', 'goal key（araya loop goal list で見られる key）', true)
 const GOAL_OBJECTIVE_OPTION = stringOption('objective', '目的（1 文。goal の objective）')
 const GOAL_SCOPE_OPTION = stringOption('scope', '対象 scope。複数あるときは , で並べる（例: github:koh110/araya）')
 const GOAL_CONSTRAINT_OPTION = stringOption('constraint', '制約。複数あるときは , で並べる')
 const GOAL_REVIEW_AT_OPTION = stringOption('review-at', 'review 期限 YYYY-MM-DD、無制限なら none')
 
 const SETTINGS_SET_OPTIONS: SlashOption[] = [
-  booleanOption('enabled', 'HOOT loop を有効/無効にする'),
+  booleanOption('enabled', 'loop を有効/無効にする'),
   {
     name: 'mode',
     description: 'inject gate の mode（dry_run は提案のみ）',
@@ -101,7 +101,7 @@ const SETTINGS_SET_OPTIONS: SlashOption[] = [
   booleanOption('auto-dispatch', 'mode=active のとき dispatch を自動 inject する'),
   booleanOption(
     'conversation-read',
-    'true で HOOT 判断 run に main 会話 transcript を読む read-only tool が入る（既定 false）'
+    'true で loop 判断 run に main 会話 transcript を読む read-only tool が入る（既定 false）'
   ),
   integerOption('max-injects-per-day', '1 UTC 日の inject 上限（人間の承認も含む）'),
   integerOption('inject-cooldown-minutes', 'inject 同士の間隔（分）'),
@@ -111,7 +111,7 @@ export const SESSION_COMMAND: SlashCommand = {
   name: SESSION_COMMAND_NAME,
   description: 'Araya の会話 session を操作する（実行中・待ちでも効く。model には渡さない）',
   options: [
-    subcommand('status', '会話 session と HOOT の状態を 1 画面で返す'),
+    subcommand('status', '会話 session と loop の状態を 1 画面で返す'),
     subcommand('stop', '実行中の submit と実行待ちの依頼へ中止を要求する'),
     subcommand('reset', 'この channel の会話 session を作り直す（inject 済みの文脈も切れる）'),
     subcommand('model', 'main conversation の model を切り替える（引数なしなら選択できる model の一覧。設定ファイルにも書き戻す）', [
@@ -124,17 +124,17 @@ export const SESSION_COMMAND: SlashCommand = {
         choices: THINKING_LEVELS.map((level) => ({ name: level, value: level })),
       },
     ]),
-    subcommand('help', 'command 一覧と HOOT の使い方を返す'),
+    subcommand('help', 'command 一覧と loop の使い方を返す'),
   ],
 }
 
-export const HOOT_COMMAND: SlashCommand = {
-  name: HOOT_COMMAND_NAME,
-  description: 'HOOT（課題発見 loop）を人間が操作する（承認・goal・設定・提案・inject queue）',
+export const LOOP_COMMAND: SlashCommand = {
+  name: LOOP_COMMAND_NAME,
+  description: '課題発見 loop を人間が操作する（承認・goal・設定・提案・inject queue）',
   options: [
-    subcommand('status', 'HOOT の状態（goal / proposal / inject queue / 歯止め）'),
+    subcommand('status', 'loop の状態（goal / proposal / inject queue / 歯止め）'),
     subcommand('dispatch', '承認済みの dispatch を main Discord 会話へ inject する承認', [
-      stringOption('key', 'proposal key（araya hoot proposal list / digest に出る key）', true),
+      stringOption('key', 'proposal key（araya loop proposal list / digest に出る key）', true),
     ]),
     subcommand('runs', '判断 run の記録（直近）'),
     group('inject', 'inject request を操作・一覧する', [
@@ -164,7 +164,7 @@ export const HOOT_COMMAND: SlashCommand = {
         GOAL_KEY_OPTION,
       ]),
     ]),
-    group('settings', 'HOOT の設定を見る・変更する', [
+    group('settings', 'loop の設定を見る・変更する', [
       subcommand('show', '現在の settings'),
       subcommand('set', 'settings を変更する（指定した field だけ変わる）', SETTINGS_SET_OPTIONS),
     ]),
@@ -179,11 +179,11 @@ export const HOOT_COMMAND: SlashCommand = {
   ],
 }
 
-export const ARAYA_SLASH_COMMANDS: SlashCommand[] = [SESSION_COMMAND, HOOT_COMMAND]
+export const ARAYA_SLASH_COMMANDS: SlashCommand[] = [SESSION_COMMAND, LOOP_COMMAND]
 
 // task 機構の撤去後に返す案内（古い guild 定義を残している人向けの静的 text）
 export const REMOVED_COMMAND_REPLY =
-  'araya の task 機構（/araya task ...）は撤去しました。会話は channel の message で、操作は /araya status・/araya stop・/araya reset・/hoot ... の slash command でお願いします'
+  'araya の task 機構（/araya task ...）は撤去しました。会話は channel の message で、操作は /araya status・/araya stop・/araya reset・/loop ... の slash command でお願いします'
 
 // 撤去済みの subcommand 名（guild に古い定義が残っている場合に分かる形での案内を返す）
 export const REMOVED_TASK_SUBCOMMANDS = ['task', 'spawn', 'watch', 'submit', 'cancel', 'retry', 'list', 'show'] as const

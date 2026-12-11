@@ -7,19 +7,19 @@ import {
   DISCORD_CONTROL_USAGE,
   MODEL_LIST_USAGE_HINT,
   createDiscordControlCommands,
-  hootArgumentsOf,
+  loopArgumentsOf,
   type ControlCardPayload,
   type DiscordControlContext,
 } from './commands.ts'
 import {
   ARAYA_SLASH_COMMANDS,
-  HOOT_COMMAND,
+  LOOP_COMMAND,
   SLASH_SUB_COMMAND_GROUP_TYPE,
   validateArayaSlashCommands,
   type SlashSubCommand,
 } from './slash.ts'
 import type { DiscordCommandEmbed } from './gateway.ts'
-import { readHootState, setGoal, setGoalStatus, updateSettings, upsertProposal } from '../hoot/store.ts'
+import { readLoopState, setGoal, setGoalStatus, updateSettings, upsertProposal } from '../loop/store.ts'
 import type { ConfigModel } from '../config/model.ts'
 
 function fakeContext(
@@ -65,14 +65,14 @@ function fakeContext(
   return context
 }
 
-function hootRequest(input: {
+function loopRequest(input: {
   group?: string
   subcommand: string
   options?: Record<string, string | number | boolean>
 }) {
   return {
     interactionId: 'interaction-2',
-    commandName: 'hoot',
+    commandName: 'loop',
     userId: 'user-1',
     guildId: 'guild-1',
     channelId: 'channel-1',
@@ -86,14 +86,14 @@ test('slash command 定義は Discord の constraints を満たす', () => {
   assert.deepEqual(validateArayaSlashCommands(ARAYA_SLASH_COMMANDS), [])
   assert.deepEqual(
     ARAYA_SLASH_COMMANDS.map((command) => command.name),
-    ['araya', 'hoot'],
+    ['araya', 'loop'],
   )
   assert.deepEqual(
-    HOOT_COMMAND.options.map((entry) => entry.name),
+    LOOP_COMMAND.options.map((entry) => entry.name),
     ['status', 'dispatch', 'runs', 'inject', 'evidence', 'goal', 'settings', 'proposal', 'reset-schedule'],
   )
   // goal group には status 変更に加えて purge（retire 済み goal だけを state から除く）がある
-  const goalGroup = HOOT_COMMAND.options.find((entry) => {
+  const goalGroup = LOOP_COMMAND.options.find((entry) => {
     return entry.name === 'goal'
   })
 
@@ -113,7 +113,7 @@ test('slash command 定義は Discord の constraints を満たす', () => {
   })
 
   if (purgeSlash === undefined) {
-    throw new Error('/hoot goal purge の slash 定義が見つかりません')
+    throw new Error('/loop goal purge の slash 定義が見つかりません')
   }
 
   assert.deepEqual(
@@ -165,33 +165,33 @@ test('slash command 定義の壊れを validateArayaSlashCommands が拾う', ()
   )
 })
 
-test('/hoot の option を araya hoot と同じ引数列へ変換する', () => {
-  assert.deepEqual(hootArgumentsOf(hootRequest({ subcommand: 'status' })), ['status'])
-  assert.deepEqual(hootArgumentsOf(hootRequest({ subcommand: 'runs' })), ['runs'])
-  assert.deepEqual(hootArgumentsOf(hootRequest({ subcommand: 'reset-schedule' })), [
+test('/loop の option を araya loop と同じ引数列へ変換する', () => {
+  assert.deepEqual(loopArgumentsOf(loopRequest({ subcommand: 'status' })), ['status'])
+  assert.deepEqual(loopArgumentsOf(loopRequest({ subcommand: 'runs' })), ['runs'])
+  assert.deepEqual(loopArgumentsOf(loopRequest({ subcommand: 'reset-schedule' })), [
     'reset-schedule',
   ])
   assert.deepEqual(
-    hootArgumentsOf(hootRequest({ subcommand: 'dispatch', options: { key: 'abc' } })),
+    loopArgumentsOf(loopRequest({ subcommand: 'dispatch', options: { key: 'abc' } })),
     ['dispatch', '--key', 'abc'],
   )
-  assert.deepEqual(hootArgumentsOf(hootRequest({ group: 'inject', subcommand: 'list' })), [
+  assert.deepEqual(loopArgumentsOf(loopRequest({ group: 'inject', subcommand: 'list' })), [
     'inject',
     'list',
   ])
-  assert.deepEqual(hootArgumentsOf(hootRequest({ group: 'proposal', subcommand: 'list' })), [
+  assert.deepEqual(loopArgumentsOf(loopRequest({ group: 'proposal', subcommand: 'list' })), [
     'proposal',
     'list',
   ])
   assert.deepEqual(
-    hootArgumentsOf(
-      hootRequest({ group: 'proposal', subcommand: 'resolve', options: { key: 'abc' } }),
+    loopArgumentsOf(
+      loopRequest({ group: 'proposal', subcommand: 'resolve', options: { key: 'abc' } }),
     ),
     ['proposal', 'resolve', '--key', 'abc'],
   )
   assert.deepEqual(
-    hootArgumentsOf(
-      hootRequest({
+    loopArgumentsOf(
+      loopRequest({
         group: 'goal',
         subcommand: 'add',
         options: {
@@ -220,8 +220,8 @@ test('/hoot の option を araya hoot と同じ引数列へ変換する', () => 
   )
   // update は指定した field だけ渡す（未指定は CLI 側で現状維持）
   assert.deepEqual(
-    hootArgumentsOf(
-      hootRequest({
+    loopArgumentsOf(
+      loopRequest({
         group: 'goal',
         subcommand: 'update',
         options: { key: 'k', objective: '新しい目的' },
@@ -230,22 +230,22 @@ test('/hoot の option を araya hoot と同じ引数列へ変換する', () => 
     ['goal', 'update', '--key', 'k', '--objective', '新しい目的'],
   )
   assert.deepEqual(
-    hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'pause', options: { key: 'k' } })),
+    loopArgumentsOf(loopRequest({ group: 'goal', subcommand: 'pause', options: { key: 'k' } })),
     ['goal', 'pause', '--key', 'k'],
   )
   // purge は key だけ渡す（retire 済み goal を state から除く CLI と同じ引数列）
   assert.deepEqual(
-    hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'k' } })),
+    loopArgumentsOf(loopRequest({ group: 'goal', subcommand: 'purge', options: { key: 'k' } })),
     ['goal', 'purge', '--key', 'k'],
   )
-  assert.deepEqual(hootArgumentsOf(hootRequest({ group: 'settings', subcommand: 'show' })), [
+  assert.deepEqual(loopArgumentsOf(loopRequest({ group: 'settings', subcommand: 'show' })), [
     'settings',
     'show',
   ])
   // boolean option は CLI の 'true' / 'false'、integer は string にする
   assert.deepEqual(
-    hootArgumentsOf(
-      hootRequest({
+    loopArgumentsOf(
+      loopRequest({
         group: 'settings',
         subcommand: 'set',
         options: {
@@ -274,28 +274,28 @@ test('/hoot の option を araya hoot と同じ引数列へ変換する', () => 
   )
 })
 
-test('unknown subcommand・必須 option 欠落・data-dir は hoot_invalid_argument', () => {
+test('unknown subcommand・必須 option 欠落・data-dir は loop_invalid_argument', () => {
   assert.throws(() => {
-    hootArgumentsOf(hootRequest({ subcommand: 'delete-everything' }))
-  }, /hoot_invalid_argument/u)
+    loopArgumentsOf(loopRequest({ subcommand: 'delete-everything' }))
+  }, /loop_invalid_argument/u)
   assert.throws(() => {
-    hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'explode' }))
-  }, /hoot_invalid_argument/u)
+    loopArgumentsOf(loopRequest({ group: 'goal', subcommand: 'explode' }))
+  }, /loop_invalid_argument/u)
   // purge は key 必須（key を明示した削除だけ。自動・暗黙の purge はしない）
   assert.throws(() => {
-    hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'purge', options: {} }))
-  }, /hoot_invalid_argument: \/hoot goal purge は key が必要です/u)
+    loopArgumentsOf(loopRequest({ group: 'goal', subcommand: 'purge', options: {} }))
+  }, /loop_invalid_argument: \/loop goal purge は key が必要です/u)
   assert.throws(() => {
-    hootArgumentsOf(hootRequest({ subcommand: 'dispatch', options: {} }))
-  }, /hoot_invalid_argument: \/hoot dispatch は key が必要です/u)
+    loopArgumentsOf(loopRequest({ subcommand: 'dispatch', options: {} }))
+  }, /loop_invalid_argument: \/loop dispatch は key が必要です/u)
   assert.throws(() => {
-    hootArgumentsOf(hootRequest({ group: 'goal', subcommand: 'add', options: { key: 'k' } }))
+    loopArgumentsOf(loopRequest({ group: 'goal', subcommand: 'add', options: { key: 'k' } }))
   }, /objective が必要です/u)
   assert.throws(() => {
-    hootArgumentsOf(hootRequest({ group: 'settings', subcommand: 'set', options: {} }))
+    loopArgumentsOf(loopRequest({ group: 'settings', subcommand: 'set', options: {} }))
   }, /1 つ以上の field が必要/u)
   assert.throws(() => {
-    hootArgumentsOf(hootRequest({ subcommand: 'status', options: { 'data-dir': '/tmp/other' } }))
+    loopArgumentsOf(loopRequest({ subcommand: 'status', options: { 'data-dir': '/tmp/other' } }))
   }, /--data-dir は指定できません/u)
 })
 
@@ -326,7 +326,7 @@ test('Discord control command: /araya の help・status・stop・reset', async (
       },
       context,
     )
-    assert.equal(context.sends[0]?.includes('/hoot dispatch'), true)
+    assert.equal(context.sends[0]?.includes('/loop dispatch'), true)
     assert.equal(context.sends[0]?.includes('/araya reset'), true)
 
     await control.handle(
@@ -569,13 +569,13 @@ test('Discord control command: 知らない subcommand はエラー応答と dis
       },
       context,
     )
-    assert.match(context.sends[1] ?? '', /\/araya か \/hoot/u)
+    assert.match(context.sends[1] ?? '', /\/araya か \/loop/u)
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
 
-test('Discord control command: /hoot dispatch は bot process の dataDir で inject request を作る', async () => {
+test('Discord control command: /loop dispatch は bot process の dataDir で inject request を作る', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-control-'))
 
   try {
@@ -604,32 +604,32 @@ test('Discord control command: /hoot dispatch は bot process の dataDir で in
       decision: 'dispatch',
       goalKeys: ['watch-ci'],
       reason: 'CI が失敗しています',
-      occurrenceKey: 'hoot:2026-06-30T08:00:00.000Z',
+      occurrenceKey: 'loop:2026-06-30T08:00:00.000Z',
       nowMs: Date.parse('2026-06-30T08:00:00.000Z'),
     })
 
     const context = fakeContext({ dataDir })
-    await control.handle(hootRequest({ subcommand: 'dispatch', options: { key: 'abc' } }), context)
+    await control.handle(loopRequest({ subcommand: 'dispatch', options: { key: 'abc' } }), context)
 
     assert.match(context.sends[0] ?? '', /inject request/iu, JSON.stringify(context.sends))
-    const written = await readHootState(dataDir)
+    const written = await readLoopState(dataDir)
     assert.equal(written.injectRequests.length, 1)
     assert.equal(written.injectRequests[0]?.authorizedBy, 'human')
-    assert.equal(written.injectRequests[0]?.requestId, 'hoot-inject:abc:1')
+    assert.equal(written.injectRequests[0]?.requestId, 'loop-inject:abc:1')
     assert.equal(
       logs.some((entry) => {
         return (
           entry.type === 'discord_control_command' &&
-          String(entry.command).includes('hoot dispatch')
+          String(entry.command).includes('loop dispatch')
         )
       }),
       true,
     )
     // 同じ key をもう一度承認しようすると CLI 側の guard で断られる（同じ案件を繰り返さない）
-    await control.handle(hootRequest({ subcommand: 'dispatch', options: { key: 'abc' } }), context)
+    await control.handle(loopRequest({ subcommand: 'dispatch', options: { key: 'abc' } }), context)
     assert.match(
       context.sends[1] ?? '',
-      /hoot_inject_exists|pending|すでに/u,
+      /loop_inject_exists|pending|すでに/u,
       JSON.stringify(context.sends[1]),
     )
   } finally {
@@ -637,7 +637,7 @@ test('Discord control command: /hoot dispatch は bot process の dataDir で in
   }
 })
 
-test('/hoot status・inject list・runs は bot process の dataDir を読む（session が無くても動く）', async () => {
+test('/loop status・inject list・runs は bot process の dataDir を読む（session が無くても動く）', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-control-'))
 
   try {
@@ -650,45 +650,45 @@ test('/hoot status・inject list・runs は bot process の dataDir を読む（
     context.conversationId = null
     context.sessionAvailable = false
 
-    await control.handle(hootRequest({ subcommand: 'status' }), context)
+    await control.handle(loopRequest({ subcommand: 'status' }), context)
     assert.match(context.sends[0] ?? '', /state file:/u)
 
-    await control.handle(hootRequest({ group: 'inject', subcommand: 'list' }), context)
+    await control.handle(loopRequest({ group: 'inject', subcommand: 'list' }), context)
     assert.match(context.sends[1] ?? '', /inject request/iu, JSON.stringify(context.sends[1]))
 
-    await control.handle(hootRequest({ subcommand: 'runs' }), context)
+    await control.handle(loopRequest({ subcommand: 'runs' }), context)
     assert.match(context.sends[2] ?? '', /run/iu)
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
 
-test('/hoot proposal history と /hoot evidence は araya hoot と同じ引数列へ変換する（未知の proposal subcommand は list / history / resolve に案内）', () => {
-  assert.deepEqual(hootArgumentsOf(hootRequest({ group: 'proposal', subcommand: 'history' })), [
+test('/loop proposal history と /loop evidence は araya loop と同じ引数列へ変換する（未知の proposal subcommand は list / history / resolve に案内）', () => {
+  assert.deepEqual(loopArgumentsOf(loopRequest({ group: 'proposal', subcommand: 'history' })), [
     'proposal',
     'history',
   ])
-  assert.deepEqual(hootArgumentsOf(hootRequest({ subcommand: 'evidence' })), ['evidence'])
+  assert.deepEqual(loopArgumentsOf(loopRequest({ subcommand: 'evidence' })), ['evidence'])
   // closed 履歴を読むのに --key は要らない（resolve は今まで通り --key 必須）
   assert.throws(
-    () => hootArgumentsOf(hootRequest({ group: 'proposal', subcommand: 'resolve' })),
-    /hoot_invalid_argument/u,
+    () => loopArgumentsOf(loopRequest({ group: 'proposal', subcommand: 'resolve' })),
+    /loop_invalid_argument/u,
   )
   // --data-dir は option 定義に無いが、万一来ても拒否して bot process の dataDir を正とする
   assert.throws(
     () =>
-      hootArgumentsOf(
-        hootRequest({ group: 'proposal', subcommand: 'history', options: { 'data-dir': '/tmp/x' } }),
+      loopArgumentsOf(
+        loopRequest({ group: 'proposal', subcommand: 'history', options: { 'data-dir': '/tmp/x' } }),
       ),
     /Discord から --data-dir/u,
   )
   assert.throws(
-    () => hootArgumentsOf(hootRequest({ group: 'proposal', subcommand: 'archive' })),
+    () => loopArgumentsOf(loopRequest({ group: 'proposal', subcommand: 'archive' })),
     /proposal archive は知りません（list \/ history \/ resolve）/u,
   )
 })
 
-test('Discord control command: /hoot proposal list・history と /hoot evidence は bot process の dataDir を読む（read-only）', async () => {
+test('Discord control command: /loop proposal list・history と /loop evidence は bot process の dataDir を読む（read-only）', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-proposal-history-'))
 
   try {
@@ -715,7 +715,7 @@ test('Discord control command: /hoot proposal list・history と /hoot evidence 
       decision: 'request_human',
       goalKeys: ['watch-ci'],
       reason: '優先順位を決めてください',
-      occurrenceKey: 'hoot:2026-06-30T08:00:00.000Z',
+      occurrenceKey: 'loop:2026-06-30T08:00:00.000Z',
       nowMs: Date.parse('2026-06-30T08:00:00.000Z'),
     })
     await upsertProposal(dataDir, {
@@ -723,40 +723,40 @@ test('Discord control command: /hoot proposal list・history と /hoot evidence 
       decision: 'dispatch',
       goalKeys: ['watch-ci'],
       reason: 'CI が失敗しています',
-      occurrenceKey: 'hoot:2026-06-30T07:00:00.000Z',
+      occurrenceKey: 'loop:2026-06-30T07:00:00.000Z',
       nowMs: Date.parse('2026-06-30T07:00:00.000Z'),
     })
 
     const context = fakeContext({ dataDir })
-    // /hoot proposal resolve は state に効く（ここだけは書き換え）
+    // /loop proposal resolve は state に効く（ここだけは書き換え）
     await control.handle(
-      hootRequest({ group: 'proposal', subcommand: 'resolve', options: { key: 'closed-one' } }),
+      loopRequest({ group: 'proposal', subcommand: 'resolve', options: { key: 'closed-one' } }),
       context,
     )
     assert.match(context.sends[0] ?? '', /resolved にしました/u)
 
     // list は open だけ。closed の中身は出さず、総数と履歴への案内だけ
-    await control.handle(hootRequest({ group: 'proposal', subcommand: 'list' }), context)
+    await control.handle(loopRequest({ group: 'proposal', subcommand: 'list' }), context)
     assert.match(context.sends[1] ?? '', /open 1 \/ closed 1/u)
     assert.equal((context.sends[1] ?? '').includes('closed-one'), false)
     assert.match(
       context.sends[1] ?? '',
-      /araya hoot proposal history \/ Discord は \/hoot proposal history/u,
+      /araya loop proposal history \/ Discord は \/loop proposal history/u,
       JSON.stringify(context.sends[1]),
     )
 
     // history は closed だけ、updatedAt の新しい順に最大 5 件
-    await control.handle(hootRequest({ group: 'proposal', subcommand: 'history' }), context)
+    await control.handle(loopRequest({ group: 'proposal', subcommand: 'history' }), context)
     assert.match(context.sends[2] ?? '', /closed 1（updatedAt の新しい順に直近 5 件）/u)
     assert.match(context.sends[2] ?? '', /closed-one \[resolved\]/u)
     assert.equal((context.sends[2] ?? '').includes('open-one'), false)
 
     // evidence は CLI と同じ read-only 表示（bot process の dataDir）
-    await control.handle(hootRequest({ subcommand: 'evidence' }), context)
+    await control.handle(loopRequest({ subcommand: 'evidence' }), context)
     assert.match(context.sends[3] ?? '', /delivery/u, JSON.stringify(context.sends[3]))
 
     // 読むだけの command が state を書き換えていない（resolve 以降も closed は 1 件のまま）
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
     assert.equal(
       state.proposals.filter((proposal) => {
         return proposal.status !== 'open'
@@ -765,13 +765,13 @@ test('Discord control command: /hoot proposal list・history と /hoot evidence 
     )
     assert.equal(
       logs.some((entry) => {
-        return entry.type === 'discord_control_command' && String(entry.command) === 'hoot proposal history'
+        return entry.type === 'discord_control_command' && String(entry.command) === 'loop proposal history'
       }),
       true,
     )
     assert.equal(
       logs.some((entry) => {
-        return entry.type === 'discord_control_command' && String(entry.command) === 'hoot evidence'
+        return entry.type === 'discord_control_command' && String(entry.command) === 'loop evidence'
       }),
       true,
     )
@@ -780,7 +780,7 @@ test('Discord control command: /hoot proposal list・history と /hoot evidence 
   }
 })
 
-test('Discord control command: /hoot proposal の未知の subcommand は ephemeral に list / history / resolve と返す', async () => {
+test('Discord control command: /loop proposal の未知の subcommand は ephemeral に list / history / resolve と返す', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-proposal-unknown-'))
 
   try {
@@ -794,11 +794,11 @@ test('Discord control command: /hoot proposal の未知の subcommand は epheme
     })
     const context = fakeContext({ dataDir })
 
-    await control.handle(hootRequest({ group: 'proposal', subcommand: 'archive' }), context)
-    assert.match(context.sends[0] ?? '', /できませんでした: hoot_invalid_argument: \/hoot proposal archive は知りません（list \/ history \/ resolve）/u)
+    await control.handle(loopRequest({ group: 'proposal', subcommand: 'archive' }), context)
+    assert.match(context.sends[0] ?? '', /できませんでした: loop_invalid_argument: \/loop proposal archive は知りません（list \/ history \/ resolve）/u)
     assert.equal(
       logs.some((entry) => {
-        return entry.type === 'discord_control_failed' && String(entry.command) === 'hoot proposal archive'
+        return entry.type === 'discord_control_failed' && String(entry.command) === 'loop proposal archive'
       }),
       true,
     )
@@ -809,12 +809,12 @@ test('Discord control command: /hoot proposal の未知の subcommand は epheme
 
 test('usage には slash command 形と operation の境界を書く', () => {
   assert.equal(DISCORD_CONTROL_USAGE.includes('/araya help'), true)
-  assert.equal(DISCORD_CONTROL_USAGE.includes('/hoot settings'), true)
+  assert.equal(DISCORD_CONTROL_USAGE.includes('/loop settings'), true)
   // closed 履歴と delivery の観測差も slash command 側にある（CLI 専用ではない）
-  assert.equal(DISCORD_CONTROL_USAGE.includes('/hoot proposal list / history / resolve'), true)
-  assert.equal(DISCORD_CONTROL_USAGE.includes('/hoot evidence'), true)
+  assert.equal(DISCORD_CONTROL_USAGE.includes('/loop proposal list / history / resolve'), true)
+  assert.equal(DISCORD_CONTROL_USAGE.includes('/loop evidence'), true)
   // goal の status 変更と purge（retired だけ除ける）が slash 側にもある
-  assert.equal(DISCORD_CONTROL_USAGE.includes('/hoot goal list / pause / resume / retire / purge'), true)
+  assert.equal(DISCORD_CONTROL_USAGE.includes('/loop goal list / pause / resume / retire / purge'), true)
   // 境界は「どの shell から叩いたか」ではなく「承認済みの dispatch を受け取った main 会話だけ」側で説明する
   assert.equal(DISCORD_CONTROL_USAGE.includes('同じ kernel を通ります'), true)
   assert.equal(DISCORD_CONTROL_USAGE.includes('agent session の内側から'), false)
@@ -881,7 +881,7 @@ test('Discord control command: /araya status は実行中の turn の経過時�
   }
 })
 
-test('Discord control command: /hoot goal purge は retired 済み goal だけを state から除く（active と key 欠落は拒否）', async () => {
+test('Discord control command: /loop goal purge は retired 済み goal だけを state から除く（active と key 欠落は拒否）', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-goal-purge-'))
 
   try {
@@ -918,41 +918,41 @@ test('Discord control command: /hoot goal purge は retired 済み goal だけ�
 
     // active は purge できない（先に retire が必要）
     await control.handle(
-      hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'watch-ci' } }),
+      loopRequest({ group: 'goal', subcommand: 'purge', options: { key: 'watch-ci' } }),
       context,
     )
-    assert.match(context.sends[0] ?? '', /hoot_goal_not_retired: goal watch-ci は status active です/u)
-    assert.match(context.sends[0] ?? '', /araya hoot goal retire --key watch-ci/u)
-    assert.equal((await readHootState(dataDir)).goals.length, 2)
+    assert.match(context.sends[0] ?? '', /loop_goal_not_retired: goal watch-ci は status active です/u)
+    assert.match(context.sends[0] ?? '', /araya loop goal retire --key watch-ci/u)
+    assert.equal((await readLoopState(dataDir)).goals.length, 2)
 
-    // key 欠落は hoot_invalid_argument（slash 側も key 明示が前提）
-    await control.handle(hootRequest({ group: 'goal', subcommand: 'purge', options: {} }), context)
-    assert.match(context.sends[1] ?? '', /hoot_invalid_argument/u)
+    // key 欠落は loop_invalid_argument（slash 側も key 明示が前提）
+    await control.handle(loopRequest({ group: 'goal', subcommand: 'purge', options: {} }), context)
+    assert.match(context.sends[1] ?? '', /loop_invalid_argument/u)
 
-    // 無い key も hoot_goal_not_found
+    // 無い key も loop_goal_not_found
     await control.handle(
-      hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'no-such-goal' } }),
+      loopRequest({ group: 'goal', subcommand: 'purge', options: { key: 'no-such-goal' } }),
       context,
     )
-    assert.match(context.sends[2] ?? '', /hoot_goal_not_found: goal key no-such-goal/u)
+    assert.match(context.sends[2] ?? '', /loop_goal_not_found: goal key no-such-goal/u)
 
     // retired は purge できる。応答は goal key と件数だけ（objective は出さない）
     await control.handle(
-      hootRequest({ group: 'goal', subcommand: 'purge', options: { key: 'old-goal' } }),
+      loopRequest({ group: 'goal', subcommand: 'purge', options: { key: 'old-goal' } }),
       context,
     )
     assert.match(context.sends[3] ?? '', /goal old-goal を state から除去しました（status retired/u)
     assert.doesNotMatch(context.sends[3] ?? '', /role を終えた goal の objective/u)
 
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
     assert.deepEqual(
       state.goals.map((goal) => {
         return goal.key
       }),
       ['watch-ci'],
     )
-    // purge 後も /hoot status は goal 一覧を読める（state が壊れていない）
-    await control.handle(hootRequest({ subcommand: 'status' }), context)
+    // purge 後も /loop status は goal 一覧を読める（state が壊れていない）
+    await control.handle(loopRequest({ subcommand: 'status' }), context)
     assert.match(context.sends[4] ?? '', /active goals: 1\/1（max 20）/u)
     assert.equal(
       logs.some((entry) => {

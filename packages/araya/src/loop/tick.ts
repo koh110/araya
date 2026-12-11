@@ -1,4 +1,4 @@
-// HOOT の Wakeup loop（Issue #21）の最小形。interval だけの schedule occurrence を deterministic に決め、
+// loop の Wakeup loop（Issue #21）の最小形。interval だけの schedule occurrence を deterministic に決め、
 // 判断 run を 1 回走らせて record し、必要なら Discord へ 1 件送る。
 // 実行前の gate（enabled・active goal の有無・daily limit・occurrence の重複）と、観測 fingerprint の
 // precheck（変化がなければ model を呼ばない）を deterministic な code だけで通す。
@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 
 import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
-import type { HootObservation } from './observe.ts'
+import type { LoopObservation } from './observe.ts'
 import type {
   AnyDiscoveryPlugin,
   PluginContext,
@@ -20,11 +20,11 @@ import {
   buildDecisionPrompt,
   buildGoalPatrolPrompt,
   buildInjectPrompt,
-  hootConversationInstructions,
+  loopConversationInstructions,
 } from './prompt.ts'
 import {
   EMPTY_CONVERSATION_READS,
-  HOOT_DECISIONS,
+  LOOP_DECISIONS,
   INJECTABLE_DECISIONS,
   MAX_INJECT_ATTEMPTS,
   MAX_INJECT_ERROR_CHARS,
@@ -54,44 +54,44 @@ import {
   tickMinutesOf,
   utcDayKey,
   utcHour,
-  type HootDecision,
-  type HootGoal,
-  type HootInjectRequest,
-  type HootObservationSnapshot,
-  type HootProposal,
-  type HootRun,
-  type HootSettings,
-  type HootState,
+  type LoopDecision,
+  type LoopGoal,
+  type LoopInjectRequest,
+  type LoopObservationSnapshot,
+  type LoopProposal,
+  type LoopRun,
+  type LoopSettings,
+  type LoopState,
 } from './model.ts'
 import {
   enqueueGoalPatrolInject,
-  enqueueHootInject,
-  finishHootInject,
-  hootDirectory,
+  enqueueLoopInject,
+  finishLoopInject,
+  loopDirectory,
   goalEvidenceOf,
   pauseExpiredGoals,
-  readHootState,
-  recordHootDigest,
-  recordHootRun,
-  setHootConversationId,
+  readLoopState,
+  recordLoopDigest,
+  recordLoopRun,
+  setLoopConversationId,
   takePendingInject,
   takeProposalReminder,
-  updateHootState,
+  updateLoopState,
   upsertProposal,
-  type HootInjectSkip,
+  type LoopInjectSkip,
 } from './store.ts'
 
-export const HOOT_TICK_POLL_MS = 60_000
+export const LOOP_TICK_POLL_MS = 60_000
 // 期限が何も無い（disabled 等）idle 時の sleep 上限。state.json の watch が効いている間だけ
 // この上限まで寝て、外部からの変更（wake）で起きたら期限を再計算する
-export const HOOT_LOOP_SLEEP_MAX_MS = 15 * 60_000
-export const HOOT_NOTICE_MAX_CHARS = 1800
-export const HOOT_FAILURE_NOTICE_AFTER = 3
-export const HOOT_DIGEST_DECISION_LINES = 6
+export const LOOP_SLEEP_MAX_MS = 15 * 60_000
+export const LOOP_NOTICE_MAX_CHARS = 1800
+export const LOOP_FAILURE_NOTICE_AFTER = 3
+export const LOOP_DIGEST_DECISION_LINES = 6
 // digest に並べる open proposal の行数（全部は Discord に流さない。full list は CLI）
-export const HOOT_DIGEST_PROPOSAL_LINES = 3
+export const LOOP_DIGEST_PROPOSAL_LINES = 3
 
-export type HootDecideInput = {
+export type LoopDecideInput = {
   prompt: string
   requestId: string
   conversationId: number | null
@@ -100,7 +100,7 @@ export type HootDecideInput = {
   conversationRead: boolean
 }
 
-export type HootDecideResult = {
+export type LoopDecideResult = {
   text: string
   conversationId: number
   // 判断 run が tool を使った実績。host 以外（test・fake）は省略できる
@@ -108,7 +108,7 @@ export type HootDecideResult = {
 }
 
 // main Discord 会話への inject。bot process が chatHandler 経由で実装する（tool を持つのは main 会話だけ）
-export type HootInjectInput = {
+export type LoopInjectInput = {
   content: string
   notice: string
   requestId: string
@@ -118,20 +118,20 @@ export type HootInjectInput = {
   patrolGoalKey?: string | null
 }
 
-export type HootTickDeps = {
+export type LoopTickDeps = {
   dataDir: string
   devRoot: string
-  decide: (input: HootDecideInput) => Promise<HootDecideResult>
+  decide: (input: LoopDecideInput) => Promise<LoopDecideResult>
   // 通知の配送。host（transport.ts）は main session への注入で実装する（main session が本体、
   // Discord・Paseo・CLI は写し）。test・fake では省略できる
   deliver?: (text: string, nonce: string) => Promise<void>
-  dispatchInject?: (input: HootInjectInput) => Promise<void>
+  dispatchInject?: (input: LoopInjectInput) => Promise<void>
   redactor: Redactor
   log: (entry: Record<string, unknown>) => void
   nowMs: () => number
   env?: Readonly<Record<string, string | undefined>>
   pollMs?: number
-  // deadline ベース sleep の上限（既定 HOOT_LOOP_SLEEP_MAX_MS）。watch が使えない環境では pollMs に
+  // deadline ベース sleep の上限（既定 LOOP_SLEEP_MAX_MS）。watch が使えない環境では pollMs に
   // フォールバックする。test では短い値を渡して loop の再評価間隔を制御できる
   sleepMaxMs?: number
   runCommand?: PluginContext['runCommand']
@@ -140,7 +140,7 @@ export type HootTickDeps = {
   plugins?: readonly AnyDiscoveryPlugin[]
 }
 
-export type HootInjectOutcome =
+export type LoopInjectOutcome =
   | { kind: 'nothing' }
   | {
       kind: 'injected'
@@ -160,13 +160,13 @@ export type HootInjectOutcome =
   | { kind: 'unavailable'; injectKey: string; message: string }
 
 // goal 定期巡査の enqueue 結果（inject の delivery は injectOnce が別の poll で担う）
-export type HootPatrolOutcome =
+export type LoopPatrolOutcome =
   | { kind: 'disabled' }
   | { kind: 'nothing' }
-  | { kind: 'skipped'; goalKey: string; skipped: HootInjectSkip | null }
+  | { kind: 'skipped'; goalKey: string; skipped: LoopInjectSkip | null }
   | { kind: 'queued'; goalKey: string; injectKey: string }
 
-export type HootTickOutcome =
+export type LoopTickOutcome =
   | { kind: 'disabled' }
   | { kind: 'no_active_goal' }
   | { kind: 'failure_cooldown'; cooldownUntil: string }
@@ -185,28 +185,28 @@ export type HootTickOutcome =
   | {
       kind: 'ran'
       occurrenceKey: string
-      decision: HootDecision
+      decision: LoopDecision
       notified: boolean
       proposalKey: string | null
       injectKey: string | null
-      injectSkipped: HootInjectSkip | null
+      injectSkipped: LoopInjectSkip | null
       remindersSent: number
       digestSent: boolean
     }
   | { kind: 'failed'; occurrenceKey: string; consecutiveFailures: number; message: string }
 
 function occurrenceKeyOf(plannedAtMs: number) {
-  return `hoot:${isoUtc(plannedAtMs)}`
+  return `loop:${isoUtc(plannedAtMs)}`
 }
 
 function noticeNonce(occurrenceKey: string) {
-  return `hoot-${createHash('sha256').update(occurrenceKey).digest('hex').slice(0, 18)}`
+  return `loop-${createHash('sha256').update(occurrenceKey).digest('hex').slice(0, 18)}`
 }
 
-export function buildHootNotice(run: HootRun, settings: HootSettings) {
+export function buildLoopNotice(run: LoopRun, settings: LoopSettings) {
   const dispatchedNote = dispatchNoteOf(run.decision, settings)
   const lines = [
-    `HOOT 判断 [${run.decision}] ${run.plannedAt}`,
+    `loop 判断 [${run.decision}] ${run.plannedAt}`,
     `REASON: ${run.reason}`,
     `goals: ${run.goalKeys.length > 0 ? run.goalKeys.join(', ') : '（なし）'}`,
     dispatchedNote,
@@ -220,11 +220,11 @@ export function buildHootNotice(run: HootRun, settings: HootSettings) {
     lines.push(`observation gaps: ${run.observationGaps.join(' / ')}`)
   }
 
-  return lines.join('\n').slice(0, HOOT_NOTICE_MAX_CHARS)
+  return lines.join('\n').slice(0, LOOP_NOTICE_MAX_CHARS)
 }
 
 // dispatch が何を意味するかを通知に書く（mode と autoDispatch で変わる）
-function dispatchNoteOf(decision: HootDecision, settings: HootSettings) {
+function dispatchNoteOf(decision: LoopDecision, settings: LoopSettings) {
   if (decision !== 'dispatch' && decision !== 'investigate') {
     return `mode: ${settings.mode}`
   }
@@ -237,29 +237,29 @@ function dispatchNoteOf(decision: HootDecision, settings: HootSettings) {
     // investigate は「main 会話に read-only 調査をさせる」案件として承認できる
     return settings.autoDispatch
       ? 'mode: active + autoDispatch（investigate も次の poll で main Discord 会話へ inject します）'
-      : 'mode: active（araya hoot dispatch --key <proposal key>（CLI）か Discord の `hoot dispatch --key <proposal key>` で承認すると main Discord 会話の read-only 調査案件になります）'
+      : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認すると main Discord 会話の read-only 調査案件になります）'
   }
 
   return settings.autoDispatch
     ? 'mode: active + autoDispatch（次の poll で main Discord 会話へ inject します）'
-    : 'mode: active（araya hoot dispatch --key <proposal key>（CLI）か Discord の `hoot dispatch --key <proposal key>` で承認すると main Discord 会話へ inject します）'
+    : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認すると main Discord 会話へ inject します）'
 }
 
-function buildReviewPauseNotice(goal: HootGoal) {
+function buildReviewPauseNotice(goal: LoopGoal) {
   return [
-    `HOOT goal review: ${goal.key} を自動 paused にしました（reviewAt ${goal.reviewAt}）`,
-    '続けるには araya hoot goal resume --key ' +
+    `loop goal review: ${goal.key} を自動 paused にしました（reviewAt ${goal.reviewAt}）`,
+    '続けるには araya loop goal resume --key ' +
       goal.key +
-      '（Discord なら `hoot goal resume --key ' +
+      '（Discord なら `loop goal resume --key ' +
       goal.key +
-      '`）、終わらせるなら araya hoot goal retire --key ' +
+      '`）、終わらせるなら araya loop goal retire --key ' +
       goal.key +
-      '（`hoot goal retire --key ' +
+      '（`loop goal retire --key ' +
       goal.key +
       '`）',
   ]
     .join('\n')
-    .slice(0, HOOT_NOTICE_MAX_CHARS)
+    .slice(0, LOOP_NOTICE_MAX_CHARS)
 }
 
 function formatRemaining(nowMs: number, expiresAt: string): string | null {
@@ -284,7 +284,7 @@ function formatRemaining(nowMs: number, expiresAt: string): string | null {
 }
 
 function buildReminderNotice(
-  proposal: HootProposal,
+  proposal: LoopProposal,
   reminderIndex: number,
   maxReminders: number,
   nowMs: number,
@@ -293,20 +293,20 @@ function buildReminderNotice(
   const deadline =
     remaining === null ? proposal.expiresAt : `${proposal.expiresAt}（${remaining}）`
   return [
-    `HOOT 提案の再提醒 ${reminderIndex}/${maxReminders} [${proposal.decision}] ${proposal.key}`,
+    `loop 提案の再提醒 ${reminderIndex}/${maxReminders} [${proposal.decision}] ${proposal.key}`,
     `REASON: ${proposal.reason}`,
     `goals: ${proposal.goalKeys.join(', ') || '（なし）'}`,
     `期限: ${deadline}（応答がなければ期限切れになります）`,
-    `応答: /hoot proposal resolve key:${proposal.key}（Discord）`,
-    `      araya hoot proposal resolve --key ${proposal.key}（CLI）`,
+    `応答: /loop proposal resolve key:${proposal.key}（Discord）`,
+    `      araya loop proposal resolve --key ${proposal.key}（CLI）`,
   ]
     .join('\n')
-    .slice(0, HOOT_NOTICE_MAX_CHARS)
+    .slice(0, LOOP_NOTICE_MAX_CHARS)
 }
 
 function buildDigestNotice(
-  runs: readonly HootRun[],
-  openProposals: readonly HootProposal[],
+  runs: readonly LoopRun[],
+  openProposals: readonly LoopProposal[],
   gaps: number,
   nowMs: number,
 ) {
@@ -320,7 +320,7 @@ function buildDigestNotice(
     .sort((left, right) => {
       return right[1] - left[1]
     })
-    .slice(0, HOOT_DIGEST_DECISION_LINES)
+    .slice(0, LOOP_DIGEST_DECISION_LINES)
     .map(([decision, count]) => {
       return `${decision}: ${count}`
     })
@@ -328,7 +328,7 @@ function buildDigestNotice(
     return run.decision === 'request_human'
   })
   const lines = [
-    `HOOT digest ${utcDayKey(nowMs)}`,
+    `loop digest ${utcDayKey(nowMs)}`,
     `runs: ${runs.length}（model 判断 ${
       runs.filter((run) => {
         return run.source === 'model'
@@ -348,21 +348,21 @@ function buildDigestNotice(
 
   lines.push(`open proposals: ${openProposals.length}`)
 
-  for (const proposal of openProposals.slice(0, HOOT_DIGEST_PROPOSAL_LINES)) {
-    // 人間が `araya hoot proposal resolve --key <key>` で応答できるよう key をそのまま出す。
+  for (const proposal of openProposals.slice(0, LOOP_DIGEST_PROPOSAL_LINES)) {
+    // 人間が `araya loop proposal resolve --key <key>` で応答できるよう key をそのまま出す。
     // reason は途中切断だと意味が読めなくなるため全文を入れる（全体は下の上限で抑える）
     lines.push(`  - [${proposal.decision}] ${proposal.key}: ${proposal.reason}`)
   }
 
-  if (openProposals.length > HOOT_DIGEST_PROPOSAL_LINES) {
+  if (openProposals.length > LOOP_DIGEST_PROPOSAL_LINES) {
     lines.push(
-      `  （他 ${openProposals.length - HOOT_DIGEST_PROPOSAL_LINES} 件は araya hoot proposal list）`,
+      `  （他 ${openProposals.length - LOOP_DIGEST_PROPOSAL_LINES} 件は araya loop proposal list）`,
     )
   }
 
   if (openProposals.length > 0) {
     lines.push(
-      `応答: /hoot proposal resolve key:<key>（Discord）または araya hoot proposal resolve --key <key>（CLI）`,
+      `応答: /loop proposal resolve key:<key>（Discord）または araya loop proposal resolve --key <key>（CLI）`,
     )
   }
 
@@ -371,17 +371,17 @@ function buildDigestNotice(
   }
 
   const text = lines.join('\n')
-  if (text.length <= HOOT_NOTICE_MAX_CHARS) {
+  if (text.length <= LOOP_NOTICE_MAX_CHARS) {
     return text
   }
 
   // 全体上限を超えた場合は意味のある位置で切り、全文は CLI で読めることを案内する
-  const tail = '\n…（long、全文は araya hoot proposal list）'
-  return `${text.slice(0, HOOT_NOTICE_MAX_CHARS - tail.length)}${tail}`
+  const tail = '\n…（long、全文は araya loop proposal list）'
+  return `${text.slice(0, LOOP_NOTICE_MAX_CHARS - tail.length)}${tail}`
 }
 
 // model を呼ばずに 1 日の run を数える。precheck noop は model budget を使わない
-function modelRunsOfToday(state: HootState, nowMs: number) {
+function modelRunsOfToday(state: LoopState, nowMs: number) {
   const day = utcDayKey(nowMs)
 
   return state.runs.filter((run) => {
@@ -391,8 +391,8 @@ function modelRunsOfToday(state: HootState, nowMs: number) {
   }).length
 }
 
-export function createHootLoop(deps: HootTickDeps) {
-  const pollMs = deps.pollMs ?? HOOT_TICK_POLL_MS
+export function createLoop(deps: LoopTickDeps) {
+  const pollMs = deps.pollMs ?? LOOP_TICK_POLL_MS
   const controller = new AbortController()
   // 実行中 flag だけ memory。連続失敗・cooldown・fingerprint・proposal は state file（durable）
   let running = false
@@ -450,12 +450,12 @@ export function createHootLoop(deps: HootTickDeps) {
     })
   }
 
-  // hoot directory を watch して state.json の変更（CLI / Discord / 他 process からの書き込み、
-  // 自身含む）で wake する。writeHootState は一時 file に書いてから rename するため、file 単位の
+  // loop directory を watch して state.json の変更（CLI / Discord / 他 process からの書き込み、
+  // 自身含む）で wake する。writeLoopState は一時 file に書いてから rename するため、file 単位の
   // watch は inode が壊れる。directory watch に絞って state.json の event だけ拾う
   function startStateWatcher(): (() => void) | null {
     try {
-      const directory = hootDirectory(deps.dataDir)
+      const directory = loopDirectory(deps.dataDir)
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
       const watcher = fs.watch(directory, { persistent: false }, (_event, filename) => {
         if (filename === null || filename === 'state.json') {
@@ -542,7 +542,7 @@ export function createHootLoop(deps: HootTickDeps) {
   ) {
     for (const entry of queue) {
       deps.log({
-        type: 'hoot_observation_failed',
+        type: 'loop_observation_failed',
         pluginId: safePluginText(entry.pluginId, secretValues),
         message: safePluginText(entry.message, secretValues),
       })
@@ -697,7 +697,7 @@ export function createHootLoop(deps: HootTickDeps) {
 
       return maxGapChars === undefined ? redacted : redacted.slice(0, maxGapChars)
     }
-    const observation: HootObservation = {
+    const observation: LoopObservation = {
       collectedAt: redact(view.observation.collectedAt),
       repos: mapHostArray(view.observation.repos, (repo) => {
         return {
@@ -714,10 +714,10 @@ export function createHootLoop(deps: HootTickDeps) {
       }),
     }
 
-    let snapshot: HootObservationSnapshot | null = null
+    let snapshot: LoopObservationSnapshot | null = null
 
     if (view.snapshot !== null) {
-      const candidate: HootObservationSnapshot = {
+      const candidate: LoopObservationSnapshot = {
         occurrenceKey: redact(view.snapshot.occurrenceKey),
         observedAt: redact(view.snapshot.observedAt),
         repos: mapHostArray(view.snapshot.repos, (repo) => {
@@ -784,7 +784,7 @@ export function createHootLoop(deps: HootTickDeps) {
       throw new Error('invalid plugin observation view')
     }
 
-    const copyObservationRepo = (repo: HootObservation['repos'][number]) => {
+    const copyObservationRepo = (repo: LoopObservation['repos'][number]) => {
       if (repo === null || typeof repo !== 'object') {
         throw new Error('invalid plugin observation repo')
       }
@@ -824,7 +824,7 @@ export function createHootLoop(deps: HootTickDeps) {
 
     const observationRepos = mapHostArray(rawObservationRepos, copyObservationRepo)
     const rawSnapshot = view.snapshot
-    let snapshot: HootObservationSnapshot | null = null
+    let snapshot: LoopObservationSnapshot | null = null
 
     if (rawSnapshot !== null) {
       if (rawSnapshot === null || typeof rawSnapshot !== 'object') {
@@ -886,7 +886,7 @@ export function createHootLoop(deps: HootTickDeps) {
   // 注入された discovery plugin を宣言順に走らせる。plugin ごとの失敗は loop を止めない
   // （境界 doc 受け入れ条件 3: safeObserve と同型の failure path）
   async function observeAll(
-    goals: HootState['goals'],
+    goals: LoopState['goals'],
     failureLogs: Array<{ pluginId: string; message: string }>,
   ): Promise<PluginRun[]> {
     const runs: PluginRun[] = []
@@ -1264,7 +1264,7 @@ export function createHootLoop(deps: HootTickDeps) {
     const completeSecretSet = [...occurrenceSecrets]
     const safeViews = finalViews.map((view) => safePluginView(view, completeSecretSet))
     const firstView = safeViews[0]
-    const observation: HootObservation = {
+    const observation: LoopObservation = {
       collectedAt:
         firstView === undefined ? isoUtc(pluginCtx.nowMs()) : firstView.observation.collectedAt,
       repos: safeViews.flatMap((view) => view.observation.repos),
@@ -1324,7 +1324,7 @@ export function createHootLoop(deps: HootTickDeps) {
       return true
     } catch (error) {
       deps.log({
-        type: 'hoot_notice_failed',
+        type: 'loop_notice_failed',
         nonce,
         message: deps.redactor.redact(errorMessage(error)),
       })
@@ -1338,7 +1338,7 @@ export function createHootLoop(deps: HootTickDeps) {
     const paused = await pauseExpiredGoals(deps.dataDir, now)
 
     for (const goal of paused) {
-      deps.log({ type: 'hoot_goal_review_paused', key: goal.key, reviewAt: goal.reviewAt ?? '' })
+      deps.log({ type: 'loop_goal_review_paused', key: goal.key, reviewAt: goal.reviewAt ?? '' })
       await notify(
         buildReviewPauseNotice(goal),
         noticeNonce(`review:${goal.key}:${goal.reviewAt ?? ''}`),
@@ -1356,7 +1356,7 @@ export function createHootLoop(deps: HootTickDeps) {
       return 0
     }
 
-    const state = await readHootState(deps.dataDir)
+    const state = await readLoopState(deps.dataDir)
     const sent = await notify(
       buildReminderNotice(
         taken.proposal,
@@ -1367,7 +1367,7 @@ export function createHootLoop(deps: HootTickDeps) {
       noticeNonce(`reminder:${taken.proposal.key}:${taken.reminderIndex}`),
     )
     deps.log({
-      type: 'hoot_proposal_reminder',
+      type: 'loop_proposal_reminder',
       key: taken.proposal.key,
       decision: taken.proposal.decision,
       reminderIndex: taken.reminderIndex,
@@ -1378,7 +1378,7 @@ export function createHootLoop(deps: HootTickDeps) {
   }
 
   async function sendDigestIfNeeded(now: number) {
-    const state = await readHootState(deps.dataDir)
+    const state = await readLoopState(deps.dataDir)
     const settings = state.settings
 
     if (settings.digestHourUtc === null || utcHour(now) !== settings.digestHourUtc) {
@@ -1409,11 +1409,11 @@ export function createHootLoop(deps: HootTickDeps) {
     )
 
     if (sent) {
-      await recordHootDigest(deps.dataDir, now)
+      await recordLoopDigest(deps.dataDir, now)
     }
 
     deps.log({
-      type: 'hoot_digest',
+      type: 'loop_digest',
       day,
       runs: runs.length,
       openProposals: openProposals.length,
@@ -1425,8 +1425,8 @@ export function createHootLoop(deps: HootTickDeps) {
 
   // pending inject request を 1 件 main Discord 会話へ渡す。schedule の occurrence とは独立に動く
   // （人間が承認した案件を次の tick まで待たない）
-  async function injectOnce(): Promise<HootInjectOutcome> {
-    const state = await readHootState(deps.dataDir)
+  async function injectOnce(): Promise<LoopInjectOutcome> {
+    const state = await readLoopState(deps.dataDir)
 
     if (!state.settings.enabled) {
       return { kind: 'nothing' }
@@ -1440,14 +1440,14 @@ export function createHootLoop(deps: HootTickDeps) {
     }
 
     if (deps.dispatchInject === undefined) {
-      const settled = await finishHootInject(deps.dataDir, taken.key, {
+      const settled = await finishLoopInject(deps.dataDir, taken.key, {
         ok: false,
         nowMs: deps.nowMs(),
-        error: 'hoot_inject_unavailable: main 会話を持つ Discord bot process で実行してください',
+        error: 'loop_inject_unavailable: main 会話を持つ Discord bot process で実行してください',
       })
       // ok: false なので proposal は open のまま（人間が dispatch をやり直せる）
       deps.log({
-        type: 'hoot_inject_unavailable',
+        type: 'loop_inject_unavailable',
         injectKey: taken.key,
         attempts: settled.request.attempts,
       })
@@ -1456,12 +1456,12 @@ export function createHootLoop(deps: HootTickDeps) {
         const guidance =
           taken.patrolGoalKey === null
             ? [
-                `HOOT dispatch の inject をできませんでした（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
-                `hoot inject list（CLI か Discord）で状態を確認し、必要なら hoot dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
+                `loop dispatch の inject をできませんでした（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
+                `loop inject list（CLI か Discord）で状態を確認し、必要なら loop dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
               ]
             : [
-                `HOOT goal 定期巡査の inject をできませんでした（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
-                `hoot inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
+                `loop goal 定期巡査の inject をできませんでした（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
+                `loop inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
               ]
         await notify(guidance.join('\n'), noticeNonce(`inject-unavailable:${taken.key}`))
       }
@@ -1469,12 +1469,12 @@ export function createHootLoop(deps: HootTickDeps) {
       return {
         kind: 'unavailable',
         injectKey: taken.key,
-        message: settled.request.lastError ?? 'hoot_inject_unavailable',
+        message: settled.request.lastError ?? 'loop_inject_unavailable',
       }
     }
 
     // prompt を作るための proposal・goal を取り出し後に読み直す（tick 本体や CLI の変更を反映する）
-    const fresh = await readHootState(deps.dataDir)
+    const fresh = await readLoopState(deps.dataDir)
 
     // goal 定期巡査の request は proposal を持たない。巡査対象 goal の現状を渡す別の prompt を使う
     if (taken.patrolGoalKey !== null) {
@@ -1483,13 +1483,13 @@ export function createHootLoop(deps: HootTickDeps) {
       })
 
       if (patrolGoal === undefined) {
-        const settled = await finishHootInject(deps.dataDir, taken.key, {
+        const settled = await finishLoopInject(deps.dataDir, taken.key, {
           ok: false,
           nowMs: deps.nowMs(),
-          error: `hoot_goal_missing: patrol 対象の goal ${taken.patrolGoalKey} が state から消えました`,
+          error: `loop_goal_missing: patrol 対象の goal ${taken.patrolGoalKey} が state から消えました`,
         })
         deps.log({
-          type: 'hoot_patrol_inject_goal_missing',
+          type: 'loop_patrol_inject_goal_missing',
           injectKey: taken.key,
           goalKey: taken.patrolGoalKey,
           attempts: settled.request.attempts,
@@ -1500,7 +1500,7 @@ export function createHootLoop(deps: HootTickDeps) {
           injectKey: taken.key,
           proposalKey: taken.proposalKey,
           attempts: settled.request.attempts,
-          message: settled.request.lastError ?? 'hoot_goal_missing',
+          message: settled.request.lastError ?? 'loop_goal_missing',
           patrolGoalKey: taken.patrolGoalKey,
         }
       }
@@ -1518,13 +1518,13 @@ export function createHootLoop(deps: HootTickDeps) {
         })
       } catch (error) {
         const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
-        const settled = await finishHootInject(deps.dataDir, taken.key, {
+        const settled = await finishLoopInject(deps.dataDir, taken.key, {
           ok: false,
           nowMs: deps.nowMs(),
           error: message,
         })
         deps.log({
-          type: 'hoot_patrol_inject_failed',
+          type: 'loop_patrol_inject_failed',
           injectKey: taken.key,
           goalKey: taken.patrolGoalKey,
           attempts: settled.request.attempts,
@@ -1535,9 +1535,9 @@ export function createHootLoop(deps: HootTickDeps) {
         if (settled.request.status === 'failed') {
           await notify(
             [
-              `HOOT goal 定期巡査の inject に失敗しました（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）`,
+              `loop goal 定期巡査の inject に失敗しました（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）`,
               `error: ${message}`,
-              `hoot inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
+              `loop inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
             ].join('\n'),
             noticeNonce(`patrol-inject-failed:${taken.key}`),
           )
@@ -1553,12 +1553,12 @@ export function createHootLoop(deps: HootTickDeps) {
         }
       }
 
-      const settled = await finishHootInject(deps.dataDir, taken.key, {
+      const settled = await finishLoopInject(deps.dataDir, taken.key, {
         ok: true,
         nowMs: deps.nowMs(),
       })
       deps.log({
-        type: 'hoot_patrol_inject',
+        type: 'loop_patrol_inject',
         injectKey: taken.key,
         goalKey: taken.patrolGoalKey,
         authorizedBy: taken.authorizedBy,
@@ -1580,13 +1580,13 @@ export function createHootLoop(deps: HootTickDeps) {
     })
 
     if (proposal === undefined) {
-      const settled = await finishHootInject(deps.dataDir, taken.key, {
+      const settled = await finishLoopInject(deps.dataDir, taken.key, {
         ok: false,
         nowMs: deps.nowMs(),
-        error: `hoot_proposal_not_found: proposal ${taken.proposalKey} が state から消えました`,
+        error: `loop_proposal_not_found: proposal ${taken.proposalKey} が state から消えました`,
       })
       deps.log({
-        type: 'hoot_inject_proposal_missing',
+        type: 'loop_inject_proposal_missing',
         injectKey: taken.key,
         proposalKey: taken.proposalKey,
       })
@@ -1594,8 +1594,8 @@ export function createHootLoop(deps: HootTickDeps) {
       if (settled.request.status === 'failed') {
         await notify(
           [
-            `HOOT dispatch の inject をできませんでした（proposal: ${taken.proposalKey} が state から消えました / attempt ${settled.request.attempts}）`,
-            `araya hoot proposal list / araya hoot inject list で状態を確認してください`,
+            `loop dispatch の inject をできませんでした（proposal: ${taken.proposalKey} が state から消えました / attempt ${settled.request.attempts}）`,
+            `araya loop proposal list / araya loop inject list で状態を確認してください`,
           ].join('\n'),
           noticeNonce(`inject-proposal-missing:${taken.key}`),
         )
@@ -1606,7 +1606,7 @@ export function createHootLoop(deps: HootTickDeps) {
         injectKey: taken.key,
         proposalKey: taken.proposalKey,
         attempts: settled.request.attempts,
-        message: settled.request.lastError ?? 'hoot_proposal_not_found',
+        message: settled.request.lastError ?? 'loop_proposal_not_found',
       }
     }
 
@@ -1618,7 +1618,7 @@ export function createHootLoop(deps: HootTickDeps) {
       })
       .filter((goal) => {
         return goal !== undefined
-      }) as HootGoal[]
+      }) as LoopGoal[]
     const { content, notice } = buildInjectPrompt({ goals, proposal, request: taken })
 
     try {
@@ -1631,13 +1631,13 @@ export function createHootLoop(deps: HootTickDeps) {
       })
     } catch (error) {
       const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
-      const settled = await finishHootInject(deps.dataDir, taken.key, {
+      const settled = await finishLoopInject(deps.dataDir, taken.key, {
         ok: false,
         nowMs: deps.nowMs(),
         error: message,
       })
       deps.log({
-        type: 'hoot_inject_failed',
+        type: 'loop_inject_failed',
         injectKey: taken.key,
         proposalKey: taken.proposalKey,
         attempts: settled.request.attempts,
@@ -1648,9 +1648,9 @@ export function createHootLoop(deps: HootTickDeps) {
       if (settled.request.status === 'failed') {
         await notify(
           [
-            `HOOT dispatch の inject に失敗しました（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）`,
+            `loop dispatch の inject に失敗しました（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）`,
             `error: ${message}`,
-            `hoot inject list（CLI か Discord）で状態を確認し、必要なら hoot dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
+            `loop inject list（CLI か Discord）で状態を確認し、必要なら loop dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
           ].join('\n'),
           noticeNonce(`inject-failed:${taken.key}`),
         )
@@ -1665,12 +1665,12 @@ export function createHootLoop(deps: HootTickDeps) {
       }
     }
 
-    const settled = await finishHootInject(deps.dataDir, taken.key, {
+    const settled = await finishLoopInject(deps.dataDir, taken.key, {
       ok: true,
       nowMs: deps.nowMs(),
     })
     deps.log({
-      type: 'hoot_inject',
+      type: 'loop_inject',
       injectKey: taken.key,
       proposalKey: taken.proposalKey,
       authorizedBy: taken.authorizedBy,
@@ -1688,12 +1688,12 @@ export function createHootLoop(deps: HootTickDeps) {
     }
   }
 
-  async function tickOnce(): Promise<HootTickOutcome> {
+  async function tickOnce(): Promise<LoopTickOutcome> {
     if (running) {
       return { kind: 'already_running' }
     }
 
-    const state = await readHootState(deps.dataDir)
+    const state = await readLoopState(deps.dataDir)
 
     if (!state.settings.enabled) {
       return { kind: 'disabled' }
@@ -1756,7 +1756,7 @@ export function createHootLoop(deps: HootTickDeps) {
       })
     ) {
       // crash などで schedule だけ戻っていない状態。同じ occurrence を再び走らせない
-      await updateHootState(deps.dataDir, (next) => {
+      await updateLoopState(deps.dataDir, (next) => {
         next.loop.lastOccurrenceAt = isoUtc(plannedAt)
       })
 
@@ -1772,7 +1772,7 @@ export function createHootLoop(deps: HootTickDeps) {
     running = true
     const startedAt = now
     // 観測 snapshot は model 判断の成否に関わらず occurrence の事実として残す（失敗 path でも追記する）
-    let occurrenceSnapshot: HootObservationSnapshot | null = null
+    let occurrenceSnapshot: LoopObservationSnapshot | null = null
 
     try {
       const failureLogs: Array<{ pluginId: string; message: string }> = []
@@ -1875,7 +1875,7 @@ export function createHootLoop(deps: HootTickDeps) {
         (lastModelRunAt === null || lastModelRunAt + settings.watchdogHours * 3_600_000 <= now)
 
       if (gaps.length > 0) {
-        deps.log({ type: 'hoot_observation_gaps', occurrenceKey, gaps: gaps.slice(0, 12) })
+        deps.log({ type: 'loop_observation_gaps', occurrenceKey, gaps: gaps.slice(0, 12) })
       }
 
       // 変化がない occurrence で model を叩かない（#21「変化がない場合は不要な LLM 呼出しを抑制」）。
@@ -1886,7 +1886,7 @@ export function createHootLoop(deps: HootTickDeps) {
         settings.precheckObservation && !fingerprintsChanged && !watchdogDue && gaps.length === 0
 
       if (prechecked) {
-        const run: HootRun = {
+        const run: LoopRun = {
           occurrenceKey,
           plannedAt: isoUtc(plannedAt),
           decidedAt: isoUtc(deps.nowMs()),
@@ -1903,7 +1903,7 @@ export function createHootLoop(deps: HootTickDeps) {
           observationGaps: [],
           conversationReads: { ...EMPTY_CONVERSATION_READS },
         }
-        const recorded = await recordHootRun(deps.dataDir, run, (next) => {
+        const recorded = await recordLoopRun(deps.dataDir, run, (next) => {
           next.loop.goalFingerprints = fingerprints
           next.loop.consecutiveFailures = 0
           next.loop.failureCooldownUntil = null
@@ -1918,14 +1918,14 @@ export function createHootLoop(deps: HootTickDeps) {
         })
 
         if (recorded.run.occurrenceKey !== occurrenceKey) {
-          deps.log({ type: 'hoot_run_conflict', occurrenceKey })
+          deps.log({ type: 'loop_run_conflict', occurrenceKey })
 
           return { kind: 'occurrence_recorded', occurrenceKey }
         }
 
         // precheck noop の occurrence も観測 snapshot を残す。delivery 後の evidence 比較で
         // before / after の side になる（model を呼ばない occurrence でも effect は起きる）
-        deps.log({ type: 'hoot_precheck_noop', occurrenceKey, goals: run.goalKeys })
+        deps.log({ type: 'loop_precheck_noop', occurrenceKey, goals: run.goalKeys })
 
         const remindersSent = await sendOneReminder(deps.nowMs(), everyMs)
         const digestSent = await sendDigestIfNeeded(deps.nowMs())
@@ -1945,7 +1945,7 @@ export function createHootLoop(deps: HootTickDeps) {
 
       if (!reuseConversation) {
         deps.log({
-          type: 'hoot_conversation_reset',
+          type: 'loop_conversation_reset',
           conversationRuns: state.loop.conversationRuns,
         })
       }
@@ -1973,12 +1973,12 @@ export function createHootLoop(deps: HootTickDeps) {
         prompt,
         requestId: occurrenceKey,
         conversationId: reuseConversation ? state.loop.conversationId : null,
-        instructions: hootConversationInstructions(settings.conversationRead),
+        instructions: loopConversationInstructions(settings.conversationRead),
         conversationRead: settings.conversationRead,
       })
       const parsed = parseDecision(decided.text)
       const decidedAtMs = deps.nowMs()
-      const run: HootRun = {
+      const run: LoopRun = {
         occurrenceKey,
         plannedAt: isoUtc(plannedAt),
         decidedAt: isoUtc(decidedAtMs),
@@ -2001,7 +2001,7 @@ export function createHootLoop(deps: HootTickDeps) {
           decided.conversationReads?.chars ?? 0,
         ),
       }
-      const recorded = await recordHootRun(deps.dataDir, run, (next) => {
+      const recorded = await recordLoopRun(deps.dataDir, run, (next) => {
         next.loop.goalFingerprints = fingerprints
         next.loop.conversationRuns = reuseConversation ? next.loop.conversationRuns + 1 : 1
         next.loop.consecutiveFailures = 0
@@ -2017,7 +2017,7 @@ export function createHootLoop(deps: HootTickDeps) {
       })
 
       if (recorded.run.occurrenceKey !== occurrenceKey) {
-        deps.log({ type: 'hoot_run_conflict', occurrenceKey })
+        deps.log({ type: 'loop_run_conflict', occurrenceKey })
 
         return { kind: 'occurrence_recorded', occurrenceKey }
       }
@@ -2028,15 +2028,15 @@ export function createHootLoop(deps: HootTickDeps) {
 
         if (reuseConversation) {
           deps.log({
-            type: 'hoot_conversation_recreated',
+            type: 'loop_conversation_recreated',
             previousConversationId: state.loop.conversationId,
             conversationId: decided.conversationId,
           })
         }
 
-        await setHootConversationId(deps.dataDir, decided.conversationId)
+        await setLoopConversationId(deps.dataDir, decided.conversationId)
         deps.log({
-          type: 'hoot_conversation_id_saved',
+          type: 'loop_conversation_id_saved',
           reason,
           conversationId: decided.conversationId,
         })
@@ -2059,11 +2059,11 @@ export function createHootLoop(deps: HootTickDeps) {
         })
 
         if (upserted.proposal === null) {
-          deps.log({ type: 'hoot_proposal_limit', occurrenceKey, key: proposalKey })
+          deps.log({ type: 'loop_proposal_limit', occurrenceKey, key: proposalKey })
           proposalKey = null
         } else {
           deps.log({
-            type: 'hoot_proposal',
+            type: 'loop_proposal',
             occurrenceKey,
             key: upserted.proposal.key,
             decision: upserted.proposal.decision,
@@ -2075,7 +2075,7 @@ export function createHootLoop(deps: HootTickDeps) {
       // mode=active + autoDispatch のときだけ、inject 可能な判断（dispatch / investigate）を inject request にする（Issue #31）。
       // dry_run・autoDispatch=false では人間の CLI 承認が無い限り main 会話に流さない
       let injectKey: string | null = null
-      let injectSkipped: HootInjectSkip | null = null
+      let injectSkipped: LoopInjectSkip | null = null
 
       if (
         settings.mode === 'active' &&
@@ -2083,7 +2083,7 @@ export function createHootLoop(deps: HootTickDeps) {
         INJECTABLE_DECISIONS.includes(parsed.decision) &&
         proposalKey !== null
       ) {
-        const enqueued = await enqueueHootInject(deps.dataDir, {
+        const enqueued = await enqueueLoopInject(deps.dataDir, {
           proposalKey,
           authorizedBy: 'mode_active',
           nowMs: decidedAtMs,
@@ -2092,7 +2092,7 @@ export function createHootLoop(deps: HootTickDeps) {
         injectSkipped = enqueued.skipped
 
         deps.log({
-          type: enqueued.request === null ? 'hoot_inject_skipped' : 'hoot_inject_queued',
+          type: enqueued.request === null ? 'loop_inject_skipped' : 'loop_inject_queued',
           occurrenceKey,
           proposalKey,
           injectKey: enqueued.request?.key ?? null,
@@ -2103,11 +2103,11 @@ export function createHootLoop(deps: HootTickDeps) {
       const shouldNotify = settings.notifyDecisions.includes(parsed.decision)
 
       if (shouldNotify) {
-        await notify(buildHootNotice(recorded.run, settings), noticeNonce(occurrenceKey))
+        await notify(buildLoopNotice(recorded.run, settings), noticeNonce(occurrenceKey))
       }
 
       deps.log({
-        type: 'hoot_run',
+        type: 'loop_run',
         occurrenceKey,
         decision: run.decision,
         parsed: parsed.parsed,
@@ -2138,7 +2138,7 @@ export function createHootLoop(deps: HootTickDeps) {
       const cooldownAt = deps.nowMs() + everyMs
 
       try {
-        await updateHootState(deps.dataDir, (next) => {
+        await updateLoopState(deps.dataDir, (next) => {
           next.loop.consecutiveFailures = consecutiveFailures
           next.loop.failureCooldownUntil = isoUtc(cooldownAt)
 
@@ -2154,13 +2154,13 @@ export function createHootLoop(deps: HootTickDeps) {
         })
       } catch (stateError) {
         deps.log({
-          type: 'hoot_state_update_failed',
+          type: 'loop_state_update_failed',
           message: deps.redactor.redact(errorMessage(stateError)),
         })
       }
 
       deps.log({
-        type: 'hoot_run_failed',
+        type: 'loop_run_failed',
         occurrenceKey,
         consecutiveFailures,
         // model・gh 由来の error text は秘密を含みうるので log に書く前に伏せる
@@ -2168,9 +2168,9 @@ export function createHootLoop(deps: HootTickDeps) {
       })
 
       // 同じ streak の通知を 1 回にする（durable な連続失敗数の 3 件目で 1 件送る）
-      if (consecutiveFailures === HOOT_FAILURE_NOTICE_AFTER) {
+      if (consecutiveFailures === LOOP_FAILURE_NOTICE_AFTER) {
         await notify(
-          `HOOT 判断 run が ${consecutiveFailures} 回続けて失敗しました。araya hoot status と discord.log を確認してください`,
+          `loop 判断 run が ${consecutiveFailures} 回続けて失敗しました。araya loop status と discord.log を確認してください`,
           noticeNonce(`${occurrenceKey}:failure:${consecutiveFailures}`),
         )
       }
@@ -2189,8 +2189,8 @@ export function createHootLoop(deps: HootTickDeps) {
   // 巡査期限が来ている active goal を 1 件選び、patrol inject request を enqueue する。
   // autoDispatch の対象外（巡査は schedule 由来）。mode=dry_run / enabled=false では何もしない。
   // delivery は injectOnce が担う（同じ poll 内で patrol を先に queue してから inject する）
-  async function patrolOnce(): Promise<HootPatrolOutcome> {
-    const state = await readHootState(deps.dataDir)
+  async function patrolOnce(): Promise<LoopPatrolOutcome> {
+    const state = await readLoopState(deps.dataDir)
 
     if (!state.settings.enabled || state.settings.mode !== 'active' || state.settings.goalPatrolMinutes === 0) {
       return { kind: 'disabled' }
@@ -2207,7 +2207,7 @@ export function createHootLoop(deps: HootTickDeps) {
 
     const enqueued = await enqueueGoalPatrolInject(deps.dataDir, goal.key, now)
     deps.log({
-      type: enqueued.request === null ? 'hoot_patrol_skipped' : 'hoot_patrol_queued',
+      type: enqueued.request === null ? 'loop_patrol_skipped' : 'loop_patrol_queued',
       goalKey: goal.key,
       injectKey: enqueued.request?.key ?? null,
       skipped: enqueued.skipped,
@@ -2222,7 +2222,7 @@ export function createHootLoop(deps: HootTickDeps) {
     const stopWatching = startStateWatcher()
     // watch が効いている間は deadline まで寝る（上限 sleepMaxMs）。効かない環境では従来の pollMs
     // 上限にフォールバックして、CLI 等からの変更検知の遅延を既存の 60s のままに保つ
-    const capMs = stopWatching === null ? pollMs : (deps.sleepMaxMs ?? HOOT_LOOP_SLEEP_MAX_MS)
+    const capMs = stopWatching === null ? pollMs : (deps.sleepMaxMs ?? LOOP_SLEEP_MAX_MS)
 
     try {
       while (!controller.signal.aborted) {
@@ -2231,7 +2231,7 @@ export function createHootLoop(deps: HootTickDeps) {
           await injectOnce()
         } catch (error) {
           deps.log({
-            type: 'hoot_inject_poll_failed',
+            type: 'loop_inject_poll_failed',
             message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
           })
         }
@@ -2244,7 +2244,7 @@ export function createHootLoop(deps: HootTickDeps) {
           patrolSkipped = patrol.kind === 'skipped'
         } catch (error) {
           deps.log({
-            type: 'hoot_patrol_poll_failed',
+            type: 'loop_patrol_poll_failed',
             message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
           })
         }
@@ -2253,7 +2253,7 @@ export function createHootLoop(deps: HootTickDeps) {
           await tickOnce()
         } catch (error) {
           deps.log({
-            type: 'hoot_tick_failed',
+            type: 'loop_tick_failed',
             message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
           })
         }
@@ -2262,7 +2262,7 @@ export function createHootLoop(deps: HootTickDeps) {
         let delayMs: number
 
         try {
-          const state = await readHootState(deps.dataDir)
+          const state = await readLoopState(deps.dataDir)
           delayMs = nextWakeDelayMs(state, deps.nowMs())
 
           // patrol が cooldown / daily limit で skip されて delay 0 になるケース（busy loop）は
@@ -2288,7 +2288,7 @@ export function createHootLoop(deps: HootTickDeps) {
   return { tickOnce, injectOnce, patrolOnce, run, stop, wake: requestWake }
 }
 
-function hasOpenProposals(state: HootState) {
+function hasOpenProposals(state: LoopState) {
   return state.proposals.some((proposal) => {
     return proposal.status === 'open'
   })
@@ -2296,10 +2296,10 @@ function hasOpenProposals(state: HootState) {
 
 // 次の行動期限までの sleep 時間（ms）。tickOnce / patrolOnce / enqueueGoalPatrolInject の gate を
 // mirror した pure 関数で、実際の発火より遅くならない値（期限超過は 0）を返す。期限が何も無い
-// ときは HOOT_LOOP_SLEEP_MAX_MS（idle 上限。state watch / wake() で interrupt される）。
-export function nextWakeDelayMs(state: HootState, nowMs: number): number {
+// ときは LOOP_SLEEP_MAX_MS（idle 上限。state watch / wake() で interrupt される）。
+export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
   if (!state.settings.enabled) {
-    return HOOT_LOOP_SLEEP_MAX_MS
+    return LOOP_SLEEP_MAX_MS
   }
 
   // pending inject の delivery（attempts < MAX）は即 wake。retry は MAX までで bounded
@@ -2383,7 +2383,7 @@ export function nextWakeDelayMs(state: HootState, nowMs: number): number {
   }
 
   if (candidates.length === 0) {
-    return HOOT_LOOP_SLEEP_MAX_MS
+    return LOOP_SLEEP_MAX_MS
   }
 
   return Math.max(0, Math.min(...candidates))

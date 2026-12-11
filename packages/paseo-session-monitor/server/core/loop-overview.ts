@@ -1,19 +1,19 @@
 /**
- * HOOT 概況の読み込み。
+ * loop 概況の読み込み。
  *
- * HOOT の状態は `~/.araya/hoot/state.json` に永続化される (stateFile は
- * packages/araya/src/config.ts で確定)。この checkout では hoot.sqlite が
+ * loop の状態は `~/.araya/loop/state.json` に永続化される (stateFile は
+ * packages/araya/src/config.ts で確定)。この checkout では loop.sqlite が
  * 存在しないため、state.json を正とする。読み取り専用で開き、書かない。
  */
 import { readFileSync, existsSync } from "node:fs";
 import type {
-  HootGoalSummary,
-  HootInjectSummary,
-  HootOverview,
-  HootProposalSummary,
+  LoopGoalSummary,
+  LoopInjectSummary,
+  LoopOverview,
+  LoopProposalSummary,
 } from "../../shared/core/types.ts";
 
-export type { HootGoalSummary, HootInjectSummary, HootOverview, HootProposalSummary };
+export type { LoopGoalSummary, LoopInjectSummary, LoopOverview, LoopProposalSummary };
 
 const MAX_TEXT = 160;
 
@@ -25,7 +25,7 @@ function truncateText(value: unknown): string {
   return collapsed.length > MAX_TEXT ? `${collapsed.slice(0, MAX_TEXT - 1)}…` : collapsed;
 }
 
-export function hootOverview(statePath: string, now = Date.now()): HootOverview {
+export function loopOverview(statePath: string, now = Date.now()): LoopOverview {
   const emptyWarnings: string[] = [];
   if (!existsSync(statePath)) {
     return {
@@ -37,14 +37,14 @@ export function hootOverview(statePath: string, now = Date.now()): HootOverview 
       pendingProposals: [],
       recentRuns: { count: 0, lastRunAt: null },
       injectRequests: [],
-      warnings: [`HOOT state.json が見つかりません: ${statePath}`],
+      warnings: [`loop state.json が見つかりません: ${statePath}`],
     };
   }
   let raw: Record<string, any>;
   try {
     raw = JSON.parse(readFileSync(statePath, "utf8")) as Record<string, any>;
   } catch (error) {
-    emptyWarnings.push(`HOOT state.json を読めません: ${error instanceof Error ? error.message : String(error)}`);
+    emptyWarnings.push(`loop state.json を読めません: ${error instanceof Error ? error.message : String(error)}`);
     return {
       statePath,
       available: false,
@@ -65,7 +65,7 @@ export function hootOverview(statePath: string, now = Date.now()): HootOverview 
   const runs = Array.isArray(raw.runs) ? (raw.runs as Array<Record<string, unknown>>) : [];
   const injects = Array.isArray(raw.injectRequests) ? (raw.injectRequests as Array<Record<string, unknown>>) : [];
 
-  // proposal の status 語彙は open / resolved / expired（araya 側 HOOT_PROPOSAL_STATUSES）。
+  // proposal の status 語彙は open / resolved / expired（araya 側 LOOP_PROPOSAL_STATUSES）。
   // 「承認待ち」は open。"pending" は inject の語彙で proposal には存在しない
   const pendingProposals = proposals
     .filter((proposal) => proposal.status === "open")
@@ -81,7 +81,7 @@ export function hootOverview(statePath: string, now = Date.now()): HootOverview 
   const lastRunAt = runs.length > 0 ? runs[runs.length - 1]?.updatedAt : null;
   const lastRun = runs.length > 0 ? runs[runs.length - 1] : undefined;
 
-  // inject の status 語彙は pending / injected / failed（araya 側 HOOT_INJECT_STATUSES）。
+  // inject の status 語彙は pending / injected / failed（araya 側 LOOP_INJECT_STATUSES）。
   // 未解決 = まだ main 会話へ届いていない（pending か failed）。"resolved" は proposal の語彙
   const injectSummaries = injects
     .filter((inject) => inject.status === "pending" || inject.status === "failed")

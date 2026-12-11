@@ -236,7 +236,7 @@ test('bot が応答しないとき: stop / reset は araya_control_unavailable�
     return await runControlCommand(['stop'], deps)
   }, /araya_control_unavailable/)
 
-  // status は読み取りなので、bot が応答しなくても HOOT の状態と案内を返す（exit code を壊さない）
+  // status は読み取りなので、bot が応答しなくても loop の状態と案内を返す（exit code を壊さない）
   await runControlCommand(['status'], deps)
   const text = outputs.join('\n')
   assert.match(text, /enabled/u)

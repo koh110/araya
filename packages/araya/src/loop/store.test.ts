@@ -6,27 +6,28 @@ import { test } from 'vite-plus/test'
 
 import {
   enqueueGoalPatrolInject,
-  enqueueHootInject,
-  finishHootInject,
+  enqueueLoopInject,
+  finishLoopInject,
   goalEvidenceOf,
-  hootStateFilePath,
+  loopStateFilePath,
   mergeSettings,
+  migrateLegacyLoopState,
   pauseExpiredGoals,
   purgeGoal,
-  readHootState,
-  recordHootDigest,
-  recordHootRun,
+  readLoopState,
+  recordLoopDigest,
+  recordLoopRun,
   resetSchedule,
   resolveProposal,
   setGoal,
   setGoalStatus,
-  setHootConversationId,
+  setLoopConversationId,
   takePendingInject,
   takeProposalReminder,
-  updateHootState,
+  updateLoopState,
   updateSettings,
   upsertProposal,
-  writeHootState,
+  writeLoopState,
 } from './store.ts'
 import {
   DEFAULT_GOAL_PATROL_MINUTES,
@@ -36,12 +37,13 @@ import {
   DEFAULT_NOTIFY_DECISIONS,
   OBSERVATION_SNAPSHOTS_KEPT,
   OBSERVATION_SNAPSHOTS_MAX,
-  HOOT_STATE_VERSION,
-  HOOT_STATE_VERSION_INJECT,
-  HOOT_STATE_VERSION_PRE_CONVERSATION_READ,
-  HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
-  HOOT_STATE_VERSION_PRE_GOAL_PATROL,
-  HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+  LOOP_STATE_VERSION,
+  LOOP_STATE_VERSION_INJECT,
+  LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
+  LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
+  LOOP_STATE_VERSION_PRE_GOAL_PATROL,
+  LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+  LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
   MAX_GOALS,
   GOAL_PATROL_MINUTES_MAX,
   GOAL_PATROL_MINUTES_MIN,
@@ -67,22 +69,22 @@ import {
   proposalKeyOf,
   reviewPassed,
   utcDayKey,
-  type HootGoal,
-  type HootGoalInput,
-  type HootInjectRequest,
-  type HootObservationSnapshot,
-  type HootProposal,
-  type HootRun,
-  type HootSettings,
-  type HootState,
+  type LoopGoal,
+  type LoopGoalInput,
+  type LoopInjectRequest,
+  type LoopObservationSnapshot,
+  type LoopProposal,
+  type LoopRun,
+  type LoopSettings,
+  type LoopState,
 } from './model.ts'
 
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
 
-async function makeHootFixture() {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-store-test-')))
+async function makeLoopFixture() {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-store-test-')))
 
   return { root, dataDir: path.join(root, 'data') }
 }
@@ -90,12 +92,12 @@ async function makeHootFixture() {
 function runFixture(
   occurrenceKey: string,
   decidedAt: string,
-  overrides: Partial<HootRun> = {},
-): HootRun {
+  overrides: Partial<LoopRun> = {},
+): LoopRun {
   return {
     occurrenceKey,
-    // occurrenceKey は plannedAt そのもの（hoot:<ISO>）。schedule の advance は plannedAt を使う
-    plannedAt: occurrenceKey.replace('hoot:', ''),
+    // occurrenceKey は plannedAt そのもの（loop:<ISO>）。schedule の advance は plannedAt を使う
+    plannedAt: occurrenceKey.replace('loop:', ''),
     decidedAt,
     // v2: 'model' は判断 run、'precheck' は観測変化なしの code 側 noop（model を呼んでいない）
     source: 'model',
@@ -112,7 +114,7 @@ function runFixture(
   }
 }
 
-function goalFixture(key: string, overrides: Partial<HootGoal> = {}): HootGoal {
+function goalFixture(key: string, overrides: Partial<LoopGoal> = {}): LoopGoal {
   return {
     key,
     objective: `${key} の objective`,
@@ -127,7 +129,7 @@ function goalFixture(key: string, overrides: Partial<HootGoal> = {}): HootGoal {
   }
 }
 
-function proposalFixture(key: string, overrides: Partial<HootProposal> = {}): HootProposal {
+function proposalFixture(key: string, overrides: Partial<LoopProposal> = {}): LoopProposal {
   return {
     key,
     decision: 'request_human',
@@ -139,7 +141,7 @@ function proposalFixture(key: string, overrides: Partial<HootProposal> = {}): Ho
     reminders: 0,
     expiresAt: isoUtc(Date.parse('2026-11-19T08:00:00.000Z') + 72 * HOUR_MS),
     status: 'open',
-    evidenceOccurrenceKeys: ['hoot:2026-11-19T08:00:00.000Z'],
+    evidenceOccurrenceKeys: ['loop:2026-11-19T08:00:00.000Z'],
     ...overrides,
   }
 }
@@ -183,7 +185,7 @@ function v1StateFixture(
     },
     runs: overrides.runs ?? [
       {
-        occurrenceKey: 'hoot:2026-01-03T00:00:00.000Z',
+        occurrenceKey: 'loop:2026-01-03T00:00:00.000Z',
         plannedAt: '2026-01-03T00:00:00.000Z',
         decidedAt: '2026-01-03T00:00:05.000Z',
         decision: 'noop',
@@ -200,30 +202,30 @@ function v1StateFixture(
 }
 
 async function writeV1File(dataDir: string, value: unknown) {
-  await fs.mkdir(path.join(dataDir, 'hoot'), { recursive: true, mode: 0o700 })
-  await fs.writeFile(hootStateFilePath(dataDir), `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  await fs.mkdir(path.join(dataDir, 'loop'), { recursive: true, mode: 0o700 })
+  await fs.writeFile(loopStateFilePath(dataDir), `${JSON.stringify(value, null, 2)}\n`, 'utf8')
 }
 
 async function readStateFile(dataDir: string) {
-  return JSON.parse(await fs.readFile(hootStateFilePath(dataDir), 'utf8')) as Record<
+  return JSON.parse(await fs.readFile(loopStateFilePath(dataDir), 'utf8')) as Record<
     string,
     unknown
   >
 }
 
-// 形が壊れていることを test したい state は型を通さず渡す（writeHootState / readHootState の検査を通す）
-function brokenState(patch: Record<string, unknown>): HootState {
-  return { ...defaultState(), ...patch } as unknown as HootState
+// 形が壊れていることを test したい state は型を通さず渡す（writeLoopState / readLoopState の検査を通す）
+function brokenState(patch: Record<string, unknown>): LoopState {
+  return { ...defaultState(), ...patch } as unknown as LoopState
 }
 
-test('hoot store: 初期 state は version 2 で enabled=false・mode=dry_run・新しい settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: 初期 state は version 2 で enabled=false・mode=dry_run・新しい settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    const initial = await readHootState(fixture.dataDir)
+    const initial = await readLoopState(fixture.dataDir)
     const beforeAddMs = Date.now()
     assert.deepEqual(initial, defaultState())
-    assert.equal(initial.version, HOOT_STATE_VERSION)
+    assert.equal(initial.version, LOOP_STATE_VERSION)
     assert.deepEqual(initial.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS])
     assert.equal(initial.settings.precheckObservation, true)
     assert.equal(initial.settings.watchdogHours, 24)
@@ -263,7 +265,7 @@ test('hoot store: 初期 state は version 2 で enabled=false・mode=dry_run・
         { key: 'araya-quality', objective: 'duplicate' },
         { replace: false },
       )
-    }, /hoot_goal_exists/)
+    }, /loop_goal_exists/)
 
     const updated = await setGoal(
       fixture.dataDir,
@@ -271,7 +273,7 @@ test('hoot store: 初期 state は version 2 で enabled=false・mode=dry_run・
       { replace: true },
     )
     assert.equal(updated.created, false)
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.goals.length, 1)
     assert.equal(state.goals[0]?.objective, '更新後の objective')
     assert.equal(state.goals[0]?.createdAt, added.goal.createdAt)
@@ -282,7 +284,7 @@ test('hoot store: 初期 state は version 2 で enabled=false・mode=dry_run・
     assert.equal(paused.status, 'paused')
     await assert.rejects(() => {
       return setGoalStatus(fixture.dataDir, 'missing-key', 'active')
-    }, /hoot_goal_not_found/)
+    }, /loop_goal_not_found/)
 
     const settings = await updateSettings(fixture.dataDir, {
       enabled: true,
@@ -300,33 +302,33 @@ test('hoot store: 初期 state は version 2 で enabled=false・mode=dry_run・
     // 旧 notifyNoop はもう存在しない
     assert.equal('notifyNoop' in settings, false)
 
-    const modeFile = await fs.stat(hootStateFilePath(fixture.dataDir))
+    const modeFile = await fs.stat(loopStateFilePath(fixture.dataDir))
     assert.equal(modeFile.mode & 0o777, 0o600)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: settings の検証（mode=active は inject gate として受け、tickMinutes と inject settings の range）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: settings の検証（mode=active は inject gate として受け、tickMinutes と inject settings の range）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     // Issue #31 で mode=active は「承認された dispatch を main 会話へ inject してよい」 setting になった
-    // （hoot_mode_unimplemented は廃止）。autoDispatch の既定は false のまま
+    // （loop_mode_unimplemented は廃止）。autoDispatch の既定は false のまま
     const active = await updateSettings(fixture.dataDir, { mode: 'active' })
     assert.equal(active.mode, 'active')
     assert.equal(active.autoDispatch, false)
     assert.equal(active.maxInjectsPerDay, DEFAULT_MAX_INJECTS_PER_DAY)
     assert.equal(active.injectCooldownMinutes, DEFAULT_INJECT_COOLDOWN_MINUTES)
-    assert.equal((await readHootState(fixture.dataDir)).settings.mode, 'active')
+    assert.equal((await readLoopState(fixture.dataDir)).settings.mode, 'active')
 
     await assert.rejects(() => {
       return updateSettings(fixture.dataDir, { tickMinutes: 1 })
-    }, /hoot_settings_invalid/)
+    }, /loop_settings_invalid/)
 
     await assert.rejects(() => {
       return updateSettings(fixture.dataDir, { maxRunsPerDay: 0 })
-    }, /hoot_settings_invalid/)
+    }, /loop_settings_invalid/)
 
     // 新しい settings の範囲チェック（mergeSettings 直接でも同じ誤り）
     const current = defaultSettings()
@@ -352,15 +354,15 @@ test('hoot store: settings の検証（mode=active は inject gate として受�
     ]
 
     for (const patch of invalidPatches) {
-      const settingsPatch = patch as unknown as Partial<HootSettings>
+      const settingsPatch = patch as unknown as Partial<LoopSettings>
 
       assert.throws(() => {
         return mergeSettings(current, settingsPatch)
-      }, /hoot_settings_invalid/u)
+      }, /loop_settings_invalid/u)
 
       await assert.rejects(() => {
         return updateSettings(fixture.dataDir, settingsPatch)
-      }, /hoot_settings_invalid/)
+      }, /loop_settings_invalid/)
     }
 
     // 境界値は通る。notifyDecisions は重複を取り除いて保持
@@ -397,7 +399,7 @@ test('hoot store: settings の検証（mode=active は inject gate として受�
     assert.equal(settings.mode, 'dry_run')
     assert.equal(settings.watchdogHours, 1)
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.settings.watchdogHours, 1)
     assert.equal('notifyNoop' in state.settings, false)
   } finally {
@@ -405,8 +407,8 @@ test('hoot store: settings の検証（mode=active は inject gate として受�
   }
 })
 
-test('hoot store: 同時更新は lock で直列化され、両方の goal が残る', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: 同時更新は lock で直列化され、両方の goal が残る', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await Promise.all([
@@ -415,7 +417,7 @@ test('hoot store: 同時更新は lock で直列化され、両方の goal が�
       setGoal(fixture.dataDir, { key: 'goal-three', objective: 'three' }),
     ])
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     // lock で直列化されるので 3 件とも残る。lock 取得順は process 側で決まるため goal の並びは fix しない
     assert.deepEqual(
       state.goals
@@ -430,38 +432,38 @@ test('hoot store: 同時更新は lock で直列化され、両方の goal が�
   }
 })
 
-test('hoot store: 同じ occurrenceKey の run は書き込まず、記録は直近分だけ保つ（source model / precheck を保持）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: 同じ occurrenceKey の run は書き込まず、記録は直近分だけ保つ（source model / precheck を保持）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    const first = await recordHootRun(
+    const first = await recordLoopRun(
       fixture.dataDir,
-      runFixture('hoot:2026-11-19T00:00:00.000Z', '2026-11-19T00:00:01.000Z'),
+      runFixture('loop:2026-11-19T00:00:00.000Z', '2026-11-19T00:00:01.000Z'),
     )
     assert.equal(first.recorded, true)
     assert.equal(first.run.source, 'model')
 
-    const replay = await recordHootRun(
+    const replay = await recordLoopRun(
       fixture.dataDir,
-      runFixture('hoot:2026-11-19T00:00:00.000Z', '2026-11-19T00:09:00.000Z'),
+      runFixture('loop:2026-11-19T00:00:00.000Z', '2026-11-19T00:09:00.000Z'),
     )
     assert.equal(replay.recorded, false)
     assert.equal(replay.run.decidedAt, '2026-11-19T00:00:01.000Z')
 
     // precheck noop（model を呼んでいない）も occurrence を 1 件消費する run として残る
-    const prechecked = await recordHootRun(
+    const prechecked = await recordLoopRun(
       fixture.dataDir,
-      runFixture('hoot:2026-11-19T01:00:00.000Z', '2026-11-19T01:00:01.000Z', {
+      runFixture('loop:2026-11-19T01:00:00.000Z', '2026-11-19T01:00:01.000Z', {
         source: 'precheck',
         reason: '観測 fingerprint が前回と同じため model を呼ばない',
       }),
     )
     assert.equal(prechecked.recorded, true)
 
-    let state = await readHootState(fixture.dataDir)
+    let state = await readLoopState(fixture.dataDir)
     assert.equal(state.loop.lastOccurrenceAt, '2026-11-19T01:00:00.000Z')
     assert.equal(state.loop.lastRunAt, '2026-11-19T01:00:01.000Z')
-    // recordHootRun が watchdog の基準も進める（source: 'model' の run だけ。precheck noop と
+    // recordLoopRun が watchdog の基準も進める（source: 'model' の run だけ。precheck noop と
     // 同じ occurrenceKey の replay は進めない）。tick は別途 lastModelRunAt を書き直さない
     assert.equal(state.loop.lastModelRunAt, '2026-11-19T00:00:01.000Z')
     assert.equal(state.runs[1]?.source, 'precheck')
@@ -471,26 +473,26 @@ test('hoot store: 同じ occurrenceKey の run は書き込まず、記録は直
     }
 
     for (let index = 0; index < MAX_RUNS_KEPT + 5; index += 1) {
-      await recordHootRun(
+      await recordLoopRun(
         fixture.dataDir,
         runFixture(
-          `hoot:2026-11-20T00:${padded(index)}:00.000Z`,
+          `loop:2026-11-20T00:${padded(index)}:00.000Z`,
           `2026-11-20T00:${padded(index)}:01.000Z`,
         ),
       )
     }
 
-    state = await readHootState(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
     assert.equal(state.runs.length, MAX_RUNS_KEPT)
-    assert.equal(state.runs[0]?.occurrenceKey, `hoot:2026-11-20T00:${padded(5)}:00.000Z`)
+    assert.equal(state.runs[0]?.occurrenceKey, `loop:2026-11-20T00:${padded(5)}:00.000Z`)
     assert.equal(
       state.runs.at(-1)?.occurrenceKey,
-      `hoot:2026-11-20T00:${padded(MAX_RUNS_KEPT + 4)}:00.000Z`,
+      `loop:2026-11-20T00:${padded(MAX_RUNS_KEPT + 4)}:00.000Z`,
     )
 
-    await setHootConversationId(fixture.dataDir, 42)
+    await setLoopConversationId(fixture.dataDir, 42)
     await resetSchedule(fixture.dataDir)
-    state = await readHootState(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
     assert.equal(state.loop.conversationId, 42)
     assert.equal(state.loop.lastOccurrenceAt, null)
     // schedule reset は run 記録・settings・proposals を保つ
@@ -500,14 +502,14 @@ test('hoot store: 同じ occurrenceKey の run は書き込まず、記録は直
   }
 })
 
-test('hoot store evidence: 同じ occurrence の run と observation を同じ更新で保存し、重複時は追加変更しない', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: 同じ occurrence の run と observation を同じ更新で保存し、重複時は追加変更しない', async () => {
+  const fixture = await makeLoopFixture()
   const snapshot = evidenceSnapshotFixture('2026-11-20T09:00:00.000Z', { issueNumbers: ['10'] })
   let mutationCalls = 0
 
   try {
-    const run = runFixture('hoot:2026-11-20T09:00:00.000Z', '2026-11-20T09:00:01.000Z')
-    const recorded = await recordHootRun(fixture.dataDir, run, (state) => {
+    const run = runFixture('loop:2026-11-20T09:00:00.000Z', '2026-11-20T09:00:01.000Z')
+    const recorded = await recordLoopRun(fixture.dataDir, run, (state) => {
       mutationCalls += 1
       state.loop.observations = appendObservationSnapshot(
         state.loop.observations,
@@ -517,7 +519,7 @@ test('hoot store evidence: 同じ occurrence の run と observation を同じ�
     })
     assert.equal(recorded.recorded, true)
 
-    const persisted = await readHootState(fixture.dataDir)
+    const persisted = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       persisted.runs.map((entry) => entry.occurrenceKey),
       [run.occurrenceKey],
@@ -527,7 +529,7 @@ test('hoot store evidence: 同じ occurrence の run と observation を同じ�
       [snapshot.occurrenceKey],
     )
 
-    const replay = await recordHootRun(fixture.dataDir, run, (state) => {
+    const replay = await recordLoopRun(fixture.dataDir, run, (state) => {
       mutationCalls += 1
       state.loop.observations = appendObservationSnapshot(
         state.loop.observations,
@@ -537,84 +539,84 @@ test('hoot store evidence: 同じ occurrence の run と observation を同じ�
     })
     assert.equal(replay.recorded, false)
     assert.equal(mutationCalls, 1)
-    assert.deepEqual(await readHootState(fixture.dataDir), persisted)
+    assert.deepEqual(await readLoopState(fixture.dataDir), persisted)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: 壊れた state は復旧せず誤り、書き込みは atomic（一時 file を残さない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic（一時 file を残さない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await writeHootState(fixture.dataDir, defaultState())
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), '{ not json', 'utf8')
+    await writeLoopState(fixture.dataDir, defaultState())
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), '{ not json', 'utf8')
 
     await assert.rejects(() => {
-      return readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      return readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
 
     await assert.rejects(() => {
-      return updateHootState(fixture.dataDir, (state) => {
+      return updateLoopState(fixture.dataDir, (state) => {
         state.settings.enabled = true
       })
-    }, /hoot_state_invalid/)
+    }, /loop_state_invalid/)
 
-    const directory = path.dirname(hootStateFilePath(fixture.dataDir))
+    const directory = path.dirname(loopStateFilePath(fixture.dataDir))
     const leftovers = (await fs.readdir(directory)).filter((entry) => {
       return entry.endsWith('.tmp')
     })
     assert.deepEqual(leftovers, [])
 
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify({ version: 99 }), 'utf8')
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify({ version: 99 }), 'utf8')
     await assert.rejects(() => {
-      return readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      return readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
 
-    // version 2 でも field が欠けていれば hoot_state_invalid（黙って既定値で作り直さない）
-    await writeHootState(fixture.dataDir, defaultState())
+    // version 2 でも field が欠けていれば loop_state_invalid（黙って既定値で作り直さない）
+    await writeLoopState(fixture.dataDir, defaultState())
 
     // settings の range 外
     await assert.rejects(() => {
-      return writeHootState(
+      return writeLoopState(
         fixture.dataDir,
         brokenState({ settings: { ...defaultSettings(), watchdogHours: 10_000 } }),
       )
-    }, /hoot_state_invalid/)
+    }, /loop_state_invalid/)
 
     // 旧 notifyNoop だけの settings（notifyDecisions が無い）は v2 の形ではない
-    const legacySettings = { ...defaultSettings(), notifyNoop: true } as Partial<HootSettings>
+    const legacySettings = { ...defaultSettings(), notifyNoop: true } as Partial<LoopSettings>
     delete legacySettings.notifyDecisions
     await assert.rejects(() => {
-      return writeHootState(fixture.dataDir, brokenState({ settings: legacySettings }))
-    }, /hoot_state_invalid/)
+      return writeLoopState(fixture.dataDir, brokenState({ settings: legacySettings }))
+    }, /loop_state_invalid/)
 
     // run の source 欠落
     await assert.rejects(() => {
-      return writeHootState(
+      return writeLoopState(
         fixture.dataDir,
         brokenState({
           runs: [
             {
-              ...runFixture('hoot:2026-11-19T00:00:00.000Z', '2026-11-19T00:00:01.000Z'),
+              ...runFixture('loop:2026-11-19T00:00:00.000Z', '2026-11-19T00:00:01.000Z'),
               source: undefined,
             },
           ],
         }),
       )
-    }, /hoot_state_invalid/)
+    }, /loop_state_invalid/)
 
     // goal の reviewAt 欠落（v2 は null を含む reviewAt を要求する）
     await assert.rejects(() => {
-      return writeHootState(
+      return writeLoopState(
         fixture.dataDir,
         brokenState({ goals: [{ ...goalFixture('no-review'), reviewAt: undefined }] }),
       )
-    }, /hoot_state_invalid/)
+    }, /loop_state_invalid/)
 
     // loop の新しい field 欠落
     await assert.rejects(() => {
-      return writeHootState(
+      return writeLoopState(
         fixture.dataDir,
         brokenState({
           loop: {
@@ -624,28 +626,28 @@ test('hoot store: 壊れた state は復旧せず誤り、書き込みは atomic
           },
         }),
       )
-    }, /hoot_state_invalid/)
+    }, /loop_state_invalid/)
 
     // proposals が配列でない（migration で埋める前提が崩れている）
     await assert.rejects(() => {
-      return writeHootState(fixture.dataDir, brokenState({ proposals: undefined }))
-    }, /hoot_state_invalid/)
+      return writeLoopState(fixture.dataDir, brokenState({ proposals: undefined }))
+    }, /loop_state_invalid/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: version 1 の state.json は読み取り時に v2 へ migration する（読み取りでは file を書き換えない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: version 1 の state.json は読み取り時に v2 へ migration する（読み取りでは file を書き換えない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeV1File(fixture.dataDir, v1StateFixture())
 
     const beforeMs = Date.now()
-    const migrated = await readHootState(fixture.dataDir)
+    const migrated = await readLoopState(fixture.dataDir)
     const afterMs = Date.now()
 
-    assert.equal(migrated.version, HOOT_STATE_VERSION)
+    assert.equal(migrated.version, LOOP_STATE_VERSION)
     // settings は v1 の値を写して新项目は既定。notifyNoop は notifyDecisions の noop 1 本に寄せる
     assert.equal(migrated.settings.enabled, true)
     assert.equal(migrated.settings.mode, 'dry_run')
@@ -687,7 +689,7 @@ test('hoot store: version 1 の state.json は読み取り時に v2 へ migratio
 
     // 既存 run は source 'model'
     assert.equal(migrated.runs[0]?.source, 'model')
-    assert.equal(migrated.runs[0]?.occurrenceKey, 'hoot:2026-01-03T00:00:00.000Z')
+    assert.equal(migrated.runs[0]?.occurrenceKey, 'loop:2026-01-03T00:00:00.000Z')
     assert.equal(migrated.runs[0]?.decidedAt, '2026-01-03T00:00:05.000Z')
     assert.deepEqual(migrated.proposals, [])
 
@@ -699,10 +701,10 @@ test('hoot store: version 1 の state.json は読み取り時に v2 へ migratio
     const firstRunInFile = (fileAfterRead.runs as Record<string, unknown>[])[0] ?? {}
     assert.equal('source' in firstRunInFile, false)
 
-    // 次の updateHootState で v2 で保存される
+    // 次の updateLoopState で v2 で保存される
     await updateSettings(fixture.dataDir, { tickMinutes: 45 })
     const fileAfterWrite = await readStateFile(fixture.dataDir)
-    assert.equal(fileAfterWrite.version, HOOT_STATE_VERSION)
+    assert.equal(fileAfterWrite.version, LOOP_STATE_VERSION)
     const persisted = fileAfterWrite.settings as Record<string, unknown>
     assert.equal(persisted.tickMinutes, 45)
     assert.deepEqual(persisted.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS, 'noop'])
@@ -712,7 +714,7 @@ test('hoot store: version 1 の state.json は読み取り時に v2 へ migratio
     assert.equal(String(persistedGoal.reviewAt), migrated.goals[0]?.reviewAt)
     assert.equal((fileAfterWrite.runs as Record<string, unknown>[])[0]?.source, 'model')
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.settings.tickMinutes, 45)
     assert.equal(state.goals[0]?.reviewAt, migrated.goals[0]?.reviewAt)
   } finally {
@@ -720,12 +722,12 @@ test('hoot store: version 1 の state.json は読み取り時に v2 へ migratio
   }
 })
 
-test('hoot store: version 1 migration の notifyNoop=false / 壊れた version 1 の扱い', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: version 1 migration の notifyNoop=false / 壊れた version 1 の扱い', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeV1File(fixture.dataDir, v1StateFixture({ settings: { notifyNoop: false } }))
-    const migrated = await readHootState(fixture.dataDir)
+    const migrated = await readLoopState(fixture.dataDir)
     assert.deepEqual(migrated.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS])
 
     // v1 settings に notifyNoop が無い file（手で直した / 古い v1）も読める。notifyDecisions は既定
@@ -733,15 +735,15 @@ test('hoot store: version 1 migration の notifyNoop=false / 壊れた version 1
       ...v1StateFixture(),
       settings: { enabled: false, mode: 'dry_run', tickMinutes: 60, maxRunsPerDay: 8 },
     })
-    const withoutFlag = await readHootState(fixture.dataDir)
+    const withoutFlag = await readLoopState(fixture.dataDir)
     assert.equal(withoutFlag.settings.enabled, false)
     assert.deepEqual(withoutFlag.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS])
 
     // 型が違う notifyNoop は v1 の形として受け付けない
     await writeV1File(fixture.dataDir, v1StateFixture({ settings: { notifyNoop: 'yes' } }))
     await assert.rejects(() => {
-      return readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      return readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
 
     // loop の durable field が壊れた version 1 も誤り
     await writeV1File(
@@ -756,8 +758,8 @@ test('hoot store: version 1 migration の notifyNoop=false / 壊れた version 1
       }),
     )
     await assert.rejects(() => {
-      return readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      return readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
 
     // proposal の形が壊れた version 2 も誤り（migration で救わない）。file に直接書いて read だけの状態で見る
     await writeV1File(fixture.dataDir, {
@@ -765,18 +767,18 @@ test('hoot store: version 1 migration の notifyNoop=false / 壊れた version 1
       proposals: [{ ...proposalFixture('broken-proposal'), reminders: -1 }],
     })
     await assert.rejects(() => {
-      return readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      return readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: setGoalStatus active は review 期限を過ぎた goal の期限を goalReviewDays だけ伸ばす（次の tick で再 pause しない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: setGoalStatus active は review 期限を過ぎた goal の期限を goalReviewDays だけ伸ばす（次の tick で再 pause しない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       goals: [
         goalFixture('expired-goal', { reviewAt: '2026-11-19T08:00:00.000Z' }),
@@ -826,8 +828,8 @@ test('hoot store: setGoalStatus active は review 期限を過ぎた goal の期
   }
 })
 
-test('hoot store: 最近使った version 1 の migration は goal を即 pause しない期限で v2 化する（read ごとに動かない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: 最近使った version 1 の migration は goal を即 pause しない期限で v2 化する（read ごとに動かない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const recentRunAt = isoUtc(Date.now() - 60_000)
@@ -856,7 +858,7 @@ test('hoot store: 最近使った version 1 の migration は goal を即 pause 
       }),
     )
 
-    const migrated = await readHootState(fixture.dataDir)
+    const migrated = await readLoopState(fixture.dataDir)
     const reviewAtMs = Date.parse(migrated.goals[0]?.reviewAt ?? '')
     // 基準は file 内の lastRunAt / goal.updatedAt。最近使った file なら期限は過ぎていない
     assert.equal(reviewAtMs, Date.parse(recentRunAt) + DEFAULT_GOAL_REVIEW_DAYS * DAY_MS)
@@ -865,15 +867,15 @@ test('hoot store: 最近使った version 1 の migration は goal を即 pause 
     const paused = await pauseExpiredGoals(fixture.dataDir, Date.now())
     assert.equal(paused.length, 0)
 
-    const again = await readHootState(fixture.dataDir)
+    const again = await readLoopState(fixture.dataDir)
     assert.equal(again.goals[0]?.reviewAt, migrated.goals[0]?.reviewAt)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: goal key / objective / scope / constraint の検証', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: goal key / objective / scope / constraint の検証', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const created = await setGoal(fixture.dataDir, {
@@ -888,7 +890,7 @@ test('hoot store: goal key / objective / scope / constraint の検証', async ()
     assert.deepEqual(created.goal.constraints, ['merge は人間の承認後だけ'])
     assert.equal(created.goal.objective, '更新後の objective')
 
-    const invalidGoals: HootGoalInput[] = [
+    const invalidGoals: LoopGoalInput[] = [
       { key: 'Bad_Key', objective: 'o' },
       { key: '-lead', objective: 'o' },
       { key: 'a'.repeat(65), objective: 'o' },
@@ -908,11 +910,11 @@ test('hoot store: goal key / objective / scope / constraint の検証', async ()
     for (const input of invalidGoals) {
       await assert.rejects(() => {
         return setGoal(fixture.dataDir, input, { replace: true })
-      }, /hoot_goal_invalid/)
+      }, /loop_goal_invalid/)
     }
 
     // 誤り後も state は変わらない（書き込み前に止まる）
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       state.goals.map((goal) => {
         return goal.key
@@ -927,14 +929,14 @@ test('hoot store: goal key / objective / scope / constraint の検証', async ()
 
     await assert.rejects(() => {
       return setGoal(fixture.dataDir, { key: 'goal-over-limit', objective: 'o' })
-    }, /hoot_goal_limit/)
+    }, /loop_goal_limit/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: setGoal は settings.goalReviewDays で reviewAt を入れ、更新では保持し none / 日付 / ISO を受け取る', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: setGoal は settings.goalReviewDays で reviewAt を入れ、更新では保持し none / 日付 / ISO を受け取る', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await updateSettings(fixture.dataDir, { goalReviewDays: 7 })
@@ -990,10 +992,10 @@ test('hoot store: setGoal は settings.goalReviewDays で reviewAt を入れ、�
 
     await assert.rejects(() => {
       return setGoal(fixture.dataDir, { key: 'review-bad', objective: 'o', reviewAt: 'not-a-date' })
-    }, /hoot_goal_invalid/)
+    }, /loop_goal_invalid/)
 
     // 不正な reviewAt の更新では既存 goal の期限がそのまま残る
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(
       state.goals.find((goal) => goal.key === 'review-default')?.reviewAt,
       added.goal.reviewAt,
@@ -1009,8 +1011,8 @@ test('hoot store: setGoal は settings.goalReviewDays で reviewAt を入れ、�
   }
 })
 
-test('hoot store: settings.goalReviewDays=0 は 新しい goal を無期限にする', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: settings.goalReviewDays=0 は 新しい goal を無期限にする', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const settings = await updateSettings(fixture.dataDir, { goalReviewDays: 0 })
@@ -1019,7 +1021,7 @@ test('hoot store: settings.goalReviewDays=0 は 新しい goal を無期限に�
     const added = await setGoal(fixture.dataDir, { key: 'review-zero', objective: 'o' })
     assert.equal(added.goal.reviewAt, null)
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(
       state.goals.find((goal) => {
         return goal.key === 'review-zero'
@@ -1031,11 +1033,11 @@ test('hoot store: settings.goalReviewDays=0 は 新しい goal を無期限に�
   }
 })
 
-test('hoot store: pauseExpiredGoals は reviewAt を過ぎた active goal だけ paused にして変更分を返す', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: pauseExpiredGoals は reviewAt を過ぎた active goal だけ paused にして変更分を返す', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       goals: [
         goalFixture('expired-goal', { reviewAt: '2026-11-19T08:00:00.000Z' }),
@@ -1065,7 +1067,7 @@ test('hoot store: pauseExpiredGoals は reviewAt を過ぎた active goal だけ
     )
     assert.equal(paused[0]?.reviewAt, '2026-11-19T08:00:00.000Z')
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       state.goals.map((goal) => {
         return `${goal.key}=${goal.status}`
@@ -1088,8 +1090,8 @@ test('hoot store: pauseExpiredGoals は reviewAt を過ぎた active goal だけ
   }
 })
 
-test('hoot store: upsertProposal は同じ key の open を更新し、open 上限と evidence 件数で抑止する', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: upsertProposal は同じ key の open を更新し、open 上限と evidence 件数で抑止する', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' })
@@ -1098,7 +1100,7 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
       decision: 'request_human',
       goalKeys: ['araya-quality', 'araya-quality'],
       reason: '最初の理由',
-      occurrenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-19T08:00:00.000Z',
       nowMs: Date.parse('2026-11-19T08:00:00.000Z'),
     })
     assert.equal(created.created, true)
@@ -1118,7 +1120,7 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
       decision: 'request_human',
       goalKeys: ['araya-quality'],
       reason: 'x'.repeat(400),
-      occurrenceKey: 'hoot:2026-11-19T09:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-19T09:00:00.000Z',
       nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
     })
     assert.equal(merged.created, false)
@@ -1128,11 +1130,11 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
     assert.equal(merged.proposal?.reminders, 0)
     assert.equal(merged.proposal?.reason, 'x'.repeat(300))
     assert.deepEqual(merged.proposal?.evidenceOccurrenceKeys, [
-      'hoot:2026-11-19T08:00:00.000Z',
-      'hoot:2026-11-19T09:00:00.000Z',
+      'loop:2026-11-19T08:00:00.000Z',
+      'loop:2026-11-19T09:00:00.000Z',
     ])
 
-    let state = await readHootState(fixture.dataDir)
+    let state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, 1)
 
     // evidence の occurrence key は新しいものを MAX_PROPOSAL_EVIDENCE_KEYS 件だけ保つ
@@ -1142,19 +1144,19 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
         decision: 'request_human',
         goalKeys: ['araya-quality'],
         reason: '同じ状況',
-        occurrenceKey: `hoot:${index}`,
+        occurrenceKey: `loop:${index}`,
         nowMs: Date.parse('2026-11-19T09:30:00.000Z'),
       })
     }
 
-    state = await readHootState(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
     const evidence = state.proposals[0]?.evidenceOccurrenceKeys ?? []
     assert.equal(evidence.length, MAX_PROPOSAL_EVIDENCE_KEYS)
-    assert.equal(evidence[0], 'hoot:5')
-    assert.equal(evidence.at(-1), 'hoot:14')
+    assert.equal(evidence[0], 'loop:5')
+    assert.equal(evidence.at(-1), 'loop:14')
 
     // open が MAX_OPEN_PROPOSALS 以上では新しい proposal を作らない（既存の open 更新は続く）
-    const openBefore = (await readHootState(fixture.dataDir)).proposals.filter((proposal) => {
+    const openBefore = (await readLoopState(fixture.dataDir)).proposals.filter((proposal) => {
       return proposal.status === 'open'
     }).length
     const room = MAX_OPEN_PROPOSALS - openBefore
@@ -1166,14 +1168,14 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
         decision: 'dispatch',
         goalKeys: [`goal-${index}`],
         reason: 'r',
-        occurrenceKey: `hoot:other-${index}`,
+        occurrenceKey: `loop:other-${index}`,
         nowMs: Date.parse('2026-11-19T10:00:00.000Z'),
       })
       assert.equal(result.created, index < room)
       assert.equal(result.proposal === null, index >= room)
     }
 
-    state = await readHootState(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
     const openCount = state.proposals.filter((proposal) => {
       return proposal.status === 'open'
     }).length
@@ -1184,7 +1186,7 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
       decision: 'request_human',
       goalKeys: ['araya-quality'],
       reason: '上限後も更新される',
-      occurrenceKey: 'hoot:late',
+      occurrenceKey: 'loop:late',
       nowMs: Date.parse('2026-11-19T10:30:00.000Z'),
     })
     assert.equal(stillUpdated.created, false)
@@ -1199,7 +1201,7 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
       decision: 'investigate',
       goalKeys: ['goal-x'],
       reason: 'old',
-      occurrenceKey: 'hoot:old',
+      occurrenceKey: 'loop:old',
       nowMs: Date.parse('2026-11-19T11:10:00.000Z'),
     })
     assert.equal(opened.created, true)
@@ -1211,7 +1213,7 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
       decision: 'investigate',
       goalKeys: ['goal-x'],
       reason: 'new',
-      occurrenceKey: 'hoot:new',
+      occurrenceKey: 'loop:new',
       nowMs: Date.parse('2026-11-19T11:30:00.000Z'),
     })
     assert.equal(reopened.created, true)
@@ -1219,7 +1221,7 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
     assert.equal(reopened.proposal?.reminders, 0)
     assert.equal(reopened.proposal?.createdAt, '2026-11-19T11:30:00.000Z')
 
-    const finalState = await readHootState(fixture.dataDir)
+    const finalState = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       finalState.proposals
         .filter((proposal) => {
@@ -1235,8 +1237,8 @@ test('hoot store: upsertProposal は同じ key の open を更新し、open 上�
   }
 })
 
-test('hoot store: proposal key は decision と goal keys だけから決まる（順序・重複を正規化し fingerprint を含まない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: proposal key は decision と goal keys だけから決まる（順序・重複を正規化し fingerprint を含まない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const keyAb = proposalKeyOf({ goalKeys: ['goal-b', 'goal-a'], decision: 'request_human' })
@@ -1261,7 +1263,7 @@ test('hoot store: proposal key は decision と goal keys だけから決まる�
       decision: 'request_human',
       goalKeys: ['goal-b', 'goal-a'],
       reason: '初回の理由',
-      occurrenceKey: 'hoot:2026-11-19T06:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-19T06:00:00.000Z',
       nowMs: Date.parse('2026-11-19T06:00:00.000Z'),
     })
     const second = await upsertProposal(fixture.dataDir, {
@@ -1269,7 +1271,7 @@ test('hoot store: proposal key は decision と goal keys だけから決まる�
       decision: 'request_human',
       goalKeys: ['goal-a', 'goal-b', 'goal-a'],
       reason: '更新後の理由',
-      occurrenceKey: 'hoot:2026-11-19T07:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-19T07:00:00.000Z',
       nowMs: Date.parse('2026-11-19T07:00:00.000Z'),
     })
 
@@ -1279,16 +1281,16 @@ test('hoot store: proposal key は decision と goal keys だけから決まる�
     assert.deepEqual(second.proposal?.goalKeys, ['goal-a', 'goal-b'])
     assert.equal(second.proposal?.reason, '更新後の理由')
     assert.deepEqual(second.proposal?.evidenceOccurrenceKeys, [
-      'hoot:2026-11-19T06:00:00.000Z',
-      'hoot:2026-11-19T07:00:00.000Z',
+      'loop:2026-11-19T06:00:00.000Z',
+      'loop:2026-11-19T07:00:00.000Z',
     ])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: upsertProposal は保持上限で closed を古い順に落とし open を残す', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: upsertProposal は保持上限で closed を古い順に落とし open を残す', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const proposals = Array.from({ length: MAX_PROPOSALS_KEPT }, (unused, index) => {
@@ -1296,7 +1298,7 @@ test('hoot store: upsertProposal は保持上限で closed を古い順に落と
         status: index < MAX_PROPOSALS_KEPT - 3 ? 'resolved' : 'open',
       })
     })
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       goals: [goalFixture('araya-quality')],
       proposals,
@@ -1307,12 +1309,12 @@ test('hoot store: upsertProposal は保持上限で closed を古い順に落と
       decision: 'dispatch',
       goalKeys: ['araya-quality'],
       reason: 'new',
-      occurrenceKey: 'hoot:new',
+      occurrenceKey: 'loop:new',
       nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
     })
     assert.equal(added.created, true)
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, MAX_PROPOSALS_KEPT)
     // 先頭の closed（k000）が落ち、open と新しい open は残る
     assert.equal(
@@ -1342,11 +1344,11 @@ test('hoot store: upsertProposal は保持上限で closed を古い順に落と
   }
 })
 
-test('hoot store: takeProposalReminder は期限切れを closed にし、backoff で 1 件だけ取り出す', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: takeProposalReminder は期限切れを closed にし、backoff で 1 件だけ取り出す', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       proposals: [
         proposalFixture('p-backoff', { expiresAt: '2026-12-19T00:00:00.000Z' }),
@@ -1388,7 +1390,7 @@ test('hoot store: takeProposalReminder は期限切れを closed にし、backof
       }),
       null,
     )
-    let state = await readHootState(fixture.dataDir)
+    let state = await readLoopState(fixture.dataDir)
     assert.equal(
       state.proposals.find((proposal) => proposal.key === 'p-expired')?.status,
       'expired',
@@ -1426,7 +1428,7 @@ test('hoot store: takeProposalReminder は期限切れを closed にし、backof
       null,
     )
 
-    state = await readHootState(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       state.proposals.map((proposal) => {
         return `${proposal.key}=${proposal.status}/${proposal.reminders}`
@@ -1438,11 +1440,11 @@ test('hoot store: takeProposalReminder は期限切れを closed にし、backof
   }
 })
 
-test('hoot store: takeProposalReminder は maxProposalReminders=0 で送らない（期限切れの closed 更新は行う）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: takeProposalReminder は maxProposalReminders=0 で送らない（期限切れの closed 更新は行う）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       settings: { ...defaultSettings(), maxProposalReminders: 0 },
       proposals: [
@@ -1456,7 +1458,7 @@ test('hoot store: takeProposalReminder は maxProposalReminders=0 で送らな�
     })
     assert.equal(taken, null)
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals[0]?.status, 'expired')
     assert.equal(state.proposals[0]?.reminders, 0)
   } finally {
@@ -1464,11 +1466,11 @@ test('hoot store: takeProposalReminder は maxProposalReminders=0 で送らな�
   }
 })
 
-test('hoot store: resolveProposal は open を resolved にし、open が無い key は hoot_proposal_not_found', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: resolveProposal は open を resolved にし、open が無い key は loop_proposal_not_found', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       proposals: [
         proposalFixture('p-open', { reminders: 2, lastReminderAt: '2026-11-19T08:40:00.000Z' }),
@@ -1485,17 +1487,17 @@ test('hoot store: resolveProposal は open を resolved にし、open が無い 
     assert.equal(resolved.updatedAt, '2026-11-19T09:00:00.000Z')
     assert.equal(resolved.reason, '優先順位を決めてください')
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.find((proposal) => proposal.key === 'p-open')?.status, 'resolved')
 
     // 同じ key をもう resolve できない（open だけでは探す）
     await assert.rejects(() => {
       return resolveProposal(fixture.dataDir, 'p-open')
-    }, /hoot_proposal_not_found/)
+    }, /loop_proposal_not_found/)
 
     await assert.rejects(() => {
       return resolveProposal(fixture.dataDir, 'missing-key')
-    }, /hoot_proposal_not_found/)
+    }, /loop_proposal_not_found/)
 
     // 期限切れの open も resolve 対象にならない（takeProposalReminder で closed になる）
     await takeProposalReminder(fixture.dataDir, {
@@ -1504,33 +1506,33 @@ test('hoot store: resolveProposal は open を resolved にし、open が無い 
     })
     await assert.rejects(() => {
       return resolveProposal(fixture.dataDir, 'p-expiring')
-    }, /hoot_proposal_not_found/)
+    }, /loop_proposal_not_found/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: recordHootDigest は loop.lastDigestAt を書き UTC 日の key を返す', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: recordLoopDigest は loop.lastDigestAt を書き UTC 日の key を返す', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const nowMs = Date.parse('2026-11-19T21:05:00.000Z')
-    const day = await recordHootDigest(fixture.dataDir, nowMs)
+    const day = await recordLoopDigest(fixture.dataDir, nowMs)
     assert.equal(day, utcDayKey(nowMs))
     assert.equal(day, '2026-11-19')
 
-    let state = await readHootState(fixture.dataDir)
+    let state = await readLoopState(fixture.dataDir)
     assert.equal(state.loop.lastDigestAt, '2026-11-19T21:05:00.000Z')
 
     // 同じ UTC 日でも記録は更新される（1 日 1 回の抑止は tick 側の lastDigestAt 比較）
-    const sameDay = await recordHootDigest(fixture.dataDir, Date.parse('2026-11-19T22:00:00.000Z'))
+    const sameDay = await recordLoopDigest(fixture.dataDir, Date.parse('2026-11-19T22:00:00.000Z'))
     assert.equal(sameDay, '2026-11-19')
-    state = await readHootState(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
     assert.equal(state.loop.lastDigestAt, '2026-11-19T22:00:00.000Z')
 
-    const nextDay = await recordHootDigest(fixture.dataDir, Date.parse('2026-11-20T00:10:00.000Z'))
+    const nextDay = await recordLoopDigest(fixture.dataDir, Date.parse('2026-11-20T00:10:00.000Z'))
     assert.equal(nextDay, '2026-11-20')
-    state = await readHootState(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
     assert.equal(state.loop.lastDigestAt, '2026-11-20T00:10:00.000Z')
     // digest 記録は schedule・run・proposal を壊さない
     assert.equal(state.loop.lastOccurrenceAt, null)
@@ -1540,8 +1542,8 @@ test('hoot store: recordHootDigest は loop.lastDigestAt を書き UTC 日の ke
   }
 })
 
-test('hoot store: investigate proposal も inject request になる（人間の承認 / autoDispatch gate）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: investigate proposal も inject request になる（人間の承認 / autoDispatch gate）', async () => {
+  const fixture = await makeLoopFixture()
   const investigateKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'investigate' })
   const requestHumanKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'request_human' })
 
@@ -1560,24 +1562,24 @@ test('hoot store: investigate proposal も inject request になる（人間の�
         decision,
         goalKeys: ['quality'],
         reason: `${decision} の理由`,
-        occurrenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+        occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
         nowMs: Date.parse('2026-11-20T00:00:00.000Z'),
       })
     }
 
     // dry_run では investigate でも request を作らない
     await assert.rejects(() => {
-      return enqueueHootInject(fixture.dataDir, {
+      return enqueueLoopInject(fixture.dataDir, {
         proposalKey: investigateKey,
         authorizedBy: 'human',
         nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
       })
-    }, /hoot_mode_dry_run/)
+    }, /loop_mode_dry_run/)
 
     await updateSettings(fixture.dataDir, { mode: 'active' })
 
     // autoDispatch=false の限り mode=active でも自動では作らない
-    const auto = await enqueueHootInject(fixture.dataDir, {
+    const auto = await enqueueLoopInject(fixture.dataDir, {
       proposalKey: investigateKey,
       authorizedBy: 'mode_active',
       nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
@@ -1585,7 +1587,7 @@ test('hoot store: investigate proposal も inject request になる（人間の�
     assert.equal(auto.request, null)
     assert.equal(auto.skipped, 'auto_dispatch_off')
 
-    const enqueued = await enqueueHootInject(fixture.dataDir, {
+    const enqueued = await enqueueLoopInject(fixture.dataDir, {
       proposalKey: investigateKey,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
@@ -1595,19 +1597,19 @@ test('hoot store: investigate proposal も inject request になる（人間の�
     assert.equal(enqueued.request?.authorizedBy, 'human')
 
     await assert.rejects(() => {
-      return enqueueHootInject(fixture.dataDir, {
+      return enqueueLoopInject(fixture.dataDir, {
         proposalKey: requestHumanKey,
         authorizedBy: 'human',
         nowMs: Date.parse('2026-11-20T02:30:00.000Z'),
       })
-    }, /hoot_inject_not_injectable/)
+    }, /loop_inject_not_injectable/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: inject request は mode gate・cooldown・daily limit・pending 重複で作り、take / finish で status を進める', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: inject request は mode gate・cooldown・daily limit・pending 重複で作り、take / finish で status を進める', async () => {
+  const fixture = await makeLoopFixture()
   const proposalKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'dispatch' })
   const otherKey = proposalKeyOf({ goalKeys: ['docs'], decision: 'dispatch' })
   const requestHumanKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'request_human' })
@@ -1634,24 +1636,24 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
         decision,
         goalKeys: decision === 'dispatch' && key === otherKey ? ['docs'] : ['quality'],
         reason: `${decision} の理由`,
-        occurrenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+        occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
         nowMs: Date.parse('2026-11-20T00:00:00.000Z'),
       })
     }
 
     // dry_run では request さえ作らない（mode=active のときだけ inject を考える）
     await assert.rejects(() => {
-      return enqueueHootInject(fixture.dataDir, {
+      return enqueueLoopInject(fixture.dataDir, {
         proposalKey,
         authorizedBy: 'human',
         nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
       })
-    }, /hoot_mode_dry_run/)
+    }, /loop_mode_dry_run/)
 
     await updateSettings(fixture.dataDir, { mode: 'active' })
 
     // autoDispatch=false の限り mode=active でも request は作らない
-    const auto = await enqueueHootInject(fixture.dataDir, {
+    const auto = await enqueueLoopInject(fixture.dataDir, {
       proposalKey,
       authorizedBy: 'mode_active',
       nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
@@ -1659,7 +1661,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(auto.request, null)
     assert.equal(auto.skipped, 'auto_dispatch_off')
 
-    const enqueued = await enqueueHootInject(fixture.dataDir, {
+    const enqueued = await enqueueLoopInject(fixture.dataDir, {
       proposalKey,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
@@ -1675,7 +1677,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(request?.requestId, request?.key)
 
     // 同じ proposal に pending の間は重ねて作らない
-    const again = await enqueueHootInject(fixture.dataDir, {
+    const again = await enqueueLoopInject(fixture.dataDir, {
       proposalKey,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T01:10:00.000Z'),
@@ -1684,21 +1686,21 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(again.skipped, 'already_pending')
 
     await assert.rejects(() => {
-      return enqueueHootInject(fixture.dataDir, {
-        proposalKey: 'hoot-prop-missing',
+      return enqueueLoopInject(fixture.dataDir, {
+        proposalKey: 'loop-prop-missing',
         authorizedBy: 'human',
         nowMs: Date.parse('2026-11-20T01:20:00.000Z'),
       })
-    }, /hoot_proposal_not_found/)
+    }, /loop_proposal_not_found/)
 
     // inject してよい decision は dispatch / investigate（request_human は人間への依頼なので提案のまま）
     await assert.rejects(() => {
-      return enqueueHootInject(fixture.dataDir, {
+      return enqueueLoopInject(fixture.dataDir, {
         proposalKey: requestHumanKey,
         authorizedBy: 'human',
         nowMs: Date.parse('2026-11-20T01:20:00.000Z'),
       })
-    }, /hoot_inject_not_injectable/)
+    }, /loop_inject_not_injectable/)
 
     // take は attempts を 1 増やす。requestId は attempt を含まないので、再試行でも同じ dedupe key
     // （Pi durable が同じ dispatch を 2 度走らせない）
@@ -1709,7 +1711,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(taken?.requestId, request?.requestId)
 
     // 失敗はまだ上限（2 attempt）に達していないので pending に戻す
-    const failedOnce = await finishHootInject(fixture.dataDir, request?.key ?? '', {
+    const failedOnce = await finishLoopInject(fixture.dataDir, request?.key ?? '', {
       ok: false,
       nowMs: Date.parse('2026-11-20T02:11:00.000Z'),
       error: 'gateway closed',
@@ -1728,7 +1730,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(takenAgain?.requestId, request?.key)
 
     // 上限に達した失敗は failed。failed は next poll で選ばれない
-    const failedTwice = await finishHootInject(fixture.dataDir, request?.key ?? '', {
+    const failedTwice = await finishLoopInject(fixture.dataDir, request?.key ?? '', {
       ok: false,
       nowMs: Date.parse('2026-11-20T02:13:00.000Z'),
       error: 'session stopped',
@@ -1743,7 +1745,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
 
     // cooldown（120 分に伸ばした）は同じ proposal への新しい request も抑える
     await updateSettings(fixture.dataDir, { injectCooldownMinutes: 120 })
-    const cooling = await enqueueHootInject(fixture.dataDir, {
+    const cooling = await enqueueLoopInject(fixture.dataDir, {
       proposalKey,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T02:20:00.000Z'),
@@ -1752,7 +1754,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(cooling.skipped, 'cooldown')
 
     // cooldown を過ぎると key の index が上がる（pending かどうかは無関係に 1 案件 1 key）
-    const later = await enqueueHootInject(fixture.dataDir, {
+    const later = await enqueueLoopInject(fixture.dataDir, {
       proposalKey,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T05:00:00.000Z'),
@@ -1767,7 +1769,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
       Date.parse('2026-11-20T05:01:00.000Z'),
     )
     assert.equal(injectedTaken?.key, later.request?.key)
-    const injected = await finishHootInject(fixture.dataDir, later.request?.key ?? '', {
+    const injected = await finishLoopInject(fixture.dataDir, later.request?.key ?? '', {
       ok: true,
       nowMs: Date.parse('2026-11-20T05:01:30.000Z'),
     })
@@ -1777,7 +1779,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     // delivery が届いた proposal は open に戻さない（再提醒と「未完了 pending」を止める）
     assert.equal(injected.proposalResolved, true)
 
-    const injectedState = await readHootState(fixture.dataDir)
+    const injectedState = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       injectedState.proposals
         .filter((entry) => {
@@ -1791,7 +1793,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
 
     // daily limit は人間の承認も数える（cooldown を切って別の proposal で試す）
     await updateSettings(fixture.dataDir, { injectCooldownMinutes: 0 })
-    const overLimit = await enqueueHootInject(fixture.dataDir, {
+    const overLimit = await enqueueLoopInject(fixture.dataDir, {
       proposalKey: otherKey,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T05:30:00.000Z'),
@@ -1799,7 +1801,7 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(overLimit.request, null)
     assert.equal(overLimit.skipped, 'daily_limit')
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.injectRequests.length, 2)
     assert.deepEqual(
       state.injectRequests.map((entry) => {
@@ -1815,8 +1817,8 @@ test('hoot store: inject request は mode gate・cooldown・daily limit・pendin
   }
 })
 
-test('hoot store: inject request は直近保持で prune しても pending を落とさない', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: inject request は直近保持で prune しても pending を落とさない', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await updateSettings(fixture.dataDir, {
@@ -1826,13 +1828,13 @@ test('hoot store: inject request は直近保持で prune しても pending を�
     })
 
     // 満杯の injected 記録を直接書いてから新しい pending を足す
-    const old: HootInjectRequest[] = []
+    const old: LoopInjectRequest[] = []
 
     for (let index = 0; index < MAX_INJECTS_KEPT; index += 1) {
       old.push({
-        key: `hoot-inject:old:${index}`,
-        requestId: `hoot-inject:old:${index}`,
-        proposalKey: `hoot-prop-old:${index}`,
+        key: `loop-inject:old:${index}`,
+        requestId: `loop-inject:old:${index}`,
+        proposalKey: `loop-prop-old:${index}`,
         decision: 'dispatch',
         goalKeys: ['quality'],
         authorizedBy: 'human',
@@ -1848,7 +1850,7 @@ test('hoot store: inject request は直近保持で prune しても pending を�
       })
     }
 
-    await updateHootState(fixture.dataDir, (state) => {
+    await updateLoopState(fixture.dataDir, (state) => {
       state.injectRequests = old
 
       return state.injectRequests
@@ -1856,35 +1858,35 @@ test('hoot store: inject request は直近保持で prune しても pending を�
 
     await setGoal(fixture.dataDir, { key: 'quality', objective: 'quality の objective' })
     await upsertProposal(fixture.dataDir, {
-      key: 'hoot-prop-new',
+      key: 'loop-prop-new',
       decision: 'dispatch',
       goalKeys: ['quality'],
       reason: '新しい dispatch',
-      occurrenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
       nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
     })
 
-    const enqueued = await enqueueHootInject(fixture.dataDir, {
-      proposalKey: 'hoot-prop-new',
+    const enqueued = await enqueueLoopInject(fixture.dataDir, {
+      proposalKey: 'loop-prop-new',
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
     })
     assert.notEqual(enqueued.request, null)
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.injectRequests.length, MAX_INJECTS_KEPT)
     assert.equal(state.injectRequests.at(-1)?.key, enqueued.request?.key)
     // 古い pending はないので先頭（一番古い injected）から落とす
-    assert.equal(state.injectRequests[0]?.key, 'hoot-inject:old:1')
+    assert.equal(state.injectRequests[0]?.key, 'loop-inject:old:1')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: version 2 の state file は読み取り時に v3 へ寄す（read ごとに reviewAt などの値を動かさない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: version 2 の state file は読み取り時に v3 へ寄す（read ごとに reviewAt などの値を動かさない）', async () => {
+  const fixture = await makeLoopFixture()
   const v2State = {
-    version: HOOT_STATE_VERSION_INJECT,
+    version: LOOP_STATE_VERSION_INJECT,
     settings: {
       enabled: true,
       mode: 'dry_run',
@@ -1927,11 +1929,11 @@ test('hoot store: version 2 の state file は読み取り時に v3 へ寄す（
   }
 
   try {
-    await fs.mkdir(path.join(fixture.dataDir, 'hoot'), { recursive: true })
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v2State), 'utf8')
+    await fs.mkdir(path.join(fixture.dataDir, 'loop'), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v2State), 'utf8')
 
-    const first = await readHootState(fixture.dataDir)
-    assert.equal(first.version, HOOT_STATE_VERSION)
+    const first = await readLoopState(fixture.dataDir)
+    assert.equal(first.version, LOOP_STATE_VERSION)
     assert.deepEqual(first.injectRequests, [])
     assert.equal(first.settings.autoDispatch, false)
     assert.equal(first.settings.maxInjectsPerDay, DEFAULT_MAX_INJECTS_PER_DAY)
@@ -1940,35 +1942,35 @@ test('hoot store: version 2 の state file は読み取り時に v3 へ寄す（
     assert.equal(first.loop.conversationRuns, 3)
 
     // 読み取りでは file を書き換えない（version を上げた file を作り直さない）
-    const raw = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8')) as {
+    const raw = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
       version: number
     }
-    assert.equal(raw.version, HOOT_STATE_VERSION_INJECT)
+    assert.equal(raw.version, LOOP_STATE_VERSION_INJECT)
 
     // 再読込みでも値が動かない（read ごとに deadline を作り直さない）
-    const second = await readHootState(fixture.dataDir)
+    const second = await readLoopState(fixture.dataDir)
     assert.deepEqual(second, first)
 
     // 次の update で v3 として保存される
     await resetSchedule(fixture.dataDir)
-    const saved = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8')) as {
+    const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
       version: number
       settings: Record<string, unknown>
     }
-    assert.equal(saved.version, HOOT_STATE_VERSION)
+    assert.equal(saved.version, LOOP_STATE_VERSION)
     assert.equal(saved.settings.autoDispatch, false)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: version 3 の state file は migration で conversationRead と conversationReads を得る', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: version 3 の state file は migration で conversationRead と conversationReads を得る', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     // 旧 process が書いた version 3（conversationRead も conversationReads も無い）をそのまま置く
     const legacyRun = {
-      occurrenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-19T08:00:00.000Z',
       plannedAt: '2026-11-19T08:00:00.000Z',
       decidedAt: '2026-11-19T08:00:01.000Z',
       source: 'model',
@@ -2016,11 +2018,11 @@ test('hoot store: version 3 の state file は migration で conversationRead �
         lastDigestAt: null,
       },
     }
-    await fs.mkdir(path.join(fixture.dataDir, 'hoot'), { recursive: true })
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
+    await fs.mkdir(path.join(fixture.dataDir, 'loop'), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
 
-    const state = await readHootState(fixture.dataDir)
-    assert.equal(state.version, HOOT_STATE_VERSION)
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.version, LOOP_STATE_VERSION)
     // 新しい permission は既定で off。旧 file の enabled / mode はそのまま保つ
     assert.equal(state.settings.conversationRead, false)
     assert.equal(state.settings.enabled, true)
@@ -2030,7 +2032,7 @@ test('hoot store: version 3 の state file は migration で conversationRead �
     assert.equal(state.loop.conversationId, 9)
 
     // 読み取りだけでは file を書き換えない（古い process と混ぜても壊さない）
-    const before = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8')) as {
+    const before = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
       version: number
     }
     assert.equal(before.version, 3)
@@ -2038,13 +2040,13 @@ test('hoot store: version 3 の state file は migration で conversationRead �
     // 人間が tool を有効化する update で version 4 として保存される
     const updated = await updateSettings(fixture.dataDir, { conversationRead: true })
     assert.equal(updated.conversationRead, true)
-    const after = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8')) as {
+    const after = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
       version: number
       runs: { conversationReads?: { calls: number } }[]
     }
-    assert.equal(after.version, HOOT_STATE_VERSION)
+    assert.equal(after.version, LOOP_STATE_VERSION)
     assert.equal(after.runs[0]?.conversationReads?.calls, 0)
-    assert.equal((await readHootState(fixture.dataDir)).settings.conversationRead, true)
+    assert.equal((await readLoopState(fixture.dataDir)).settings.conversationRead, true)
 
     // 無効化も元に戻せる
     const disabled = await updateSettings(fixture.dataDir, { conversationRead: false })
@@ -2054,22 +2056,22 @@ test('hoot store: version 3 の state file は migration で conversationRead �
   }
 })
 
-test('hoot store: conversationRead settings の validation と per-run の read 記録', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: conversationRead settings の validation と per-run の read 記録', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.settings.conversationRead, false)
 
     await assert.rejects(async () => {
       return await updateSettings(fixture.dataDir, {
         conversationRead: 'yes' as unknown as boolean,
       })
-    }, /hoot_settings_invalid: conversationRead/u)
+    }, /loop_settings_invalid: conversationRead/u)
 
     // 判断 run の tool 使用実績は run ごとに記録し、次の run に引き継がない
-    await recordHootRun(fixture.dataDir, {
-      occurrenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+    await recordLoopRun(fixture.dataDir, {
+      occurrenceKey: 'loop:2026-11-19T08:00:00.000Z',
       plannedAt: '2026-11-19T08:00:00.000Z',
       decidedAt: '2026-11-19T08:00:01.000Z',
       source: 'model',
@@ -2083,8 +2085,8 @@ test('hoot store: conversationRead settings の validation と per-run の read 
       observationGaps: [],
       conversationReads: { calls: 3, entries: 12, chars: 4_200 },
     })
-    await recordHootRun(fixture.dataDir, {
-      occurrenceKey: 'hoot:2026-11-19T08:05:00.000Z',
+    await recordLoopRun(fixture.dataDir, {
+      occurrenceKey: 'loop:2026-11-19T08:05:00.000Z',
       plannedAt: '2026-11-19T08:05:00.000Z',
       decidedAt: '2026-11-19T08:05:01.000Z',
       source: 'model',
@@ -2099,15 +2101,15 @@ test('hoot store: conversationRead settings の validation と per-run の read 
       conversationReads: { calls: 0, entries: 0, chars: 0 },
     })
 
-    const after = await readHootState(fixture.dataDir)
+    const after = await readLoopState(fixture.dataDir)
     assert.deepEqual(after.runs[0]?.conversationReads, { calls: 3, entries: 12, chars: 4_200 })
     assert.deepEqual(after.runs[1]?.conversationReads, { calls: 0, entries: 0, chars: 0 })
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
-test('hoot store: inject の delivery で open proposal を resolved にし、人間の再 dispatch は同じ key を open にやり直す', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: inject の delivery で open proposal を resolved にし、人間の再 dispatch は同じ key を open にやり直す', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await updateSettings(fixture.dataDir, {
@@ -2122,24 +2124,24 @@ test('hoot store: inject の delivery で open proposal を resolved にし、�
       decision: 'investigate',
       goalKeys: ['quality'],
       reason: 'open issue の再現条件を読む',
-      occurrenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
       nowMs: Date.parse('2026-11-20T00:00:00.000Z'),
     })
 
-    const enqueued = await enqueueHootInject(fixture.dataDir, {
+    const enqueued = await enqueueLoopInject(fixture.dataDir, {
       proposalKey: key,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T00:10:00.000Z'),
     })
     assert.equal(enqueued.skipped, null)
 
-    const settled = await finishHootInject(fixture.dataDir, enqueued.request?.key ?? '', {
+    const settled = await finishLoopInject(fixture.dataDir, enqueued.request?.key ?? '', {
       ok: true,
       nowMs: Date.parse('2026-11-20T00:11:00.000Z'),
     })
     assert.equal(settled.proposalResolved, true)
 
-    const delivered = await readHootState(fixture.dataDir)
+    const delivered = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       delivered.proposals.map((entry) => {
         return `${entry.status}:${entry.reminders}`
@@ -2156,7 +2158,7 @@ test('hoot store: inject の delivery で open proposal を resolved にし、�
     )
 
     // 人間が同じ案件を承認し直すと open にやり直す（期限・提醒は新しいものになる）。key の index は上がる
-    const again = await enqueueHootInject(fixture.dataDir, {
+    const again = await enqueueLoopInject(fixture.dataDir, {
       proposalKey: key,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-21T01:00:00.000Z'),
@@ -2164,7 +2166,7 @@ test('hoot store: inject の delivery で open proposal を resolved にし、�
     assert.equal(again.skipped, null)
     assert.match(again.request?.key ?? '', /:2$/u)
 
-    const revived = await readHootState(fixture.dataDir)
+    const revived = await readLoopState(fixture.dataDir)
     const sameKey = revived.proposals.filter((entry) => {
       return entry.key === key
     })
@@ -2179,8 +2181,8 @@ test('hoot store: inject の delivery で open proposal を resolved にし、�
   }
 })
 
-test('hoot store: 同じ key に open と closed が並ぶとき dispatch は open を選び、expired だけなら誤りにする', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: 同じ key に open と closed が並ぶとき dispatch は open を選び、expired だけなら誤りにする', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await updateSettings(fixture.dataDir, {
@@ -2190,7 +2192,7 @@ test('hoot store: 同じ key に open と closed が並ぶとき dispatch は op
     })
 
     const key = proposalKeyOf({ goalKeys: ['quality'], decision: 'dispatch' })
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       settings: {
         ...defaultState().settings,
@@ -2211,14 +2213,14 @@ test('hoot store: 同じ key に open と closed が並ぶとき dispatch は op
       ],
     })
 
-    const enqueued = await enqueueHootInject(fixture.dataDir, {
+    const enqueued = await enqueueLoopInject(fixture.dataDir, {
       proposalKey: key,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T02:10:00.000Z'),
     })
     assert.equal(enqueued.skipped, null)
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       state.proposals.map((entry) => {
         return entry.status
@@ -2227,7 +2229,7 @@ test('hoot store: 同じ key に open と closed が並ぶとき dispatch は op
     )
 
     // expired だけの key は承認できない（open に戻さない）
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...state,
       proposals: [
         proposalFixture(key, { decision: 'dispatch', goalKeys: ['quality'], status: 'expired' }),
@@ -2236,19 +2238,19 @@ test('hoot store: 同じ key に open と closed が並ぶとき dispatch は op
     })
 
     await assert.rejects(() => {
-      return enqueueHootInject(fixture.dataDir, {
+      return enqueueLoopInject(fixture.dataDir, {
         proposalKey: key,
         authorizedBy: 'human',
         nowMs: Date.parse('2026-11-20T03:00:00.000Z'),
       })
-    }, /hoot_proposal_not_found.*status: expired/u)
+    }, /loop_proposal_not_found.*status: expired/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: pending inject が入った open proposal は再提醒を抑止し、inject が failed で戻る', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: pending inject が入った open proposal は再提醒を抑止し、inject が failed で戻る', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await updateSettings(fixture.dataDir, {
@@ -2264,11 +2266,11 @@ test('hoot store: pending inject が入った open proposal は再提醒を抑�
       decision: 'investigate',
       goalKeys: ['quality'],
       reason: 'read-only で再現条件を確認する',
-      occurrenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+      occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
       nowMs: Date.parse('2026-11-20T00:00:00.000Z'),
     })
 
-    const enqueued = await enqueueHootInject(fixture.dataDir, {
+    const enqueued = await enqueueLoopInject(fixture.dataDir, {
       proposalKey: key,
       authorizedBy: 'human',
       nowMs: Date.parse('2026-11-20T00:10:00.000Z'),
@@ -2285,7 +2287,7 @@ test('hoot store: pending inject が入った open proposal は再提醒を抑�
     )
 
     // attempts 上限（2 回）まで失敗させて failed にする（pending inject が無くなるまで抑止が続く）
-    let failed = await finishHootInject(
+    let failed = await finishLoopInject(
       fixture.dataDir,
       (await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T10:10:00.000Z')))?.key ?? '',
       {
@@ -2304,7 +2306,7 @@ test('hoot store: pending inject が入った open proposal は再提醒を抑�
       null,
     )
 
-    failed = await finishHootInject(
+    failed = await finishLoopInject(
       fixture.dataDir,
       (await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T10:20:00.000Z')))?.key ?? '',
       {
@@ -2335,9 +2337,9 @@ const EVIDENCE_REPO = 'koh110/araya'
 
 function evidenceInjectFixture(
   index: number,
-  overrides: Partial<HootInjectRequest> = {},
-): HootInjectRequest {
-  const key = `hoot-inject:evidence-proposal:${index}`
+  overrides: Partial<LoopInjectRequest> = {},
+): LoopInjectRequest {
+  const key = `loop-inject:evidence-proposal:${index}`
 
   return {
     key,
@@ -2364,7 +2366,7 @@ function evidenceSnapshotFixture(
   overrides: { issueNumbers?: string[]; prNumbers?: string[]; fingerprint?: string | null } = {},
 ) {
   return {
-    occurrenceKey: `hoot:${at}`,
+    occurrenceKey: `loop:${at}`,
     observedAt: at,
     repos: [
       {
@@ -2384,12 +2386,12 @@ function evidenceSnapshotFixture(
 async function writeEvidenceState(
   dataDir: string,
   input: {
-    goals?: HootGoal[]
-    observations?: HootObservationSnapshot[]
-    injectRequests?: HootInjectRequest[]
+    goals?: LoopGoal[]
+    observations?: LoopObservationSnapshot[]
+    injectRequests?: LoopInjectRequest[]
   },
 ) {
-  await updateHootState(dataDir, (state) => {
+  await updateLoopState(dataDir, (state) => {
     state.goals = input.goals ?? [
       goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] }),
     ]
@@ -2398,17 +2400,17 @@ async function writeEvidenceState(
   })
 }
 
-test('hoot store evidence migration: version 4 の file は observations と deliveredEvidenceKey を埋めて現在の version まで寄せる', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence migration: version 4 の file は observations と deliveredEvidenceKey を埋めて現在の version まで寄せる', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    assert.ok(HOOT_STATE_VERSION > HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
+    assert.ok(LOOP_STATE_VERSION > LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
 
     // v4 の file（observation snapshot も evidence key も無い）を raw で書く
     const v4 = JSON.parse(
       JSON.stringify({
         ...defaultState(),
-        version: HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
         goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
         injectRequests: [
           evidenceInjectFixture(1, { status: 'injected', injectedAt: '2026-11-20T09:30:00.000Z' }),
@@ -2426,11 +2428,11 @@ test('hoot store evidence migration: version 4 の file は observations と del
       delete request.patrolGoalKey
     }
 
-    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v4, null, 2), 'utf8')
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v4, null, 2), 'utf8')
 
-    const state = await readHootState(fixture.dataDir)
-    assert.equal(state.version, HOOT_STATE_VERSION)
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.version, LOOP_STATE_VERSION)
     // 無い field だけ empty / null で埋める。壊れた値を migration で勝手に直さない
     assert.deepEqual(state.loop.observations, [])
     assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, null)
@@ -2438,18 +2440,18 @@ test('hoot store evidence migration: version 4 の file は observations と del
     assert.equal(state.injectRequests[0]?.status, 'injected')
 
     // 読み取りだけでは file を書き換えない。次の update で現在の version で保存される
-    const beforeUpdate = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(beforeUpdate.version, HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
+    const beforeUpdate = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
+    assert.equal(beforeUpdate.version, LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
 
     await resetSchedule(fixture.dataDir)
-    const saved = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(saved.version, HOOT_STATE_VERSION)
+    const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
+    assert.equal(saved.version, LOOP_STATE_VERSION)
     // 読み取り時に埋めた observations が保存でも残る（無い file へ戻さない）
     assert.deepEqual(saved.loop.observations, [])
 
     // v3 は v4 を経由して v5（conversationRead と conversationReads が無い file でも読める）
     const v3 = JSON.parse(
-      JSON.stringify({ ...v4, version: HOOT_STATE_VERSION_PRE_CONVERSATION_READ }),
+      JSON.stringify({ ...v4, version: LOOP_STATE_VERSION_PRE_CONVERSATION_READ }),
     )
     delete v3.settings.conversationRead
 
@@ -2457,24 +2459,24 @@ test('hoot store evidence migration: version 4 の file は observations と del
       delete run.conversationReads
     }
 
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v3, null, 2), 'utf8')
-    const migratedV3 = await readHootState(fixture.dataDir)
-    assert.equal(migratedV3.version, HOOT_STATE_VERSION)
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v3, null, 2), 'utf8')
+    const migratedV3 = await readLoopState(fixture.dataDir)
+    assert.equal(migratedV3.version, LOOP_STATE_VERSION)
     assert.deepEqual(migratedV3.loop.observations, [])
     assert.equal(migratedV3.settings.conversationRead, defaultSettings().conversationRead)
     assert.equal(migratedV3.injectRequests[0]?.deliveredEvidenceKey, null)
     assert.equal(state.goals[0]?.lastPatrolAt, null)
 
     // v2 は inject を持たない version（injectRequests は empty のまま現在 version へ寄る）
-    const v2 = JSON.parse(JSON.stringify({ ...v4, version: HOOT_STATE_VERSION_INJECT }))
+    const v2 = JSON.parse(JSON.stringify({ ...v4, version: LOOP_STATE_VERSION_INJECT }))
     delete v2.settings.conversationRead
     v2.injectRequests = []
     delete v2.settings.autoDispatch
     delete v2.settings.maxInjectsPerDay
     delete v2.settings.injectCooldownMinutes
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v2, null, 2), 'utf8')
-    const migratedV2 = await readHootState(fixture.dataDir)
-    assert.equal(migratedV2.version, HOOT_STATE_VERSION)
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v2, null, 2), 'utf8')
+    const migratedV2 = await readLoopState(fixture.dataDir)
+    assert.equal(migratedV2.version, LOOP_STATE_VERSION)
     assert.deepEqual(migratedV2.loop.observations, [])
     assert.deepEqual(migratedV2.injectRequests, [])
   } finally {
@@ -2482,14 +2484,142 @@ test('hoot store evidence migration: version 4 の file は observations と del
   }
 })
 
-test('hoot store evidence migration: v4 file に observations が入っている case はそのまま v5 で読む（入っている値を捨てない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: version 7 の state file は occurrence key の hoot: prefix を loop: に寄せる（inject request の dedupe key は変えない）', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const hootOccurrence = 'hoot:2026-11-19T00:00:00.000Z'
+    const legacyInjectKey = 'hoot-inject:evidence-proposal:1'
+    // v7（HOOT 時代）の file。形は現行と同じで、occurrence key と inject key の prefix だけ古い
+    const v7 = JSON.parse(
+      JSON.stringify({
+        ...defaultState(),
+        version: LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
+        goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
+        runs: [
+          runFixture(hootOccurrence, '2026-11-19T00:00:05.000Z', {
+            plannedAt: '2026-11-19T00:00:00.000Z',
+          }),
+        ],
+        proposals: [
+          proposalFixture('evidence-proposal', {
+            decision: 'dispatch',
+            goalKeys: [EVIDENCE_GOAL_KEY],
+            evidenceOccurrenceKeys: [hootOccurrence],
+          }),
+        ],
+        injectRequests: [
+          evidenceInjectFixture(1, {
+            key: legacyInjectKey,
+            requestId: legacyInjectKey,
+            status: 'injected',
+            injectedAt: '2026-11-20T09:30:00.000Z',
+            deliveredEvidenceKey: hootOccurrence,
+          }),
+        ],
+      }),
+    )
+    v7.loop.observations = [
+      {
+        occurrenceKey: hootOccurrence,
+        observedAt: '2026-11-19T00:00:00.000Z',
+        repos: [],
+      },
+    ]
+
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v7, null, 2), 'utf8')
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.version, LOOP_STATE_VERSION)
+    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
+    assert.deepEqual(state.proposals[0]?.evidenceOccurrenceKeys, [
+      'loop:2026-11-19T00:00:00.000Z',
+    ])
+    assert.equal(state.loop.observations[0]?.occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
+    assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, 'loop:2026-11-19T00:00:00.000Z')
+    // inject request の dedupe key（hoot-inject:）は restart をまたぐ連続性のため書き換えない
+    assert.equal(state.injectRequests[0]?.key, legacyInjectKey)
+    assert.equal(state.injectRequests[0]?.requestId, legacyInjectKey)
+
+    // read では file を書き換えない。次の update で v8 として保存される
+    const beforeUpdate = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
+    assert.equal(beforeUpdate.version, LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX)
+
+    await resetSchedule(fixture.dataDir)
+    const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
+    assert.equal(saved.version, LOOP_STATE_VERSION)
+    assert.equal(saved.runs[0].occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
+    assert.equal(saved.injectRequests[0].key, legacyInjectKey)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 旧 hoot/ directory の state は loop/ へ一度だけ移行され、旧 file は残る（新 path が有れば何もしない）', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const hootOccurrence = 'hoot:2026-11-19T00:00:00.000Z'
+    // 旧 `hoot/` path に v7 の state を書く（loop/ はまだ無い）
+    await fs.mkdir(path.join(fixture.dataDir, 'hoot'), { recursive: true })
+    await fs.writeFile(
+      path.join(fixture.dataDir, 'hoot', 'state.json'),
+      JSON.stringify({
+        ...defaultState(),
+        version: LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
+        runs: [
+          runFixture(hootOccurrence, '2026-11-19T00:00:05.000Z', {
+            plannedAt: '2026-11-19T00:00:00.000Z',
+          }),
+        ],
+      }),
+      'utf8',
+    )
+
+    const migrated = await migrateLegacyLoopState(fixture.dataDir)
+    assert.equal(migrated, true)
+
+    // 新 path は v8 として書かれ、occurrence key は loop: に正規化される
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.version, LOOP_STATE_VERSION)
+    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
+    const savedRaw = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
+    assert.equal(savedRaw.version, LOOP_STATE_VERSION)
+    assert.equal(savedRaw.runs[0].occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
+
+    // 旧 file は rollback 用にそのまま残る
+    const legacyRaw = JSON.parse(
+      await fs.readFile(path.join(fixture.dataDir, 'hoot', 'state.json'), 'utf8'),
+    )
+    assert.equal(legacyRaw.version, LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX)
+    assert.equal(legacyRaw.runs[0].occurrenceKey, hootOccurrence)
+
+    // 冪等: 新 path が既に有れば何もしない
+    const second = await migrateLegacyLoopState(fixture.dataDir)
+    assert.equal(second, false)
+
+    // 旧 file も新 file も無い場合は何もしない
+    const emptyFixture = await makeLoopFixture()
+    try {
+      assert.equal(await migrateLegacyLoopState(emptyFixture.dataDir), false)
+      assert.equal(await fs.stat(path.join(emptyFixture.dataDir, 'loop', 'state.json')).then(() => true, () => false), false)
+    } finally {
+      await fs.rm(emptyFixture.root, { recursive: true, force: true })
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store evidence migration: v4 file に observations が入っている case はそのまま v5 で読む（入っている値を捨てない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const v4 = JSON.parse(
       JSON.stringify({
         ...defaultState(),
-        version: HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
         goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
       }),
     )
@@ -2498,32 +2628,32 @@ test('hoot store evidence migration: v4 file に observations が入っている
       evidenceSnapshotFixture('2026-11-20T08:00:00.000Z', { issueNumbers: ['10'] }),
     ]
 
-    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v4, null, 2), 'utf8')
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v4, null, 2), 'utf8')
 
-    const state = await readHootState(fixture.dataDir)
-    assert.equal(state.version, HOOT_STATE_VERSION)
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.version, LOOP_STATE_VERSION)
     assert.deepEqual(state.loop.observations, v4.loop.observations)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence migration: loop.observations が壊れている file は migration せず hoot_state_invalid', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence migration: loop.observations が壊れている file は migration せず loop_state_invalid', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const broken = JSON.parse(
       JSON.stringify({
         ...defaultState(),
-        version: HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
         goals: [goalFixture(EVIDENCE_GOAL_KEY)],
       }),
     )
     // snapshot の形が合わない（repo が owner/repo でない・number list が string でない）
     broken.loop.observations = [
       {
-        occurrenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+        occurrenceKey: 'loop:2026-11-20T09:00:00.000Z',
         observedAt: '2026-11-20T09:00:00.000Z',
         repos: [
           {
@@ -2539,61 +2669,61 @@ test('hoot store evidence migration: loop.observations が壊れている file �
       },
     ]
 
-    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(broken, null, 2), 'utf8')
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(broken, null, 2), 'utf8')
 
     await assert.rejects(async () => {
-      await readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      await readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
 
     // v5 の file で observations が array でない場合も同じ（壊れた state を黙って直さない）
     const brokenV5 = JSON.parse(JSON.stringify(broken))
-    brokenV5.version = HOOT_STATE_VERSION
+    brokenV5.version = LOOP_STATE_VERSION
     brokenV5.loop.observations = 'oops'
     await fs.writeFile(
-      hootStateFilePath(fixture.dataDir),
+      loopStateFilePath(fixture.dataDir),
       JSON.stringify(brokenV5, null, 2),
       'utf8',
     )
 
     await assert.rejects(async () => {
-      await readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      await readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
 
     // deliveredEvidenceKey が string か null 以外（number など）も同じ
     const brokenKey = JSON.parse(
       JSON.stringify({
         ...defaultState(),
-        version: HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
         injectRequests: [evidenceInjectFixture(1)],
       }),
     )
     delete brokenKey.loop.observations
     brokenKey.injectRequests[0].deliveredEvidenceKey = 123
     await fs.writeFile(
-      hootStateFilePath(fixture.dataDir),
+      loopStateFilePath(fixture.dataDir),
       JSON.stringify(brokenKey, null, 2),
       'utf8',
     )
 
     await assert.rejects(async () => {
-      await readHootState(fixture.dataDir)
-    }, /hoot_state_invalid/)
+      await readLoopState(fixture.dataDir)
+    }, /loop_state_invalid/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence validation rejects malformed bounded snapshot fields on v4 migration and v5 reads', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence validation rejects malformed bounded snapshot fields on v4 migration and v5 reads', async () => {
+  const fixture = await makeLoopFixture()
   const invalidSnapshotCases: {
     name: string
-    mutate: (snapshot: HootObservationSnapshot) => void
+    mutate: (snapshot: LoopObservationSnapshot) => void
   }[] = [
     {
       name: 'calendar-invalid occurrence key',
       mutate: (snapshot) => {
-        snapshot.occurrenceKey = 'hoot:2026-99-20T09:00:00.000Z'
+        snapshot.occurrenceKey = 'loop:2026-99-20T09:00:00.000Z'
       },
     },
     {
@@ -2641,9 +2771,9 @@ test('hoot store evidence validation rejects malformed bounded snapshot fields o
   ]
 
   try {
-    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
 
-    for (const version of [HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE, HOOT_STATE_VERSION]) {
+    for (const version of [LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE, LOOP_STATE_VERSION]) {
       for (const invalidCase of invalidSnapshotCases) {
         const rawState = JSON.parse(
           JSON.stringify({
@@ -2659,22 +2789,22 @@ test('hoot store evidence validation rejects malformed bounded snapshot fields o
         )
         invalidCase.mutate(rawState.loop.observations[0])
 
-        if (version === HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE) {
+        if (version === LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE) {
           delete rawState.injectRequests[0].deliveredEvidenceKey
         }
 
-        await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(rawState), 'utf8')
+        await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(rawState), 'utf8')
         await assert.rejects(
           () => {
-            return readHootState(fixture.dataDir)
+            return readLoopState(fixture.dataDir)
           },
-          /hoot_state_invalid/u,
+          /loop_state_invalid/u,
           `${version}: ${invalidCase.name}`,
         )
       }
 
       await fs.writeFile(
-        hootStateFilePath(fixture.dataDir),
+        loopStateFilePath(fixture.dataDir),
         JSON.stringify({
           ...defaultState(),
           version,
@@ -2684,7 +2814,7 @@ test('hoot store evidence validation rejects malformed bounded snapshot fields o
             evidenceInjectFixture(1, {
               status: 'injected',
               injectedAt: '2026-11-20T09:30:00.000Z',
-              deliveredEvidenceKey: 'hoot:2026-99-20T09:00:00.000Z',
+              deliveredEvidenceKey: 'loop:2026-99-20T09:00:00.000Z',
             }),
           ],
         }),
@@ -2692,9 +2822,9 @@ test('hoot store evidence validation rejects malformed bounded snapshot fields o
       )
       await assert.rejects(
         () => {
-          return readHootState(fixture.dataDir)
+          return readLoopState(fixture.dataDir)
         },
-        /hoot_state_invalid/u,
+        /loop_state_invalid/u,
         `${version}: calendar-invalid deliveredEvidenceKey`,
       )
     }
@@ -2703,8 +2833,8 @@ test('hoot store evidence validation rejects malformed bounded snapshot fields o
   }
 })
 
-test('hoot store evidence: delivery に成功した request だけ delivery 時点で届いていた観測 key を記録する', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: delivery に成功した request だけ delivery 時点で届いていた観測 key を記録する', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeEvidenceState(fixture.dataDir, {
@@ -2719,16 +2849,16 @@ test('hoot store evidence: delivery に成功した request だけ delivery 時�
       ],
     })
 
-    const delivered = await finishHootInject(fixture.dataDir, evidenceInjectFixture(1).key, {
+    const delivered = await finishLoopInject(fixture.dataDir, evidenceInjectFixture(1).key, {
       ok: true,
       nowMs: Date.parse('2026-11-20T10:05:00.000Z'),
     })
     assert.equal(delivered.request.status, 'injected')
     // delivery の時点で届いていた最新の snapshot（未来の snapshot は選ばない）
-    assert.equal(delivered.request.deliveredEvidenceKey, 'hoot:2026-11-20T10:00:00.000Z')
+    assert.equal(delivered.request.deliveredEvidenceKey, 'loop:2026-11-20T10:00:00.000Z')
 
     // 観測が届く前の delivery は null のまま（evidence 未取得）
-    const beforeObservation = await finishHootInject(
+    const beforeObservation = await finishLoopInject(
       fixture.dataDir,
       evidenceInjectFixture(2).key,
       {
@@ -2739,7 +2869,7 @@ test('hoot store evidence: delivery に成功した request だけ delivery 時�
     assert.equal(beforeObservation.request.deliveredEvidenceKey, null)
 
     // 失敗 delivery は evidence を記録しない（届いていない案件が evidence を持つように見せない）
-    const failed = await finishHootInject(fixture.dataDir, evidenceInjectFixture(3).key, {
+    const failed = await finishLoopInject(fixture.dataDir, evidenceInjectFixture(3).key, {
       ok: false,
       nowMs: Date.parse('2026-11-20T11:00:00.000Z'),
       error: 'gateway closed',
@@ -2747,15 +2877,15 @@ test('hoot store evidence: delivery に成功した request だけ delivery 時�
     assert.equal(failed.request.status, 'pending')
     assert.equal(failed.request.deliveredEvidenceKey, null)
 
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.injectRequests.length, 3)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence: delivery 前後の open list の変化を決定的に計算する（closed / merged は断定しない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: delivery 前後の open list の変化を決定的に計算する（closed / merged は断定しない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeEvidenceState(fixture.dataDir, {
@@ -2773,11 +2903,11 @@ test('hoot store evidence: delivery 前後の open list の変化を決定的に
         evidenceInjectFixture(1, {
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
       ],
     })
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
 
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-20T11:00:00.000Z'))
     assert.equal(evidence.length, 1)
@@ -2787,7 +2917,7 @@ test('hoot store evidence: delivery 前後の open list の変化を決定的に
     assert.notEqual(delivery, undefined)
     assert.equal(delivery?.injectKey, evidenceInjectFixture(1).key)
     assert.equal(delivery?.proposalKey, 'evidence-proposal')
-    assert.equal(delivery?.deliveredEvidenceKey, 'hoot:2026-11-20T09:00:00.000Z')
+    assert.equal(delivery?.deliveredEvidenceKey, 'loop:2026-11-20T09:00:00.000Z')
     assert.equal(delivery?.delta.length, 1)
     assert.deepEqual(delivery?.delta[0], {
       repo: EVIDENCE_REPO,
@@ -2795,8 +2925,8 @@ test('hoot store evidence: delivery 前後の open list の変化を決定的に
       closedPrs: [],
       openedIssues: [],
       openedPrs: ['33'],
-      beforeKey: 'hoot:2026-11-20T09:00:00.000Z',
-      afterKey: 'hoot:2026-11-20T10:00:00.000Z',
+      beforeKey: 'loop:2026-11-20T09:00:00.000Z',
+      afterKey: 'loop:2026-11-20T10:00:00.000Z',
     })
 
     // 同じ state なら何度呼んでも同じ（model を呼ばない pure function）
@@ -2812,12 +2942,12 @@ test('hoot store evidence: delivery 前後の open list の変化を決定的に
   }
 })
 
-test('hoot store evidence: fingerprint が無い partial snapshot は repo evidence の delta に使わない', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: fingerprint が無い partial snapshot は repo evidence の delta に使わない', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const before = evidenceSnapshotFixture('2026-11-20T09:00:00.000Z', { issueNumbers: ['10'] })
-    const partialAfter: HootObservationSnapshot = evidenceSnapshotFixture(
+    const partialAfter: LoopObservationSnapshot = evidenceSnapshotFixture(
       '2026-11-20T10:00:00.000Z',
     )
     partialAfter.repos[0]!.openIssues = null
@@ -2835,7 +2965,7 @@ test('hoot store evidence: fingerprint が無い partial snapshot は repo evide
 
     assert.deepEqual(
       goalEvidenceOf(
-        await readHootState(fixture.dataDir),
+        await readLoopState(fixture.dataDir),
         Date.parse('2026-11-20T11:00:00.000Z'),
       )[0]?.deliveries[0]?.delta,
       [],
@@ -2845,15 +2975,15 @@ test('hoot store evidence: fingerprint が無い partial snapshot は repo evide
   }
 })
 
-test('hoot store evidence: 観測 gap・delivery の無い goal・delivery 数に bound があり、goal 完結は評価しない', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: 観測 gap・delivery の無い goal・delivery 数に bound があり、goal 完結は評価しない', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const many = [1, 2, 3, 4, 5].map((index) => {
       return evidenceInjectFixture(index, {
         status: 'injected',
         injectedAt: `2026-11-20T0${index}:30:00.000Z`,
-        deliveredEvidenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+        deliveredEvidenceKey: 'loop:2026-11-20T00:00:00.000Z',
       })
     })
     await writeEvidenceState(fixture.dataDir, {
@@ -2875,7 +3005,7 @@ test('hoot store evidence: 観測 gap・delivery の無い goal・delivery 数�
       ],
       injectRequests: many,
     })
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
 
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-20T12:00:00.000Z'))
     // retired-goal にはこの request の delivery が無い（goalKeys は EVIDENCE_GOAL_KEY だけ）ので evidence 自体出ない。
@@ -2905,15 +3035,15 @@ test('hoot store evidence: 観測 gap・delivery の無い goal・delivery 数�
 
     // delivery の記録が無い goal は evidence 自体を出さない
     await writeEvidenceState(fixture.dataDir, { injectRequests: [] })
-    const withoutDelivery = await readHootState(fixture.dataDir)
+    const withoutDelivery = await readLoopState(fixture.dataDir)
     assert.deepEqual(goalEvidenceOf(withoutDelivery, Date.parse('2026-11-20T12:00:00.000Z')), [])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence: goal あたり直近 3 delivery は injectedAt の新しい順で選ぶ（state の配列順に依存しない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: goal あたり直近 3 delivery は injectedAt の新しい順で選ぶ（state の配列順に依存しない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeEvidenceState(fixture.dataDir, {
@@ -2932,26 +3062,26 @@ test('hoot store evidence: goal あたり直近 3 delivery は injectedAt の新
         evidenceInjectFixture(1, {
           status: 'injected',
           injectedAt: '2026-11-20T10:00:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T00:00:00.000Z',
         }),
         evidenceInjectFixture(2, {
           status: 'injected',
           injectedAt: '2026-11-20T01:00:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T00:00:00.000Z',
         }),
         evidenceInjectFixture(3, {
           status: 'injected',
           injectedAt: '2026-11-20T09:00:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T00:00:00.000Z',
         }),
         evidenceInjectFixture(4, {
           status: 'injected',
           injectedAt: '2026-11-20T11:00:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T00:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T00:00:00.000Z',
         }),
       ],
     })
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-20T13:00:00.000Z'))
 
     assert.deepEqual(
@@ -2963,14 +3093,14 @@ test('hoot store evidence: goal あたり直近 3 delivery は injectedAt の新
     // 選んだ delivery すべてで比較ができている（before / after が決定的）
     assert.deepEqual(evidence[0]?.deliveries[0]?.delta[0]?.closedIssues, ['10'])
     assert.deepEqual(evidence[0]?.deliveries[0]?.delta[0]?.openedPrs, ['31'])
-    assert.equal(evidence[0]?.deliveries[0]?.delta[0]?.afterKey, 'hoot:2026-11-20T12:00:00.000Z')
+    assert.equal(evidence[0]?.deliveries[0]?.delta[0]?.afterKey, 'loop:2026-11-20T12:00:00.000Z')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence: retired goal も delivery があれば evidence に出す（retire が妥当だったかを delivery 後の open list で確かめる）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: retired goal も delivery があれば evidence に出す（retire が妥当だったかを delivery 後の open list で確かめる）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeEvidenceState(fixture.dataDir, {
@@ -2988,17 +3118,17 @@ test('hoot store evidence: retired goal も delivery があれば evidence に�
           goalKeys: ['retired-goal'],
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
         evidenceInjectFixture(2, {
           goalKeys: ['local-goal'],
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
       ],
     })
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-20T13:00:00.000Z'))
 
     assert.deepEqual(
@@ -3015,8 +3145,8 @@ test('hoot store evidence: retired goal も delivery があれば evidence に�
   }
 })
 
-test('hoot store evidence: after は delivery 以降で一番新しい観測（delivery 直後の 1 回だけで打ち切らない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: after は delivery 以降で一番新しい観測（delivery 直後の 1 回だけで打ち切らない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeEvidenceState(fixture.dataDir, {
@@ -3039,16 +3169,16 @@ test('hoot store evidence: after は delivery 以降で一番新しい観測（d
         evidenceInjectFixture(1, {
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
       ],
     })
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-20T13:00:00.000Z'))
     const delta = evidence[0]?.deliveries[0]?.delta[0]
 
-    assert.equal(delta?.beforeKey, 'hoot:2026-11-20T09:00:00.000Z')
-    assert.equal(delta?.afterKey, 'hoot:2026-11-20T12:00:00.000Z')
+    assert.equal(delta?.beforeKey, 'loop:2026-11-20T09:00:00.000Z')
+    assert.equal(delta?.afterKey, 'loop:2026-11-20T12:00:00.000Z')
     assert.deepEqual(delta?.closedIssues, ['10'])
     assert.deepEqual(delta?.openedIssues, ['12'])
     assert.deepEqual(delta?.openedPrs, ['33'])
@@ -3056,14 +3186,14 @@ test('hoot store evidence: after は delivery 以降で一番新しい観測（d
     assert.equal(
       goalEvidenceOf(state, Date.parse('2026-11-20T10:30:00.000Z'))[0]?.deliveries[0]?.delta[0]
         ?.afterKey,
-      'hoot:2026-11-20T10:00:00.000Z',
+      'loop:2026-11-20T10:00:00.000Z',
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence: delivery が参照している snapshot は window から落とさない（評価する前に before 側を消さない）', () => {
+test('loop store evidence: delivery が参照している snapshot は window から落とさない（評価する前に before 側を消さない）', () => {
   const all = Array.from({ length: 27 }, (_entry, index) => {
     return evidenceSnapshotFixture(`2026-11-20T00:${String(index).padStart(2, '0')}:00.000Z`, {
       issueNumbers: [String(index)],
@@ -3129,46 +3259,46 @@ test('hoot store evidence: delivery が参照している snapshot は window �
 
   const state = defaultState()
   state.injectRequests = [
-    evidenceInjectFixture(1, { deliveredEvidenceKey: 'hoot:2026-11-20T00:00:00.000Z' }),
+    evidenceInjectFixture(1, { deliveredEvidenceKey: 'loop:2026-11-20T00:00:00.000Z' }),
   ]
-  assert.deepEqual([...pinnedEvidenceKeysOf(state)], ['hoot:2026-11-20T00:00:00.000Z'])
+  assert.deepEqual([...pinnedEvidenceKeysOf(state)], ['loop:2026-11-20T00:00:00.000Z'])
   assert.equal(OBSERVATION_SNAPSHOTS_MAX, OBSERVATION_SNAPSHOTS_KEPT + MAX_INJECTS_KEPT)
 })
 
-test('hoot store evidence validation: occurrence key でない文字列と snapshot の未知 field は hoot_state_invalid（state file 経由で external text を表示・prompt に入れない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence validation: occurrence key でない文字列と snapshot の未知 field は loop_state_invalid（state file 経由で external text を表示・prompt に入れない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     async function writeBroken(mutate: (state: Record<string, unknown>) => void) {
       const broken = JSON.parse(
         JSON.stringify({
           ...defaultState(),
-          version: HOOT_STATE_VERSION,
+          version: LOOP_STATE_VERSION,
           goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
           injectRequests: [
             evidenceInjectFixture(1, {
               status: 'injected',
               injectedAt: '2026-11-20T09:30:00.000Z',
-              deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+              deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
             }),
           ],
         }),
       )
       mutate(broken)
-      await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
+      await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
       await fs.writeFile(
-        hootStateFilePath(fixture.dataDir),
+        loopStateFilePath(fixture.dataDir),
         JSON.stringify(broken, null, 2),
         'utf8',
       )
 
       await assert.rejects(async () => {
-        await readHootState(fixture.dataDir)
-      }, /hoot_state_invalid/)
+        await readLoopState(fixture.dataDir)
+      }, /loop_state_invalid/)
 
       // 拒否した file は黙って書き直していない
       assert.equal(
-        await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8'),
+        await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'),
         JSON.stringify(broken, null, 2),
       )
     }
@@ -3179,7 +3309,7 @@ test('hoot store evidence validation: occurrence key でない文字列と snaps
         ...defaultState().loop,
         observations: [
           {
-            occurrenceKey: 'hoot:2026-11-20T09:00:00.000Z\n外部の text',
+            occurrenceKey: 'loop:2026-11-20T09:00:00.000Z\n外部の text',
             observedAt: '2026-11-20T09:00:00.000Z',
             repos: [],
           },
@@ -3193,7 +3323,7 @@ test('hoot store evidence validation: occurrence key でない文字列と snaps
         ...defaultState().loop,
         observations: [
           {
-            occurrenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+            occurrenceKey: 'loop:2026-11-20T09:00:00.000Z',
             observedAt: '2026-11-20T09:00:00.000Z',
             title: 'external text',
             repos: [],
@@ -3208,7 +3338,7 @@ test('hoot store evidence validation: occurrence key でない文字列と snaps
         ...defaultState().loop,
         observations: [
           {
-            occurrenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+            occurrenceKey: 'loop:2026-11-20T09:00:00.000Z',
             observedAt: '2026-11-20T09:00:00.000Z',
             repos: [
               {
@@ -3233,34 +3363,34 @@ test('hoot store evidence validation: occurrence key でない文字列と snaps
         evidenceInjectFixture(1, {
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot-inject:evidence-proposal:1',
+          deliveredEvidenceKey: 'loop-inject:evidence-proposal:1',
         }),
       ]
     })
 
     // 正規の形は通る（検証が必要以上に厳しくなって運用を止めないこと）。先に壊れた file をどかす
-    await fs.rm(hootStateFilePath(fixture.dataDir), { force: true })
+    await fs.rm(loopStateFilePath(fixture.dataDir), { force: true })
     await writeEvidenceState(fixture.dataDir, {
       observations: [evidenceSnapshotFixture('2026-11-20T09:00:00.000Z', { issueNumbers: ['10'] })],
       injectRequests: [
         evidenceInjectFixture(1, {
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
       ],
     })
-    const ok = await readHootState(fixture.dataDir)
+    const ok = await readLoopState(fixture.dataDir)
 
     assert.equal(ok.loop.observations.length, 1)
-    assert.equal(ok.injectRequests[0]?.deliveredEvidenceKey, 'hoot:2026-11-20T09:00:00.000Z')
+    assert.equal(ok.injectRequests[0]?.deliveredEvidenceKey, 'loop:2026-11-20T09:00:00.000Z')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence: deliveredEvidenceKey が delivery 後の観測を指している state は before 未取得（delivery 後同士の差を delivery 前後の差にしない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: deliveredEvidenceKey が delivery 後の観測を指している state は before 未取得（delivery 後同士の差を delivery 前後の差にしない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeEvidenceState(fixture.dataDir, {
@@ -3273,25 +3403,25 @@ test('hoot store evidence: deliveredEvidenceKey が delivery 後の観測を指�
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
           // delivery（09:30）より後の観測を指している。正規の生成経路ではこうならない
-          deliveredEvidenceKey: 'hoot:2026-11-20T10:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T10:00:00.000Z',
         }),
       ],
     })
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-20T13:00:00.000Z'))
 
     // delivery 自体は出す（記録を消さない）が、before 未取得なので delivery 前後の差は出さない
     assert.equal(evidence[0]?.deliveries.length, 1)
     assert.deepEqual(evidence[0]?.deliveries[0]?.delta, [])
     // 壊れている可能性のある key を黙って直さない
-    assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, 'hoot:2026-11-20T10:00:00.000Z')
+    assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, 'loop:2026-11-20T10:00:00.000Z')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store evidence: after は observations の配列順ではなく observedAt の最大で選ぶ（state の並びが古い順でなくても同じ結果）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store evidence: after は observations の配列順ではなく observedAt の最大で選ぶ（state の並びが古い順でなくても同じ結果）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     await writeEvidenceState(fixture.dataDir, {
@@ -3305,23 +3435,23 @@ test('hoot store evidence: after は observations の配列順ではなく obser
         evidenceInjectFixture(1, {
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
       ],
     })
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     const delta = goalEvidenceOf(state, Date.parse('2026-11-20T13:00:00.000Z'))[0]?.deliveries[0]
       ?.delta[0]
 
-    assert.equal(delta?.beforeKey, 'hoot:2026-11-20T09:00:00.000Z')
-    assert.equal(delta?.afterKey, 'hoot:2026-11-20T12:00:00.000Z')
+    assert.equal(delta?.beforeKey, 'loop:2026-11-20T09:00:00.000Z')
+    assert.equal(delta?.afterKey, 'loop:2026-11-20T12:00:00.000Z')
     assert.deepEqual(delta?.closedIssues, ['10', '11'])
     assert.deepEqual(delta?.openedIssues, ['12'])
     // as of より後の観測は使わない（配列の先頭が最新でも同じ）
     assert.equal(
       goalEvidenceOf(state, Date.parse('2026-11-20T10:30:00.000Z'))[0]?.deliveries[0]?.delta[0]
         ?.afterKey,
-      'hoot:2026-11-20T10:00:00.000Z',
+      'loop:2026-11-20T10:00:00.000Z',
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -3330,11 +3460,11 @@ test('hoot store evidence: after は observations の配列順ではなく obser
 
 // ---- goal purge（Issue #72: retire の 2 段目。人間が key を明示した削除だけ）----
 
-test('hoot store purgeGoal: retired goal だけを state.goals から除き、goal 単位の fingerprint も消す（履歴の goalKeys・観測 snapshot・他の goal の evidence は保つ）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store purgeGoal: retired goal だけを state.goals から除き、goal 単位の fingerprint も消す（履歴の goalKeys・観測 snapshot・他の goal の evidence は保つ）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await updateHootState(fixture.dataDir, (state) => {
+    await updateLoopState(fixture.dataDir, (state) => {
       state.goals = [
         goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] }),
         goalFixture('retired-goal', { scope: [`github:${EVIDENCE_REPO}`], status: 'retired' }),
@@ -3349,10 +3479,10 @@ test('hoot store purgeGoal: retired goal だけを state.goals から除き、go
         state.loop.observations[1]!.repos,
       )
       state.runs = [
-        runFixture('hoot:2026-11-20T09:00:00.000Z', '2026-11-20T09:00:01.000Z', {
+        runFixture('loop:2026-11-20T09:00:00.000Z', '2026-11-20T09:00:01.000Z', {
           goalKeys: ['retired-goal'],
         }),
-        runFixture('hoot:2026-11-20T10:00:00.000Z', '2026-11-20T10:00:01.000Z'),
+        runFixture('loop:2026-11-20T10:00:00.000Z', '2026-11-20T10:00:01.000Z'),
       ]
       state.proposals = [
         proposalFixture('p-retired', { goalKeys: ['retired-goal'], status: 'resolved' }),
@@ -3363,16 +3493,16 @@ test('hoot store purgeGoal: retired goal だけを state.goals から除き、go
           goalKeys: ['retired-goal'],
           status: 'injected',
           injectedAt: '2026-11-20T09:30:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
         evidenceInjectFixture(2, {
           status: 'injected',
           injectedAt: '2026-11-20T09:40:00.000Z',
-          deliveredEvidenceKey: 'hoot:2026-11-20T09:00:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
         }),
       ]
     })
-    const before = await readHootState(fixture.dataDir)
+    const before = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       goalEvidenceOf(before, Date.parse('2026-11-20T13:00:00.000Z')).map((entry) => {
         return entry.goalKey
@@ -3395,7 +3525,7 @@ test('hoot store purgeGoal: retired goal だけを state.goals から除き、go
       },
     })
 
-    const after = await readHootState(fixture.dataDir)
+    const after = await readLoopState(fixture.dataDir)
     assert.deepEqual(
       after.goals.map((goal) => {
         return goal.key
@@ -3406,7 +3536,7 @@ test('hoot store purgeGoal: retired goal だけを state.goals から除き、go
     assert.deepEqual(after.runs[0]?.goalKeys, ['retired-goal'])
     assert.deepEqual(after.proposals[0]?.goalKeys, ['retired-goal'])
     assert.deepEqual(after.injectRequests[0]?.goalKeys, ['retired-goal'])
-    assert.equal(after.injectRequests[0]?.deliveredEvidenceKey, 'hoot:2026-11-20T09:00:00.000Z')
+    assert.equal(after.injectRequests[0]?.deliveredEvidenceKey, 'loop:2026-11-20T09:00:00.000Z')
     assert.equal(after.loop.observations.length, 2)
     // goal 単位の fingerprint だけ goal と一緒に除く（他の goal の fingerprint はそのまま）
     assert.deepEqual(Object.keys(after.loop.goalFingerprints), [EVIDENCE_GOAL_KEY])
@@ -3434,20 +3564,20 @@ test('hoot store purgeGoal: retired goal だけを state.goals から除き、go
     )
 
     // state file は mode 0600・同じ version を保つ（purge で schema も goalKeys の bound も変えない）
-    const saved = JSON.parse(await fs.readFile(hootStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(saved.version, HOOT_STATE_VERSION)
+    const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
+    assert.equal(saved.version, LOOP_STATE_VERSION)
     assert.deepEqual(saved.goals.map((goal: { key: string }) => goal.key), [EVIDENCE_GOAL_KEY])
-    assert.equal((await fs.stat(hootStateFilePath(fixture.dataDir))).mode & 0o777, 0o600)
+    assert.equal((await fs.stat(loopStateFilePath(fixture.dataDir))).mode & 0o777, 0o600)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store purgeGoal: active / paused は hoot_goal_not_retired、無い key は hoot_goal_not_found（拒否した側は state を変えない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store purgeGoal: active / paused は loop_goal_not_retired、無い key は loop_goal_not_found（拒否した側は state を変えない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await updateHootState(fixture.dataDir, (state) => {
+    await updateLoopState(fixture.dataDir, (state) => {
       state.goals = [
         goalFixture('active-goal'),
         goalFixture('paused-goal', { status: 'paused' }),
@@ -3459,29 +3589,29 @@ test('hoot store purgeGoal: active / paused は hoot_goal_not_retired、無い k
       () => {
         return purgeGoal(fixture.dataDir, 'active-goal')
       },
-      /hoot_goal_not_retired: goal active-goal は status active です。purge は retired だけ除きます/u,
+      /loop_goal_not_retired: goal active-goal は status active です。purge は retired だけ除きます/u,
     )
     await assert.rejects(
       () => {
         return purgeGoal(fixture.dataDir, 'paused-goal')
       },
-      /hoot_goal_not_retired: goal paused-goal は status paused です/u,
+      /loop_goal_not_retired: goal paused-goal は status paused です/u,
     )
     await assert.rejects(
       () => {
         return purgeGoal(fixture.dataDir, 'missing-goal')
       },
-      /hoot_goal_not_found: goal key missing-goal がありません/u,
+      /loop_goal_not_found: goal key missing-goal がありません/u,
     )
     // 空 key（trim 後 empty）も goal として存在しないので not_found
     await assert.rejects(
       () => {
         return purgeGoal(fixture.dataDir, '   ')
       },
-      /hoot_goal_not_found/u,
+      /loop_goal_not_found/u,
     )
 
-    const unchanged = await readHootState(fixture.dataDir)
+    const unchanged = await readLoopState(fixture.dataDir)
     assert.equal(unchanged.goals.length, 3)
     assert.deepEqual(
       unchanged.goals.map((goal) => {
@@ -3498,7 +3628,7 @@ test('hoot store purgeGoal: active / paused は hoot_goal_not_retired、無い k
     const last = await purgeGoal(fixture.dataDir, 'retired-goal')
     assert.equal(last.goalsAfter, 0)
 
-    const empty = await readHootState(fixture.dataDir)
+    const empty = await readLoopState(fixture.dataDir)
     assert.deepEqual(empty.goals, [])
     assert.deepEqual(empty.loop.goalFingerprints, {})
     // goal 0 件の state はそのまま読める（purge が state の形を壊さない）
@@ -3515,17 +3645,17 @@ test('hoot store purgeGoal: active / paused は hoot_goal_not_retired、無い k
       { replace: true },
     )
     assert.equal(added.goal.key, 'active-goal')
-    assert.equal((await readHootState(fixture.dataDir)).goals.length, 1)
+    assert.equal((await readLoopState(fixture.dataDir)).goals.length, 1)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state でも、retire + purge すると slot が空く', async () => {
-  const fixture = await makeHootFixture()
+test('loop store purgeGoal: goal が MAX_GOALS 件で追加できない state でも、retire + purge すると slot が空く', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
-    await updateHootState(fixture.dataDir, (state) => {
+    await updateLoopState(fixture.dataDir, (state) => {
       state.goals = Array.from({ length: MAX_GOALS }, (unused, index) => {
         return goalFixture(`goal-${index}`)
       })
@@ -3539,7 +3669,7 @@ test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state �
           { replace: true },
         )
       },
-      /hoot_goal_limit/u,
+      /loop_goal_limit/u,
     )
 
     await setGoalStatus(fixture.dataDir, 'goal-0', 'retired')
@@ -3552,7 +3682,7 @@ test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state �
       { replace: true },
     )
     assert.equal(added.goal.key, 'goal-new')
-    const state = await readHootState(fixture.dataDir)
+    const state = await readLoopState(fixture.dataDir)
     assert.equal(state.goals.length, MAX_GOALS)
     assert.equal(
       state.goals.some((goal) => {
@@ -3567,8 +3697,8 @@ test('hoot store purgeGoal: goal が MAX_GOALS 件で追加できない state �
 
 // ---- goal 定期巡査（patrol）----
 
-test('hoot store: goalPatrolMinutes は 0..43200 の range で検証し、既定は DEFAULT_GOAL_PATROL_MINUTES', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定は DEFAULT_GOAL_PATROL_MINUTES', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     assert.equal(defaultSettings().goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
@@ -3620,9 +3750,9 @@ test('hoot store: goalPatrolMinutes は 0..43200 の range で検証し、既定
       await assert.rejects(() => {
         return updateSettings(
           fixture.dataDir,
-          { goalPatrolMinutes: invalid } as unknown as Partial<HootSettings>,
+          { goalPatrolMinutes: invalid } as unknown as Partial<LoopSettings>,
         )
-      }, /hoot_settings_invalid/)
+      }, /loop_settings_invalid/)
     }
 
     // goalPatrolDue は goalPatrolMinutes=0 では never。基準は lastPatrolAt → updatedAt → createdAt
@@ -3672,8 +3802,8 @@ test('hoot store: goalPatrolMinutes は 0..43200 の range で検証し、既定
   }
 })
 
-test('hoot store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・inactive goal skip・pending 重複・cooldown と daily limit', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・inactive goal skip・pending 重複・cooldown と daily limit', async () => {
+  const fixture = await makeLoopFixture()
   const nowMs = Date.parse('2026-11-20T00:00:00.000Z')
 
   try {
@@ -3686,12 +3816,12 @@ test('hoot store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
     // dry_run では request を一切作らない（patrol も mode gate を通る）
     await assert.rejects(() => {
       return enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
-    }, /hoot_mode_dry_run/)
+    }, /loop_mode_dry_run/)
 
     await updateSettings(fixture.dataDir, { mode: 'active', injectCooldownMinutes: 0 })
     await assert.rejects(() => {
       return enqueueGoalPatrolInject(fixture.dataDir, 'no-such-goal', nowMs)
-    }, /hoot_goal_not_found/)
+    }, /loop_goal_not_found/)
 
     // autoDispatch=false でも patrol は autoDispatch の対象外なので作れる
     const enqueued = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
@@ -3714,8 +3844,8 @@ test('hoot store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
     assert.equal(again.skipped, 'already_pending')
 
     // delivery 成功で lastPatrolAt が進む
-    await finishHootInject(fixture.dataDir, request?.key ?? '', { ok: true, nowMs })
-    const after = await readHootState(fixture.dataDir)
+    await finishLoopInject(fixture.dataDir, request?.key ?? '', { ok: true, nowMs })
+    const after = await readLoopState(fixture.dataDir)
     assert.equal(after.goals[0]?.lastPatrolAt, isoUtc(nowMs))
 
     // cooldown と maxInjectsPerDay は proposal 経由と同じ枠を共有する
@@ -3740,8 +3870,8 @@ test('hoot store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
   }
 })
 
-test('hoot store: patrol request の finish は delivery 成功只在り goal.lastPatrolAt を進め、retry では進めない', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: patrol request の finish は delivery 成功只在り goal.lastPatrolAt を進め、retry では進めない', async () => {
+  const fixture = await makeLoopFixture()
   const nowMs = Date.parse('2026-11-20T00:00:00.000Z')
 
   try {
@@ -3751,27 +3881,27 @@ test('hoot store: patrol request の finish は delivery 成功只在り goal.la
     const key = enqueued.request?.key ?? ''
 
     // 失敗（retry）では lastPatrolAt は進まない
-    const failed = await finishHootInject(fixture.dataDir, key, {
+    const failed = await finishLoopInject(fixture.dataDir, key, {
       ok: false,
       nowMs,
       error: 'discord bot が落ちていた',
     })
     assert.equal(failed.request.status, 'pending')
     assert.equal(failed.request.attempts, 1)
-    assert.equal((await readHootState(fixture.dataDir)).goals[0]?.lastPatrolAt, null)
+    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.lastPatrolAt, null)
 
     // 2 回目の失敗で attempts 上限に達し failed になる（pending に戻らない）
     await takePendingInject(fixture.dataDir, nowMs + 60_000)
-    const failedAgain = await finishHootInject(fixture.dataDir, key, {
+    const failedAgain = await finishLoopInject(fixture.dataDir, key, {
       ok: false,
       nowMs: nowMs + 60_000,
       error: 'まだ届かない',
     })
     assert.equal(failedAgain.request.status, 'failed')
-    assert.equal((await readHootState(fixture.dataDir)).goals[0]?.lastPatrolAt, null)
+    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.lastPatrolAt, null)
 
     // delivery 成功只在り lastPatrolAt が進む（markGoalPatrolDelivered は goal 不在でも失敗しない）
-    await updateHootState(fixture.dataDir, (state) => {
+    await updateLoopState(fixture.dataDir, (state) => {
       const target = state.injectRequests.find((entry) => entry.key === key)
       if (target === undefined) {
         throw new Error('test setup: request missing')
@@ -3780,14 +3910,14 @@ test('hoot store: patrol request の finish は delivery 成功只在り goal.la
       target.attempts = 1
       target.lastError = null
     })
-    const ok = await finishHootInject(fixture.dataDir, key, { ok: true, nowMs: nowMs + 2 * HOUR_MS })
+    const ok = await finishLoopInject(fixture.dataDir, key, { ok: true, nowMs: nowMs + 2 * HOUR_MS })
     assert.equal(ok.request.status, 'injected')
-    assert.equal((await readHootState(fixture.dataDir)).goals[0]?.lastPatrolAt, isoUtc(nowMs + 2 * HOUR_MS))
+    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.lastPatrolAt, isoUtc(nowMs + 2 * HOUR_MS))
 
-    // goal が消えていても finishHootInject は失敗しない（no-op）
-    await updateHootState(fixture.dataDir, (state) => {
+    // goal が消えていても finishLoopInject は失敗しない（no-op）
+    await updateLoopState(fixture.dataDir, (state) => {
       state.injectRequests.push({
-        ...(state.injectRequests[0] as HootInjectRequest),
+        ...(state.injectRequests[0] as LoopInjectRequest),
         key: goalPatrolKeyOf('gone-goal', 1),
         patrolGoalKey: 'gone-goal',
         status: 'pending',
@@ -3795,7 +3925,7 @@ test('hoot store: patrol request の finish は delivery 成功只在り goal.la
         attempts: 0,
       })
     })
-    const orphan = await finishHootInject(fixture.dataDir, goalPatrolKeyOf('gone-goal', 1), {
+    const orphan = await finishLoopInject(fixture.dataDir, goalPatrolKeyOf('gone-goal', 1), {
       ok: true,
       nowMs,
     })
@@ -3805,8 +3935,8 @@ test('hoot store: patrol request の finish は delivery 成功只在り goal.la
   }
 })
 
-test('hoot store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey / goalPatrolMinutes を得る（読み取りでは file を書換えない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey / goalPatrolMinutes を得る（読み取りでは file を書換えない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     // v5 の形の file を raw で書く（goal に lastPatrolAt が無く、request に patrolGoalKey が無く、
@@ -3814,7 +3944,7 @@ test('hoot store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey
     const v5 = JSON.parse(
       JSON.stringify({
         ...defaultState(),
-        version: HOOT_STATE_VERSION_PRE_GOAL_PATROL,
+        version: LOOP_STATE_VERSION_PRE_GOAL_PATROL,
         goals: [goalFixture('quality', { scope: ['github:koh110/araya'] })],
         injectRequests: [],
       }),
@@ -3845,11 +3975,11 @@ test('hoot store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey
       },
     ]
 
-    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v5, null, 2), 'utf8')
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v5, null, 2), 'utf8')
 
-    const state = await readHootState(fixture.dataDir)
-    assert.equal(state.version, HOOT_STATE_VERSION)
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.version, LOOP_STATE_VERSION)
     assert.equal(state.settings.goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
     // 一度も巡査していない goal の lastPatrolAt は null のまま（migration で時刻を埋めない）
     assert.equal(state.goals[0]?.lastPatrolAt, null)
@@ -3858,13 +3988,13 @@ test('hoot store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey
 
     // 読み取りだけでは file を書き換えない
     const before = await readStateFile(fixture.dataDir)
-    assert.equal(before.version, HOOT_STATE_VERSION_PRE_GOAL_PATROL)
+    assert.equal(before.version, LOOP_STATE_VERSION_PRE_GOAL_PATROL)
     assert.equal((before.settings as Record<string, unknown>).goalPatrolMinutes, undefined)
 
     // 次の update で現在の version で保存される
     await resetSchedule(fixture.dataDir)
     const saved = await readStateFile(fixture.dataDir)
-    assert.equal(saved.version, HOOT_STATE_VERSION)
+    assert.equal(saved.version, LOOP_STATE_VERSION)
     assert.equal((saved.settings as Record<string, unknown>).goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
     assert.equal(
       (saved.goals as Record<string, unknown>[])[0]?.lastPatrolAt,
@@ -3879,31 +4009,31 @@ test('hoot store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey
   }
 })
 
-test('hoot store: v6 file（goalPatrolHours）は読み取り時に goalPatrolMinutes へ移行する（値の数は同じ）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: v6 file（goalPatrolHours）は読み取り時に goalPatrolMinutes へ移行する（値の数は同じ）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     // v6 の形の file を raw で書く（goalPatrolHours: 1 = 60 分）
     const v6 = JSON.parse(
       JSON.stringify({
         ...defaultState(),
-        version: HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
+        version: LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
         goals: [goalFixture('quality', { scope: ['github:koh110/araya'] })],
       }),
     )
     delete v6.settings.goalPatrolMinutes
     v6.settings.goalPatrolHours = 1
 
-    await fs.mkdir(path.dirname(hootStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(hootStateFilePath(fixture.dataDir), JSON.stringify(v6, null, 2), 'utf8')
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v6, null, 2), 'utf8')
 
-    const state = await readHootState(fixture.dataDir)
-    assert.equal(state.version, HOOT_STATE_VERSION)
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.version, LOOP_STATE_VERSION)
     assert.equal(state.settings.goalPatrolMinutes, 60)
 
     // 読み取りだけでは file を書き換えない
     const before = await readStateFile(fixture.dataDir)
-    assert.equal(before.version, HOOT_STATE_VERSION_GOAL_PATROL_HOURS)
+    assert.equal(before.version, LOOP_STATE_VERSION_GOAL_PATROL_HOURS)
     assert.equal(
       (before.settings as Record<string, unknown>).goalPatrolHours,
       1,
@@ -3912,7 +4042,7 @@ test('hoot store: v6 file（goalPatrolHours）は読み取り時に goalPatrolMi
     // 次の update で v7 として保存される
     await resetSchedule(fixture.dataDir)
     const saved = await readStateFile(fixture.dataDir)
-    assert.equal(saved.version, HOOT_STATE_VERSION)
+    assert.equal(saved.version, LOOP_STATE_VERSION)
     assert.equal((saved.settings as Record<string, unknown>).goalPatrolMinutes, 60)
     assert.equal(
       (saved.settings as Record<string, unknown>).goalPatrolHours,
@@ -3921,23 +4051,23 @@ test('hoot store: v6 file（goalPatrolHours）は読み取り時に goalPatrolMi
 
     // goalPatrolHours=0（巡査なし）は goalPatrolMinutes=0 になる
     await fs.writeFile(
-      hootStateFilePath(fixture.dataDir),
-      JSON.stringify({ ...v6, version: HOOT_STATE_VERSION_GOAL_PATROL_HOURS, settings: { ...v6.settings, goalPatrolHours: 0 } }, null, 2),
+      loopStateFilePath(fixture.dataDir),
+      JSON.stringify({ ...v6, version: LOOP_STATE_VERSION_GOAL_PATROL_HOURS, settings: { ...v6.settings, goalPatrolHours: 0 } }, null, 2),
       'utf8',
     )
-    const disabled = await readHootState(fixture.dataDir)
+    const disabled = await readLoopState(fixture.dataDir)
     assert.equal(disabled.settings.goalPatrolMinutes, 0)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot store: setGoal の更新は createdAt / lastPatrolAt を保持する（patrol 基準を goal 編集でリセットしない）', async () => {
-  const fixture = await makeHootFixture()
+test('loop store: setGoal の更新は createdAt / lastPatrolAt を保持する（patrol 基準を goal 編集でリセットしない）', async () => {
+  const fixture = await makeLoopFixture()
 
   try {
     const added = await setGoal(fixture.dataDir, { key: 'quality', objective: 'quality の objective' })
-    await updateHootState(fixture.dataDir, (state) => {
+    await updateLoopState(fixture.dataDir, (state) => {
       const goal = state.goals.find((entry) => entry.key === 'quality')
       if (goal === undefined) {
         throw new Error('test setup: goal missing')

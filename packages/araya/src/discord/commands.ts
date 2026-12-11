@@ -1,9 +1,9 @@
-// Discord の slash command から会話 session と HOOT を操作する control plane（Issue #33）。
+// Discord の slash command から会話 session と loop を操作する control plane（Issue #33）。
 // channel からの操作は slash command に統一する（message 解析はしない。解析は Discord が行う）。
 // interaction は queue の外で処理するので、会話の実行中・待ち状態でも常に効く。
-// 人間の interaction だけがこの function 群に到達するので、HOOT の承認は agent 経由ではない
+// 人間の interaction だけがこの function 群に到達するので、loop の承認は agent 経由ではない
 import path from 'node:path'
-import { runHootCommand } from '../cli/hoot-commands.ts'
+import { runLoopCommand } from '../cli/loop-commands.ts'
 import { PROGRESS_OPERATION_LABELS, type ProgressSnapshot } from '../agent/progress.ts'
 import { loadConfigFile, saveAgentModel } from '../config/file.ts'
 import {
@@ -17,7 +17,7 @@ import {
   type ThinkingLevel,
 } from '../config/model.ts'
 import {
-  HOOT_COMMAND_NAME,
+  LOOP_COMMAND_NAME,
   REMOVED_COMMAND_REPLY,
   REMOVED_TASK_SUBCOMMANDS,
   SESSION_COMMAND_NAME,
@@ -83,32 +83,32 @@ export type DiscordControlCommands = {
 
 export const DISCORD_CONTROL_USAGE = [
   'Discord slash command（ephemeral であなただけに見えます。text message はそのまま会話として model に渡ります）:',
-  '  /araya status  … 会話 session と HOOT の状態（1 画面）',
+  '  /araya status  … 会話 session と loop の状態（1 画面）',
   '  /araya stop    … 実行中の submit と実行待ちの依頼へ中止を要求',
   '  /araya reset   … この channel の会話を作り直す（inject 済みの文脈も切れる）',
   '  /araya model [<provider>/<model id>] [thinking:<level>] … 引数なしなら選択できる model の一覧、指定なら main conversation の model を切り替える（設定ファイルにも書き戻す）',
   '  /araya help    … この一覧',
-  '  /hoot status   … HOOT の状態（goal / proposal / inject queue / 歯止め）',
-  '  /hoot dispatch key:<proposal key> … 承認済みの dispatch を main 会話へ inject する承認',
-  '  /hoot inject list … inject request の状態',
-  '  /hoot runs     … 判断 run の記録',
-  '  /hoot evidence … delivery 前後の観測差（open list の比較。read-only）',
-  '  /hoot goal list / pause / resume / retire / purge key:<key> … goal の一覧と status 変更（purge は retired だけ除ける）',
-  '  /hoot goal add key:<key> objective:<1 文> [scope:github:owner/repo,...] [constraint:...] [review-at:YYYY-MM-DD|none]',
-  '  /hoot goal update key:<key> … 指定した field だけ更新（未指定は現状維持）',
-  '  /hoot proposal list / history / resolve key:<key> … 提案の一覧（open のみ）・closed 履歴・解決済み化',
-  '  /hoot settings show / set … 設定（enabled・mode・auto-dispatch・conversation-read・max-injects-per-day・inject-cooldown-minutes など）',
-  '  /hoot reset-schedule … schedule だけ戻す（run 記録・settings・proposals・inject request は保つ）',
-  '（HOOT の operation は人間の CLI・Discord の slash command・agent の shell のどこからでも同じ kernel を通ります。作業を実行するのは承認済みの dispatch を受け取った main 会話だけ）',
+  '  /loop status   … loop の状態（goal / proposal / inject queue / 歯止め）',
+  '  /loop dispatch key:<proposal key> … 承認済みの dispatch を main 会話へ inject する承認',
+  '  /loop inject list … inject request の状態',
+  '  /loop runs     … 判断 run の記録',
+  '  /loop evidence … delivery 前後の観測差（open list の比較。read-only）',
+  '  /loop goal list / pause / resume / retire / purge key:<key> … goal の一覧と status 変更（purge は retired だけ除ける）',
+  '  /loop goal add key:<key> objective:<1 文> [scope:github:owner/repo,...] [constraint:...] [review-at:YYYY-MM-DD|none]',
+  '  /loop goal update key:<key> … 指定した field だけ更新（未指定は現状維持）',
+  '  /loop proposal list / history / resolve key:<key> … 提案の一覧（open のみ）・closed 履歴・解決済み化',
+  '  /loop settings show / set … 設定（enabled・mode・auto-dispatch・conversation-read・max-injects-per-day・inject-cooldown-minutes など）',
+  '  /loop reset-schedule … schedule だけ戻す（run 記録・settings・proposals・inject request は保つ）',
+  '（loop の operation は人間の CLI・Discord の slash command・agent の shell のどこからでも同じ kernel を通ります。作業を実行するのは承認済みの dispatch を受け取った main 会話だけ）',
 ].join('\n')
 
-// hoot command の option を CLI の引数配列へ変換する対応表。Discord 側は option 名だけを渡す
-const HOOT_TOP_SUBCOMMANDS = new Set(['status', 'dispatch', 'runs', 'evidence', 'reset-schedule'])
-const HOOT_GOAL_SUBCOMMANDS = new Set(['list', 'add', 'update', 'pause', 'resume', 'retire', 'purge'])
-const HOOT_SETTINGS_SUBCOMMANDS = new Set(['show', 'set'])
-const HOOT_PROPOSAL_SUBCOMMANDS = new Set(['list', 'history', 'resolve'])
-const HOOT_INJECT_SUBCOMMANDS = new Set(['list'])
-const HOOT_SETTINGS_FLAGS = [
+// loop command の option を CLI の引数配列へ変換する対応表。Discord 側は option 名だけを渡す
+const LOOP_TOP_SUBCOMMANDS = new Set(['status', 'dispatch', 'runs', 'evidence', 'reset-schedule'])
+const LOOP_GOAL_SUBCOMMANDS = new Set(['list', 'add', 'update', 'pause', 'resume', 'retire', 'purge'])
+const LOOP_SETTINGS_SUBCOMMANDS = new Set(['show', 'set'])
+const LOOP_PROPOSAL_SUBCOMMANDS = new Set(['list', 'history', 'resolve'])
+const LOOP_INJECT_SUBCOMMANDS = new Set(['list'])
+const LOOP_SETTINGS_FLAGS = [
   'enabled',
   'mode',
   'tick-minutes',
@@ -226,7 +226,7 @@ function progressLines(progress: ProgressSnapshot, nowMs: number, runningCount: 
 }
 
 function invalid(message: string) {
-  return new Error(`hoot_invalid_argument: ${message}`)
+  return new Error(`loop_invalid_argument: ${message}`)
 }
 
 function optionValue(options: DiscordCommandRequest['options'], name: string) {
@@ -267,9 +267,9 @@ function pushFlag(args: string[], options: DiscordCommandRequest['options'], nam
   args.push(`--${name}`, value)
 }
 
-// Discord の option を `araya hoot` と同じ引数列にする。--data-dir は Discord からは渡れない
+// Discord の option を `araya loop` と同じ引数列にする。--data-dir は Discord からは渡れない
 // （option 定義に無いが、万一来ても拒否して bot process の dataDir を正とする）
-export function hootArgumentsOf(request: DiscordCommandRequest): string[] {
+export function loopArgumentsOf(request: DiscordCommandRequest): string[] {
   const options = request.options ?? {}
 
   if (optionValue(options, 'data-dir') !== undefined) {
@@ -280,21 +280,21 @@ export function hootArgumentsOf(request: DiscordCommandRequest): string[] {
   const subcommand = (request.subcommand ?? '').toLowerCase()
 
   if (group === '') {
-    if (!HOOT_TOP_SUBCOMMANDS.has(subcommand)) {
-      throw invalid(`/hoot ${subcommand} は知りません（/araya help で一覧）`)
+    if (!LOOP_TOP_SUBCOMMANDS.has(subcommand)) {
+      throw invalid(`/loop ${subcommand} は知りません（/araya help で一覧）`)
     }
 
     if (subcommand === 'dispatch') {
-      return ['dispatch', '--key', requiredOptionValue(options, 'key', '/hoot dispatch')]
+      return ['dispatch', '--key', requiredOptionValue(options, 'key', '/loop dispatch')]
     }
 
     return [subcommand]
   }
 
   if (group === 'goal') {
-    if (!HOOT_GOAL_SUBCOMMANDS.has(subcommand)) {
+    if (!LOOP_GOAL_SUBCOMMANDS.has(subcommand)) {
       throw invalid(
-        `/hoot goal ${subcommand} は知りません（list / add / update / pause / resume / retire / purge）`,
+        `/loop goal ${subcommand} は知りません（list / add / update / pause / resume / retire / purge）`,
       )
     }
 
@@ -304,11 +304,11 @@ export function hootArgumentsOf(request: DiscordCommandRequest): string[] {
       return args
     }
 
-    args.push('--key', requiredOptionValue(options, 'key', `/hoot goal ${subcommand}`))
+    args.push('--key', requiredOptionValue(options, 'key', `/loop goal ${subcommand}`))
 
     if (subcommand === 'add' || subcommand === 'update') {
       if (subcommand === 'add') {
-        args.push('--objective', requiredOptionValue(options, 'objective', '/hoot goal add'))
+        args.push('--objective', requiredOptionValue(options, 'objective', '/loop goal add'))
       } else {
         pushFlag(args, options, 'objective')
       }
@@ -322,8 +322,8 @@ export function hootArgumentsOf(request: DiscordCommandRequest): string[] {
   }
 
   if (group === 'settings') {
-    if (!HOOT_SETTINGS_SUBCOMMANDS.has(subcommand)) {
-      throw invalid(`/hoot settings ${subcommand} は知りません（show / set）`)
+    if (!LOOP_SETTINGS_SUBCOMMANDS.has(subcommand)) {
+      throw invalid(`/loop settings ${subcommand} は知りません（show / set）`)
     }
 
     const args = ['settings', subcommand]
@@ -332,40 +332,40 @@ export function hootArgumentsOf(request: DiscordCommandRequest): string[] {
       return args
     }
 
-    for (const flag of HOOT_SETTINGS_FLAGS) {
+    for (const flag of LOOP_SETTINGS_FLAGS) {
       pushFlag(args, options, flag)
     }
 
     if (args.length === 2) {
-      throw invalid('/hoot settings set は 1 つ以上の field が必要です')
+      throw invalid('/loop settings set は 1 つ以上の field が必要です')
     }
 
     return args
   }
 
   if (group === 'proposal') {
-    if (!HOOT_PROPOSAL_SUBCOMMANDS.has(subcommand)) {
-      throw invalid(`/hoot proposal ${subcommand} は知りません（list / history / resolve）`)
+    if (!LOOP_PROPOSAL_SUBCOMMANDS.has(subcommand)) {
+      throw invalid(`/loop proposal ${subcommand} は知りません（list / history / resolve）`)
     }
 
     const args = ['proposal', subcommand]
 
     if (subcommand === 'resolve') {
-      args.push('--key', requiredOptionValue(options, 'key', '/hoot proposal resolve'))
+      args.push('--key', requiredOptionValue(options, 'key', '/loop proposal resolve'))
     }
 
     return args
   }
 
   if (group === 'inject') {
-    if (!HOOT_INJECT_SUBCOMMANDS.has(subcommand)) {
-      throw invalid(`/hoot inject ${subcommand} は知りません（list）`)
+    if (!LOOP_INJECT_SUBCOMMANDS.has(subcommand)) {
+      throw invalid(`/loop inject ${subcommand} は知りません（list）`)
     }
 
     return ['inject', 'list']
   }
 
-  throw invalid(`/hoot ${group} は知りません（/araya help で一覧）`)
+  throw invalid(`/loop ${group} は知りません（/araya help で一覧）`)
 }
 
 export function createDiscordControlCommands(
@@ -374,10 +374,10 @@ export function createDiscordControlCommands(
   // /araya model の書き戻し先。config.ts の loadConfig と同じ位置の file とする
   const configPath = path.join(deps.dataDir, 'config.json')
 
-  async function runHoot(args: readonly string[]) {
+  async function runLoop(args: readonly string[]) {
     const lines: string[] = []
 
-    await runHootCommand(args, {
+    await runLoopCommand(args, {
       dataDir: deps.dataDir,
       stdout: (text) => {
         lines.push(text)
@@ -520,7 +520,7 @@ export function createDiscordControlCommands(
         throw new Error('この session は model 切り替えに対応していません')
       }
 
-      // requiredOptionValue は hoot 用の error code を付けるので、ここは素の Error で返す
+      // requiredOptionValue は loop 用の error code を付けるので、ここは素の Error で返す
       const modelRef = optionValue(options, 'model')
 
       if (modelRef === undefined || modelRef.trim() === '') {
@@ -673,17 +673,17 @@ export function createDiscordControlCommands(
             : `会話: main conversation #${context.conversationId.toString()} / 実行中 ${context.runningCount.toString()}${
                 context.runningCount > 0 ? durationLabel(context.runningElapsedMs) : ''
               } / 待ち ${context.queuedCount.toString()}`
-        let hootText: string
+        let loopText: string
 
         try {
-          hootText = await runHoot(['status'])
+          loopText = await runLoop(['status'])
         } catch (error) {
           deps.log({
             type: 'discord_control_failed',
             command: 'araya status',
             message: errorMessage(error).slice(0, 500),
           })
-          hootText = `HOOT の状態を読めませんでした: ${errorMessage(error)}`
+          loopText = `loop の状態を読めませんでした: ${errorMessage(error)}`
         }
 
         await context.send(
@@ -694,7 +694,7 @@ export function createDiscordControlCommands(
                 ? ['進捗: 実行中の作業詳細を取得できません']
                 : []
               : progressLines(context.progress, deps.nowMs(), context.runningCount)),
-            hootText,
+            loopText,
           ].join('\n\n'),
         )
 
@@ -735,9 +735,9 @@ export function createDiscordControlCommands(
       return
     }
 
-    if (commandName !== HOOT_COMMAND_NAME) {
+    if (commandName !== LOOP_COMMAND_NAME) {
       deps.log({ type: 'discord_control_failed', command: commandName.slice(0, 200) })
-      await context.send('できませんでした: /araya か /hoot を使ってください')
+      await context.send('できませんでした: /araya か /loop を使ってください')
 
       return
     }
@@ -746,7 +746,7 @@ export function createDiscordControlCommands(
     let args: string[]
 
     try {
-      args = hootArgumentsOf(request)
+      args = loopArgumentsOf(request)
     } catch (error) {
       deps.log({
         type: 'discord_control_failed',
@@ -768,7 +768,7 @@ export function createDiscordControlCommands(
     let output: string
 
     try {
-      output = await runHoot(args)
+      output = await runLoop(args)
     } catch (error) {
       deps.log({
         type: 'discord_control_failed',

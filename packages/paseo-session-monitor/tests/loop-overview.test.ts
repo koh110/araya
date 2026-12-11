@@ -3,24 +3,24 @@ import { describe, it } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hootOverview } from "../server/core/hoot-overview.ts";
+import { loopOverview } from "../server/core/loop-overview.ts";
 
 const NOW = Date.parse("2026-06-01T00:00:00Z");
 
-describe("hootOverview", () => {
+describe("loopOverview", () => {
   it("state.json が無ければ available=false + warning", () => {
-    const overview = hootOverview(join(tmpdir(), `missing-${Date.now()}-hoot.json`, "state.json"), NOW);
+    const overview = loopOverview(join(tmpdir(), `missing-${Date.now()}-loop.json`, "state.json"), NOW);
     assert.equal(overview.available, false);
     assert.equal(overview.warnings.length, 1);
     assert.match(overview.warnings[0], /見つかりません/);
   });
 
   it("壊れた JSON では available=false + warning", () => {
-    const dir = mkdtempSync(join(tmpdir(), "session-monitor-hoot-"));
+    const dir = mkdtempSync(join(tmpdir(), "session-monitor-loop-"));
     try {
       const path = join(dir, "state.json");
       writeFileSync(path, "{broken", "utf8");
-      const overview = hootOverview(path, NOW);
+      const overview = loopOverview(path, NOW);
       assert.equal(overview.available, false);
       assert.match(overview.warnings[0], /読めません/);
     } finally {
@@ -29,7 +29,7 @@ describe("hootOverview", () => {
   });
 
   it("正常な state.json から settings/goals/pending proposal/runs を取り出す", () => {
-    const dir = mkdtempSync(join(tmpdir(), "session-monitor-hoot-"));
+    const dir = mkdtempSync(join(tmpdir(), "session-monitor-loop-"));
     try {
       const path = join(dir, "state.json");
       writeFileSync(
@@ -58,7 +58,7 @@ describe("hootOverview", () => {
         }),
         "utf8",
       );
-      const overview = hootOverview(path, NOW);
+      const overview = loopOverview(path, NOW);
       assert.equal(overview.available, true);
       assert.deepEqual(overview.settings, { enabled: true, mode: "propose", tickMinutes: 10, maxRunsPerDay: 24 });
       assert.equal(overview.goals.length, 1);
@@ -81,7 +81,7 @@ describe("hootOverview", () => {
   });
 
   it("cooldown 切れの failureCooldownUntil は null に正規化する", () => {
-    const dir = mkdtempSync(join(tmpdir(), "session-monitor-hoot-"));
+    const dir = mkdtempSync(join(tmpdir(), "session-monitor-loop-"));
     try {
       const path = join(dir, "state.json");
       writeFileSync(
@@ -96,7 +96,7 @@ describe("hootOverview", () => {
         }),
         "utf8",
       );
-      const overview = hootOverview(path, NOW);
+      const overview = loopOverview(path, NOW);
       assert.equal(overview.loop.consecutiveFailures, 3);
       assert.equal(overview.loop.failureCooldownUntil, null);
     } finally {
@@ -105,11 +105,11 @@ describe("hootOverview", () => {
   });
 
   it("空オブジェクトの state.json でも crash しない", () => {
-    const dir = mkdtempSync(join(tmpdir(), "session-monitor-hoot-"));
+    const dir = mkdtempSync(join(tmpdir(), "session-monitor-loop-"));
     try {
       const path = join(dir, "state.json");
       writeFileSync(path, "{}", "utf8");
-      const overview = hootOverview(path, NOW);
+      const overview = loopOverview(path, NOW);
       assert.equal(overview.available, true);
       assert.equal(overview.settings.enabled, null);
       assert.deepEqual(overview.goals, []);

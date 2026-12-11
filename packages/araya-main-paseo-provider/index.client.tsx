@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Text, View } from "react-native";
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
 
-const hootRunSchema = z.object({
+const loopRunSchema = z.object({
   occurrenceKey: z.string(),
   plannedAt: z.string(),
   decidedAt: z.string(),
@@ -15,11 +15,11 @@ const hootRunSchema = z.object({
   dispatched: z.boolean(),
 });
 
-type HootRunCardData = z.infer<typeof hootRunSchema>;
+type LoopRunCardData = z.infer<typeof loopRunSchema>;
 
 // timeline card は web/iOS/Android の全 client で描画されるため、DOM 固有のタグではなく
 // React Native プリミティブ（View/Text）と theme 色を使う。HTML タグは RN でクラッシュする。
-function HootRunCard({ item, theme }: PluginTimelineItemProps<HootRunCardData>) {
+function LoopRunCard({ item, theme }: PluginTimelineItemProps<LoopRunCardData>) {
   const run = item.data;
   const goalKeys = run.goalKeys.length === 0 ? "なし" : run.goalKeys.join("、");
   return (
@@ -34,7 +34,7 @@ function HootRunCard({ item, theme }: PluginTimelineItemProps<HootRunCardData>) 
         }}
       >
         <Text selectable style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "600" }}>
-          HOOT · {run.decision}
+          Loop · {run.decision}
         </Text>
         <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {new Date(run.decidedAt).toLocaleString()}
@@ -144,10 +144,10 @@ function ModelListCard({ item, theme }: PluginTimelineItemProps<ModelListCardDat
 export default function contribute(client: PluginClientContext) {
   const cleanups = [
     client.addTimelineRenderer({
-      kind: "hoot-run",
+      kind: "loop-run",
       version: 1,
-      schema: hootRunSchema,
-      Component: HootRunCard,
+      schema: loopRunSchema,
+      Component: LoopRunCard,
     }),
     client.addTimelineRenderer({
       kind: "model-list",

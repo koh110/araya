@@ -6,7 +6,7 @@ describe("staleDataWarning", () => {
   it("warns when a background refresh fails while cached data remains", () => {
     assert.equal(
       staleDataWarning({ enabled: true }, true),
-      "HOOT の最新状態を取得できませんでした。表示中の情報は前回取得時点です。",
+      "Loop の最新状態を取得できませんでした。表示中の情報は前回取得時点です。",
     );
   });
 

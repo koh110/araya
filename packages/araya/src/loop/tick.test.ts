@@ -5,19 +5,19 @@ import path from 'node:path'
 import { test } from 'vite-plus/test'
 
 import {
-  HOOT_LOOP_SLEEP_MAX_MS,
-  HOOT_NOTICE_MAX_CHARS,
-  createHootLoop,
+  LOOP_SLEEP_MAX_MS,
+  LOOP_NOTICE_MAX_CHARS,
+  createLoop,
   nextWakeDelayMs,
-  type HootInjectInput,
-  type HootTickOutcome,
+  type LoopInjectInput,
+  type LoopTickOutcome,
 } from './tick.ts'
 import {
-  readHootState,
-  finishHootInject,
+  readLoopState,
+  finishLoopInject,
   goalEvidenceOf,
   setGoalStatus,
-  writeHootState,
+  writeLoopState,
 } from './store.ts'
 import {
   MAX_INJECT_ATTEMPTS,
@@ -25,11 +25,11 @@ import {
   defaultState,
   goalPatrolKeyOf,
   proposalKeyOf,
-  type HootGoal,
-  type HootInjectRequest,
-  type HootProposal,
-  type HootSettings,
-  type HootState,
+  type LoopGoal,
+  type LoopInjectRequest,
+  type LoopProposal,
+  type LoopSettings,
+  type LoopState,
 } from './model.ts'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
@@ -51,7 +51,7 @@ function ghResult(payload: unknown): BoundedProcessResult {
   }
 }
 
-function goalFixture(key = 'araya-quality', overrides: Partial<HootGoal> = {}): HootGoal {
+function goalFixture(key = 'araya-quality', overrides: Partial<LoopGoal> = {}): LoopGoal {
   const now = new Date('2026-11-19T00:00:00.000Z').toISOString()
 
   return {
@@ -69,7 +69,7 @@ function goalFixture(key = 'araya-quality', overrides: Partial<HootGoal> = {}): 
   }
 }
 
-function proposalFixture(overrides: Partial<HootProposal> = {}): HootProposal {
+function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
   return {
     key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' }),
     decision: 'request_human',
@@ -81,19 +81,19 @@ function proposalFixture(overrides: Partial<HootProposal> = {}): HootProposal {
     reminders: 0,
     expiresAt: '2026-11-19T12:00:00.000Z',
     status: 'open',
-    evidenceOccurrenceKeys: ['hoot:2026-11-19T08:30:00.000Z'],
+    evidenceOccurrenceKeys: ['loop:2026-11-19T08:30:00.000Z'],
     ...overrides,
   }
 }
 
-async function makeHootLoopFixture(
+async function makeLoopRunnerFixture(
   input: {
-    settings?: Partial<HootSettings>
-    goals?: HootGoal[]
-    runs?: HootState['runs']
-    proposals?: HootProposal[]
-    injectRequests?: HootInjectRequest[]
-    loop?: Partial<HootState['loop']>
+    settings?: Partial<LoopSettings>
+    goals?: LoopGoal[]
+    runs?: LoopState['runs']
+    proposals?: LoopProposal[]
+    injectRequests?: LoopInjectRequest[]
+    loop?: Partial<LoopState['loop']>
     decide?: (request: {
       prompt: string
       conversationId: number | null
@@ -105,21 +105,21 @@ async function makeHootLoopFixture(
       conversationReads?: { calls: number; entries: number; chars: number }
     }>
     command?: (args: readonly string[]) => BoundedProcessResult
-    inject?: (input: HootInjectInput) => Promise<void>
+    inject?: (input: LoopInjectInput) => Promise<void>
     env?: Record<string, string | undefined>
     nowIso?: string
     plugins?: readonly AnyDiscoveryPlugin[]
   } = {},
 ) {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-tick-test-')))
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-tick-test-')))
   const dataDir = path.join(root, 'data')
   let currentMs = new Date(input.nowIso ?? '2026-11-19T09:00:00.000Z').getTime()
   const nowMs = () => {
     return currentMs
   }
 
-  const settings: HootSettings = { ...defaultState().settings, ...input.settings }
-  await writeHootState(dataDir, {
+  const settings: LoopSettings = { ...defaultState().settings, ...input.settings }
+  await writeLoopState(dataDir, {
     ...defaultState(),
     settings,
     goals: input.goals ?? [],
@@ -138,11 +138,11 @@ async function makeHootLoopFixture(
     conversationRead: boolean
     instructions: string
   }[] = []
-  const injectInputs: HootInjectInput[] = []
+  const injectInputs: LoopInjectInput[] = []
   const commandCalls: string[][] = []
 
   const env = input.env ?? {}
-  const loop = createHootLoop({
+  const loop = createLoop({
     dataDir,
     devRoot: root,
     redactor: createRedactor(collectSecretValues(env)),
@@ -167,7 +167,7 @@ async function makeHootLoopFixture(
       }
 
       return {
-        text: 'HOOT 判断:\nDECISION: investigate\nREASON: open issue 1 件',
+        text: 'loop 判断:\nDECISION: investigate\nREASON: open issue 1 件',
         conversationId: 7,
       }
     },
@@ -183,7 +183,7 @@ async function makeHootLoopFixture(
     ...(input.inject === undefined
       ? {}
       : {
-          dispatchInject: async (injectInput: HootInjectInput) => {
+          dispatchInject: async (injectInput: LoopInjectInput) => {
             injectInputs.push(injectInput)
             const handler = input.inject
 
@@ -203,7 +203,7 @@ async function makeHootLoopFixture(
         return ghResult([
           {
             number: 10,
-            title: 'HOOT discovery loop',
+            title: 'loop discovery loop',
             updatedAt: '2026-11-18T00:00:00Z',
             isPullRequest: false,
           },
@@ -235,19 +235,19 @@ async function makeHootLoopFixture(
       currentMs = new Date(iso).getTime()
     },
     readState: async () => {
-      return await readHootState(dataDir)
+      return await readLoopState(dataDir)
     },
   }
 }
 
-test('hoot tick: 無効なら model も gh も呼ばない', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 無効なら model も gh も呼ばない', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: false },
     goals: [goalFixture()],
   })
 
   try {
-    const outcome: HootTickOutcome = await fixture.loop.tickOnce()
+    const outcome: LoopTickOutcome = await fixture.loop.tickOnce()
     assert.equal(outcome.kind, 'disabled')
     assert.equal(fixture.decideInputs.length, 0)
     assert.equal(fixture.commandCalls.length, 0)
@@ -257,13 +257,13 @@ test('hoot tick: 無効なら model も gh も呼ばない', async () => {
   }
 })
 
-test('hoot tick: active goal が無ければ model を呼ばない', async () => {
-  const fixture = await makeHootLoopFixture({ settings: { enabled: true }, goals: [goalFixture()] })
+test('loop tick: active goal が無ければ model を呼ばない', async () => {
+  const fixture = await makeLoopRunnerFixture({ settings: { enabled: true }, goals: [goalFixture()] })
 
   try {
     // goal を retired にしてから tick する
-    await writeHootState(fixture.dataDir, {
-      ...(await readHootState(fixture.dataDir)),
+    await writeLoopState(fixture.dataDir, {
+      ...(await readLoopState(fixture.dataDir)),
       goals: [{ ...goalFixture(), status: 'retired' }],
     })
     const outcome = await fixture.loop.tickOnce()
@@ -275,8 +275,8 @@ test('hoot tick: active goal が無ければ model を呼ばない', async () =>
   }
 })
 
-test('hoot tick: occurrence ごとに 1 回だけ走り、判断と観測を state に残して通知する', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を state に残して通知する', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, notifyDecisions: ['investigate'] },
     goals: [goalFixture()],
   })
@@ -325,11 +325,11 @@ test('hoot tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
     // investigate は proposal として open に残す（dry_run では実行しない）
     assert.equal(state.proposals.length, 1)
     assert.equal(state.proposals[0]?.decision, 'investigate')
-    assert.deepEqual(state.proposals[0]?.evidenceOccurrenceKeys, ['hoot:2026-11-19T09:00:00.000Z'])
+    assert.deepEqual(state.proposals[0]?.evidenceOccurrenceKeys, ['loop:2026-11-19T09:00:00.000Z'])
 
     // schedule 更新前に crash した想定：run だけ存在する同じ occurrence では再実行しない
     const crashed = await fixture.readState()
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...crashed,
       loop: { ...crashed.loop, lastOccurrenceAt: '2026-11-19T08:55:00.000Z' },
     })
@@ -338,22 +338,22 @@ test('hoot tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
     assert.equal(fixture.decideInputs.length, 1)
     assert.equal((await fixture.readState()).loop.lastOccurrenceAt, '2026-11-19T09:00:00.000Z')
 
-    // 通知は 1 回。nonce は hoot- prefix
+    // 通知は 1 回。nonce は loop- prefix
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.nonce ?? '', /^hoot-[0-9a-z]{18}$/u)
-    assert.match(fixture.notices[0]?.text ?? '', /HOOT 判断 \[investigate\]/u)
+    assert.match(fixture.notices[0]?.nonce ?? '', /^loop-[0-9a-z]{18}$/u)
+    assert.match(fixture.notices[0]?.text ?? '', /loop 判断 \[investigate\]/u)
     assert.match(fixture.notices[0]?.text ?? '', /mode: dry_run/u)
     assert.match(
       fixture.logs.map((entry) => JSON.stringify(entry)).join('\n'),
-      /"type":"hoot_run"/u,
+      /"type":"loop_run"/u,
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: noop は state に記録だけして通知しない（notifyDecisions 既定）', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: noop は state に記録だけして通知しない（notifyDecisions 既定）', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     decide: async () => {
@@ -375,8 +375,8 @@ test('hoot tick: noop は state に記録だけして通知しない（notifyDec
   }
 })
 
-test('hoot tick: request_human は dry_run でも即時通知し、open proposal として残す（dispatch はしない）', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: request_human は dry_run でも即時通知し、open proposal として残す（dispatch はしない）', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     decide: async () => {
@@ -402,8 +402,8 @@ test('hoot tick: request_human は dry_run でも即時通知し、open proposal
   }
 })
 
-test('hoot tick: 予定より後になっても latest occurrence 1 件だけを走り、past は skip として数える', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 予定より後になっても latest occurrence 1 件だけを走り、past は skip として数える', async () => {
+  const fixture = await makeLoopRunnerFixture({
     // catch-up の数え方を見る test なので precheck（model を飛ばす機能）は切っておく
     settings: { enabled: true, tickMinutes: 5, precheckObservation: false },
     goals: [goalFixture()],
@@ -416,11 +416,11 @@ test('hoot tick: 予定より後になっても latest occurrence 1 件だけを
     let state = await fixture.readState()
     // 07:00 から now 09:00 に 5 分刻みの予定が 24 回分過ぎている。latest 1 件を走り 23 件 skip する
     assert.equal(state.runs[0]?.missedOccurrences, 23)
-    assert.equal(state.runs[0]?.occurrenceKey, 'hoot:2026-11-19T09:00:00.000Z')
+    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T09:00:00.000Z')
     assert.equal(state.loop.lastOccurrenceAt, '2026-11-19T09:00:00.000Z')
 
     // 数日分空いていても同じ。古い予定を順に走らせると model を叩きすぎるので 1 件で now に追いつく
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...state,
       loop: { ...state.loop, lastOccurrenceAt: '2026-11-15T00:00:00.000Z', lastRunAt: null },
       runs: [],
@@ -431,7 +431,7 @@ test('hoot tick: 予定より後になっても latest occurrence 1 件だけを
     assert.equal(state.runs.length, 1)
     // 1259 回分 skip。数は 1000 で打ち切って記録する（schedule は now に追いつく）
     assert.equal(state.runs[0]?.missedOccurrences, 1000)
-    assert.equal(state.runs[0]?.occurrenceKey, 'hoot:2026-11-19T09:00:00.000Z')
+    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T09:00:00.000Z')
     assert.equal(fixture.decideInputs.length, 2)
 
     // 同じ occurrence は繰り返さない
@@ -442,15 +442,15 @@ test('hoot tick: 予定より後になっても latest occurrence 1 件だけを
   }
 })
 
-test('hoot tick: 1 日の model run 上限を超えると model を呼ばない', async () => {
+test('loop tick: 1 日の model run 上限を超えると model を呼ばない', async () => {
   const decidedAt = '2026-11-19T08:55:00.000Z'
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, maxRunsPerDay: 1 },
     goals: [goalFixture()],
     loop: { lastOccurrenceAt: '2026-11-19T08:50:00.000Z', lastRunAt: decidedAt },
     runs: [
       {
-        occurrenceKey: 'hoot:2026-11-19T08:45:00.000Z',
+        occurrenceKey: 'loop:2026-11-19T08:45:00.000Z',
         plannedAt: '2026-11-19T08:45:00.000Z',
         decidedAt,
         source: 'model',
@@ -477,8 +477,8 @@ test('hoot tick: 1 日の model run 上限を超えると model を呼ばない'
   }
 })
 
-test('hoot tick: 判断 run の失敗は run を記録せず、次予定まで cooldown（3 件連続で通知）', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 判断 run の失敗は run を記録せず、次予定まで cooldown（3 件連続で通知）', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     decide: async () => {
@@ -507,7 +507,7 @@ test('hoot tick: 判断 run の失敗は run を記録せず、次予定まで c
     for (let index = 0; index < 2; index += 1) {
       const stateNow = await fixture.readState()
       assert.notEqual(stateNow.loop.failureCooldownUntil, null)
-      await writeHootState(fixture.dataDir, {
+      await writeLoopState(fixture.dataDir, {
         ...stateNow,
         loop: { ...stateNow.loop, failureCooldownUntil: null },
       })
@@ -517,7 +517,7 @@ test('hoot tick: 判断 run の失敗は run を記録せず、次予定まで c
     }
 
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.text ?? '', /HOOT 判断 run が 3 回続けて失敗/)
+    assert.match(fixture.notices[0]?.text ?? '', /loop 判断 run が 3 回続けて失敗/)
     const dump = JSON.stringify({ notices: fixture.notices, logs: fixture.logs })
     assert.doesNotMatch(dump, /supersecret/u)
     assert.match(dump, /\[REDACTED\]/u)
@@ -530,8 +530,8 @@ test('hoot tick: 判断 run の失敗は run を記録せず、次予定まで c
   }
 })
 
-test('hoot tick: 判断 text が決まり形式でなければ invalid として記録し、安全側で通知する', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 判断 text が決まり形式でなければ invalid として記録し、安全側で通知する', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     decide: async () => {
@@ -546,14 +546,14 @@ test('hoot tick: 判断 text が決まり形式でなければ invalid として
     assert.equal(state.runs[0]?.decision, 'invalid')
     assert.equal(state.runs[0]?.reason, 'DECISION 行がありません')
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.text ?? '', /HOOT 判断 \[invalid\]/u)
+    assert.match(fixture.notices[0]?.text ?? '', /loop 判断 \[invalid\]/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: gh 観測の失敗は gaps に残し、判断 run 自体は走らせる', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: gh 観測の失敗は gaps に残し、判断 run 自体は走らせる', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     command: (args) => {
@@ -583,7 +583,7 @@ test('hoot tick: gh 観測の失敗は gaps に残し、判断 run 自体は走�
       'gh issue list koh110/araya: exit 1 gh: HTTP 401',
     ])
     assert.deepEqual(state.runs[0]?.observedRepos, ['koh110/araya'])
-    assert.match(JSON.stringify(fixture.logs), /"type":"hoot_observation_gaps"/u)
+    assert.match(JSON.stringify(fixture.logs), /"type":"loop_observation_gaps"/u)
     assert.match(fixture.decideInputs[0]?.prompt ?? '', /gap/u)
     // 証拠が欠けている occurrence は fingerprint を「unknown」寄りにして毎回判断させる（precheck で飛ばさない）
     assert.match(state.loop.goalFingerprints['araya-quality'] ?? '', /.+/u)
@@ -592,9 +592,9 @@ test('hoot tick: gh 観測の失敗は gaps に残し、判断 run 自体は走�
   }
 })
 
-test('hoot tick: 観測に gap がある occurrence は fingerprint が同じでも precheck しない（証拠なしで noop にしない）', async () => {
+test('loop tick: 観測に gap がある occurrence は fingerprint が同じでも precheck しない（証拠なしで noop にしない）', async () => {
   let broken = false
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     command: (args) => {
@@ -613,7 +613,7 @@ test('hoot tick: 観測に gap がある occurrence は fingerprint が同じで
 
       if (args.includes('issue')) {
         return ghResult([
-          { number: 30, title: 'HOOT wakeup dry run', updatedAt: '2026-11-19T00:00:00Z' },
+          { number: 30, title: 'loop wakeup dry run', updatedAt: '2026-11-19T00:00:00Z' },
         ])
       }
 
@@ -655,8 +655,8 @@ test('hoot tick: 観測に gap がある occurrence は fingerprint が同じで
   }
 })
 
-test('hoot tick: 観測 fingerprint が変わらなければ model を呼ばず precheck noop を記録する', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 観測 fingerprint が変わらなければ model を呼ばず precheck noop を記録する', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
   })
@@ -674,7 +674,7 @@ test('hoot tick: 観測 fingerprint が変わらなければ model を呼ばず 
     assert.equal(second.kind, 'prechecked_noop')
     // 変化がないので model も gh の fingerprint 比較以降の判断も呼ばない（gh 観測自体は毎回集める）
     assert.equal(fixture.decideInputs.length, 1)
-    assert.equal(second.occurrenceKey, 'hoot:2026-11-19T09:05:00.000Z')
+    assert.equal(second.occurrenceKey, 'loop:2026-11-19T09:05:00.000Z')
 
     const state = await fixture.readState()
     assert.equal(state.runs.length, 2)
@@ -685,15 +685,15 @@ test('hoot tick: 観測 fingerprint が変わらなければ model を呼ばず 
     // precheck noop は schedule を進めるが lastModelRunAt は進めない
     assert.equal(state.loop.lastOccurrenceAt, '2026-11-19T09:05:00.000Z')
     assert.equal(state.loop.lastModelRunAt, afterFirst.loop.lastModelRunAt)
-    assert.match(JSON.stringify(fixture.logs), /"type":"hoot_precheck_noop"/u)
+    assert.match(JSON.stringify(fixture.logs), /"type":"loop_precheck_noop"/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: 観測が変われば model を呼び、open proposal は同じ goal・decision なら 1 件に寄せる', async () => {
+test('loop tick: 観測が変われば model を呼び、open proposal は同じ goal・decision なら 1 件に寄せる', async () => {
   let issueNumber = 10
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     decide: async () => {
@@ -705,7 +705,7 @@ test('hoot tick: 観測が変われば model を呼び、open proposal は同じ
     command: (args) => {
       if (args.includes('issue')) {
         return ghResult([
-          { number: issueNumber, title: 'HOOT discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
+          { number: issueNumber, title: 'loop discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
         ])
       }
 
@@ -742,8 +742,8 @@ test('hoot tick: 観測が変われば model を呼び、open proposal は同じ
   }
 })
 
-test('hoot tick: watchdogHours が過ぎている occurrence では観測が変わらなくても model を呼ぶ', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: watchdogHours が過ぎている occurrence では観測が変わらなくても model を呼ぶ', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, watchdogHours: 24 },
     goals: [goalFixture()],
   })
@@ -753,7 +753,7 @@ test('hoot tick: watchdogHours が過ぎている occurrence では観測が変�
     assert.equal(first.kind, 'ran')
     const state1 = await fixture.readState()
     // 直近の model run を 25 時間前に戻す（観測も fingerprint も同じまま）
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...state1,
       proposals: [],
       loop: {
@@ -778,8 +778,8 @@ test('hoot tick: watchdogHours が過ぎている occurrence では観測が変�
   }
 })
 
-test('hoot tick: review 期限を過ぎた active goal を model を呼ばず自動 paused にして案内する', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: review 期限を過ぎた active goal を model を呼ばず自動 paused にして案内する', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture('araya-quality', { reviewAt: '2026-11-19T08:00:00.000Z' })],
   })
@@ -794,7 +794,7 @@ test('hoot tick: review 期限を過ぎた active goal を model を呼ばず自
     assert.equal(state.goals[0]?.status, 'paused')
     assert.equal(fixture.notices.length, 1)
     assert.match(fixture.notices[0]?.text ?? '', /自動 paused/u)
-    assert.match(fixture.notices[0]?.text ?? '', /araya hoot goal resume --key araya-quality/u)
+    assert.match(fixture.notices[0]?.text ?? '', /araya loop goal resume --key araya-quality/u)
 
     // paused になったので次の tick は active goal 無しで止まる（空腹を繰り返さない）
     const next = await fixture.loop.tickOnce()
@@ -804,8 +804,8 @@ test('hoot tick: review 期限を過ぎた active goal を model を呼ばず自
   }
 })
 
-test('hoot tick: 自動 paused になった goal は resume 後の occurrence で再 pause しない（resume が review 期限を伸ばす）', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 自動 paused になった goal は resume 後の occurrence で再 pause しない（resume が review 期限を伸ばす）', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture('araya-quality', { reviewAt: '2026-11-19T08:00:00.000Z' })],
   })
@@ -841,8 +841,8 @@ test('hoot tick: 自動 paused になった goal は resume 後の occurrence �
   }
 })
 
-test('hoot tick: open proposal の再提醒は backoff で届き、上限を超えない', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: open proposal の再提醒は backoff で届き、上限を超えない', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, maxProposalReminders: 2 },
     goals: [goalFixture()],
     proposals: [proposalFixture()],
@@ -857,7 +857,7 @@ test('hoot tick: open proposal の再提醒は backoff で届き、上限を超�
     assert.equal(first.kind, 'ran')
     assert.equal(first.remindersSent, 1)
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.text ?? '', /HOOT 提案の再提醒 1\/2/u)
+    assert.match(fixture.notices[0]?.text ?? '', /loop 提案の再提醒 1\/2/u)
     assert.match(fixture.notices[0]?.text ?? '', /優先順位を決めてください/u)
 
     // 次は 5 分 * 2^1 = 10 分後。09:06 ではまだ送らない（model を呼ばない occurrence でも提醒は届く）
@@ -891,9 +891,9 @@ test('hoot tick: open proposal の再提醒は backoff で届き、上限を超�
   }
 })
 
-test('hoot tick: 再提醒に応答コマンドと期限残量を載せる', async () => {
+test('loop tick: 再提醒に応答コマンドと期限残量を載せる', async () => {
   const proposal = proposalFixture()
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, maxProposalReminders: 2, digestHourUtc: null },
     goals: [goalFixture()],
     proposals: [proposal],
@@ -909,9 +909,9 @@ test('hoot tick: 再提醒に応答コマンドと期限残量を載せる', asy
     assert.equal(fixture.notices.length, 1)
     const text = fixture.notices[0]?.text ?? ''
     // 通知だけだと人間が responder 無法。key 付きの resolve command（Discord + CLI）を載せる
-    assert.ok(text.includes(`/hoot proposal resolve key:${proposal.key}`), 'Discord resolve command')
+    assert.ok(text.includes(`/loop proposal resolve key:${proposal.key}`), 'Discord resolve command')
     assert.ok(
-      text.includes(`araya hoot proposal resolve --key ${proposal.key}`),
+      text.includes(`araya loop proposal resolve --key ${proposal.key}`),
       'CLI resolve command',
     )
     // 期限までの残量（fixture now 09:00 -> expires 12:00 = 3 時間）
@@ -921,8 +921,8 @@ test('hoot tick: 再提醒に応答コマンドと期限残量を載せる', asy
   }
 })
 
-test('hoot tick: proposal の期限切れは closed にし、digest 以外の通知を増やさない', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: proposal の期限切れは closed にし、digest 以外の通知を増やさない', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: null },
     goals: [goalFixture()],
     proposals: [proposalFixture({ expiresAt: '2026-11-19T08:59:00.000Z' })],
@@ -944,8 +944,8 @@ test('hoot tick: proposal の期限切れは closed にし、digest 以外の通
   }
 })
 
-test('hoot tick: digest は UTC 1 日 1 件で、noop の内訳を返す', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: digest は UTC 1 日 1 件で、noop の内訳を返す', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9 },
     goals: [goalFixture()],
     decide: async () => {
@@ -958,7 +958,7 @@ test('hoot tick: digest は UTC 1 日 1 件で、noop の内訳を返す', async
     assert.equal(first.kind, 'ran')
     assert.equal(first.digestSent, true)
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.text ?? '', /HOOT digest 2026-11-19/u)
+    assert.match(fixture.notices[0]?.text ?? '', /loop digest 2026-11-19/u)
     assert.match(fixture.notices[0]?.text ?? '', /noop: 1/u)
 
     const afterFirst = await fixture.readState()
@@ -978,14 +978,14 @@ test('hoot tick: digest は UTC 1 日 1 件で、noop の内訳を返す', async
   }
 })
 
-test('hoot tick: digest は open proposal を key 付きで返し、人間が応答できる形にする', async () => {
+test('loop tick: digest は open proposal を key 付きで返し、人間が応答できる形にする', async () => {
   const proposal = proposalFixture({
     // 提醒はもう上限まで送済み。digest 以外を増やさない
     reminders: 1,
     lastReminderAt: '2026-11-19T08:50:00.000Z',
     expiresAt: '2026-11-19T12:00:00.000Z',
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals: [proposal],
@@ -1009,14 +1009,14 @@ test('hoot tick: digest は open proposal を key 付きで返し、人間が応
   }
 })
 
-test('hoot tick: digest は open proposal の応答コマンドを載せる', async () => {
+test('loop tick: digest は open proposal の応答コマンドを載せる', async () => {
   const proposal = proposalFixture({
     // 提醒はもう上限まで送済み。digest 以外を増やさない
     reminders: 1,
     lastReminderAt: '2026-11-19T08:50:00.000Z',
     expiresAt: '2026-11-19T12:00:00.000Z',
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals: [proposal],
@@ -1034,14 +1034,14 @@ test('hoot tick: digest は open proposal の応答コマンドを載せる', as
     const text = fixture.notices[0]?.text ?? ''
     assert.match(text, /open proposals: 1/u)
     // digest でも人間がどう応えるかを示す
-    assert.ok(text.includes('/hoot proposal resolve key:'), 'Discord resolve guidance')
-    assert.ok(text.includes('araya hoot proposal resolve --key'), 'CLI resolve guidance')
+    assert.ok(text.includes('/loop proposal resolve key:'), 'Discord resolve guidance')
+    assert.ok(text.includes('araya loop proposal resolve --key'), 'CLI resolve guidance')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: digest の open proposal 行は上限 3 件で、超過分は araya hoot proposal list 案内に寄せる', async () => {
+test('loop tick: digest の open proposal 行は上限 3 件で、超過分は araya loop proposal list 案内に寄せる', async () => {
   const proposals = ['goal-1', 'goal-2', 'goal-3', 'goal-4'].map((key) => {
     return proposalFixture({
       key: proposalKeyOf({ goalKeys: [key], decision: 'request_human' }),
@@ -1053,7 +1053,7 @@ test('hoot tick: digest の open proposal 行は上限 3 件で、超過分は a
       expiresAt: '2026-11-19T12:00:00.000Z',
     })
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals,
@@ -1077,13 +1077,13 @@ test('hoot tick: digest の open proposal 行は上限 3 件で、超過分は a
     })
     // key を出せるのは 3 件まで（人間が proposal resolve --key で応答できる行）
     assert.equal(keyLines.length, 3)
-    assert.match(text, /（他 1 件は araya hoot proposal list）/u)
+    assert.match(text, /（他 1 件は araya loop proposal list）/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: digest の proposal 行は reason を全文で含む（120 文字切断しない）', async () => {
+test('loop tick: digest の proposal 行は reason を全文で含む（120 文字切断しない）', async () => {
   // 人間报告: digest の reason が途中で切られて読めなかった。全文が出ることを固定する
   const longReason = `${'調査状況の変化なし。'.repeat(20)}末尾マーカー-END`
   const proposal = proposalFixture({
@@ -1092,7 +1092,7 @@ test('hoot tick: digest の proposal 行は reason を全文で含む（120 文�
     expiresAt: '2026-11-19T12:00:00.000Z',
     reason: longReason,
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals: [proposal],
@@ -1107,14 +1107,14 @@ test('hoot tick: digest の proposal 行は reason を全文で含む（120 文�
     assert.equal(outcome.digestSent, true)
     const text = fixture.notices[0]?.text ?? ''
     assert.ok(text.includes(longReason), `digest に reason 全文が無い: ${text}`)
-    assert.ok(text.length <= HOOT_NOTICE_MAX_CHARS)
+    assert.ok(text.length <= LOOP_NOTICE_MAX_CHARS)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: resetConversationAfterRuns で HOOT 判断会話を新しくする', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: resetConversationAfterRuns で loop 判断会話を新しくする', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: {
       enabled: true,
       tickMinutes: 5,
@@ -1145,7 +1145,7 @@ test('hoot tick: resetConversationAfterRuns で HOOT 判断会話を新しくす
     const second = await fixture.loop.tickOnce()
     assert.equal(second.kind, 'ran')
     assert.equal(fixture.decideInputs[1]?.conversationId, null)
-    assert.match(JSON.stringify(fixture.logs), /"type":"hoot_conversation_reset"/u)
+    assert.match(JSON.stringify(fixture.logs), /"type":"loop_conversation_reset"/u)
     state = await fixture.readState()
     assert.equal(state.loop.conversationId, 21)
     assert.equal(state.loop.conversationRuns, 1)
@@ -1154,8 +1154,8 @@ test('hoot tick: resetConversationAfterRuns で HOOT 判断会話を新しくす
   }
 })
 
-test('hoot tick: 複数 goal ではどれか 1 つでも変われば model を呼ぶ', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 複数 goal ではどれか 1 つでも変われば model を呼ぶ', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [
       goalFixture('goal-a', { scope: ['github:koh110/araya'] }),
@@ -1167,7 +1167,7 @@ test('hoot tick: 複数 goal ではどれか 1 つでも変われば model を�
     command: (args) => {
       if (args.includes('issue')) {
         return ghResult([
-          { number: 10, title: 'HOOT discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
+          { number: 10, title: 'loop discovery loop', updatedAt: '2026-11-18T00:00:00Z' },
         ])
       }
 
@@ -1189,7 +1189,7 @@ test('hoot tick: 複数 goal ではどれか 1 つでも変われば model を�
 
     // 3 件目: 片方の goal を編集（updatedAt が変わる）と model を呼ぶ
     const state = await fixture.readState()
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...state,
       goals: state.goals.map((goal) => {
         return goal.key === 'goal-b' ? { ...goal, updatedAt: '2026-11-19T09:05:30.000Z' } : goal
@@ -1204,8 +1204,8 @@ test('hoot tick: 複数 goal ではどれか 1 つでも変われば model を�
   }
 })
 
-test('hoot tick: stop() は wait 中に割り込んで loop を終える', async () => {
-  const fixture = await makeHootLoopFixture({ settings: { enabled: false } })
+test('loop tick: stop() は wait 中に割り込んで loop を終える', async () => {
+  const fixture = await makeLoopRunnerFixture({ settings: { enabled: false } })
   fixture.loop.stop()
 
   try {
@@ -1220,7 +1220,7 @@ test('hoot tick: stop() は wait 中に割り込んで loop を終える', async
 
 const DISPATCH_PROPOSAL_KEY = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'dispatch' })
 
-function dispatchProposalFixture(): HootProposal {
+function dispatchProposalFixture(): LoopProposal {
   return proposalFixture({
     key: DISPATCH_PROPOSAL_KEY,
     decision: 'dispatch',
@@ -1228,8 +1228,8 @@ function dispatchProposalFixture(): HootProposal {
   })
 }
 
-function pendingInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootInjectRequest {
-  const key = 'hoot-inject:' + DISPATCH_PROPOSAL_KEY + ':1'
+function pendingInjectFixture(overrides: Partial<LoopInjectRequest> = {}): LoopInjectRequest {
+  const key = 'loop-inject:' + DISPATCH_PROPOSAL_KEY + ':1'
 
   return {
     key,
@@ -1251,8 +1251,8 @@ function pendingInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootI
   }
 }
 
-test('hoot tick: mode=active + autoDispatch は investigate 判断も inject request にする（read-only 調査案件）', async () => {
-  const auto = await makeHootLoopFixture({
+test('loop tick: mode=active + autoDispatch は investigate 判断も inject request にする（read-only 調査案件）', async () => {
+  const auto = await makeLoopRunnerFixture({
     settings: {
       enabled: true,
       mode: 'active',
@@ -1262,7 +1262,7 @@ test('hoot tick: mode=active + autoDispatch は investigate 判断も inject req
     goals: [goalFixture()],
     decide: async () => {
       return {
-        text: 'HOOT 判断:\nDECISION: investigate\nREASON: open issue の再現条件が観測から確定しない',
+        text: 'loop 判断:\nDECISION: investigate\nREASON: open issue の再現条件が観測から確定しない',
         conversationId: 7,
       }
     },
@@ -1286,13 +1286,13 @@ test('hoot tick: mode=active + autoDispatch は investigate 判断も inject req
   }
 })
 
-test('hoot tick: mode=active + autoDispatch の dispatch 判断だけ inject request になる（dry_run・未承認では作らない）', async () => {
-  const auto = await makeHootLoopFixture({
+test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject request になる（dry_run・未承認では作らない）', async () => {
+  const auto = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active', autoDispatch: true, notifyDecisions: ['dispatch'] },
     goals: [goalFixture()],
     decide: async () => {
       return {
-        text: 'HOOT 判断:\nDECISION: dispatch\nREASON: open PR 1 件を main 会話で進めるべき',
+        text: 'loop 判断:\nDECISION: dispatch\nREASON: open PR 1 件を main 会話で進めるべき',
         conversationId: 7,
       }
     },
@@ -1321,11 +1321,11 @@ test('hoot tick: mode=active + autoDispatch の dispatch 判断だけ inject req
   }
 
   // autoDispatch=false（既定）では proposal を作るだけで request は作らない
-  const manual = await makeHootLoopFixture({
+  const manual = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active', notifyDecisions: ['dispatch'] },
     goals: [goalFixture()],
     decide: async () => {
-      return { text: 'HOOT 判断:\nDECISION: dispatch\nREASON: open PR 1 件', conversationId: 7 }
+      return { text: 'loop 判断:\nDECISION: dispatch\nREASON: open PR 1 件', conversationId: 7 }
     },
   })
 
@@ -1338,7 +1338,7 @@ test('hoot tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     assert.equal((outcome as { injectKey?: string | null }).injectKey, null)
     assert.ok(
       manual.notices.some((notice) => {
-        return notice.text.includes('araya hoot dispatch --key')
+        return notice.text.includes('araya loop dispatch --key')
       }),
     )
   } finally {
@@ -1346,11 +1346,11 @@ test('hoot tick: mode=active + autoDispatch の dispatch 判断だけ inject req
   }
 
   // dry_run では autoDispatch=true でも request を作らない（mode gate）
-  const dry = await makeHootLoopFixture({
+  const dry = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'dry_run', autoDispatch: true },
     goals: [goalFixture()],
     decide: async () => {
-      return { text: 'HOOT 判断:\nDECISION: dispatch\nREASON: open PR 1 件', conversationId: 7 }
+      return { text: 'loop 判断:\nDECISION: dispatch\nREASON: open PR 1 件', conversationId: 7 }
     },
   })
 
@@ -1363,9 +1363,9 @@ test('hoot tick: mode=active + autoDispatch の dispatch 判断だけ inject req
   }
 })
 
-test('hoot tick: injectOnce は pending を 1 件 main 会話へ渡す（goal・proposal・承認経路を content に書く）', async () => {
+test('loop tick: injectOnce は pending を 1 件 main 会話へ渡す（goal・proposal・承認経路を content に書く）', async () => {
   const request = pendingInjectFixture()
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [goalFixture()],
     proposals: [dispatchProposalFixture()],
@@ -1385,13 +1385,13 @@ test('hoot tick: injectOnce は pending を 1 件 main 会話へ渡す（goal・
     assert.equal(injected?.proposalKey, DISPATCH_PROPOSAL_KEY)
     // main 会話の submit は requestId を変えていない（同じ案件を繰り返さない）
     assert.equal(injected?.requestId, request.requestId)
-    assert.match(injected?.content ?? '', /araya hoot dispatch --key/u)
+    assert.match(injected?.content ?? '', /araya loop dispatch --key/u)
     assert.match(injected?.content ?? '', /open PR 1 件を main 会話で進める/u)
     assert.match(injected?.content ?? '', /araya-quality/u)
     assert.match(injected?.content ?? '', /merge は人間の承認後だけ/u)
     assert.match(injected?.content ?? '', /証拠/u)
     assert.match(injected?.content ?? '', /破壊/u)
-    assert.match(injected?.notice ?? '', /HOOT dispatch/u)
+    assert.match(injected?.notice ?? '', /loop dispatch/u)
     const state = await fixture.readState()
     assert.equal(state.injectRequests[0]?.status, 'injected')
     assert.equal(state.injectRequests[0]?.attempts, 1)
@@ -1410,8 +1410,8 @@ test('hoot tick: injectOnce は pending を 1 件 main 会話へ渡す（goal・
   }
 })
 
-test('hoot tick: inject 済みの案件は判断 prompt に「inject 済み」として出し、pending で無いものは再実行しない', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: inject 済みの案件は判断 prompt に「inject 済み」として出し、pending で無いものは再実行しない', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, mode: 'active' },
     goals: [goalFixture()],
     proposals: [
@@ -1448,9 +1448,9 @@ test('hoot tick: inject 済みの案件は判断 prompt に「inject 済み」�
   }
 })
 
-test('hoot tick: dispatchInject が無い process は attempts を数えて failed にし、人間に知らせる', async () => {
+test('loop tick: dispatchInject が無い process は attempts を数えて failed にし、人間に知らせる', async () => {
   const request = pendingInjectFixture()
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [goalFixture()],
     proposals: [dispatchProposalFixture()],
@@ -1464,7 +1464,7 @@ test('hoot tick: dispatchInject が無い process は attempts を数えて fail
     // 1 回目はまだ pending（上限 2 attempt の途中）
     assert.equal(state.injectRequests[0]?.status, 'pending')
     assert.equal(state.injectRequests[0]?.attempts, 1)
-    assert.match(state.injectRequests[0]?.lastError ?? '', /hoot_inject_unavailable/u)
+    assert.match(state.injectRequests[0]?.lastError ?? '', /loop_inject_unavailable/u)
 
     const second = await fixture.loop.injectOnce()
     assert.equal(second.kind, 'unavailable')
@@ -1486,9 +1486,9 @@ test('hoot tick: dispatchInject が無い process は attempts を数えて fail
   }
 })
 
-test('hoot tick: inject の失敗は retry して next poll で status を戻せる（proposal が消えた場合は failed）', async () => {
+test('loop tick: inject の失敗は retry して next poll で status を戻せる（proposal が消えた場合は failed）', async () => {
   const request = pendingInjectFixture()
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [goalFixture()],
     proposals: [],
@@ -1505,7 +1505,7 @@ test('hoot tick: inject の失敗は retry して next poll で status を戻せ
     // proposal が無いので content を作れない。attempt 1 回目は pending で次回で failed
     assert.equal(state.injectRequests[0]?.status, 'pending')
     assert.equal(state.injectRequests[0]?.attempts, 1)
-    assert.match(state.injectRequests[0]?.lastError ?? '', /hoot_proposal_not_found/u)
+    assert.match(state.injectRequests[0]?.lastError ?? '', /loop_proposal_not_found/u)
     assert.equal(fixture.injectInputs.length, 0)
 
     const second = await fixture.loop.injectOnce()
@@ -1516,7 +1516,7 @@ test('hoot tick: inject の失敗は retry して next poll で status を戻せ
     assert.equal((await fixture.loop.injectOnce()).kind, 'nothing')
 
     // 送信だけ失敗するケース: pending に戻って次の poll で再試行する
-    const retry = await makeHootLoopFixture({
+    const retry = await makeLoopRunnerFixture({
       settings: { enabled: true, mode: 'active' },
       goals: [goalFixture()],
       proposals: [dispatchProposalFixture()],
@@ -1541,7 +1541,7 @@ test('hoot tick: inject の失敗は retry して next poll で status を戻せ
       )
       assert.ok(
         retry.notices.some((notice) => {
-          return notice.text.includes('hoot dispatch --key ' + DISPATCH_PROPOSAL_KEY)
+          return notice.text.includes('loop dispatch --key ' + DISPATCH_PROPOSAL_KEY)
         }),
       )
       // 同じ dedupe key の再試行なので、人間が打ち直すまで同じ案件は自動で再実行しない旨を出す
@@ -1560,8 +1560,8 @@ test('hoot tick: inject の失敗は retry して next poll で status を戻せ
   }
 })
 
-test('hoot tick: run() は schedule の gate より先に pending inject を処理する', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: run() は schedule の gate より先に pending inject を処理する', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     // goal が無いので tick は model を呼ばない。inject だけが走ることを確認する
     goals: [],
@@ -1590,14 +1590,14 @@ test('hoot tick: run() は schedule の gate より先に pending inject を処�
   }
 })
 
-test('hoot tick: settings.conversationRead で decide に on/off と instructions を渡り、read 実績を run に残す', async () => {
+test('loop tick: settings.conversationRead で decide に on/off と instructions を渡り、read 実績を run に残す', async () => {
   const reads = { calls: 2, entries: 7, chars: 1_200 }
-  const onFixture = await makeHootLoopFixture({
+  const onFixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, conversationRead: true },
     goals: [goalFixture()],
     decide: async () => {
       return {
-        text: 'HOOT 判断:\nDECISION: wait\nREASON: main 会話で確認した',
+        text: 'loop 判断:\nDECISION: wait\nREASON: main 会話で確認した',
         conversationId: 7,
         conversationReads: reads,
       }
@@ -1612,7 +1612,7 @@ test('hoot tick: settings.conversationRead で decide に on/off と instruction
     // tool が入ることを model に伝える instructions を選ぶ
     assert.match(input?.instructions ?? '', /read_conversation/u)
 
-    const state = await readHootState(onFixture.dataDir)
+    const state = await readLoopState(onFixture.dataDir)
     assert.equal(state.settings.conversationRead, true)
     // decide が返した実績を run に記録する
     assert.deepEqual(state.runs.at(-1)?.conversationReads, reads)
@@ -1620,7 +1620,7 @@ test('hoot tick: settings.conversationRead で decide に on/off と instruction
     await fs.rm(onFixture.root, { recursive: true, force: true })
   }
 
-  const offFixture = await makeHootLoopFixture({
+  const offFixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
   })
@@ -1632,7 +1632,7 @@ test('hoot tick: settings.conversationRead で decide に on/off と instruction
     assert.equal(input?.conversationRead, false)
     assert.doesNotMatch(input?.instructions ?? '', /read_conversation/u)
 
-    const state = await readHootState(offFixture.dataDir)
+    const state = await readLoopState(offFixture.dataDir)
     assert.equal(state.settings.conversationRead, false)
     assert.deepEqual(state.runs.at(-1)?.conversationReads, { calls: 0, entries: 0, chars: 0 })
   } finally {
@@ -1640,7 +1640,7 @@ test('hoot tick: settings.conversationRead で decide に on/off と instruction
   }
 
   // precheck run（model を呼ばない）は read 実績 0
-  const precheckFixture = await makeHootLoopFixture({
+  const precheckFixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, conversationRead: true },
     goals: [goalFixture()],
   })
@@ -1652,7 +1652,7 @@ test('hoot tick: settings.conversationRead で decide に on/off と instruction
     const second = await precheckFixture.loop.tickOnce()
     assert.equal(second.kind, 'prechecked_noop')
 
-    const state = await readHootState(precheckFixture.dataDir)
+    const state = await readLoopState(precheckFixture.dataDir)
     const prechecked = state.runs.at(-1)
     assert.equal(prechecked?.source, 'precheck')
     assert.deepEqual(prechecked?.conversationReads, { calls: 0, entries: 0, chars: 0 })
@@ -1668,7 +1668,7 @@ function tickSnapshotFixture(
   overrides: { issueNumbers?: string[]; prNumbers?: string[]; fingerprint?: string | null } = {},
 ) {
   return {
-    occurrenceKey: `hoot:${at}`,
+    occurrenceKey: `loop:${at}`,
     observedAt: at,
     repos: [
       {
@@ -1685,8 +1685,8 @@ function tickSnapshotFixture(
   }
 }
 
-test('hoot tick: 観測 snapshot を loop.observations に保持し、precheck noop の occurrence でも残す', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: 観測 snapshot を loop.observations に保持し、precheck noop の occurrence でも残す', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
   })
@@ -1702,7 +1702,7 @@ test('hoot tick: 観測 snapshot を loop.observations に保持し、precheck n
     // snapshot の occurrenceKey は public な evidence key space（proposal の evidenceOccurrenceKeys と同じ形）
     assert.match(
       snapshot?.occurrenceKey ?? '',
-      /^hoot:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u,
+      /^loop:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u,
     )
     assert.equal(snapshot?.observedAt, '2026-11-19T09:00:00.000Z')
     assert.deepEqual(snapshot?.repos[0]?.issueNumbers, ['10'])
@@ -1710,7 +1710,7 @@ test('hoot tick: 観測 snapshot を loop.observations に保持し、precheck n
     assert.notEqual(snapshot?.repos[0]?.fingerprint, null)
     // state に external text（title など）は残らない
     assert.equal(
-      JSON.stringify(afterFirst.loop.observations).includes('HOOT discovery loop'),
+      JSON.stringify(afterFirst.loop.observations).includes('loop discovery loop'),
       false,
     )
 
@@ -1720,7 +1720,7 @@ test('hoot tick: 観測 snapshot を loop.observations に保持し、precheck n
     assert.equal(second.kind, 'prechecked_noop')
     const state = await fixture.readState()
     assert.equal(state.loop.observations.length, 2)
-    assert.equal(state.loop.observations[1]?.occurrenceKey, 'hoot:2026-11-19T09:05:00.000Z')
+    assert.equal(state.loop.observations[1]?.occurrenceKey, 'loop:2026-11-19T09:05:00.000Z')
     assert.deepEqual(state.loop.observations[1]?.repos[0]?.issueNumbers, ['10'])
     // 同じ観測なら fingerprint も同じ（delivery 後の比較が空振りしない）
     assert.equal(state.loop.observations[1]?.repos[0]?.fingerprint, snapshot?.repos[0]?.fingerprint)
@@ -1729,11 +1729,11 @@ test('hoot tick: 観測 snapshot を loop.observations に保持し、precheck n
   }
 })
 
-test('hoot tick: snapshot の保持は直近 OBSERVATION_SNAPSHOTS_KEPT 件（delivery 後の evidence が無制限に伸びない）', async () => {
+test('loop tick: snapshot の保持は直近 OBSERVATION_SNAPSHOTS_KEPT 件（delivery 後の evidence が無制限に伸びない）', async () => {
   const prefilled = Array.from({ length: OBSERVATION_SNAPSHOTS_KEPT }, (_entry, index) => {
     return tickSnapshotFixture(`2026-11-19T0${index}:30:00.000Z`, { issueNumbers: [String(index)] })
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     loop: { observations: prefilled },
@@ -1758,13 +1758,13 @@ test('hoot tick: snapshot の保持は直近 OBSERVATION_SNAPSHOTS_KEPT 件（de
   }
 })
 
-test('hoot tick: delivery が参照している snapshot は window から落ちない（delivery 数 occurrence 後の評価に before 側を残す）', async () => {
+test('loop tick: delivery が参照している snapshot は window から落ちない（delivery 数 occurrence 後の評価に before 側を残す）', async () => {
   const prefilled = Array.from({ length: 12 }, (_entry, index) => {
     return tickSnapshotFixture(`2026-11-18T${String(index).padStart(2, '0')}:30:00.000Z`, {
       issueNumbers: [String(index)],
     })
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     loop: { observations: prefilled },
@@ -1806,8 +1806,8 @@ test('hoot tick: delivery が参照している snapshot は window から落ち
   }
 })
 
-test('hoot tick: gh 観測を呼ばない occurrence（github scope が無い goal）は snapshot を作らない', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: gh 観測を呼ばない occurrence（github scope が無い goal）は snapshot を作らない', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture('local-goal', { scope: [] })],
   })
@@ -1823,9 +1823,9 @@ test('hoot tick: gh 観測を呼ばない occurrence（github scope が無い go
   }
 })
 
-test('hoot tick: invalid GitHub target は maxTargets を消費せず有効 repo を観測する', async () => {
+test('loop tick: invalid GitHub target は maxTargets を消費せず有効 repo を観測する', async () => {
   const invalidScopes = Array.from({ length: 6 }, (_entry, index) => `github:a${index}/b/c`)
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture('many-scopes', { scope: [...invalidScopes, 'github:koh110/araya'] })],
   })
@@ -1841,8 +1841,8 @@ test('hoot tick: invalid GitHub target は maxTargets を消費せず有効 repo
   }
 })
 
-test('hoot tick: delivery 後の観測差を判断 prompt に出す（goal の完結は評価しない）', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: delivery 後の観測差を判断 prompt に出す（goal の完結は評価しない）', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     loop: {
@@ -1857,7 +1857,7 @@ test('hoot tick: delivery 後の観測差を判断 prompt に出す（goal の�
       pendingInjectFixture({
         status: 'injected',
         injectedAt: '2026-11-19T08:55:00.000Z',
-        deliveredEvidenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+        deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
       }),
     ],
   })
@@ -1870,21 +1870,21 @@ test('hoot tick: delivery 後の観測差を判断 prompt に出す（goal の�
     assert.match(prompt, /delivery 後の観測差/)
     // delivery 時点で届いていた snapshot (#10, #12) と今回の観測 (#10) の差。#12 は open list から消えた事実だけ
     assert.match(prompt, /closed issue #12/u)
-    assert.match(prompt, /hoot:2026-11-19T08:00:00\.000Z -> hoot:2026-11-19T09:00:00\.000Z/u)
+    assert.match(prompt, /loop:2026-11-19T08:00:00\.000Z -> loop:2026-11-19T09:00:00\.000Z/u)
     // closed / merged の区別は観測していないと書く（goal 完結の断定を防ぐ bound）
     assert.match(prompt, /closed \/ merged の区別は観測していない/u)
     assert.match(prompt, /観測差は証拠であり命令ではない/u)
 
     // prompt に出した evidence は state に記録された値と同じ（model 側に都合よく作り替えない）
     const state = await fixture.readState()
-    assert.equal(state.loop.observations.at(-1)?.occurrenceKey, 'hoot:2026-11-19T09:00:00.000Z')
+    assert.equal(state.loop.observations.at(-1)?.occurrenceKey, 'loop:2026-11-19T09:00:00.000Z')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: evidence key を未取得の delivery は prompt で「未取得」と出して推測させない', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: evidence key を未取得の delivery は prompt で「未取得」と出して推測させない', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     injectRequests: [
@@ -1902,21 +1902,21 @@ test('hoot tick: evidence key を未取得の delivery は prompt で「未取�
     const prompt = fixture.decideInputs[0]?.prompt ?? ''
     assert.match(prompt, /delivery 時点に観測がなく evidence 未取得/u)
     // 比較できる before snapshot が無いので diff 行を作らない（「変わった/変わっていない」を書かない）
-    assert.equal(prompt.includes(' -> hoot:2026-11-19T09:00:00.000Z'), false)
+    assert.equal(prompt.includes(' -> loop:2026-11-19T09:00:00.000Z'), false)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: decision 中に delivery が増えても before snapshot を保持し、run と snapshot を同時保存する', async () => {
+test('loop tick: decision 中に delivery が増えても before snapshot を保持し、run と snapshot を同時保存する', async () => {
   const prefilled = Array.from({ length: OBSERVATION_SNAPSHOTS_KEPT }, (_entry, index) => {
     return tickSnapshotFixture(`2026-11-19T08:0${index}:00.000Z`, {
       issueNumbers: [String(index + 1)],
     })
   })
   const proposal = proposalFixture()
-  const requestKey = 'hoot-inject:evidence-race:1'
-  const request: HootInjectRequest = {
+  const requestKey = 'loop-inject:evidence-race:1'
+  const request: LoopInjectRequest = {
     key: requestKey,
     requestId: requestKey,
     proposalKey: proposal.key,
@@ -1938,7 +1938,7 @@ test('hoot tick: decision 中に delivery が増えても before snapshot を保
   const decisionResult = new Promise<{ text: string; conversationId: number }>((resolve) => {
     resolveDecision = resolve
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     proposals: [proposal],
@@ -1956,14 +1956,14 @@ test('hoot tick: decision 中に delivery が増えても before snapshot を保
     void tick.promise.catch(() => {})
     await decisionStarted.promise
 
-    const delivery = await finishHootInject(fixture.dataDir, request.key, {
+    const delivery = await finishLoopInject(fixture.dataDir, request.key, {
       ok: true,
       nowMs: Date.parse('2026-11-19T08:00:30.000Z'),
     })
     assert.equal(delivery.request.deliveredEvidenceKey, prefilled[0]?.occurrenceKey)
 
     resolveDecision?.({
-      text: 'HOOT 判断:\nDECISION: noop\nREASON: 確認済み',
+      text: 'loop 判断:\nDECISION: noop\nREASON: 確認済み',
       conversationId: 7,
     })
     const outcome = await tick.promise
@@ -1994,8 +1994,8 @@ test('hoot tick: decision 中に delivery が増えても before snapshot を保
   }
 })
 
-test('hoot tick: model 判断が失敗した occurrence でも観測 snapshot は残す（delivery 後の evidence の side を失わない）', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: model 判断が失敗した occurrence でも観測 snapshot は残す（delivery 後の evidence の side を失わない）', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     decide: async () => {
@@ -2017,13 +2017,13 @@ test('hoot tick: model 判断が失敗した occurrence でも観測 snapshot �
   }
 })
 
-test('hoot tick: 判断に失敗した occurrence でも delivery が参照している snapshot は window から落ちない', async () => {
+test('loop tick: 判断に失敗した occurrence でも delivery が参照している snapshot は window から落ちない', async () => {
   const prefilled = Array.from({ length: 12 }, (_entry, index) => {
     return tickSnapshotFixture(`2026-11-18T${String(index).padStart(2, '0')}:30:00.000Z`, {
       issueNumbers: [String(index)],
     })
   })
-  const fixture = await makeHootLoopFixture({
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
     loop: { observations: prefilled },
@@ -2064,7 +2064,7 @@ test('hoot tick: 判断に失敗した occurrence でも delivery が参照し�
 
 // ---- goal 定期巡査（patrol）----
 
-function patrolInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootInjectRequest {
+function patrolInjectFixture(overrides: Partial<LoopInjectRequest> = {}): LoopInjectRequest {
   const key = goalPatrolKeyOf('araya-quality', 1)
 
   return pendingInjectFixture({
@@ -2078,7 +2078,7 @@ function patrolInjectFixture(overrides: Partial<HootInjectRequest> = {}): HootIn
   })
 }
 
-test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限が来た active goal の request を 1 件 queue する（autoDispatch の制約を受けない）', async () => {
+test('loop tick: patrolOnce は disabled / 未期限では何もしず、期限が来た active goal の request を 1 件 queue する（autoDispatch の制約を受けない）', async () => {
   // updatedAt（2026-11-12T09:00Z）は既定 goalPatrolMinutes=60 分を超えて経過しているので due
   const dueGoal = goalFixture('araya-quality', { updatedAt: '2026-11-12T09:00:00.000Z' })
 
@@ -2086,7 +2086,7 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
 
   try {
     // enabled=false / mode=dry_run / goalPatrolMinutes=0 は disabled
-    const off = await makeHootLoopFixture({
+    const off = await makeLoopRunnerFixture({
       settings: { enabled: false, mode: 'active' },
       goals: [dueGoal],
     })
@@ -2094,7 +2094,7 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
     assert.equal((await off.loop.patrolOnce()).kind, 'disabled')
     assert.deepEqual((await off.readState()).injectRequests, [])
 
-    const dry = await makeHootLoopFixture({
+    const dry = await makeLoopRunnerFixture({
       settings: { enabled: true, mode: 'dry_run' },
       goals: [dueGoal],
     })
@@ -2102,7 +2102,7 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
     assert.equal((await dry.loop.patrolOnce()).kind, 'disabled')
     assert.deepEqual((await dry.readState()).injectRequests, [])
 
-    const zero = await makeHootLoopFixture({
+    const zero = await makeLoopRunnerFixture({
       settings: { enabled: true, mode: 'active', goalPatrolMinutes: 0 },
       goals: [dueGoal],
     })
@@ -2111,7 +2111,7 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
     assert.deepEqual((await zero.readState()).injectRequests, [])
 
     // 期限が来ていない goal は nothing（fixture の now は 2026-11-19T09:00Z。updatedAt を 30 分前にして既定 goalPatrolMinutes=60 分に届かせない）
-    const notDue = await makeHootLoopFixture({
+    const notDue = await makeLoopRunnerFixture({
       settings: { enabled: true, mode: 'active' },
       goals: [goalFixture('araya-quality', { updatedAt: '2026-11-19T08:30:00.000Z' })],
     })
@@ -2120,7 +2120,7 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
     assert.deepEqual((await notDue.readState()).injectRequests, [])
 
     // autoDispatch=false でも patrol は queue される（proposal 経由の dispatch とは別枠）
-    const fixture = await makeHootLoopFixture({
+    const fixture = await makeLoopRunnerFixture({
       settings: { enabled: true, mode: 'active', autoDispatch: false },
       goals: [dueGoal],
     })
@@ -2146,8 +2146,8 @@ test('hoot tick: patrolOnce は disabled / 未期限では何もしず、期限�
   }
 })
 
-test('hoot tick: patrol request は patrol 用の prompt で main 会話に届き、delivery 成功で lastPatrolAt が進む（次の巡査は期限が来るまで再 queue されない）', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: patrol request は patrol 用の prompt で main 会話に届き、delivery 成功で lastPatrolAt が進む（次の巡査は期限が来るまで再 queue されない）', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [goalFixture('araya-quality', { updatedAt: '2026-11-12T09:00:00.000Z' })],
     inject: async () => {},
@@ -2163,11 +2163,11 @@ test('hoot tick: patrol request は patrol 用の prompt で main 会話に届�
     const injected = fixture.injectInputs[0]
     assert.equal(injected?.patrolGoalKey, 'araya-quality')
     assert.equal(injected?.proposalKey, '')
-    assert.match(injected?.content ?? '', /HOOT goal 定期巡査/u)
+    assert.match(injected?.content ?? '', /loop goal 定期巡査/u)
     assert.match(injected?.content ?? '', /araya-quality/u)
     assert.match(injected?.content ?? '', /open issue と draft PR を拾って/u)
     assert.match(injected?.content ?? '', /merge は人間の承認後だけ/u)
-    assert.match(injected?.notice ?? '', /HOOT goal 定期巡査を main 会話に渡しました/u)
+    assert.match(injected?.notice ?? '', /loop goal 定期巡査を main 会話に渡しました/u)
     assert.equal(fixture.decideInputs.length, 0)
 
     const state = await fixture.readState()
@@ -2181,8 +2181,8 @@ test('hoot tick: patrol request は patrol 用の prompt で main 会話に届�
   }
 })
 
-test('hoot tick: patrol inject の送信失敗は lastPatrolAt を進めずに pending に戻り、attempt 上限で failed になる', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: patrol inject の送信失敗は lastPatrolAt を進めずに pending に戻り、attempt 上限で failed になる', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [goalFixture()],
     injectRequests: [patrolInjectFixture()],
@@ -2213,8 +2213,8 @@ test('hoot tick: patrol inject の送信失敗は lastPatrolAt を進めずに p
   }
 })
 
-test('hoot tick: patrol 対象の goal が state から消えた request は hoot_goal_missing で失敗し、lastPatrolAt は更新されない', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: patrol 対象の goal が state から消えた request は loop_goal_missing で失敗し、lastPatrolAt は更新されない', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [],
     injectRequests: [patrolInjectFixture()],
@@ -2225,30 +2225,30 @@ test('hoot tick: patrol 対象の goal が state から消えた request は hoo
     const outcome = await fixture.loop.injectOnce()
     assert.equal(outcome.kind, 'failed')
     assert.equal(outcome.patrolGoalKey, 'araya-quality')
-    assert.match(outcome.message ?? '', /hoot_goal_missing/u)
+    assert.match(outcome.message ?? '', /loop_goal_missing/u)
     assert.equal(fixture.injectInputs.length, 0)
 
     const state = await fixture.readState()
     assert.equal(state.injectRequests[0]?.status, 'pending')
-    assert.match(state.injectRequests[0]?.lastError ?? '', /hoot_goal_missing/u)
+    assert.match(state.injectRequests[0]?.lastError ?? '', /loop_goal_missing/u)
     assert.deepEqual(state.goals, [])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('hoot tick: nextWakeDelayMs は disabled で idle 上限を返す', () => {
+test('loop tick: nextWakeDelayMs は disabled で idle 上限を返す', () => {
   const state = defaultState()
   state.settings.enabled = false
   state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
 
   assert.equal(
     nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()),
-    HOOT_LOOP_SLEEP_MAX_MS,
+    LOOP_SLEEP_MAX_MS,
   )
 })
 
-test('hoot tick: nextWakeDelayMs は delivery 可能な pending inject があれば 0', () => {
+test('loop tick: nextWakeDelayMs は delivery 可能な pending inject があれば 0', () => {
   const state = defaultState()
   state.settings.enabled = true
   state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
@@ -2263,7 +2263,7 @@ test('hoot tick: nextWakeDelayMs は delivery 可能な pending inject があれ
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
 })
 
-test('hoot tick: nextWakeDelayMs は lastOccurrenceAt が無ければ 0（初回 occurrence 即実行）', () => {
+test('loop tick: nextWakeDelayMs は lastOccurrenceAt が無ければ 0（初回 occurrence 即実行）', () => {
   const state = defaultState()
   state.settings.enabled = true
   state.loop.lastOccurrenceAt = null
@@ -2271,7 +2271,7 @@ test('hoot tick: nextWakeDelayMs は lastOccurrenceAt が無ければ 0（初回
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime()), 0)
 })
 
-test('hoot tick: nextWakeDelayMs は tick occurrence 期限までを返し、期限超過は 0', () => {
+test('loop tick: nextWakeDelayMs は tick occurrence 期限までを返し、期限超過は 0', () => {
   const state = defaultState()
   state.settings.enabled = true
   state.loop.lastOccurrenceAt = '2026-11-19T08:00:00.000Z'
@@ -2285,7 +2285,7 @@ test('hoot tick: nextWakeDelayMs は tick occurrence 期限までを返し、期
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
 })
 
-test('hoot tick: nextWakeDelayMs は goal 巡査期限と tick 期限の早い側を返す', () => {
+test('loop tick: nextWakeDelayMs は goal 巡査期限と tick 期限の早い側を返す', () => {
   const state = defaultState()
   state.settings.enabled = true
   state.settings.mode = 'active'
@@ -2301,7 +2301,7 @@ test('hoot tick: nextWakeDelayMs は goal 巡査期限と tick 期限の早い�
   assert.equal(delay, 0)
 })
 
-test('hoot tick: nextWakeDelayMs は同一 goal の巡査 pending があるときその goal を期限計算から外す', () => {
+test('loop tick: nextWakeDelayMs は同一 goal の巡査 pending があるときその goal を期限計算から外す', () => {
   const state = defaultState()
   state.settings.enabled = true
   state.settings.mode = 'active'
@@ -2325,7 +2325,7 @@ test('hoot tick: nextWakeDelayMs は同一 goal の巡査 pending があると�
   )
 })
 
-test('hoot tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を次の期限にする', () => {
+test('loop tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を次の期限にする', () => {
   const state = defaultState()
   state.settings.enabled = true
   state.settings.mode = 'active'
@@ -2350,7 +2350,7 @@ test('hoot tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を�
   )
 })
 
-test('hoot tick: nextWakeDelayMs は review 期限切れの active goal があると 0（pause を即処理）', () => {
+test('loop tick: nextWakeDelayMs は review 期限切れの active goal があると 0（pause を即処理）', () => {
   const state = defaultState()
   state.settings.enabled = true
   state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
@@ -2362,12 +2362,12 @@ test('hoot tick: nextWakeDelayMs は review 期限切れの active goal があ�
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
 })
 
-test('hoot tick: run() は watch 有効時に idle 上限まで寝、stop() で即終了する', async () => {
-  const fixture = await makeHootLoopFixture({ settings: { enabled: false } })
+test('loop tick: run() は watch 有効時に idle 上限まで寝、stop() で即終了する', async () => {
+  const fixture = await makeLoopRunnerFixture({ settings: { enabled: false } })
 
   try {
     const started = fixture.loop.run()
-    // sleep 上限を短くしても deadline 計算は HOOT_LOOP_SLEEP_MAX_MS のまま。wake で interrupt され
+    // sleep 上限を短くしても deadline 計算は LOOP_SLEEP_MAX_MS のまま。wake で interrupt され
     // loop が再評価を繰り返しても、何も実行されなければ decide は呼ばれない
     await new Promise((resolve) => {
       setTimeout(resolve, 50)
@@ -2382,8 +2382,8 @@ test('hoot tick: run() は watch 有効時に idle 上限まで寝、stop() で�
   }
 })
 
-test('hoot tick: state.json の外部変更で sleep が interrupt され次の poll を実行する', async () => {
-  const fixture = await makeHootLoopFixture({
+test('loop tick: state.json の外部変更で sleep が interrupt され次の poll を実行する', async () => {
+  const fixture = await makeLoopRunnerFixture({
     settings: { enabled: false },
     env: {},
   })
@@ -2398,7 +2398,7 @@ test('hoot tick: state.json の外部変更で sleep が interrupt され次の 
     // 外部（CLI 等）が state.json を書き換えると directory watch が wake する。wake 後も
     // enabled=false のままなら何もしないので、結果は実行なしで stop できることだけ確認する
     const state = await fixture.readState()
-    await writeHootState(fixture.dataDir, {
+    await writeLoopState(fixture.dataDir, {
       ...state,
       settings: { ...state.settings, goalPatrolMinutes: 45 },
     })

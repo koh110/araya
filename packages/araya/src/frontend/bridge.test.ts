@@ -594,8 +594,8 @@ test('frontend bridge: crash 後の stale socket を回収し、同じ session I
   }
 })
 
-test('frontend bridge: HOOT history が未接続なら明示的な unavailable を返す', async () => {
-  const dataDir = await makeDataDir('hoot')
+test('frontend bridge: loop history が未接続なら明示的な unavailable を返す', async () => {
+  const dataDir = await makeDataDir('loop')
   const socketPath = frontendBridgeSocketPath(dataDir)
   const bridge = createFrontendBridge({ dataDir, session })
 
@@ -604,13 +604,13 @@ test('frontend bridge: HOOT history が未接続なら明示的な unavailable �
     assert.deepEqual(
       await requestFrame(
         socketPath,
-        `${JSON.stringify({ version: 1, id: 'hoot-history-unavailable', op: 'hoot.history' })}\n`,
+        `${JSON.stringify({ version: 1, id: 'loop-history-unavailable', op: 'loop.history' })}\n`,
       ),
       {
         version: 1,
-        id: 'hoot-history-unavailable',
+        id: 'loop-history-unavailable',
         ok: false,
-        error: { code: 'hoot_history_unavailable' },
+        error: { code: 'loop_history_unavailable' },
       },
     )
   } finally {

@@ -1,5 +1,7 @@
-// HOOT の durable な state（<dataDir>/hoot/state.json）の read / write。
-// 書くのは Discord bot process と `araya hoot` CLI。両者が同時に動くので proper-lockfile で
+// loop の durable な state（<dataDir>/loop/state.json）の read / write。
+// 旧 `hoot/` directory の state file（version 7 以前）は新 path が無い時に読み、
+// loop host 起動時の migrateLegacyLoopState が新 path へ永続化する。
+// 書くのは Discord bot process と `araya loop` CLI。両者が同時に動くので proper-lockfile で
 // read-modify-write を直列化する。壊れた JSON は復旧せず誤り（人間が直す）。
 
 import { createRequire } from 'node:module'
@@ -15,15 +17,15 @@ import {
   GOAL_PATROL_MINUTES_MIN,
   GOAL_REVIEW_DAYS_MAX,
   GOAL_REVIEW_DAYS_MIN,
-  HOOT_DECISIONS,
-  HOOT_STATE_VERSION,
-  HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
-  HOOT_STATE_VERSION_INJECT,
-  HOOT_STATE_VERSION_PRECHECK,
+  LOOP_DECISIONS,
+  LOOP_STATE_VERSION,
+  LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
+  LOOP_STATE_VERSION_INJECT,
+  LOOP_STATE_VERSION_PRECHECK,
   GITHUB_SCOPE_PATTERN,
-  HOOT_STATE_VERSION_PRE_CONVERSATION_READ,
-  HOOT_STATE_VERSION_PRE_GOAL_PATROL,
-  HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+  LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
+  LOOP_STATE_VERSION_PRE_GOAL_PATROL,
+  LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
   INJECTABLE_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
   INJECT_COOLDOWN_MINUTES_MIN,
@@ -50,15 +52,16 @@ import {
   WATCHDOG_HOURS_MAX,
   WATCHDOG_HOURS_MIN,
   goalPatrolKeyOf,
-  hootError,
+  loopError,
   injectKeyOf,
-  isHootStateShape,
-  isHootStateShapeV1,
-  isHootStateShapeV2,
-  isHootStateShapeV3,
-  isHootStateShapeV4,
-  isHootStateShapeV5,
-  isHootStateShapeV6,
+  isLoopStateShape,
+  isLoopStateShapeV1,
+  isLoopStateShapeV2,
+  isLoopStateShapeV3,
+  isLoopStateShapeV4,
+  isLoopStateShapeV5,
+  isLoopStateShapeV6,
+  isLoopStateShapeV7,
   isObservationsShape,
   isOccurrenceKey,
   isSettingsShape,
@@ -66,25 +69,26 @@ import {
   reviewPassed,
   utcDayKey,
   EMPTY_CONVERSATION_READS,
-  type HootDecision,
-  type HootGoal,
-  type HootGoalEvidence,
-  type HootGoalEvidenceDelta,
-  type HootGoalEvidenceDelivery,
-  type HootGoalInput,
-  type HootObservationSnapshot,
-  type HootInjectAuthorizer,
-  type HootInjectRequest,
-  type HootProposal,
-  type HootRun,
-  type HootSettings,
-  type HootState,
-  type HootStateV1,
-  type HootStateV2,
-  type HootStateV3,
-  type HootStateV4,
-  type HootStateV5,
-  type HootStateV6,
+  type LoopDecision,
+  type LoopGoal,
+  type LoopGoalEvidence,
+  type LoopGoalEvidenceDelta,
+  type LoopGoalEvidenceDelivery,
+  type LoopGoalInput,
+  type LoopObservationSnapshot,
+  type LoopInjectAuthorizer,
+  type LoopInjectRequest,
+  type LoopProposal,
+  type LoopRun,
+  type LoopSettings,
+  type LoopState,
+  type LoopStateV1,
+  type LoopStateV2,
+  type LoopStateV3,
+  type LoopStateV4,
+  type LoopStateV5,
+  type LoopStateV6,
+  type LoopStateV7,
   defaultSettings,
   defaultState,
   isoUtc,
@@ -98,28 +102,47 @@ type Lockfile = {
 
 const properLockfile = createRequire(import.meta.url)('proper-lockfile') as Lockfile
 
-export const HOOT_LOCK_STALE_MS = 30_000
+export const LOOP_LOCK_STALE_MS = 30_000
 
-export function hootDirectory(dataDir: string) {
-  return path.join(dataDir, 'hoot')
+export function loopDirectory(dataDir: string) {
+  return path.join(dataDir, 'loop')
 }
 
-export function hootStateFilePath(dataDir: string) {
-  return path.join(hootDirectory(dataDir), 'state.json')
+export function loopStateFilePath(dataDir: string) {
+  return path.join(loopDirectory(dataDir), 'state.json')
 }
 
-export async function readHootState(dataDir: string): Promise<HootState> {
-  const filePath = hootStateFilePath(dataDir)
+// 旧 `hoot/` directory の state file（version 7 以前）。新 path が無い時に readLoopState が
+// 読み、loop host 起動時の migrateLegacyLoopState が新 path へ永続化する
+function legacyLoopStateFilePath(dataDir: string) {
+  return path.join(dataDir, 'hoot', 'state.json')
+}
+
+function isEnoent(error: unknown) {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+}
+
+export async function readLoopState(dataDir: string): Promise<LoopState> {
+  const filePath = loopStateFilePath(dataDir)
   let text: string
 
   try {
     text = await fs.readFile(filePath, 'utf8')
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return defaultState()
+    if (!isEnoent(error)) {
+      throw error
     }
 
-    throw error
+    // 新 path に file が無い時だけ旧 `hoot/` path を読む。どちらも無ければ defaultState()
+    try {
+      text = await fs.readFile(legacyLoopStateFilePath(dataDir), 'utf8')
+    } catch (legacyError) {
+      if (isEnoent(legacyError)) {
+        return defaultState()
+      }
+
+      throw legacyError
+    }
   }
 
   let value: unknown
@@ -127,58 +150,72 @@ export async function readHootState(dataDir: string): Promise<HootState> {
   try {
     value = JSON.parse(text)
   } catch {
-    throw hootError('hoot_state_invalid', `${filePath} は有効な JSON ではありません`)
+    throw loopError('loop_state_invalid', `${filePath} は有効な JSON ではありません`)
   }
 
-  if (isHootStateShape(value)) {
+  return migrateStateValue(value, filePath)
+}
+
+// 読み上げた state を現行 version 8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される。
+// 旧 `hoot/` path からの読みも同じ chain を通る（v7 の `hoot:` prefix key を `loop:` へ正規化する）
+function migrateStateValue(value: unknown, filePath: string): LoopState {
+  if (isLoopStateShape(value)) {
     return value
   }
 
-  // version 6 の file は読み取り時に v7 へ寄せる（書かない）。次の updateHootState で v7 で保存される
-  if (isHootStateShapeV6(value)) {
-    return migrateStateV6(value)
+  // version 7 の file は v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  if (isLoopStateShapeV7(value)) {
+    return migrateStateV7(value)
   }
 
-  // version 5 の file は v6 を経由して v7 へ寄せる（書かない）。次の updateHootState で v7 で保存される
-  if (isHootStateShapeV5(value)) {
-    return migrateStateV6(migrateStateV5(value))
+  // version 6 の file は v7 を経由して v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  if (isLoopStateShapeV6(value)) {
+    return migrateStateV7(migrateStateV6(value))
   }
 
-  // version 4 の file は v5・v6 を経由して v7 へ寄せる（書かない）。次の updateHootState で v7 で保存される
-  if (isHootStateShapeV4(value)) {
-    return migrateStateV6(migrateStateV5(migrateStateV4(value)))
+  // version 5 の file は v6・v7 を経由して v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  if (isLoopStateShapeV5(value)) {
+    return migrateStateV7(migrateStateV6(migrateStateV5(value)))
   }
 
-  // version 3 の file は v4・v5・v6 を経由して v7 に寄せる（書かない）。次の updateHootState で v7 で保存される
-  if (isHootStateShapeV3(value)) {
-    return migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(value))))
+  // version 4 の file は v5・v6・v7 を経由して v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  if (isLoopStateShapeV4(value)) {
+    return migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(value))))
   }
 
-  // version 2 の file は v3・v4・v5・v6 を経由して v7 に寄せる
-  if (isHootStateShapeV2(value)) {
-    return migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))
+  // version 3 の file は v4・v5・v6・v7 を経由して v8 に寄せる（書かない）。次の updateLoopState で v8 で保存される
+  if (isLoopStateShapeV3(value)) {
+    return migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(value)))))
+  }
+
+  // version 2 の file は v3・v4・v5・v6・v7 を経由して v8 に寄せる
+  if (isLoopStateShapeV2(value)) {
+    return migrateStateV7(
+      migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))),
     )
   }
 
-  // version 1 は v2・v3・v4・v5・v6 を経由して v7 に寄せる
-  if (isHootStateShapeV1(value) && isSettingsShapeV1(value.settings)) {
-    return migrateStateV6(
-      migrateStateV5(
-        migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
+  // version 1 は v2・v3・v4・v5・v6・v7 を経由して v8 に寄せる
+  if (isLoopStateShapeV1(value) && isSettingsShapeV1(value.settings)) {
+    return migrateStateV7(
+      migrateStateV6(
+        migrateStateV5(
+          migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
+        ),
       ),
     )
   }
 
-  throw hootError('hoot_state_invalid', `${filePath} が HOOT state の形ではありません`)
+  throw loopError('loop_state_invalid', `${filePath} が loop state の形ではありません`)
 }
 
 // version 3 -> 4。conversationRead の settings と run の参照記録が無くても読めるようにする
 // loop.observations と inject の deliveredEvidenceKey は migrateStateV4 で埋める
-function migrateStateV3(state: HootStateV3): HootStateV4 {
+function migrateStateV3(state: LoopStateV3): LoopStateV4 {
   const raw = state.settings as unknown as Record<string, unknown>
 
   return {
-    version: HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+    version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
     settings: {
       ...state.settings,
       conversationRead:
@@ -198,22 +235,22 @@ function migrateStateV3(state: HootStateV3): HootStateV4 {
 
 // version 4 -> 5。observation snapshot の list と inject の evidence key を埋める。
 // 無い field は empty / null で埋めるが、値が壊れている field（observations に array 以外や
-// 形が合わない snapshot が入っている file など）は migration で直さず hoot_state_invalid にする
-function migrateStateV4(state: HootStateV4): HootStateV5 {
+// 形が合わない snapshot が入っている file など）は migration で直さず loop_state_invalid にする
+function migrateStateV4(state: LoopStateV4): LoopStateV5 {
   const rawLoop = state.loop as unknown as Record<string, unknown>
   // まだ無い file は empty。入っている file は形の検査を通るものだけ使う
   const observations = rawLoop.observations === undefined ? [] : rawLoop.observations
 
   if (!isObservationsShape(observations)) {
-    throw hootError(
-      'hoot_state_invalid',
+    throw loopError(
+      'loop_state_invalid',
       'loop.observations が observation snapshot の形ではありません（state file を直してください）',
     )
   }
 
   return {
     ...state,
-    version: HOOT_STATE_VERSION,
+    version: LOOP_STATE_VERSION,
     loop: {
       ...state.loop,
       observations,
@@ -223,8 +260,8 @@ function migrateStateV4(state: HootStateV4): HootStateV5 {
       const evidenceKey = raw.deliveredEvidenceKey
 
       if (evidenceKey !== undefined && evidenceKey !== null && !isOccurrenceKey(evidenceKey)) {
-        throw hootError(
-          'hoot_state_invalid',
+        throw loopError(
+          'loop_state_invalid',
           `inject request ${request.key} の deliveredEvidenceKey が壊れています`,
         )
       }
@@ -234,16 +271,16 @@ function migrateStateV4(state: HootStateV4): HootStateV5 {
         deliveredEvidenceKey: typeof evidenceKey === 'string' ? evidenceKey : null,
       }
     }),
-  } satisfies HootStateV5
+  } satisfies LoopStateV5
 }
 
 // version 5 -> 6。goal の定期巡査（goal.lastPatrolAt）と inject request の patrolGoalKey を追加する。
 // 既存の request は proposal 経由なので patrolGoalKey は null。一度も巡査していない goal の
 // lastPatrolAt は null のまま（巡査の基準は updatedAt から数えるため、migration 時点で時刻を埋めない）
-function migrateStateV5(state: HootStateV5): HootStateV6 {
+function migrateStateV5(state: LoopStateV5): LoopStateV6 {
   return {
     ...state,
-    version: HOOT_STATE_VERSION_GOAL_PATROL_HOURS,
+    version: LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
     settings: {
       ...state.settings,
       goalPatrolHours: DEFAULT_GOAL_PATROL_HOURS_V6,
@@ -257,13 +294,49 @@ function migrateStateV5(state: HootStateV5): HootStateV6 {
   }
 }
 
+// version 7 -> 8。occurrence key の prefix を旧 `hoot:` から `loop:` へ正規化する。
+// inject request の key（`hoot-inject:` / `hoot-patrol:`）は書き換えない——restart をまたぐ
+// dedupe の連続性を壊さないため。旧 file は migration 後も旧 path に残る（rollback 用の backup）
+function loopOccurrenceKeyOf(key: string) {
+  return key.startsWith('hoot:') ? `loop:${key.slice('hoot:'.length)}` : key
+}
+
+function migrateStateV7(state: LoopStateV7): LoopState {
+  return {
+    ...state,
+    version: LOOP_STATE_VERSION,
+    runs: state.runs.map((run) => ({
+      ...run,
+      occurrenceKey: loopOccurrenceKeyOf(run.occurrenceKey),
+    })),
+    proposals: state.proposals.map((proposal) => ({
+      ...proposal,
+      evidenceOccurrenceKeys: proposal.evidenceOccurrenceKeys.map(loopOccurrenceKeyOf),
+    })),
+    loop: {
+      ...state.loop,
+      observations: state.loop.observations.map((entry) => ({
+        ...entry,
+        occurrenceKey: loopOccurrenceKeyOf(entry.occurrenceKey),
+      })),
+    },
+    injectRequests: state.injectRequests.map((request) => ({
+      ...request,
+      deliveredEvidenceKey:
+        request.deliveredEvidenceKey === null
+          ? null
+          : loopOccurrenceKeyOf(request.deliveredEvidenceKey),
+    })),
+  }
+}
+
 // version 6 -> 7。goalPatrolHours（整数時間）を goalPatrolMinutes（整数分）に分単位へ寄せる。
 // 巡査間隔の単位を tickMinutes と揃えるため。値の数は同じ（1h = 60 分）なので意味は変わらない
-function migrateStateV6(state: HootStateV6): HootState {
+function migrateStateV6(state: LoopStateV6): LoopState {
   const { goalPatrolHours, ...settings } = state.settings
   return {
     ...state,
-    version: HOOT_STATE_VERSION,
+    version: LOOP_STATE_VERSION,
     settings: {
       ...settings,
       goalPatrolMinutes: goalPatrolHours * 60,
@@ -273,12 +346,12 @@ function migrateStateV6(state: HootStateV6): HootState {
 
 // version 2 -> 3。inject 用の settings が無ければ既定を埋める。時刻から値を作らないので read ごとに動かない
 // 返す型は v3 の形（conversationRead と conversationReads は migrateStateV3 で埋める）
-function migrateStateV2(state: HootStateV2): HootStateV3 {
+function migrateStateV2(state: LoopStateV2): LoopStateV3 {
   const defaults = defaultSettings()
   const raw = state.settings as unknown as Record<string, unknown>
 
   return {
-    version: HOOT_STATE_VERSION_PRE_CONVERSATION_READ,
+    version: LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
     settings: {
       ...defaults,
       ...state.settings,
@@ -301,7 +374,7 @@ function migrateStateV2(state: HootStateV2): HootStateV3 {
   }
 }
 
-function migrateStateV1(state: HootStateV1, nowMs: number): HootStateV2 {
+function migrateStateV1(state: LoopStateV1, nowMs: number): LoopStateV2 {
   // v1 の run には conversationReads が無い。isRunShapeV3 で通る（v4 への埋めは migrateStateV3）
   const settings = defaultSettings()
   settings.enabled = state.settings.enabled
@@ -312,11 +385,11 @@ function migrateStateV1(state: HootStateV1, nowMs: number): HootStateV2 {
   // v1 の notifyNoop は notifyDecisions の noop 1 本として引き継ぐ（無い場合は既定のまま）
   settings.notifyDecisions =
     state.settings.notifyNoop === true
-      ? [...DEFAULT_NOTIFY_DECISIONS, 'noop' as HootDecision]
+      ? [...DEFAULT_NOTIFY_DECISIONS, 'noop' as LoopDecision]
       : [...DEFAULT_NOTIFY_DECISIONS]
 
   return {
-    version: HOOT_STATE_VERSION_INJECT,
+    version: LOOP_STATE_VERSION_INJECT,
     settings,
     goals: state.goals.map((goal) => {
       return { ...goal, reviewAt: migratedReviewAt(state, goal, settings.goalReviewDays, nowMs) }
@@ -338,8 +411,8 @@ function migrateStateV1(state: HootStateV1, nowMs: number): HootStateV2 {
 // review 期限の無い version からの migration。基準は file 内容から決める（read のたびに期限が前進しないため）
 // v1 の loop.lastRunAt と goal.updatedAt の新しい方 + goalReviewDays。どちらも読めなければ read 時点の now
 function migratedReviewAt(
-  state: HootStateV1,
-  goal: Omit<HootGoal, 'reviewAt' | 'lastPatrolAt'>,
+  state: LoopStateV1,
+  goal: Omit<LoopGoal, 'reviewAt' | 'lastPatrolAt'>,
   defaultDays: number,
   nowMs: number,
 ) {
@@ -356,12 +429,12 @@ function migratedReviewAt(
 }
 
 // 同じ directory の一時 file（mode 0600）に書いてから rename する
-export async function writeHootState(dataDir: string, state: HootState) {
-  if (!isHootStateShape(state)) {
-    throw hootError('hoot_state_invalid', 'HOOT state の形が壊れています')
+export async function writeLoopState(dataDir: string, state: LoopState) {
+  if (!isLoopStateShape(state)) {
+    throw loopError('loop_state_invalid', 'loop state の形が壊れています')
   }
 
-  const directory = hootDirectory(dataDir)
+  const directory = loopDirectory(dataDir)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   const temporaryPath = path.join(directory, `.state.${randomBytes(6).toString('hex')}.tmp`)
 
@@ -371,7 +444,7 @@ export async function writeHootState(dataDir: string, state: HootState) {
       flag: 'wx',
       mode: 0o600,
     })
-    await fs.rename(temporaryPath, hootStateFilePath(dataDir))
+    await fs.rename(temporaryPath, loopStateFilePath(dataDir))
   } catch (error) {
     await fs.rm(temporaryPath, { force: true }).catch(() => {
       // 一時 file が無いなどの後始末の失敗は元の誤りに隠す
@@ -381,22 +454,22 @@ export async function writeHootState(dataDir: string, state: HootState) {
   }
 }
 
-export async function updateHootState<T>(
+export async function updateLoopState<T>(
   dataDir: string,
-  mutate: (state: HootState) => T | Promise<T>,
+  mutate: (state: LoopState) => T | Promise<T>,
 ): Promise<T> {
-  const directory = hootDirectory(dataDir)
+  const directory = loopDirectory(dataDir)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   const release = await properLockfile.lock(directory, {
     lockfilePath: path.join(directory, '.state.lock'),
-    stale: HOOT_LOCK_STALE_MS,
+    stale: LOOP_LOCK_STALE_MS,
     retries: { retries: 20, factor: 1.6, minTimeout: 40, maxTimeout: 1000 },
   })
 
   try {
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
     const result = await mutate(state)
-    await writeHootState(dataDir, state)
+    await writeLoopState(dataDir, state)
 
     return result
   } finally {
@@ -404,8 +477,66 @@ export async function updateHootState<T>(
   }
 }
 
-export function mergeSettings(current: HootSettings, patch: Partial<HootSettings>): HootSettings {
-  const next: HootSettings = { ...current }
+// 旧 `hoot/` directory の state file を新 `loop/` path へ一度だけ移行する。loop host 起動時
+// （bot startup）に呼ぶ。新 path が既に有れば何もしない（冪等）。旧 file は残す（rollback 用）。
+// session monitor は新 path を直接読むため、migration 後にだけ新 path の state が見える
+export async function migrateLegacyLoopState(dataDir: string) {
+  const directory = loopDirectory(dataDir)
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+  const release = await properLockfile.lock(directory, {
+    lockfilePath: path.join(directory, '.state.lock'),
+    stale: LOOP_LOCK_STALE_MS,
+    retries: { retries: 20, factor: 1.6, minTimeout: 40, maxTimeout: 1000 },
+  })
+
+  try {
+    const filePath = loopStateFilePath(dataDir)
+
+    try {
+      await fs.readFile(filePath, 'utf8')
+      // 新 path が既に有る（migration 済みか別の process が先に書いた）
+      return false
+    } catch (error) {
+      if (!isEnoent(error)) {
+        throw error
+      }
+    }
+
+    let text: string
+
+    try {
+      text = await fs.readFile(legacyLoopStateFilePath(dataDir), 'utf8')
+    } catch (error) {
+      if (isEnoent(error)) {
+        return false
+      }
+
+      throw error
+    }
+
+    let value: unknown
+
+    try {
+      value = JSON.parse(text)
+    } catch {
+      // 旧 file が壊れていても新 path を作って妨げない。readLoopState が legacy 読みで
+      // 同じ error を投げる（single error path に揃える）
+      return false
+    }
+
+    await writeLoopState(
+      dataDir,
+      migrateStateValue(value, legacyLoopStateFilePath(dataDir)),
+    )
+
+    return true
+  } finally {
+    await release()
+  }
+}
+
+export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings>): LoopSettings {
+  const next: LoopSettings = { ...current }
 
   if (patch.enabled !== undefined) {
     next.enabled = patch.enabled
@@ -413,21 +544,21 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
 
   if (patch.mode !== undefined) {
     if (patch.mode !== 'dry_run' && patch.mode !== 'active') {
-      throw hootError('hoot_settings_invalid', "mode は 'dry_run' または 'active' にしてください")
+      throw loopError('loop_settings_invalid', "mode は 'dry_run' または 'active' にしてください")
     }
 
     // active は「承認された dispatch を main Discord 会話へ inject してよい」を意味する（Issue #31）。
-    // 既定の autoDispatch=false では人間の `araya hoot dispatch` が無い限り inject しない
+    // 既定の autoDispatch=false では人間の `araya loop dispatch` が無い限り inject しない
     next.mode = patch.mode
   }
 
   if (patch.conversationRead !== undefined) {
     if (typeof patch.conversationRead !== 'boolean') {
-      throw hootError('hoot_settings_invalid', 'conversationRead は true / false にしてください')
+      throw loopError('loop_settings_invalid', 'conversationRead は true / false にしてください')
     }
 
     // 判断 run に main Discord 会話を読む read-only tool を渡すかどうか。true でも tool は読むだけで、
-    // 会話への submit・file 編集・HOOT state 変更はできない
+    // 会話への submit・file 編集・loop state 変更はできない
     next.conversationRead = patch.conversationRead
   }
 
@@ -437,8 +568,8 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
       patch.tickMinutes < TICK_MINUTES_MIN ||
       patch.tickMinutes > TICK_MINUTES_MAX
     ) {
-      throw hootError(
-        'hoot_settings_invalid',
+      throw loopError(
+        'loop_settings_invalid',
         `tickMinutes は ${TICK_MINUTES_MIN}〜${TICK_MINUTES_MAX} の integer にしてください`,
       )
     }
@@ -452,8 +583,8 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
       patch.maxRunsPerDay < MAX_RUNS_PER_DAY_MIN ||
       patch.maxRunsPerDay > MAX_RUNS_PER_DAY_MAX
     ) {
-      throw hootError(
-        'hoot_settings_invalid',
+      throw loopError(
+        'loop_settings_invalid',
         `maxRunsPerDay は ${MAX_RUNS_PER_DAY_MIN}〜${MAX_RUNS_PER_DAY_MAX} の integer にしてください`,
       )
     }
@@ -465,10 +596,10 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
     const decisions = [...new Set(patch.notifyDecisions)]
 
     for (const entry of decisions) {
-      if (!HOOT_DECISIONS.includes(entry)) {
-        throw hootError(
-          'hoot_settings_invalid',
-          `notifyDecisions は ${HOOT_DECISIONS.join(' / ')} の組合せにしてください（${entry}）`,
+      if (!LOOP_DECISIONS.includes(entry)) {
+        throw loopError(
+          'loop_settings_invalid',
+          `notifyDecisions は ${LOOP_DECISIONS.join(' / ')} の組合せにしてください（${entry}）`,
         )
       }
     }
@@ -478,7 +609,7 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
 
   if (patch.precheckObservation !== undefined) {
     if (typeof patch.precheckObservation !== 'boolean') {
-      throw hootError('hoot_settings_invalid', 'precheckObservation は true / false にしてください')
+      throw loopError('loop_settings_invalid', 'precheckObservation は true / false にしてください')
     }
 
     next.precheckObservation = patch.precheckObservation
@@ -549,7 +680,7 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
 
   if (patch.autoDispatch !== undefined) {
     if (typeof patch.autoDispatch !== 'boolean') {
-      throw hootError('hoot_settings_invalid', 'autoDispatch は true / false にしてください')
+      throw loopError('loop_settings_invalid', 'autoDispatch は true / false にしてください')
     }
 
     next.autoDispatch = patch.autoDispatch
@@ -580,8 +711,8 @@ export function mergeSettings(current: HootSettings, patch: Partial<HootSettings
 
 function assertBoundedInt(value: unknown, min: number, max: number, name: string) {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    throw hootError(
-      'hoot_settings_invalid',
+    throw loopError(
+      'loop_settings_invalid',
       `${name} は ${min}〜${max} の integer にしてください（${String(value)}）`,
     )
   }
@@ -592,20 +723,20 @@ const DEFAULT_GOAL_PATROL_HOURS_V6 = 1
 
 export async function setGoal(
   dataDir: string,
-  input: HootGoalInput,
+  input: LoopGoalInput,
   options: { replace?: boolean } = {},
 ) {
-  return await updateHootState(dataDir, (state) => {
+  return await updateLoopState(dataDir, (state) => {
     const existingIndex = state.goals.findIndex((goal) => {
       return goal.key === input.key.trim()
     })
 
     if (existingIndex < 0 && state.goals.length >= MAX_GOALS) {
-      throw hootError('hoot_goal_limit', `goal は最大 ${MAX_GOALS} 件です`)
+      throw loopError('loop_goal_limit', `goal は最大 ${MAX_GOALS} 件です`)
     }
 
     if (existingIndex >= 0 && options.replace === false) {
-      throw hootError('hoot_goal_exists', `goal key ${input.key} は既にあります`)
+      throw loopError('loop_goal_exists', `goal key ${input.key} は既にあります`)
     }
 
     const nowMs = Date.now()
@@ -635,7 +766,7 @@ export async function setGoal(
         lastPatrolAt: previous?.lastPatrolAt ?? goal.lastPatrolAt,
       }
 
-      return { goal: state.goals[existingIndex] as HootGoal, created: false }
+      return { goal: state.goals[existingIndex] as LoopGoal, created: false }
     }
 
     state.goals.push(goal)
@@ -644,14 +775,14 @@ export async function setGoal(
   })
 }
 
-export async function setGoalStatus(dataDir: string, key: string, status: HootGoal['status']) {
-  return await updateHootState(dataDir, (state) => {
+export async function setGoalStatus(dataDir: string, key: string, status: LoopGoal['status']) {
+  return await updateLoopState(dataDir, (state) => {
     const goal = state.goals.find((entry) => {
       return entry.key === key.trim()
     })
 
     if (goal === undefined) {
-      throw hootError('hoot_goal_not_found', `goal key ${key} がありません`)
+      throw loopError('loop_goal_not_found', `goal key ${key} がありません`)
     }
 
     const nowMs = Date.now()
@@ -672,12 +803,12 @@ export async function setGoalStatus(dataDir: string, key: string, status: HootGo
 // ---- goal purge（retire の 2 段目。人間が key を明示した削除だけ）----
 // state.goals から 1 件取り除くのは、retired の goal key を明示されたときだけ。active / paused は
 // 拒否する（自動 purge・retired からの自動除去は作らない）。runs / proposals / injectRequests の
-// goalKeys は history snapshot なので触らない（参照だけ残す。表示の扱いは docs/spec/hoot-minimal.md）。
+// goalKeys は history snapshot なので触らない（参照だけ残す。表示の扱いは docs/spec/loop-minimal.md）。
 // goal 単位の derived data（loop.goalFingerprints の該当 key）は goal と一緒に落とす。残すと purge 後に
 // 同じ key を goal add したとき、古い fingerprint と比較して「変化なし」の precheck に使われる。
 // 観測 snapshot と inject request の deliveredEvidenceKey は goal 単位ではないので保つ（他の goal の
 // evidence が失われない）。purge した goal 自身の evidence は goal が無いため以後出ない
-export type HootGoalPurgeReferences = {
+export type LoopGoalPurgeReferences = {
   runs: number
   proposals: number
   injectRequests: number
@@ -685,35 +816,35 @@ export type HootGoalPurgeReferences = {
   injectedDeliveries: number
 }
 
-export type HootGoalPurge = {
+export type LoopGoalPurge = {
   key: string
-  status: HootGoal['status']
+  status: LoopGoal['status']
   goalsBefore: number
   goalsAfter: number
-  references: HootGoalPurgeReferences
+  references: LoopGoalPurgeReferences
 }
 
 export async function purgeGoal(dataDir: string, key: string) {
   const wanted = key.trim()
 
-  return await updateHootState(dataDir, (state): HootGoalPurge => {
+  return await updateLoopState(dataDir, (state): LoopGoalPurge => {
     const index = state.goals.findIndex((goal) => {
       return goal.key === wanted
     })
 
     if (index < 0) {
-      throw hootError(
-        'hoot_goal_not_found',
-        `goal key ${wanted} がありません（araya hoot goal list で key を確認してください）`,
+      throw loopError(
+        'loop_goal_not_found',
+        `goal key ${wanted} がありません（araya loop goal list で key を確認してください）`,
       )
     }
 
     const goal = state.goals[index]
 
     if (goal === undefined || goal.status !== 'retired') {
-      throw hootError(
-        'hoot_goal_not_retired',
-        `goal ${wanted} は status ${goal?.status ?? 'unknown'} です。purge は retired だけ除きます（先に araya hoot goal retire --key ${wanted}）`,
+      throw loopError(
+        'loop_goal_not_retired',
+        `goal ${wanted} は status ${goal?.status ?? 'unknown'} です。purge は retired だけ除きます（先に araya loop goal retire --key ${wanted}）`,
       )
     }
 
@@ -755,12 +886,12 @@ export async function purgeGoal(dataDir: string, key: string) {
           )
         }).length,
       },
-    } satisfies HootGoalPurge
+    } satisfies LoopGoalPurge
   })
 }
 
-export async function updateSettings(dataDir: string, patch: Partial<HootSettings>) {
-  return await updateHootState(dataDir, (state) => {
+export async function updateSettings(dataDir: string, patch: Partial<LoopSettings>) {
+  return await updateLoopState(dataDir, (state) => {
     state.settings = mergeSettings(state.settings, patch)
 
     return state.settings
@@ -768,7 +899,7 @@ export async function updateSettings(dataDir: string, patch: Partial<HootSetting
 }
 
 export async function resetSchedule(dataDir: string) {
-  return await updateHootState(dataDir, (state) => {
+  return await updateLoopState(dataDir, (state) => {
     state.loop.lastOccurrenceAt = null
 
     return state.loop
@@ -776,12 +907,12 @@ export async function resetSchedule(dataDir: string) {
 }
 
 // 同じ occurrenceKey の run があれば書かない（再起動で同じ tick を再び実行しないための guard）
-export async function recordHootRun(
+export async function recordLoopRun(
   dataDir: string,
-  run: HootRun,
-  mutateState?: (state: HootState) => void,
+  run: LoopRun,
+  mutateState?: (state: LoopState) => void,
 ) {
-  return await updateHootState(dataDir, (state) => {
+  return await updateLoopState(dataDir, (state) => {
     const existing = state.runs.find((entry) => {
       return entry.occurrenceKey === run.occurrenceKey
     })
@@ -810,8 +941,8 @@ export async function recordHootRun(
   })
 }
 
-export async function setHootConversationId(dataDir: string, conversationId: number) {
-  return await updateHootState(dataDir, (state) => {
+export async function setLoopConversationId(dataDir: string, conversationId: number) {
+  return await updateLoopState(dataDir, (state) => {
     if (state.loop.conversationId === conversationId) {
       return conversationId
     }
@@ -824,8 +955,8 @@ export async function setHootConversationId(dataDir: string, conversationId: num
 
 // review 期限を過ぎた active goal を自動 paused にする（model を呼ばない決定的な歯止め）
 export async function pauseExpiredGoals(dataDir: string, nowMs: number) {
-  return await updateHootState(dataDir, (state) => {
-    const paused: HootGoal[] = []
+  return await updateLoopState(dataDir, (state) => {
+    const paused: LoopGoal[] = []
 
     for (const goal of state.goals) {
       if (goal.status === 'active' && reviewPassed(goal, nowMs)) {
@@ -845,14 +976,14 @@ export async function upsertProposal(
   dataDir: string,
   input: {
     key: string
-    decision: HootDecision
+    decision: LoopDecision
     goalKeys: readonly string[]
     reason: string
     occurrenceKey: string
     nowMs: number
   },
 ) {
-  return await updateHootState(dataDir, (state) => {
+  return await updateLoopState(dataDir, (state) => {
     const nowIso = isoUtc(input.nowMs)
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
     const existing = state.proposals.find((proposal) => {
@@ -883,10 +1014,10 @@ export async function upsertProposal(
     }).length
 
     if (openCount >= MAX_OPEN_PROPOSALS) {
-      return { proposal: null as HootProposal | null, created: false }
+      return { proposal: null as LoopProposal | null, created: false }
     }
 
-    const proposal: HootProposal = {
+    const proposal: LoopProposal = {
       key: input.key,
       decision: input.decision,
       goalKeys: [...new Set(input.goalKeys)].sort(),
@@ -914,7 +1045,7 @@ export async function upsertProposal(
 }
 
 export type ProposalReminder = {
-  proposal: HootProposal
+  proposal: LoopProposal
   reminderIndex: number
 }
 
@@ -923,7 +1054,7 @@ export async function takeProposalReminder(
   dataDir: string,
   input: { nowMs: number; everyMs: number },
 ) {
-  return await updateHootState(dataDir, (state) => {
+  return await updateLoopState(dataDir, (state) => {
     const nowIso = isoUtc(input.nowMs)
 
     for (const proposal of state.proposals) {
@@ -980,13 +1111,13 @@ export async function takeProposalReminder(
 }
 
 export async function resolveProposal(dataDir: string, key: string, nowMs = Date.now()) {
-  return await updateHootState(dataDir, (state) => {
+  return await updateLoopState(dataDir, (state) => {
     const proposal = state.proposals.find((entry) => {
       return entry.key === key.trim() && entry.status === 'open'
     })
 
     if (proposal === undefined) {
-      throw hootError('hoot_proposal_not_found', `open な proposal key ${key} がありません`)
+      throw loopError('loop_proposal_not_found', `open な proposal key ${key} がありません`)
     }
 
     proposal.status = 'resolved'
@@ -1000,7 +1131,7 @@ export async function resolveProposal(dataDir: string, key: string, nowMs = Date
 // ここに tool は無い。pending を作るのは承認（人間の CLI か mode=active + autoDispatch）で、
 // 実行（main 会話への submit）は bot process だけが行う
 
-export type HootInjectSkip =
+export type LoopInjectSkip =
   | 'cooldown'
   | 'daily_limit'
   | 'auto_dispatch_off'
@@ -1008,20 +1139,20 @@ export type HootInjectSkip =
   // patrol 対象の goal が active でない（paused / retired）
   | 'goal_not_active'
 
-export type HootInjectEnqueue = {
-  request: HootInjectRequest | null
-  skipped: HootInjectSkip | null
+export type LoopInjectEnqueue = {
+  request: LoopInjectRequest | null
+  skipped: LoopInjectSkip | null
 }
 
-export async function enqueueHootInject(
+export async function enqueueLoopInject(
   dataDir: string,
-  input: { proposalKey: string; authorizedBy: HootInjectAuthorizer; nowMs: number },
-): Promise<HootInjectEnqueue> {
-  return await updateHootState(dataDir, (state): HootInjectEnqueue => {
+  input: { proposalKey: string; authorizedBy: LoopInjectAuthorizer; nowMs: number },
+): Promise<LoopInjectEnqueue> {
+  return await updateLoopState(dataDir, (state): LoopInjectEnqueue => {
     if (state.settings.mode !== 'active') {
-      throw hootError(
-        'hoot_mode_dry_run',
-        'mode が dry_run の間は main 会話への inject を作りません（araya hoot settings set --mode active / Discord の /hoot settings set mode:active）',
+      throw loopError(
+        'loop_mode_dry_run',
+        'mode が dry_run の間は main 会話への inject を作りません（araya loop settings set --mode active / Discord の /loop settings set mode:active）',
       )
     }
 
@@ -1044,7 +1175,7 @@ export async function enqueueHootInject(
       const reason =
         any === undefined ? 'ありません' : `は open ではありません（status: ${any.status}）`
 
-      throw hootError('hoot_proposal_not_found', `proposal key ${key} ${reason}`)
+      throw loopError('loop_proposal_not_found', `proposal key ${key} ${reason}`)
     }
 
     if (proposal.status !== 'open') {
@@ -1061,8 +1192,8 @@ export async function enqueueHootInject(
     }
 
     if (!INJECTABLE_DECISIONS.includes(proposal.decision)) {
-      throw hootError(
-        'hoot_inject_not_injectable',
+      throw loopError(
+        'loop_inject_not_injectable',
         `proposal ${key} の decision ${proposal.decision} は inject できません（${INJECTABLE_DECISIONS.join(' / ')} だけ）`,
       )
     }
@@ -1116,7 +1247,7 @@ export async function enqueueHootInject(
       return { request: null, skipped: 'daily_limit' }
     }
 
-    const request: HootInjectRequest = {
+    const request: LoopInjectRequest = {
       key: injectKeyOf(proposal.key, sameProposal.length + 1),
       proposalKey: proposal.key,
       goalKeys: [...proposal.goalKeys],
@@ -1158,12 +1289,12 @@ export async function enqueueGoalPatrolInject(
   dataDir: string,
   goalKey: string,
   nowMs: number,
-): Promise<HootInjectEnqueue> {
-  return await updateHootState(dataDir, (state): HootInjectEnqueue => {
+): Promise<LoopInjectEnqueue> {
+  return await updateLoopState(dataDir, (state): LoopInjectEnqueue => {
     if (state.settings.mode !== 'active') {
-      throw hootError(
-        'hoot_mode_dry_run',
-        'mode が dry_run の間は main 会話への inject を作りません（araya hoot settings set --mode active / Discord の /hoot settings set mode:active）',
+      throw loopError(
+        'loop_mode_dry_run',
+        'mode が dry_run の間は main 会話への inject を作りません（araya loop settings set --mode active / Discord の /loop settings set mode:active）',
       )
     }
 
@@ -1172,7 +1303,7 @@ export async function enqueueGoalPatrolInject(
     })
 
     if (goal === undefined) {
-      throw hootError('hoot_goal_not_found', `goal key ${goalKey} がありません`)
+      throw loopError('loop_goal_not_found', `goal key ${goalKey} がありません`)
     }
 
     if (goal.status !== 'active') {
@@ -1226,7 +1357,7 @@ export async function enqueueGoalPatrolInject(
 
     // patrol request は proposal を持たない（proposalKey は empty）。patrolGoalKey が対象 goal
     const index = sameGoal.length + 1
-    const request: HootInjectRequest = {
+    const request: LoopInjectRequest = {
       key: goalPatrolKeyOf(goal.key, index),
       proposalKey: '',
       patrolGoalKey: goal.key,
@@ -1260,10 +1391,10 @@ export async function enqueueGoalPatrolInject(
   })
 }
 
-// patrol request の delivery 成功時に goal.lastPatrolAt を更新する（finishHootInject の
+// patrol request の delivery 成功時に goal.lastPatrolAt を更新する（finishLoopInject の
 // patrol 分岐から呼ぶ）。goal が無ければ黙って no-op（purge 済みの goal の request が残ることがある）。
 // 失敗した delivery では更新しない（再 attempt が成功したときが基準時刻になる）
-function markGoalPatrolDelivered(state: HootState, goalKey: string, nowIso: string) {
+function markGoalPatrolDelivered(state: LoopState, goalKey: string, nowIso: string) {
   const goal = state.goals.find((entry) => {
     return entry.key === goalKey
   })
@@ -1278,7 +1409,7 @@ function markGoalPatrolDelivered(state: HootState, goalKey: string, nowIso: stri
 // requestId は attempt を含まないまま据え置く: 同じ key での再 submit は Pi durable 側が 1 回に
 // 束ねるので、同じ dispatch で main 会話を 2 度走らせない（retry 回数は attempts だけで数える）
 export async function takePendingInject(dataDir: string, nowMs: number) {
-  return await updateHootState(dataDir, (state) => {
+  return await updateLoopState(dataDir, (state) => {
     const candidates = state.injectRequests
       .filter((entry) => {
         return entry.status === 'pending' && entry.attempts < MAX_INJECT_ATTEMPTS
@@ -1289,36 +1420,36 @@ export async function takePendingInject(dataDir: string, nowMs: number) {
     const candidate = candidates[0]
 
     if (candidate === undefined) {
-      return null as HootInjectRequest | null
+      return null as LoopInjectRequest | null
     }
 
     candidate.attempts += 1
     candidate.updatedAt = isoUtc(nowMs)
 
-    return { ...candidate } satisfies HootInjectRequest
+    return { ...candidate } satisfies LoopInjectRequest
   })
 }
 
 // inject の結末。delivery が届いた proposal は open のまま残さない（spec の「proposal の auto resolve
 // と inject の対応」）。open のまま残すと 再提醒が走り、判断 run に「未完了の pending」として見えて
 // WAIT を繰り返し、期限で expired になる。対応は inject request（proposalKey・injectedAt）で追う。
-export type HootInjectFinish = {
-  request: HootInjectRequest
+export type LoopInjectFinish = {
+  request: LoopInjectRequest
   proposalResolved: boolean
 }
 
-export async function finishHootInject(
+export async function finishLoopInject(
   dataDir: string,
   key: string,
   input: { ok: boolean; nowMs: number; error?: string },
-): Promise<HootInjectFinish> {
-  return await updateHootState(dataDir, (state): HootInjectFinish => {
+): Promise<LoopInjectFinish> {
+  return await updateLoopState(dataDir, (state): LoopInjectFinish => {
     const request = state.injectRequests.find((entry) => {
       return entry.key === key
     })
 
     if (request === undefined) {
-      throw hootError('hoot_inject_not_found', `inject request ${key} がありません`)
+      throw loopError('loop_inject_not_found', `inject request ${key} がありません`)
     }
 
     const nowIso = isoUtc(input.nowMs)
@@ -1340,7 +1471,7 @@ export async function finishHootInject(
       }
 
       // 同じ key に open があっても closed（resolved / expired）しか無い場合は何もしない。
-      // 人間が `hoot dispatch` で同じ案件を承認し直すと新しい open proposal としてやり直せる
+      // 人間が `loop dispatch` で同じ案件を承認し直すと新しい open proposal としてやり直せる
       const proposal = state.proposals.find((entry) => {
         return entry.key === request.proposalKey && entry.status === 'open'
       })
@@ -1358,9 +1489,9 @@ export async function finishHootInject(
     }
 
     return {
-      request: { ...request } satisfies HootInjectRequest,
+      request: { ...request } satisfies LoopInjectRequest,
       proposalResolved,
-    } satisfies HootInjectFinish
+    } satisfies LoopInjectFinish
   })
 }
 
@@ -1414,7 +1545,7 @@ function openedNumbers(before: readonly string[], after: readonly string[]) {
 }
 
 // 比較の side に使う repo snapshot。観測に gap がある repo（fingerprint null）は比較しない
-function snapshotRepoOf(snapshot: HootObservationSnapshot | undefined, repo: string) {
+function snapshotRepoOf(snapshot: LoopObservationSnapshot | undefined, repo: string) {
   if (snapshot === undefined) {
     return undefined
   }
@@ -1433,7 +1564,7 @@ function snapshotRepoOf(snapshot: HootObservationSnapshot | undefined, repo: str
 }
 
 // delivery 以前に届いた snapshot（before）と、delivery 以降に観測れた最新の snapshot（after）
-function evidenceSidesOf(state: HootState, delivery: HootInjectRequest, nowMs: number) {
+function evidenceSidesOf(state: LoopState, delivery: LoopInjectRequest, nowMs: number) {
   const injectedAt = parseIso(delivery.injectedAt) ?? 0
   // before は injectedAt までに届いた snapshot でなければならない。deliveredEvidenceKey が delivery 後の
   // snapshot を指している state（手で直した file など）では before 未取得として、delivery 後同士の差を
@@ -1450,7 +1581,7 @@ function evidenceSidesOf(state: HootState, delivery: HootInjectRequest, nowMs: n
 
           return observedAt !== null && observedAt <= injectedAt
         })
-  let after: HootObservationSnapshot | undefined
+  let after: LoopObservationSnapshot | undefined
   let afterAt = Number.NEGATIVE_INFINITY
 
   for (const snapshot of state.loop.observations) {
@@ -1478,10 +1609,10 @@ function evidenceSidesOf(state: HootState, delivery: HootInjectRequest, nowMs: n
 }
 
 function evidenceDeltaOf(
-  before: HootObservationSnapshot | undefined,
-  after: HootObservationSnapshot | undefined,
+  before: LoopObservationSnapshot | undefined,
+  after: LoopObservationSnapshot | undefined,
   repo: string,
-): HootGoalEvidenceDelta {
+): LoopGoalEvidenceDelta {
   const beforeRepo = snapshotRepoOf(before, repo)
   const afterRepo = snapshotRepoOf(after, repo)
 
@@ -1526,7 +1657,7 @@ function githubReposOfScope(scope: readonly string[]) {
 
 // goal ごとに delivery（inject）の前後の観測差を並べる。retired goal も出す（retire が妥当だったかを
 // delivery 後の open list で確かめるのがこの evidence の目的なので、status で filter しない）
-export function goalEvidenceOf(state: HootState, nowMs: number): HootGoalEvidence[] {
+export function goalEvidenceOf(state: LoopState, nowMs: number): LoopGoalEvidence[] {
   const injected = state.injectRequests
     .filter((request) => {
       return request.status === 'injected' && request.injectedAt !== null
@@ -1536,7 +1667,7 @@ export function goalEvidenceOf(state: HootState, nowMs: number): HootGoalEvidenc
     .sort((left, right) => {
       return (parseIso(left.injectedAt) ?? 0) - (parseIso(right.injectedAt) ?? 0)
     })
-  const evidence: HootGoalEvidence[] = []
+  const evidence: LoopGoalEvidence[] = []
 
   for (const goal of state.goals) {
     const repos = githubReposOfScope(goal.scope)
@@ -1552,7 +1683,7 @@ export function goalEvidenceOf(state: HootState, nowMs: number): HootGoalEvidenc
       .slice(-MAX_GOAL_EVIDENCE_DELIVERIES)
       .map((request) => {
         const sides = evidenceSidesOf(state, request, nowMs)
-        const delta: HootGoalEvidenceDelta[] = []
+        const delta: LoopGoalEvidenceDelta[] = []
 
         for (const repo of repos) {
           const entry = evidenceDeltaOf(sides.before, sides.after, repo)
@@ -1570,7 +1701,7 @@ export function goalEvidenceOf(state: HootState, nowMs: number): HootGoalEvidenc
           injectedAt: request.injectedAt ?? '',
           deliveredEvidenceKey: request.deliveredEvidenceKey,
           delta,
-        } satisfies HootGoalEvidenceDelivery
+        } satisfies LoopGoalEvidenceDelivery
       })
 
     if (deliveries.length === 0) {
@@ -1584,7 +1715,7 @@ export function goalEvidenceOf(state: HootState, nowMs: number): HootGoalEvidenc
 }
 
 // delivery の時点で届いていた observation snapshot の occurrence key（無ければ null）
-function deliveredEvidenceKeyOf(state: HootState, nowMs: number) {
+function deliveredEvidenceKeyOf(state: LoopState, nowMs: number) {
   let chosen: { occurrenceKey: string; observedAt: number } | null = null
 
   for (const snapshot of state.loop.observations) {
@@ -1603,8 +1734,8 @@ function deliveredEvidenceKeyOf(state: HootState, nowMs: number) {
 }
 
 // digest を送った時刻を記録（1 UTC 日 1 回の抑止）
-export async function recordHootDigest(dataDir: string, nowMs: number) {
-  return await updateHootState(dataDir, (state) => {
+export async function recordLoopDigest(dataDir: string, nowMs: number) {
+  return await updateLoopState(dataDir, (state) => {
     state.loop.lastDigestAt = isoUtc(nowMs)
 
     return utcDayKey(nowMs)

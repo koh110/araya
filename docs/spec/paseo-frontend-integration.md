@@ -7,22 +7,22 @@ Baseline reviewed: `main` at `3ef6fb746e396fbba822dcf59e9955544efdaa28` (2026-11
 ## 1. Goal and invariant
 
 Use Paseo's iOS/iPadOS/desktop/web application as an **additional UI for the existing Araya instance**.
-A message submitted through Paseo must enter **the same Pi Durable main conversation** used by the Discord channel and by HOOT dispatches. Do not migrate HOOT or child tasks to Paseo.
+A message submitted through Paseo must enter **the same Pi Durable main conversation** used by the Discord channel and by loop dispatches. Do not migrate loop or child tasks to Paseo.
 
 **Critical invariants**
 
 1. Exactly one Araya-owned Pi Durable `Harness` controls the current main conversation and SQLite storage. The Paseo process/plugin must never open `~/.araya/agent/agent.sqlite` or spawn another Araya/Pi instance against it.
-2. Closing Paseo's app, plugin connection, or provider session **detaches** a UI subscriber. It must not call `ArayaAgentSession.close/reset/stop`, abort a turn, or end child sessions or HOOT.
-3. The client connection must not be a prerequisite for Araya's startup or operation. Discord and HOOT retain their existing behavior if Paseo is absent or unavailable.
-4. All human message submissions and HOOT dispatches join one serialization and idempotency policy; no transport directly calls the underlying root conversation while bypassing that policy.
-5. Persisted Pi Durable conversation and HOOT data remain the source of truth. The Paseo timeline is a projection, not an independent task ledger or memory store.
+2. Closing Paseo's app, plugin connection, or provider session **detaches** a UI subscriber. It must not call `ArayaAgentSession.close/reset/stop`, abort a turn, or end child sessions or loop.
+3. The client connection must not be a prerequisite for Araya's startup or operation. Discord and loop retain their existing behavior if Paseo is absent or unavailable.
+4. All human message submissions and loop dispatches join one serialization and idempotency policy; no transport directly calls the underlying root conversation while bypassing that policy.
+5. Persisted Pi Durable conversation and loop data remain the source of truth. The Paseo timeline is a projection, not an independent task ledger or memory store.
 6. Cloudflare Access is not weakened to enable the mobile client.
 
 ## 2. Existing implementation (verified)
 
 - `packages/araya/src/discord/bot.ts` creates `createDefaultArayaAgentSession` and owns its lifecycle.
-- `packages/araya/src/agent/host.ts` implements the `ArayaAgentSession` port with `submit(content, requestId)`, `reset`, `stop`, `describe`, `close`, and optional `hootDecide`; the host opens `<dataDir>/agent/agent.sqlite`.
-- `packages/araya/src/discord/chat.ts` owns the `tail` queue. A Discord message submits with the Discord message ID; HOOT `inject()` uses that **same** queue and a stable `hoot-inject:<key>:<n>` request ID.
+- `packages/araya/src/agent/host.ts` implements the `ArayaAgentSession` port with `submit(content, requestId)`, `reset`, `stop`, `describe`, `close`, and optional `loopDecide`; the host opens `<dataDir>/agent/agent.sqlite`.
+- `packages/araya/src/discord/chat.ts` owns the `tail` queue. A Discord message submits with the Discord message ID; loop `inject()` uses that **same** queue and a stable `loop-inject:<key>:<n>` request ID.
 - `packages/araya/src/discord/cli-control.ts` and the file bus provide status/stop/reset; they do **not** provide arbitrary conversation submission or event streaming.
 - `packages/araya/src/agent/progress.ts` has a Pi Durable LiveDoc-derived progress view. This is not by itself a complete replayable event stream.
 - Existing issue [#83](https://github.com/koh110/araya/issues/83) covers uncertainty around tool-call-level resume/idempotency after interruption. This integration must not claim exactly-once execution of external tool side effects.
@@ -35,16 +35,16 @@ This means a separate Paseo-owned Harness or a second direct `submit` caller is 
 Paseo mobile / desktop / web
   └── Paseo Daemon
         ├── built-in Pi / Codex / Hermes providers (independent)
-        └── Araya Provider + HOOT UI plugin (custom, trusted)
+        └── Araya Provider + loop UI plugin (custom, trusted)
               └── local Unix socket (no public Araya API)
                     └── Araya Core Bridge (Araya process)
                           ├── shared Conversation Input Queue
                           │     ├── Paseo human turn
                           │     ├── Discord human turn
-                          │     └── HOOT approved inject
+                          │     └── loop approved inject
                           ├── main Pi Durable session / child sessions
                           ├── transcript + LiveDoc projection
-                          └── HOOT state
+                          └── loop state
 Discord Gateway ──────────────────┘
 Discord notifications remain available independently.
 ```
@@ -53,7 +53,7 @@ Discord notifications remain available independently.
 
 **Phase 1:** Keep the existing Discord bot process as the single Harness owner. Add a **disabled-by-default** local Bridge inside that process. Reuse the current queue semantics by extracting the shared queue from the Discord-specific handler; do not create a second queue that can submit concurrently.
 
-**Phase 2:** After both transports pass regression tests, move session ownership and HOOT lifecycle into an independent `Araya Core` service, leaving Discord as an adapter. This is *not* required for the first working Paseo prototype and must not be bundled into it.
+**Phase 2:** After both transports pass regression tests, move session ownership and loop lifecycle into an independent `Araya Core` service, leaving Discord as an adapter. This is *not* required for the first working Paseo prototype and must not be bundled into it.
 
 If bot startup currently fails before the Harness is ready, Bridge must remain unavailable without interfering with Discord's established error behavior.
 
@@ -78,22 +78,22 @@ Proposed logical operations:
 | `conversation.subscribe` | cursor | ordered state/progress/turn updates with reconnect catch-up |
 | `conversation.submit` | `clientRequestId`, text | accepted/duplicate receipt; main turn queued via **shared** queue |
 | `conversation.cancel` | explicit turn ID | cancel **only** when supported safely; never conflate with socket closure |
-| `hoot.summary` | no args | sanitized read-only summary |
-| `hoot.proposals` | cursor, limit | sanitized read-only list |
+| `loop.summary` | no args | sanitized read-only summary |
+| `loop.proposals` | cursor, limit | sanitized read-only list |
 
-`reset`, HOOT approval, configuration mutation, arbitrary shell, raw transcript export, and agent process management are explicitly **out of scope for the first release**.
+`reset`, loop approval, configuration mutation, arbitrary shell, raw transcript export, and agent process management are explicitly **out of scope for the first release**.
 
 ### Queue and recovery
 
 - `clientRequestId` is stable across retries (proposed `paseo:<uuid>` namespace); convert it to Pi Durable's stable `requestId` without changing it across connection retries. Dedupe **accepted** messages across restart; a duplicate request reattaches to the original outcome, not a new model turn.
-- Preserve HOOT `inject` ordering with human inputs. Extract one transport-agnostic queue with an owned submission policy; call it from Discord and Bridge rather than duplicating `tail`.
+- Preserve loop `inject` ordering with human inputs. Extract one transport-agnostic queue with an owned submission policy; call it from Discord and Bridge rather than duplicating `tail`.
 - On socket disconnect, **do not cancel** an already accepted request. The mobile UI observes the result after reconnect.
 - Make clear that Pi Durable submission idempotence does **not** settle potential repeated side effects inside an interrupted tool call ([#83](https://github.com/koh110/araya/issues/83)).
 - A submitted request is only acknowledged as accepted once the requisite durable record/receipt exists; design crash tests around the accept→commit boundary.
 
 ### Timeline projection
 
-Publish stable IDs derived from durable conversation/entry/turn/tool IDs; never invent new IDs each time a client replays. Track monotonic replay cursor and avoid double-rendering the same turn across Discord/HOOT/Paseo. The projection should:
+Publish stable IDs derived from durable conversation/entry/turn/tool IDs; never invent new IDs each time a client replays. Track monotonic replay cursor and avoid double-rendering the same turn across Discord/loop/Paseo. The projection should:
 - show user/assistant messages and safe tool state; map run lifecycle to started/completed/failed/canceled;
 - include sanitized progress from LiveDoc, optionally add child session references in a later milestone;
 - redact or omit secrets, reasoning, sensitive tool output and raw environment; do not assume `agent.sqlite` already contains redacted content;
@@ -124,7 +124,7 @@ Suggested mapping:
 
 The native provider should support only a single logical main conversation initially. If Paseo can open duplicate agents for one provider, either intentionally attach to the same conversation with one shared event subscription or return a clear error; do not create another root conversation.
 
-Use provider timeline rendering for normal messages. Use a separate mobile-capable plugin screen / daemon RPC for Araya-specific HOOT state; do not implement a second scheduler or task ledger.
+Use provider timeline rendering for normal messages. Use a separate mobile-capable plugin screen / daemon RPC for Araya-specific loop state; do not implement a second scheduler or task ledger.
 
 **Important:** Paseo plugin code runs unsandboxed with the daemon user's privileges. Pin the Paseo plugin API version and review the release migration guide during implementation.
 
@@ -157,12 +157,12 @@ Do **not** disable Access or add unauthenticated bypass rules as a workaround. D
 - Optional Unix socket listener located in existing bot process; feature disabled by default.
 - `bridge.status` and `conversation.attach` (identity only, read-only); no submits and no transcript reads yet.
 - Tests: feature-off leaves startup unchanged; socket permissions; stale socket and lock cleanup; double start; oversized input; crash/restart; no exposed TCP port.
-- **Exit:** a local test client can attach, disconnect, and reconnect without altering the Pi Durable session or Discord/HOOT.
+- **Exit:** a local test client can attach, disconnect, and reconnect without altering the Pi Durable session or Discord/loop.
 
 ### P1b — same-conversation messaging and replay
 
 - Extract common queue, stable submit receipts, replayable sanitized timeline/progress.
-- Tests: Discord → Paseo → Discord messages hit **same** conversation ID; HOOT injection interleaves without out-of-order submissions; disconnect while busy doesn't cancel; crash/retry deduplicates; no tool secrets leak.
+- Tests: Discord → Paseo → Discord messages hit **same** conversation ID; loop injection interleaves without out-of-order submissions; disconnect while busy doesn't cancel; crash/retry deduplicates; no tool secrets leak.
 - **Exit:** integration test against fake Discord and fake Paseo Bridge client plus real local Pi Durable fixture.
 
 ### P2 — Paseo direct Provider MVP
@@ -172,11 +172,11 @@ Do **not** disable Access or add unauthenticated bypass rules as a workaround. D
 - Test against pinned Paseo plugin SDK on desktop and iOS; plugin reload and idle cleanup do not stop Araya.
 - **Exit:** native device can continue the same Araya conversation begun in Discord.
 
-### P3 — Araya/HOOT view
+### P3 — Araya/loop view
 
 - Read-only Goals/Proposals/Runs/Evidence; add explicit approval/control flow with per-operation authorization and auditing in a later PR.
 - Avoid implicit command execution from reading a view or responding to notifications.
-- **Exit:** HOOT information visible from iPhone without relying on Discord commands.
+- **Exit:** loop information visible from iPhone without relying on Discord commands.
 
 ### P4 — separate Core from Discord lifecycle
 
@@ -185,7 +185,7 @@ Do **not** disable Access or add unauthenticated bypass rules as a workaround. D
 
 ## 8. Decision points and risks
 
-- **Client authorization:** A shared Unix socket under one OS user provides transport isolation, **not** independent per-client privileges. Resolve the production UID/group/ACL model before enabling HOOT mutations.
+- **Client authorization:** A shared Unix socket under one OS user provides transport isolation, **not** independent per-client privileges. Resolve the production UID/group/ACL model before enabling loop mutations.
 - **Replay source:** Existing progress snapshots are not a durable event log; evaluate Pi Durable transcript scans and stable entry identity before claiming full replay.
 - **Same session vs. same model:** The success criterion is the same **conversation ID and durable state**, not simply the same model/memory.
 - **Error and queue behavior:** Do not reuse Discord's 2000-character delivery and Snowflake input identity as cross-transport invariants. Separate domain submissions from Discord presentation.

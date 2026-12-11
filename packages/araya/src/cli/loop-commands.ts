@@ -1,10 +1,10 @@
-// `araya hoot` CLI。HOOT の goal・settings・判断 run を人間が確認・変更する入口。
+// `araya loop` CLI。loop の goal・settings・判断 run を人間が確認・変更する入口。
 // bot process と同時に動かす（state の read-modify-write は store.ts の lock で直列化する）。
 
 import {
   DEFAULT_MAX_RUNS_PER_DAY,
   DEFAULT_TICK_MINUTES,
-  HOOT_DECISIONS,
+  LOOP_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
   MAX_GOAL_EVIDENCE_DELIVERIES,
   OBSERVATION_SNAPSHOTS_KEPT,
@@ -20,44 +20,44 @@ import {
   goalEvidenceDeltaText,
   isoUtc,
   parseIso,
-  type HootGoalEvidence,
-  type HootDecision,
-  type HootGoal,
-  type HootGoalStatus,
-  type HootInjectRequest,
-  type HootProposal,
-  type HootSettings,
-  type HootState,
-} from '../hoot/model.ts'
+  type LoopGoalEvidence,
+  type LoopDecision,
+  type LoopGoal,
+  type LoopGoalStatus,
+  type LoopInjectRequest,
+  type LoopProposal,
+  type LoopSettings,
+  type LoopState,
+} from '../loop/model.ts'
 import {
-  enqueueHootInject,
+  enqueueLoopInject,
   goalEvidenceOf,
   purgeGoal,
-  readHootState,
+  readLoopState,
   resolveProposal,
   resetSchedule,
   setGoal,
   setGoalStatus,
   updateSettings,
-  hootStateFilePath,
-  type HootGoalPurge,
-} from '../hoot/store.ts'
+  loopStateFilePath,
+  type LoopGoalPurge,
+} from '../loop/store.ts'
 
-// proposal history が 1 画面に出す closed 件数（表示の bound。state の保持 bound は hoot/model.ts の MAX_PROPOSALS_KEPT = 50）
+// proposal history が 1 画面に出す closed 件数（表示の bound。state の保持 bound は loop/model.ts の MAX_PROPOSALS_KEPT = 50）
 const PROPOSAL_HISTORY_SHOWN = 5
 
-export type HootCommandDependencies = {
+export type LoopCommandDependencies = {
   dataDir: string
   stdout: (text: string) => void
   nowMs: () => number
 }
 
-export type ParsedHootArguments = {
+export type ParsedLoopArguments = {
   positionals: string[]
   options: Record<string, string>
 }
 
-export function parseHootArguments(args: readonly string[]): ParsedHootArguments {
+export function parseLoopArguments(args: readonly string[]): ParsedLoopArguments {
   const positionals: string[] = []
   const options: Record<string, string> = {}
 
@@ -78,7 +78,7 @@ export function parseHootArguments(args: readonly string[]): ParsedHootArguments
     const value = args[index + 1]
 
     if (value === undefined || value.startsWith('--')) {
-      throw new Error(`hoot_invalid_argument: --${name} は値が必要です`)
+      throw new Error(`loop_invalid_argument: --${name} は値が必要です`)
     }
 
     options[name] = value
@@ -101,7 +101,7 @@ function booleanOf(name: string, value: string | undefined) {
     return false
   }
 
-  throw new Error(`hoot_invalid_argument: --${name} は true か false で指定してください`)
+  throw new Error(`loop_invalid_argument: --${name} は true か false で指定してください`)
 }
 
 function listOf(value: string | undefined) {
@@ -127,16 +127,16 @@ function decisionsOf(value: string | undefined) {
   }
 
   const invalid = entries.filter((entry) => {
-    return !HOOT_DECISIONS.includes(entry as HootDecision)
+    return !LOOP_DECISIONS.includes(entry as LoopDecision)
   })
 
   if (invalid.length > 0) {
     throw new Error(
-      `hoot_invalid_argument: --notify-decisions は ${HOOT_DECISIONS.join(' / ')} の組合せにしてください（${invalid.join(', ')}）`,
+      `loop_invalid_argument: --notify-decisions は ${LOOP_DECISIONS.join(' / ')} の組合せにしてください（${invalid.join(', ')}）`,
     )
   }
 
-  return entries as HootDecision[]
+  return entries as LoopDecision[]
 }
 
 function integerOf(name: string, value: string | undefined) {
@@ -147,13 +147,13 @@ function integerOf(name: string, value: string | undefined) {
   const parsed = Number(value)
 
   if (!Number.isInteger(parsed)) {
-    throw new Error(`hoot_invalid_argument: --${name} は integer にしてください`)
+    throw new Error(`loop_invalid_argument: --${name} は integer にしてください`)
   }
 
   return parsed
 }
 
-function goalLine(goal: HootGoal) {
+function goalLine(goal: LoopGoal) {
   const lines = [
     `- ${goal.key} [${goal.status}] (updated ${goal.updatedAt})`,
     `  objective: ${goal.objective}`,
@@ -177,7 +177,7 @@ function goalLine(goal: HootGoal) {
 // 表示は key だけ出し、goal 一覧に無い key には marker を付ける（objective などの text は出さない）
 const MISSING_GOAL_KEY_MARK = '（goal 一覧に無し）'
 
-function goalKeysText(state: HootState, goalKeys: readonly string[]) {
+function goalKeysText(state: LoopState, goalKeys: readonly string[]) {
   if (goalKeys.length === 0) {
     return '（なし）'
   }
@@ -195,7 +195,7 @@ function goalKeysText(state: HootState, goalKeys: readonly string[]) {
 
 // goalEvidenceOf は goal 単位なので、purge した goal の delivery 後 evidence は作れない。delivery 側の
 // 参照だけ残っている件数・key を出す（retire 妥当性の検証を purge 前に済ませるための案内）
-function purgedDeliveryInfo(state: HootState) {
+function purgedDeliveryInfo(state: LoopState) {
   const knownGoalKeys = new Set(
     state.goals.map((goal) => {
       return goal.key
@@ -236,11 +236,11 @@ function purgedDeliveryLines(info: ReturnType<typeof purgedDeliveryInfo>) {
     `goal 一覧に無い key を参照する delivery: ${info.deliveries} 件（${info.goalKeys
       .slice(0, 8)
       .join(', ')}）`,
-    '  purge した goal の delivery 後 evidence は作りません（retire 妥当性の検証は purge 前に /hoot evidence で）',
+    '  purge した goal の delivery 後 evidence は作りません（retire 妥当性の検証は purge 前に /loop evidence で）',
   ]
 }
 
-function goalPurgeLines(purged: HootGoalPurge) {
+function goalPurgeLines(purged: LoopGoalPurge) {
   const lines = [
     `goal ${purged.key} を state から除去しました（status ${purged.status} / goal ${purged.goalsBefore} → ${purged.goalsAfter} 件）`,
     `  履歴の goalKeys 参照は残しました: runs ${purged.references.runs} / proposals ${purged.references.proposals} / inject requests ${purged.references.injectRequests} 件（一覧では goal 一覧に無し marker 付き）`,
@@ -254,18 +254,18 @@ function goalPurgeLines(purged: HootGoalPurge) {
 
   if (purged.references.injectedDeliveries > 0) {
     lines.push(
-      `  成功 delivery ${purged.references.injectedDeliveries} 件の goal 後 evidence は以後出しません（retire 妥当性の検証は purge 前に /hoot evidence で）`,
+      `  成功 delivery ${purged.references.injectedDeliveries} 件の goal 後 evidence は以後出しません（retire 妥当性の検証は purge 前に /loop evidence で）`,
     )
   }
 
   lines.push(
-    `  取り消しはできません（同じ key の goal は araya hoot goal add --key ${purged.key} --objective <text> で作り直せますが、履歴の goalKeys と同じ key になります）`,
+    `  取り消しはできません（同じ key の goal は araya loop goal add --key ${purged.key} --objective <text> で作り直せますが、履歴の goalKeys と同じ key になります）`,
   )
 
   return lines.join('\n')
 }
 
-function proposalLine(state: HootState, proposal: HootProposal) {
+function proposalLine(state: LoopState, proposal: LoopProposal) {
   return [
     `- ${proposal.key} [${proposal.status}] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
     `  reason: ${proposal.reason}`,
@@ -275,7 +275,7 @@ function proposalLine(state: HootState, proposal: HootProposal) {
 
 // proposal に対して inject request がどう対応しているか。delivery で proposal は resolved になるが、
 // 対応は inject request 側（proposalKey・injectedAt）に残る。pending inject 中は再提醒を抑止していることも出す
-function proposalInjectNotes(state: HootState, proposalKey: string, options: { showPendingReminder: boolean }) {
+function proposalInjectNotes(state: LoopState, proposalKey: string, options: { showPendingReminder: boolean }) {
   const related = state.injectRequests.filter((entry) => {
     return entry.proposalKey === proposalKey
   })
@@ -306,7 +306,7 @@ function proposalInjectNotes(state: HootState, proposalKey: string, options: { s
   return lines
 }
 
-function injectLine(state: HootState, request: HootInjectRequest) {
+function injectLine(state: LoopState, request: LoopInjectRequest) {
   const error = request.lastError === null ? '' : ` / lastError: ${request.lastError}`
   const origin =
     request.patrolGoalKey === null
@@ -322,7 +322,7 @@ function injectLine(state: HootState, request: HootInjectRequest) {
 
 // delivery 後の観測差（effect evidence）の human readable な block。
 // open list の比較だけで closed / merged の区別は観測していない。Goal の status は評価しない
-function evidenceGoalLines(evidence: readonly HootGoalEvidence[]) {
+function evidenceGoalLines(evidence: readonly LoopGoalEvidence[]) {
   const lines: string[] = []
 
   for (const goal of evidence) {
@@ -358,7 +358,7 @@ function evidenceGoalLines(evidence: readonly HootGoalEvidence[]) {
   return lines
 }
 
-function nextOccurrenceOf(state: HootState, nowMs: number) {
+function nextOccurrenceOf(state: LoopState, nowMs: number) {
   const lastOccurrenceAt = parseIso(state.loop.lastOccurrenceAt)
   const plannedAt =
     lastOccurrenceAt === null ? nowMs : lastOccurrenceAt + state.settings.tickMinutes * 60_000
@@ -370,7 +370,7 @@ function nextOccurrenceOf(state: HootState, nowMs: number) {
   }
 }
 
-export function formatHootStatus(state: HootState, nowMs: number, dataDir: string) {
+export function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
   const settings = state.settings
   const active = state.goals.filter((goal) => {
     return goal.status === 'active'
@@ -378,14 +378,14 @@ export function formatHootStatus(state: HootState, nowMs: number, dataDir: strin
   const next = nextOccurrenceOf(state, nowMs)
   const lastRun = state.runs.at(-1)
   const lines = [
-    `state file: ${hootStateFilePath(dataDir)}`,
+    `state file: ${loopStateFilePath(dataDir)}`,
     `enabled: ${settings.enabled}`,
     `mode: ${settings.mode}（${
       settings.mode === 'dry_run'
         ? '判断の記録だけ。main 会話への inject は作りません'
         : settings.autoDispatch
           ? 'autoDispatch=true: dispatch 判断を inject request にします'
-          : 'dispatch は `araya hoot dispatch --key <proposal key>` の承認後に inject します'
+          : 'dispatch は `araya loop dispatch --key <proposal key>` の承認後に inject します'
     }）`,
     `tickMinutes: ${settings.tickMinutes} / maxRunsPerDay: ${settings.maxRunsPerDay}`,
     `notifyDecisions: ${settings.notifyDecisions.join(', ')} / precheck: ${settings.precheckObservation} / watchdogHours: ${settings.watchdogHours}`,
@@ -397,7 +397,7 @@ export function formatHootStatus(state: HootState, nowMs: number, dataDir: strin
     `lastOccurrenceAt: ${state.loop.lastOccurrenceAt ?? '（なし）'}`,
     `next occurrence: ${next.at}${next.due ? '（now 以降は即実行）' : ''}`,
     `lastRunAt: ${state.loop.lastRunAt ?? '（なし）'}`,
-    `hoot conversationId: ${state.loop.conversationId ?? '（まだ作っていません）'} / conversationRuns: ${state.loop.conversationRuns}`,
+    `loop conversationId: ${state.loop.conversationId ?? '（まだ作っていません）'} / conversationRuns: ${state.loop.conversationRuns}`,
     `lastModelRunAt: ${state.loop.lastModelRunAt ?? '（なし）'} / lastDigestAt: ${state.loop.lastDigestAt ?? '（なし）'}`,
   ]
 
@@ -446,7 +446,7 @@ export function formatHootStatus(state: HootState, nowMs: number, dataDir: strin
   return lines.join('\n')
 }
 
-function settingsSummary(settings: HootSettings) {
+function settingsSummary(settings: LoopSettings) {
   return [
     `enabled: ${settings.enabled}`,
     `mode: ${settings.mode}`,
@@ -456,7 +456,7 @@ function settingsSummary(settings: HootSettings) {
     `precheckObservation: ${settings.precheckObservation}（観測 fingerprint が同じなら model を呼ばない）`,
     `watchdogHours: ${settings.watchdogHours}（precheck で飛ばしていてもこの時間以内に 1 回は model で見る）`,
     `digestHourUtc: ${settings.digestHourUtc ?? 'none'}（UTC 1 日 1 回の digest。none で無効）`,
-    `resetConversationAfterRuns: ${settings.resetConversationAfterRuns}（この model run 数で HOOT 会話を新しくする）`,
+    `resetConversationAfterRuns: ${settings.resetConversationAfterRuns}（この model run 数で loop 会話を新しくする）`,
     `goalReviewDays: ${settings.goalReviewDays}（新しい goal の review 期限。0 で無期限）`,
     `goalPatrolMinutes: ${settings.goalPatrolMinutes}（active goal の定期巡査間隔（分、tickMinutes と同じ整数分）。0 で巡査なし、30 で 30 分間隔、mode=active のときだけ main 会話へ巡査 inject を送る。実効間隔の下限は 30 分）`,
     `proposalTtlHours: ${settings.proposalTtlHours} / maxProposalReminders: ${settings.maxProposalReminders}`,
@@ -467,8 +467,8 @@ function settingsSummary(settings: HootSettings) {
   ].join('\n')
 }
 
-export async function runHootCommand(args: readonly string[], deps: HootCommandDependencies) {
-  const { positionals, options } = parseHootArguments(args)
+export async function runLoopCommand(args: readonly string[], deps: LoopCommandDependencies) {
+  const { positionals, options } = parseLoopArguments(args)
   // --data-dir を明示指定しない限り ARAYA_DATA_DIR / config の resolution を使う（bot process と同じ file）
   const dataDir = options['data-dir'] ?? deps.dataDir
   const command = positionals[0] ?? 'status'
@@ -477,18 +477,18 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
   const key = options.key
 
   if (command === 'status') {
-    const state = await readHootState(dataDir)
-    deps.stdout(formatHootStatus(state, deps.nowMs(), dataDir))
+    const state = await readLoopState(dataDir)
+    deps.stdout(formatLoopStatus(state, deps.nowMs(), dataDir))
 
     return
   }
 
   if (command === 'goal') {
     if (subcommand === 'list') {
-      const state = await readHootState(dataDir)
+      const state = await readLoopState(dataDir)
       deps.stdout(
         state.goals.length === 0
-          ? 'goal はありません。araya hoot goal add --key <key> --objective "<目的>" [--scope github:owner/repo] で追加してください'
+          ? 'goal はありません。araya loop goal add --key <key> --objective "<目的>" [--scope github:owner/repo] で追加してください'
           : state.goals.map(goalLine).join('\n'),
       )
 
@@ -497,28 +497,28 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
 
     if (subcommand === 'add' || subcommand === 'update') {
       if (key === undefined || key === '') {
-        throw new Error('hoot_invalid_argument: --key が必要です')
+        throw new Error('loop_invalid_argument: --key が必要です')
       }
 
       const objective = options.objective ?? positionals[2]
 
       if (objective === undefined || objective.trim() === '') {
-        throw new Error('hoot_invalid_argument: --objective が必要です')
+        throw new Error('loop_invalid_argument: --objective が必要です')
       }
 
-      const state = await readHootState(dataDir)
+      const state = await readLoopState(dataDir)
       const exists = state.goals.some((goal) => {
         return goal.key === key
       })
 
       if (subcommand === 'add' && exists) {
         throw new Error(
-          `hoot_goal_exists: goal key ${key} は既にあります（update を使ってください）`,
+          `loop_goal_exists: goal key ${key} は既にあります（update を使ってください）`,
         )
       }
 
       if (subcommand === 'update' && !exists) {
-        throw new Error(`hoot_goal_not_found: goal key ${key} がありません（add を使ってください）`)
+        throw new Error(`loop_goal_not_found: goal key ${key} がありません（add を使ってください）`)
       }
 
       const existingGoal = state.goals.find((goal) => {
@@ -545,11 +545,11 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
     if (subcommand === 'pause' || subcommand === 'resume' || subcommand === 'retire') {
       if (key === undefined || key === '') {
         throw new Error(
-          `hoot_invalid_argument: --key が必要です（araya hoot goal ${subcommand} --key <key>）`,
+          `loop_invalid_argument: --key が必要です（araya loop goal ${subcommand} --key <key>）`,
         )
       }
 
-      const status: HootGoalStatus =
+      const status: LoopGoalStatus =
         subcommand === 'pause' ? 'paused' : subcommand === 'resume' ? 'active' : 'retired'
       const goal = await setGoalStatus(dataDir, key, status)
       deps.stdout(`goal ${key} の status を ${goal.status} にしました`)
@@ -561,7 +561,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       // goal key を明示した削除だけ（自動・暗黙の purge はしない）。retire 済みだけ除く
       if (key === undefined || key === '') {
         throw new Error(
-          'hoot_invalid_argument: --key が必要です（araya hoot goal purge --key <key>。retire 済みの goal だけ除きます）',
+          'loop_invalid_argument: --key が必要です（araya loop goal purge --key <key>。retire 済みの goal だけ除きます）',
         )
       }
 
@@ -571,13 +571,13 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
     }
 
     throw new Error(
-      'hoot_invalid_argument: goal の subcommand は list / add / update / pause / resume / retire / purge',
+      'loop_invalid_argument: goal の subcommand は list / add / update / pause / resume / retire / purge',
     )
   }
 
   if (command === 'settings') {
     if (subcommand === undefined || subcommand === 'show') {
-      const state = await readHootState(dataDir)
+      const state = await readLoopState(dataDir)
       deps.stdout(settingsSummary(state.settings))
 
       return
@@ -587,7 +587,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       const mode = options.mode
 
       if (mode !== undefined && mode !== 'dry_run' && mode !== 'active') {
-        throw new Error('hoot_invalid_argument: --mode は dry_run または active')
+        throw new Error('loop_invalid_argument: --mode は dry_run または active')
       }
 
       const settings = await updateSettings(dataDir, {
@@ -631,12 +631,12 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       return
     }
 
-    throw new Error('hoot_invalid_argument: settings の subcommand は show / set')
+    throw new Error('loop_invalid_argument: settings の subcommand は show / set')
   }
 
   if (command === 'proposal') {
     if (subcommand === undefined || subcommand === 'list') {
-      const state = await readHootState(dataDir)
+      const state = await readLoopState(dataDir)
       const open = state.proposals.filter((proposal) => {
         return proposal.status === 'open'
       })
@@ -659,7 +659,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
             return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
           }),
           ...(closed.length > 0
-            ? ['閉案件の履歴を見るには: araya hoot proposal history / Discord は /hoot proposal history']
+            ? ['閉案件の履歴を見るには: araya loop proposal history / Discord は /loop proposal history']
             : []),
         ].join('\n')
       )
@@ -669,7 +669,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
 
     if (subcommand === 'history') {
       // 読むだけ（closed の status も proposal key も変えず、見た順を変えて出すだけ。保持 bound と life cycle は proposal list と同じ）
-      const state = await readHootState(dataDir)
+      const state = await readLoopState(dataDir)
       const closed = state.proposals.filter((proposal) => {
         return proposal.status !== 'open'
       })
@@ -699,7 +699,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
 
     if (subcommand === 'resolve') {
       if (key === undefined || key === '') {
-        throw new Error('hoot_invalid_argument: araya hoot proposal resolve --key <key>')
+        throw new Error('loop_invalid_argument: araya loop proposal resolve --key <key>')
       }
 
       const proposal = await resolveProposal(dataDir, key)
@@ -708,15 +708,15 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       return
     }
 
-    throw new Error('hoot_invalid_argument: proposal の subcommand は list / history / resolve')
+    throw new Error('loop_invalid_argument: proposal の subcommand は list / history / resolve')
   }
 
   if (command === 'dispatch') {
     if (key === undefined || key === '') {
-      throw new Error('hoot_invalid_argument: araya hoot dispatch --key <proposal key>')
+      throw new Error('loop_invalid_argument: araya loop dispatch --key <proposal key>')
     }
 
-    const enqueued = await enqueueHootInject(dataDir, {
+    const enqueued = await enqueueLoopInject(dataDir, {
       proposalKey: key,
       authorizedBy: 'human',
       nowMs: deps.nowMs(),
@@ -726,10 +726,10 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
       const reason = enqueued.skipped ?? 'unknown'
       const guidance: Record<string, string> = {
         cooldown:
-          '前の inject からの cooldown 中です（araya hoot settings set --inject-cooldown-minutes <分> / Discord の /hoot settings set inject-cooldown-minutes:<分>）',
+          '前の inject からの cooldown 中です（araya loop settings set --inject-cooldown-minutes <分> / Discord の /loop settings set inject-cooldown-minutes:<分>）',
         daily_limit:
-          '1 UTC 日の inject 上限です（araya hoot settings set --max-injects-per-day <件数> / Discord の /hoot settings set max-injects-per-day:<件数>）',
-        already_pending: '同じ proposal への inject がまだ未完了です（araya hoot inject list）',
+          '1 UTC 日の inject 上限です（araya loop settings set --max-injects-per-day <件数> / Discord の /loop settings set max-injects-per-day:<件数>）',
+        already_pending: '同じ proposal への inject がまだ未完了です（araya loop inject list）',
         auto_dispatch_off: 'autoDispatch=false では人間の dispatch だけが inject されます',
       }
 
@@ -753,14 +753,14 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
 
   if (command === 'inject') {
     if (subcommand !== undefined && subcommand !== 'list') {
-      throw new Error('hoot_invalid_argument: inject の subcommand は list')
+      throw new Error('loop_invalid_argument: inject の subcommand は list')
     }
 
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
 
     if (state.injectRequests.length === 0) {
       deps.stdout(
-        `inject request の記録はありません（araya hoot dispatch --key <proposal key> / Discord の /hoot dispatch key:<proposal key> で作ります。保持は直近 ${MAX_INJECTS_KEPT} 件）`,
+        `inject request の記録はありません（araya loop dispatch --key <proposal key> / Discord の /loop dispatch key:<proposal key> で作ります。保持は直近 ${MAX_INJECTS_KEPT} 件）`,
       )
 
       return
@@ -780,7 +780,7 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
   }
 
   if (command === 'runs') {
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
     const limit = integerOf('limit', options.limit) ?? 10
 
     if (state.runs.length === 0) {
@@ -810,8 +810,8 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
   }
 
   if (command === 'evidence') {
-    // 読むだけ。Goal の status も inject request も state も変更しない（docs/spec/hoot-minimal.md）
-    const state = await readHootState(dataDir)
+    // 読むだけ。Goal の status も inject request も state も変更しない（docs/spec/loop-minimal.md）
+    const state = await readLoopState(dataDir)
     const evidence = goalEvidenceOf(state, deps.nowMs())
     const deliveries = evidence.reduce((total, goal) => {
       return total + goal.deliveries.length
@@ -842,9 +842,9 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
         githubScopedGoalKeys.size === 0
           ? 'GitHub scope 付き goal に比較対象となる成功 delivery がありません（goal の scope を追加してください）'
           : !hasSuccessfulGitHubDelivery && state.loop.observations.length === 0
-            ? `HOOT tick が gh 観測を走らせると snapshot が記録されます（観測は直近 ${OBSERVATION_SNAPSHOTS_KEPT} occurrence）。成功 delivery は araya hoot dispatch --key <proposal key> で作成します`
+            ? `loop tick が gh 観測を走らせると snapshot が記録されます（観測は直近 ${OBSERVATION_SNAPSHOTS_KEPT} occurrence）。成功 delivery は araya loop dispatch --key <proposal key> で作成します`
             : !hasSuccessfulGitHubDelivery
-              ? 'GitHub scope 付き goal の成功 delivery がありません（araya hoot dispatch --key <proposal key> / Discord の /hoot dispatch key:<proposal key>）'
+              ? 'GitHub scope 付き goal の成功 delivery がありません（araya loop dispatch --key <proposal key> / Discord の /loop dispatch key:<proposal key>）'
               : 'GitHub scope 付き goal と成功 delivery はありますが、比較可能な before / after snapshot がありません（delivery 時点の観測と delivery 以降の観測を確認してください）'
 
       deps.stdout(
@@ -880,6 +880,6 @@ export async function runHootCommand(args: readonly string[], deps: HootCommandD
   }
 
   throw new Error(
-    `hoot_invalid_argument: 不明な command: ${command}（status / goal / settings / proposal / dispatch / inject / evidence / runs / reset-schedule、記録の保持は直近 ${MAX_RUNS_KEPT} 件）`,
+    `loop_invalid_argument: 不明な command: ${command}（status / goal / settings / proposal / dispatch / inject / evidence / runs / reset-schedule、記録の保持は直近 ${MAX_RUNS_KEPT} 件）`,
   )
 }

@@ -4,25 +4,25 @@ import { test } from 'vite-plus/test'
 import {
   buildDecisionPrompt,
   buildGoalPatrolPrompt,
-  HOOT_CONVERSATION_INSTRUCTIONS,
-  HOOT_CONVERSATION_READ_INSTRUCTIONS,
+  LOOP_CONVERSATION_INSTRUCTIONS,
+  LOOP_CONVERSATION_READ_INSTRUCTIONS,
   PROMPT_EVIDENCE_GOALS,
 } from './prompt.ts'
 import {
   MAX_EVIDENCE_NUMBERS_SHOWN,
   defaultState,
   proposalKeyOf,
-  type HootGoal,
-  type HootGoalEvidence,
-  type HootInjectRequest,
-  type HootProposal,
+  type LoopGoal,
+  type LoopGoalEvidence,
+  type LoopInjectRequest,
+  type LoopProposal,
 } from './model.ts'
-import type { HootObservation } from './observe.ts'
+import type { LoopObservation } from './observe.ts'
 
 const NOW_MS = Date.parse('2026-11-20T00:00:00.000Z')
 const PROPOSAL_KEY = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'dispatch' })
 
-function goalFixture(): HootGoal {
+function goalFixture(): LoopGoal {
   const now = '2026-11-19T00:00:00.000Z'
 
   return {
@@ -38,7 +38,7 @@ function goalFixture(): HootGoal {
   }
 }
 
-function proposalFixture(overrides: Partial<HootProposal> = {}): HootProposal {
+function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
   return {
     key: PROPOSAL_KEY,
     decision: 'dispatch',
@@ -50,16 +50,16 @@ function proposalFixture(overrides: Partial<HootProposal> = {}): HootProposal {
     reminders: 0,
     expiresAt: '2026-11-19T12:00:00.000Z',
     status: 'open',
-    evidenceOccurrenceKeys: ['hoot:2026-11-19T08:30:00.000Z'],
+    evidenceOccurrenceKeys: ['loop:2026-11-19T08:30:00.000Z'],
     ...overrides,
   }
 }
 
 function injectFixture(
   index: number,
-  overrides: Partial<HootInjectRequest> = {},
-): HootInjectRequest {
-  const key = `hoot-inject:${PROPOSAL_KEY}:${index}`
+  overrides: Partial<LoopInjectRequest> = {},
+): LoopInjectRequest {
+  const key = `loop-inject:${PROPOSAL_KEY}:${index}`
 
   return {
     key,
@@ -81,11 +81,11 @@ function injectFixture(
   }
 }
 
-function observationFixture(): HootObservation {
+function observationFixture(): LoopObservation {
   return { collectedAt: '2026-11-20T00:00:00.000Z', repos: [] }
 }
 
-test('hoot prompt: request_human のとき REASON を自己完結で書くよう指示する', () => {
+test('loop prompt: request_human のとき REASON を自己完結で書くよう指示する', () => {
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -100,15 +100,15 @@ test('hoot prompt: request_human のとき REASON を自己完結で書くよう
   assert.match(prompt, /用語は必ずその場で定義し/u)
 })
 
-test('hoot prompt: conversationRead instructions に未解決 request_human の read_conversation 連動がある', () => {
+test('loop prompt: conversationRead instructions に未解決 request_human の read_conversation 連動がある', () => {
   // tool がある版は、未解決 request_human の質問を自分で main 会話から先に確認するよう伝える
-  assert.match(HOOT_CONVERSATION_READ_INSTRUCTIONS, /まず read_conversation で/u)
-  assert.match(HOOT_CONVERSATION_READ_INSTRUCTIONS, /人間に再依頼しない/u)
+  assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /まず read_conversation で/u)
+  assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /人間に再依頼しない/u)
   // tool がない版は read_conversation を含まない
-  assert.doesNotMatch(HOOT_CONVERSATION_INSTRUCTIONS, /read_conversation/u)
+  assert.doesNotMatch(LOOP_CONVERSATION_INSTRUCTIONS, /read_conversation/u)
 })
 
-test('hoot prompt: inject 済み案件は open proposal とは別の「inject 済み」block で出す', () => {
+test('loop prompt: inject 済み案件は open proposal とは別の「inject 済み」block で出す', () => {
   const base = {
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -131,7 +131,7 @@ test('hoot prompt: inject 済み案件は open proposal とは別の「inject �
   assert.match(prompt, /proposal は resolved/u)
 })
 
-test('hoot prompt: inject 済みは直近 3 件だけ出し、autoDispatch 承認は そのことを書く', () => {
+test('loop prompt: inject 済みは直近 3 件だけ出し、autoDispatch 承認は そのことを書く', () => {
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -148,15 +148,15 @@ test('hoot prompt: inject 済みは直近 3 件だけ出し、autoDispatch 承�
   })
 
   const block = prompt.split('# main 会話に渡した案件')[1] ?? ''
-  assert.ok(block.includes(`hoot-inject:${PROPOSAL_KEY}:4`))
-  assert.ok(block.includes(`hoot-inject:${PROPOSAL_KEY}:2`))
-  assert.ok(!block.includes(`hoot-inject:${PROPOSAL_KEY}:1`))
+  assert.ok(block.includes(`loop-inject:${PROPOSAL_KEY}:4`))
+  assert.ok(block.includes(`loop-inject:${PROPOSAL_KEY}:2`))
+  assert.ok(!block.includes(`loop-inject:${PROPOSAL_KEY}:1`))
   assert.match(block, /autoDispatch/u)
   // open proposal が在るときは両方の block が出る
   assert.match(prompt, /# 未解決の提案/u)
 })
 
-test('hoot prompt: inject 済みがないと同じ block を出さない（prompt を長くしない）', () => {
+test('loop prompt: inject 済みがないと同じ block を出さない（prompt を長くしない）', () => {
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -173,17 +173,17 @@ test('hoot prompt: inject 済みがないと同じ block を出さない（promp
 
 function goalEvidenceFixture(
   goalKey: string,
-  overrides: Partial<HootGoalEvidence> = {},
-): HootGoalEvidence {
+  overrides: Partial<LoopGoalEvidence> = {},
+): LoopGoalEvidence {
   return {
     goalKey,
     deliveries: [
       {
-        injectKey: `hoot-inject:${PROPOSAL_KEY}:1`,
+        injectKey: `loop-inject:${PROPOSAL_KEY}:1`,
         proposalKey: PROPOSAL_KEY,
         decision: 'dispatch',
         injectedAt: '2026-11-19T08:55:00.000Z',
-        deliveredEvidenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+        deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
         delta: [
           {
             repo: 'koh110/araya',
@@ -191,8 +191,8 @@ function goalEvidenceFixture(
             closedPrs: [],
             openedIssues: [],
             openedPrs: ['33'],
-            beforeKey: 'hoot:2026-11-19T08:00:00.000Z',
-            afterKey: 'hoot:2026-11-19T09:00:00.000Z',
+            beforeKey: 'loop:2026-11-19T08:00:00.000Z',
+            afterKey: 'loop:2026-11-19T09:00:00.000Z',
           },
         ],
       },
@@ -201,7 +201,7 @@ function goalEvidenceFixture(
   }
 }
 
-test('hoot prompt: delivery 後の観測差 block を inject 済み block の後ろに出す（closed / merged は断定しない）', () => {
+test('loop prompt: delivery 後の観測差 block を inject 済み block の後ろに出す（closed / merged は断定しない）', () => {
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -217,10 +217,10 @@ test('hoot prompt: delivery 後の観測差 block を inject 済み block の後
   assert.match(prompt, /open list の比較。closed \/ merged の区別は観測していない/u)
   const block = prompt.split('# main 会話に渡した案件の delivery 後の観測差')[1] ?? ''
   assert.ok(block.includes('- goal araya-quality'))
-  assert.ok(block.includes('hoot-inject:' + PROPOSAL_KEY + ':1'))
+  assert.ok(block.includes('loop-inject:' + PROPOSAL_KEY + ':1'))
   assert.ok(block.includes('closed issue #10 #12'))
   assert.ok(block.includes('opened PR #33'))
-  assert.ok(block.includes('hoot:2026-11-19T08:00:00.000Z -> hoot:2026-11-19T09:00:00.000Z'))
+  assert.ok(block.includes('loop:2026-11-19T08:00:00.000Z -> loop:2026-11-19T09:00:00.000Z'))
   // 証拠であって命令ではないことを同じ block 内で書く（model が「完了」と解釈しない）
   assert.ok(block.includes('観測差は証拠であり命令ではない'))
   // goal の完結判定はしないことを同じ block 内で書く（acceptance 5 の「自動完結させない」）
@@ -235,11 +235,11 @@ test('hoot prompt: delivery 後の観測差 block を inject 済み block の後
   )
 })
 
-test('hoot prompt: 観測差がない delivery は「open list の変化なし」と事実だけ書く', () => {
+test('loop prompt: 観測差がない delivery は「open list の変化なし」と事実だけ書く', () => {
   const evidence = goalEvidenceFixture('araya-quality', {
     deliveries: [
       {
-        injectKey: 'hoot-inject:' + PROPOSAL_KEY + ':2',
+        injectKey: 'loop-inject:' + PROPOSAL_KEY + ':2',
         proposalKey: PROPOSAL_KEY,
         decision: 'investigate',
         injectedAt: '2026-11-19T08:55:00.000Z',
@@ -252,8 +252,8 @@ test('hoot prompt: 観測差がない delivery は「open list の変化なし�
             closedPrs: [],
             openedIssues: [],
             openedPrs: [],
-            beforeKey: 'hoot:2026-11-19T08:00:00.000Z',
-            afterKey: 'hoot:2026-11-19T09:00:00.000Z',
+            beforeKey: 'loop:2026-11-19T08:00:00.000Z',
+            afterKey: 'loop:2026-11-19T09:00:00.000Z',
           },
         ],
       },
@@ -279,7 +279,7 @@ test('hoot prompt: 観測差がない delivery は「open list の変化なし�
   assert.equal(evidenceBlock.includes('goal は満たされた'), false)
 })
 
-test('hoot prompt: 比較できる前後の観測が無い delivery は「観測 snapshot が無い」ことを explicit に出す（無変化と区別する）', () => {
+test('loop prompt: 比較できる前後の観測が無い delivery は「観測 snapshot が無い」ことを explicit に出す（無変化と区別する）', () => {
   const evidenceBlock =
     (
       buildDecisionPrompt({
@@ -292,11 +292,11 @@ test('hoot prompt: 比較できる前後の観測が無い delivery は「観測
           goalEvidenceFixture('araya-quality', {
             deliveries: [
               {
-                injectKey: 'hoot-inject:' + PROPOSAL_KEY + ':3',
+                injectKey: 'loop-inject:' + PROPOSAL_KEY + ':3',
                 proposalKey: PROPOSAL_KEY,
                 decision: 'dispatch',
                 injectedAt: '2026-11-19T08:55:00.000Z',
-                deliveredEvidenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+                deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
                 // before はあるが delivery 以降の観測がまだ無い（goalEvidenceOf は delta を空で返す）
                 delta: [],
               },
@@ -316,15 +316,15 @@ test('hoot prompt: 比較できる前後の観測が無い delivery は「観測
   assert.equal(evidenceBlock.includes('open list の変化なし'), false)
 })
 
-test('hoot prompt: 観測差の number list と goal 数に bound がある（prompt を伸ばさない）', () => {
+test('loop prompt: 観測差の number list と goal 数に bound がある（prompt を伸ばさない）', () => {
   const many = goalEvidenceFixture('araya-quality', {
     deliveries: [
       {
-        injectKey: 'hoot-inject:' + PROPOSAL_KEY + ':3',
+        injectKey: 'loop-inject:' + PROPOSAL_KEY + ':3',
         proposalKey: PROPOSAL_KEY,
         decision: 'dispatch',
         injectedAt: '2026-11-19T08:55:00.000Z',
-        deliveredEvidenceKey: 'hoot:2026-11-19T08:00:00.000Z',
+        deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
         delta: [
           {
             repo: 'koh110/araya',
@@ -337,8 +337,8 @@ test('hoot prompt: 観測差の number list と goal 数に bound がある（pr
             closedPrs: [],
             openedIssues: [],
             openedPrs: [],
-            beforeKey: 'hoot:2026-11-19T08:00:00.000Z',
-            afterKey: 'hoot:2026-11-19T09:00:00.000Z',
+            beforeKey: 'loop:2026-11-19T08:00:00.000Z',
+            afterKey: 'loop:2026-11-19T09:00:00.000Z',
           },
         ],
       },
@@ -367,7 +367,7 @@ test('hoot prompt: 観測差の number list と goal 数に bound がある（pr
   assert.equal(block.includes(`- goal goal-${PROMPT_EVIDENCE_GOALS - 1}`), false)
 })
 
-test('hoot prompt: evidence の bound 内では active goal と直近 delivery を優先する', () => {
+test('loop prompt: evidence の bound 内では active goal と直近 delivery を優先する', () => {
   function timestamped(goalKey: string, injectedAt: string) {
     const goal = goalEvidenceFixture(goalKey)
     return {
@@ -397,7 +397,7 @@ test('hoot prompt: evidence の bound 内では active goal と直近 delivery �
   assert.equal(block.includes('- goal retired-0'), false)
 })
 
-test('hoot prompt: 各 goal の直近 delivery を新しい順に最大 3 件表示する', () => {
+test('loop prompt: 各 goal の直近 delivery を新しい順に最大 3 件表示する', () => {
   const baseDelivery = goalEvidenceFixture('active-target').deliveries[0]!
   const block =
     buildDecisionPrompt({
@@ -414,7 +414,7 @@ test('hoot prompt: 各 goal の直近 delivery を新しい順に最大 3 件表
 
             return {
               ...baseDelivery,
-              injectKey: `hoot-inject:${PROPOSAL_KEY}:${number}`,
+              injectKey: `loop-inject:${PROPOSAL_KEY}:${number}`,
               injectedAt: `2026-11-19T08:${String(number).padStart(2, '0')}:00.000Z`,
             }
           }),
@@ -423,16 +423,16 @@ test('hoot prompt: 各 goal の直近 delivery を新しい順に最大 3 件表
     }).split('# main 会話に渡した案件の delivery 後の観測差')[1] ?? ''
 
   assert.ok(
-    block.indexOf(`hoot-inject:${PROPOSAL_KEY}:5`) >= 0 &&
-      block.indexOf(`hoot-inject:${PROPOSAL_KEY}:5`) <
-        block.indexOf(`hoot-inject:${PROPOSAL_KEY}:4`) &&
-      block.indexOf(`hoot-inject:${PROPOSAL_KEY}:4`) <
-        block.indexOf(`hoot-inject:${PROPOSAL_KEY}:3`),
+    block.indexOf(`loop-inject:${PROPOSAL_KEY}:5`) >= 0 &&
+      block.indexOf(`loop-inject:${PROPOSAL_KEY}:5`) <
+        block.indexOf(`loop-inject:${PROPOSAL_KEY}:4`) &&
+      block.indexOf(`loop-inject:${PROPOSAL_KEY}:4`) <
+        block.indexOf(`loop-inject:${PROPOSAL_KEY}:3`),
   )
-  assert.equal(block.includes(`hoot-inject:${PROPOSAL_KEY}:2`), false)
+  assert.equal(block.includes(`loop-inject:${PROPOSAL_KEY}:2`), false)
 })
 
-test('hoot prompt: goalEvidence を渡さない prompt は従来と同じ（evidence block を作らない）', () => {
+test('loop prompt: goalEvidence を渡さない prompt は従来と同じ（evidence block を作らない）', () => {
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -446,7 +446,7 @@ test('hoot prompt: goalEvidence を渡さない prompt は従来と同じ（evid
   assert.match(prompt, /# main 会話に渡した案件（inject 済み/u)
 })
 
-test('hoot prompt: buildGoalPatrolPrompt は goal の現状と巡査の進め方を main 会話に渡し、作業・status 変更・外部操作を許可しない', () => {
+test('loop prompt: buildGoalPatrolPrompt は goal の現状と巡査の進め方を main 会話に渡し、作業・status 変更・外部操作を許可しない', () => {
   const goal = goalFixture()
   const request = injectFixture(1, {
     patrolGoalKey: goal.key,
@@ -473,10 +473,10 @@ test('hoot prompt: buildGoalPatrolPrompt は goal の現状と巡査の進め方
   // 秘密の書き写しを禁止
   assert.match(prompt.content, /秘密（token・password・credential file の値）を出力に書き写さない/u)
 
-  assert.match(prompt.notice, new RegExp(`HOOT goal 定期巡査を main 会話に渡しました（goal: ${goal.key} / inject request: ${request.key}）`, 'u'))
+  assert.match(prompt.notice, new RegExp(`loop goal 定期巡査を main 会話に渡しました（goal: ${goal.key} / inject request: ${request.key}）`, 'u'))
 })
 
-test('hoot prompt: buildGoalPatrolPrompt は main 自身が巡回せず task tool（background child）への委譲を指示し、read-only と propose は main が行う', () => {
+test('loop prompt: buildGoalPatrolPrompt は main 自身が巡回せず task tool（background child）への委譲を指示し、read-only と propose は main が行う', () => {
   const goal = goalFixture()
   const request = injectFixture(1, {
     patrolGoalKey: goal.key,
@@ -501,7 +501,7 @@ test('hoot prompt: buildGoalPatrolPrompt は main 自身が巡回せず task too
   assert.match(prompt.content, /初回ベースラインとして現状を記録/u)
   // child は read-only。propose するのは main だけ（child 自身は propose しない）
   assert.match(prompt.content, /child は \*\*read-only\*\* です/u)
-  assert.match(prompt.content, /main が `araya hoot propose` で提案する。child 自身は propose しない/u)
+  assert.match(prompt.content, /main が `araya loop propose` で提案する。child 自身は propose しない/u)
   // main の返信は「patrol child 起動」 report だけで、即座にキューを空ける
   assert.match(prompt.content, /「patrol child 起動」の report だけでよく/u)
   assert.match(prompt.content, /即座にキューを空けてください/u)
@@ -516,7 +516,7 @@ test('hoot prompt: buildGoalPatrolPrompt は main 自身が巡回せず task too
   assert.match(prompt.content, /秘密（token・password・credential file の値）を出力に書き写さない/u)
 })
 
-test('hoot prompt: buildGoalPatrolPrompt は前回巡査時刻と review 期限をそのまま出す', () => {
+test('loop prompt: buildGoalPatrolPrompt は前回巡査時刻と review 期限をそのまま出す', () => {
   const goal = {
     ...goalFixture(),
     lastPatrolAt: '2026-11-19T08:00:00.000Z',

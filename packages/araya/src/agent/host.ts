@@ -79,7 +79,7 @@ export function mainInstructions(devRoot: string) {
     '秘密（token・password・credential file の値）は応答や child への依頼文に書かないでください。',
     'GitHub の item（issue・PR・branch・commit・Action の run/job・issue comment）を報告や判断に載せるときは、必ず URL を添えます。番号や key だけにはしません（PR は https://github.com/<owner>/<repo>/pull/<n> 、issue は …/issues/<n> 、run/job は …/actions/runs/<id> 、commit は …/commit/<sha> 、file は …/blob/<ref>/<path> のように、読者がそのまま開ける形を出す）。merge・deploy・close・goal 有効化のような GitHub に関する判断の提示も同じで、URL 無しに結論だけ並べません。',
     '作業結果を報告するときも concrete にします: 実行したコマンドと触った file をコードブロックに載せます。コマンドは全文（環境変数の指定・pipe・リダイレクト・here document まで）を ```bash の fenced code block にそのまま出し、その実行で得た出力・実測値はそれに対応する fenced code block に出します。コマンドを省いて結果や要約だけ並べたり、実行していないコマンドを想定として書いたりしません（実行と出力が対応していれば、読者は同じ操作を追跡・再現できます）。読んだ・書いた file は path を添えて該当箇所（code・設定・diff）を fenced code block に出し、数値は実測値のまま書きます。hermes の "Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values"（`hermes-agent/agent/context_compressor.py`）に倣い、「確認しました」「修正しました」だけの抽象的な説明にしません。秘密の値はコードブロックにも載せません（credential file の path までは出してよいです）。',
-    'HOOT（背景の watch loop）の operation も自分の shell の `araya hoot ...` から実行できます（CLI 入口の gate は無い）。ただし HOOT の有効化・`mode`・`autoDispatch` の変更・`dispatch`・goal の追加は、利用者が明示的に依頼したときだけ実行します。自分の proposal を自分で承認したり、依頼なく HOOT を起動・active 化しません。',
+    'loop（背景の watch loop）の operation も自分の shell の `araya loop ...` から実行できます（CLI 入口の gate は無い）。ただし loop の有効化・`mode`・`autoDispatch` の変更・`dispatch`・goal の追加は、利用者が明示的に依頼したときだけ実行します。自分の proposal を自分で承認したり、依頼なく loop を起動・active 化しません。',
   ].join('\n')
 }
 
@@ -472,7 +472,7 @@ function createTaskTool(deps: TaskToolDependencies) {
   })
 }
 
-export const HOOT_CONVERSATION_TOOL_NAME = 'read_conversation'
+export const LOOP_CONVERSATION_TOOL_NAME = 'read_conversation'
 
 // 判断 run が main Discord 会話の transcript を読む tool の上限。
 // 判断 run に tool が増えるので、呼び出し回数・取得件数・文字数を run 単位で縛る
@@ -526,7 +526,7 @@ function redactTranscriptValue(value: unknown, redactor: Redactor): unknown {
   )
 }
 
-// 判断 run 1 回の tool 使用量。hootDecide が run ごとに作り替え、結果を HootRun に残す
+// 判断 run 1 回の tool 使用量。loopDecide が run ごとに作り替え、結果を LoopRun に残す
 export type ConversationReadBudget = {
   calls: number
   entries: number
@@ -581,11 +581,11 @@ type ConversationReadToolDependencies = {
   budget: () => ConversationReadBudget
 }
 
-// main Discord 会話を読む read-only tool。submit・file 編集・child 作成・HOOT state 変更はできない。
+// main Discord 会話を読む read-only tool。submit・file 編集・child 作成・loop state 変更はできない。
 // Pi durable の保存 transcript は redaction 対象外なので、返す text は必ず redactor を通す
 function createConversationReadTool(deps: ConversationReadToolDependencies) {
   return defineTool({
-    name: HOOT_CONVERSATION_TOOL_NAME,
+    name: LOOP_CONVERSATION_TOOL_NAME,
     description: [
       'main Discord 会話（Araya の main conversation）の transcript を新しい順に読む。読み取り専用で、会話への送信・file 編集・child 作成はできない。',
       `limit: 取得件数（${CONVERSATION_READ_LIMIT_MIN}〜${CONVERSATION_READ_LIMIT_MAX}、既定 ${CONVERSATION_READ_LIMIT_DEFAULT}）。before: 前に読んだ末尾より古い entry を読む。match: その text を含む entry だけ（大文字小文字無視、${CONVERSATION_READ_MATCH_MAX} 文字まで）。`,
@@ -837,25 +837,25 @@ export type ArayaAgentSession = {
   subscribeHistory?(listener: () => void): Promise<() => void>
   // Bridge 再起動後に requestId から durable submission を照会する
   submissionStatus?(requestId: string): Promise<ArayaAgentSubmissionStatus>
-  // HOOT 判断 run を 1 回走らせる。main 会話とは別の、tool を持たない専用の会話を使う
-  hootDecide?(input: HootDecideRequest): Promise<HootDecideResult>
+  // loop 判断 run を 1 回走らせる。main 会話とは別の、tool を持たない専用の会話を使う
+  loopDecide?(input: LoopDecideRequest): Promise<LoopDecideResult>
 }
 
-export type HootDecideRequest = {
+export type LoopDecideRequest = {
   prompt: string
-  // 同じ requestId の submit を繰り返さないための stable key（HOOT は schedule occurrence を使う）
+  // 同じ requestId の submit を繰り返さないための stable key（loop は schedule occurrence を使う）
   requestId: string
-  // 前に使った HOOT 会話の id（pi-durable の conversation id）。再起動後に同じ会話を続ける
+  // 前に使った loop 会話の id（pi-durable の conversation id）。再起動後に同じ会話を続ける
   conversationId: number | null
   instructions: string
   // true のときだけ判断会話に read_conversation（main 会話を読む read-only tool）を渡す
   conversationRead: boolean
 }
 
-export type HootDecideResult = {
+export type LoopDecideResult = {
   text: string
   conversationId: number
-  // この run で read_conversation を使った実績（未使用なら 0）。HootRun に保存して監査できるようにする
+  // この run で read_conversation を使った実績（未使用なら 0）。LoopRun に保存して監査できるようにする
   conversationReads: ConversationReadBudget
 }
 
@@ -954,7 +954,7 @@ export async function openArayaAgentHost(
           afterFailedRun: 'continue',
         },
         // worker も含む全 conversation に dev root を基点の shell 環境を与える。実行制限は instructions 側で示す
-        // （旧 ARAYA_AGENT_SESSION 目印は撤去した。HOOT の承認・setting 変更・会話 control の境界は
+        // （旧 ARAYA_AGENT_SESSION 目印は撤去した。loop の承認・setting 変更・会話 control の境界は
         // filesystem の owner と Discord の allowlist のsideだけで持つ）
         env: ({ cwd }) => {
           return new NodeExecutionEnv({ cwd: cwd ?? input.devRoot })
@@ -1046,10 +1046,10 @@ export async function openArayaAgentHost(
     })
     activeHarness.resume()
 
-    // HOOT 判断 run 用の conversation。coding tool・task tool を持たないので、判断 run は file も
+    // loop 判断 run 用の conversation。coding tool・task tool を持たないので、判断 run は file も
     // child も変更できない。id を覚えておき、再起動後は同じ transcript を続ける
-    let hootConversation: Conversation | undefined
-    // main conversation が現在使っている model。/araya model はこれを差し替え、HOOT 判断 run も追随する
+    let loopConversation: Conversation | undefined
+    // main conversation が現在使っている model。/araya model はこれを差し替え、loop 判断 run も追随する
     let activeModel = {
       provider: input.model.provider,
       modelId: input.model.modelId,
@@ -1058,7 +1058,7 @@ export async function openArayaAgentHost(
     // 判断 run ごとに作り替える使用量（tool 側は毎回これを読む）
     let readBudget = emptyConversationReadBudget()
 
-    const startHootConversation = async () => {
+    const startLoopConversation = async () => {
       return await activeHarness.createConversation(
         {
           ownership: { kind: 'ownerless' },
@@ -1067,34 +1067,34 @@ export async function openArayaAgentHost(
       )
     }
 
-    const ensureHootConversation = async (request: HootDecideRequest) => {
+    const ensureLoopConversation = async (request: LoopDecideRequest) => {
       let conversation: Conversation
 
       if (request.conversationId === null) {
         // 会話 reset の依頼。前の判断の続きにすると noop が自己強化するので、新しい会話から始める
-        conversation = await startHootConversation()
+        conversation = await startLoopConversation()
       } else {
-        const cached = hootConversation
+        const cached = loopConversation
 
         if (cached !== undefined && cached.id === request.conversationId) {
           conversation = cached
         } else {
           try {
-            // hoot state に number で保存した id。pi-durable の ConversationId は branded number
+            // loop state に number で保存した id。pi-durable の ConversationId は branded number
             const resumed = await activeHarness.conversation(
               request.conversationId as ConversationId,
               input.context,
             )
             // state の conversationId がこの storage に無い（dataDir を書き換えた等）ときは新しい会話で続ける。
             // 失敗を繰り返させない。id の変化は tick 側が state に書き直す
-            conversation = resumed ?? (await startHootConversation())
+            conversation = resumed ?? (await startLoopConversation())
           } catch {
-            conversation = await startHootConversation()
+            conversation = await startLoopConversation()
           }
         }
       }
 
-      hootConversation = conversation
+      loopConversation = conversation
       const readTools = request.conversationRead ? [conversationReadTool] : []
       // policy は毎回書き直す。古い conversation に tool が残っていても判断 run には渡さない
       await conversation.configure(
@@ -1601,7 +1601,7 @@ export async function openArayaAgentHost(
         await root.reset(undefined, input.context)
       },
       // /araya model: main conversation の model を切り替える。実行中の turn は前の model のまま残り、
-      // 次の submit から新しい model を使う。HOOT 判断 run も次の run から同じ model に追随する
+      // 次の submit から新しい model を使う。loop 判断 run も次の run から同じ model に追随する
       setModel: async (model: ConfigModel) => {
         const resolved = resolveConfiguredModel(input.models, model, input.piSettings)
 
@@ -1638,10 +1638,10 @@ export async function openArayaAgentHost(
           .map((model) => ({ provider: model.provider, id: model.id }))
           .sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`))
       },
-      hootDecide: async (request: HootDecideRequest) => {
+      loopDecide: async (request: LoopDecideRequest) => {
         // 使用量は run ごとに零から。前の run の実績を引くと上限が動かなくなる
         readBudget = emptyConversationReadBudget()
-        const conversation = await ensureHootConversation(request)
+        const conversation = await ensureLoopConversation(request)
         const settled = await (
           await conversation.submit(
             {
@@ -1655,7 +1655,7 @@ export async function openArayaAgentHost(
         ).wait(input.context)
 
         if (settled.status !== 'done') {
-          throw new Error('araya_hoot_unanswered')
+          throw new Error('araya_loop_unanswered')
         }
 
         const messages = (await conversation.context(input.context, { at: settled.answer }))

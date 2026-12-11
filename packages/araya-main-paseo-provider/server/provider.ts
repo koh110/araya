@@ -23,8 +23,8 @@ const MAX_BRIDGE_FAILURES = 5
 const HISTORY_REPLAY_ITEMS = 10
 const BRIDGE_WAIT_MS = 10_000
 const BRIDGE_WAIT_TIMEOUT_MS = 15_000
-const HOOT_HISTORY_POLL_MS = 5_000
-const HOOT_HISTORY_MAX_BACKOFF_MS = 30_000
+const LOOP_HISTORY_POLL_MS = 5_000
+const LOOP_HISTORY_MAX_BACKOFF_MS = 30_000
 const TRANSCRIPT_ITEM_ID_PATTERN = /^\d+:\d+$/u
 const INSTANCE_ID_PATTERN = /^[a-f0-9]{64}$/u
 const MODEL_ID = 'araya-main'
@@ -44,12 +44,12 @@ type BridgeRequestBody =
   | {
       op: 'control.execute'
       requestId: string
-      commandName: 'araya' | 'hoot'
+      commandName: 'araya' | 'loop'
       subcommandGroup: string | null
       subcommand: string
       options: Record<string, string>
     }
-  | { op: 'hoot.history'; cursor: string | null; limit: number }
+  | { op: 'loop.history'; cursor: string | null; limit: number }
   | { op: 'conversation.history'; cursor: string; limit: number }
   | { op: 'conversation.submit'; requestId: string; content: string }
   | { op: 'conversation.wait'; requestId: string; waitMs: number }
@@ -71,7 +71,7 @@ type ProviderSession = {
   controller: AbortController
   turns: Map<string, ProviderTurn>
   deliveredItemIds: Set<string>
-  deliveredHootRunKeys: Set<string>
+  deliveredLoopRunKeys: Set<string>
   recentUserMessages: Map<string, string>
 }
 type ProviderTurn = {
@@ -114,22 +114,22 @@ const PASEO_COMMANDS = [
     argumentHint: 'status | stop | reset | model | help',
   },
   {
-    name: 'hoot',
-    description: 'HOOT の状態・履歴・goal・proposal を操作する',
+    name: 'loop',
+    description: 'loop の状態・履歴・goal・proposal を操作する',
     argumentHint:
       'status | runs | dispatch ... | goal ... | settings ... | proposal ... | inject ...',
   },
 ] as const
 const ARAYA_COMMANDS = new Set(['status', 'stop', 'reset', 'model', 'help'])
-const HOOT_GROUPS = new Set(['inject', 'goal', 'settings', 'proposal'])
+const LOOP_GROUPS = new Set(['inject', 'goal', 'settings', 'proposal'])
 const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
 
 // parser が拒否したとき code ではなく使い方を示す message を添える（host は message を表出する）。
 // subcommand の一覧は Discord 側（packages/araya/src/discord/commands.ts）が基準。plugin は
 // forwarded する subcommand を検証しないため、一覧の同期は control.execute 応答の message が担う
 const ARAYA_COMMAND_USAGE = 'araya の使い方: status / stop / reset / model [<provider>/<model id>] / help'
-const HOOT_COMMAND_USAGE =
-  'hoot の使い方: status / runs / evidence / reset-schedule / dispatch --key <key> / ' +
+const LOOP_COMMAND_USAGE =
+  'loop の使い方: status / runs / evidence / reset-schedule / dispatch --key <key> / ' +
   'goal list / add / update / pause / resume / retire / purge / ' +
   'settings show / set / proposal list / history / resolve / inject list'
 const CONTROL_ARGUMENTS_USAGE =
@@ -302,17 +302,17 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
     }
   }
 
-  if (name !== 'hoot') {
-    throw new BridgeError('control_command_invalid', 'コマンドが不正です。/araya か /hoot を使ってください')
+  if (name !== 'loop') {
+    throw new BridgeError('control_command_invalid', 'コマンドが不正です。/araya か /loop を使ってください')
   }
   if (first === undefined) {
-    throw new BridgeError('control_command_invalid', HOOT_COMMAND_USAGE)
+    throw new BridgeError('control_command_invalid', LOOP_COMMAND_USAGE)
   }
 
-  const group = HOOT_GROUPS.has(first) ? first : null
+  const group = LOOP_GROUPS.has(first) ? first : null
   const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
   if (subcommand === undefined) {
-    throw new BridgeError('control_command_invalid', HOOT_COMMAND_USAGE)
+    throw new BridgeError('control_command_invalid', LOOP_COMMAND_USAGE)
   }
 
   const options = parseControlOptions(tokens)
@@ -320,16 +320,16 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
   return {
     op: 'control.execute' as const,
     requestId,
-    commandName: 'hoot' as const,
+    commandName: 'loop' as const,
     subcommandGroup: group,
     subcommand,
     options,
   }
 }
 
-function isHootOccurrenceKey(value: string) {
-  if (!value.startsWith('hoot:')) return false
-  const timestamp = value.slice('hoot:'.length)
+function isLoopOccurrenceKey(value: string) {
+  if (!value.startsWith('loop:')) return false
+  const timestamp = value.slice('loop:'.length)
   const parsed = new Date(timestamp)
   return Number.isFinite(parsed.getTime()) && parsed.toISOString() === timestamp
 }
@@ -354,7 +354,7 @@ function readBridgeResult(response: BridgeResponse) {
         ? response.error.code
         : 'bridge_request_failed'
     // bridge の error 応答は command handler の validation message を運ぶことがある
-    // （control_failed の hoot_invalid_argument など）。code だけだと原因が追えないため、
+    // （control_failed の loop_invalid_argument など）。code だけだと原因が追えないため、
     // message があればそのまま表出する（無いときは従来どおり code を message に使う）
     const message =
       isRecord(response.error) && typeof response.error.message === 'string'
@@ -491,7 +491,7 @@ async function requestBridge(
             ? parsed.error.code
             : 'bridge_request_failed'
         // bridge の error 応答は command handler の validation message を運ぶことがある
-        // （control_failed の hoot_invalid_argument など）。code だけだと原因が追えないため、
+        // （control_failed の loop_invalid_argument など）。code だけだと原因が追えないため、
         // message があればそのまま BridgeError に載せる（readBridgeResult より先にここが
         // error 応答を処理する）
         const message =
@@ -884,19 +884,19 @@ export function createProvider() {
         throw new BridgeError('bridge_request_aborted')
       }
 
-      async function syncHootHistory(session: ProviderSession) {
+      async function syncLoopHistory(session: ProviderSession) {
         if (!capabilities.includes('timeline.plugin') || session.closed) return
         const history = readBridgeResult(
           await requestBridge(
             session.socketPath,
-            { op: 'hoot.history', cursor: null, limit: 5 },
+            { op: 'loop.history', cursor: null, limit: 5 },
             session.controller.signal,
           ),
         )
-        if (!Array.isArray(history.runs)) throw new BridgeError('hoot_history_invalid')
+        if (!Array.isArray(history.runs)) throw new BridgeError('loop_history_invalid')
 
         for (const candidate of history.runs) {
-          if (!isRecord(candidate)) throw new BridgeError('hoot_history_invalid')
+          if (!isRecord(candidate)) throw new BridgeError('loop_history_invalid')
           const {
             occurrenceKey,
             plannedAt,
@@ -911,7 +911,7 @@ export function createProvider() {
           } = candidate
           if (
             typeof occurrenceKey !== 'string' ||
-            !isHootOccurrenceKey(occurrenceKey) ||
+            !isLoopOccurrenceKey(occurrenceKey) ||
             typeof plannedAt !== 'string' ||
             typeof decidedAt !== 'string' ||
             typeof source !== 'string' ||
@@ -928,9 +928,9 @@ export function createProvider() {
             Buffer.byteLength(reason, 'utf8') > 300 ||
             Buffer.byteLength(summary, 'utf8') > 700
           ) {
-            throw new BridgeError('hoot_history_invalid')
+            throw new BridgeError('loop_history_invalid')
           }
-          if (session.deliveredHootRunKeys.has(occurrenceKey)) continue
+          if (session.deliveredLoopRunKeys.has(occurrenceKey)) continue
 
           const run = {
             occurrenceKey,
@@ -948,24 +948,24 @@ export function createProvider() {
             type: 'plugin',
             id: occurrenceKey,
             pluginId: 'araya-main',
-            kind: 'hoot-run',
+            kind: 'loop-run',
             version: 1,
             data: run,
           })
-          session.deliveredHootRunKeys.add(occurrenceKey)
-          while (session.deliveredHootRunKeys.size > MAX_RETAINED_TURNS) {
-            const oldestRunKey = session.deliveredHootRunKeys.values().next().value
+          session.deliveredLoopRunKeys.add(occurrenceKey)
+          while (session.deliveredLoopRunKeys.size > MAX_RETAINED_TURNS) {
+            const oldestRunKey = session.deliveredLoopRunKeys.values().next().value
             if (oldestRunKey === undefined) break
-            session.deliveredHootRunKeys.delete(oldestRunKey)
+            session.deliveredLoopRunKeys.delete(oldestRunKey)
           }
         }
       }
 
-      async function hootHistoryLoop(session: ProviderSession) {
+      async function loopHistoryLoop(session: ProviderSession) {
         let failures = 0
         while (!closed && !session.closed && !session.controller.signal.aborted) {
           try {
-            await syncHootHistory(session)
+            await syncLoopHistory(session)
             failures = 0
           } catch {
             if (closed || session.closed || session.controller.signal.aborted) return
@@ -973,8 +973,8 @@ export function createProvider() {
           }
           const delayMs =
             failures === 0
-              ? HOOT_HISTORY_POLL_MS
-              : Math.min(HOOT_HISTORY_MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(failures - 1, 5))
+              ? LOOP_HISTORY_POLL_MS
+              : Math.min(LOOP_HISTORY_MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(failures - 1, 5))
           if (!(await waitForRetry(delayMs, session.controller.signal))) return
         }
       }
@@ -1179,7 +1179,7 @@ export function createProvider() {
               ]),
             ),
             deliveredItemIds: new Set(),
-            deliveredHootRunKeys: new Set(),
+            deliveredLoopRunKeys: new Set(),
             recentUserMessages: new Map(
               (persistedBinding?.userMessages ?? []).map(({ itemId, clientMessageId }) => [
                 itemId,
@@ -1251,7 +1251,7 @@ export function createProvider() {
               commands: PASEO_COMMANDS.map((command) => ({ ...command, kind: 'command' })),
             })
           }
-          void hootHistoryLoop(providerSession)
+          void loopHistoryLoop(providerSession)
           for (const turn of providerSession.turns.values()) {
             emit({
               type: 'session.turn',

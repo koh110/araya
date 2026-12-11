@@ -3,18 +3,18 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import type { HootOverview, SessionSummary, TailEntry } from "../shared/core/types.ts";
-import { hootOverviewRpc, listSessionsRpc, tailSessionRpc } from "../shared/monitor.ts";
+import type { LoopOverview, SessionSummary, TailEntry } from "../shared/core/types.ts";
+import { loopOverviewRpc, listSessionsRpc, tailSessionRpc } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
 
 const SESSION_POLL_MS = 5_000;
 const TAIL_POLL_MS = 5_000;
-const HOOT_POLL_MS = 30_000;
+const LOOP_POLL_MS = 30_000;
 
 const VIEW_TABS = [
   { id: "home", label: "ホーム" },
   { id: "sessions", label: "セッション" },
-  { id: "hoot", label: "HOOT" },
+  { id: "loop", label: "Loop" },
 ] as const;
 
 // Paseo >=0.18.2 の全hostで React 19.2+ が保証されないため、画面切替は条件付き描画にする。
@@ -182,7 +182,7 @@ function ViewTabs({
   );
 }
 
-function hootStatus(overview: HootOverview): string {
+function loopStatus(overview: LoopOverview): string {
   if (overview.settings.enabled === null) {
     return "状態不明";
   }
@@ -198,28 +198,28 @@ function OverviewView({
   sessionsError,
   sessionWarnings,
   overview,
-  hootLoading,
-  hootError,
+  loopLoading,
+  loopError,
   now,
   onSelectSession,
-  onOpenHoot,
+  onOpenLoop,
 }: {
   theme: PluginScreenProps["theme"];
   sessions: readonly SessionSummary[];
   sessionsLoading: boolean;
   sessionsError: boolean;
   sessionWarnings: readonly string[];
-  overview: HootOverview | null;
-  hootLoading: boolean;
-  hootError: boolean;
+  overview: LoopOverview | null;
+  loopLoading: boolean;
+  loopError: boolean;
   now: number;
   onSelectSession(session: SessionSummary): void;
-  onOpenHoot(): void;
+  onOpenLoop(): void;
 }) {
   const mainSession = sessions.find((session) => session.role === "main") ?? null;
   const runningCount = sessions.filter((session) => session.state === "running").length;
   const waitingCount = sessions.filter((session) => session.state === "waiting").length;
-  const hootStaleWarning = staleDataWarning(overview, hootError);
+  const loopStaleWarning = staleDataWarning(overview, loopError);
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 12 }}>
@@ -283,8 +283,8 @@ function OverviewView({
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="HOOT ビューを開く"
-        onPress={onOpenHoot}
+        accessibilityLabel="Loop ビューを開く"
+        onPress={onOpenLoop}
         style={{
           gap: 6,
           borderColor: theme.colors.border,
@@ -294,37 +294,37 @@ function OverviewView({
           backgroundColor: theme.colors.surface1,
         }}
       >
-        <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>HOOT</Text>
-        {hootStaleWarning !== null ? (
+        <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>Loop</Text>
+        {loopStaleWarning !== null ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-            {hootStaleWarning}
+            {loopStaleWarning}
           </Text>
         ) : null}
         {overview === null ? (
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            {hootError
+            {loopError
               ? "状態を読み込めませんでした"
-              : hootLoading
+              : loopLoading
                 ? "読み込み中…"
                 : "状態を取得できません"}
           </Text>
         ) : !overview.available ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-            {overview.warnings[0] ?? "HOOT の状態を読み込めませんでした"}
+            {overview.warnings[0] ?? "Loop の状態を読み込めませんでした"}
           </Text>
         ) : (
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            {hootStatus(overview)} · goal {overview.goals.length}件 · 承認待ち{" "}
+            {loopStatus(overview)} · goal {overview.goals.length}件 · 承認待ち{" "}
             {overview.pendingProposals.length}件
           </Text>
         )}
-        <Text style={{ color: theme.colors.accent, fontSize: 12 }}>HOOT の詳細を表示 →</Text>
+        <Text style={{ color: theme.colors.accent, fontSize: 12 }}>Loop の詳細を表示 →</Text>
       </Pressable>
     </ScrollView>
   );
 }
 
-function HootView({
+function LoopView({
   theme,
   overview,
   isLoading,
@@ -332,7 +332,7 @@ function HootView({
   now,
 }: {
   theme: PluginScreenProps["theme"];
-  overview: HootOverview | null;
+  overview: LoopOverview | null;
   isLoading: boolean;
   isError: boolean;
   now: number;
@@ -343,7 +343,7 @@ function HootView({
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 12 }}>
       <View style={{ gap: 4 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>
-          HOOT
+          Loop
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           Araya の自動運用状態 (read-only)
@@ -360,7 +360,7 @@ function HootView({
           }}
         >
           {isError
-            ? "HOOT の状態を読み込めませんでした。"
+            ? "Loop の状態を読み込めませんでした。"
             : isLoading
               ? "読み込み中…"
               : "状態を取得できません。"}
@@ -377,7 +377,7 @@ function HootView({
           }}
         >
           <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-            {overview.warnings[0] ?? "HOOT の状態を読み込めませんでした。"}
+            {overview.warnings[0] ?? "Loop の状態を読み込めませんでした。"}
           </Text>
         </View>
       ) : (
@@ -394,7 +394,7 @@ function HootView({
           >
             <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>稼働状況</Text>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              {hootStatus(overview)}
+              {loopStatus(overview)}
             </Text>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               run {overview.recentRuns.count}回 · 最終{" "}
@@ -715,7 +715,7 @@ function SessionsView({
 export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const listSessions = useRpc(listSessionsRpc);
   const tailSession = useRpc(tailSessionRpc);
-  const fetchHoot = useRpc(hootOverviewRpc);
+  const fetchLoop = useRpc(loopOverviewRpc);
   const [activeView, setActiveView] = useState<ViewId>("home");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
 
@@ -738,15 +738,15 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     refetchInterval: TAIL_POLL_MS,
     refetchIntervalInBackground: false,
   });
-  const hootQuery = useQuery({
-    queryKey: ["session-monitor", "hoot"],
-    queryFn: () => fetchHoot({}),
-    refetchInterval: HOOT_POLL_MS,
+  const loopQuery = useQuery({
+    queryKey: ["session-monitor", "loop"],
+    queryFn: () => fetchLoop({}),
+    refetchInterval: LOOP_POLL_MS,
     refetchIntervalInBackground: false,
   });
 
   const sessions = sessionsQuery.data?.sessions ?? [];
-  const overview = hootQuery.data?.overview ?? null;
+  const overview = loopQuery.data?.overview ?? null;
 
   function selectSession(session: SessionSummary): void {
     setSelectedConversationId(session.conversationId);
@@ -760,7 +760,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           Araya
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Main・セッション・HOOT
+          Main・セッション・Loop
         </Text>
       </View>
       <ViewTabs theme={theme} activeView={activeView} onSelect={setActiveView} />
@@ -773,11 +773,11 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           sessionsError={sessionsQuery.isError}
           sessionWarnings={sessionsQuery.data?.warnings ?? []}
           overview={overview}
-          hootLoading={hootQuery.isLoading}
-          hootError={hootQuery.isError}
+          loopLoading={loopQuery.isLoading}
+          loopError={loopQuery.isError}
           now={now}
           onSelectSession={selectSession}
-          onOpenHoot={() => setActiveView("hoot")}
+          onOpenLoop={() => setActiveView("loop")}
         />
       ) : null}
       {activeView === "sessions" ? (
@@ -797,12 +797,12 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           tailIsError={tailQuery.isError}
         />
       ) : null}
-      {activeView === "hoot" ? (
-        <HootView
+      {activeView === "loop" ? (
+        <LoopView
           theme={theme}
           overview={overview}
-          isLoading={hootQuery.isLoading}
-          isError={hootQuery.isError}
+          isLoading={loopQuery.isLoading}
+          isError={loopQuery.isError}
           now={now}
         />
       ) : null}

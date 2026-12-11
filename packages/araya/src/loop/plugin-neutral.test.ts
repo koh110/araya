@@ -10,13 +10,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { createHootLoop } from './tick.ts'
-import { readHootState, writeHootState } from './store.ts'
-import { defaultState, goalFingerprintOf, type HootGoal } from './model.ts'
+import { createLoop } from './tick.ts'
+import { readLoopState, writeLoopState } from './store.ts'
+import { defaultState, goalFingerprintOf, type LoopGoal } from './model.ts'
 import type { AnyDiscoveryPlugin, PluginContext, PluginObservation } from './plugin.ts'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 
-function probeGoal(): HootGoal {
+function probeGoal(): LoopGoal {
   const now = new Date('2026-12-01T00:00:00.000Z').toISOString()
 
   return {
@@ -78,19 +78,19 @@ function probePlugin(state: ProbePluginState, id = 'probe'): TestDiscoveryPlugin
 
 async function makeProbeLoopFixture(input: {
   pluginState: ProbePluginState
-  goals?: HootGoal[]
+  goals?: LoopGoal[]
   plugins?: readonly AnyDiscoveryPlugin[]
   env?: Readonly<Record<string, string | undefined>>
   decisionText?: string
 }) {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-probe-test-')))
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-probe-test-')))
   const dataDir = path.join(root, 'data')
   let currentMs = new Date('2026-12-01T09:00:00.000Z').getTime()
   const nowMs = () => {
     return currentMs
   }
 
-  await writeHootState(dataDir, {
+  await writeLoopState(dataDir, {
     ...defaultState(),
     goals: input.goals ?? [probeGoal()],
     loop: { ...defaultState().loop, goalFingerprints: {} },
@@ -99,7 +99,7 @@ async function makeProbeLoopFixture(input: {
 
   const prompts: string[] = []
   const logs: Record<string, unknown>[] = []
-  const loop = createHootLoop({
+  const loop = createLoop({
     dataDir,
     devRoot: root,
     redactor: createRedactor(collectSecretValues(input.env ?? {})),
@@ -200,7 +200,7 @@ test('probe plugin: maxTargets getter failure は plugin failure として隔離
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin target selection failed/u)
@@ -234,7 +234,7 @@ test('GitHub の maxTargets 外 scope は legacy unknown fingerprint を維持�
     goals: [goal],
     plugins: [plugin],
   })
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const goalText = createHash('sha256')
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
     .digest('hex')
@@ -245,7 +245,7 @@ test('GitHub の maxTargets 外 scope は legacy unknown fingerprint を維持�
     .slice(0, 16)
   state.loop.goalFingerprints[goal.key] = legacyFingerprint
   state.loop.lastModelRunAt = '2026-12-01T09:00:00.000Z'
-  await writeHootState(dataDir, state)
+  await writeLoopState(dataDir, state)
 
   assert.equal((await loop.tickOnce()).kind, 'prechecked_noop')
   assert.equal(prompts.length, 0)
@@ -283,7 +283,7 @@ test('probe plugin: class-neutral observation が人間承認 proposal gate へ�
   assert.notEqual(result.kind === 'ran' ? result.proposalKey : null, null)
   assert.match(prompts[0] ?? '', /probe:alpha/)
 
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(state.proposals.length, 1)
   assert.equal(state.proposals[0]?.decision, 'request_human')
   assert.deepEqual(state.proposals[0]?.goalKeys, ['probe-quality'])
@@ -306,7 +306,7 @@ test('probe plugin: collect 失敗は gap として記録され loop を止め�
   const first = await loop.tickOnce()
   assert.equal(first.kind, 'ran')
 
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.deepEqual(lastRun.observedRepos, [])
@@ -348,7 +348,7 @@ test('probe plugin: assemble 失敗時も直前に申告された secret で gap
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.ok(secretCalls >= 3)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   const gaps = lastRun.observationGaps.join(' ')
@@ -386,7 +386,7 @@ test('probe plugin: collect 失敗時も assemble target を伏せて内部 fing
   assert.equal(assembledTargets.length, 1)
   assert.equal(assembledTargets[0]?.includes(secret), false)
   assert.match(assembledTargets[0] ?? '', /\[REDACTED\]/u)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(
     state.loop.goalFingerprints[goal.key],
     goalFingerprintOf(goal, [{ pluginId: 'probe', repo: secret, fingerprint: null }]),
@@ -430,7 +430,7 @@ test('probe plugins: collect rejection secret survives a later plugin secret rot
   assert.deepEqual(assembledTargets, ['[REDACTED]'])
   assert.equal(prompts.join(' ').includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.equal(JSON.stringify(lastRun).includes(secret), false)
@@ -467,7 +467,7 @@ test('probe plugin: assemble 前に初めて申告された secret で collect f
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.ok(secretCalls >= 2)
   assert.deepEqual(assembledTargets, ['[REDACTED]'])
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(
     state.loop.goalFingerprints[goal.key],
     goalFingerprintOf(goal, [{ pluginId: 'probe', repo: secret, fingerprint: null }]),
@@ -517,7 +517,7 @@ test('probe plugin: observation copy failure でも直前に取得した secret 
   assert.ok(secretCalls >= 3)
   assert.deepEqual(assembledTargets, ['[REDACTED]'])
   assert.equal(prompts.join(' ').includes(secret), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(
     state.loop.goalFingerprints[goal.key],
     goalFingerprintOf(goal, [{ pluginId: 'probe', repo: secret, fingerprint: null }]),
@@ -554,7 +554,7 @@ test('probe plugins: cross-plugin secrets redact rejected scopes and failure gap
   assert.equal(prompts.join(' ').includes(secret.slice(0, 20)), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret.slice(0, 20)), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.equal(JSON.stringify(lastRun).includes(secret), false)
@@ -572,7 +572,7 @@ test('probe plugin: plugin-owned secret is redacted from returned gaps before as
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({ pluginState })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /\[REDACTED\]/u)
@@ -592,7 +592,7 @@ test('probe plugin: 未申告の secret を含む例外は generic gap だけに
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({ pluginState })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin collect failed/u)
@@ -650,7 +650,7 @@ test('probe plugin: snapshot と observation の全 string 値から secret を�
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(JSON.stringify(state).includes(secret), false)
   assert.equal(state.loop.observations.length, 0)
   assert.equal(prompts.join(' ').includes(secret), false)
@@ -704,7 +704,7 @@ test('probe plugin: assemble view の array method を host-owned にコピー�
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(prompts.join(' ').includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.notEqual(lastRun.source, 'failed')
@@ -735,7 +735,7 @@ test('probe plugin: secretValues array method は呼び出さず host-owned iter
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(prompts.join(' ').includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.equal(JSON.stringify(lastRun).includes(secret), false)
@@ -763,7 +763,7 @@ test('probe plugins: overlapping secret declarations redact the entire original 
   assert.equal(prompts.join(' ').includes('private-tail-456'), false)
   assert.equal(JSON.stringify(logs).includes(longSecret), false)
   assert.equal(JSON.stringify(logs).includes('private-tail-456'), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.equal(JSON.stringify(lastRun).includes(longSecret), false)
@@ -790,7 +790,7 @@ test('probe plugin: target と failure gap を連結した後に occurrence secr
   assert.equal(prompts.join(' ').includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
   assert.equal(JSON.stringify(logs).includes('private-tail-456'), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.equal(JSON.stringify(lastRun).includes(secret), false)
@@ -821,7 +821,7 @@ test('probe plugin: whitespace gap is redacted before normalization and truncati
   assert.equal(JSON.stringify(logs).includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(normalizedSecret), false)
   assert.equal(JSON.stringify(logs).includes('fixture-key-left'), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.equal(JSON.stringify(lastRun).includes(secret), false)
@@ -875,7 +875,7 @@ test('probe plugins: assemble 前に全 plugin の最新 secret を集約して�
   assert.equal(prompts.join(' ').includes(target), false)
   assert.equal(prompts.join(' ').includes('private-tail-456'), false)
   assert.equal(JSON.stringify(logs).includes('private-tail-456'), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(JSON.stringify(state.runs[0]).includes('private-tail-456'), false)
 })
 
@@ -932,7 +932,7 @@ test('probe plugin: assemble view の getter は検証・copy 間に読み直さ
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(gapsReads, 1)
   assert.equal(JSON.stringify(logs).includes(secret), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(state.runs[0]?.source, 'model')
 })
 
@@ -974,7 +974,7 @@ test('probe plugins: concatenated repo views are capped to the run schema limit'
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(state.runs[0]?.observedRepos.length, 12)
   assert.equal(
     state.runs[0]?.observedRepos.every((repo) => repo.trim().length > 0 && repo.length <= 200),
@@ -1005,7 +1005,7 @@ test('probe plugin: collect observations array iterator は実行せず host-own
   const { dataDir, loop } = await makeProbeLoopFixture({ pluginState, plugins: [plugin] })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.notEqual(lastRun.source, 'failed')
@@ -1033,7 +1033,7 @@ test('probe plugin: PluginContext is immutable after it crosses the plugin bound
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(env.PLUGIN_MUTATION, undefined)
   assert.equal(JSON.stringify(logs).includes(secret), false)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin assemble failed/u)
@@ -1059,7 +1059,7 @@ test('probe plugin: assemble は core-owned observations を mutate できない
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin assemble failed/u)
@@ -1080,7 +1080,7 @@ test('probe plugin: assemble 失敗は generic gap になり、tick と次 occur
   const { dataDir, loop, prompts, logs, advance } = await makeProbeLoopFixture({ pluginState })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  let state = await readHootState(dataDir)
+  let state = await readLoopState(dataDir)
   let lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin assemble failed/u)
@@ -1091,7 +1091,7 @@ test('probe plugin: assemble 失敗は generic gap になり、tick と次 occur
   advance(60)
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(prompts.length, 2)
-  state = await readHootState(dataDir)
+  state = await readLoopState(dataDir)
   lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin assemble failed/u)
@@ -1149,7 +1149,7 @@ test('probe plugin: collect 後に secretValues が変わっても assemble 出�
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const serialized = JSON.stringify(state)
   assert.equal(serialized.includes(secret), false)
   assert.equal(prompts.join(' ').includes(secret), false)
@@ -1187,7 +1187,7 @@ test('probe plugin: all-rejected plugin secrets are refreshed before assemble re
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(prompts.join(' ').includes(secret), false)
   assert.equal(JSON.stringify(state.runs).includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
@@ -1247,7 +1247,7 @@ test('probe plugins: late assemble secrets trigger a full-union assemble retry',
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(firstAssembleCalls, 2)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const serialized = JSON.stringify(state.runs)
   assert.equal(serialized.includes('private-tail-456'), false)
   assert.equal(serialized.includes('fixture-key-left'), false)
@@ -1335,7 +1335,7 @@ test('probe plugin: non-stabilizing assemble secrets discard occurrence views an
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(assembleCalls, 4)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const run = state.runs[0]
   assert.ok(run !== undefined)
   assert.match(run.observationGaps.join(' '), /plugin assemble failed/u)
@@ -1410,7 +1410,7 @@ test('probe plugins: retry failure retains newly captured secrets and suppresses
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(firstAssembleCalls, 2)
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.match(state.runs[0]?.observationGaps.join(' ') ?? '', /plugin assemble failed/u)
   assert.equal(JSON.stringify(state.runs).includes(retrySecret), false)
   assert.equal(prompts.join(' ').includes(retrySecret), false)
@@ -1488,13 +1488,13 @@ test('probe plugin: rejected target run-level secret refresh failure creates a g
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  let stored = await readHootState(dataDir)
+  let stored = await readLoopState(dataDir)
   assert.match(stored.runs[0]?.observationGaps.join(' ') ?? '', /plugin assemble failed/u)
   assert.equal(JSON.stringify(stored).includes('do-not-store-this-secret'), false)
   assert.equal(JSON.stringify(logs).includes('do-not-store-this-secret'), false)
   advance(60)
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  stored = await readHootState(dataDir)
+  stored = await readLoopState(dataDir)
   assert.match(stored.runs[1]?.observationGaps.join(' ') ?? '', /plugin assemble failed/u)
 })
 
@@ -1553,7 +1553,7 @@ test('probe plugin: 初回 secret 配列の部分取得値も prompt・run・log
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(prompts.length, 1)
   assert.equal((prompts[0] ?? '').includes(secret), false)
   assert.equal(JSON.stringify(state.runs).includes(secret), false)
@@ -1651,7 +1651,7 @@ test('probe plugin: retry failure gap survives the persisted gap limit', async (
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(firstAssembleCalls, 2)
   assert.equal(secondAssembleCalls, 2)
   assert.equal(triggerAssembleCalls, 1)
@@ -1713,7 +1713,7 @@ test('probe plugin: retry failure gap is not truncated by a long target prefix',
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   assert.equal(assembleCalls, 2)
   assert.equal(state.runs[0]?.observationGaps[0], 'plugin assemble failed')
 })
@@ -1790,7 +1790,7 @@ test('probe plugins: a failed retry remains local and preserves collected finger
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  let state = await readHootState(dataDir)
+  let state = await readLoopState(dataDir)
   assert.equal(laterAssembleCalls, 2)
   assert.equal(laterSecretReads, 5)
   assert.match(state.runs[0]?.observationGaps.join(' ') ?? '', /plugin assemble failed/u)
@@ -1802,7 +1802,7 @@ test('probe plugins: a failed retry remains local and preserves collected finger
   assert.equal(state.loop.goalFingerprints[goal.key], expectedFingerprint)
   advance(60)
   assert.equal((await loop.tickOnce()).kind, 'prechecked_noop')
-  state = await readHootState(dataDir)
+  state = await readLoopState(dataDir)
   assert.equal(state.loop.goalFingerprints[goal.key], expectedFingerprint)
 })
 
@@ -1822,7 +1822,7 @@ test('probe plugin: id getter failure は隔離し、後続 plugin を実行す�
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin identity failed/u)
@@ -1850,7 +1850,7 @@ test('probe plugin: acceptsTarget failure で拒否済み scope を fingerprint 
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin target validation failed/u)
@@ -1877,7 +1877,7 @@ test('probe plugin: maxTargets 0 の assemble 失敗でも gap を記録し prec
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(prompts.length, 2)
 
-  const state = await readHootState(dataDir)
+  const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
   assert.ok(lastRun !== undefined)
   assert.match(lastRun.observationGaps.join(' '), /plugin assemble failed/u)

@@ -1167,7 +1167,7 @@ test('Paseo Provider filters and bounds the Araya main session import list', asy
     await connection.send({
       type: 'sessions',
       requestId: 'list-query-miss',
-      query: 'child HOOT conversation',
+      query: 'child loop conversation',
     })
     const miss = await stream.waitFor((event) => {
       return event.type === 'sessions' && event.requestId === 'list-query-miss'
@@ -1325,11 +1325,11 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
     if (request.op === 'conversation.attach')
       return { sessionId: 'araya:main', conversationId: 741 }
     if (request.op === 'conversation.history') return { items: [], cursor: null, hasMore: false }
-    if (request.op === 'hoot.history') {
+    if (request.op === 'loop.history') {
       return {
         runs: [
           {
-            occurrenceKey: 'hoot:2026-12-02T03:00:00.000Z',
+            occurrenceKey: 'loop:2026-12-02T03:00:00.000Z',
             plannedAt: '2026-12-02T03:00:00.000Z',
             decidedAt: '2026-12-02T03:00:02.000Z',
             source: 'schedule',
@@ -1347,17 +1347,17 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       }
     }
     if (request.op === 'control.execute') {
-      // /hoot list のような未知の subcommand は bridge（CLI 側）が reject する。
+      // /loop list のような未知の subcommand は bridge（CLI 側）が reject する。
       // validation message を載せた control_failed 応答をシミュレートする
       if (
-        request.commandName === 'hoot' &&
+        request.commandName === 'loop' &&
         request.subcommandGroup === null &&
         request.subcommand === 'list'
       ) {
         return {
           bridgeError: 'control_failed',
           bridgeErrorMessage:
-            'hoot_invalid_argument: /hoot list は知りません（/araya help で一覧）',
+            'loop_invalid_argument: /loop list は知りません（/araya help で一覧）',
         }
       }
       return { text: 'Araya is idle', truncated: false }
@@ -1375,16 +1375,16 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
     await stream.waitFor((event) => {
       return event.type === 'session.ready' && event.requestId === 'open-control-session'
     })
-    const hootRun = await stream.waitFor((event) => {
+    const loopRun = await stream.waitFor((event) => {
       return (
         event.type === 'timeline.item' &&
         event.item.type === 'plugin' &&
-        event.item.kind === 'hoot-run'
+        event.item.kind === 'loop-run'
       )
     })
-    assert.equal(hootRun.item.type, 'plugin')
-    assert.equal(hootRun.item.pluginId, 'araya-main')
-    assert.equal(hootRun.item.id, 'hoot:2026-12-02T03:00:00.000Z')
+    assert.equal(loopRun.item.type, 'plugin')
+    assert.equal(loopRun.item.pluginId, 'araya-main')
+    assert.equal(loopRun.item.id, 'loop:2026-12-02T03:00:00.000Z')
     const commandList = await stream.waitFor((event) => {
       return event.type === 'session.commands' && event.sessionId === sessionId
     })
@@ -1424,11 +1424,11 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       type: 'session.prompt',
       sessionId,
       prompt: {
-        clientMessageId: 'paseo-hoot-control-message-1',
+        clientMessageId: 'paseo-loop-control-message-1',
         delivery: 'auto',
         input: {
           type: 'command',
-          name: 'hoot',
+          name: 'loop',
           arguments: 'goal add --key issue-watch --objective "Review open issues weekly"',
         },
       },
@@ -1436,15 +1436,15 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
     await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
-        event.clientMessageId === 'paseo-hoot-control-message-1' &&
+        event.clientMessageId === 'paseo-loop-control-message-1' &&
         event.result.type === 'completed'
       )
     })
-    const hootControl = bridge.requests.findLast((request) => request.op === 'control.execute')
-    assert.equal(hootControl.commandName, 'hoot')
-    assert.equal(hootControl.subcommandGroup, 'goal')
-    assert.equal(hootControl.subcommand, 'add')
-    assert.deepEqual(hootControl.options, {
+    const loopControl = bridge.requests.findLast((request) => request.op === 'control.execute')
+    assert.equal(loopControl.commandName, 'loop')
+    assert.equal(loopControl.subcommandGroup, 'goal')
+    assert.equal(loopControl.subcommand, 'add')
+    assert.deepEqual(loopControl.options, {
       key: 'issue-watch',
       objective: 'Review open issues weekly',
     })
@@ -1603,90 +1603,90 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       controlCallsBeforeInvalid,
     )
 
-    // bare /hoot と group だけの場合も [System Error] ではなく通常メッセージで使い方の
+    // bare /loop と group だけの場合も [System Error] ではなく通常メッセージで使い方の
     // message を表出する。parser で reject するため bridge には届かない
-    const controlCallsBeforeBareHoot = bridge.requests.filter(
+    const controlCallsBeforeBareLoop = bridge.requests.filter(
       (request) => request.op === 'control.execute',
     ).length
     await connection.send({
       type: 'session.prompt',
       sessionId,
       prompt: {
-        clientMessageId: 'paseo-bare-hoot-message',
+        clientMessageId: 'paseo-bare-loop-message',
         delivery: 'auto',
-        input: { type: 'command', name: 'hoot', arguments: '' },
+        input: { type: 'command', name: 'loop', arguments: '' },
       },
     })
     await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
-        event.clientMessageId === 'paseo-bare-hoot-message' &&
+        event.clientMessageId === 'paseo-bare-loop-message' &&
         event.result.type === 'completed'
       )
     })
-    const bareHootGuidance = stream.events.find((event) => {
+    const bareLoopGuidance = stream.events.find((event) => {
       return (
         event.type === 'timeline.item' &&
-        event.item.id === 'paseo:control:paseo-bare-hoot-message:guidance'
+        event.item.id === 'paseo:control:paseo-bare-loop-message:guidance'
       )
     })
-    assert.ok(bareHootGuidance, 'bare /hoot renders usage as a normal assistant message')
-    assert.equal(bareHootGuidance.item.type, 'assistant_message')
-    assert.match(bareHootGuidance.item.text, /hoot の使い方: status/u)
+    assert.ok(bareLoopGuidance, 'bare /loop renders usage as a normal assistant message')
+    assert.equal(bareLoopGuidance.item.type, 'assistant_message')
+    assert.match(bareLoopGuidance.item.text, /loop の使い方: status/u)
 
     await connection.send({
       type: 'session.prompt',
       sessionId,
       prompt: {
-        clientMessageId: 'paseo-hoot-group-message',
+        clientMessageId: 'paseo-loop-group-message',
         delivery: 'auto',
-        input: { type: 'command', name: 'hoot', arguments: 'goal' },
+        input: { type: 'command', name: 'loop', arguments: 'goal' },
       },
     })
     await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
-        event.clientMessageId === 'paseo-hoot-group-message' &&
+        event.clientMessageId === 'paseo-loop-group-message' &&
         event.result.type === 'completed'
       )
     })
-    const hootGroupGuidance = stream.events.find((event) => {
+    const loopGroupGuidance = stream.events.find((event) => {
       return (
         event.type === 'timeline.item' &&
-        event.item.id === 'paseo:control:paseo-hoot-group-message:guidance'
+        event.item.id === 'paseo:control:paseo-loop-group-message:guidance'
       )
     })
-    assert.ok(hootGroupGuidance, 'hoot group-only renders usage as a normal assistant message')
-    assert.equal(hootGroupGuidance.item.type, 'assistant_message')
-    assert.match(hootGroupGuidance.item.text, /hoot の使い方: status/u)
+    assert.ok(loopGroupGuidance, 'loop group-only renders usage as a normal assistant message')
+    assert.equal(loopGroupGuidance.item.type, 'assistant_message')
+    assert.match(loopGroupGuidance.item.text, /loop の使い方: status/u)
     assert.equal(
       bridge.requests.filter((request) => request.op === 'control.execute').length,
-      controlCallsBeforeBareHoot,
+      controlCallsBeforeBareLoop,
       'parser rejects do not reach the bridge',
     )
 
     // bridge（CLI 側）の validation error は message を運ぶ。plugin は code ではなく
-    // message を表出する（Discord 側の hoot_invalid_argument と同じ原因を見せる）
+    // message を表出する（Discord 側の loop_invalid_argument と同じ原因を見せる）
     await connection.send({
       type: 'session.prompt',
       sessionId,
       prompt: {
-        clientMessageId: 'paseo-hoot-list-message',
+        clientMessageId: 'paseo-loop-list-message',
         delivery: 'auto',
-        input: { type: 'command', name: 'hoot', arguments: 'list' },
+        input: { type: 'command', name: 'loop', arguments: 'list' },
       },
     })
-    const hootListFailure = await stream.waitFor((event) => {
+    const loopListFailure = await stream.waitFor((event) => {
       return (
         event.type === 'session.prompt_result' &&
-        event.clientMessageId === 'paseo-hoot-list-message' &&
+        event.clientMessageId === 'paseo-loop-list-message' &&
         event.result.type === 'failed'
       )
     })
-    assert.equal(hootListFailure.result.error.code, 'control_failed')
+    assert.equal(loopListFailure.result.error.code, 'control_failed')
     assert.match(
-      hootListFailure.result.error.message,
-      /hoot_invalid_argument: \/hoot list は知りません/u,
+      loopListFailure.result.error.message,
+      /loop_invalid_argument: \/loop list は知りません/u,
     )
 
     await new Promise((resolve) => setTimeout(resolve, 5_200))
@@ -1695,11 +1695,11 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         return (
           event.type === 'timeline.item' &&
           event.item.type === 'plugin' &&
-          event.item.kind === 'hoot-run'
+          event.item.kind === 'loop-run'
         )
       }).length,
       1,
-      'polling the same HOOT run must not append a duplicate card',
+      'polling the same loop run must not append a duplicate card',
     )
   } finally {
     await connection.close()
