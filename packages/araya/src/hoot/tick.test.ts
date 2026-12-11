@@ -891,6 +891,36 @@ test('hoot tick: open proposal の再提醒は backoff で届き、上限を超�
   }
 })
 
+test('hoot tick: 再提醒に応答コマンドと期限残量を載せる', async () => {
+  const proposal = proposalFixture()
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: true, tickMinutes: 5, maxProposalReminders: 2, digestHourUtc: null },
+    goals: [goalFixture()],
+    proposals: [proposal],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }
+    },
+  })
+
+  try {
+    const first = await fixture.loop.tickOnce()
+    assert.equal(first.kind, 'ran')
+    assert.equal(first.remindersSent, 1)
+    assert.equal(fixture.notices.length, 1)
+    const text = fixture.notices[0]?.text ?? ''
+    // 通知だけだと人間が responder 無法。key 付きの resolve command（Discord + CLI）を載せる
+    assert.ok(text.includes(`/hoot proposal resolve key:${proposal.key}`), 'Discord resolve command')
+    assert.ok(
+      text.includes(`araya hoot proposal resolve --key ${proposal.key}`),
+      'CLI resolve command',
+    )
+    // 期限までの残量（fixture now 09:00 -> expires 12:00 = 3 時間）
+    assert.match(text, /3 時間残り/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('hoot tick: proposal の期限切れは closed にし、digest 以外の通知を増やさない', async () => {
   const fixture = await makeHootLoopFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: null },
@@ -974,6 +1004,38 @@ test('hoot tick: digest は open proposal を key 付きで返し、人間が応
     assert.match(fixture.notices[0]?.text ?? '', new RegExp(proposal.key, 'u'))
     assert.match(fixture.notices[0]?.text ?? '', /\[request_human\]/u)
     assert.match(fixture.notices[0]?.text ?? '', /優先順位を決めてください/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('hoot tick: digest は open proposal の応答コマンドを載せる', async () => {
+  const proposal = proposalFixture({
+    // 提醒はもう上限まで送済み。digest 以外を増やさない
+    reminders: 1,
+    lastReminderAt: '2026-11-19T08:50:00.000Z',
+    expiresAt: '2026-11-19T12:00:00.000Z',
+  })
+  const fixture = await makeHootLoopFixture({
+    settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
+    goals: [goalFixture()],
+    proposals: [proposal],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }
+    },
+  })
+
+  try {
+    const outcome = await fixture.loop.tickOnce()
+    assert.equal(outcome.kind, 'ran')
+    assert.equal(outcome.remindersSent, 0)
+    assert.equal(outcome.digestSent, true)
+    assert.equal(fixture.notices.length, 1)
+    const text = fixture.notices[0]?.text ?? ''
+    assert.match(text, /open proposals: 1/u)
+    // digest でも人間がどう応えるかを示す
+    assert.ok(text.includes('/hoot proposal resolve key:'), 'Discord resolve guidance')
+    assert.ok(text.includes('araya hoot proposal resolve --key'), 'CLI resolve guidance')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
