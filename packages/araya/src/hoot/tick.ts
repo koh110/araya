@@ -262,12 +262,43 @@ function buildReviewPauseNotice(goal: HootGoal) {
     .slice(0, HOOT_NOTICE_MAX_CHARS)
 }
 
-function buildReminderNotice(proposal: HootProposal, reminderIndex: number, maxReminders: number) {
+function formatRemaining(nowMs: number, expiresAt: string): string | null {
+  const remainingMs = Date.parse(expiresAt) - nowMs
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+    return null
+  }
+  const totalMinutes = Math.floor(remainingMs / 60_000)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  const parts: string[] = []
+  if (hours > 0) {
+    parts.push(`${hours} 時間`)
+  }
+  if (minutes > 0) {
+    parts.push(`${minutes} 分`)
+  }
+  if (parts.length === 0) {
+    return 'まもなく期限切れ'
+  }
+  return `${parts.join(' ')}残り`
+}
+
+function buildReminderNotice(
+  proposal: HootProposal,
+  reminderIndex: number,
+  maxReminders: number,
+  nowMs: number,
+) {
+  const remaining = formatRemaining(nowMs, proposal.expiresAt)
+  const deadline =
+    remaining === null ? proposal.expiresAt : `${proposal.expiresAt}（${remaining}）`
   return [
     `HOOT 提案の再提醒 ${reminderIndex}/${maxReminders} [${proposal.decision}] ${proposal.key}`,
     `REASON: ${proposal.reason}`,
     `goals: ${proposal.goalKeys.join(', ') || '（なし）'}`,
-    `期限: ${proposal.expiresAt}（応答がなければ期限切れになります）`,
+    `期限: ${deadline}（応答がなければ期限切れになります）`,
+    `応答: /hoot proposal resolve key:${proposal.key}（Discord）`,
+    `      araya hoot proposal resolve --key ${proposal.key}（CLI）`,
   ]
     .join('\n')
     .slice(0, HOOT_NOTICE_MAX_CHARS)
@@ -326,6 +357,12 @@ function buildDigestNotice(
   if (openProposals.length > HOOT_DIGEST_PROPOSAL_LINES) {
     lines.push(
       `  （他 ${openProposals.length - HOOT_DIGEST_PROPOSAL_LINES} 件は araya hoot proposal list）`,
+    )
+  }
+
+  if (openProposals.length > 0) {
+    lines.push(
+      `応答: /hoot proposal resolve key:<key>（Discord）または araya hoot proposal resolve --key <key>（CLI）`,
     )
   }
 
@@ -1321,7 +1358,12 @@ export function createHootLoop(deps: HootTickDeps) {
 
     const state = await readHootState(deps.dataDir)
     const sent = await notify(
-      buildReminderNotice(taken.proposal, taken.reminderIndex, state.settings.maxProposalReminders),
+      buildReminderNotice(
+        taken.proposal,
+        taken.reminderIndex,
+        state.settings.maxProposalReminders,
+        now,
+      ),
       noticeNonce(`reminder:${taken.proposal.key}:${taken.reminderIndex}`),
     )
     deps.log({

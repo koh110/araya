@@ -4,6 +4,8 @@ import { test } from 'vite-plus/test'
 import {
   buildDecisionPrompt,
   buildGoalPatrolPrompt,
+  HOOT_CONVERSATION_INSTRUCTIONS,
+  HOOT_CONVERSATION_READ_INSTRUCTIONS,
   PROMPT_EVIDENCE_GOALS,
 } from './prompt.ts'
 import {
@@ -82,6 +84,29 @@ function injectFixture(
 function observationFixture(): HootObservation {
   return { collectedAt: '2026-11-20T00:00:00.000Z', repos: [] }
 }
+
+test('hoot prompt: request_human のとき REASON を自己完結で書くよう指示する', () => {
+  const prompt = buildDecisionPrompt({
+    goals: [goalFixture()],
+    settings: defaultState().settings,
+    observation: observationFixture(),
+    recentRuns: [],
+    nowMs: NOW_MS,
+  })
+
+  // 人間には判断の文脈が見えないので、依頼は自己完結で（略語なし・用語定義・必要な応答を明示）
+  assert.match(prompt, /自己完結/u)
+  assert.match(prompt, /人間にはこの判断の文脈が見えない/u)
+  assert.match(prompt, /用語は必ずその場で定義し/u)
+})
+
+test('hoot prompt: conversationRead instructions に未解決 request_human の read_conversation 連動がある', () => {
+  // tool がある版は、未解決 request_human の質問を自分で main 会話から先に確認するよう伝える
+  assert.match(HOOT_CONVERSATION_READ_INSTRUCTIONS, /まず read_conversation で/u)
+  assert.match(HOOT_CONVERSATION_READ_INSTRUCTIONS, /人間に再依頼しない/u)
+  // tool がない版は read_conversation を含まない
+  assert.doesNotMatch(HOOT_CONVERSATION_INSTRUCTIONS, /read_conversation/u)
+})
 
 test('hoot prompt: inject 済み案件は open proposal とは別の「inject 済み」block で出す', () => {
   const base = {
