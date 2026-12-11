@@ -1,0 +1,300 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { registerMonitorHandlers } from "../server/monitor.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+test("session monitor registers a Loop goal update RPC", () => {
+  const names: string[] = [];
+  const server = {
+    handle: (rpc: { name: string }) => {
+      names.push(rpc.name);
+    },
+  } as unknown as PluginServerContext;
+
+  registerMonitorHandlers(server);
+
+  assert.ok(names.includes("session-monitor.update-loop-goal"));
+});
+
+test("session monitor refuses goal edits when an explicit Loop state path is configured", async () => {
+  const previous = {
+    dataDir: process.env.ARAYA_DATA_DIR,
+    bridgePath: process.env.ARAYA_FRONTEND_BRIDGE_SOCKET,
+    loopPath: process.env.ARAYA_LOOP_STATE,
+  };
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const server = {
+    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
+      handlers.set(rpc.name, handler);
+    },
+  } as unknown as PluginServerContext;
+  try {
+    delete process.env.ARAYA_DATA_DIR;
+    delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET;
+    process.env.ARAYA_LOOP_STATE = "/tmp/other-araya/loop/state.json";
+    registerMonitorHandlers(server);
+    const update = handlers.get("session-monitor.update-loop-goal");
+    assert.ok(update);
+    await assert.rejects(
+      () =>
+        Promise.resolve(
+          update({
+            key: "goal",
+            objective: "objective",
+            scope: [],
+            constraints: [],
+            reviewAt: null,
+          }),
+        ),
+      /明示的な Loop state path/u,
+    );
+  } finally {
+    for (const [key, value] of [
+      ["ARAYA_DATA_DIR", previous.dataDir],
+      ["ARAYA_FRONTEND_BRIDGE_SOCKET", previous.bridgePath],
+      ["ARAYA_LOOP_STATE", previous.loopPath],
+    ] as const) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+});
+
+test("session monitor rejects the legacy text-only acknowledgement from a protocol v1 Bridge", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "session-monitor-loop-control-"));
+  const socketPath = join(directory, "frontend", "bridge.sock");
+  const previous = {
+    dataDir: process.env.ARAYA_DATA_DIR,
+    bridgePath: process.env.ARAYA_FRONTEND_BRIDGE_SOCKET,
+    loopPath: process.env.ARAYA_LOOP_STATE,
+  };
+  let received: unknown;
+  const bridge = createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) {
+        return;
+      }
+
+      const request: unknown = JSON.parse(buffer.slice(0, newline));
+      if (!isRecord(request) || typeof request.id !== "string") {
+        socket.destroy(new Error("invalid test request"));
+        return;
+      }
+
+      received = request;
+      socket.end(
+        `${JSON.stringify({ version: 1, id: request.id, ok: true, result: { text: "updated" } })}\n`,
+      );
+    });
+  });
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const server = {
+    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
+      handlers.set(rpc.name, handler);
+    },
+  } as unknown as PluginServerContext;
+
+  try {
+    await mkdir(join(directory, "frontend"), { recursive: true });
+    await new Promise<void>((resolve, reject) => {
+      bridge.once("error", reject);
+      bridge.listen(socketPath, resolve);
+    });
+    delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET;
+    delete process.env.ARAYA_LOOP_STATE;
+    process.env.ARAYA_DATA_DIR = directory;
+    registerMonitorHandlers(server);
+
+    const update = handlers.get("session-monitor.update-loop-goal");
+    assert.ok(update);
+    const scope = ["github:owner/repo"];
+    const constraints = ['comma, quote " and newline\nremain one value'];
+    await assert.rejects(
+      () =>
+        Promise.resolve(
+          update({
+            key: "araya-quality",
+            objective: "編集後の objective",
+            scope,
+            constraints,
+            reviewAt: null,
+          }),
+        ),
+      /Loop goal の永続化確認に対応/u,
+    );
+
+    assert.ok(isRecord(received));
+    assert.equal(received.version, 1);
+    assert.equal(received.op, "control.execute");
+    assert.equal(received.commandName, "loop");
+    assert.equal(received.subcommandGroup, "goal");
+    assert.equal(received.subcommand, "update");
+    assert.equal(received.requiredCapability, "loop.goal.update.receipt.v1");
+    assert.ok(typeof received.requestId === "string");
+    assert.ok(isRecord(received.options));
+    assert.deepEqual(received.options, {
+      key: "araya-quality",
+      objective: "編集後の objective",
+      scope: JSON.stringify(scope),
+      constraint: JSON.stringify(constraints),
+      "review-at": "none",
+    });
+  } finally {
+    for (const [key, value] of [
+      ["ARAYA_DATA_DIR", previous.dataDir],
+      ["ARAYA_FRONTEND_BRIDGE_SOCKET", previous.bridgePath],
+      ["ARAYA_LOOP_STATE", previous.loopPath],
+    ] as const) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      bridge.close((error) => {
+        if (error !== undefined) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      });
+    });
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("session monitor rejects legacy Bridge Goal edits before command dispatch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "session-monitor-loop-legacy-"));
+  const socketPath = join(directory, "frontend", "bridge.sock");
+  const previous = {
+    dataDir: process.env.ARAYA_DATA_DIR,
+    bridgePath: process.env.ARAYA_FRONTEND_BRIDGE_SOCKET,
+    loopPath: process.env.ARAYA_LOOP_STATE,
+  };
+  const legacyRequestKeys = new Set([
+    "version",
+    "id",
+    "op",
+    "requestId",
+    "commandName",
+    "conversationId",
+    "subcommandGroup",
+    "subcommand",
+    "options",
+  ]);
+  let received: unknown;
+  let dispatched = false;
+  const bridge = createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) {
+        return;
+      }
+
+      const request: unknown = JSON.parse(buffer.slice(0, newline));
+      if (!isRecord(request) || typeof request.id !== "string") {
+        socket.destroy(new Error("invalid test request"));
+        return;
+      }
+
+      received = request;
+      if (Object.keys(request).some((key) => !legacyRequestKeys.has(key))) {
+        socket.end(
+          `${JSON.stringify({
+            version: 1,
+            id: request.id,
+            ok: false,
+            error: { code: "invalid_request" },
+          })}\n`,
+        );
+        return;
+      }
+
+      dispatched = true;
+      socket.end(
+        `${JSON.stringify({ version: 1, id: request.id, ok: true, result: { text: "updated" } })}\n`,
+      );
+    });
+  });
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const server = {
+    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
+      handlers.set(rpc.name, handler);
+    },
+  } as unknown as PluginServerContext;
+
+  try {
+    await mkdir(join(directory, "frontend"), { recursive: true });
+    await new Promise<void>((resolve, reject) => {
+      bridge.once("error", reject);
+      bridge.listen(socketPath, resolve);
+    });
+    delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET;
+    delete process.env.ARAYA_LOOP_STATE;
+    process.env.ARAYA_DATA_DIR = directory;
+    registerMonitorHandlers(server);
+
+    const update = handlers.get("session-monitor.update-loop-goal");
+    assert.ok(update);
+    await assert.rejects(() =>
+      Promise.resolve(
+        update({
+          key: "paused-goal",
+          objective: "編集後の objective",
+          scope: [],
+          constraints: [],
+          reviewAt: null,
+        }),
+      ),
+    );
+
+    assert.equal(dispatched, false);
+    assert.ok(isRecord(received));
+    assert.equal(received.requiredCapability, "loop.goal.update.receipt.v1");
+  } finally {
+    for (const [key, value] of [
+      ["ARAYA_DATA_DIR", previous.dataDir],
+      ["ARAYA_FRONTEND_BRIDGE_SOCKET", previous.bridgePath],
+      ["ARAYA_LOOP_STATE", previous.loopPath],
+    ] as const) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      bridge.close((error) => {
+        if (error !== undefined) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      });
+    });
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("session monitor handlers read environment values through config", () => {
+  const source = readFileSync(new URL("../server/monitor.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /process\.env/u);
+});

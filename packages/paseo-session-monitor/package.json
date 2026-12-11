@@ -27,6 +27,9 @@
     "typescript": "^7.0.2",
     "zod": "4.6.7"
   },
+  "dependencies": {
+    "react-hook-form": "^7.93.0"
+  },
   "overrides": {
     "zod": "$zod"
   }

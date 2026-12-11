@@ -1,10 +1,27 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Controller, useForm } from "react-hook-form";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import type { LoopOverview, SessionSummary, TailEntry } from "../shared/core/types.ts";
-import { loopOverviewRpc, listSessionsRpc, tailSessionRpc } from "../shared/monitor.ts";
+import type {
+  LoopGoalSummary,
+  LoopInjectSummary,
+  LoopOverview,
+  LoopProposalSummary,
+  SessionSummary,
+  TailEntry,
+} from "../shared/core/types.ts";
+import {
+  loopGoalUpdateRpc,
+  loopOverviewRpc,
+  listSessionsRpc,
+  parseLoopGoalEditorInput,
+  tailSessionRpc,
+  type LoopGoalEditorFields,
+  type LoopGoalUpdateInput,
+} from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
 
 const SESSION_POLL_MS = 5_000;
@@ -20,6 +37,10 @@ const VIEW_TABS = [
 // Paseo >=0.18.2 の全hostで React 19.2+ が保証されないため、画面切替は条件付き描画にする。
 
 type ViewId = (typeof VIEW_TABS)[number]["id"];
+type LoopDetail =
+  | { kind: "goal"; item: LoopGoalSummary }
+  | { kind: "proposal"; item: LoopProposalSummary }
+  | { kind: "inject"; item: LoopInjectSummary };
 
 const STATE_LABEL: Record<SessionSummary["state"], string> = {
   running: "実行中",
@@ -191,6 +212,273 @@ function loopStatus(overview: LoopOverview): string {
     : "無効";
 }
 
+function MetadataRow({
+  theme,
+  label,
+  value,
+}: {
+  theme: PluginScreenProps["theme"];
+  label: string;
+  value: string | null;
+}) {
+  return (
+    <View style={{ gap: 3 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>
+        {label}
+      </Text>
+      <Text selectable style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 18 }}>
+        {value === null || value === "" ? "—" : value}
+      </Text>
+    </View>
+  );
+}
+
+function MetadataList({
+  theme,
+  label,
+  values,
+}: {
+  theme: PluginScreenProps["theme"];
+  label: string;
+  values: readonly string[];
+}) {
+  return (
+    <View style={{ gap: 3 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>
+        {label}
+      </Text>
+      {values.length === 0 ? (
+        <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>—</Text>
+      ) : (
+        values.map((value, index) => {
+          return (
+            <Text
+              key={`${index}-${value}`}
+              selectable
+              style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 18 }}
+            >
+              {value}
+            </Text>
+          );
+        })
+      )}
+    </View>
+  );
+}
+
+function GoalEditor({
+  theme,
+  goal,
+  busy,
+  error,
+  onCancel,
+  onSave,
+}: {
+  theme: PluginScreenProps["theme"];
+  goal: LoopGoalSummary;
+  busy: boolean;
+  error: string | null;
+  onCancel(): void;
+  onSave(input: LoopGoalUpdateInput): void;
+}) {
+  const {
+    control,
+    handleSubmit,
+    setError,
+    formState: { dirtyFields, isDirty },
+  } = useForm<LoopGoalEditorFields>({
+    defaultValues: {
+      objective: goal.objective,
+      scope: JSON.stringify(goal.scope, null, 2),
+      constraints: JSON.stringify(goal.constraints, null, 2),
+      reviewAt: goal.reviewAt ?? "",
+    },
+  });
+
+  function submit(fields: LoopGoalEditorFields): void {
+    const changedFields: Partial<LoopGoalEditorFields> = {};
+    if (dirtyFields.objective) {
+      changedFields.objective = fields.objective;
+    }
+    if (dirtyFields.scope) {
+      changedFields.scope = fields.scope;
+    }
+    if (dirtyFields.constraints) {
+      changedFields.constraints = fields.constraints;
+    }
+    if (dirtyFields.reviewAt) {
+      changedFields.reviewAt = fields.reviewAt;
+    }
+    const result = parseLoopGoalEditorInput(goal.key, changedFields);
+    if (!result.success) {
+      setError(result.field, { type: "validate", message: result.message });
+      return;
+    }
+    onSave(result.input);
+  }
+
+  const inputStyle = {
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 12,
+    minHeight: 44,
+  } as const;
+
+  return (
+    <View style={{ gap: 12 }}>
+      <MetadataRow theme={theme} label="key" value={goal.key} />
+      <MetadataRow theme={theme} label="status（編集では変更されません）" value={goal.status} />
+      <Controller
+        control={control}
+        name="objective"
+        render={({ field, fieldState }) => (
+          <View style={{ gap: 5 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+              objective
+            </Text>
+            <PaseoTextInput
+              accessibilityLabel="objective"
+              editable={!busy}
+              multiline
+              numberOfLines={6}
+              defaultValue={field.value}
+              onBlur={field.onBlur}
+              onChangeText={field.onChange}
+              style={{ ...inputStyle, minHeight: 132, textAlignVertical: "top" }}
+            />
+            {fieldState.error ? (
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                {fieldState.error.message}
+              </Text>
+            ) : null}
+          </View>
+        )}
+      />
+      <Controller
+        control={control}
+        name="scope"
+        render={({ field, fieldState }) => (
+          <View style={{ gap: 5 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+              scope（文字列のJSON配列）
+            </Text>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              値にカンマや改行が含まれる場合も、そのまま保持できます。
+            </Text>
+            <PaseoTextInput
+              accessibilityLabel="scope（文字列のJSON配列）"
+              editable={!busy}
+              multiline
+              numberOfLines={5}
+              defaultValue={field.value}
+              onBlur={field.onBlur}
+              onChangeText={field.onChange}
+              style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
+            />
+            {fieldState.error ? (
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                {fieldState.error.message}
+              </Text>
+            ) : null}
+          </View>
+        )}
+      />
+      <Controller
+        control={control}
+        name="constraints"
+        render={({ field, fieldState }) => (
+          <View style={{ gap: 5 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+              constraints（文字列のJSON配列）
+            </Text>
+            <PaseoTextInput
+              accessibilityLabel="constraints（文字列のJSON配列）"
+              editable={!busy}
+              multiline
+              numberOfLines={5}
+              defaultValue={field.value}
+              onBlur={field.onBlur}
+              onChangeText={field.onChange}
+              style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
+            />
+            {fieldState.error ? (
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                {fieldState.error.message}
+              </Text>
+            ) : null}
+          </View>
+        )}
+      />
+      <Controller
+        control={control}
+        name="reviewAt"
+        render={({ field, fieldState }) => (
+          <View style={{ gap: 5 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+              レビュー期限（YYYY-MM-DD / ISO datetime、空欄で無期限）
+            </Text>
+            <PaseoTextInput
+              accessibilityLabel="レビュー期限"
+              editable={!busy}
+              placeholder="YYYY-MM-DD または ISO datetime"
+              placeholderTextColor={theme.colors.foregroundMuted}
+              defaultValue={field.value}
+              onBlur={field.onBlur}
+              onChangeText={field.onChange}
+              style={inputStyle}
+            />
+            {fieldState.error ? (
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                {fieldState.error.message}
+              </Text>
+            ) : null}
+          </View>
+        )}
+      />
+      {error !== null ? (
+        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>
+      ) : null}
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy || !isDirty}
+          onPress={() => {
+            void handleSubmit(submit)();
+          }}
+          style={{
+            backgroundColor: theme.colors.accent,
+            opacity: busy || !isDirty ? 0.55 : 1,
+            paddingVertical: 9,
+            paddingHorizontal: 14,
+            borderRadius: 7,
+          }}
+        >
+          <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>
+            {busy ? "保存中…" : "保存"}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={onCancel}
+          style={{
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            paddingVertical: 9,
+            paddingHorizontal: 14,
+            borderRadius: 7,
+          }}
+        >
+          <Text style={{ color: theme.colors.foregroundMuted }}>キャンセル</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function OverviewView({
   theme,
   sessions,
@@ -337,6 +625,20 @@ function LoopView({
   isError: boolean;
   now: number;
 }) {
+  const updateLoopGoal = useRpc(loopGoalUpdateRpc);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [selectedDetail, setSelectedDetail] = useState<LoopDetail | null>(null);
+  const [editingGoal, setEditingGoal] = useState(false);
+  const updateGoalMutation = useMutation({
+    mutationFn: updateLoopGoal,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] });
+      toast.show("Loop goal を更新しました。", { variant: "success" });
+      setSelectedDetail(null);
+      setEditingGoal(false);
+    },
+  });
   const staleWarning = staleDataWarning(overview, isError);
 
   return (
@@ -346,7 +648,7 @@ function LoopView({
           Loop
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Araya の自動運用状態 (read-only)
+          Araya の自動運用状態。Goal・proposal・inject request の詳細とメタデータを確認できます。
         </Text>
       </View>
       {staleWarning !== null ? (
@@ -436,8 +738,15 @@ function LoopView({
             ) : null}
             {overview.goals.map((goal) => {
               return (
-                <View
+                <Pressable
                   key={goal.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Goal ${goal.key} の詳細を表示`}
+                  onPress={() => {
+                    updateGoalMutation.reset();
+                    setEditingGoal(false);
+                    setSelectedDetail({ kind: "goal", item: goal });
+                  }}
                   style={{
                     gap: 2,
                     borderTopColor: theme.colors.border,
@@ -454,7 +763,7 @@ function LoopView({
                   >
                     {goal.objective}
                   </Text>
-                </View>
+                </Pressable>
               );
             })}
           </View>
@@ -479,8 +788,15 @@ function LoopView({
             ) : null}
             {overview.pendingProposals.map((proposal) => {
               return (
-                <View
+                <Pressable
                   key={proposal.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Proposal ${proposal.key} の詳細を表示`}
+                  onPress={() => {
+                    updateGoalMutation.reset();
+                    setEditingGoal(false);
+                    setSelectedDetail({ kind: "proposal", item: proposal });
+                  }}
                   style={{
                     gap: 2,
                     borderTopColor: theme.colors.border,
@@ -497,7 +813,7 @@ function LoopView({
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                     {proposal.goalKeys.length} goal · 期限 {proposal.expiresAt ?? "不明"}
                   </Text>
-                </View>
+                </Pressable>
               );
             })}
           </View>
@@ -522,8 +838,15 @@ function LoopView({
             ) : null}
             {overview.injectRequests.map((request) => {
               return (
-                <View
+                <Pressable
                   key={request.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Inject 要求 ${request.key} の詳細を表示`}
+                  onPress={() => {
+                    updateGoalMutation.reset();
+                    setEditingGoal(false);
+                    setSelectedDetail({ kind: "inject", item: request });
+                  }}
                   style={{
                     gap: 2,
                     borderTopColor: theme.colors.border,
@@ -537,7 +860,7 @@ function LoopView({
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                     受信 {request.injectedAt ?? "時刻不明"}
                   </Text>
-                </View>
+                </Pressable>
               );
             })}
           </View>
@@ -554,6 +877,284 @@ function LoopView({
           })}
         </View>
       )}
+      <Modal
+        title={
+          selectedDetail === null
+            ? "Loop 詳細"
+            : selectedDetail.kind === "goal"
+              ? `Goal ${selectedDetail.item.key}`
+              : selectedDetail.kind === "proposal"
+                ? "Proposal 詳細"
+                : "Inject 要求の詳細"
+        }
+        open={selectedDetail !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            if (updateGoalMutation.isPending) {
+              return;
+            }
+            setSelectedDetail(null);
+            setEditingGoal(false);
+            updateGoalMutation.reset();
+          }
+        }}
+      >
+        <Modal.Content>
+          {selectedDetail === null ? null : selectedDetail.kind === "goal" ? (
+            editingGoal ? (
+              <GoalEditor
+                key={selectedDetail.item.key}
+                theme={theme}
+                goal={selectedDetail.item}
+                busy={updateGoalMutation.isPending}
+                error={
+                  updateGoalMutation.error instanceof Error
+                    ? updateGoalMutation.error.message
+                    : updateGoalMutation.isError
+                      ? "Loop goal を更新できませんでした。"
+                      : null
+                }
+                onCancel={() => {
+                  setEditingGoal(false);
+                  updateGoalMutation.reset();
+                }}
+                onSave={(input) => updateGoalMutation.mutate(input)}
+              />
+            ) : (
+              <View style={{ gap: 12 }}>
+                <MetadataRow theme={theme} label="key" value={selectedDetail.item.key} />
+                <MetadataRow theme={theme} label="status" value={selectedDetail.item.status} />
+                <MetadataRow
+                  theme={theme}
+                  label="objective"
+                  value={selectedDetail.item.objective}
+                />
+                <MetadataList theme={theme} label="scope" values={selectedDetail.item.scope} />
+                <MetadataList
+                  theme={theme}
+                  label="constraints"
+                  values={selectedDetail.item.constraints}
+                />
+                <MetadataRow theme={theme} label="作成日時" value={selectedDetail.item.createdAt} />
+                <MetadataRow theme={theme} label="更新日時" value={selectedDetail.item.updatedAt} />
+                <MetadataRow
+                  theme={theme}
+                  label="レビュー期限"
+                  value={selectedDetail.item.reviewAt}
+                />
+                <MetadataRow
+                  theme={theme}
+                  label="最終patrol日時"
+                  value={selectedDetail.item.lastPatrolAt}
+                />
+                {overview?.goalEditingEnabled ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Goal ${selectedDetail.item.key} を編集`}
+                    onPress={() => {
+                      updateGoalMutation.reset();
+                      setEditingGoal(true);
+                    }}
+                    style={{
+                      alignSelf: "flex-start",
+                      backgroundColor: theme.colors.accent,
+                      paddingVertical: 9,
+                      paddingHorizontal: 14,
+                      borderRadius: 7,
+                    }}
+                  >
+                    <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>
+                      編集
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    明示的な Loop state / Bridge path
+                    が設定されているため、この画面からのGoal編集は無効です。
+                  </Text>
+                )}
+              </View>
+            )
+          ) : selectedDetail.kind === "proposal" ? (
+            <View style={{ gap: 12 }}>
+              <MetadataRow theme={theme} label="key" value={selectedDetail.item.key} />
+              <MetadataRow theme={theme} label="status" value={selectedDetail.item.status} />
+              <MetadataRow theme={theme} label="decision" value={selectedDetail.item.decision} />
+              <MetadataRow
+                theme={theme}
+                label="proposal reason（全文）"
+                value={selectedDetail.item.reason}
+              />
+              <MetadataList theme={theme} label="goal keys" values={selectedDetail.item.goalKeys} />
+              {selectedDetail.item.goals.map((goal) => {
+                const goalLabel = `Goal ${goal.key}`;
+                return (
+                  <View key={goal.key} style={{ gap: 8 }}>
+                    <MetadataRow theme={theme} label={`${goalLabel} status`} value={goal.status} />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} objective（全文）`}
+                      value={goal.objective}
+                    />
+                    <MetadataList theme={theme} label={`${goalLabel} scope`} values={goal.scope} />
+                    <MetadataList
+                      theme={theme}
+                      label={`${goalLabel} constraints`}
+                      values={goal.constraints}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} createdAt`}
+                      value={goal.createdAt}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} updatedAt`}
+                      value={goal.updatedAt}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} reviewAt`}
+                      value={goal.reviewAt}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} lastPatrolAt`}
+                      value={goal.lastPatrolAt}
+                    />
+                  </View>
+                );
+              })}
+              <MetadataRow theme={theme} label="作成日時" value={selectedDetail.item.createdAt} />
+              <MetadataRow theme={theme} label="更新日時" value={selectedDetail.item.updatedAt} />
+              <MetadataRow theme={theme} label="有効期限" value={selectedDetail.item.expiresAt} />
+              <MetadataRow
+                theme={theme}
+                label="最終提醒日時"
+                value={selectedDetail.item.lastReminderAt}
+              />
+              <MetadataRow
+                theme={theme}
+                label="提醒回数"
+                value={
+                  selectedDetail.item.reminders === null
+                    ? null
+                    : String(selectedDetail.item.reminders)
+                }
+              />
+              <MetadataList
+                theme={theme}
+                label="evidence occurrence keys"
+                values={selectedDetail.item.evidenceOccurrenceKeys}
+              />
+            </View>
+          ) : (
+            <View style={{ gap: 12 }}>
+              <MetadataRow theme={theme} label="key" value={selectedDetail.item.key} />
+              <MetadataRow theme={theme} label="status" value={selectedDetail.item.status} />
+              <MetadataRow theme={theme} label="decision" value={selectedDetail.item.decision} />
+              <MetadataRow
+                theme={theme}
+                label="proposal key"
+                value={selectedDetail.item.proposalKey}
+              />
+              <MetadataRow
+                theme={theme}
+                label="Inject request の proposal reason（全文）"
+                value={selectedDetail.item.proposalReason}
+              />
+              <MetadataList
+                theme={theme}
+                label="proposal evidence occurrence keys"
+                values={selectedDetail.item.proposalEvidenceOccurrenceKeys}
+              />
+              <MetadataRow
+                theme={theme}
+                label="patrol goal key"
+                value={selectedDetail.item.patrolGoalKey}
+              />
+              <MetadataList theme={theme} label="goal keys" values={selectedDetail.item.goalKeys} />
+              {selectedDetail.item.goals.map((goal) => {
+                const goalLabel =
+                  goal.key === selectedDetail.item.patrolGoalKey ? "巡査対象" : `Goal ${goal.key}`;
+                return (
+                  <View key={goal.key} style={{ gap: 8 }}>
+                    <MetadataRow theme={theme} label={`${goalLabel} status`} value={goal.status} />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} objective（全文）`}
+                      value={goal.objective}
+                    />
+                    <MetadataList theme={theme} label={`${goalLabel} scope`} values={goal.scope} />
+                    <MetadataList
+                      theme={theme}
+                      label={`${goalLabel} constraints`}
+                      values={goal.constraints}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} createdAt`}
+                      value={goal.createdAt}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} updatedAt`}
+                      value={goal.updatedAt}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} reviewAt`}
+                      value={goal.reviewAt}
+                    />
+                    <MetadataRow
+                      theme={theme}
+                      label={`${goalLabel} lastPatrolAt`}
+                      value={goal.lastPatrolAt}
+                    />
+                  </View>
+                );
+              })}
+              <MetadataRow
+                theme={theme}
+                label="authorization"
+                value={selectedDetail.item.authorizedBy}
+              />
+              <MetadataRow
+                theme={theme}
+                label="承認日時"
+                value={selectedDetail.item.authorizedAt}
+              />
+              <MetadataRow theme={theme} label="request ID" value={selectedDetail.item.requestId} />
+              <MetadataRow theme={theme} label="作成日時" value={selectedDetail.item.createdAt} />
+              <MetadataRow theme={theme} label="更新日時" value={selectedDetail.item.updatedAt} />
+              <MetadataRow
+                theme={theme}
+                label="attempts"
+                value={
+                  selectedDetail.item.attempts === null
+                    ? null
+                    : String(selectedDetail.item.attempts)
+                }
+              />
+              <MetadataRow
+                theme={theme}
+                label="Inject日時"
+                value={selectedDetail.item.injectedAt}
+              />
+              <MetadataRow
+                theme={theme}
+                label="last error（全文）"
+                value={selectedDetail.item.lastError}
+              />
+              <MetadataRow
+                theme={theme}
+                label="delivered evidence key"
+                value={selectedDetail.item.deliveredEvidenceKey}
+              />
+            </View>
+          )}
+        </Modal.Content>
+      </Modal>
     </ScrollView>
   );
 }

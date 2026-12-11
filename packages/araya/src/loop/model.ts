@@ -499,6 +499,17 @@ export function parseReviewAt(
   nowMs: number,
   defaultDays: number,
 ) {
+  if (
+    value !== undefined &&
+    value !== null &&
+    new TextEncoder().encode(value).byteLength > 64
+  ) {
+    throw loopError(
+      'loop_goal_invalid',
+      'reviewAt は前後の空白を含めて UTF-8 の64 byte以内にしてください',
+    )
+  }
+
   if (value === undefined) {
     return defaultDays === 0 ? null : isoUtc(nowMs + defaultDays * 86_400_000)
   }
@@ -508,10 +519,11 @@ export function parseReviewAt(
   }
 
   const trimmed = value.trim()
-  const asDate = /^\d{4}-\d{2}-\d{2}$/u.test(trimmed) ? `${trimmed}T00:00:00.000Z` : trimmed
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/u.test(trimmed)
+  const asDate = dateOnly ? `${trimmed}T00:00:00.000Z` : trimmed
   const parsed = Date.parse(asDate)
 
-  if (Number.isNaN(parsed)) {
+  if (!isValidReviewAt(trimmed) || !Number.isFinite(parsed)) {
     throw loopError(
       'loop_goal_invalid',
       `reviewAt は YYYY-MM-DD または ISO datetime、または 'none' にしてください（${trimmed}）`,
@@ -519,6 +531,27 @@ export function parseReviewAt(
   }
 
   return isoUtc(parsed)
+}
+
+function isValidReviewAt(value: string) {
+  const datePart = value.slice(0, 10)
+  const parsedDate = new Date(`${datePart}T00:00:00.000Z`)
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/u.test(datePart) ||
+    !Number.isFinite(parsedDate.getTime()) ||
+    parsedDate.toISOString().slice(0, 10) !== datePart
+  ) {
+    return false
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
+    return true
+  }
+
+  return (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value) &&
+    Number.isFinite(Date.parse(value))
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -662,25 +695,20 @@ export function normalizeGoalInput(
 }
 
 function normalizeEntries(values: readonly string[], limit: number, maxChars: number) {
-  const trimmed = values
-    .map((value) => {
-      return value.trim()
-    })
-    .filter((value) => {
-      return value !== ''
-    })
-
-  if (trimmed.length > limit) {
+  if (values.length > limit) {
     throw loopError('loop_goal_invalid', `entry は最大 ${limit} 件にしてください`)
   }
 
-  for (const entry of trimmed) {
+  for (const entry of values) {
+    if (entry.trim() === '') {
+      throw loopError('loop_goal_invalid', 'entry は空白だけにできません')
+    }
     if (entry.length > maxChars) {
       throw loopError('loop_goal_invalid', `entry は最大 ${maxChars} 文字にしてください`)
     }
   }
 
-  return [...new Set(trimmed)]
+  return [...values]
 }
 
 // goal の scope から観測対象の GitHub repository を決める（github:<owner>/<repo>）

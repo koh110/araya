@@ -1,16 +1,26 @@
 # Araya
 
-Paseo のサイドバーに **Araya** として表示される read-only プラグイン。ホーム、セッション、loop の Araya 固有ビューをひとつの画面にまとめる。
+Paseo のサイドバーに **Araya** として表示される監視プラグイン。ホーム、セッション、loop の Araya 固有ビューをひとつの画面にまとめる。
 
 - **表示内容**
   - ホーム: Main session の状態と loop の概要。Main の直近アクション、loop 詳細へ移動できる
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
   - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) を redaction 済み・切り詰め済みで表示
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
-- **データアクセスはすべて read-only**
+- **loop 詳細と Goal 編集**
+  - Goal、proposal、inject request の各行からダイアログを開き、全文と利用可能なメタデータを確認できる
+  - Goal は objective / scope / constraints / reviewAt を編集可能。status・作成日時・最終巡査日時などは表示のみ
+  - Goal の更新は Araya の `control.execute` Bridge 経由で既存の `loop goal update` 経路へ委譲し、`state.json` へ直接書き込まない
+- **データアクセス**
   - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
-  - loop は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)
-  - 表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
+  - loop 概要は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)
+  - セッション履歴の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
+
+Goal 編集は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
+`frontend/bridge.sock` の組み合わせを使う。`ARAYA_LOOP_STATE` または
+`ARAYA_FRONTEND_BRIDGE_SOCKET` を明示指定すると、安全のため Goal 編集は無効になる。
+相対パスの `ARAYA_DATA_DIR` はプロセスの作業ディレクトリ基準で絶対パスに解決し、
+読み取りと Bridge 書き込みに同じディレクトリを使う。
 
 ## 状態判定ルール
 
@@ -46,9 +56,10 @@ cp -r "$PLUGIN_DIR"/{paseo-plugin.json,package.json,package-lock.json,index.clie
 cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
 
 # 3. Paseo daemon を再起動 (手動で。この worktree の作業では実行しない)
-#    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせてこと)
+#    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせること)
 
-# 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / loop を切り替える
+# 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / loop を切り替える。
+#    loop の各項目を押すと詳細ダイアログが開き、Goal は編集・保存できる
 ```
 
 - 表示名: `Araya`。plugin id は既存設定との互換性のため `session-monitor` のまま (Paseo `>=0.18.2`)

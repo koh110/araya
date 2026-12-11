@@ -47,16 +47,27 @@ export interface LoopGoalSummary {
   readonly key: string;
   readonly status: string;
   readonly objective: string;
+  readonly scope: string[];
+  readonly constraints: string[];
+  readonly createdAt: string | null;
   readonly updatedAt: string | null;
+  readonly reviewAt: string | null;
+  readonly lastPatrolAt: string | null;
 }
 
 export interface LoopProposalSummary {
   readonly key: string;
   readonly decision: string;
+  readonly reason: string;
   readonly goalKeys: string[];
+  readonly goals: LoopGoalSummary[];
   readonly status: string;
   readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+  readonly lastReminderAt: string | null;
+  readonly reminders: number | null;
   readonly expiresAt: string | null;
+  readonly evidenceOccurrenceKeys: string[];
 }
 
 export interface LoopInjectSummary {
@@ -64,11 +75,28 @@ export interface LoopInjectSummary {
   readonly status: string;
   readonly decision: string;
   readonly injectedAt: string | null;
+  readonly proposalKey: string | null;
+  readonly patrolGoalKey: string | null;
+  readonly goalKeys: string[];
+  readonly authorizedBy: string | null;
+  readonly authorizedAt: string | null;
+  readonly requestId: string | null;
+  readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+  readonly attempts: number | null;
+  readonly lastError: string | null;
+  readonly deliveredEvidenceKey: string | null;
+  readonly proposalReason: string | null;
+  readonly proposalEvidenceOccurrenceKeys: string[];
+  /** requestの関連Goalと、別参照のpatrol Goalを重複なく含む全文とmetadata。 */
+  readonly goals: LoopGoalSummary[];
+  readonly patrolGoal: LoopGoalSummary | null;
 }
 
 export interface LoopOverview {
   readonly statePath: string;
   readonly available: boolean;
+  readonly goalEditingEnabled: boolean;
   readonly settings: {
     readonly enabled: boolean | null;
     readonly mode: string | null;

@@ -21,11 +21,10 @@ import {
   LOOP_STATE_VERSION,
   LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
   LOOP_STATE_VERSION_INJECT,
-  LOOP_STATE_VERSION_PRECHECK,
   GITHUB_SCOPE_PATTERN,
   LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
-  LOOP_STATE_VERSION_PRE_GOAL_PATROL,
   LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
+
   INJECTABLE_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
   INJECT_COOLDOWN_MINUTES_MIN,
@@ -64,7 +63,6 @@ import {
   isLoopStateShapeV7,
   isObservationsShape,
   isOccurrenceKey,
-  isSettingsShape,
   isSettingsShapeV1,
   reviewPassed,
   utcDayKey,
@@ -744,14 +742,8 @@ export async function setGoal(
     const goal = normalizeGoalInput(
       {
         ...input,
-        // reviewAt 未指定: 新しい goal は settings.goalReviewDays の既定、既存 goal の更新は前の期限を守る
-        // （編集で review 期限を伸ばさない。'none' / null は無期限として据える）
-        reviewAt:
-          input.reviewAt !== undefined
-            ? input.reviewAt
-            : existingIndex >= 0
-              ? (state.goals[existingIndex]?.reviewAt ?? undefined)
-              : undefined,
+        // 省略時は新規 goal に既定期限を適用し、既存 goal は保存済み期限を後段でそのまま保つ
+        reviewAt: input.reviewAt,
       },
       nowMs,
       reviewDefaultDays,
@@ -762,6 +754,15 @@ export async function setGoal(
       // 編集で巡査の基準時刻をリセットしない（lastPatrolAt / createdAt は既存の値を守る）
       state.goals[existingIndex] = {
         ...goal,
+        // 保存済み期限を再入力として正規化し直さない（年境界等の表現も含めて維持する）
+        reviewAt:
+          input.reviewAt === undefined
+            ? previous === undefined
+              ? goal.reviewAt
+              : previous.reviewAt
+            : goal.reviewAt,
+        // objective 等の編集で paused / retired を暗黙に active へ戻さない
+        status: previous?.status ?? goal.status,
         createdAt: previous?.createdAt ?? goal.createdAt,
         lastPatrolAt: previous?.lastPatrolAt ?? goal.lastPatrolAt,
       }
@@ -772,6 +773,63 @@ export async function setGoal(
     state.goals.push(goal)
 
     return { goal, created: true }
+  })
+}
+
+export type LoopGoalUpdatePatch = {
+  objective?: string
+  scope?: readonly string[]
+  constraints?: readonly string[]
+  reviewAt?: string | null
+}
+
+export async function updateGoal(
+  dataDir: string,
+  key: string,
+  patch: LoopGoalUpdatePatch,
+) {
+  if (
+    patch.objective === undefined &&
+    patch.scope === undefined &&
+    patch.constraints === undefined &&
+    patch.reviewAt === undefined
+  ) {
+    throw loopError('loop_invalid_argument', 'goal update では変更する項目を指定してください')
+  }
+
+  return await updateLoopState(dataDir, (state) => {
+    const index = state.goals.findIndex((goal) => {
+      return goal.key === key.trim()
+    })
+    const previous = state.goals[index]
+
+    if (previous === undefined) {
+      throw loopError('loop_goal_not_found', `goal key ${key} がありません（update を使ってください）`)
+    }
+
+    const nowMs = Date.now()
+    const goal = normalizeGoalInput(
+      {
+        key: previous.key,
+        objective: patch.objective !== undefined ? patch.objective : previous.objective,
+        scope: patch.scope !== undefined ? patch.scope : previous.scope,
+        constraints: patch.constraints !== undefined ? patch.constraints : previous.constraints,
+        reviewAt: patch.reviewAt,
+      },
+      nowMs,
+      state.settings.goalReviewDays,
+    )
+    const updated: LoopGoal = {
+      ...goal,
+      // 期限未指定の部分更新は保存済み値をそのまま維持し、入力validatorへ再投入しない
+      reviewAt: patch.reviewAt === undefined ? previous.reviewAt : goal.reviewAt,
+      status: previous.status,
+      createdAt: previous.createdAt,
+      lastPatrolAt: previous.lastPatrolAt,
+    }
+    state.goals[index] = updated
+
+    return { goal: updated, created: false }
   })
 }
 

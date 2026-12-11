@@ -1,24 +1,22 @@
-/**
- * RPC handler の登録。データは core module 経由でのみ読み、常に read-only。
- *
- * パス設定:
- * - `ARAYA_AGENT_DB` … agent DB (既定: ~/.araya/agent/agent.sqlite)
- * - `ARAYA_LOOP_STATE` … loop state.json (既定: ~/.araya/loop/state.json)
- */
-import { homedir } from "node:os";
-import { join } from "node:path";
+/** RPC handler を登録し、Loop Goal の更新は Araya Bridge 経由で委譲する。 */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { loopOverviewRpc, listSessionsRpc, tailSessionRpc } from "../shared/monitor.ts";
+import {
+  loopGoalUpdateRpc,
+  loopOverviewRpc,
+  listSessionsRpc,
+  tailSessionRpc,
+} from "../shared/monitor.ts";
 import { listSessions, tailSession } from "./core/agent-db.ts";
+import {
+  defaultAgentDbPath,
+  defaultFrontendBridgeSocketPath,
+  defaultLoopStatePath,
+  loopGoalEditingEnabled,
+} from "./config.ts";
+import { updateLoopGoalThroughBridge } from "./core/loop-control.ts";
 import { loopOverview } from "./core/loop-overview.ts";
 
-export function defaultAgentDbPath(): string {
-  return process.env.ARAYA_AGENT_DB?.trim() || join(homedir(), ".araya", "agent", "agent.sqlite");
-}
-
-export function defaultLoopStatePath(): string {
-  return process.env.ARAYA_LOOP_STATE?.trim() || join(homedir(), ".araya", "loop", "state.json");
-}
+export { defaultAgentDbPath, defaultLoopStatePath } from "./config.ts";
 
 export function registerMonitorHandlers(server: PluginServerContext): void {
   server.handle(listSessionsRpc, () => {
@@ -33,7 +31,16 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
     return { entries, warnings };
   });
   server.handle(loopOverviewRpc, () => {
-    const overview = loopOverview(defaultLoopStatePath(), Date.now());
+    const overview = loopOverview(defaultLoopStatePath(), Date.now(), loopGoalEditingEnabled());
     return { overview };
+  });
+  server.handle(loopGoalUpdateRpc, async (input) => {
+    if (!loopGoalEditingEnabled()) {
+      throw new Error(
+        "明示的な Loop state path または Bridge socket path が設定されているため、Goal 編集を無効にしています",
+      );
+    }
+    await updateLoopGoalThroughBridge(defaultFrontendBridgeSocketPath(), input);
+    return { updated: true as const };
   });
 }
