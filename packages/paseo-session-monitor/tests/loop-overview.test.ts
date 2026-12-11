@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { loopOverview } from "../server/core/loop-overview.ts";
 
 const NOW = Date.parse("2026-06-01T00:00:00Z");
+const LONG_OBJECTIVE = "長文の目標を最後まで表示する。".repeat(24);
 
 describe("loopOverview", () => {
   it("state.json が無ければ available=false + warning", () => {
@@ -38,7 +39,17 @@ describe("loopOverview", () => {
           version: 1,
           settings: { enabled: true, mode: "propose", tickMinutes: 10, maxRunsPerDay: 24 },
           goals: [
-            { key: "reduce-waiting", status: "active", objective: "waiting session を減らす", updatedAt: "2026-05-31T23:00:00Z" },
+            {
+              key: "reduce-waiting",
+              status: "active",
+              objective: LONG_OBJECTIVE,
+              scope: ["github:owner/repo"],
+              constraints: ["カンマを含む条件, 引用符\"と改行\nも保持する"],
+              createdAt: "2026-05-01T00:00:00Z",
+              updatedAt: "2026-05-31T23:00:00Z",
+              reviewAt: "2026-06-15T00:00:00Z",
+              lastPatrolAt: "2026-05-31T22:00:00Z",
+            },
           ],
           loop: { consecutiveFailures: 2, failureCooldownUntil: NOW + 60_000, observations: [{}, {}] },
           runs: [
@@ -62,9 +73,20 @@ describe("loopOverview", () => {
       assert.equal(overview.available, true);
       assert.deepEqual(overview.settings, { enabled: true, mode: "propose", tickMinutes: 10, maxRunsPerDay: 24 });
       assert.equal(overview.goals.length, 1);
-      assert.equal(overview.goals[0]?.key, "reduce-waiting");
+      assert.deepEqual(overview.goals[0], {
+        key: "reduce-waiting",
+        status: "active",
+        objective: LONG_OBJECTIVE,
+        scope: ["github:owner/repo"],
+        constraints: ["カンマを含む条件, 引用符\"と改行\nも保持する"],
+        createdAt: "2026-05-01T00:00:00Z",
+        updatedAt: "2026-05-31T23:00:00Z",
+        reviewAt: "2026-06-15T00:00:00Z",
+        lastPatrolAt: "2026-05-31T22:00:00Z",
+      });
       assert.equal(overview.pendingProposals.length, 1, "resolved / expired proposal は除外され open だけ残る");
       assert.equal(overview.pendingProposals[0]?.decision, "dispatch");
+      assert.deepEqual(overview.pendingProposals[0]?.goals, [overview.goals[0]]);
       assert.equal(overview.recentRuns.count, 2);
       assert.equal(overview.recentRuns.lastRunAt, "2026-05-31T23:30:00Z");
       assert.equal(overview.loop.consecutiveFailures, 2);
@@ -75,6 +97,156 @@ describe("loopOverview", () => {
         overview.injectRequests.map((inject) => inject.key),
         ["i0", "i2"],
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("proposal の理由と inject request の関連内容・metadata を全文で返す", () => {
+    const dir = mkdtempSync(join(tmpdir(), "session-monitor-hoot-detail-"));
+    try {
+      const path = join(dir, "state.json");
+      const proposalReason = "proposal の理由\n" + "根拠を最後まで表示する。".repeat(20);
+      const lastError = "inject の失敗理由\n詳細を省略しない";
+      const proposalEvidenceKeys = Array.from(
+        { length: 8 },
+        (_value, index) => `occurrence-${index + 1}`,
+      );
+      const relatedGoal = {
+        key: "goal-1",
+        status: "paused",
+        objective: LONG_OBJECTIVE,
+        scope: ["scope, with comma", "scope\nwith newline"],
+        constraints: ["constraint \"quoted\""],
+        createdAt: "2026-05-01T00:00:00Z",
+        updatedAt: "2026-05-31T23:00:00Z",
+        reviewAt: null,
+        lastPatrolAt: "2026-05-31T22:00:00Z",
+      };
+      writeFileSync(
+        path,
+        JSON.stringify({
+          goals: [relatedGoal],
+          proposals: [
+            {
+              key: "p1",
+              decision: "dispatch",
+              reason: proposalReason,
+              goalKeys: ["goal-1"],
+              status: "open",
+              createdAt: "2026-05-31T23:30:00Z",
+              updatedAt: "2026-05-31T23:40:00Z",
+              lastReminderAt: "2026-05-31T23:35:00Z",
+              reminders: 2,
+              expiresAt: "2026-06-01T01:00:00Z",
+              evidenceOccurrenceKeys: proposalEvidenceKeys,
+            },
+          ],
+          injectRequests: [
+            {
+              key: "inject-1",
+              proposalKey: "p1",
+              patrolGoalKey: null,
+              goalKeys: ["goal-1"],
+              decision: "dispatch",
+              authorizedBy: "human",
+              authorizedAt: "2026-05-31T23:45:00Z",
+              status: "pending",
+              requestId: "request-1",
+              createdAt: "2026-05-31T23:45:00Z",
+              updatedAt: "2026-05-31T23:46:00Z",
+              attempts: 1,
+              injectedAt: null,
+              lastError: null,
+              deliveredEvidenceKey: null,
+            },
+            {
+              key: "patrol-1",
+              proposalKey: "",
+              patrolGoalKey: "goal-1",
+              goalKeys: [],
+              decision: "noop",
+              authorizedBy: "mode_active",
+              authorizedAt: "2026-05-31T23:50:00Z",
+              status: "failed",
+              requestId: "patrol-1",
+              createdAt: "2026-05-31T23:50:00Z",
+              updatedAt: "2026-05-31T23:55:00Z",
+              attempts: 2,
+              injectedAt: null,
+              lastError,
+              deliveredEvidenceKey: null,
+            },
+            {
+              key: "patrol-duplicate",
+              proposalKey: "",
+              patrolGoalKey: "goal-1",
+              goalKeys: ["goal-1"],
+              decision: "noop",
+              authorizedBy: "mode_active",
+              authorizedAt: "2026-05-31T23:50:00Z",
+              status: "failed",
+              requestId: "patrol-duplicate",
+              createdAt: "2026-05-31T23:50:00Z",
+              updatedAt: "2026-05-31T23:55:00Z",
+              attempts: 2,
+              injectedAt: null,
+              lastError,
+              deliveredEvidenceKey: null,
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const overview = loopOverview(path, NOW);
+      assert.equal(overview.pendingProposals[0]?.reason, proposalReason);
+      assert.equal(overview.pendingProposals[0]?.updatedAt, "2026-05-31T23:40:00Z");
+      assert.deepEqual(overview.pendingProposals[0]?.evidenceOccurrenceKeys, proposalEvidenceKeys);
+      assert.deepEqual(overview.pendingProposals[0]?.goals, [relatedGoal]);
+      assert.deepEqual(overview.injectRequests[0], {
+        key: "inject-1",
+        proposalKey: "p1",
+        patrolGoalKey: null,
+        goalKeys: ["goal-1"],
+        decision: "dispatch",
+        authorizedBy: "human",
+        authorizedAt: "2026-05-31T23:45:00Z",
+        status: "pending",
+        requestId: "request-1",
+        createdAt: "2026-05-31T23:45:00Z",
+        updatedAt: "2026-05-31T23:46:00Z",
+        attempts: 1,
+        injectedAt: null,
+        lastError: null,
+        deliveredEvidenceKey: null,
+        proposalReason,
+        proposalEvidenceOccurrenceKeys: proposalEvidenceKeys,
+        goals: [relatedGoal],
+        patrolGoal: null,
+      });
+      assert.deepEqual(overview.injectRequests[1], {
+        key: "patrol-1",
+        proposalKey: "",
+        patrolGoalKey: "goal-1",
+        goalKeys: [],
+        decision: "noop",
+        authorizedBy: "mode_active",
+        authorizedAt: "2026-05-31T23:50:00Z",
+        status: "failed",
+        requestId: "patrol-1",
+        createdAt: "2026-05-31T23:50:00Z",
+        updatedAt: "2026-05-31T23:55:00Z",
+        attempts: 2,
+        injectedAt: null,
+        lastError,
+        deliveredEvidenceKey: null,
+        proposalReason: null,
+        proposalEvidenceOccurrenceKeys: [],
+        goals: [relatedGoal],
+        patrolGoal: relatedGoal,
+      });
+      assert.deepEqual(overview.injectRequests[2]?.goals, [relatedGoal]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

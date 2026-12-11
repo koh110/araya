@@ -25,6 +25,7 @@ import {
   takePendingInject,
   takeProposalReminder,
   updateLoopState,
+  updateGoal,
   updateSettings,
   upsertProposal,
   writeLoopState,
@@ -304,6 +305,41 @@ test('loop store: 初期 state は version 2 で enabled=false・mode=dry_run・
 
     const modeFile = await fs.stat(loopStateFilePath(fixture.dataDir))
     assert.equal(modeFile.mode & 0o777, 0o600)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: deadline がUTCの5桁年へ正規化されても期限未指定の部分編集で保持する', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const added = await setGoal(
+      fixture.dataDir,
+      {
+        key: 'year-boundary',
+        objective: 'before',
+        reviewAt: '9999-12-31T23:30:00-01:00',
+      },
+      { replace: false },
+    )
+    const storedReviewAt = '+010000-01-01T00:30:00.000Z'
+    assert.equal(added.goal.reviewAt, storedReviewAt)
+
+    const updated = await updateGoal(fixture.dataDir, 'year-boundary', {
+      objective: 'updated through patch',
+    })
+    assert.equal(updated.goal.objective, 'updated through patch')
+    assert.equal(updated.goal.reviewAt, storedReviewAt)
+
+    const upserted = await setGoal(
+      fixture.dataDir,
+      { key: 'year-boundary', objective: 'updated through upsert' },
+      { replace: true },
+    )
+    assert.equal(upserted.goal.objective, 'updated through upsert')
+    assert.equal(upserted.goal.reviewAt, storedReviewAt)
+    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.reviewAt, storedReviewAt)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -645,7 +681,6 @@ test('loop store: version 1 の state.json は読み取り時に v2 へ migratio
 
     const beforeMs = Date.now()
     const migrated = await readLoopState(fixture.dataDir)
-    const afterMs = Date.now()
 
     assert.equal(migrated.version, LOOP_STATE_VERSION)
     // settings は v1 の値を写して新项目は既定。notifyNoop は notifyDecisions の noop 1 本に寄せる
@@ -885,9 +920,12 @@ test('loop store: goal key / objective / scope / constraint の検証', async ()
       constraints: ['merge は人間の承認後だけ', 'merge は人間の承認後だけ'],
     })
     assert.equal(created.goal.key, 'araya-quality')
-    // trim して重複を除いた entry を goal に保存する（github: でない scope は観測対象にならない）
-    assert.deepEqual(created.goal.scope, ['github:koh110/araya', 'local:notes'])
-    assert.deepEqual(created.goal.constraints, ['merge は人間の承認後だけ'])
+    // scope / constraint の文字列はtrim・重複除去せず保持する
+    assert.deepEqual(created.goal.scope, [' github:koh110/araya ', 'github:koh110/araya', 'local:notes'])
+    assert.deepEqual(created.goal.constraints, [
+      'merge は人間の承認後だけ',
+      'merge は人間の承認後だけ',
+    ])
     assert.equal(created.goal.objective, '更新後の objective')
 
     const invalidGoals: LoopGoalInput[] = [
@@ -903,8 +941,10 @@ test('loop store: goal key / objective / scope / constraint の検証', async ()
         scope: Array.from({ length: 13 }, (unused, index) => `github:a${index}/b`),
       },
       { key: 'ok-key', objective: 'o', scope: ['x'.repeat(201)] },
+      { key: 'ok-key', objective: 'o', scope: ['\n'] },
       { key: 'ok-key', objective: 'o', constraints: Array.from({ length: 13 }, () => 'c') },
       { key: 'ok-key', objective: 'o', constraints: ['c'.repeat(301)] },
+      { key: 'ok-key', objective: 'o', constraints: ['\n'] },
     ]
 
     for (const input of invalidGoals) {

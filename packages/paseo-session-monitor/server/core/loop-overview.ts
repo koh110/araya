@@ -25,12 +25,49 @@ function truncateText(value: unknown): string {
   return collapsed.length > MAX_TEXT ? `${collapsed.slice(0, MAX_TEXT - 1)}…` : collapsed;
 }
 
-export function loopOverview(statePath: string, now = Date.now()): LoopOverview {
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const result: string[] = [];
+  for (const entry of value as unknown[]) {
+    if (typeof entry === "string") {
+      result.push(entry);
+    }
+  }
+  return result;
+}
+
+function nullableString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function goalSummary(goal: Record<string, unknown>): LoopGoalSummary {
+  return {
+    key: truncateText(goal.key),
+    status: truncateText(goal.status),
+    objective: typeof goal.objective === "string" ? goal.objective : "",
+    scope: stringList(goal.scope),
+    constraints: stringList(goal.constraints),
+    createdAt: nullableString(goal.createdAt),
+    updatedAt: nullableString(goal.updatedAt),
+    reviewAt: nullableString(goal.reviewAt),
+    lastPatrolAt: nullableString(goal.lastPatrolAt),
+  };
+}
+
+export function loopOverview(
+  statePath: string,
+  now = Date.now(),
+  goalEditingEnabled = true,
+): LoopOverview {
   const emptyWarnings: string[] = [];
   if (!existsSync(statePath)) {
     return {
       statePath,
       available: false,
+      goalEditingEnabled,
       settings: { enabled: null, mode: null, tickMinutes: null, maxRunsPerDay: null },
       loop: { consecutiveFailures: null, failureCooldownUntil: null, observationCount: 0 },
       goals: [],
@@ -48,6 +85,7 @@ export function loopOverview(statePath: string, now = Date.now()): LoopOverview 
     return {
       statePath,
       available: false,
+      goalEditingEnabled,
       settings: { enabled: null, mode: null, tickMinutes: null, maxRunsPerDay: null },
       loop: { consecutiveFailures: null, failureCooldownUntil: null, observationCount: 0 },
       goals: [],
@@ -64,38 +102,86 @@ export function loopOverview(statePath: string, now = Date.now()): LoopOverview 
   const proposals = Array.isArray(raw.proposals) ? (raw.proposals as Array<Record<string, unknown>>) : [];
   const runs = Array.isArray(raw.runs) ? (raw.runs as Array<Record<string, unknown>>) : [];
   const injects = Array.isArray(raw.injectRequests) ? (raw.injectRequests as Array<Record<string, unknown>>) : [];
+  const goalsByKey = new Map(goals.map((goal) => [String(goal.key ?? ""), goal]));
+  const proposalsByKey = new Map(proposals.map((proposal) => [String(proposal.key ?? ""), proposal]));
 
   // proposal の status 語彙は open / resolved / expired（araya 側 LOOP_PROPOSAL_STATUSES）。
   // 「承認待ち」は open。"pending" は inject の語彙で proposal には存在しない
-  const pendingProposals = proposals
+  const pendingProposals: LoopProposalSummary[] = proposals
     .filter((proposal) => proposal.status === "open")
-    .map((proposal) => ({
-      key: String(proposal.key ?? ""),
-      decision: String(proposal.decision ?? ""),
-      goalKeys: Array.isArray(proposal.goalKeys) ? proposal.goalKeys.map(String) : [],
-      status: String(proposal.status ?? ""),
-      createdAt: typeof proposal.createdAt === "string" ? proposal.createdAt : null,
-      expiresAt: typeof proposal.expiresAt === "string" ? proposal.expiresAt : null,
-    }));
+    .map((proposal) => {
+      const goalKeys = stringList(proposal.goalKeys);
+      const goals = [...new Set(goalKeys)].flatMap((key) => {
+        const goal = goalsByKey.get(key);
+        return goal === undefined ? [] : [goalSummary(goal)];
+      });
+      return {
+        key: String(proposal.key ?? ""),
+        decision: String(proposal.decision ?? ""),
+        reason: typeof proposal.reason === "string" ? proposal.reason : "",
+        goalKeys,
+        goals,
+        status: String(proposal.status ?? ""),
+        createdAt: nullableString(proposal.createdAt),
+        updatedAt: nullableString(proposal.updatedAt),
+        lastReminderAt: nullableString(proposal.lastReminderAt),
+        reminders: typeof proposal.reminders === "number" ? proposal.reminders : null,
+        expiresAt: nullableString(proposal.expiresAt),
+        evidenceOccurrenceKeys: stringList(proposal.evidenceOccurrenceKeys),
+      };
+    });
 
   const lastRunAt = runs.length > 0 ? runs[runs.length - 1]?.updatedAt : null;
   const lastRun = runs.length > 0 ? runs[runs.length - 1] : undefined;
 
   // inject の status 語彙は pending / injected / failed（araya 側 LOOP_INJECT_STATUSES）。
   // 未解決 = まだ main 会話へ届いていない（pending か failed）。"resolved" は proposal の語彙
-  const injectSummaries = injects
+  const injectSummaries: LoopInjectSummary[] = injects
     .filter((inject) => inject.status === "pending" || inject.status === "failed")
     .slice(-10)
-    .map((inject) => ({
-      key: String(inject.key ?? ""),
-      status: String(inject.status ?? ""),
-      decision: String(inject.decision ?? ""),
-      injectedAt: typeof inject.injectedAt === "string" ? inject.injectedAt : null,
-    }));
+    .map((inject) => {
+      const proposalKey = nullableString(inject.proposalKey);
+      const patrolGoalKey = nullableString(inject.patrolGoalKey);
+      const proposal = proposalKey ? proposalsByKey.get(proposalKey) : undefined;
+      const patrolGoal = patrolGoalKey ? goalsByKey.get(patrolGoalKey) : undefined;
+      const goalKeys = stringList(inject.goalKeys);
+      const relatedGoalKeys = new Set(goalKeys);
+      if (patrolGoalKey !== null) {
+        relatedGoalKeys.add(patrolGoalKey);
+      }
+      const relatedGoals = [...relatedGoalKeys].flatMap((key) => {
+        const goal = goalsByKey.get(key);
+        return goal === undefined ? [] : [goalSummary(goal)];
+      });
+      return {
+        key: String(inject.key ?? ""),
+        status: String(inject.status ?? ""),
+        decision: String(inject.decision ?? ""),
+        injectedAt: nullableString(inject.injectedAt),
+        proposalKey,
+        patrolGoalKey,
+        goalKeys,
+        authorizedBy: nullableString(inject.authorizedBy),
+        authorizedAt: nullableString(inject.authorizedAt),
+        requestId: nullableString(inject.requestId),
+        createdAt: nullableString(inject.createdAt),
+        updatedAt: nullableString(inject.updatedAt),
+        attempts: typeof inject.attempts === "number" ? inject.attempts : null,
+        lastError: nullableString(inject.lastError),
+        deliveredEvidenceKey: nullableString(inject.deliveredEvidenceKey),
+        proposalReason: proposal && typeof proposal.reason === "string" ? proposal.reason : null,
+        proposalEvidenceOccurrenceKeys: proposal
+          ? stringList(proposal.evidenceOccurrenceKeys)
+          : [],
+        goals: relatedGoals,
+        patrolGoal: patrolGoal ? goalSummary(patrolGoal) : null,
+      };
+    });
 
   return {
     statePath,
     available: true,
+    goalEditingEnabled,
     settings: {
       enabled: typeof settings.enabled === "boolean" ? settings.enabled : null,
       mode: typeof settings.mode === "string" ? settings.mode : null,
@@ -110,12 +196,7 @@ export function loopOverview(statePath: string, now = Date.now()): LoopOverview 
           : null,
       observationCount: Array.isArray(loop.observations) ? loop.observations.length : 0,
     },
-    goals: goals.map((goal) => ({
-      key: truncateText(goal.key),
-      status: truncateText(goal.status),
-      objective: truncateText(goal.objective),
-      updatedAt: typeof goal.updatedAt === "string" ? goal.updatedAt : null,
-    })),
+    goals: goals.map((goal) => goalSummary(goal)),
     pendingProposals,
     recentRuns: {
       count: runs.length,

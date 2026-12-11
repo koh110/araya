@@ -14,7 +14,6 @@ import path from 'node:path'
 import {
   collectSecretValues,
   createRedactor,
-  type Redactor,
 } from '../infrastructure/redaction.ts'
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
@@ -29,9 +28,7 @@ import {
 } from './chat.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
-import type { AppHost, AppHostStart } from '../app/host.ts'
 import type {
-  CorePorts,
   PreparedProcess,
   ProcessContext,
   ProcessRuntime,
@@ -443,6 +440,7 @@ export function createDiscordPlugin(
               options: input.options,
             },
             input.conversationId,
+            { propagateErrors: true },
           )
         },
         submit: (input, onAccepted, onCompleted) => {

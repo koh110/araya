@@ -38,8 +38,10 @@ import {
   resetSchedule,
   setGoal,
   setGoalStatus,
+  updateGoal,
   updateSettings,
   loopStateFilePath,
+  type LoopGoalUpdatePatch,
   type LoopGoalPurge,
 } from '../loop/store.ts'
 
@@ -119,6 +121,30 @@ function listOf(value: string | undefined) {
     })
 }
 
+function goalListOf(value: string | undefined) {
+  if (value === undefined) {
+    return undefined
+  }
+
+  const trimmed = value.trim()
+  if (!trimmed.startsWith("[")) {
+    return listOf(value)
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed) as unknown
+  } catch {
+    throw new Error("loop_invalid_argument: goal の scope / constraint JSON は文字列配列にしてください")
+  }
+
+  if (!Array.isArray(parsed) || parsed.some((entry: unknown) => typeof entry !== "string")) {
+    throw new Error("loop_invalid_argument: goal の scope / constraint JSON は文字列配列にしてください")
+  }
+
+  return parsed as string[]
+}
+
 function decisionsOf(value: string | undefined) {
   const entries = listOf(value)
 
@@ -151,6 +177,53 @@ function integerOf(name: string, value: string | undefined) {
   }
 
   return parsed
+}
+
+const MAX_LOOP_GOAL_OPTION_BYTES = 16 * 1024
+const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64
+const MAX_LOOP_GOAL_FRAME_BYTES = 32 * 1024
+const SAMPLE_LOOP_REQUEST_ID = '00000000-0000-0000-0000-000000000000'
+
+function assertGoalUpdateTransportLimits(key: string, patch: LoopGoalUpdatePatch) {
+  const options: Record<string, string> = { key }
+  if (patch.objective !== undefined) {
+    options.objective = patch.objective
+  }
+  if (patch.scope !== undefined) {
+    options.scope = JSON.stringify(patch.scope)
+  }
+  if (patch.constraints !== undefined) {
+    options.constraint = JSON.stringify(patch.constraints)
+  }
+  if (patch.reviewAt !== undefined) {
+    options['review-at'] = patch.reviewAt ?? 'none'
+  }
+
+  for (const [name, value] of Object.entries(options)) {
+    const optionBytes = Buffer.byteLength(value, 'utf8')
+    if (name === 'review-at' && optionBytes > MAX_LOOP_REVIEW_AT_INPUT_BYTES) {
+      throw new Error(
+        'loop_invalid_argument: --review-at は前後の空白を含めて UTF-8 の64 byte以内にしてください',
+      )
+    }
+    if (optionBytes > MAX_LOOP_GOAL_OPTION_BYTES) {
+      throw new Error(`loop_invalid_argument: --${name} は UTF-8 の16 KiB以内にしてください`)
+    }
+  }
+
+  const frame = `${JSON.stringify({
+    version: 1,
+    id: SAMPLE_LOOP_REQUEST_ID,
+    op: 'control.execute',
+    requestId: SAMPLE_LOOP_REQUEST_ID,
+    commandName: 'loop',
+    subcommandGroup: 'goal',
+    subcommand: 'update',
+    options,
+  })}\n`
+  if (Buffer.byteLength(frame, 'utf8') > MAX_LOOP_GOAL_FRAME_BYTES) {
+    throw new Error('loop_invalid_argument: goal update の要求全体は32 KiB以内にしてください')
+  }
 }
 
 function goalLine(goal: LoopGoal) {
@@ -500,44 +573,63 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         throw new Error('loop_invalid_argument: --key が必要です')
       }
 
-      const objective = options.objective ?? positionals[2]
-
-      if (objective === undefined || objective.trim() === '') {
-        throw new Error('loop_invalid_argument: --objective が必要です')
+      const requestedObjective = options.objective ?? positionals[2]
+      if (requestedObjective !== undefined && requestedObjective.trim() === '') {
+        throw new Error('loop_invalid_argument: --objective は空にできません')
       }
 
-      const state = await readLoopState(dataDir)
-      const exists = state.goals.some((goal) => {
-        return goal.key === key
-      })
+      if (subcommand === 'add') {
+        const state = await readLoopState(dataDir)
+        const exists = state.goals.some((goal) => {
+          return goal.key === key
+        })
+        if (exists) {
+          throw new Error(
+            `loop_goal_exists: goal key ${key} は既にあります（update を使ってください）`,
+          )
+        }
+        if (requestedObjective === undefined) {
+          throw new Error('loop_invalid_argument: --objective が必要です')
+        }
 
-      if (subcommand === 'add' && exists) {
-        throw new Error(
-          `loop_goal_exists: goal key ${key} は既にあります（update を使ってください）`,
+        const result = await setGoal(
+          dataDir,
+          {
+            key,
+            objective: requestedObjective,
+            scope: goalListOf(options.scope) ?? [],
+            constraints: goalListOf(options.constraint) ?? [],
+            reviewAt: options['review-at'],
+          },
+          { replace: false },
         )
+        deps.stdout(`追加しました:\n${goalLine(result.goal)}`)
+
+        return
       }
 
-      if (subcommand === 'update' && !exists) {
-        throw new Error(`loop_goal_not_found: goal key ${key} がありません（add を使ってください）`)
+      if (
+        requestedObjective === undefined &&
+        options.scope === undefined &&
+        options.constraint === undefined &&
+        options['review-at'] === undefined
+      ) {
+        throw new Error('loop_invalid_argument: goal update では変更する項目を指定してください')
       }
+      const patch: LoopGoalUpdatePatch = {
+        ...(requestedObjective !== undefined ? { objective: requestedObjective } : {}),
+        ...(options.scope !== undefined ? { scope: goalListOf(options.scope) ?? [] } : {}),
+        ...(options.constraint !== undefined
+          ? { constraints: goalListOf(options.constraint) ?? [] }
+          : {}),
+        ...(options['review-at'] !== undefined
+          ? { reviewAt: options['review-at'] }
+          : {}),
+      }
+      assertGoalUpdateTransportLimits(key, patch)
+      const result = await updateGoal(dataDir, key, patch)
 
-      const existingGoal = state.goals.find((goal) => {
-        return goal.key === key
-      })
-      const scope = listOf(options.scope) ?? existingGoal?.scope
-      const constraints = listOf(options.constraint) ?? existingGoal?.constraints
-      // --review-at を渡さない限り現在の期限を保つ（goal 編集で review 期限を伸ばさない）。
-      // 新しい goal で未指定なら store の settings.goalReviewDays 既定に委ねる（ここで 'none' を強いない）
-      const reviewAt =
-        options['review-at'] ??
-        (existingGoal !== undefined ? (existingGoal.reviewAt ?? 'none') : undefined)
-      const result = await setGoal(
-        dataDir,
-        { key, objective, scope, constraints, reviewAt },
-        { replace: true },
-      )
-
-      deps.stdout(`${subcommand === 'add' ? '追加' : '更新'}しました:\n${goalLine(result.goal)}`)
+      deps.stdout(`更新しました:\n${goalLine(result.goal)}`)
 
       return
     }

@@ -24,7 +24,6 @@ import {
 } from './prompt.ts'
 import {
   EMPTY_CONVERSATION_READS,
-  LOOP_DECISIONS,
   INJECTABLE_DECISIONS,
   MAX_INJECT_ATTEMPTS,
   MAX_INJECT_ERROR_CHARS,
@@ -56,12 +55,12 @@ import {
   utcHour,
   type LoopDecision,
   type LoopGoal,
-  type LoopInjectRequest,
   type LoopObservationSnapshot,
   type LoopProposal,
   type LoopRun,
   type LoopSettings,
   type LoopState,
+
 } from './model.ts'
 import {
   enqueueGoalPatrolInject,

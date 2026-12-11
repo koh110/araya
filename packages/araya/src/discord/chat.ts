@@ -493,6 +493,11 @@ export type DiscordControlRunResult = {
   card?: ControlCardPayload
 }
 
+export type DiscordControlRunOptions = {
+  // Bridge RPC caller が失敗を ok:false として返せるよう、command 内部の失敗を再送出する。
+  propagateErrors?: boolean
+}
+
 export type DiscordChatHandler = {
   handle(message: DiscordChatMessage, reply: DiscordChatReply): Promise<void>
   // slash command（/araya ... / /loop ...）を queue の外で処理する。会話の実行中でも効く
@@ -501,6 +506,7 @@ export type DiscordChatHandler = {
   runControl(
     request: DiscordCommandRequest,
     expectedConversationId?: number,
+    options?: DiscordControlRunOptions,
   ): Promise<DiscordControlRunResult>
   inject(injection: DiscordChatInjection, reply: DiscordChatReply): Promise<string>
   submitExternal(
@@ -721,6 +727,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       card?: ControlCardPayload,
     ) => Promise<void>,
     expectedConversationId?: number,
+    options?: DiscordControlRunOptions,
   ) {
     const cancelledCount = { value: 0 }
     const session = deps.session
@@ -748,6 +755,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       queuedCount: queued.length + [...queuedExternal].filter((item) => !item.cancelled).length,
       sessionAvailable: deps.session !== null,
       progress: description?.progress ?? null,
+      propagateErrors: options?.propagateErrors,
       send,
       cancelQueued: () => {
         let cancelled = 0
@@ -896,6 +904,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     runControl: async (
       request: DiscordCommandRequest,
       expectedConversationId?: number,
+      options?: DiscordControlRunOptions,
     ): Promise<DiscordControlRunResult> => {
       const chunks: string[] = []
       let card: ControlCardPayload | undefined
@@ -909,11 +918,16 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
           }
         },
         expectedConversationId,
+        options,
       ).catch((error: unknown) => {
         if (error instanceof Error && error.message === 'conversation_identity_changed') {
           throw error
         }
         deps.log({ type: 'discord_control_failed', message: errorName(error) })
+        if (options?.propagateErrors) {
+          const message = error instanceof Error ? deps.redactor.redact(error.message) : 'control command failed'
+          throw new Error(message)
+        }
 
         return chunks.push(
           'command を処理できませんでした。araya --help か /araya help で一覧を見られます。',

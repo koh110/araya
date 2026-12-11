@@ -58,6 +58,8 @@ export type DiscordControlContext = {
   queuedCount: number
   sessionAvailable: boolean
   progress?: ProgressSnapshot | null
+  // Bridge RPC では command の失敗を reply text に変換せず呼び出し元へ返す
+  propagateErrors?: boolean
   // 応答は chat handler 側で redaction して送る。Discord edge は embeds を 1 message、bridge edge は content を text として使う
   send: DiscordControlSend
   // 受付済みで未開始の message を無効化し、件数を返す
@@ -748,6 +750,9 @@ export function createDiscordControlCommands(
     try {
       args = loopArgumentsOf(request)
     } catch (error) {
+      if (context.propagateErrors) {
+        throw error
+      }
       deps.log({
         type: 'discord_control_failed',
         command: label,
@@ -770,6 +775,9 @@ export function createDiscordControlCommands(
     try {
       output = await runLoop(args)
     } catch (error) {
+      if (context.propagateErrors) {
+        throw error
+      }
       deps.log({
         type: 'discord_control_failed',
         command: label,

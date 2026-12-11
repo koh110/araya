@@ -46,16 +46,27 @@ export const loopGoalSummarySchema = z.object({
   key: z.string(),
   status: z.string(),
   objective: z.string(),
+  scope: z.array(z.string()),
+  constraints: z.array(z.string()),
+  createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
+  reviewAt: z.string().nullable(),
+  lastPatrolAt: z.string().nullable(),
 });
 
 export const loopProposalSummarySchema = z.object({
   key: z.string(),
   decision: z.string(),
+  reason: z.string(),
   goalKeys: z.array(z.string()),
+  goals: z.array(loopGoalSummarySchema),
   status: z.string(),
   createdAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  lastReminderAt: z.string().nullable(),
+  reminders: z.number().int().nullable(),
   expiresAt: z.string().nullable(),
+  evidenceOccurrenceKeys: z.array(z.string()),
 });
 
 export const loopInjectSummarySchema = z.object({
@@ -63,6 +74,21 @@ export const loopInjectSummarySchema = z.object({
   status: z.string(),
   decision: z.string(),
   injectedAt: z.string().nullable(),
+  proposalKey: z.string().nullable(),
+  patrolGoalKey: z.string().nullable(),
+  goalKeys: z.array(z.string()),
+  authorizedBy: z.string().nullable(),
+  authorizedAt: z.string().nullable(),
+  requestId: z.string().nullable(),
+  createdAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  attempts: z.number().int().nullable(),
+  lastError: z.string().nullable(),
+  deliveredEvidenceKey: z.string().nullable(),
+  proposalReason: z.string().nullable(),
+  proposalEvidenceOccurrenceKeys: z.array(z.string()),
+  goals: z.array(loopGoalSummarySchema),
+  patrolGoal: loopGoalSummarySchema.nullable(),
 });
 
 export const listSessionsRpc = defineRpc({
@@ -94,6 +120,7 @@ export const loopOverviewRpc = defineRpc({
     overview: z.object({
       statePath: z.string(),
       available: z.boolean(),
+      goalEditingEnabled: z.boolean(),
       settings: z.object({
         enabled: z.boolean().nullable(),
         mode: z.string().nullable(),
@@ -117,6 +144,273 @@ export const loopOverviewRpc = defineRpc({
   }),
 });
 
+const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64;
+
+const loopGoalUpdateInputSchema = z.object({
+  key: z.string().min(1).max(64),
+  objective: z.string().min(1).max(1_500).refine((value) => value.trim() !== "").optional(),
+  scope: z.array(z.string().min(1).max(200).refine((value) => value.trim() !== "")).max(12).optional(),
+  constraints: z.array(z.string().min(1).max(300).refine((value) => value.trim() !== "")).max(12).optional(),
+  reviewAt: z
+    .string()
+    .refine((value) => new TextEncoder().encode(value).byteLength <= MAX_LOOP_REVIEW_AT_INPUT_BYTES)
+    .refine((value) => {
+      const trimmed = value.trim();
+      return (
+        trimmed === "" ||
+        trimmed.toLowerCase() === "none" ||
+        isLoopReviewAt(trimmed)
+      );
+    })
+    .nullable()
+    .optional(),
+}).refine((value) => Object.keys(value).some((key) => key !== "key"), {
+  message: "変更するGoal項目がありません。",
+}).refine(isLoopGoalUpdateWithinTransportLimits, {
+  message: "Loop goal の更新内容が Araya Bridge の上限を超えています。",
+});
+
+const MAX_LOOP_GOAL_OPTION_BYTES = 16 * 1024;
+const MAX_LOOP_GOAL_FRAME_BYTES = 32 * 1024;
+const SAMPLE_REQUEST_ID = "00000000-0000-0000-0000-000000000000";
+
+type LoopGoalUpdateTransportInput = {
+  key: string;
+  objective?: string;
+  scope?: string[];
+  constraints?: string[];
+  reviewAt?: string | null;
+};
+
+function loopGoalUpdateTransportError(
+  value: LoopGoalUpdateTransportInput,
+): { field: keyof LoopGoalEditorFields; message: string } | null {
+  const options: Record<string, string> = { key: value.key };
+  if (value.objective !== undefined) {
+    options.objective = value.objective;
+  }
+  if (value.scope !== undefined) {
+    options.scope = JSON.stringify(value.scope);
+  }
+  if (value.constraints !== undefined) {
+    options.constraint = JSON.stringify(value.constraints);
+  }
+  if (value.reviewAt !== undefined) {
+    options["review-at"] = value.reviewAt ?? "none";
+  }
+  for (const [name, option] of Object.entries(options)) {
+    const optionBytes = new TextEncoder().encode(option).byteLength;
+    if (name === "review-at" && optionBytes > MAX_LOOP_REVIEW_AT_INPUT_BYTES) {
+      return {
+        field: "reviewAt",
+        message: "レビュー期限は前後の空白を含めてUTF-8の64 byte以内で入力してください。",
+      };
+    }
+    if (optionBytes > MAX_LOOP_GOAL_OPTION_BYTES) {
+      const field = name === "scope" ? "scope" : name === "constraint" ? "constraints" : "objective";
+      return {
+        field,
+        message: `${field} の JSON は Araya Bridge の16 KiB上限を超えています。`,
+      };
+    }
+  }
+  const frame = `${JSON.stringify({
+    version: 1,
+    id: SAMPLE_REQUEST_ID,
+    op: "control.execute",
+    requestId: SAMPLE_REQUEST_ID,
+    commandName: "loop",
+    subcommandGroup: "goal",
+    subcommand: "update",
+    requiredCapability: "loop.goal.update.receipt.v1",
+    options,
+  })}\n`;
+  if (new TextEncoder().encode(frame).byteLength > MAX_LOOP_GOAL_FRAME_BYTES) {
+    return {
+      field: "constraints",
+      message: "Loop goal の更新内容が Araya Bridge の32 KiB上限を超えています。",
+    };
+  }
+  return null;
+}
+
+function isLoopGoalUpdateWithinTransportLimits(value: LoopGoalUpdateTransportInput): boolean {
+  return loopGoalUpdateTransportError(value) === null;
+}
+
+export const loopGoalUpdateRpc = defineRpc({
+  name: "session-monitor.update-loop-goal",
+  input: loopGoalUpdateInputSchema,
+  output: z.object({ updated: z.literal(true) }),
+});
+
+export type LoopGoalEditorFields = {
+  objective: string;
+  scope: string;
+  constraints: string;
+  reviewAt: string;
+};
+
+export type LoopGoalEditorResult =
+  | { success: true; input: LoopGoalUpdateInput }
+  | { success: false; field: keyof LoopGoalEditorFields; message: string };
+
+export function parseLoopGoalEditorInput(
+  key: string,
+  fields: Partial<LoopGoalEditorFields>,
+): LoopGoalEditorResult {
+  const input: Record<string, unknown> = { key };
+  for (const entry of [
+    { field: "scope", value: fields.scope, maxChars: 200 },
+    { field: "constraints", value: fields.constraints, maxChars: 300 },
+  ] as const) {
+    if (entry.value === undefined) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(entry.value) as unknown;
+    } catch {
+      return {
+        success: false,
+        field: entry.field,
+        message: `${entry.field} は文字列のJSON配列で入力してください。`,
+      };
+    }
+
+    if (!Array.isArray(parsed) || !parsed.every((value: unknown): value is string => typeof value === "string")) {
+      return {
+        success: false,
+        field: entry.field,
+        message: `${entry.field} は文字列のJSON配列で入力してください。`,
+      };
+    }
+
+    if (parsed.some((value) => value.trim() === "")) {
+      return {
+        success: false,
+        field: entry.field,
+        message: `${entry.field} は空白だけの値を含めず、最大12件で入力してください。`,
+      };
+    }
+    if (parsed.length > 12 || parsed.some((value) => value.length > entry.maxChars)) {
+      return {
+        success: false,
+        field: entry.field,
+        message: `${entry.field} は最大12件、各${entry.maxChars}文字以内で入力してください。`,
+      };
+    }
+    input[entry.field] = parsed;
+  }
+
+  if (fields.objective !== undefined) {
+    if (fields.objective.trim() === "" || fields.objective.length > 1_500) {
+      return {
+        success: false,
+        field: "objective",
+        message: "objective は1〜1,500文字で入力してください。",
+      };
+    }
+    input.objective = fields.objective;
+  }
+
+  if (fields.reviewAt !== undefined) {
+    if (
+      new TextEncoder().encode(fields.reviewAt).byteLength > MAX_LOOP_REVIEW_AT_INPUT_BYTES
+    ) {
+      return {
+        success: false,
+        field: "reviewAt",
+        message: "レビュー期限は前後の空白を含めてUTF-8の64 byte以内で入力してください。",
+      };
+    }
+    const reviewAt = fields.reviewAt.trim();
+    if (reviewAt !== "" && reviewAt.toLowerCase() !== "none" && !isLoopReviewAt(reviewAt)) {
+      return {
+        success: false,
+        field: "reviewAt",
+        message: "レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。",
+      };
+    }
+    input.reviewAt = reviewAt === "" || reviewAt.toLowerCase() === "none" ? null : reviewAt;
+  }
+
+  if (Object.keys(input).length === 1) {
+    return {
+      success: false,
+      field: "objective",
+      message: "変更する項目を入力してください。",
+    };
+  }
+
+  const transportError = loopGoalUpdateTransportError({
+    key,
+    ...(typeof input.objective === "string" ? { objective: input.objective } : {}),
+    ...(Array.isArray(input.scope) ? { scope: input.scope as string[] } : {}),
+    ...(Array.isArray(input.constraints) ? { constraints: input.constraints as string[] } : {}),
+    ...(typeof input.reviewAt === "string" || input.reviewAt === null
+      ? { reviewAt: input.reviewAt }
+      : {}),
+  });
+  if (transportError !== null) {
+    return { success: false, ...transportError };
+  }
+
+  const parsedInput = loopGoalUpdateInputSchema.safeParse(input);
+  if (parsedInput.success) {
+    return { success: true, input: parsedInput.data };
+  }
+
+  const issue = parsedInput.error.issues[0];
+  switch (issue?.path[0]) {
+    case "scope":
+      return {
+        success: false,
+        field: "scope",
+        message: "scope は最大12件、各200文字以内で入力してください。",
+      };
+    case "constraints":
+      return {
+        success: false,
+        field: "constraints",
+        message: "constraints は最大12件、各300文字以内で入力してください。",
+      };
+    case "reviewAt":
+      return {
+        success: false,
+        field: "reviewAt",
+        message: "レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。",
+      };
+    case "objective":
+      return {
+        success: false,
+        field: "objective",
+        message: "objective は1〜1,500文字で入力してください。",
+      };
+    default:
+      return {
+        success: false,
+        field: "objective",
+        message: "目標データが不正です。ダイアログを閉じて再読み込みしてください。",
+      };
+  }
+}
+
+function isLoopReviewAt(value: string): boolean {
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
+    return isValidCalendarDate(value);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value)) {
+    return false;
+  }
+  return isValidCalendarDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value));
+}
+
+function isValidCalendarDate(value: string): boolean {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 export type SessionStateType = SessionState;
 export type SessionSummaryType = SessionSummary;
 export type TailEntryType = TailEntry;
@@ -125,3 +419,4 @@ export type LoopOverviewType = LoopOverview;
 export type LoopGoalSummaryType = LoopGoalSummary;
 export type LoopProposalSummaryType = LoopProposalSummary;
 export type LoopInjectSummaryType = LoopInjectSummary;
+export type LoopGoalUpdateInput = z.infer<typeof loopGoalUpdateInputSchema>;

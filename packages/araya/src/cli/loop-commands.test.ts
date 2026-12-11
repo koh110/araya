@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -170,6 +171,389 @@ test('loop cli: 引数の解析（positional と --key value、新しい flag）
   assert.throws(() => {
     return parseLoopArguments(['goal', 'add', '--objective', '--key', 'araya-quality'])
   }, /loop_invalid_argument/)
+})
+
+test('loop cli: goal update は JSON 配列で comma・引用符・改行を含む constraint を保持する', async () => {
+  const fixture = await makeLoopCliFixture()
+  const scope = ['github:koh110/araya']
+  const constraints = ['comma, separator', '引用符 " と backslash \\ と改行\nも保持']
+
+  try {
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'araya-quality',
+      '--objective',
+      '長文 objective',
+      '--scope',
+      JSON.stringify(scope),
+      '--constraint',
+      JSON.stringify(constraints),
+      '--review-at',
+      'none',
+    ])
+
+    assert.equal(added.ok, true, added.message)
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(state.goals[0]?.scope, scope)
+    assert.deepEqual(state.goals[0]?.constraints, constraints)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: goal update は部分更新を保ち、JSON 配列を trim せず検証する', async () => {
+  const fixture = await makeLoopCliFixture()
+  const originalScope = ['original scope']
+  const originalConstraints = ['original constraint']
+  const scope = ['comma, inside', '  edge whitespace  ', 'line one\nline two']
+  const constraints = ['leading\nand trailing\n']
+
+  try {
+    const added = await fixture.run([
+      'goal', 'add', '--key', 'partial-update', '--objective', 'original objective',
+      '--scope', JSON.stringify(originalScope), '--constraint', JSON.stringify(originalConstraints),
+      '--review-at', '2026-12-31',
+    ])
+    assert.equal(added.ok, true, added.message)
+
+    const scopeUpdate = await fixture.run([
+      'goal', 'update', '--key', 'partial-update', '--scope', ` [ ${JSON.stringify(scope[0])}, ${JSON.stringify(scope[1])}, ${JSON.stringify(scope[2])} ] `,
+    ])
+    assert.equal(scopeUpdate.ok, true, scopeUpdate.message)
+    let state = await readLoopState(fixture.dataDir)
+    assert.equal(state.goals[0]?.objective, 'original objective')
+    assert.deepEqual(state.goals[0]?.scope, scope)
+    assert.deepEqual(state.goals[0]?.constraints, originalConstraints)
+    assert.equal(state.goals[0]?.reviewAt, '2026-12-31T00:00:00.000Z')
+
+    const constraintUpdate = await fixture.run([
+      'goal', 'update', '--key', 'partial-update', '--constraint', JSON.stringify(constraints),
+    ])
+    assert.equal(constraintUpdate.ok, true, constraintUpdate.message)
+    state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(state.goals[0]?.constraints, constraints)
+
+    const objectiveUpdate = await fixture.run([
+      'goal', 'update', '--key', 'partial-update', '--objective', 'updated objective',
+    ])
+    assert.equal(objectiveUpdate.ok, true, objectiveUpdate.message)
+    state = await readLoopState(fixture.dataDir)
+    assert.equal(state.goals[0]?.objective, 'updated objective')
+    assert.deepEqual(state.goals[0]?.scope, scope)
+    assert.deepEqual(state.goals[0]?.constraints, constraints)
+
+    const malformed = await fixture.run([
+      'goal', 'update', '--key', 'partial-update', '--scope', '[1]',
+    ])
+    assert.equal(malformed.ok, false)
+    const malformedJson = await fixture.run([
+      'goal', 'update', '--key', 'partial-update', '--scope', '[not-json]',
+    ])
+    assert.equal(malformedJson.ok, false)
+    const whitespaceOnly = await fixture.run([
+      'goal', 'update', '--key', 'partial-update', '--constraint', '["\\n"]',
+    ])
+    assert.equal(whitespaceOnly.ok, false)
+    state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(state.goals[0]?.scope, scope)
+    assert.deepEqual(state.goals[0]?.constraints, constraints)
+
+    const clearScope = await fixture.run([
+      'goal', 'update', '--key', 'partial-update', '--scope', '[ ]',
+    ])
+    assert.equal(clearScope.ok, true, clearScope.message)
+    assert.deepEqual((await readLoopState(fixture.dataDir)).goals[0]?.scope, [])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: 同時の部分更新はstore lock内で最新Goalへmergeする', async () => {
+  const fixture = await makeLoopCliFixture()
+  const properLockfile = createRequire(import.meta.url)('proper-lockfile') as {
+    lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
+  }
+  const originalLock = properLockfile.lock
+
+  try {
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'concurrent-update',
+      '--objective',
+      'original objective',
+      '--scope',
+      JSON.stringify(['original scope']),
+      '--constraint',
+      JSON.stringify(['original constraint']),
+    ])
+    assert.equal(added.ok, true, added.message)
+
+    let arrivals = 0
+    let releaseBarrier: (() => void) | undefined
+    const bothAtLock = new Promise<void>((resolve) => {
+      releaseBarrier = resolve
+    })
+    const barrierTimeout = setTimeout(() => releaseBarrier?.(), 1_000)
+    properLockfile.lock = async (target, options) => {
+      arrivals += 1
+      if (arrivals === 2) {
+        clearTimeout(barrierTimeout)
+        releaseBarrier?.()
+      }
+      await bothAtLock
+      return await originalLock.call(properLockfile, target, options)
+    }
+
+    try {
+      const runUpdate = (args: string[]) => {
+        return runLoopCommand(args, {
+          dataDir: fixture.dataDir,
+          stdout: () => undefined,
+          nowMs: () => Date.parse(LOOP_NOW_ISO),
+        })
+      }
+      await Promise.all([
+        runUpdate([
+          'goal',
+          'update',
+          '--key',
+          'concurrent-update',
+          '--objective',
+          'updated objective',
+        ]),
+        runUpdate([
+          'goal',
+          'update',
+          '--key',
+          'concurrent-update',
+          '--constraint',
+          JSON.stringify(['concurrent constraint']),
+        ]),
+      ])
+    } finally {
+      clearTimeout(barrierTimeout)
+      properLockfile.lock = originalLock
+    }
+
+    assert.equal(arrivals, 2)
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.goals[0]?.objective, 'updated objective')
+    assert.deepEqual(state.goals[0]?.scope, ['original scope'])
+    assert.deepEqual(state.goals[0]?.constraints, ['concurrent constraint'])
+  } finally {
+    properLockfile.lock = originalLock
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: 16 KiBを超えるserialized optionは永続化前に拒否する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'oversized-option',
+      '--objective',
+      'original objective',
+    ])
+    assert.equal(added.ok, true, added.message)
+
+    const oversizedConstraints = JSON.stringify(
+      Array.from({ length: 12 }, () => '\u0001'.repeat(300)),
+    )
+    assert.ok(Buffer.byteLength(oversizedConstraints, 'utf8') > 16 * 1024)
+
+    const rejected = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'oversized-option',
+      '--constraint',
+      oversizedConstraints,
+    ])
+    assert.equal(rejected.ok, false)
+    assert.match(rejected.message, /16 KiB/u)
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(state.goals[0]?.constraints, [])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: aggregate Bridge frameが32 KiBを超えるGoal updateを拒否する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'oversized-frame',
+      '--objective',
+      'original objective',
+    ])
+    assert.equal(added.ok, true, added.message)
+
+    const serializedScope = JSON.stringify(
+      Array.from({ length: 12 }, () => '\u0001'.repeat(200)),
+    )
+    const serializedConstraints = JSON.stringify(
+      Array.from({ length: 8 }, () => '\u0001'.repeat(300)),
+    )
+    assert.ok(Buffer.byteLength(serializedScope, 'utf8') < 16 * 1024)
+    assert.ok(Buffer.byteLength(serializedConstraints, 'utf8') < 16 * 1024)
+    const frame = JSON.stringify({
+      version: 1,
+      id: '00000000-0000-0000-0000-000000000000',
+      op: 'control.execute',
+      requestId: '00000000-0000-0000-0000-000000000000',
+      commandName: 'loop',
+      subcommandGroup: 'goal',
+      subcommand: 'update',
+      options: {
+        key: 'oversized-frame',
+        scope: serializedScope,
+        constraint: serializedConstraints,
+      },
+    })
+    assert.ok(Buffer.byteLength(`${frame}\n`, 'utf8') > 32 * 1024)
+
+    const rejected = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'oversized-frame',
+      '--scope',
+      serializedScope,
+      '--constraint',
+      serializedConstraints,
+    ])
+    assert.equal(rejected.ok, false)
+    assert.match(rejected.message, /32 KiB/u)
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(state.goals[0]?.scope, [])
+    assert.deepEqual(state.goals[0]?.constraints, [])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: reviewAt rejects nonexistent calendar dates without changing the Goal', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'invalid-review-date',
+      '--objective',
+      'original objective',
+    ])
+    assert.equal(added.ok, true, added.message)
+    const before = await readLoopState(fixture.dataDir)
+    const originalReviewAt = before.goals[0]?.reviewAt
+
+    for (const reviewAt of ['2026-02-30', '2026-02-30T00:00:00Z']) {
+      const rejected = await fixture.run([
+        'goal',
+        'update',
+        '--key',
+        'invalid-review-date',
+        '--review-at',
+        reviewAt,
+      ])
+      assert.equal(rejected.ok, false)
+      assert.match(rejected.message, /loop_goal_invalid/u)
+      const state = await readLoopState(fixture.dataDir)
+      assert.equal(state.goals[0]?.reviewAt, originalReviewAt)
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: review-at raw UTF-8 length is limited before add or update', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'review-at-limit',
+      '--objective',
+      'original objective',
+    ])
+    assert.equal(added.ok, true, added.message)
+    const before = await readLoopState(fixture.dataDir)
+    const overlong = `${' '.repeat(65)}2026-12-31`
+
+    const rejectedUpdate = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'review-at-limit',
+      '--review-at',
+      overlong,
+    ])
+    assert.equal(rejectedUpdate.ok, false)
+    assert.match(rejectedUpdate.message, /64 byte/u)
+    assert.deepEqual((await readLoopState(fixture.dataDir)).goals, before.goals)
+
+    const rejectedAdd = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'overlong-review-at-add',
+      '--objective',
+      'new objective',
+      '--review-at',
+      overlong,
+    ])
+    assert.equal(rejectedAdd.ok, false)
+    assert.match(rejectedAdd.message, /64 byte/u)
+    assert.deepEqual((await readLoopState(fixture.dataDir)).goals, before.goals)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: paused goal を編集しても status を維持する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    assert.equal(
+      (await fixture.run(['goal', 'add', '--key', 'araya-quality', '--objective', '元の goal'])).ok,
+      true,
+    )
+    assert.equal((await fixture.run(['goal', 'pause', '--key', 'araya-quality'])).ok, true)
+    assert.equal(
+      (
+        await fixture.run([
+          'goal',
+          'update',
+          '--key',
+          'araya-quality',
+          '--objective',
+          '編集後の goal',
+        ])
+      ).ok,
+      true,
+    )
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.goals[0]?.objective, '編集後の goal')
+    assert.equal(state.goals[0]?.status, 'paused')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
 })
 
 test('loop cli: status / goal add / update / pause / settings set / runs が state file に効く', async () => {

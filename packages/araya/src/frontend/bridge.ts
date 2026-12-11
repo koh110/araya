@@ -14,9 +14,12 @@ import type { ProgressActivity } from '../agent/progress.ts'
 import type { LoopRun } from '../loop/model.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
-export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 16 * 1024
+export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
 export const FRONTEND_BRIDGE_MAX_CHILD_ACTIVITIES = 64
 export const FRONTEND_BRIDGE_MAX_CONTENT_BYTES = 6 * 1024
+const MAX_LOOP_GOAL_UPDATE_OPTION_BYTES = 16 * 1024
+const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64
+const LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY = 'loop.goal.update.receipt.v1'
 const SOCKET_PATH_MAX_BYTES = 100
 const SOCKET_IDLE_TIMEOUT_MS = 5_000
 const SOCKET_PROBE_TIMEOUT_MS = 500
@@ -355,6 +358,11 @@ function validateRequest(
   }
 
   if (value.op === 'control.execute') {
+    const isLoopGoalUpdate =
+      value.commandName === 'loop' &&
+      value.subcommandGroup === 'goal' &&
+      value.subcommand === 'update'
+
     if (
       Object.keys(value).some((key) => {
         return ![
@@ -366,9 +374,12 @@ function validateRequest(
           'conversationId',
           'subcommandGroup',
           'subcommand',
+          'requiredCapability',
           'options',
         ].includes(key)
       }) ||
+      (value.requiredCapability !== undefined &&
+        (!isLoopGoalUpdate || value.requiredCapability !== LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY)) ||
       typeof value.requestId !== 'string' ||
       !REQUEST_ID_PATTERN.test(value.requestId) ||
       (value.commandName !== 'araya' && value.commandName !== 'loop') ||
@@ -383,12 +394,19 @@ function validateRequest(
       !isRecord(value.options) ||
       Object.keys(value.options).length > 20 ||
       Object.entries(value.options).some(([key, option]) => {
+        const maxOptionBytes =
+          isLoopGoalUpdate && key === 'review-at'
+            ? MAX_LOOP_REVIEW_AT_INPUT_BYTES
+            : isLoopGoalUpdate && ['objective', 'scope', 'constraint'].includes(key)
+            ? MAX_LOOP_GOAL_UPDATE_OPTION_BYTES
+            : 1_000
+
         return (
           !/^[a-z][a-z0-9_-]{0,31}$/u.test(key) ||
           (typeof option !== 'string' &&
             typeof option !== 'number' &&
             typeof option !== 'boolean') ||
-          (typeof option === 'string' && Buffer.byteLength(option, 'utf8') > 1_000) ||
+          (typeof option === 'string' && Buffer.byteLength(option, 'utf8') > maxOptionBytes) ||
           (typeof option === 'number' && !Number.isFinite(option))
         )
       })
@@ -1517,15 +1535,22 @@ export function createFrontendBridge(deps: {
             subcommand: request.subcommand,
             options: request.options,
           })
+          const controlResult: Record<string, unknown> = { text: result.text }
+          if (result.card !== undefined) {
+            controlResult.card = result.card
+          }
+          if (
+            request.commandName === 'loop' &&
+            request.subcommandGroup === 'goal' &&
+            request.subcommand === 'update'
+          ) {
+            // 保存処理が成功した場合にだけ、現行 Bridge が構造化確認を付ける
+            controlResult.goalUpdatePersisted = true
+          }
           // card は追加 payload: 無いときは従来どおり { text } のみ（text 契約は不変）
           respondIfConnected(
             socket,
-            successResponse(
-              request.id,
-              result.card === undefined
-                ? { text: result.text }
-                : { text: result.text, card: result.card },
-            ),
+            successResponse(request.id, controlResult),
           )
         } catch (error) {
           // command handler の validation error（loop_invalid_argument など）は message を
