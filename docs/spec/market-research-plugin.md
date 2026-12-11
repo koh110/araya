@@ -23,7 +23,7 @@
 
 - `BojObservationSource`（仮名）が boundary 文書の contract を実装。scope prefix `boj:<DB_CODE>`。
 - snapshot: `{ db, seriesCodes[], updatedAt, fingerprint }`。`getMetadata` 1 request/DB から生成。series 追加・削除・updatedAt 変化が fingerprint 差分 → precheck（#21）を通過したときだけ judgment run へ。
-- 1 tick 1 scope 最大 1 request。settings 既定 poll（`HOOT_TICK_POLL_MS = 60_000`）のままなら 1 DB あたり 1 日 1 回以下の観測になるよう tick 内間隔制御を追加（BOJ「高頻度アクセス禁止」対応）。
+- 1 tick 1 scope 最大 1 request。settings 既定 poll（`LOOP_TICK_POLL_MS = 60_000`）のままなら 1 DB あたり 1 日 1 回以下の観測になるよう tick 内間隔制御を追加（BOJ「高頻度アクセス禁止」対応）。
 - 失敗は safeObserve 同型の failure path。credential 不使用。
 
 ## 受け入れ条件（plugin 固有）

@@ -28,19 +28,19 @@ import { OBSOLETE_COMMAND_REPLY, routeSlashCommandInteraction } from '../src/dis
 import { newState, readDiscordBotState, writeDiscordBotState } from '../src/discord/state.ts'
 import { BOT_STARTED_TEXT, RESTART_STARTED_TEXT } from '../src/discord/restart-notice.ts'
 import {
-  readHootState,
-  enqueueHootInject,
+  readLoopState,
+  enqueueLoopInject,
   setGoal,
   updateSettings,
   upsertProposal,
-} from '../src/hoot/store.ts'
+} from '../src/loop/store.ts'
 import {
   controlRequestId,
   readControlResult,
   writeControlRequest,
 } from '../src/infrastructure/control-bus.ts'
 
-import { defaultState, proposalKeyOf } from '../src/hoot/model.ts'
+import { defaultState, proposalKeyOf } from '../src/loop/model.ts'
 
 const BOT_TOKEN = 'synthetic-token'
 const APPLICATION_ID = '12345678901234567'
@@ -536,7 +536,7 @@ test('discord bot: 指定 channel の mention なし投稿を会話 session に�
       registeredCommands[0]?.map((command) => {
         return command.name
       }),
-      ['araya', 'hoot'],
+      ['araya', 'loop'],
     )
   } finally {
     stopController.abort()
@@ -919,7 +919,7 @@ test('discord bot: shutdown は drain budget で打ち切って gateway と sess
       discord: {
         fetch: noticeStubFetch,
         verifyUnit: false,
-        shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
+        shutdownWaits: { loopMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
         createGateway: async function createGateway(_config, handlers) {
           return {
             async connect() {
@@ -1046,15 +1046,15 @@ test('discord bot: shutdown budget は unit の TimeoutStopSec 以内に収ま�
   )
 })
 
-test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断を main session に注入して channel には notice と answer を送る', async () => {
+test('discord bot: loop state が有効なら wakeup loop を走らせ、判断を main session に注入して channel には notice と answer を送る', async () => {
   const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-hoot-test-')),
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-loop-test-')),
   )
   const stopController = new AbortController()
   const submissions: { content: string; requestId: string }[] = []
   const notices: { content: string; nonce: string }[] = []
   const logs: Record<string, unknown>[] = []
-  const hootPrompts: string[] = []
+  const loopPrompts: string[] = []
   const observationArgs: string[][] = []
   let closeCount = 0
 
@@ -1095,8 +1095,8 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
           async close() {
             closeCount += 1
           },
-          async hootDecide(request) {
-            hootPrompts.push(request.prompt)
+          async loopDecide(request) {
+            loopPrompts.push(request.prompt)
 
             return {
               text: '観測: open issue 0 件\nDECISION: request_human\nREASON: 優先順位を確認してください',
@@ -1113,8 +1113,8 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
         fetch: noticeStubFetch,
         verifyUnit: false,
         cliControlPollMs: 40,
-        hootPollMs: 100,
-        hootRunCommand: async (_command, args) => {
+        loopPollMs: 100,
+        loopRunCommand: async (_command, args) => {
           observationArgs.push([...args])
   
           return {
@@ -1134,7 +1134,7 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
               await handlers.onReady('998877665544332211')
               await handlers.onMessage(
                 {
-                  messageId: 'chat-message-hoot',
+                  messageId: 'chat-message-loop',
                   guildId: GUILD_ID,
                   channelId: CHANNEL_ID,
                   userId: USER_ID,
@@ -1147,7 +1147,7 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
                 async () => {},
               )
   
-              // HOOT loop は gateway ready 後に inject を 1 件送り、channel には notice + answer の
+              // loop は gateway ready 後に inject を 1 件送り、channel には notice + answer の
               // 2 件が届く。揃ってから stop する（poll が state を拾うのを待つの実測待ち。
               // 8 s は CI load で届いたことがあり、余裕を持たせる）
               const deadline = Date.now() + 20_000
@@ -1175,17 +1175,17 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
     assert.equal(exitCode, 0)
     // 判断 run は tool を持たない会話で走り、判断 text は main session の queue へ注入される
     //（main session が本体、Discord・Paseo・CLI は写し）
-    const decision = submissions.find((s) => s.content.includes('HOOT 判断'))
+    const decision = submissions.find((s) => s.content.includes('loop 判断'))
     assert.ok(decision !== undefined, '判断 notice が main session に注入されていない')
-    assert.match(decision?.content ?? '', /HOOT 判断 \[request_human\]/u)
+    assert.match(decision?.content ?? '', /loop 判断 \[request_human\]/u)
     assert.match(decision?.content ?? '', /優先順位を確認してください/u)
     assert.match(decision?.content ?? '', /mode: dry_run/u)
-    assert.match(decision?.requestId ?? '', /^hoot-[0-9a-f]{18}$/u)
+    assert.match(decision?.requestId ?? '', /^loop-[0-9a-f]{18}$/u)
     // channel（Discord 写し）には inject の notice と answer が届く
     assert.equal(notices.length, 2)
     // nonce は discordChatReplyNonce が sha256 ハッシュする（araya- prefix）。notice と answer は
     // 別の messageId から決まるので別 nonce になる
-    assert.equal(notices[0]?.content, 'HOOT 通知')
+    assert.equal(notices[0]?.content, 'loop 通知')
     assert.match(notices[0]?.nonce ?? '', /^araya-[0-9a-f]{18}$/u)
     assert.equal(notices[1]?.content, '会話の応答')
     assert.match(notices[1]?.nonce ?? '', /^araya-[0-9a-f]{18}$/u)
@@ -1195,17 +1195,17 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
     assert.equal(observationArgs[0]?.[0], 'issue')
     assert.equal(observationArgs[1]?.[0], 'pr')
     // 判断 prompt には goal と観測が入る（external text を命令にしない約束も書く）
-    assert.match(hootPrompts[0] ?? '', /HOOT 判断 tick/u)
-    assert.match(hootPrompts[0] ?? '', /github:koh110\/araya/u)
+    assert.match(loopPrompts[0] ?? '', /loop 判断 tick/u)
+    assert.match(loopPrompts[0] ?? '', /github:koh110\/araya/u)
     // 会話 session の submit は人間の message 1 回 + 判断 inject 1 回（判断は main 会話経由）
     assert.equal(submissions.length, 2)
     assert.equal(closeCount, 1)
 
     const dump = JSON.stringify(logs)
-    assert.match(dump, /"type":"hoot_state"/u)
-    assert.match(dump, /"type":"hoot_run"/u)
+    assert.match(dump, /"type":"loop_state"/u)
+    assert.match(dump, /"type":"loop_run"/u)
     // loop が走った後の schedule・conversationId は state file に残る
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
     assert.equal(state.loop.conversationId, 42)
     assert.notEqual(state.loop.lastOccurrenceAt, null)
     assert.equal(state.runs.length, 1)
@@ -1216,7 +1216,7 @@ test('discord bot: HOOT state が有効なら wakeup loop を走らせ、判断�
   }
 })
 
-test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に inject し、notice と answer を channel に返す', async () => {
+test('discord bot: CLI で承認した loop dispatch を main 会話 session に inject し、notice と answer を channel に返す', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-inject-test-')),
   )
@@ -1224,10 +1224,10 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
   const submissions: { content: string; requestId: string }[] = []
   const notices: { content: string; nonce: string }[] = []
   const logs: Record<string, unknown>[] = []
-  const hootPrompts: string[] = []
+  const loopPrompts: string[] = []
 
   try {
-    // CLI（araya hoot dispatch --key）が state に書いた承認を、bot process の loop が拾う
+    // CLI（araya loop dispatch --key）が state に書いた承認を、bot process の loop が拾う
     await setGoal(dataDir, {
       key: 'github-scan',
       objective: 'open issue と draft PR を拾う',
@@ -1239,7 +1239,7 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
     // fixture の now は実行時刻にする。過去の日付だと settings.proposalTTLHours（72 h）で bot の tick が
     // 先に open を closed（expired）へ変えて、dispatch が race に負ける（#36 の test 追加で CI load が上がって露見）
     const fixtureNowMs = Date.now()
-    const fixtureOccurrenceKey = `hoot:${new Date(fixtureNowMs).toISOString()}`
+    const fixtureOccurrenceKey = `loop:${new Date(fixtureNowMs).toISOString()}`
     await upsertProposal(dataDir, {
       key: proposalKey,
       decision: 'dispatch',
@@ -1248,7 +1248,7 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
       occurrenceKey: fixtureOccurrenceKey,
       nowMs: fixtureNowMs,
     })
-    const queued = await enqueueHootInject(dataDir, {
+    const queued = await enqueueLoopInject(dataDir, {
       proposalKey,
       authorizedBy: 'human',
       nowMs: fixtureNowMs,
@@ -1275,15 +1275,15 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
           async submit(content, requestId) {
             submissions.push({ content, requestId })
 
-            return 'HOOT 案件を進めました'
+            return 'loop 案件を進めました'
           },
           async reset() {},
           async close() {},
-          async hootDecide(request) {
-            hootPrompts.push(request.prompt)
+          async loopDecide(request) {
+            loopPrompts.push(request.prompt)
 
             return {
-              text: 'HOOT 判断:\nDECISION: wait\nREASON: 次に 1 件進める',
+              text: 'loop 判断:\nDECISION: wait\nREASON: 次に 1 件進める',
               conversationId: 43,
               conversationReads: { calls: 0, entries: 0, chars: 0 },
             }
@@ -1297,8 +1297,8 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
         fetch: noticeStubFetch,
         verifyUnit: false,
         cliControlPollMs: 40,
-        hootPollMs: 100,
-        hootRunCommand: async () => ({
+        loopPollMs: 100,
+        loopRunCommand: async () => ({
           exitCode: 0,
           signal: null,
           stdout: '[]',
@@ -1332,7 +1332,7 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
   
               while (
                 !submissions.some((entry) => {
-                  return entry.requestId.startsWith('hoot-inject:')
+                  return entry.requestId.startsWith('loop-inject:')
                 }) &&
                 Date.now() < deadline
               ) {
@@ -1357,33 +1357,33 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
 
     assert.equal(exitCode, 0)
     const injectSubmission = submissions.find((entry) => {
-      return entry.requestId.startsWith('hoot-inject:')
+      return entry.requestId.startsWith('loop-inject:')
     })
     assert.notEqual(injectSubmission, undefined)
     assert.match(injectSubmission?.content ?? '', /open issue と draft PR を拾う/u)
     assert.match(
       injectSubmission?.content ?? '',
-      new RegExp(`araya hoot dispatch --key ${proposalKey}`, 'u'),
+      new RegExp(`araya loop dispatch --key ${proposalKey}`, 'u'),
     )
     assert.match(injectSubmission?.content ?? '', /この承認では許可されていません/u)
     // 人間の message と inject が同じ main 会話 session を通る（submit 2 件）
     assert.equal(submissions.length, 2)
     // 人間に届くのは「何を自動化したか」の notice と main 会話の answer
     const injectNotice = notices.find((entry) => {
-      return entry.content.includes('HOOT dispatch を main 会話に渡しました')
+      return entry.content.includes('loop dispatch を main 会話に渡しました')
     })
     const injectAnswer = notices.find((entry) => {
-      return entry.content === 'HOOT 案件を進めました'
+      return entry.content === 'loop 案件を進めました'
     })
     assert.notEqual(injectNotice, undefined)
     assert.notEqual(injectAnswer, undefined)
     assert.notEqual(injectNotice?.nonce, injectAnswer?.nonce)
     assert.match(injectNotice?.content ?? '', /人間の承認/u)
     // inject だけでは model 判断 run は走らない（wait の判断が 1 件走るだけ）
-    assert.equal(hootPrompts.length, 1)
-    assert.match(JSON.stringify(logs), /"type":"hoot_inject_delivered"/u)
+    assert.equal(loopPrompts.length, 1)
+    assert.match(JSON.stringify(logs), /"type":"loop_inject_delivered"/u)
 
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
     assert.equal(state.injectRequests.length, 1)
     assert.equal(state.injectRequests[0]?.status, 'injected')
     assert.equal(state.injectRequests[0]?.attempts, 1)
@@ -1395,7 +1395,7 @@ test('discord bot: CLI で承認した HOOT dispatch を main 会話 session に
   }
 })
 
-test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll が拾って main 会話に inject する', async () => {
+test('discord bot: Discord の /loop dispatch 承認を同じ process の poll が拾って main 会話に inject する', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-command-inject-test-')),
   )
@@ -1421,10 +1421,10 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
       decision: 'dispatch',
       goalKeys: ['github-scan'],
       reason: 'draft PR 1 件を続行すべきか判断したい',
-      occurrenceKey: `hoot:${new Date(fixtureNowMs).toISOString()}`,
+      occurrenceKey: `loop:${new Date(fixtureNowMs).toISOString()}`,
       nowMs: fixtureNowMs,
     })
-    assert.equal((await readHootState(dataDir)).injectRequests.length, 0)
+    assert.equal((await readLoopState(dataDir)).injectRequests.length, 0)
 
     const exitCode = await main({
       dataDir,
@@ -1445,13 +1445,13 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
           async submit(content, requestId) {
             submissions.push({ content, requestId })
 
-            return 'HOOT 案件を進めました'
+            return 'loop 案件を進めました'
           },
           async reset() {},
           async close() {},
-          async hootDecide() {
+          async loopDecide() {
             return {
-              text: 'HOOT 判断:\nDECISION: wait\nREASON: 次に 1 件進める',
+              text: 'loop 判断:\nDECISION: wait\nREASON: 次に 1 件進める',
               conversationId: 44,
               conversationReads: { calls: 0, entries: 0, chars: 0 },
             }
@@ -1465,8 +1465,8 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
         fetch: noticeStubFetch,
         verifyUnit: false,
         cliControlPollMs: 40,
-        hootPollMs: 100,
-        hootRunCommand: async () => ({
+        loopPollMs: 100,
+        loopRunCommand: async () => ({
           exitCode: 0,
           signal: null,
           stdout: '[]',
@@ -1484,7 +1484,7 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
               await routeSlashCommandInteraction(
                 makeSlashInteraction(
                   {
-                    commandName: 'hoot',
+                    commandName: 'loop',
                     subcommand: 'dispatch',
                     options: [{ name: 'key', value: proposalKey }],
                   },
@@ -1506,7 +1506,7 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
   
               while (
                 !notices.some((entry) => {
-                  return entry.content.includes('HOOT 案件を進めました')
+                  return entry.content.includes('loop 案件を進めました')
                 }) &&
                 Date.now() < deadline
               ) {
@@ -1532,10 +1532,10 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
     assert.equal(exitCode, 0)
     const dump = JSON.stringify(logs)
     assert.match(dump, /"type":"discord_control_command"/u)
-    assert.match(dump, /"type":"hoot_inject_delivered"/u)
+    assert.match(dump, /"type":"loop_inject_delivered"/u)
 
     // 承認は state に human として残る
-    const state = await readHootState(dataDir)
+    const state = await readLoopState(dataDir)
     assert.equal(state.injectRequests.length, 1)
     assert.equal(state.injectRequests[0]?.authorizedBy, 'human')
     assert.equal(state.injectRequests[0]?.status, 'injected')
@@ -1544,7 +1544,7 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
     // control command は model に渡さず、inject だけが main 会話へ入る
     assert.equal(submissions.length, 1)
     const injectSubmission = submissions[0]
-    assert.equal(injectSubmission?.requestId, `hoot-inject:${proposalKey}:1`)
+    assert.equal(injectSubmission?.requestId, `loop-inject:${proposalKey}:1`)
     assert.match(injectSubmission?.content ?? '', /open issue と draft PR を拾う/u)
     assert.match(injectSubmission?.content ?? '', /破壊的な操作は、この承認では許可されていません/u)
 
@@ -1552,15 +1552,15 @@ test('discord bot: Discord の /hoot dispatch 承認を同じ process の poll �
       return entry.content
     })
     // 1: 承認の ack / 2: status 画面 / 3: inject notice / 4: main 会話の answer
-    assert.match(replies.join('\n'), /inject request を作りました: hoot-inject:/u)
+    assert.match(replies.join('\n'), /inject request を作りました: loop-inject:/u)
     assert.match(replies.join('\n'), /main conversation #9/u)
-    assert.match(replies.join('\n'), /HOOT dispatch を main 会話に渡しました/u)
-    assert.match(replies.join('\n'), /HOOT 案件を進めました/u)
+    assert.match(replies.join('\n'), /loop dispatch を main 会話に渡しました/u)
+    assert.match(replies.join('\n'), /loop 案件を進めました/u)
     const noticeNonce = notices.find((entry) => {
-      return entry.content.includes('HOOT dispatch を main 会話に渡しました')
+      return entry.content.includes('loop dispatch を main 会話に渡しました')
     })?.nonce
     const answerNonce = notices.find((entry) => {
-      return entry.content === 'HOOT 案件を進めました'
+      return entry.content === 'loop 案件を進めました'
     })?.nonce
     assert.notEqual(noticeNonce, undefined)
     assert.notEqual(answerNonce, undefined)
@@ -2195,7 +2195,7 @@ test('discord bot: drain で置き去りにした message は cursor を進め�
       discord: {
         fetch: noticeStubFetch,
         verifyUnit: false,
-        shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
+        shutdownWaits: { loopMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
         createGateway: async (_config, handlers) => {
           return {
             async connect() {
@@ -2517,7 +2517,7 @@ test('discord bot: 15 分以上前に受理した unfinished を restart 後の 
       discord: {
         fetch: noticeStubFetch,
         verifyUnit: false,
-        shutdownWaits: { hootMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
+        shutdownWaits: { loopMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
         createGateway: async (_config, handlers) => {
           return {
             async connect() {
@@ -4163,7 +4163,7 @@ test('discord bot: backfill 実行中に live が受理した unfinished より�
       discord: {
         fetch: noticeStubFetch,
         verifyUnit: false,
-        shutdownWaits: { hootMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
+        shutdownWaits: { loopMs: 50, drainMs: 300, gatewayMs: 300, sessionMs: 300 },
         createGateway: async (_config, handlers) => {
           return {
             async connect() {
@@ -4569,7 +4569,7 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
       discord: {
         fetch: noticeStubFetch,
         verifyUnit: false,
-        shutdownWaits: { hootMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
+        shutdownWaits: { loopMs: 50, drainMs, gatewayMs: 300, sessionMs: 300 },
         createGateway: async (_config, handlers) => {
           return {
             async connect() {
@@ -4822,7 +4822,7 @@ test('discord bot: drain の give-up 判定は実行中 turn の経過だけ。e
 
 test('discord bot: shutdown budget total は drain と置き去り notice の max（launcher の stop wait と unit を越えない）', () => {
   const total =
-    SHUTDOWN_WAIT_MS.hootMs +
+    SHUTDOWN_WAIT_MS.loopMs +
     Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
     SHUTDOWN_WAIT_MS.gatewayMs +
     SHUTDOWN_WAIT_MS.sessionMs

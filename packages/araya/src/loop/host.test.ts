@@ -6,9 +6,9 @@ import { test } from 'vite-plus/test'
 
 import { createRedactor } from '../infrastructure/redaction.ts'
 import type { ArayaAgentSession } from '../agent/host.ts'
-import { createHootHost } from './host.ts'
+import { createLoopHost } from './host.ts'
 import { defaultState, defaultSettings } from './model.ts'
-import { hootStateFilePath, writeHootState } from './store.ts'
+import { loopStateFilePath, writeLoopState } from './store.ts'
 
 function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSession {
   return {
@@ -20,7 +20,7 @@ function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSess
   } as ArayaAgentSession
 }
 
-function hostDependencies(overrides: Partial<Parameters<typeof createHootHost>[0]> = {}) {
+function hostDependencies(overrides: Partial<Parameters<typeof createLoopHost>[0]> = {}) {
   const logs: Array<Record<string, unknown>> = []
 
   return {
@@ -37,21 +37,21 @@ function hostDependencies(overrides: Partial<Parameters<typeof createHootHost>[0
       },
       nowMs: () => Date.now(),
       ...overrides,
-    } satisfies Parameters<typeof createHootHost>[0],
+    } satisfies Parameters<typeof createLoopHost>[0],
   }
 }
 
-test('hoot host: session が無ければ hoot_disabled で loop を起動しない', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-host-'))
+test('loop host: session が無ければ loop_disabled で loop を起動しない', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-'))
   const { logs, deps } = hostDependencies({ dataDir })
-  const host = createHootHost(deps)
+  const host = createLoopHost(deps)
 
   await host.start()
   await host.stop()
 
   assert.equal(await host.settle(50), 'settled')
   const stateEntry = logs.find((entry) => {
-    return entry.type === 'hoot_state'
+    return entry.type === 'loop_state'
   })
 
   assert.ok(stateEntry)
@@ -60,19 +60,19 @@ test('hoot host: session が無ければ hoot_disabled で loop を起動しな�
   assert.equal(stateEntry?.activeGoals, 0)
   assert.ok(
     logs.some((entry) => {
-      return entry.type === 'hoot_disabled' && entry.reason === 'no_agent_session'
+      return entry.type === 'loop_disabled' && entry.reason === 'no_agent_session'
     }),
   )
 })
 
-test('hoot host: session があれば hoot_disabled を出さず loop を組む', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-host-'))
+test('loop host: session があれば loop_disabled を出さず loop を組む', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-'))
   const { logs, deps } = hostDependencies({ dataDir, session: fakeSession() })
-  const host = createHootHost(deps)
+  const host = createLoopHost(deps)
 
   await host.start()
   // pollMs を長くとって run を待たせ、settle が timeout を返すことを確認する
-  const hostSlow = createHootHost({ ...deps, dataDir, session: fakeSession(), pollMs: 60_000 })
+  const hostSlow = createLoopHost({ ...deps, dataDir, session: fakeSession(), pollMs: 60_000 })
 
   await hostSlow.start()
 
@@ -87,32 +87,32 @@ test('hoot host: session があれば hoot_disabled を出さず loop を組む'
   assert.equal(await host.settle(1_000), 'settled')
   assert.ok(
     logs.some((entry) => {
-      return entry.type === 'hoot_state'
+      return entry.type === 'loop_state'
     }),
   )
   assert.ok(
     !logs.some((entry) => {
-      return entry.type === 'hoot_disabled'
+      return entry.type === 'loop_disabled'
     }),
   )
 })
 
-test('hoot host: state 読み込みが失敗しても throw せず hoot_state_failed を log する', async () => {
+test('loop host: state 読み込みが失敗しても throw せず loop_state_failed を log する', async () => {
   const { logs, deps } = hostDependencies({
     // ディレクトリの代わりにファイルを指すと state 読み込みが失敗する
-    dataDir: path.join(os.tmpdir(), 'araya-hoot-host-file.txt'),
+    dataDir: path.join(os.tmpdir(), 'araya-loop-host-file.txt'),
     session: fakeSession(),
   })
   await fs.writeFile(deps.dataDir, 'not-a-directory', 'utf8')
 
   try {
-    const host = createHootHost(deps)
+    const host = createLoopHost(deps)
 
     await host.start()
     assert.equal(await host.settle(20), 'settled')
     assert.ok(
       logs.some((entry) => {
-        return entry.type === 'hoot_state_failed'
+        return entry.type === 'loop_state_failed'
       }),
     )
   } finally {
@@ -120,31 +120,31 @@ test('hoot host: state 読み込みが失敗しても throw せず hoot_state_fa
   }
 })
 
-test('hoot host: enabled state で start すると hoot_state に enabled:true が出る', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-hoot-host-'))
-  await writeHootState(dataDir, {
+test('loop host: enabled state で start すると loop_state に enabled:true が出る', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-'))
+  await writeLoopState(dataDir, {
     ...defaultState(),
     settings: { ...defaultSettings(), enabled: true, mode: 'dry_run' },
   })
   // state file が実在することを確認（読み込み経路の担保）
-  await fs.access(hootStateFilePath(dataDir))
+  await fs.access(loopStateFilePath(dataDir))
 
   const { logs, deps } = hostDependencies({ dataDir, session: fakeSession() })
-  const host = createHootHost(deps)
+  const host = createLoopHost(deps)
 
   await host.start()
   await host.stop()
   await host.settle(1_000)
 
   const stateEntry = logs.find((entry) => {
-    return entry.type === 'hoot_state'
+    return entry.type === 'loop_state'
   })
 
   assert.ok(stateEntry)
   assert.equal(stateEntry?.enabled, true)
   assert.ok(
     !logs.some((entry) => {
-      return entry.type === 'hoot_disabled'
+      return entry.type === 'loop_disabled'
     }),
   )
 })

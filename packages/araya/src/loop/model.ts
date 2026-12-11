@@ -1,39 +1,43 @@
-// HOOT（Human Out of the Loop）の goal・settings・判断 run・inject request の形、検証、decision の解析。
-// 仕様は docs/spec/hoot-minimal.md。Issue #10（Discovery / Policy）・#21（Wakeup の判断 loop）の dry-run 範囲と、
+// loop の goal・settings・判断 run・inject request の形、検証、decision の解析。
+// 仕様は docs/spec/loop-minimal.md。Issue #10（Discovery / Policy）・#21（Wakeup の判断 loop）の dry-run 範囲と、
 // Issue #31（dispatch を main Discord 会話への inject として行う 1A）の state 形を扱う。
 // ここには model 呼び出し・schedule・通知の送信・main 会話への submit を入れない。
 
 import { createHash } from 'node:crypto'
 
-export const HOOT_STATE_VERSION = 7
+export const LOOP_STATE_VERSION = 8
 // v1（goal review・precheck・proposal 以前）の file を読み替えるための migration 用 version
-export const HOOT_STATE_VERSION_PRECHECK = 1
+export const LOOP_STATE_VERSION_PRECHECK = 1
 // v2（inject request 以前）の file を読み替えるための migration 用 version
-export const HOOT_STATE_VERSION_INJECT = 2
+export const LOOP_STATE_VERSION_INJECT = 2
 // v3（main 会話を読む tool の settings と run の参照記録以前）の file を読み替えるための migration 用 version
-export const HOOT_STATE_VERSION_PRE_CONVERSATION_READ = 3
+export const LOOP_STATE_VERSION_PRE_CONVERSATION_READ = 3
 // v4（delivery 後の effect を確かめる observation snapshot・inject の evidence key 以前）の migration 用 version
-export const HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE = 4
+export const LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE = 4
 // v5（goal の定期巡査 goal.lastPatrolAt と inject request の patrolGoalKey 以前）の migration 用 version
-export const HOOT_STATE_VERSION_PRE_GOAL_PATROL = 5
+export const LOOP_STATE_VERSION_PRE_GOAL_PATROL = 5
 // v6（goalPatrolHours・分単位化以前）の file を読み替えるための migration 用 version
-export const HOOT_STATE_VERSION_GOAL_PATROL_HOURS = 6
+export const LOOP_STATE_VERSION_GOAL_PATROL_HOURS = 6
+// v7（occurrence key prefix が `hoot:` の時代）の file を読み替えるための migration 用 version
+export const LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX = 7
 
-export const HOOT_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
-export const HOOT_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
+export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
+export const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
 export const GITHUB_SCOPE_PATTERN = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/u
 // snapshot の repo 名と number 文字列の bound（observe.ts の REPO_PATTERN と同じ形）
 const GITHUB_SCOPE_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u
 const SNAPSHOT_NUMBER_PATTERN = /^\d{1,12}$/u
-// occurrence snapshot の key は生成側（tick の occurrenceKeyOf = `hoot:${isoUtc(...)}`）の形式だけ受理する。
+// occurrence snapshot の key は生成側（tick の occurrenceKeyOf = `loop:${isoUtc(...)}`）の形式だけ受理する。
+// version 7 以前の file は旧 prefix `hoot:` を保持する（両 prefix はともに 5 文字）ため双方を受理し、
+// version 8 migration で `loop:` に正規化する。
 // 識別子ではない text（改行入りの external text など）を state file 経由で evidence の表示・prompt に入れないため
-export const OCCURRENCE_KEY_PATTERN = /^hoot:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
+export const OCCURRENCE_KEY_PATTERN = /^(?:hoot|loop):\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 
 function isCanonicalIsoUtc(value: unknown): value is string {
   if (
     typeof value !== 'string' ||
     value.length !== 24 ||
-    !OCCURRENCE_KEY_PATTERN.test(`hoot:${value}`)
+    !OCCURRENCE_KEY_PATTERN.test(`loop:${value}`)
   ) {
     return false
   }
@@ -44,11 +48,12 @@ function isCanonicalIsoUtc(value: unknown): value is string {
 }
 
 export function isOccurrenceKey(value: unknown) {
+  // 新旧 prefix（`hoot:` / `loop:`）はともに 5 文字なので length 判定と slice は prefix 依存しない
   return (
     typeof value === 'string' &&
-    value.length === 'hoot:'.length + 24 &&
+    value.length === 'loop:'.length + 24 &&
     OCCURRENCE_KEY_PATTERN.test(value) &&
-    isCanonicalIsoUtc(value.slice('hoot:'.length))
+    isCanonicalIsoUtc(value.slice('loop:'.length))
   )
 }
 
@@ -150,11 +155,11 @@ export const MAX_INJECT_ERROR_CHARS = 300
 // 判断 run が main Discord 会話の transcript を読む tool（read_conversation）の settings gate
 export const DEFAULT_CONVERSATION_READ = false
 
-export type HootMode = 'dry_run' | 'active'
-export type HootGoalStatus = 'active' | 'paused' | 'retired'
+export type LoopMode = 'dry_run' | 'active'
+export type LoopGoalStatus = 'active' | 'paused' | 'retired'
 
 // `invalid` は model が決められない形式で答えたことを表す Araya 側の値。Issue #21 の decision には含まれない
-export const HOOT_DECISIONS = [
+export const LOOP_DECISIONS = [
   'noop',
   'wait',
   'investigate',
@@ -162,61 +167,61 @@ export const HOOT_DECISIONS = [
   'request_human',
   'invalid',
 ] as const
-export type HootDecision = (typeof HOOT_DECISIONS)[number]
+export type LoopDecision = (typeof LOOP_DECISIONS)[number]
 
 // dispatch・investigate を実行してよいかは mode が決める。dry_run では判断の記録だけ
-export const AUTO_DISPATCH_DECISIONS: readonly HootDecision[] = ['investigate', 'dispatch']
+export const AUTO_DISPATCH_DECISIONS: readonly LoopDecision[] = ['investigate', 'dispatch']
 // 人間の応答を待つ「未解決の提案」として state に残す decision
-export const PROPOSAL_DECISIONS: readonly HootDecision[] = [
+export const PROPOSAL_DECISIONS: readonly LoopDecision[] = [
   'investigate',
   'dispatch',
   'request_human',
 ]
 // 人間が CLI で resolve / expire できる status
-export const HOOT_PROPOSAL_STATUSES = ['open', 'resolved', 'expired'] as const
+export const LOOP_PROPOSAL_STATUSES = ['open', 'resolved', 'expired'] as const
 
 // 即時に Discord へ送る decision の既定。noop / wait 等は digest で返す
-export const DEFAULT_NOTIFY_DECISIONS: readonly HootDecision[] = ['request_human', 'invalid']
+export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human', 'invalid']
 
-// main 会話への inject を認める decision。HOOT の判断 run には tool が無いので、調査も dispatch も
+// main 会話への inject を認める decision。loop の判断 run には tool が無いので、調査も dispatch も
 // 実行するのは main 会話。investigate は承認（人間の dispatch か autoDispatch）で read-only 調査案件になる
-export const INJECTABLE_DECISIONS: readonly HootDecision[] = ['investigate', 'dispatch']
-export const HOOT_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
-export const HOOT_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
+export const INJECTABLE_DECISIONS: readonly LoopDecision[] = ['investigate', 'dispatch']
+export const LOOP_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
+export const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
-export type HootGoal = {
+export type LoopGoal = {
   key: string
   objective: string
   scope: string[]
   constraints: string[]
-  status: HootGoalStatus
+  status: LoopGoalStatus
   createdAt: string
   updatedAt: string
-  // この時刻までに人間が review しないと自動 paused になる（HOOT が空腹を繰り返さないための歯止め）。null で無期限
+  // この時刻までに人間が review しないと自動 paused になる（loop が空腹を繰り返さないための歯止め）。null で無期限
   reviewAt: string | null
   // 最後に patrol inject が main 会話へ届いた時刻（delivery 成功時だけ更新する）。null で一度も巡査していない
   lastPatrolAt: string | null
 }
 
-export type HootProposalStatus = (typeof HOOT_PROPOSAL_STATUSES)[number]
-export type HootInjectStatus = (typeof HOOT_INJECT_STATUSES)[number]
-export type HootInjectAuthorizer = (typeof HOOT_INJECT_AUTHORIZERS)[number]
+export type LoopProposalStatus = (typeof LOOP_PROPOSAL_STATUSES)[number]
+export type LoopInjectStatus = (typeof LOOP_INJECT_STATUSES)[number]
+export type LoopInjectAuthorizer = (typeof LOOP_INJECT_AUTHORIZERS)[number]
 
 // 人間（または mode=active + autoDispatch）が承認した「main Discord 会話へ流す案件」。
-// ここに tool は無い。実行するのは main 会話だけで、HOOT 判断 run は tool を持たないままにする（Issue #31 の 1A）
-export type HootInjectRequest = {
-  // `hoot-inject:<proposalKey>:<n>`。同じ proposal を人間が再度承認すれば n が上がって新しい key になる。
-  // patrol request は `hoot-patrol:<goalKey>:<n>`（proposal を持たない）
+// ここに tool は無い。実行するのは main 会話だけで、loop 判断 run は tool を持たないままにする（Issue #31 の 1A）
+export type LoopInjectRequest = {
+  // `loop-inject:<proposalKey>:<n>`。同じ proposal を人間が再度承認すれば n が上がって新しい key になる。
+  // patrol request は `loop-patrol:<goalKey>:<n>`（proposal を持たない）
   key: string
   proposalKey: string
   // goal patrol request の巡査対象 goal key。proposal 経由で無い inject は null
   patrolGoalKey: string | null
   goalKeys: string[]
-  decision: HootDecision
-  // 'human' は `araya hoot dispatch --key`、'mode_active' は mode=active + autoDispatch の自動承認
-  authorizedBy: HootInjectAuthorizer
+  decision: LoopDecision
+  // 'human' は `araya loop dispatch --key`、'mode_active' は mode=active + autoDispatch の自動承認
+  authorizedBy: LoopInjectAuthorizer
   authorizedAt: string
-  status: HootInjectStatus
+  status: LoopInjectStatus
   // main 会話の submit の dedupe key（`key` と同じ。attempt を含まない。同じ dispatch を 2 度走らせない）
   requestId: string
   createdAt: string
@@ -230,10 +235,10 @@ export type HootInjectRequest = {
 }
 
 // 判断 run が出した「人間が応答すべき pending」。dry_run では作業は始めず、提案として保持する
-export type HootProposal = {
+export type LoopProposal = {
   // 同じ状況（goal keys + decision + 観測 fingerprint）から作った提案は同じ key に寄せる
   key: string
-  decision: HootDecision
+  decision: LoopDecision
   goalKeys: string[]
   reason: string
   createdAt: string
@@ -242,25 +247,25 @@ export type HootProposal = {
   lastReminderAt: string | null
   reminders: number
   expiresAt: string
-  status: HootProposalStatus
+  status: LoopProposalStatus
   // 根拠になった occurrence key（#22 の evidence 参照の public ID）
   evidenceOccurrenceKeys: string[]
 }
 
-export type HootSettings = {
+export type LoopSettings = {
   enabled: boolean
-  mode: HootMode
+  mode: LoopMode
   tickMinutes: number
   maxRunsPerDay: number
   // 即時に Discord へ送る decision。noop / wait 等は digest に出す
-  notifyDecisions: HootDecision[]
+  notifyDecisions: LoopDecision[]
   // 観測 fingerprint が前回と同じ occurrence では model を呼ばない（#21「変化がなければ呼ばない」）
   precheckObservation: boolean
   // precheck で skip していても、この時間以内に 1 回は model に全体を見させる
   watchdogHours: number
   // digest を送る UTC hour（0〜23）。null で digest 無効
   digestHourUtc: number | null
-  // N 回の model run ごとに HOOT 判断会話を新しくする。0 で無効（無限 continuation）
+  // N 回の model run ごとに loop 判断会話を新しくする。0 で無効（無限 continuation）
   resetConversationAfterRuns: number
   // 新しい goal に自動で入れる review 期限（日）。0 で無期限
   goalReviewDays: number
@@ -278,14 +283,14 @@ export type HootSettings = {
   injectCooldownMinutes: number
 }
 
-export type HootRun = {
+export type LoopRun = {
   // schedule occurrence そのもの。同じ occurrence の判断 run は 1 件
   occurrenceKey: string
   // 'model' は判断 run を走らせた。'precheck' は観測変化なしで code 側 noop を記録し model を呼ばない
   source: 'model' | 'precheck'
   plannedAt: string
   decidedAt: string
-  decision: HootDecision
+  decision: LoopDecision
   reason: string
   // model の answer から DECISION / REASON を除いた要約（redaction 済み）
   summary: string
@@ -297,23 +302,23 @@ export type HootRun = {
   observedRepos: string[]
   observationGaps: string[]
   // read_conversation で main 会話 transcript を参照した量（tool を使わなかった run は 0）
-  conversationReads: HootConversationReads
+  conversationReads: LoopConversationReads
 }
 
-// 判断 run 1 回の tool 参照の実績（監査用。hoot runs と /hoot runs に出す）
-export type HootConversationReads = {
+// 判断 run 1 回の tool 参照の実績（監査用。loop runs と /loop runs に出す）
+export type LoopConversationReads = {
   calls: number
   entries: number
   chars: number
 }
 
-export const EMPTY_CONVERSATION_READS: HootConversationReads = { calls: 0, entries: 0, chars: 0 }
+export const EMPTY_CONVERSATION_READS: LoopConversationReads = { calls: 0, entries: 0, chars: 0 }
 
 export function conversationReadsOf(
   calls: number,
   entries: number,
   chars: number,
-): HootConversationReads {
+): LoopConversationReads {
   return {
     calls: Math.max(0, Math.trunc(calls)),
     entries: Math.max(0, Math.trunc(entries)),
@@ -323,7 +328,7 @@ export function conversationReadsOf(
 
 // ---- delivery 後の effect を確かめる observation snapshot（Issue #10 acceptance 5）----
 // title など external text は入れない。open 件数・number list・fingerprint・時刻だけ保持する
-export type HootRepoSnapshot = {
+export type LoopRepoSnapshot = {
   repo: string
   openIssues: number | null
   openPrs: number | null
@@ -335,16 +340,16 @@ export type HootRepoSnapshot = {
   fingerprint: string | null
 }
 
-export type HootObservationSnapshot = {
-  // model を呼んだ occurrence にも precheck noop の occurrence にも付く（hoot:<ISO>）
+export type LoopObservationSnapshot = {
+  // model を呼んだ occurrence にも precheck noop の occurrence にも付く（loop:<ISO>）
   occurrenceKey: string
   observedAt: string
-  repos: HootRepoSnapshot[]
+  repos: LoopRepoSnapshot[]
 }
 
 // delivery 以前の snapshot と delivery 以降の snapshot の比較。open list の membership 変化だけで
 // closed / merged の区別は観測していない（消えた reason を推測しない）
-export type HootGoalEvidenceDelta = {
+export type LoopGoalEvidenceDelta = {
   repo: string
   // before の open list にあって after に無い number
   closedIssues: string[]
@@ -357,19 +362,19 @@ export type HootGoalEvidenceDelta = {
   afterKey: string
 }
 
-export type HootGoalEvidenceDelivery = {
+export type LoopGoalEvidenceDelivery = {
   injectKey: string
   proposalKey: string
-  decision: HootDecision
+  decision: LoopDecision
   injectedAt: string
   // delivery 時点までに届いていた snapshot の occurrence key。無ければ null（evidence 未取得）
   deliveredEvidenceKey: string | null
-  delta: HootGoalEvidenceDelta[]
+  delta: LoopGoalEvidenceDelta[]
 }
 
-export type HootGoalEvidence = {
+export type LoopGoalEvidence = {
   goalKey: string
-  deliveries: HootGoalEvidenceDelivery[]
+  deliveries: LoopGoalEvidenceDelivery[]
 }
 
 // 表示用の number list は long-lived な prompt を伸ばさない bound
@@ -388,7 +393,7 @@ function evidenceNumbersText(label: string, kind: string, numbers: readonly stri
 }
 
 // 「closed / opened」は open list の membership 変化のことで、merged や人間による close だと断定しない
-export function goalEvidenceDeltaText(delta: HootGoalEvidenceDelta) {
+export function goalEvidenceDeltaText(delta: LoopGoalEvidenceDelta) {
   const parts: string[] = []
 
   if (delta.closedIssues.length > 0) {
@@ -415,7 +420,7 @@ export function goalEvidenceDeltaText(delta: HootGoalEvidenceDelta) {
 }
 
 // 参照されている evidence key（delivery 済み request が指す occurrence key）。これらの snapshot は window から落とさない
-export function pinnedEvidenceKeysOf(state: HootState): Set<string> {
+export function pinnedEvidenceKeysOf(state: LoopState): Set<string> {
   const keys = new Set<string>()
 
   for (const request of state.injectRequests) {
@@ -431,10 +436,10 @@ export function pinnedEvidenceKeysOf(state: HootState): Set<string> {
 // 直近 OBSERVATION_SNAPSHOTS_KEPT 件 + delivery の evidence が参照している snapshot だけ残す。
 // evidence を window から落とすと、goal への効果を確かめる前に before 側が消える（delivery 数時間後に評価できない）
 export function appendObservationSnapshot(
-  observations: readonly HootObservationSnapshot[],
-  snapshot: HootObservationSnapshot,
+  observations: readonly LoopObservationSnapshot[],
+  snapshot: LoopObservationSnapshot,
   pinnedKeys: ReadonlySet<string> = new Set(),
-): HootObservationSnapshot[] {
+): LoopObservationSnapshot[] {
   const kept = observations.filter((entry) => {
     return entry.occurrenceKey !== snapshot.occurrenceKey
   })
@@ -449,20 +454,20 @@ export function appendObservationSnapshot(
   return pruned.slice(-OBSERVATION_SNAPSHOTS_MAX)
 }
 
-export type HootLoopState = {
+export type LoopRunnerState = {
   lastOccurrenceAt: string | null
   lastRunAt: string | null
   // 実際に model を呼んだ最後の時刻（watchdog の基準）
   lastModelRunAt: string | null
   // digest を送った最後の時刻（1 UTC 日 1 回の抑止）
   lastDigestAt: string | null
-  // 現在の HOOT 会話で走らせた model run の数（resetConversationAfterRuns の基準）
+  // 現在の loop 会話で走らせた model run の数（resetConversationAfterRuns の基準）
   conversationRuns: number
   // goal key -> 最後に観測した fingerprint。precheck はこれと比較する
   goalFingerprints: Record<string, string>
   // 直近 OBSERVATION_SNAPSHOTS_KEPT occurrence の観測 snapshot（古い順。number list だけで title は入れない）
-  observations: HootObservationSnapshot[]
-  // HOOT 判断用の conversation（tool 無し）。pi-durable の conversation id（number）。
+  observations: LoopObservationSnapshot[]
+  // loop 判断用の conversation（tool 無し）。pi-durable の conversation id（number）。
   // 再起動後に同じ会話を続ける
   conversationId: number | null
   // 判断 run の連続失敗数と cooldown の終了時刻。restart しても壊れた model を叩き続けられないための durable な歯止め
@@ -470,17 +475,17 @@ export type HootLoopState = {
   failureCooldownUntil: string | null
 }
 
-export type HootState = {
+export type LoopState = {
   version: number
-  settings: HootSettings
-  goals: HootGoal[]
-  loop: HootLoopState
-  runs: HootRun[]
-  proposals: HootProposal[]
-  injectRequests: HootInjectRequest[]
+  settings: LoopSettings
+  goals: LoopGoal[]
+  loop: LoopRunnerState
+  runs: LoopRun[]
+  proposals: LoopProposal[]
+  injectRequests: LoopInjectRequest[]
 }
 
-export type HootGoalInput = {
+export type LoopGoalInput = {
   key: string
   objective: string
   scope?: readonly string[]
@@ -507,8 +512,8 @@ export function parseReviewAt(
   const parsed = Date.parse(asDate)
 
   if (Number.isNaN(parsed)) {
-    throw hootError(
-      'hoot_goal_invalid',
+    throw loopError(
+      'loop_goal_invalid',
       `reviewAt は YYYY-MM-DD または ISO datetime、または 'none' にしてください（${trimmed}）`,
     )
   }
@@ -538,7 +543,7 @@ function isStringArray(value: unknown, limit: number, maxChars: number) {
   )
 }
 
-export function hootError(code: string, message: string) {
+export function loopError(code: string, message: string) {
   return Object.assign(new Error(`${code}: ${message}`), { code })
 }
 
@@ -561,7 +566,7 @@ export function utcDayKey(epochMs: number) {
   return isoUtc(epochMs).slice(0, 10)
 }
 
-export function defaultSettings(): HootSettings {
+export function defaultSettings(): LoopSettings {
   return {
     enabled: false,
     mode: 'dry_run',
@@ -583,9 +588,9 @@ export function defaultSettings(): HootSettings {
   }
 }
 
-export function defaultState(): HootState {
+export function defaultState(): LoopState {
   return {
-    version: HOOT_STATE_VERSION,
+    version: LOOP_STATE_VERSION,
     settings: defaultSettings(),
     goals: [],
     loop: {
@@ -607,27 +612,27 @@ export function defaultState(): HootState {
 }
 
 export function normalizeGoalInput(
-  input: HootGoalInput,
+  input: LoopGoalInput,
   nowMs = Date.now(),
   defaultReviewDays = DEFAULT_GOAL_REVIEW_DAYS,
-): HootGoal {
+): LoopGoal {
   const key = input.key.trim()
   const objective = input.objective.trim()
 
-  if (!HOOT_GOAL_KEY_PATTERN.test(key)) {
-    throw hootError(
-      'hoot_goal_invalid',
-      `goal key は ${HOOT_GOAL_KEY_RULE} にしてください（${key}）`,
+  if (!LOOP_GOAL_KEY_PATTERN.test(key)) {
+    throw loopError(
+      'loop_goal_invalid',
+      `goal key は ${LOOP_GOAL_KEY_RULE} にしてください（${key}）`,
     )
   }
 
   if (objective === '') {
-    throw hootError('hoot_goal_invalid', 'objective は空にできません')
+    throw loopError('loop_goal_invalid', 'objective は空にできません')
   }
 
   if (objective.length > MAX_OBJECTIVE_CHARS) {
-    throw hootError(
-      'hoot_goal_invalid',
+    throw loopError(
+      'loop_goal_invalid',
       `objective は ${MAX_OBJECTIVE_CHARS} 文字までにしてください`,
     )
   }
@@ -666,12 +671,12 @@ function normalizeEntries(values: readonly string[], limit: number, maxChars: nu
     })
 
   if (trimmed.length > limit) {
-    throw hootError('hoot_goal_invalid', `entry は最大 ${limit} 件にしてください`)
+    throw loopError('loop_goal_invalid', `entry は最大 ${limit} 件にしてください`)
   }
 
   for (const entry of trimmed) {
     if (entry.length > maxChars) {
-      throw hootError('hoot_goal_invalid', `entry は最大 ${maxChars} 文字にしてください`)
+      throw loopError('loop_goal_invalid', `entry は最大 ${maxChars} 文字にしてください`)
     }
   }
 
@@ -679,7 +684,7 @@ function normalizeEntries(values: readonly string[], limit: number, maxChars: nu
 }
 
 // goal の scope から観測対象の GitHub repository を決める（github:<owner>/<repo>）
-export function githubReposOf(goals: readonly HootGoal[]) {
+export function githubReposOf(goals: readonly LoopGoal[]) {
   const repos = new Set<string>()
 
   for (const goal of goals) {
@@ -695,7 +700,7 @@ export function githubReposOf(goals: readonly HootGoal[]) {
   return [...repos].sort()
 }
 
-export function githubReposOfGoal(goal: HootGoal) {
+export function githubReposOfGoal(goal: LoopGoal) {
   const repos = new Set<string>()
 
   for (const scope of goal.scope) {
@@ -710,7 +715,7 @@ export function githubReposOfGoal(goal: HootGoal) {
 }
 
 // plugin の scope prefix から観測 target を決める（githubReposOf の class 中立版。unique・sorted）
-export function pluginTargetsOf(goals: readonly HootGoal[], pluginId: string) {
+export function pluginTargetsOf(goals: readonly LoopGoal[], pluginId: string) {
   const targets = new Set<string>()
 
   for (const goal of goals) {
@@ -726,7 +731,7 @@ export function pluginTargetsOf(goals: readonly HootGoal[], pluginId: string) {
   return [...targets].sort()
 }
 
-function scopeEntriesOfGoal(goal: HootGoal) {
+function scopeEntriesOfGoal(goal: LoopGoal) {
   const scopes = new Map<string, { pluginId: string; target: string }>()
 
   for (const scope of goal.scope) {
@@ -746,7 +751,7 @@ function scopeEntriesOfGoal(goal: HootGoal) {
 }
 
 // fingerprint 計算対象の target（表示・呼び出し向け。scope 間の同一 target は一度だけ返す）
-export function scopeTargetsOfGoal(goal: HootGoal) {
+export function scopeTargetsOfGoal(goal: LoopGoal) {
   return [...new Set(scopeEntriesOfGoal(goal).map(({ target }) => target))].sort()
 }
 
@@ -761,7 +766,7 @@ export type RepoFingerprint = {
   observed?: boolean
 }
 
-export function goalFingerprintOf(goal: HootGoal, repos: readonly RepoFingerprint[]) {
+export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprint[]) {
   // class 間で同じ target 文字列を使っても fingerprint を混ぜない。
   // github-only goal は旧 hash 形式を保ち、既存 state の precheck を無効化しない。
   const parts = scopeEntriesOfGoal(goal).flatMap(({ pluginId, target }) => {
@@ -799,7 +804,7 @@ export function goalFingerprintOf(goal: HootGoal, repos: readonly RepoFingerprin
     .slice(0, 16)
 }
 
-export function goalHasUnknownFingerprint(goal: HootGoal, repos: readonly RepoFingerprint[]) {
+export function goalHasUnknownFingerprint(goal: LoopGoal, repos: readonly RepoFingerprint[]) {
   return scopeEntriesOfGoal(goal).some(({ pluginId, target }) => {
     const found = repos.find((entry) => {
       return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
@@ -809,7 +814,7 @@ export function goalHasUnknownFingerprint(goal: HootGoal, repos: readonly RepoFi
   })
 }
 
-export function goalFingerprintsOf(goals: readonly HootGoal[], repos: readonly RepoFingerprint[]) {
+export function goalFingerprintsOf(goals: readonly LoopGoal[], repos: readonly RepoFingerprint[]) {
   const fingerprints: Record<string, string> = {}
 
   for (const goal of goals) {
@@ -834,7 +839,7 @@ export function anyGoalChanged(previous: Record<string, string>, current: Record
 
 // 同じ goal に対する同じ種類の提案は 1 件に寄せる（人間が応答していない間、観測が変わるたびに積み上がらない）。
 // 根拠の occurrence key と観測 fingerprint は evidence として proposal に残す
-export function proposalKeyOf(input: { goalKeys: readonly string[]; decision: HootDecision }) {
+export function proposalKeyOf(input: { goalKeys: readonly string[]; decision: LoopDecision }) {
   const goalKeys = [...new Set(input.goalKeys)].sort()
 
   return createHash('sha256')
@@ -845,37 +850,37 @@ export function proposalKeyOf(input: { goalKeys: readonly string[]; decision: Ho
 
 // 同じ proposal に対する inject request。人間が再度承認すれば index が上がって新しい key になる
 export function injectKeyOf(proposalKey: string, index: number) {
-  return `hoot-inject:${proposalKey}:${index}`
+  return `loop-inject:${proposalKey}:${index}`
 }
 
 // goal patrol request の key。proposal を持たないので proposalKey ではなく goal key から作る
 export function goalPatrolKeyOf(goalKey: string, index: number) {
-  return `hoot-patrol:${goalKey}:${index}`
+  return `loop-patrol:${goalKey}:${index}`
 }
 
 // 同じ attempt を繰り返さないための requestId。attempt を含まない（上の key そのまま）。
 // 同じ key で 2 回 submit しても Pi durable は 1 回だけ実行し、記録済みの answer を返す。失敗 retry
 // の回数は attempts 側で数える
-export function pendingInjectsOf(state: HootState) {
+export function pendingInjectsOf(state: LoopState) {
   return state.injectRequests.filter((request) => {
     return request.status === 'pending' && request.attempts < MAX_INJECT_ATTEMPTS
   })
 }
 
-export function reviewPassed(goal: HootGoal, nowMs: number) {
+export function reviewPassed(goal: LoopGoal, nowMs: number) {
   const reviewAt = parseIso(goal.reviewAt)
 
   return reviewAt !== null && reviewAt <= nowMs
 }
 
 // patrol の間隔（settings.goalPatrolMinutes から。下限は GOAL_PATROL_MIN_INTERVAL_MS）
-export function goalPatrolIntervalMs(settings: HootSettings) {
+export function goalPatrolIntervalMs(settings: LoopSettings) {
   return Math.max(GOAL_PATROL_MIN_INTERVAL_MS, settings.goalPatrolMinutes * 60_000)
 }
 
 // goal の巡査期限到着かどうか。goalPatrolMinutes=0 では never。基準時刻は lastPatrolAt → updatedAt →
 // createdAt の順で最初に解析できるものを使う（一度も patrol していない goal は updatedAt から数える）
-export function goalPatrolDue(goal: HootGoal, settings: HootSettings, nowMs: number) {
+export function goalPatrolDue(goal: LoopGoal, settings: LoopSettings, nowMs: number) {
   if (settings.goalPatrolMinutes === 0) {
     return false
   }
@@ -893,13 +898,13 @@ export function utcHour(epochMs: number) {
   return new Date(epochMs).getUTCHours()
 }
 
-export function activeGoalsOf(state: HootState) {
+export function activeGoalsOf(state: LoopState) {
   return state.goals.filter((goal) => {
     return goal.status === 'active'
   })
 }
 
-export function tickMinutesOf(settings: HootSettings) {
+export function tickMinutesOf(settings: LoopSettings) {
   return settings.tickMinutes * 60_000
 }
 
@@ -910,7 +915,7 @@ function isGoalShapeFields(value: unknown): boolean {
 
   return (
     typeof value.key === 'string' &&
-    HOOT_GOAL_KEY_PATTERN.test(value.key) &&
+    LOOP_GOAL_KEY_PATTERN.test(value.key) &&
     typeof value.objective === 'string' &&
     value.objective !== '' &&
     isStringArray(value.scope, MAX_SCOPE_ENTRIES, MAX_SCOPE_CHARS) &&
@@ -922,9 +927,9 @@ function isGoalShapeFields(value: unknown): boolean {
 }
 
 // version 2〜5 の goal の形（lastPatrolAt を要求しない）。migration 入力に使う
-export type HootGoalV5 = Omit<HootGoal, 'lastPatrolAt'>
+export type LoopGoalV5 = Omit<LoopGoal, 'lastPatrolAt'>
 
-function isGoalShapeV5(value: unknown): value is HootGoalV5 {
+function isGoalShapeV5(value: unknown): value is LoopGoalV5 {
   if (!isRecord(value) || !isGoalShapeFields(value)) {
     return false
   }
@@ -934,7 +939,7 @@ function isGoalShapeV5(value: unknown): value is HootGoalV5 {
 
 // version 6 以降の goal の形（lastPatrolAt は null か ISO 時刻。無い file は migration で埋めるが、
 // 壊れた値は黙って直さない）
-function isGoalShape(value: unknown): value is HootGoal {
+function isGoalShape(value: unknown): value is LoopGoal {
   if (!isGoalShapeV5(value)) {
     return false
   }
@@ -970,9 +975,9 @@ function isSettingsShapeBase(value: unknown) {
     maxRunsPerDay >= MAX_RUNS_PER_DAY_MIN &&
     maxRunsPerDay <= MAX_RUNS_PER_DAY_MAX &&
     Array.isArray(value.notifyDecisions) &&
-    value.notifyDecisions.length <= HOOT_DECISIONS.length &&
+    value.notifyDecisions.length <= LOOP_DECISIONS.length &&
     value.notifyDecisions.every((entry) => {
-      return HOOT_DECISIONS.includes(entry as HootDecision)
+      return LOOP_DECISIONS.includes(entry as LoopDecision)
     }) &&
     typeof value.precheckObservation === 'boolean' &&
     isBoundedInt(value.watchdogHours, WATCHDOG_HOURS_MIN, WATCHDOG_HOURS_MAX) &&
@@ -999,12 +1004,12 @@ function isSettingsShapeBase(value: unknown) {
   )
 }
 
-export function isSettingsShapeV2(value: unknown): value is HootSettingsV2 {
+export function isSettingsShapeV2(value: unknown): value is LoopSettingsV2 {
   return isSettingsShapeBase(value)
 }
 
 // version 3 の settings（inject 用 field は必須、conversationRead は無い）
-export function isSettingsShapeV3(value: unknown): value is HootSettingsV3 {
+export function isSettingsShapeV3(value: unknown): value is LoopSettingsV3 {
   if (!isSettingsShapeBase(value)) {
     return false
   }
@@ -1023,7 +1028,7 @@ export function isSettingsShapeV3(value: unknown): value is HootSettingsV3 {
 }
 
 // version 5 の settings（conversationRead は必須、goalPatrolHours は無い）。migration 入力に使う
-export function isSettingsShapeV5(value: unknown): value is HootSettingsV5 {
+export function isSettingsShapeV5(value: unknown): value is LoopSettingsV5 {
   if (!isSettingsShapeV3(value)) {
     return false
   }
@@ -1032,7 +1037,7 @@ export function isSettingsShapeV5(value: unknown): value is HootSettingsV5 {
 }
 
 // version 6 の settings（goalPatrolHours あり、goalPatrolMinutes は無い）。migration 入力に使う
-export function isSettingsShapeV6(value: unknown): value is HootSettingsV6 {
+export function isSettingsShapeV6(value: unknown): value is LoopSettingsV6 {
   if (!isSettingsShapeV5(value)) {
     return false
   }
@@ -1044,7 +1049,7 @@ export function isSettingsShapeV6(value: unknown): value is HootSettingsV6 {
   )
 }
 
-export function isSettingsShape(value: unknown): value is HootSettings {
+export function isSettingsShape(value: unknown): value is LoopSettings {
   if (!isSettingsShapeV5(value)) {
     return false
   }
@@ -1076,10 +1081,10 @@ function isInjectShapeBase(value: unknown) {
     typeof value.proposalKey === 'string' &&
     value.proposalKey !== '' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
-    HOOT_DECISIONS.includes(value.decision as HootDecision) &&
-    HOOT_INJECT_AUTHORIZERS.includes(value.authorizedBy as HootInjectAuthorizer) &&
+    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
+    LOOP_INJECT_AUTHORIZERS.includes(value.authorizedBy as LoopInjectAuthorizer) &&
     typeof value.authorizedAt === 'string' &&
-    HOOT_INJECT_STATUSES.includes(value.status as HootInjectStatus) &&
+    LOOP_INJECT_STATUSES.includes(value.status as LoopInjectStatus) &&
     typeof value.requestId === 'string' &&
     value.requestId !== '' &&
     typeof value.createdAt === 'string' &&
@@ -1095,7 +1100,7 @@ function isInjectShapeBase(value: unknown) {
 
 // version 5 の inject request。deliveredEvidenceKey を要求するが patrolGoalKey は要求しない
 // （無い file は migration で埋めるが、値が壊れているものは黙って直さない）
-function isInjectShapeV5(value: unknown): value is HootInjectRequestV5 {
+function isInjectShapeV5(value: unknown): value is LoopInjectRequestV5 {
   if (!isInjectShapeBase(value)) {
     return false
   }
@@ -1107,7 +1112,7 @@ function isInjectShapeV5(value: unknown): value is HootInjectRequestV5 {
 
 // version 6 の inject request。goal patrol request は proposal を持たないので patrolGoalKey が
 // 立っているときだけ proposalKey が empty でも受理する。deliveredEvidenceKey は必須
-function isInjectShapeV6(value: unknown): value is HootInjectRequest {
+function isInjectShapeV6(value: unknown): value is LoopInjectRequest {
   if (!isRecord(value)) {
     return false
   }
@@ -1116,7 +1121,7 @@ function isInjectShapeV6(value: unknown): value is HootInjectRequest {
 
   if (
     patrolGoalKey !== undefined &&
-    !(patrolGoalKey === null || (typeof patrolGoalKey === 'string' && HOOT_GOAL_KEY_PATTERN.test(patrolGoalKey)))
+    !(patrolGoalKey === null || (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)))
   ) {
     return false
   }
@@ -1128,13 +1133,13 @@ function isInjectShapeV6(value: unknown): value is HootInjectRequest {
   }
 
   if (typeof value.proposalKey === 'string' && value.proposalKey === '') {
-    return typeof patrolGoalKey === 'string' && HOOT_GOAL_KEY_PATTERN.test(patrolGoalKey)
+    return typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)
   }
 
   return isInjectShapeBase(value)
 }
 
-function isRunShapeBase(value: unknown): value is HootRun {
+function isRunShapeBase(value: unknown): value is LoopRun {
   if (!isRecord(value)) {
     return false
   }
@@ -1144,7 +1149,7 @@ function isRunShapeBase(value: unknown): value is HootRun {
     value.occurrenceKey !== '' &&
     typeof value.plannedAt === 'string' &&
     typeof value.decidedAt === 'string' &&
-    HOOT_DECISIONS.includes(value.decision as HootDecision) &&
+    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
     typeof value.reason === 'string' &&
     typeof value.summary === 'string' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
@@ -1157,7 +1162,7 @@ function isRunShapeBase(value: unknown): value is HootRun {
   )
 }
 
-function isRunShape(value: unknown): value is HootRun {
+function isRunShape(value: unknown): value is LoopRun {
   if (!isRunShapeV3(value)) {
     return false
   }
@@ -1166,7 +1171,7 @@ function isRunShape(value: unknown): value is HootRun {
 }
 
 // version 2・3 の run（conversationReads が無い）
-function isRunShapeV3(value: unknown): value is Omit<HootRun, 'conversationReads'> {
+function isRunShapeV3(value: unknown): value is Omit<LoopRun, 'conversationReads'> {
   if (!isRunShapeBase(value)) {
     return false
   }
@@ -1174,7 +1179,7 @@ function isRunShapeV3(value: unknown): value is Omit<HootRun, 'conversationReads
   return value.source === 'model' || value.source === 'precheck'
 }
 
-function isConversationReads(value: unknown): value is HootConversationReads {
+function isConversationReads(value: unknown): value is LoopConversationReads {
   if (!isRecord(value)) {
     return false
   }
@@ -1191,7 +1196,7 @@ function isConversationReads(value: unknown): value is HootConversationReads {
   )
 }
 
-function isProposalShape(value: unknown): value is HootProposal {
+function isProposalShape(value: unknown): value is LoopProposal {
   if (!isRecord(value)) {
     return false
   }
@@ -1199,7 +1204,7 @@ function isProposalShape(value: unknown): value is HootProposal {
   return (
     typeof value.key === 'string' &&
     value.key !== '' &&
-    HOOT_DECISIONS.includes(value.decision as HootDecision) &&
+    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
     typeof value.reason === 'string' &&
     typeof value.createdAt === 'string' &&
@@ -1209,7 +1214,7 @@ function isProposalShape(value: unknown): value is HootProposal {
     Number.isInteger(value.reminders) &&
     value.reminders >= 0 &&
     typeof value.expiresAt === 'string' &&
-    HOOT_PROPOSAL_STATUSES.includes(value.status as HootProposalStatus) &&
+    LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) &&
     isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64)
   )
 }
@@ -1221,7 +1226,7 @@ function isGoalFingerprints(value: unknown) {
 
   return Object.entries(value).every(([key, fingerprint]) => {
     return (
-      HOOT_GOAL_KEY_PATTERN.test(key) && typeof fingerprint === 'string' && fingerprint.length <= 64
+      LOOP_GOAL_KEY_PATTERN.test(key) && typeof fingerprint === 'string' && fingerprint.length <= 64
     )
   })
 }
@@ -1243,29 +1248,29 @@ function isLoopBase(loop: Record<string, unknown>) {
 }
 
 // version 1（precheck・proposal・goal review のない state file）
-export type HootSettingsV1 = {
+export type LoopSettingsV1 = {
   enabled: boolean
-  mode: HootMode
+  mode: LoopMode
   tickMinutes: number
   maxRunsPerDay: number
   // version 1 の flag。手で直した file などでは無いこともあり、無い場合は notifyDecisions の既定を使う
   notifyNoop?: boolean
 }
 
-export type HootStateV1 = {
+export type LoopStateV1 = {
   version: number
-  settings: HootSettingsV1
-  goals: Omit<HootGoal, 'reviewAt' | 'lastPatrolAt'>[]
+  settings: LoopSettingsV1
+  goals: Omit<LoopGoal, 'reviewAt' | 'lastPatrolAt'>[]
   loop: Omit<
-    HootLoopStateV4,
+    LoopRunnerStateV4,
     'lastModelRunAt' | 'lastDigestAt' | 'conversationRuns' | 'goalFingerprints'
   >
-  runs: Omit<HootRun, 'source'>[]
+  runs: Omit<LoopRun, 'source'>[]
 }
 
 // version 2（precheck・proposal・goal review あり、inject request なし）。v6 への migration 入力
-export type HootSettingsV2 = Omit<
-  HootSettings,
+export type LoopSettingsV2 = Omit<
+  LoopSettings,
   | 'autoDispatch'
   | 'maxInjectsPerDay'
   | 'injectCooldownMinutes'
@@ -1273,65 +1278,69 @@ export type HootSettingsV2 = Omit<
   | 'goalPatrolMinutes'
 >
 
-export type HootStateV2 = {
+export type LoopStateV2 = {
   version: number
-  settings: HootSettingsV2
-  goals: HootGoalV5[]
-  loop: HootLoopStateV4
-  runs: HootRun[]
-  proposals: HootProposal[]
+  settings: LoopSettingsV2
+  goals: LoopGoalV5[]
+  loop: LoopRunnerStateV4
+  runs: LoopRun[]
+  proposals: LoopProposal[]
 }
 
 // version 3（inject request あり、conversationRead と run の conversationReads が無い）
-export type HootSettingsV3 = Omit<HootSettings, 'conversationRead' | 'goalPatrolMinutes'>
+export type LoopSettingsV3 = Omit<LoopSettings, 'conversationRead' | 'goalPatrolMinutes'>
 
-export type HootStateV3 = {
+export type LoopStateV3 = {
   version: number
-  settings: HootSettingsV3
-  goals: HootGoalV5[]
-  loop: HootLoopStateV4
-  runs: Omit<HootRun, 'conversationReads'>[]
-  proposals: HootProposal[]
-  injectRequests: HootInjectRequestV4[]
+  settings: LoopSettingsV3
+  goals: LoopGoalV5[]
+  loop: LoopRunnerStateV4
+  runs: Omit<LoopRun, 'conversationReads'>[]
+  proposals: LoopProposal[]
+  injectRequests: LoopInjectRequestV4[]
 }
 
 // version 4（observation snapshot・deliveredEvidenceKey のない形）。v6 migration の入力
-export type HootLoopStateV4 = Omit<HootLoopState, 'observations'>
-export type HootInjectRequestV4 = Omit<HootInjectRequest, 'deliveredEvidenceKey' | 'patrolGoalKey'>
+export type LoopRunnerStateV4 = Omit<LoopRunnerState, 'observations'>
+export type LoopInjectRequestV4 = Omit<LoopInjectRequest, 'deliveredEvidenceKey' | 'patrolGoalKey'>
 
-export type HootStateV4 = {
+export type LoopStateV4 = {
   version: number
-  settings: Omit<HootSettings, 'goalPatrolMinutes'>
-  goals: HootGoalV5[]
-  loop: HootLoopStateV4
-  runs: HootRun[]
-  proposals: HootProposal[]
-  injectRequests: HootInjectRequestV4[]
+  settings: Omit<LoopSettings, 'goalPatrolMinutes'>
+  goals: LoopGoalV5[]
+  loop: LoopRunnerStateV4
+  runs: LoopRun[]
+  proposals: LoopProposal[]
+  injectRequests: LoopInjectRequestV4[]
 }
 
 // version 5（goal patrol 以前）。v6 migration の入力
-export type HootInjectRequestV5 = Omit<HootInjectRequest, 'patrolGoalKey'>
-export type HootSettingsV5 = Omit<HootSettings, 'goalPatrolMinutes'>
+export type LoopInjectRequestV5 = Omit<LoopInjectRequest, 'patrolGoalKey'>
+export type LoopSettingsV5 = Omit<LoopSettings, 'goalPatrolMinutes'>
 
-export type HootStateV5 = {
+export type LoopStateV5 = {
   version: number
-  settings: HootSettingsV5
-  goals: HootGoalV5[]
-  loop: HootLoopState
-  runs: HootRun[]
-  proposals: HootProposal[]
-  injectRequests: HootInjectRequestV5[]
+  settings: LoopSettingsV5
+  goals: LoopGoalV5[]
+  loop: LoopRunnerState
+  runs: LoopRun[]
+  proposals: LoopProposal[]
+  injectRequests: LoopInjectRequestV5[]
 }
 
 // version 6（goalPatrolHours の時代。分単位化以前）。v7 migration の入力
-export type HootSettingsV6 = Omit<HootSettings, 'goalPatrolMinutes'> & {
+export type LoopSettingsV6 = Omit<LoopSettings, 'goalPatrolMinutes'> & {
   goalPatrolHours: number
 }
 
-export type HootStateV6 = Omit<HootState, 'settings'> & { settings: HootSettingsV6 }
+export type LoopStateV6 = Omit<LoopState, 'settings'> & { settings: LoopSettingsV6 }
 
-export function isHootStateShapeV1(value: unknown): value is HootStateV1 {
-  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_PRECHECK) {
+// version 7（occurrence key prefix が `hoot:` の時代）。形は現行と同じで、version 番号と
+// key の prefix 値だけが違う。v8 migration（store.ts の migrateStateV7）が prefix を `loop:` に正規化する
+export type LoopStateV7 = LoopState
+
+export function isLoopStateShapeV1(value: unknown): value is LoopStateV1 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRECHECK) {
     return false
   }
 
@@ -1430,7 +1439,7 @@ const REPO_SNAPSHOT_KEYS = [
 ] as const
 const SNAPSHOT_FINGERPRINT_PATTERN = /^[a-f0-9]{16}$/u
 
-function isRepoSnapshotShape(value: unknown): value is HootRepoSnapshot {
+function isRepoSnapshotShape(value: unknown): value is LoopRepoSnapshot {
   if (!isRecord(value)) {
     return false
   }
@@ -1455,8 +1464,8 @@ function isRepoSnapshotShape(value: unknown): value is HootRepoSnapshot {
   )
 }
 
-// 壊れた snapshot は hoot_state_invalid にする（migration で黙って捨てない）
-export function isObservationsShape(value: unknown): value is HootObservationSnapshot[] {
+// 壊れた snapshot は loop_state_invalid にする（migration で黙って捨てない）
+export function isObservationsShape(value: unknown): value is LoopObservationSnapshot[] {
   if (!Array.isArray(value) || value.length > OBSERVATION_SNAPSHOTS_MAX) {
     return false
   }
@@ -1486,8 +1495,8 @@ function isInjectRequestsShape(value: unknown, entryOk: (candidate: unknown) => 
 }
 
 // version 2（inject request のない state file）。migration 入力に使う
-export function isHootStateShapeV2(value: unknown): value is HootStateV2 {
-  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_INJECT) {
+export function isLoopStateShapeV2(value: unknown): value is LoopStateV2 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_INJECT) {
     return false
   }
 
@@ -1495,8 +1504,8 @@ export function isHootStateShapeV2(value: unknown): value is HootStateV2 {
 }
 
 // version 3（inject request あり、conversationRead 以前）
-export function isHootStateShapeV3(value: unknown): value is HootStateV3 {
-  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_PRE_CONVERSATION_READ) {
+export function isLoopStateShapeV3(value: unknown): value is LoopStateV3 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_CONVERSATION_READ) {
     return false
   }
 
@@ -1508,8 +1517,8 @@ export function isHootStateShapeV3(value: unknown): value is HootStateV3 {
 }
 
 // version 4（observation snapshot・deliveredEvidenceKey のない state file）。migration 入力に使う
-export function isHootStateShapeV4(value: unknown): value is HootStateV4 {
-  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_PRE_OBSERVATION_EVIDENCE) {
+export function isLoopStateShapeV4(value: unknown): value is LoopStateV4 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE) {
     return false
   }
 
@@ -1521,8 +1530,8 @@ export function isHootStateShapeV4(value: unknown): value is HootStateV4 {
 }
 
 // version 5（goal patrol 以前）の state file。migration 入力に使う
-export function isHootStateShapeV5(value: unknown): value is HootStateV5 {
-  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_PRE_GOAL_PATROL) {
+export function isLoopStateShapeV5(value: unknown): value is LoopStateV5 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_GOAL_PATROL) {
     return false
   }
 
@@ -1538,8 +1547,8 @@ export function isHootStateShapeV5(value: unknown): value is HootStateV5 {
 }
 
 // version 6 の file（version 6 + goalPatrolHours settings）。migration 入力に使う
-export function isHootStateShapeV6(value: unknown): value is HootStateV6 {
-  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION_GOAL_PATROL_HOURS) {
+export function isLoopStateShapeV6(value: unknown): value is LoopStateV6 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_GOAL_PATROL_HOURS) {
     return false
   }
 
@@ -1554,8 +1563,24 @@ export function isHootStateShapeV6(value: unknown): value is HootStateV6 {
   return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
 }
 
-export function isHootStateShape(value: unknown): value is HootState {
-  if (!isRecord(value) || value.version !== HOOT_STATE_VERSION) {
+export function isLoopStateShapeV7(value: unknown): value is LoopStateV7 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX) {
+    return false
+  }
+
+  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape)) {
+    return false
+  }
+
+  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+    return false
+  }
+
+  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
+}
+
+export function isLoopStateShape(value: unknown): value is LoopState {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION) {
     return false
   }
 
@@ -1571,7 +1596,7 @@ export function isHootStateShape(value: unknown): value is HootState {
 }
 
 export type DecisionParse = {
-  decision: HootDecision
+  decision: LoopDecision
   reason: string
   summary: string
   parsed: boolean
@@ -1582,7 +1607,7 @@ const REASON_LINE_PATTERN = /^REASON:\s*(.*)$/u
 
 // model の answer から DECISION / REASON を読む。形式が無ければ decision = 'invalid'
 // v1 settings（notifyNoop のみ）を読むための検査。値は migration で v2 に寄せる
-export function isSettingsShapeV1(value: unknown): value is HootSettingsV1 {
+export function isSettingsShapeV1(value: unknown): value is LoopSettingsV1 {
   if (!isRecord(value)) {
     return false
   }
@@ -1628,8 +1653,8 @@ export function parseDecision(text: string): DecisionParse {
     return { decision: 'invalid', reason: 'DECISION 行がありません', summary, parsed: false }
   }
 
-  const decision = (HOOT_DECISIONS as readonly string[]).includes(token)
-    ? (token as HootDecision)
+  const decision = (LOOP_DECISIONS as readonly string[]).includes(token)
+    ? (token as LoopDecision)
     : undefined
 
   if (decision === undefined) {

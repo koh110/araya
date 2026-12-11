@@ -53,7 +53,7 @@ Araya が既定以外の data directory を使う場合、Paseo daemon とそこ
 
 ACP の `session/cancel` は Paseo 側の待機を中断しますが、共有中の Araya main turn は停止しません。共有conversation全体を止める場合は、影響を確認したうえで `/araya stop` を明示的に実行してください。
 
-ACP provider は標準 text prompt と `/araya`・`/hoot` control command を扱います。既存のProvider pluginが持つ HOOT 専用timeline cardなどProvider固有UIが必要な場合は **Araya Main** providerを引き続き使ってください。両方とも同じmain conversationに接続し、新しいAraya sessionは作りません。
+ACP provider は標準 text prompt と `/araya`・`/loop` control command を扱います。既存のProvider pluginが持つ loop 専用timeline cardなどProvider固有UIが必要な場合は **Araya Main** providerを引き続き使ってください。両方とも同じmain conversationに接続し、新しいAraya sessionは作りません。
 
 ## インストール
 
@@ -64,12 +64,12 @@ paseo reload
 
 開発checkoutから試す場合は `paseo plugin install ./packages/araya-main-paseo-provider` を使います。インストール後、Paseo agent の provider として **Araya Main** を選びます。Bridge が未起動、未設定、または無効の場合は session open を拒否し、Araya 側に別sessionを作りません。
 
-## コマンドとHOOT履歴
+## コマンドとloop履歴
 
 - `/araya status`・`/araya stop`・`/araya reset`・`/araya model`（引数なしなら選択できる model の一覧）・`/araya model <provider>/<model-id> [--thinking <level>]`（positional 引数で切り替え。`--model <provider>/<model-id>` option 形も可）・`/araya help`
-- `/hoot status`・`runs`・`dispatch`・`goal`・`settings`・`proposal`・`inject` の各operation
+- `/loop status`・`runs`・`dispatch`・`goal`・`settings`・`proposal`・`inject` の各operation
 - command は `control.execute` Bridge operation から既存のAraya control handlerへ直接渡し、model turnには送信しません。
-- Providerは既存のHOOT run stateをread-onlyでpollし、timelineへHOOT run cardを表示します。Paseo専用のconversationやschedulerは作成しません。
+- Providerは既存のloop run stateをread-onlyでpollし、timelineへloop run cardを表示します。Paseo専用のconversationやschedulerは作成しません。
 
 ## 既存 main conversation の import
 

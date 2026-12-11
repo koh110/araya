@@ -1,12 +1,12 @@
-// HOOT の host 側 assembly（本体側）。
+// loop の host 側 assembly（本体側）。
 //
-// main session が本体で、Discord・Paseo・CLI はすべてその写し。HOOT loop は viewer を
-// 知らない: 判断は `session`（hootDecide）で行い、通知・dispatch は `inject` port で
+// main session が本体で、Discord・Paseo・CLI はすべてその写し。loop は viewer を
+// 知らない: 判断は `session`（loopDecide）で行い、通知・dispatch は `inject` port で
 // main 会話の queue へ注入する。viewer への mirror push（Discord gateway の送信など）は
 // host process が渡す `pushToViewer` port が担うので、loop は Discord の existence を
-// 知っていない。viewer 追加は port の実装を変えるだけで済み、HOOT のロジックは変わらない。
+// 知っていない。viewer 追加は port の実装を変えるだけで済み、loop のロジックは変わらない。
 //
-// Phase 1（refactor/hoot-host-extraction）: createHootLoop の組み立てと lifecycle を
+// Phase 1（host extraction）: createLoop の組み立てと lifecycle を
 // process wrapper からここへ抽出したもの。discord 側の adapter（handler.inject +
 // gatewayReady + gateway.sendText）は transport.ts に残る。
 import path from 'node:path'
@@ -15,23 +15,23 @@ import type { ArayaAgentSession } from '../agent/host.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import { githubDiscoveryPlugin } from './github-plugin.ts'
 import type { ObservationDependencies } from './observe.ts'
-import { readHootState } from './store.ts'
-import { createHootLoop, type HootInjectInput } from './tick.ts'
+import { migrateLegacyLoopState, readLoopState } from './store.ts'
+import { createLoop, type LoopInjectInput } from './tick.ts'
 
-export type HootHostDependencies = {
+export type LoopHostDependencies = {
   dataDir: string
   // dev checkout の root。省略時は ARAYA_DEV_ROOT || $HOME/dev から解決する
   devRoot?: string
   env?: Readonly<Record<string, string | undefined>>
-  // main session（本体）。null なら loop を起動しない（hoot_disabled）。
+  // main session（本体）。null なら loop を起動しない（loop_disabled）。
   // 判断 run は tool を持たない専用 conversation なので、ここで file も child も変わらない
   session: ArayaAgentSession | null
   // main 会話の queue への注入 port。reply callback に turn answer が渡り、
   // viewer への mirror push（gateway 送信など）の hook になる。
-  // 実装側（discord/transport.ts）は ready でない時に hoot_notice_unavailable /
-  // hoot_inject_unavailable を投げる
+  // 実装側（discord/transport.ts）は ready でない時に loop_notice_unavailable /
+  // loop_inject_unavailable を投げる
   inject: (
-    input: HootInjectInput & { purpose: 'notice' | 'dispatch' },
+    input: LoopInjectInput & { purpose: 'notice' | 'dispatch' },
     reply: (text: string, nonce: string) => Promise<void>,
   ) => Promise<string>
   // viewer への mirror push（Discord gateway の sendText など）。
@@ -46,17 +46,17 @@ export type HootHostDependencies = {
   observationTimeoutMs?: number
 }
 
-export type HootHost = {
+export type LoopHost = {
   // loop を開始する。session が無いか state 読み込みに失敗しても throw せず log して abort する
   start: () => Promise<void>
   stop: () => void
   // 実行中の run を budget 内に収める。越えたら 'timeout' を返す（task の throw は
-  // start 側で hoot_loop_failed として握られているので、ここは settled / timeout だけ）
+  // start 側で loop_failed として握られているので、ここは settled / timeout だけ）
   settle: (budgetMs: number) => Promise<'settled' | 'timeout'>
 }
 
-export function createHootHost(deps: HootHostDependencies): HootHost {
-  let loop: ReturnType<typeof createHootLoop> | undefined
+export function createLoopHost(deps: LoopHostDependencies): LoopHost {
+  let loop: ReturnType<typeof createLoop> | undefined
   let task: Promise<void> | undefined
 
   const devRoot =
@@ -69,7 +69,7 @@ export function createHootHost(deps: HootHostDependencies): HootHost {
     deps.log({ type, message: deps.redactor.redact(message).slice(0, 500) })
   }
 
-  // HOOT の log entry は gh・model 由来の text を含む。書く前に秘密を置き換える
+  // loop の log entry は gh・model 由来の text を含む。書く前に秘密を置き換える
   function logRedacted(entry: Record<string, unknown>) {
     const redacted = deps.redactor.redactDeep(entry)
 
@@ -83,37 +83,45 @@ export function createHootHost(deps: HootHostDependencies): HootHost {
   return {
     async start() {
       try {
-        const hootState = await readHootState(deps.dataDir)
+        // 旧 `hoot/` directory の state file（version 7 以前）を起動時に一度だけ新 `loop/`
+        // path へ移行する。session monitor 等は新 path を直接読むため、ここで新 path を作る
+        const migrated = await migrateLegacyLoopState(deps.dataDir)
+
+        if (migrated) {
+          deps.log({ type: 'loop_state_migrated', from: 'hoot/state.json', to: 'loop/state.json' })
+        }
+
+        const loopState = await readLoopState(deps.dataDir)
 
         deps.log({
-          type: 'hoot_state',
-          enabled: hootState.settings.enabled,
-          mode: hootState.settings.mode,
-          activeGoals: hootState.goals.filter((goal) => {
+          type: 'loop_state',
+          enabled: loopState.settings.enabled,
+          mode: loopState.settings.mode,
+          activeGoals: loopState.goals.filter((goal) => {
             return goal.status === 'active'
           }).length,
-          lastRunAt: hootState.loop.lastRunAt,
+          lastRunAt: loopState.loop.lastRunAt,
         })
 
         if (deps.session === null) {
-          deps.log({ type: 'hoot_disabled', reason: 'no_agent_session' })
+          deps.log({ type: 'loop_disabled', reason: 'no_agent_session' })
 
           return
         }
 
         const session = deps.session
 
-        loop = createHootLoop({
+        loop = createLoop({
           dataDir: deps.dataDir,
           devRoot,
           // discovery plugin の host 側 assembly（現時点は GitHub class plugin のみ）
           plugins: [githubDiscoveryPlugin()],
           decide: async (input) => {
-            if (session.hootDecide === undefined) {
-              throw new Error('hoot_decide_unavailable: agent session に hootDecide がありません')
+            if (session.loopDecide === undefined) {
+              throw new Error('loop_decide_unavailable: agent session に loopDecide がありません')
             }
 
-            return await session.hootDecide(input)
+            return await session.loopDecide(input)
           },
           // 通知（reminder・digest・run 結果など）と承認済み dispatch は main session の
           // queue へ注入する。main session が本体で、Discord・Paseo・CLI はすべてその写し
@@ -123,7 +131,7 @@ export function createHootHost(deps: HootHostDependencies): HootHost {
             await deps.inject(
               {
                 content: text,
-                notice: 'HOOT 通知',
+                notice: 'loop 通知',
                 requestId: nonce,
                 proposalKey: '',
                 injectKey: '',
@@ -134,7 +142,7 @@ export function createHootHost(deps: HootHostDependencies): HootHost {
               },
             )
           },
-          // 承認済みの dispatch を main 会話へ注入する。HOOT 判断 run 側には tool が無く、
+          // 承認済みの dispatch を main 会話へ注入する。loop 判断 run 側には tool が無く、
           // 作業を実行するのはこの main 会話だけ。人間の message と同じ queue で直列化する
           dispatchInject: async (input) => {
             const answer = await deps.inject(
@@ -145,7 +153,7 @@ export function createHootHost(deps: HootHostDependencies): HootHost {
             )
 
             logRedacted({
-              type: 'hoot_inject_delivered',
+              type: 'loop_inject_delivered',
               injectKey: input.injectKey,
               proposalKey: input.proposalKey,
               // goal 定期巡査の inject は proposalKey が空で goal を持つ
@@ -163,10 +171,10 @@ export function createHootHost(deps: HootHostDependencies): HootHost {
         })
 
         task = loop.run().catch((error: unknown) => {
-          logError('hoot_loop_failed', error)
+          logError('loop_failed', error)
         })
       } catch (error) {
-        logError('hoot_state_failed', error)
+        logError('loop_state_failed', error)
       }
     },
     stop() {

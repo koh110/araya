@@ -12,10 +12,10 @@ import {
   parseDiscoveryScope,
   pluginTargetsOf,
   scopeTargetsOfGoal,
-  type HootGoal,
+  type LoopGoal,
 } from './model.ts'
 import { githubDiscoveryPlugin } from './github-plugin.ts'
-import { isObservationRepo, type HootRepoObservation } from './observe.ts'
+import { isObservationRepo, type LoopRepoObservation } from './observe.ts'
 import type { PluginContext, PluginObservation } from './plugin.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
 
@@ -34,7 +34,7 @@ function ghResult(payload: unknown): BoundedProcessResult {
   }
 }
 
-function testGoal(scope: string[]): HootGoal {
+function testGoal(scope: string[]): LoopGoal {
   const now = '2026-12-01T00:00:00.000Z'
 
   return {
@@ -180,7 +180,7 @@ test('github plugin: 空 target と grammar 上の invalid target は観測対�
 
   assert.deepEqual(await plugin.collect([], ctx), [])
   assert.deepEqual(await plugin.collect(['a/b/c'], ctx), [])
-  assert.equal(plugin.assemble('hoot:2026-12-01T09:00:00.000Z', [], ctx), null)
+  assert.equal(plugin.assemble('loop:2026-12-01T09:00:00.000Z', [], ctx), null)
 })
 
 test('github plugin: fingerprint・gap・data への落し込みと snapshot shape（title を入れない reduce は retrofit 前と同じ）', async () => {
@@ -197,7 +197,7 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   const observations = await plugin.collect(['koh110/araya'], pluginCtx)
 
   assert.equal(observations.length, 1)
-  const first = observations[0] as PluginObservation<HootRepoObservation>
+  const first = observations[0] as PluginObservation<LoopRepoObservation>
   assert.equal(first.target, 'koh110/araya')
   assert.equal(typeof first.fingerprint, 'string')
   assert.equal((first.fingerprint as string).length, 16)
@@ -206,7 +206,7 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   assert.equal(first.data?.draftPrs, 1)
 
   currentMs += 60_000
-  const view = plugin.assemble('hoot:2026-12-01T09:00:00.000Z', observations, pluginCtx)
+  const view = plugin.assemble('loop:2026-12-01T09:00:00.000Z', observations, pluginCtx)
   if (view === null) {
     assert.fail('expected an assembled GitHub observation')
   }
@@ -215,7 +215,7 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   assert.equal(view.snapshot?.observedAt, '2026-12-01T09:00:00.000Z')
   assert.equal(view.observation.repos[0]?.openPrs, 1)
   assert.ok(view.snapshot !== null)
-  assert.equal(view.snapshot.occurrenceKey, 'hoot:2026-12-01T09:00:00.000Z')
+  assert.equal(view.snapshot.occurrenceKey, 'loop:2026-12-01T09:00:00.000Z')
   const snapshotRepo = view.snapshot.repos[0]
   assert.ok(snapshotRepo !== undefined)
   // snapshot の observable shape: open 件数・number list・fingerprint・repo だけ（title・gap text は入らない）

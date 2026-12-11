@@ -33,7 +33,7 @@ async function makeAgentFixture() {
 }
 
 // teardown の late recreate ガード (issue #70) は test 用の共有 helper に寄せた
-// (packages/araya/test/support/temp-fixture-removal.ts)。hoot-agent.test.ts の teardown と同じ実装を使う。
+// (packages/araya/test/support/temp-fixture-removal.ts)。loop-agent.test.ts の teardown と同じ実装を使う。
 // helper は attempts / retries / failures を返すので、retry が起きたかは test から観測できる。
 
 async function waitUntil(cond: () => boolean, timeoutMs: number) {
@@ -768,11 +768,11 @@ test('agent host: 同じ requestId の submit は durable で 1 回だけ走り�
     })
 
     try {
-      const first = await host.submit('INJECT-CASE', 'hoot-inject:hoot-prop-abc:1')
+      const first = await host.submit('INJECT-CASE', 'loop-inject:loop-prop-abc:1')
       // 同じ dedupe key での再 submit（poll の再試行・restart 後の再.poll）は model を走らせない
-      const second = await host.submit('INJECT-CASE-RETRY', 'hoot-inject:hoot-prop-abc:1')
+      const second = await host.submit('INJECT-CASE-RETRY', 'loop-inject:loop-prop-abc:1')
       // key が違えば別案件として走る
-      const other = await host.submit('INJECT-CASE-2', 'hoot-inject:hoot-prop-abc:2')
+      const other = await host.submit('INJECT-CASE-2', 'loop-inject:loop-prop-abc:2')
 
       assert.equal(first, 'inject 応答')
       assert.equal(second, 'inject 応答')

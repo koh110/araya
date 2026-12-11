@@ -4,7 +4,7 @@ import { parseCliArguments } from './arguments.ts'
 import { runAcpAgent } from './acp.ts'
 import { loadConfig, loadPiSdk, withPiEnvironment } from '../config/environment.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
-import { runHootCommand } from './hoot-commands.ts'
+import { runLoopCommand } from './loop-commands.ts'
 import { CLI_CONTROL_SUBCOMMANDS, runControlCommand } from './control-commands.ts'
 import {
   createSystemdOps,
@@ -62,17 +62,17 @@ function printHelp() {
     [--wait-seconds N]（既定 30、上限 120）。bot が応答しないときは araya discord status で稼働を確かめる。
     境界は <ARAYA_DATA_DIR> の control dir を書ける OS user（bot process と同じ user なら agent の shell からも叩ける）。
 
-  Discord slash command と CLI の対応（HOOT は subcommand・option 名まで同じ。slash 側は -- を使わない）:
+  Discord slash command と CLI の対応（loop は subcommand・option 名まで同じ。slash 側は -- を使わない）:
     /araya status・stop・reset                       = araya status・stop・reset
     /araya help                                       = araya --help（この一覧）
-    /hoot status・runs・reset-schedule               = araya hoot status・runs・reset-schedule
-    /hoot inject list                                = araya hoot inject list
-    /hoot dispatch key:<key>                          = araya hoot dispatch --key <key>
-    /hoot goal list・add・update・pause・resume・retire・purge  = araya hoot goal …（--key --objective --scope --constraint --review-at）
-    /hoot settings show・set                           = araya hoot settings show・set（16 の field 名が同じ）
-    /hoot proposal list・history・resolve key:<key> = araya hoot proposal list・history・resolve --key <key>
+    /loop status・runs・reset-schedule               = araya loop status・runs・reset-schedule
+    /loop inject list                                = araya loop inject list
+    /loop dispatch key:<key>                          = araya loop dispatch --key <key>
+    /loop goal list・add・update・pause・resume・retire・purge  = araya loop goal …（--key --objective --scope --constraint --review-at）
+    /loop settings show・set                           = araya loop settings show・set（16 の field 名が同じ）
+    /loop proposal list・history・resolve key:<key> = araya loop proposal list・history・resolve --key <key>
     araya discord init・install・uninstall・run・status は CLI 専用（unit・token を触る操作を Discord からは叩かない）
-    /hoot evidence                                   = araya hoot evidence（delivery 前後の観測差。read-only）
+    /loop evidence                                   = araya loop evidence（delivery 前後の観測差。read-only）
     --data-dir は CLI だけ（Discord 側は bot process の dataDir だけを正とする）
 
   会話: 設定 channel に発言すると agent session が応答する。agent が report delivery を依頼した送信依頼は、
@@ -81,53 +81,53 @@ function printHelp() {
 
   araya discord は Linux と systemd（254 以降）の user manager が必要。
 
-  araya hoot status
-    HOOT（Human Out of the Loop）の goal・settings・schedule・直近の判断 run・open な proposal を表示する。
-  araya hoot goal list | add | update | pause | resume | retire | purge
+  araya loop status
+    loop の goal・settings・schedule・直近の判断 run・open な proposal を表示する。
+  araya loop goal list | add | update | pause | resume | retire | purge
     目的（goal）の一覧と変更。add / update は --key <key> --objective "<目的>" [--scope github:owner/repo,...] [--constraint "<制約>",...]
     [--review-at <YYYY-MM-DD|ISO datetime|none>]（goal の review 期限。過ぎた active goal は model を呼ばず自動 paused になる）
-    purge は --key <key> の 1 件だけ state から除く。status=retired 以外は hoot_goal_not_retired で拒否し、自動・暗黙の purge はしない
+    purge は --key <key> の 1 件だけ state から除く。status=retired 以外は loop_goal_not_retired で拒否し、自動・暗黙の purge はしない
     （runs / proposals / inject request の goalKeys 参照と観測 snapshot は残る。purge した goal の delivery 後 evidence は出ない）
-  araya hoot settings show | set
+  araya loop settings show | set
     動作設定の表示・変更。set は [--enabled true|false] [--tick-minutes N] [--max-runs-per-day N] [--notify-decisions a,b,c]
     [--precheck true|false] [--watchdog-hours N] [--digest-hour-utc N|none] [--reset-conversation-after-runs N]
     [--goal-review-days N] [--goal-patrol-minutes N] [--proposal-ttl-hours N] [--max-proposal-reminders N]
     [--auto-dispatch true|false] [--max-injects-per-day N] [--inject-cooldown-minutes N]
-    [--conversation-read true|false]（true で HOOT 判断 run に main Discord 会話の transcript を読む read-only tool が入る。既定 false）
+    [--conversation-read true|false]（true で loop 判断 run に main Discord 会話の transcript を読む read-only tool が入る。既定 false）
     mode は既定 dry_run（判断の記録だけ。作業は実行しない）。mode=active は「承認済みの dispatch proposal を main Discord 会話へ
-    inject してよい」という gate で、autoDispatch（既定 false）を true にしたときだけ HOOT 自身の判断で inject します。
-  araya hoot dispatch --key <proposal key>
+    inject してよい」という gate で、autoDispatch（既定 false）を true にしたときだけ loop 自身の判断で inject します。
+  araya loop dispatch --key <proposal key>
     proposal list の key を人間が承認して、main Discord 会話へ流す inject request を作る（bot process の次の poll で届く）。
     inject してよい decision は dispatch / investigate（investigate は main 会話の read-only 調査案件になる）。dry_run では作りません。mode=active でも autoDispatch=false ならこの command が承認です。
-  araya hoot inject list
+  araya loop inject list
     inject request（pending / injected / failed）を新しい順に表示する。失敗が重なったら proposal list で作り直す。
-  araya hoot proposal list | history | resolve --key <key>
+  araya loop proposal list | history | resolve --key <key>
     人間の応答を待つ未解決の提案（investigate / dispatch / request_human）の一覧と解決。list は open だけを出し、closed
-    になった案件は総数と「araya hoot proposal history」への案内だけに出します。期限切れは expired になります。
-  araya hoot proposal history
+    になった案件は総数と「araya loop proposal history」への案内だけに出します。期限切れは expired になります。
+  araya loop proposal history
     closed になった proposal の履歴を総数付きで読む（updatedAt の新しい順に最大 5 件。1 件ずつ key・status・decision・
     goals・reason・created / confirmed / expires / reminders・inject 対応の latest / oldest を出す。read-only で proposal・
     inject request・観測・goal の status を書き換えず、state の schema も version も変えない）。
-  araya hoot evidence
+  araya loop evidence
     main 会話に渡した案件（delivery）の前後で GitHub の open list がどう変わったかを、state file の観測 snapshot から
     決定的に計算して表示する（read-only。closed / merged の区別は観測しておらず、goal の status は変更しません）。
     観測 snapshot は直近 8 occurrence（delivery が参照する snapshot はそれより古くても保持）、goal に出す delivery は直近 3 件まで。
-  araya hoot runs [--limit N]
+  araya loop runs [--limit N]
     判断 run の記録（decision と reason、source は model / precheck）を新しい順に表示する。
-  araya hoot reset-schedule
+  araya loop reset-schedule
     schedule をリセットする（次の tick が次の occurrence になる）。
-  araya hoot <command> [--data-dir <path>]
+  araya loop <command> [--data-dir <path>]
     state file を読む data directory を明示する。未指定なら稼働中 bot と同じ resolution（ARAYA_DATA_DIR /
-    config file）で <ARAYA_DATA_DIR>/hoot/state.json を見る。明示指定したときだけ別の file を指す（state
+    config file）で <ARAYA_DATA_DIR>/loop/state.json を見る。明示指定したときだけ別の file を指す（state
     復旧作業で unit を stop した file を確かめる用途など）。
 
-  HOOT は <ARAYA_DATA_DIR>/hoot/state.json（version 5。version 1〜4 は読み取り時に migration します）を使い、Discord bot process の loop が
+  loop は <ARAYA_DATA_DIR>/loop/state.json（version 5。version 1〜4 は読み取り時に migration します）を使い、Discord bot process の loop が
   interval ごとに tick します。enabled=false または active goal が無ければ model も gh も呼びません。判断 run は tool を持たない専用の
   会話で走り、観測は Araya の code が gh の read-only command で集めます。観測 fingerprint が前回と同じ occurrence では model を呼ばず
   noop を記録し、観測に gap が 1 件でもある occurrence では precheck せず model を呼びます。watchdogHours 以内に 1 回は model で全体を
   見ます。即時の Discord 通知は notifyDecisions（既定 request_human / invalid）だけで、他は UTC 1 日 1 回の digest にまとめます
   （digest には open proposal の key も出るので proposal resolve --key の key はそこから使えます）。inject は人間の message と同じ queue で
-  main 会話に submit し、届いたことは Discord の message にも出ます（HOOT 判断 run 自体は tool を持たない）。
+  main 会話に submit し、届いたことは Discord の message にも出ます（loop 判断 run 自体は tool を持たない）。
 
 設定ファイル:
   <ARAYA_DATA_DIR>/config.json（既定: ~/.araya/config.json）
@@ -279,18 +279,18 @@ export async function runCli(
     return
   }
 
-  // HOOT の command も独自の option を持つので、共通の引数の解析より先に振り分ける
-  if (args[0] === 'hoot') {
-    const hootArgs = args.slice(1)
+  // loop の command も独自の option を持つので、共通の引数の解析より先に振り分ける
+  if (args[0] === 'loop') {
+    const loopArgs = args.slice(1)
 
-    if (hootArgs.includes('--help') || hootArgs.includes('-h')) {
+    if (loopArgs.includes('--help') || loopArgs.includes('-h')) {
       printHelp()
 
       return
     }
 
     const config = loadConfig(env)
-    await runHootCommand(hootArgs, {
+    await runLoopCommand(loopArgs, {
       dataDir: config.dataDir,
       stdout: (text) => {
         return console.log(text)

@@ -409,7 +409,7 @@ function parseControlOptions(tokens: string[]) {
 }
 
 function parseControlCommand(content: string, requestId: string, conversationId: number) {
-  const commandMatch = /^\/(araya|hoot)(?:\s+([\s\S]*))?$/u.exec(content.trim())
+  const commandMatch = /^\/(araya|loop)(?:\s+([\s\S]*))?$/u.exec(content.trim())
   if (commandMatch === null) return undefined
   const commandName = commandMatch[1]
   const tokens = tokenizeControlArguments(commandMatch[2] ?? '')
@@ -418,7 +418,7 @@ function parseControlCommand(content: string, requestId: string, conversationId:
     if (first === undefined || !['status', 'stop', 'reset', 'model', 'help'].includes(first)) {
       throw new AcpBridgeError('control_command_invalid')
     }
-    // model だけ --model / --thinking の option を受ける（hoot と同じ --key value 規約）。
+    // model だけ --model / --thinking の option を受ける（loop と同じ --key value 規約）。
     // 他の subcommand は引数を従来どおり拒否する
     if (first !== 'model' && tokens.length > 0) {
       throw new AcpBridgeError('control_command_invalid')
@@ -441,7 +441,7 @@ function parseControlCommand(content: string, requestId: string, conversationId:
   return {
     op: 'control.execute',
     requestId,
-    commandName: 'hoot',
+    commandName: 'loop',
     conversationId,
     subcommandGroup: group,
     subcommand,
@@ -856,8 +856,8 @@ export function createAcpAgent(socketPath: string) {
             input: { hint: 'status | stop | reset | model | help' },
           },
           {
-            name: 'hoot',
-            description: 'HOOT の状態・履歴・goal・proposal を操作',
+            name: 'loop',
+            description: 'loop の状態・履歴・goal・proposal を操作',
             input: {
               hint: 'status | runs | dispatch ... | goal ... | settings ... | proposal ... | inject ...',
             },

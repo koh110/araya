@@ -167,7 +167,7 @@ test('frontend bridge: control.execute の validation error は code だけで�
     dataDir,
     session,
     control: async () => {
-      throw new Error('hoot_invalid_argument: /hoot list は知りません（/araya help で一覧）')
+      throw new Error('loop_invalid_argument: /loop list は知りません（/araya help で一覧）')
     },
   })
 
@@ -180,7 +180,7 @@ test('frontend bridge: control.execute の validation error は code だけで�
         id: 'rpc-control-message',
         op: 'control.execute',
         requestId: 'paseo-client-command-message',
-        commandName: 'hoot',
+        commandName: 'loop',
         conversationId: 1,
         subcommandGroup: null,
         subcommand: 'list',
@@ -195,7 +195,7 @@ test('frontend bridge: control.execute の validation error は code だけで�
       ok: false,
       error: {
         code: 'control_failed',
-        message: 'hoot_invalid_argument: /hoot list は知りません（/araya help で一覧）',
+        message: 'loop_invalid_argument: /loop list は知りません（/araya help で一覧）',
       },
     })
   } finally {

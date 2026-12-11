@@ -11,7 +11,7 @@ import type {
   ArayaAgentSubmissionStatus,
 } from '../agent/host.ts'
 import type { ProgressActivity } from '../agent/progress.ts'
-import type { HootRun } from '../hoot/model.ts'
+import type { LoopRun } from '../loop/model.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 16 * 1024
@@ -22,22 +22,22 @@ const SOCKET_IDLE_TIMEOUT_MS = 5_000
 const SOCKET_PROBE_TIMEOUT_MS = 500
 const MAX_HISTORY_ITEMS = 10
 const DEFAULT_HISTORY_ITEMS = 3
-const MAX_HOOT_HISTORY_ITEMS = 5
+const MAX_LOOP_HISTORY_ITEMS = 5
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
 const MAX_BRIDGE_CLIENTS = 32
 const MAX_BRIDGE_WATCH_CLIENTS = 8
 const MAX_BRIDGE_CONNECTIONS = MAX_BRIDGE_CLIENTS + MAX_BRIDGE_WATCH_CLIENTS
-const MAX_HOOT_HISTORY_REASON_BYTES = 300
-const MAX_HOOT_HISTORY_SUMMARY_BYTES = 700
+const MAX_LOOP_HISTORY_REASON_BYTES = 300
+const MAX_LOOP_HISTORY_SUMMARY_BYTES = 700
 const DURABLE_STATUS_POLL_INTERVAL_MS = 250
 const BRIDGE_DIRECTORY_MODE = 0o700
 const BRIDGE_SOCKET_MODE = 0o600
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
 const TRANSCRIPT_CURSOR_PATTERN = /^\d+:(?:-1|\d+)(?::\d+)?$/u
 const TRANSCRIPT_HISTORY_CURSOR_PATTERN = /^\d+:(?:-1|\d+)(?::\d+)?(?::t:\d+)?$/u
-const HOOT_HISTORY_CURSOR_PATTERN = /^hoot:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
+const LOOP_HISTORY_CURSOR_PATTERN = /^loop:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 
 /** @internal Keep over-capacity sockets outside both pools until their close event. */
 export function classifyBridgeClient<T>(
@@ -89,13 +89,13 @@ type BridgeRequest =
       id: string
       op: 'control.execute'
       requestId: string
-      commandName: 'araya' | 'hoot'
+      commandName: 'araya' | 'loop'
       conversationId?: number
       subcommandGroup: string | null
       subcommand: string
       options: Record<string, string | number | boolean>
     }
-  | { version: 1; id: string; op: 'hoot.history'; cursor: string | null; limit: number }
+  | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
   | {
       version: 1
       id: string
@@ -151,8 +151,8 @@ type BridgeSubmissionState = {
   acceptanceResponders: Map<Socket, string>
   waiters: Set<() => void>
 }
-type HootHistoryRun = Pick<
-  HootRun,
+type LoopHistoryRun = Pick<
+  LoopRun,
   | 'occurrenceKey'
   | 'plannedAt'
   | 'decidedAt'
@@ -262,21 +262,21 @@ function clipText(value: string, maxBytes: number) {
   return `${text}…`
 }
 
-function hootHistoryResult(runs: readonly HootRun[], cursor: string | null, limit: number) {
+function loopHistoryResult(runs: readonly LoopRun[], cursor: string | null, limit: number) {
   const cursorIndex =
     cursor === null ? runs.length : runs.findIndex((run) => run.occurrenceKey === cursor)
   const cursorReset = cursor !== null && cursorIndex < 0
   const end = cursor === null || cursorReset ? runs.length : cursorIndex
   const start = Math.max(0, end - limit)
-  const projectedRuns: HootHistoryRun[] = runs.slice(start, end).map((run) => {
+  const projectedRuns: LoopHistoryRun[] = runs.slice(start, end).map((run) => {
     return {
       occurrenceKey: run.occurrenceKey,
       plannedAt: run.plannedAt,
       decidedAt: run.decidedAt,
       source: run.source,
       decision: run.decision,
-      reason: clipText(run.reason, MAX_HOOT_HISTORY_REASON_BYTES),
-      summary: clipText(run.summary, MAX_HOOT_HISTORY_SUMMARY_BYTES),
+      reason: clipText(run.reason, MAX_LOOP_HISTORY_REASON_BYTES),
+      summary: clipText(run.summary, MAX_LOOP_HISTORY_SUMMARY_BYTES),
       goalKeys: [...run.goalKeys],
       missedOccurrences: run.missedOccurrences,
       dispatched: run.dispatched,
@@ -371,7 +371,7 @@ function validateRequest(
       }) ||
       typeof value.requestId !== 'string' ||
       !REQUEST_ID_PATTERN.test(value.requestId) ||
-      (value.commandName !== 'araya' && value.commandName !== 'hoot') ||
+      (value.commandName !== 'araya' && value.commandName !== 'loop') ||
       (value.conversationId !== undefined &&
         (typeof value.conversationId !== 'number' ||
           !Number.isSafeInteger(value.conversationId))) ||
@@ -412,7 +412,7 @@ function validateRequest(
     }
   }
 
-  if (value.op === 'hoot.history') {
+  if (value.op === 'loop.history') {
     if (
       Object.keys(value).some((key) => {
         return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
@@ -422,20 +422,20 @@ function validateRequest(
     }
 
     const cursor = value.cursor === undefined ? null : value.cursor
-    const limit = value.limit === undefined ? MAX_HOOT_HISTORY_ITEMS : value.limit
+    const limit = value.limit === undefined ? MAX_LOOP_HISTORY_ITEMS : value.limit
 
     if (
       (cursor !== null &&
-        (typeof cursor !== 'string' || !HOOT_HISTORY_CURSOR_PATTERN.test(cursor))) ||
+        (typeof cursor !== 'string' || !LOOP_HISTORY_CURSOR_PATTERN.test(cursor))) ||
       typeof limit !== 'number' ||
       !Number.isInteger(limit) ||
       limit < 1 ||
-      limit > MAX_HOOT_HISTORY_ITEMS
+      limit > MAX_LOOP_HISTORY_ITEMS
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
-    return { ok: true, request: { version: 1, id, op: 'hoot.history', cursor, limit } }
+    return { ok: true, request: { version: 1, id, op: 'loop.history', cursor, limit } }
   }
 
   if (value.op === 'conversation.history') {
@@ -753,10 +753,10 @@ async function closeServer(server: Server) {
 export function createFrontendBridge(deps: {
   dataDir: string
   session: FrontendBridgeSession
-  hootHistory?: () => Promise<readonly HootRun[]>
+  loopHistory?: () => Promise<readonly LoopRun[]>
   control?: (input: {
     requestId: string
-    commandName: 'araya' | 'hoot'
+    commandName: 'araya' | 'loop'
     conversationId?: number
     subcommandGroup: string | null
     subcommand: string
@@ -1528,7 +1528,7 @@ export function createFrontendBridge(deps: {
             ),
           )
         } catch (error) {
-          // command handler の validation error（hoot_invalid_argument など）は message を
+          // command handler の validation error（loop_invalid_argument など）は message を
           // そのまま運ぶ。Discord 側と同じ原因を client にも見せる（code だけだと原因が
           // 追えない）。conversation_identity_changed は内部状態の合図なので message を載せない
           const identityChanged =
@@ -1547,28 +1547,28 @@ export function createFrontendBridge(deps: {
       return
     }
 
-    if (request.op === 'hoot.history') {
-      if (deps.hootHistory === undefined) {
-        respondIfConnected(socket, errorResponse(request.id, 'hoot_history_unavailable'))
+    if (request.op === 'loop.history') {
+      if (deps.loopHistory === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'loop_history_unavailable'))
         return
       }
 
       socket.setTimeout(0)
       void (async () => {
         try {
-          const runs = await deps.hootHistory?.()
+          const runs = await deps.loopHistory?.()
 
           if (runs === undefined) {
-            respondIfConnected(socket, errorResponse(request.id, 'hoot_history_unavailable'))
+            respondIfConnected(socket, errorResponse(request.id, 'loop_history_unavailable'))
             return
           }
 
           respondIfConnected(
             socket,
-            successResponse(request.id, hootHistoryResult(runs, request.cursor, request.limit)),
+            successResponse(request.id, loopHistoryResult(runs, request.cursor, request.limit)),
           )
         } catch {
-          respondIfConnected(socket, errorResponse(request.id, 'hoot_history_unavailable'))
+          respondIfConnected(socket, errorResponse(request.id, 'loop_history_unavailable'))
         }
       })()
       return

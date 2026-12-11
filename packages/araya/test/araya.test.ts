@@ -311,7 +311,7 @@ test('CLI: Pi SDK はグローバル pi command なしで使える', async () =>
   assert.equal(stderr, '')
 })
 
-test('araya status: 稼働中の bot が居ないとき HOOT の状態と unit 案内を返して exit 0', async () => {
+test('araya status: 稼働中の bot が居ないとき loop の状態と unit 案内を返して exit 0', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-cli-control-status-'))
   const { result, stdout, stderr } = await runArayaCliWithoutPiBinary(
     ['status', '--wait-seconds', '1'],
@@ -337,18 +337,18 @@ test('araya stop・reset: 稼働中の bot が応答しないとき araya_contro
   }
 })
 
-test('agent session の目印入り shell でも araya hoot settings set・stop・reset は同じ動作する（gate を撤去）', async () => {
+test('agent session の目印入り shell でも araya loop settings set・stop・reset は同じ動作する（gate を撤去）', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-cli-agent-gate-removed-'))
   const agentEnv = { ARAYA_DATA_DIR: dir, ARAYA_AGENT_SESSION: '1' }
 
   const enabled = await runArayaCliWithoutPiBinary(
-    ['hoot', 'settings', 'set', '--enabled', 'true', '--mode', 'dry_run'],
+    ['loop', 'settings', 'set', '--enabled', 'true', '--mode', 'dry_run'],
     agentEnv,
   )
   assert.equal(enabled.result.code, 0, `settings set: ${enabled.stdout}${enabled.stderr}`)
-  assert.doesNotMatch(enabled.stderr, /hoot_agent_session_blocked/u)
+  assert.doesNotMatch(enabled.stderr, /loop_agent_session_blocked/u)
 
-  const shown = await runArayaCliWithoutPiBinary(['hoot', 'settings', 'show'], {
+  const shown = await runArayaCliWithoutPiBinary(['loop', 'settings', 'show'], {
     ARAYA_DATA_DIR: dir,
   })
   assert.equal(shown.result.code, 0, `settings show: ${shown.stdout}${shown.stderr}`)
@@ -356,7 +356,7 @@ test('agent session の目印入り shell でも araya hoot settings set・stop�
 
   const goal = await runArayaCliWithoutPiBinary(
     [
-      'hoot',
+      'loop',
       'goal',
       'add',
       '--key',
@@ -382,10 +382,10 @@ test('agent session の目印入り shell でも araya hoot settings set・stop�
   }
 })
 
-test('araya --help・hoot --help・discord --help・status --help は slash command との対応表を出す', async () => {
+test('araya --help・loop --help・discord --help・status --help は slash command との対応表を出す', async () => {
   for (const args of [
     ['--help'],
-    ['hoot', '--help'],
+    ['loop', '--help'],
     ['discord', '--help'],
     ['status', '--help'],
   ]) {

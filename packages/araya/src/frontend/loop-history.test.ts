@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vite-plus/test";
 
-import type { HootRun } from "../hoot/model.ts";
+import type { LoopRun } from "../loop/model.ts";
 import { createFrontendBridge, frontendBridgeSocketPath } from "./bridge.ts";
 
 const session = {
@@ -15,7 +15,7 @@ const session = {
 };
 
 async function makeDataDir() {
-  return await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "araya-frontend-bridge-hoot-")));
+  return await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "araya-frontend-bridge-loop-")));
 }
 
 function requestFrame(socketPath: string, frame: string) {
@@ -44,11 +44,11 @@ function requestFrame(socketPath: string, frame: string) {
   });
 }
 
-test("frontend bridge: HOOT history は新しい順でページ分割し公開項目だけ返す", async () => {
+test("frontend bridge: loop history は新しい順でページ分割し公開項目だけ返す", async () => {
   const dataDir = await makeDataDir();
   const socketPath = frontendBridgeSocketPath(dataDir);
-  const older: HootRun = {
-    occurrenceKey: "hoot:2026-12-01T00:00:00.000Z",
+  const older: LoopRun = {
+    occurrenceKey: "loop:2026-12-01T00:00:00.000Z",
     source: "model",
     plannedAt: "2026-12-01T00:00:00.000Z",
     decidedAt: "2026-12-01T00:00:01.000Z",
@@ -62,9 +62,9 @@ test("frontend bridge: HOOT history は新しい順でページ分割し公開�
     observationGaps: [],
     conversationReads: { calls: 0, entries: 0, chars: 0 },
   };
-  const newer: HootRun = {
+  const newer: LoopRun = {
     ...older,
-    occurrenceKey: "hoot:2026-12-02T00:00:00.000Z",
+    occurrenceKey: "loop:2026-12-02T00:00:00.000Z",
     plannedAt: "2026-12-02T00:00:00.000Z",
     decidedAt: "2026-12-02T00:00:01.000Z",
     decision: "dispatch",
@@ -76,7 +76,7 @@ test("frontend bridge: HOOT history は新しい順でページ分割し公開�
   const bridgeDeps = {
     dataDir,
     session,
-    hootHistory: async () => [older, newer],
+    loopHistory: async () => [older, newer],
   };
   const bridge = createFrontendBridge(bridgeDeps);
 
@@ -85,11 +85,11 @@ test("frontend bridge: HOOT history は新しい順でページ分割し公開�
     assert.deepEqual(
       await requestFrame(
         socketPath,
-        `${JSON.stringify({ version: 1, id: "hoot-latest", op: "hoot.history", limit: 1 })}\n`,
+        `${JSON.stringify({ version: 1, id: "loop-latest", op: "loop.history", limit: 1 })}\n`,
       ),
       {
         version: 1,
-        id: "hoot-latest",
+        id: "loop-latest",
         ok: true,
         result: {
           runs: [
@@ -117,15 +117,15 @@ test("frontend bridge: HOOT history は新しい順でページ分割し公開�
         socketPath,
         `${JSON.stringify({
           version: 1,
-          id: "hoot-older",
-          op: "hoot.history",
+          id: "loop-older",
+          op: "loop.history",
           cursor: newer.occurrenceKey,
           limit: 1,
         })}\n`,
       ),
       {
         version: 1,
-        id: "hoot-older",
+        id: "loop-older",
         ok: true,
         result: {
           runs: [
@@ -154,15 +154,15 @@ test("frontend bridge: HOOT history は新しい順でページ分割し公開�
   }
 });
 
-test("frontend bridge: HOOT history は UTF-8 byte 上限内で bounded response を返す", async () => {
+test("frontend bridge: loop history は UTF-8 byte 上限内で bounded response を返す", async () => {
   const dataDir = await makeDataDir();
   const socketPath = frontendBridgeSocketPath(dataDir);
-  const runs: HootRun[] = Array.from({ length: 5 }, (_, index) => {
+  const runs: LoopRun[] = Array.from({ length: 5 }, (_, index) => {
     const day = (index + 1).toString().padStart(2, "0");
     const plannedAt = `2026-12-${day}T00:00:00.000Z`;
 
     return {
-      occurrenceKey: `hoot:${plannedAt}`,
+      occurrenceKey: `loop:${plannedAt}`,
       source: "model",
       plannedAt,
       decidedAt: `2026-12-${day}T00:00:01.000Z`,
@@ -177,14 +177,14 @@ test("frontend bridge: HOOT history は UTF-8 byte 上限内で bounded response
       conversationReads: { calls: 0, entries: 0, chars: 0 },
     };
   });
-  const bridgeDeps = { dataDir, session, hootHistory: async () => runs };
+  const bridgeDeps = { dataDir, session, loopHistory: async () => runs };
   const bridge = createFrontendBridge(bridgeDeps);
 
   try {
     await bridge.start();
     const response = await requestFrame(
       socketPath,
-      `${JSON.stringify({ version: 1, id: "hoot-bounded", op: "hoot.history", limit: 5 })}\n`,
+      `${JSON.stringify({ version: 1, id: "loop-bounded", op: "loop.history", limit: 5 })}\n`,
     );
     const expectedRuns = runs.map((run) => {
       return {
@@ -203,7 +203,7 @@ test("frontend bridge: HOOT history は UTF-8 byte 上限内で bounded response
 
     assert.deepEqual(response, {
       version: 1,
-      id: "hoot-bounded",
+      id: "loop-bounded",
       ok: true,
       result: {
         runs: expectedRuns,

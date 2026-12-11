@@ -45,8 +45,8 @@ export type ProcessContext = {
   stopSignal: AbortSignal
 }
 
-// app host の assembly に transport が差し込む port（配送・HOOT・readiness gate）
-export type CorePorts = Pick<AppHostDependencies, 'transport' | 'hoot' | 'transportReady'>
+// app host の assembly に transport が差し込む port（配送・loop・readiness gate）
+export type CorePorts = Pick<AppHostDependencies, 'transport' | 'loop' | 'transportReady'>
 
 // prepare の結果。起動を続けられない場合（config 無効・unit 未検証など）は exitCode を返す。
 // log（discord_disabled など）は transport 側の仕事なので、main は code だけ返す
@@ -274,7 +274,7 @@ function defaultSleep(ms: number, signal: AbortSignal) {
 
 // main。process wrapper（logger・lock・signal）を所有し、registry から transport plugin を
 // 読み込んで組み立てる。prepare が ok:false の場合は app host を作らずに exitCode を返す。
-// ok の場合は createAppHost で session・HOOT の lifecycle を組み立ててから plugin の runtime に
+// ok の場合は createAppHost で session・loop の lifecycle を組み立ててから plugin の runtime に
 // 渡し、終了 code は runtime の戻り値。process 全体で 1 箇所でのみ assembly する
 export async function main(deps: MainDependencies): Promise<number> {
   const transportName = deps.transport ?? 'discord'
@@ -363,7 +363,7 @@ export async function main(deps: MainDependencies): Promise<number> {
       log,
       nowMs: ctx.nowMs,
       transport: prepared.core.transport,
-      hoot: prepared.core.hoot,
+      loop: prepared.core.loop,
       transportReady: prepared.core.transportReady,
       createSession: deps.createChatSession,
     })

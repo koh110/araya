@@ -5,7 +5,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import type { SessionState } from "./core/classify.ts";
-import type { HootGoalSummary, HootInjectSummary, HootOverview, HootProposalSummary } from "./core/types.ts";
+import type { LoopGoalSummary, LoopInjectSummary, LoopOverview, LoopProposalSummary } from "./core/types.ts";
 import type { SessionSummary, TailEntry, TailEntryKind } from "./core/types.ts";
 
 const sessionStateSchema = z.enum(["running", "waiting", "idle", "finished"]);
@@ -42,14 +42,14 @@ export const tailEntrySchema = z.object({
   isError: z.boolean().nullable(),
 });
 
-export const hootGoalSummarySchema = z.object({
+export const loopGoalSummarySchema = z.object({
   key: z.string(),
   status: z.string(),
   objective: z.string(),
   updatedAt: z.string().nullable(),
 });
 
-export const hootProposalSummarySchema = z.object({
+export const loopProposalSummarySchema = z.object({
   key: z.string(),
   decision: z.string(),
   goalKeys: z.array(z.string()),
@@ -58,7 +58,7 @@ export const hootProposalSummarySchema = z.object({
   expiresAt: z.string().nullable(),
 });
 
-export const hootInjectSummarySchema = z.object({
+export const loopInjectSummarySchema = z.object({
   key: z.string(),
   status: z.string(),
   decision: z.string(),
@@ -87,8 +87,8 @@ export const tailSessionRpc = defineRpc({
   }),
 });
 
-export const hootOverviewRpc = defineRpc({
-  name: "session-monitor.hoot-overview",
+export const loopOverviewRpc = defineRpc({
+  name: "session-monitor.loop-overview",
   input: z.object({}),
   output: z.object({
     overview: z.object({
@@ -105,13 +105,13 @@ export const hootOverviewRpc = defineRpc({
         failureCooldownUntil: z.number().nullable(),
         observationCount: z.number().int(),
       }),
-      goals: z.array(hootGoalSummarySchema),
-      pendingProposals: z.array(hootProposalSummarySchema),
+      goals: z.array(loopGoalSummarySchema),
+      pendingProposals: z.array(loopProposalSummarySchema),
       recentRuns: z.object({
         count: z.number().int(),
         lastRunAt: z.string().nullable(),
       }),
-      injectRequests: z.array(hootInjectSummarySchema),
+      injectRequests: z.array(loopInjectSummarySchema),
       warnings: z.array(z.string()),
     }),
   }),
@@ -121,7 +121,7 @@ export type SessionStateType = SessionState;
 export type SessionSummaryType = SessionSummary;
 export type TailEntryType = TailEntry;
 export type TailEntryKindType = TailEntryKind;
-export type HootOverviewType = HootOverview;
-export type HootGoalSummaryType = HootGoalSummary;
-export type HootProposalSummaryType = HootProposalSummary;
-export type HootInjectSummaryType = HootInjectSummary;
+export type LoopOverviewType = LoopOverview;
+export type LoopGoalSummaryType = LoopGoalSummary;
+export type LoopProposalSummaryType = LoopProposalSummary;
+export type LoopInjectSummaryType = LoopInjectSummary;

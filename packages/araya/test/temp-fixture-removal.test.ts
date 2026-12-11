@@ -35,7 +35,7 @@ async function expectEnoent(root: string) {
   assert.equal(code, 'ENOENT')
 }
 
-// host.test.ts / hoot-agent.test.ts の teardown と同じ helper を、race を差し込んで決定的に検証する。
+// host.test.ts / loop-agent.test.ts の teardown と同じ helper を、race を差し込んで決定的に検証する。
 test('temp fixture removal: late recreate が出た ENOTEMPTY を retry で越えて root を消し、retry 回数を返す', async () => {
   const fixture = await makeRemovalFixture()
   const failures: TempRemovalFailure[] = []

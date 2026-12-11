@@ -14,7 +14,7 @@ import {
   writeControlRequest,
   type ControlCommandName,
 } from '../infrastructure/control-bus.ts'
-import { runHootCommand } from './hoot-commands.ts'
+import { runLoopCommand } from './loop-commands.ts'
 
 export const CLI_CONTROL_SUBCOMMANDS = CONTROL_COMMANDS
 // bot の poll は既定 1 秒。人間の体感で待たせないように 30 秒まで待つ（reset は SQLite の作り直しで時間がかかる）
@@ -37,10 +37,10 @@ function sleep(ms: number) {
   })
 }
 
-async function hootStatusText(dataDir: string, deps: CliControlCommandDependencies) {
+async function loopStatusText(dataDir: string, deps: CliControlCommandDependencies) {
   const lines: string[] = []
 
-  await runHootCommand(
+  await runLoopCommand(
     ['status'],
     {
       dataDir,
@@ -114,10 +114,10 @@ export async function runControlCommand(
 
     if (command === 'status') {
       // status は読み取りなので、bot が応答しなくても CLI 側で読める部分を返す
-      const hootText = await hootStatusText(dataDir, deps)
+      const loopText = await loopStatusText(dataDir, deps)
 
       deps.stdout(
-        `${hootText}\n\n（bot から会話 session の状態応答がありませんでした。bot unit の稼働状態は araya discord status で確認できます）`,
+        `${loopText}\n\n（bot から会話 session の状態応答がありませんでした。bot unit の稼働状態は araya discord status で確認できます）`,
       )
 
       return

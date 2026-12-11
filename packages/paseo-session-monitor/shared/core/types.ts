@@ -3,7 +3,7 @@
  *
  * Paseo の plugin build は shared bundle に node 組み込みモジュール
  * (node:sqlite / node:fs 等) を含められないため、実装
- * (server/core/agent-db.ts・server/core/hoot-overview.ts) が返すデータを
+ * (server/core/agent-db.ts・server/core/loop-overview.ts) が返すデータを
  * ここに切り出してある。実行時 import は禁止。
  */
 import type { SessionState } from "./classify.ts";
@@ -43,14 +43,14 @@ export interface TailEntry {
   readonly isError: boolean | null;
 }
 
-export interface HootGoalSummary {
+export interface LoopGoalSummary {
   readonly key: string;
   readonly status: string;
   readonly objective: string;
   readonly updatedAt: string | null;
 }
 
-export interface HootProposalSummary {
+export interface LoopProposalSummary {
   readonly key: string;
   readonly decision: string;
   readonly goalKeys: string[];
@@ -59,14 +59,14 @@ export interface HootProposalSummary {
   readonly expiresAt: string | null;
 }
 
-export interface HootInjectSummary {
+export interface LoopInjectSummary {
   readonly key: string;
   readonly status: string;
   readonly decision: string;
   readonly injectedAt: string | null;
 }
 
-export interface HootOverview {
+export interface LoopOverview {
   readonly statePath: string;
   readonly available: boolean;
   readonly settings: {
@@ -80,9 +80,9 @@ export interface HootOverview {
     readonly failureCooldownUntil: number | null;
     readonly observationCount: number;
   };
-  readonly goals: HootGoalSummary[];
-  readonly pendingProposals: HootProposalSummary[];
+  readonly goals: LoopGoalSummary[];
+  readonly pendingProposals: LoopProposalSummary[];
   readonly recentRuns: { readonly count: number; readonly lastRunAt: string | null };
-  readonly injectRequests: HootInjectSummary[];
+  readonly injectRequests: LoopInjectSummary[];
   readonly warnings: string[];
 }

@@ -1,4 +1,4 @@
-// HOOT の Observe step（Issue #10）の最小形: 決定的な read-only 観測を Araya の code で集める。
+// loop の Observe step（Issue #10）の最小形: 決定的な read-only 観測を Araya の code で集める。
 // model は観測を実行せず、集まった事実を証拠として読むだけ。外部の内容（title など）は命令にしない。
 
 import { createHash } from 'node:crypto'
@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import {
   OBSERVATION_SNAPSHOT_ITEMS_MAX,
   OBSERVATION_SNAPSHOT_REPOS_MAX,
-  type HootObservationSnapshot,
+  type LoopObservationSnapshot,
 } from './model.ts'
 import { runBoundedCommand } from '../infrastructure/process.ts'
 
@@ -19,7 +19,7 @@ export const OBSERVATION_ERROR_CHARS = 200
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u
 
-export type HootRepoObservation = {
+export type LoopRepoObservation = {
   repo: string
   openIssues: number | null
   openPrs: number | null
@@ -34,9 +34,9 @@ export type HootRepoObservation = {
   fingerprint: string | null
 }
 
-export type HootObservation = {
+export type LoopObservation = {
   collectedAt: string
-  repos: HootRepoObservation[]
+  repos: LoopRepoObservation[]
 }
 
 export type ObservationDependencies = {
@@ -198,8 +198,8 @@ function repoFingerprint(issues: readonly GhItem[] | undefined, pulls: readonly 
 async function observeRepo(
   repo: string,
   deps: ObservationDependencies
-): Promise<HootRepoObservation> {
-  const observation: HootRepoObservation = {
+): Promise<LoopRepoObservation> {
+  const observation: LoopRepoObservation = {
     repo,
     openIssues: null,
     openPrs: null,
@@ -274,8 +274,8 @@ async function observeRepo(
 // （open 件数・number list・fingerprint・観測時刻だけ）。fingerprint は observe の値をそのまま保持する
 export function observationSnapshotOf(
   occurrenceKey: string,
-  observation: HootObservation
-): HootObservationSnapshot {
+  observation: LoopObservation
+): LoopObservationSnapshot {
   return {
     occurrenceKey,
     observedAt: observation.collectedAt,
@@ -296,9 +296,9 @@ export function observationSnapshotOf(
 export async function collectGitHubObservations(
   repos: readonly string[],
   deps: ObservationDependencies
-): Promise<HootObservation> {
+): Promise<LoopObservation> {
   const selected = [...new Set(repos)].slice(0, OBSERVATION_REPOS_MAX)
-  const collected: HootRepoObservation[] = []
+  const collected: LoopRepoObservation[] = []
 
   for (const repo of selected) {
     collected.push(await observeRepo(repo, deps))

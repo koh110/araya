@@ -37,8 +37,8 @@ import type {
   ProcessRuntime,
   TransportPlugin,
 } from '../main.ts'
-import type { ObservationDependencies } from '../hoot/observe.ts'
-import { readHootState } from '../hoot/store.ts'
+import type { ObservationDependencies } from '../loop/observe.ts'
+import { readLoopState } from '../loop/store.ts'
 import {
   createDiscordGateway,
   type DiscordGateway,
@@ -65,8 +65,8 @@ const DEFAULT_POLL_MS = 5_000
 // #36: shutdown は budget 付きで進める。unit の TimeoutStopSec=30 に収まる合計にする（越えた分は SIGKILL になり、
 // 残留 lock（#37）と message を受信できない時間を増やす）。drain を無制限に待つことが 67 s の取りこぼしの一方の要因だった
 export const SHUTDOWN_WAIT_MS = {
-  // HOOT 判断 run。判断 state は durable なので、待てなくても次の tick で resume する
-  hootMs: 5_000,
+  // loop 判断 run。判断 state は durable なので、待てなくても次の tick で resume する
+  loopMs: 5_000,
   // 受理済みの conversation turn と reply 送信
   drainMs: 10_000,
   // drain を待たずに置き去りにすると決めたとき、置き去り notice の送信を待つ上限（gateway を閉じる前に送る）
@@ -80,7 +80,7 @@ export const SHUTDOWN_WAIT_MS = {
 // だから total は drain と drainNotice の max。unit の TimeoutStopSec と launcher の stop wait はこの total に
 // 締めている（infrastructure/child-launcher.test.ts の invariant）
 export const SHUTDOWN_BUDGET_TOTAL_MS =
-  SHUTDOWN_WAIT_MS.hootMs +
+  SHUTDOWN_WAIT_MS.loopMs +
   Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
   SHUTDOWN_WAIT_MS.gatewayMs +
   SHUTDOWN_WAIT_MS.sessionMs
@@ -157,13 +157,13 @@ export type DiscordPluginOptions = {
   ) => Promise<DiscordGateway>
   // test で shutdown budget を短くする。既定は SHUTDOWN_WAIT_MS（production 値）
   shutdownWaits?: Partial<DiscordShutdownWaits>
-  // HOOT loop の poll 間隔（test で短くする）。既定 60000
-  hootPollMs?: number
+  // loop の poll 間隔（test で短くする）。既定 60000
+  loopPollMs?: number
   // CLI の control request を拾う poll 間隔（test で短くする）。既定 1000
   cliControlPollMs?: number
-  // HOOT 観測の command 実行（test で fake を入れる）。既定は runBoundedCommand での gh 実行
-  hootRunCommand?: ObservationDependencies['runCommand']
-  hootObservationTimeoutMs?: number
+  // loop 観測の command 実行（test で fake を入れる）。既定は runBoundedCommand での gh 実行
+  loopRunCommand?: ObservationDependencies['runCommand']
+  loopObservationTimeoutMs?: number
 }
 
 function errorMessage(error: unknown) {
@@ -337,25 +337,25 @@ export function createDiscordPlugin(
       return { ok: false, exitCode: 1 }
     }
 
-    // core port（配送・HOOT・readiness gate）の組み立て。app host の assembly は
-    // main がここから得た port だけで行う。HOOT のロジック自体は viewer を知らない
+    // core port（配送・loop・readiness gate）の組み立て。app host の assembly は
+    // main がここから得た port だけで行う。loop のロジック自体は viewer を知らない
     return {
       ok: true,
       redactor,
       core: {
         transport: { deliverReport, deliverProgress },
-        // gateway 生成成功を transportReady として伝え、core が HOOT を自動起動する。
-        // 生成失敗時は ok:false → core は HOOT を起動しない（従来どおり gateway 確認前に return する）
+        // gateway 生成成功を transportReady として伝え、core が loop を自動起動する。
+        // 生成失敗時は ok:false → core は loop を起動しない（従来どおり gateway 確認前に return する）
         transportReady: async () => (await gatewayReady).ok,
-        hoot: {
+        loop: {
           inject: async (input, reply) => {
             const handler = chatHandlerRef.current
 
             if (handler === null) {
               throw new Error(
                 input.purpose === 'notice'
-                  ? 'hoot_notice_unavailable: chat handler がまだ ready ではありません'
-                  : 'hoot_inject_unavailable: chat handler がまだ ready ではありません',
+                  ? 'loop_notice_unavailable: chat handler がまだ ready ではありません'
+                  : 'loop_inject_unavailable: chat handler がまだ ready ではありません',
               )
             }
 
@@ -381,9 +381,9 @@ export function createDiscordPlugin(
 
             await settlement.gateway.sendText(text, nonce)
           },
-          pollMs: options.hootPollMs,
-          runCommand: options.hootRunCommand,
-          observationTimeoutMs: options.hootObservationTimeoutMs,
+          pollMs: options.loopPollMs,
+          runCommand: options.loopRunCommand,
+          observationTimeoutMs: options.loopObservationTimeoutMs,
         },
       },
     }
@@ -423,7 +423,7 @@ export function createDiscordPlugin(
       const bridge = createFrontendBridge({
         dataDir,
         session: chatSession,
-        hootHistory: async () => (await readHootState(dataDir)).runs,
+        loopHistory: async () => (await readLoopState(dataDir)).runs,
         control: async (input) => {
           const chatHandler = chatHandlerRef.current
 
@@ -663,7 +663,7 @@ export function createDiscordPlugin(
           session: appHost.session(),
           redactor,
           log: logSafe,
-          // Discord の message から会話 session と HOOT を操作する control command（Issue #33）
+          // Discord の message から会話 session と loop を操作する control command（Issue #33）
           dataDir,
           nowMs,
         })
@@ -845,7 +845,7 @@ export function createDiscordPlugin(
           commitLiveMessageSeen(message.messageId, answerChunks > 0)
         }
       },
-      // slash command（/araya ... / /hoot ...）。queue を通さないので会話の実行中でも効く
+      // slash command（/araya ... / /loop ...）。queue を通さないので会話の実行中でも効く
       onInteraction: async (request, reply) => {
         const chatHandler = chatHandlerRef.current
 
@@ -895,11 +895,11 @@ export function createDiscordPlugin(
 
     settleGatewayReady({ ok: true, gateway })
 
-    // HOOT（Human Out of the Loop）の wakeup loop。state が無効なら model も gh も呼ばない。
+    // loop の wakeup。state が無効なら model も gh も呼ばない。
     // 起動は main が assembly した app host の transportReady gate（gatewayReady）が
     // 解決したあとに core が発火する。loop の組み立て・起動タイミング・lifecycle はすべて
     // app/host.ts が所有し、transport 側は adapter（handler.inject + gatewayReady /
-    // gateway.sendText）と readiness を差し込むだけ。HOOT のロジック自体は viewer を知らない
+    // gateway.sendText）と readiness を差し込むだけ。loop のロジック自体は viewer を知らない
 
     // CLI からの control request（`araya status・stop・reset`）。slash command と同じ chat handler の runControl を
     // 呼ぶので operation は Discord 側と 1:1。local file を書ける OS user が許可の境界（Discord の allowlist は通さない）
@@ -996,8 +996,8 @@ export function createDiscordPlugin(
         }
       }
 
-      // shutdown 順（hoot stop → settle → viewer quiesce → session close）は app/host.ts が所有する。
-      // gateway を閉じる前に HOOT loop を止める（送信先の gateway が無くなった後の deliver を避ける）。
+      // shutdown 順（loop stop → settle → viewer quiesce → session close）は app/host.ts が所有する。
+      // gateway を閉じる前に loop を止める（送信先の gateway が無くなった後の deliver を避ける）。
       // quiesce（viewer 側の shutdown 作業: handler drain・unfinished 保存・gateway close）は
       // Discord 固有なので port として core に渡す
       const quiesceViewer = async () => {
@@ -1089,13 +1089,13 @@ export function createDiscordPlugin(
       }
 
       const shutdownOutcome = await appHost.shutdown({
-        hootBudgetMs: waits.hootMs,
+        loopBudgetMs: waits.loopMs,
         sessionBudgetMs: waits.sessionMs,
         onQuiesce: quiesceViewer,
       })
 
-      if (shutdownOutcome.hoot === 'timeout') {
-        logSafe({ type: 'discord_shutdown_timeout', step: 'hoot_run', budgetMs: waits.hootMs })
+      if (shutdownOutcome.loop === 'timeout') {
+        logSafe({ type: 'discord_shutdown_timeout', step: 'loop_run', budgetMs: waits.loopMs })
       }
 
       if (shutdownOutcome.session === 'timeout') {

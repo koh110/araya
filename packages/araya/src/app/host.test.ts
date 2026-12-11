@@ -35,7 +35,7 @@ function appHostDependencies(overrides: Record<string, unknown> = {}) {
         deliverReport: async () => {},
         deliverProgress: async () => {},
       },
-      hoot: {
+      loop: {
         inject: async () => {
           throw new Error('inject unused in this test')
         },
@@ -118,7 +118,7 @@ test('session 生成の失敗は start の結果として返し、throw しな�
   }
 })
 
-test('session  absent の startHoot は HOOT host を起動して無効を log する', async () => {
+test('session  absent の startLoop は loop host を起動して無効を log する', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-no-session-'))
 
   try {
@@ -128,10 +128,10 @@ test('session  absent の startHoot は HOOT host を起動して無効を log �
     const host = createAppHost({ ...deps, dataDir })
 
     await host.start()
-    await host.startHoot()
+    await host.startLoop()
 
     const disabled = logs.find((event) => {
-      return event.type === 'hoot_disabled'
+      return event.type === 'loop_disabled'
     })
 
     assert.ok(disabled !== undefined)
@@ -141,8 +141,8 @@ test('session  absent の startHoot は HOOT host を起動して無効を log �
   }
 })
 
-test('shutdown は startHoot 無しでも hoot not_started を返し session を閉じる', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-no-hoot-'))
+test('shutdown は startLoop 無しでも loop not_started を返し session を閉じる', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-no-loop-'))
 
   try {
     let closed = false
@@ -158,9 +158,9 @@ test('shutdown は startHoot 無しでも hoot not_started を返し session を
     const host = createAppHost({ ...deps, dataDir })
 
     await host.start()
-    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
 
-    assert.equal(outcome.hoot, 'not_started')
+    assert.equal(outcome.loop, 'not_started')
     assert.equal(outcome.session, 'closed')
     assert.equal(outcome.sessionError, null)
     assert.equal(closed, true)
@@ -179,7 +179,7 @@ test('session が無い shutdown は閉じる対象なしとして closed を返
     const host = createAppHost({ ...deps, dataDir })
 
     await host.start()
-    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
 
     assert.equal(outcome.session, 'closed')
     assert.equal(outcome.sessionError, null)
@@ -205,7 +205,7 @@ test('close が throw しても shutdown は error を返して投げない', as
     const host = createAppHost({ ...deps, dataDir })
 
     await host.start()
-    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
 
     assert.equal(outcome.session, 'closed')
     assert.equal(outcome.sessionError, failure)
@@ -232,7 +232,7 @@ test('close が budget を超えると shutdown は timeout を返す', async ()
     const host = createAppHost({ ...deps, dataDir })
 
     await host.start()
-    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 20 })
+    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 20 })
 
     assert.equal(outcome.session, 'timeout')
   } finally {
@@ -240,8 +240,8 @@ test('close が budget を超えると shutdown は timeout を返す', async ()
   }
 })
 
-test('HOOT loop 実行後の shutdown は stop して settled を返す', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-hoot-'))
+test('loop 実行後の shutdown は stop して settled を返す', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-loop-'))
 
   try {
     const { deps } = appHostDependencies({
@@ -251,28 +251,28 @@ test('HOOT loop 実行後の shutdown は stop して settled を返す', async 
       ...deps,
       dataDir,
       // pollMs を長くとって run を待たせ、settle が timeout を返すことを確認する
-      hoot: { ...deps.hoot, pollMs: 60_000 },
+      loop: { ...deps.loop, pollMs: 60_000 },
     })
 
     await host.start()
-    await host.startHoot()
+    await host.startLoop()
 
     // shutdown は stop → settle の順。stop で run を止めるので settle は完走する
-    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
 
-    assert.equal(outcome.hoot, 'settled')
+    assert.equal(outcome.loop, 'settled')
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
 
-test('transportReady が true なら start が HOOT を自動起動し、shutdown は settled を返す', async () => {
+test('transportReady が true なら start が loop を自動起動し、shutdown は settled を返す', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-gate-on-'))
 
   try {
     const { deps, logs } = appHostDependencies({
       createSession: async () => fakeSession(),
-      // gateway 確立済みを表す gate。startHoot の明示呼び出しなしで core が発火する
+      // gateway 確立済みを表す gate。startLoop の明示呼び出しなしで core が発火する
       transportReady: async () => true,
     })
     const host = createAppHost({ ...deps, dataDir })
@@ -280,27 +280,27 @@ test('transportReady が true なら start が HOOT を自動起動し、shutdow
     const result = await host.start()
 
     assert.equal(result.ok, true)
-    // 自動起動は非同期。hoot host の state log appearance を待つ
+    // 自動起動は非同期。loop host の state log appearance を待つ
     assert.equal(
       await waitFor(() => {
         return logs.some((event) => {
-          return event.type === 'hoot_state' || event.type === 'hoot_disabled'
+          return event.type === 'loop_state' || event.type === 'loop_disabled'
         })
       }),
       true,
     )
 
-    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
 
     // 自動起動済みなので not_started ではない（stop → settle が完走する）
-    assert.notEqual(outcome.hoot, 'not_started')
+    assert.notEqual(outcome.loop, 'not_started')
     assert.equal(outcome.session, 'closed')
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
 
-test('transportReady が false なら start は HOOT を起動しない（gateway 失敗相当）', async () => {
+test('transportReady が false なら start は loop を起動しない（gateway 失敗相当）', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-gate-off-'))
 
   try {
@@ -314,12 +314,12 @@ test('transportReady が false なら start は HOOT を起動しない（gatewa
     // 起動 task の完了を shutdown の budget 待ちに任せず、ここでは少し待ってから確認する
     await delay(50)
 
-    const outcome = await host.shutdown({ hootBudgetMs: 1_000, sessionBudgetMs: 1_000 })
+    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
 
-    assert.equal(outcome.hoot, 'not_started')
+    assert.equal(outcome.loop, 'not_started')
     assert.equal(
       logs.some((event) => {
-        return event.type === 'hoot_state' || event.type === 'hoot_disabled'
+        return event.type === 'loop_state' || event.type === 'loop_disabled'
       }),
       false,
     )
@@ -328,7 +328,7 @@ test('transportReady が false なら start は HOOT を起動しない（gatewa
   }
 })
 
-test('onQuiesce は hoot settle と session close の間に呼ばれる', async () => {
+test('onQuiesce は loop settle と session close の間に呼ばれる', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-app-host-order-'))
 
   try {
@@ -347,7 +347,7 @@ test('onQuiesce は hoot settle と session close の間に呼ばれる', async 
     await host.start()
 
     const outcome = await host.shutdown({
-      hootBudgetMs: 1_000,
+      loopBudgetMs: 1_000,
       sessionBudgetMs: 1_000,
       onQuiesce: async () => {
         events.push('quiesce')
@@ -355,7 +355,7 @@ test('onQuiesce は hoot settle と session close の間に呼ばれる', async 
     })
 
     assert.equal(outcome.session, 'closed')
-    // HOOT 未起動でも quiesce → session close の順を守る（viewer を先に止める契約）
+    // loop 未起動でも quiesce → session close の順を守る（viewer を先に止める契約）
     assert.deepEqual(events, ['quiesce', 'close'])
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
