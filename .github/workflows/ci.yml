@@ -24,5 +24,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run typecheck --prefix packages/paseo-session-monitor
+      - run: npm test --prefix packages/paseo-session-monitor
       # npm test は build してから test を実行する。systemd は偽物の systemctl で test し、本物の user manager は使わない
       - run: npm test

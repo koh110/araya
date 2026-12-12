@@ -26,14 +26,14 @@
     "@types/proper-lockfile": "^4.1.4",
     "@types/react": "~19.3.0",
     "react": "19.3.1",
-    "react-hook-form": "^7.93.0",
     "react-native": "0.88.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "zod": "4.6.7"
   },
   "dependencies": {
-    "proper-lockfile": "^4.1.2"
+    "proper-lockfile": "^4.1.2",
+    "react-hook-form": "7.92.0"
   },
   "overrides": {
     "zod": "$zod"
