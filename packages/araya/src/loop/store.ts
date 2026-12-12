@@ -1301,7 +1301,11 @@ export async function enqueueLoopInject(
       return createdAt !== null && utcDayKey(createdAt) === day
     }).length
 
-    if (todayCount >= state.settings.maxInjectsPerDay) {
+    // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
+    if (
+      state.settings.maxInjectsPerDay > 0 &&
+      todayCount >= state.settings.maxInjectsPerDay
+    ) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1409,7 +1413,11 @@ export async function enqueueGoalPatrolInject(
       return createdAt !== null && utcDayKey(createdAt) === day
     }).length
 
-    if (todayCount >= state.settings.maxInjectsPerDay) {
+    // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
+    if (
+      state.settings.maxInjectsPerDay > 0 &&
+      todayCount >= state.settings.maxInjectsPerDay
+    ) {
       return { request: null, skipped: 'daily_limit' }
     }
 

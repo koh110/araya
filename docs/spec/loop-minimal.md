@@ -57,7 +57,7 @@ model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流
 | `proposalTtlHours` | `72` | 未応答の proposal を open で保持する期限（1〜720） |
 | `maxProposalReminders` | `3` | 1 件の proposal への再提醒の上限（0〜10。0 で送らない） |
 | `autoDispatch` | `false` | `mode=active` のとき `dispatch` 判断を自動で inject request にするか。false の間は自動承認しない（request を作るのは人間の CLI だけ） |
-| `maxInjectsPerDay` | `2` | UTC 1 日に inject request を作る上限（0〜10）。**人間の承認で作った分も数える**。0 で request を作らない |
+| `maxInjectsPerDay` | `2` | UTC 1 日に inject request を作る上限（0〜10）。**人間の承認で作った分も数える**。0 は無制限（daily limit を使わない） |
 | `injectCooldownMinutes` | `60` | 直前の inject request の `createdAt` からの cooldown（0〜1440 分）。0 で無効 |
 | `conversationRead` | `false` | true のときだけ判断 run に **main Discord 会話の transcript を読む read-only tool**（`read_conversation`）を入れる。main 会話への送信・file 編集・child 作成はできない（下の「判断会話から main 会話を読む」） |
 
@@ -192,7 +192,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - `authorizedBy: 'mode_active'` なのに `autoDispatch=false` → skip `auto_dispatch_off`
 - 同じ proposal への pending がまだ未完了 → skip `already_pending`（同じ案件を重ねて流さない）
 - 直前の inject request の `createdAt` から `injectCooldownMinutes`（既定 60 分）内 → skip `cooldown`
-- その UTC 日に作った inject request 数が `maxInjectsPerDay`（既定 2）以上 → skip `daily_limit`（**人間の承認で作った分も数える**。0 で request を作らない）
+- `maxInjectsPerDay > 0` かつその UTC 日に作った inject request 数が `maxInjectsPerDay`（既定 2）以上 → skip `daily_limit`（**人間の承認で作った分も数える**。0 は無制限）
 
 skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由と settings の案内を stdout に出す（終了は成功）。request key は `loop-inject:<proposal key>:<n>`（同じ proposal を人間が再次承認すると `n` が増える）。**submit の dedupe key はこの key そのまま（`requestId = key`。attempt を含まない）**: 同じ key で 2 回 submit しても Pi durable は run を 1 回しか走らせず、記録済みの submission を返す（test で固定: 同じ requestId の 2 度目の submit は model を呼ばず同じ answer を返す）。これで poll の再試行・restart 後の再 poll が同じ dispatch で main 会話を 2 度走らせない。channel へ送る notice / answer の nonce も attempt なし（`<key>:notice` / `<key>:answer`）なので、送信前に crash した case は次の attempt が同じ 1 文と answer を 1 度だけ送り、送信済みの case は gateway の nonce dedupe で重複が落ちる。
 

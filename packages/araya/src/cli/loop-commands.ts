@@ -535,7 +535,7 @@ function settingsSummary(settings: LoopSettings) {
     `proposalTtlHours: ${settings.proposalTtlHours} / maxProposalReminders: ${settings.maxProposalReminders}`,
     `autoDispatch: ${settings.autoDispatch}（mode=active のとき dispatch 判断を自動で inject するか。既定 false）`,
     `conversationRead: ${settings.conversationRead}（true で判断 run に main 会話 transcript を読む read-only tool が入る。既定 false）`,
-    `maxInjectsPerDay: ${settings.maxInjectsPerDay}（1 UTC 日の inject 上限、人間の承認も数える。0 で止め、${MAX_INJECTS_PER_DAY_MIN}〜${MAX_INJECTS_PER_DAY_MAX}）`,
+    `maxInjectsPerDay: ${settings.maxInjectsPerDay}（1 UTC 日の inject 上限、人間の承認も数える。0 で無制限、${MAX_INJECTS_PER_DAY_MIN}〜${MAX_INJECTS_PER_DAY_MAX}）`,
     `injectCooldownMinutes: ${settings.injectCooldownMinutes}（前の inject からの cooldown。0 で無効、${INJECT_COOLDOWN_MINUTES_MIN}〜${INJECT_COOLDOWN_MINUTES_MAX}）`,
   ].join('\n')
 }
@@ -820,7 +820,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         cooldown:
           '前の inject からの cooldown 中です（araya loop settings set --inject-cooldown-minutes <分> / Discord の /loop settings set inject-cooldown-minutes:<分>）',
         daily_limit:
-          '1 UTC 日の inject 上限です（araya loop settings set --max-injects-per-day <件数> / Discord の /loop settings set max-injects-per-day:<件数>）',
+          '1 UTC 日の inject 上限です（araya loop settings set --max-injects-per-day <件数>、0 で無制限 / Discord の /loop settings set max-injects-per-day:<件数>）',
         already_pending: '同じ proposal への inject がまだ未完了です（araya loop inject list）',
         auto_dispatch_off: 'autoDispatch=false では人間の dispatch だけが inject されます',
       }
