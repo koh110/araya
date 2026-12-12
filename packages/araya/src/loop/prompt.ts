@@ -15,7 +15,11 @@ import {
   type LoopSettings,
   isoUtc,
 } from './model.ts'
-import type { LoopObservation } from './observe.ts'
+import {
+  OBSERVATION_SECTIONS_MAX,
+  OBSERVATION_SECTION_LINES_MAX,
+  type LoopObservation,
+} from './observe.ts'
 
 export const PROMPT_RECENT_RUNS = 8
 export const RECENT_RUN_REASON_CHARS = 160
@@ -73,8 +77,9 @@ function goalBlock(goal: LoopGoal) {
 
 function observationBlock(observation: LoopObservation) {
   const lines = [`collectedAt: ${observation.collectedAt}`]
+  const sections = observation.sections ?? []
 
-  if (observation.repos.length === 0) {
+  if (observation.repos.length === 0 && sections.length === 0) {
     lines.push('（goal の scope から read-only で集められる観測はありません）')
 
     return lines.join('\n')
@@ -91,6 +96,14 @@ function observationBlock(observation: LoopObservation) {
 
     for (const gap of repo.gaps) {
       lines.push(`  - gap: ${gap}`)
+    }
+  }
+
+  for (const section of sections.slice(0, OBSERVATION_SECTIONS_MAX)) {
+    lines.push(`- ${section.section}:`)
+
+    for (const line of section.lines.slice(0, OBSERVATION_SECTION_LINES_MAX)) {
+      lines.push(`  - ${line}`)
     }
   }
 
