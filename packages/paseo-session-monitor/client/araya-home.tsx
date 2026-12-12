@@ -13,6 +13,7 @@ import type {
   SessionSummary,
   TailEntry,
 } from "../shared/core/types.ts";
+import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import {
   loopGoalUpdateRpc,
   loopOverviewRpc,
@@ -238,31 +239,6 @@ function ExpandableText({
       </Text>
     </Pressable>
   );
-}
-
-function injectAuthorizerLabel(authorizedBy: string | null): string {
-  if (authorizedBy === "human") {
-    return "人間";
-  }
-  if (authorizedBy === "mode_active") {
-    return "mode=active";
-  }
-  return "承認元不明";
-}
-
-function injectDeliveryLabel(request: LoopInjectSummary): string {
-  const authorizer = injectAuthorizerLabel(request.authorizedBy);
-  const attempts = request.attempts === null ? "不明" : `${request.attempts}回`;
-  switch (request.status) {
-    case "pending":
-      return `main 会話へ未配送 · ${authorizer}が承認済み · 試行 ${attempts}`;
-    case "failed":
-      return `main 会話への配送失敗 · ${authorizer}が承認済み · 試行 ${attempts}`;
-    case "injected":
-      return `main 会話へ配送済み ${request.injectedAt ?? "時刻不明"}`;
-    default:
-      return `Inject 状態不明（${request.status || "不明"}） · ${authorizer}が承認済み · 試行 ${attempts}`;
-  }
 }
 
 function MetadataRow({
@@ -889,11 +865,11 @@ function LoopView({
             }}
           >
             <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
-              未配送の Inject 要求 ({overview.injectRequests.length})
+              Inject 要求 ({overview.injectRequests.length})
             </Text>
             {overview.injectRequests.length === 0 ? (
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                未配送の Inject 要求はありません。
+                Inject 要求はありません。
               </Text>
             ) : null}
             {overview.injectRequests.map((request) => {
@@ -924,6 +900,9 @@ function LoopView({
                       {request.patrolGoalKey
                         ? `goal 巡査 (${request.patrolGoalKey})`
                         : request.decision || request.key}
+                    </Text>
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                      {request.key}
                     </Text>
                   </Pressable>
                   {request.proposalReason ? (

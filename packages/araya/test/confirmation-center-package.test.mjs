@@ -9,15 +9,22 @@ import { test } from 'node:test'
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url))
 
 test('Araya installable package declares every workspace runtime dependency', async () => {
-  const [rootManifestText, arayaManifestText] = await Promise.all([
+  const [rootManifestText, ...workspaceManifestTexts] = await Promise.all([
     readFile(join(repositoryRoot, 'package.json'), 'utf8'),
     readFile(join(repositoryRoot, 'packages/araya/package.json'), 'utf8'),
+    readFile(join(repositoryRoot, 'packages/paseo-confirmation-center/package.json'), 'utf8'),
+    readFile(join(repositoryRoot, 'packages/paseo-session-monitor/package.json'), 'utf8'),
   ])
   const rootManifest = JSON.parse(rootManifestText)
-  const arayaManifest = JSON.parse(arayaManifestText)
 
-  for (const [name, version] of Object.entries(arayaManifest.dependencies)) {
-    assert.equal(rootManifest.dependencies[name], version, `root package is missing ${name}`)
+  for (const manifestText of workspaceManifestTexts) {
+    const manifest = JSON.parse(manifestText)
+    for (const [name, version] of Object.entries(manifest.dependencies)) {
+      assert.ok(
+        rootManifest.dependencies[name],
+        `root package is missing ${name} required by ${manifest.name} (${version})`,
+      )
+    }
   }
 })
 

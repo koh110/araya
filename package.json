@@ -69,7 +69,8 @@
     "@earendil-works/pi-durable": "1.7.0",
     "@earendil-works/pi-schema": "1.7.0",
     "discord.js": "^14.28.1",
-    "proper-lockfile": "4.1.2"
+    "proper-lockfile": "4.1.2",
+    "react-hook-form": "7.92.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
