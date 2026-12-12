@@ -721,7 +721,7 @@ test('deploy: op run 経由の discord install が 69 以外で失敗したと�
   }
 })
 
-test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCOUNT_TOKEN が無いときは、npm も op も実行せずに終了 code 1 で終わる', async () => {
+test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCOUNT_TOKEN も既存の暗号化 credential も無いときは、npm も op も実行せずに終了 code 1 で終わる', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -730,10 +730,46 @@ test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCO
     const result = await runDeployScript(fixture, fixture.originalPath)
 
     assert.deepEqual(result.exit, { code: 1, signal: null }, result.stderr)
-    assert.match(result.stderr, /OP_SERVICE_ACCOUNT_TOKEN を設定してから実行してください/u)
+    assert.match(result.stderr, /OP_SERVICE_ACCOUNT_TOKEN を設定するか/u)
+    assert.match(result.stderr, /既存の暗号化 credential/u)
     assert.match(result.stderr, /araya は入れ替えていません/u)
     assert.deepEqual(await readCalls(fixture.logPath), [])
     await assert.rejects(fs.access(path.join(fixture.prefix, 'bin', 'araya')))
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCOUNT_TOKEN が無くても既存の暗号化 credential があれば、op run を経由せずに install して credential を再利用する', async () => {
+  const fixture = await makeDeployFixture()
+  const credentialFile = path.join(fixture.env.HOME ?? '', '.araya', 'op-service-account-token.cred')
+
+  try {
+    await writeOpReferenceEnvFile(fixture)
+    await fs.writeFile(path.join(fixture.binDir, 'op'), FAKE_OP, { mode: 0o755 })
+    await fs.mkdir(path.dirname(credentialFile), { recursive: true, mode: 0o700 })
+    // test のダミー（本物の credential ではない）
+    await fs.writeFile(credentialFile, 'Y2lwaGVydGV4dA==\n', { mode: 0o600 })
+    const credentialBefore = await fs.stat(credentialFile)
+    const result = await runDeployScript(fixture, fixture.originalPath)
+
+    assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
+    assert.match(result.stdout, /既存の暗号化 credential/u)
+    const calls = await readCalls(fixture.logPath)
+    // op run を経由しないので、op は呼ばれない
+    assert.deepEqual(commandsOf(calls), [
+      'npm pack',
+      'npm install',
+      'araya discord',
+    ])
+    const discordInstall = calls[2]
+    assert.ok(discordInstall)
+    assert.equal(discordInstall.args, 'discord install --auth-mode 1password')
+    assert.equal(discordInstall.self, path.join(fixture.prefix, 'bin', 'araya'))
+    assert.equal(discordInstall.path, fixture.originalPath)
+    // deploy は credential file に触れない
+    const credentialAfter = await fs.stat(credentialFile)
+    assert.equal(credentialAfter.mtimeMs, credentialBefore.mtimeMs)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

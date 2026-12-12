@@ -592,6 +592,7 @@ async function installDiscord(
   let content: string
   let opCredentialFile: string | undefined
   let legacyOpCredential: LegacyOpCredentialIdentity | null = null
+  let opCredentialReused = false
 
   if (authMode === '1password') {
     // 3a. install の環境変数を systemd-creds に渡し、ciphertext だけを ~/.araya に保存する
@@ -604,13 +605,22 @@ async function installDiscord(
     const serviceAccountToken = deps.env[OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME]
 
     if (serviceAccountToken === undefined) {
-      throw commandError(
-        'op_service_account_token_missing',
-        `${OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME} を環境変数に設定してください`,
-      )
+      // token 非指定時: 有効な既存の暗号化 credential があればそれを再利用する（file は書き換えない）。
+      // 無ければ op_service_account_token_missing。不正（mode・uid・symlink 等）なら validate が理由を投げる
+      const reusable = await validateOpServiceAccountCredential(opCredentialFile, deps.uid, true)
+
+      if (!reusable) {
+        throw commandError(
+          'op_service_account_token_missing',
+          `${OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME} を環境変数に設定してください（既存の暗号化 credential ${opCredentialFile} もありません）`,
+        )
+      }
+
+      opCredentialReused = true
+    } else {
+      validateOpServiceAccountToken(serviceAccountToken)
     }
 
-    validateOpServiceAccountToken(serviceAccountToken)
     legacyOpCredential = await findLegacyOpServiceAccountCredential(legacyPath, deps.uid)
 
     content = buildDiscordUnitFile({
@@ -623,33 +633,36 @@ async function installDiscord(
       environment,
     })
 
-    let encryptedCredential: string
+    // 既存 credential を再利用するときは encrypt・保存をせず、既存 file に触れないようにする
+    if (serviceAccountToken !== undefined) {
+      let encryptedCredential: string
 
-    try {
-      encryptedCredential = await (deps.encryptSystemdCredential ?? encryptSystemdCredential)(
-        serviceAccountToken,
-        OP_SERVICE_ACCOUNT_CREDENTIAL_NAME,
-      )
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'systemd_creds_unavailable') {
+      try {
+        encryptedCredential = await (deps.encryptSystemdCredential ?? encryptSystemdCredential)(
+          serviceAccountToken,
+          OP_SERVICE_ACCOUNT_CREDENTIAL_NAME,
+        )
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'systemd_creds_unavailable') {
+          throw commandError(
+            'systemd_creds_unavailable',
+            '信頼できる system directory に systemd-creds がありません',
+          )
+        }
+
         throw commandError(
-          'systemd_creds_unavailable',
-          '信頼できる system directory に systemd-creds がありません',
+          'op_service_account_credential_encryption_failed',
+          'systemd-creds で credential を暗号化できませんでした。unit は変更していません',
         )
       }
 
-      throw commandError(
-        'op_service_account_credential_encryption_failed',
-        'systemd-creds で credential を暗号化できませんでした。unit は変更していません',
+      await writeEncryptedOpServiceAccountCredential(
+        opCredentialFile,
+        encryptedCredential,
+        serviceAccountToken,
+        deps.uid,
       )
     }
-
-    await writeEncryptedOpServiceAccountCredential(
-      opCredentialFile,
-      encryptedCredential,
-      serviceAccountToken,
-      deps.uid,
-    )
   } else {
     // 3b. 通常の .env mode は systemd LoadCredential で file を launcher に渡す
     const envRunnerEntrypoint = await (
@@ -790,6 +803,7 @@ async function installDiscord(
     envFile,
     authMode,
     ...(opCredentialFile === undefined ? {} : { opCredentialFile }),
+    ...(opCredentialReused ? { opCredentialReused: true } : {}),
     ...(removedLegacyRunnerUnits.length === 0 ? {} : { removedLegacyRunnerUnits }),
     ready,
     linger,

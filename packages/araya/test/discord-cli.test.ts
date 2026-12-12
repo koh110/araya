@@ -376,7 +376,15 @@ test('discord install: OP_SERVICE_ACCOUNT_TOKEN から credential を用意し�
     delete installEnv.env[OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME]
     await assert.rejects(
       runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake),
-      errorWithCode('op_service_account_token_missing'),
+      (error) => {
+        // 既存の暗号化 credential も無いときの message。credential file の path を含める
+        assert.ok(error instanceof Error)
+        assert.equal('code' in error ? error.code : undefined, 'op_service_account_token_missing')
+        assert.ok(error.message.startsWith('op_service_account_token_missing: '), error.message)
+        assert.ok(error.message.includes(installEnv.opTokenFile), error.message)
+
+        return true
+      },
     )
 
     installEnv.env[OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME] = SERVICE_ACCOUNT_TOKEN
@@ -770,6 +778,8 @@ test('discord install: 暗号化 credential と LoadCredentialEncrypted を使�
     assert.equal(readField(output, 'envFile'), discordEnvFilePath(dataDirReal))
     assert.equal(readField(output, 'authMode'), '1password')
     assert.equal(readField(output, 'opCredentialFile'), installEnv.opTokenFile)
+    // token 指定時は暗号化して保存するので opCredentialReused は出さない
+    assert.equal(readField(output, 'opCredentialReused'), undefined)
     assert.equal(readField(output, 'ready'), true)
     assert.equal(readField(output, 'linger'), true)
     assert.equal(stderr, '')
@@ -853,6 +863,97 @@ test('discord install: 暗号化 credential と LoadCredentialEncrypted を使�
       ['systemctl', '--user', 'restart', unit, '90000'],
       ['loginctl', 'show-user', String(UID), '--property=Linger', '--value', '30000'],
     ])
+  } finally {
+    await fs.rm(installEnv.root, { recursive: true, force: true })
+  }
+})
+
+test('discord install: OP_SERVICE_ACCOUNT_TOKEN なしでも有効な既存の暗号化 credential を書き換えずに再利用する', async () => {
+  const installEnv = await makeInstallEnv()
+
+  await writeDiscordEnv(installEnv)
+  await fs.mkdir(path.dirname(installEnv.opTokenFile), { recursive: true, mode: 0o700 })
+  await fs.writeFile(installEnv.opTokenFile, ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL, {
+    mode: 0o600,
+  })
+  // mtime で「書き換えていないこと」を確かめるための古い時刻
+  const fixedTime = new Date('2026-01-01T00:00:00.000Z')
+  await fs.utimes(installEnv.opTokenFile, fixedTime, fixedTime)
+  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
+  let encryptionAttempts = 0
+
+  try {
+    delete installEnv.env[OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME]
+
+    const { output, stderr, sleeps } = await runDiscord(
+      installEnv,
+      ['install', '--auth-mode', '1password'],
+      fake,
+      {
+        encryptSystemdCredential: async () => {
+          encryptionAttempts += 1
+
+          return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+        },
+      },
+    )
+    const unit = unitOf(await fs.realpath(installEnv.dataDir))
+
+    assert.equal(readField(output, 'unit'), unit)
+    assert.equal(readField(output, 'authMode'), '1password')
+    assert.equal(readField(output, 'opCredentialFile'), installEnv.opTokenFile)
+    assert.equal(readField(output, 'opCredentialReused'), true)
+    assert.equal(readField(output, 'ready'), true)
+    assert.equal(stderr, '')
+    assert.deepEqual(sleeps, [])
+    // encrypt・保存をしないので、既存 credential の内容と mtime は変わらない
+    assert.equal(encryptionAttempts, 0)
+    assert.equal(
+      await fs.readFile(installEnv.opTokenFile, 'utf8'),
+      ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL,
+    )
+    assert.equal((await fs.stat(installEnv.opTokenFile)).mtime.getTime(), fixedTime.getTime())
+
+    // unit file は通常どおり LoadCredentialEncrypted でcredential を渡し、OP_SERVICE_ACCOUNT_TOKEN は出さない
+    const unitText = await fs.readFile(unitPathOf(installEnv, unit), 'utf8')
+    assert.ok(
+      unitText.includes(
+        `LoadCredentialEncrypted=op-service-account-token:${installEnv.opTokenFile}`,
+      ),
+      unitText,
+    )
+    assert.equal(unitText.includes('OP_SERVICE_ACCOUNT_TOKEN'), false)
+  } finally {
+    await fs.rm(installEnv.root, { recursive: true, force: true })
+  }
+})
+
+test('discord install: OP_SERVICE_ACCOUNT_TOKEN なしで既存 credential の permission が不正なら再利用せず止まる', async () => {
+  const installEnv = await makeInstallEnv()
+
+  await writeDiscordEnv(installEnv)
+  await fs.mkdir(path.dirname(installEnv.opTokenFile), { recursive: true, mode: 0o700 })
+  await fs.writeFile(installEnv.opTokenFile, ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL, {
+    mode: 0o640,
+  })
+  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
+
+  try {
+    delete installEnv.env[OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME]
+
+    await assert.rejects(
+      runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake),
+      errorWithCode('op_service_account_credential_permissions'),
+    )
+
+    const unitPath = unitPathOf(installEnv, unitOf(installEnv.dataDir))
+    await assert.rejects(fs.access(unitPath))
+    assert.deepEqual(
+      systemdCalls(fake).filter((call) => {
+        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
+      }),
+      [],
+    )
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }
