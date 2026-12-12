@@ -1233,7 +1233,9 @@ test('discord bot: CLI で承認した loop dispatch を main 会話 session に
       objective: 'open issue と draft PR を拾う',
       scope: ['github:koh110/araya'],
     })
-    await updateSettings(dataDir, { enabled: true, tickMinutes: 5, mode: 'active' })
+    // fixture の基準時刻は実行時刻（Date.now()）。digestHourUtc（default 21 UTC）のままだと
+    // 21時台に test を実行すると tick が digest を送ってしまい、submit 件数 / inject 配送の期待がずれるため無効化する
+    await updateSettings(dataDir, { enabled: true, tickMinutes: 5, mode: 'active', digestHourUtc: null })
 
     const proposalKey = proposalKeyOf({ goalKeys: ['github-scan'], decision: 'dispatch' })
     // fixture の now は実行時刻にする。過去の日付だと settings.proposalTTLHours（72 h）で bot の tick が
@@ -1411,7 +1413,9 @@ test('discord bot: Discord の /loop dispatch 承認を同じ process の poll �
       scope: ['github:koh110/araya'],
     })
     // autoDispatch は off（人間の承認だけで inject する）
-    await updateSettings(dataDir, { enabled: true, tickMinutes: 5, mode: 'active' })
+    // fixture の基準時刻は実行時刻（Date.now()）。digestHourUtc（default 21 UTC）のままだと
+    // 21時台に test を実行すると tick が digest を送ってしまい、submit 件数 / inject 配送の期待がずれるため無効化する
+    await updateSettings(dataDir, { enabled: true, tickMinutes: 5, mode: 'active', digestHourUtc: null })
 
     const proposalKey = proposalKeyOf({ goalKeys: ['github-scan'], decision: 'dispatch' })
     // 上の test と同じ理由で fixture の now は実行時刻（proposalTTLHours 切れで expired にならないため）
