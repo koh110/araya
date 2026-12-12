@@ -7,7 +7,11 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 
 import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
-import type { LoopObservation } from './observe.ts'
+import {
+  OBSERVATION_SECTIONS_MAX,
+  OBSERVATION_SECTION_LINES_MAX,
+  type LoopObservation,
+} from './observe.ts'
 import type {
   AnyDiscoveryPlugin,
   PluginContext,
@@ -711,6 +715,19 @@ export function createLoop(deps: LoopTickDeps) {
           fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
         }
       }),
+      ...(view.observation.sections === undefined
+        ? {}
+        : {
+            // section 名と行も plugin 由来の外部 text として redaction・截断を通す（命令ではないが注入面は塞ぐ）
+            sections: mapHostArray(view.observation.sections, (section) => {
+              return {
+                section: redact(section.section).replace(/\s+/gu, ' ').trim(),
+                lines: mapHostArray(section.lines, (line) => {
+                  return redact(line).replace(/\s+/gu, ' ').trim().slice(0, 240)
+                }).slice(0, OBSERVATION_SECTION_LINES_MAX),
+              }
+            }).slice(0, OBSERVATION_SECTIONS_MAX),
+          }),
     }
 
     let snapshot: LoopObservationSnapshot | null = null
@@ -822,6 +839,35 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const observationRepos = mapHostArray(rawObservationRepos, copyObservationRepo)
+
+    // section は class-neutral な観測テキスト。plugin 由来の外部 text なので deep copy で検証する
+    const rawSections = (rawObservation as { sections?: unknown }).sections
+    const observationSections =
+      rawSections === undefined
+        ? undefined
+        : mapHostArray(rawSections as readonly unknown[], (value) => {
+            if (value === null || typeof value !== 'object') {
+              throw new Error('invalid plugin observation section')
+            }
+
+            const sectionName = (value as { section?: unknown }).section
+            const rawLines = (value as { lines?: unknown }).lines
+
+            if (typeof sectionName !== 'string' || !Array.isArray(rawLines)) {
+              throw new Error('invalid plugin observation section')
+            }
+
+            const lines = mapHostArray(rawLines as readonly unknown[], (line) => {
+              if (typeof line !== 'string') {
+                throw new Error('invalid plugin observation section')
+              }
+
+              return line
+            })
+
+            return { section: sectionName, lines }
+          })
+
     const rawSnapshot = view.snapshot
     let snapshot: LoopObservationSnapshot | null = null
 
@@ -879,7 +925,14 @@ export function createLoop(deps: LoopTickDeps) {
       snapshot = { occurrenceKey, observedAt, repos }
     }
 
-    return { observation: { collectedAt, repos: observationRepos }, snapshot }
+    return {
+      observation: {
+        collectedAt,
+        repos: observationRepos,
+        ...(observationSections === undefined ? {} : { sections: observationSections }),
+      },
+      snapshot,
+    }
   }
 
   // 注入された discovery plugin を宣言順に走らせる。plugin ごとの失敗は loop を止めない
@@ -1263,10 +1316,14 @@ export function createLoop(deps: LoopTickDeps) {
     const completeSecretSet = [...occurrenceSecrets]
     const safeViews = finalViews.map((view) => safePluginView(view, completeSecretSet))
     const firstView = safeViews[0]
+    const sections = safeViews
+      .flatMap((view) => [...(view.observation.sections ?? [])])
+      .slice(0, OBSERVATION_SECTIONS_MAX)
     const observation: LoopObservation = {
       collectedAt:
         firstView === undefined ? isoUtc(pluginCtx.nowMs()) : firstView.observation.collectedAt,
       repos: safeViews.flatMap((view) => view.observation.repos),
+      ...(sections.length === 0 ? {} : { sections }),
     }
     const snapshots = safeViews.flatMap((view) => {
       return view.snapshot === null ? [] : [view.snapshot]
