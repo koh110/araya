@@ -11,9 +11,9 @@ import {
   observationSnapshotOf,
   type LoopObservation,
   type LoopRepoObservation,
-} from './observe.ts'
-import { isoUtc } from './model.ts'
-import type { DiscoveryPlugin } from './plugin.ts'
+} from '../observe.ts'
+import { isoUtc } from '../model.ts'
+import type { DiscoveryPlugin } from '../plugin.ts'
 
 export function githubDiscoveryPlugin(): DiscoveryPlugin<LoopRepoObservation> {
   return {

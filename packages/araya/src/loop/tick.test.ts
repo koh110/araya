@@ -33,7 +33,7 @@ import {
 } from './model.ts'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
-import { githubDiscoveryPlugin } from './github-plugin.ts'
+import { githubDiscoveryPlugin } from './plugins/github.ts'
 import type { AnyDiscoveryPlugin } from './plugin.ts'
 
 function ghResult(payload: unknown): BoundedProcessResult {

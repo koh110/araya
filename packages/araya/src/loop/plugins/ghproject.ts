@@ -1,4 +1,4 @@
-// GitHub Project board 観測 plugin（Issue #175）。
+// GitHub Project board 観測 plugin。
 // `gh project item-list` で board item を read-only に取り、status（Todo / In Progress / Review など）の
 // 件数集計を class-neutral な observation section として loop の prompt へ渡す。
 // gh の失敗・board 不在・壊れた JSON は gap として記録し、loop を失敗させない（fingerprint は null 側へ倒す）。
@@ -7,10 +7,10 @@
 
 import { createHash } from 'node:crypto'
 
-import { OBSERVATION_TIMEOUT_MS } from './observe.ts'
-import { isoUtc } from './model.ts'
-import { runBoundedCommand } from '../infrastructure/process.ts'
-import type { DiscoveryPlugin, PluginContext, PluginObservation, PluginOccurrenceView } from './plugin.ts'
+import { OBSERVATION_TIMEOUT_MS } from '../observe.ts'
+import { isoUtc } from '../model.ts'
+import { runBoundedCommand } from '../../infrastructure/process.ts'
+import type { DiscoveryPlugin, PluginContext, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
 
 // target grammar: `<owner>/<projectNumber>`（例: koh110/1）。projectNumber は GitHub の numeric id
 const GHPROJECT_TARGET_PATTERN = /^[A-Za-z0-9_.-]+\/[0-9]{1,12}$/u

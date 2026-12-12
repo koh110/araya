@@ -1,4 +1,4 @@
-// Paseo agent state 観測 plugin（Issue #175）。
+// Paseo agent state 観測 plugin。
 // `<paseoDir>/agents/<workspace-dir>/*.json` を read-only に読み、agent ごとの
 // lastStatus / requiresAttention / attentionReason を class-neutral な observation section として集計する。
 // `attentionReason === 'finished'` は注意不要として扱う。
@@ -11,9 +11,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { OBSERVATION_TIMEOUT_MS } from './observe.ts'
-import { isoUtc } from './model.ts'
-import type { DiscoveryPlugin, PluginContext, PluginObservation, PluginOccurrenceView } from './plugin.ts'
+import { OBSERVATION_TIMEOUT_MS } from '../observe.ts'
+import { isoUtc } from '../model.ts'
+import type { DiscoveryPlugin, PluginContext, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
 
 // target grammar: `<paseoDir>/agents` 直下の workspace dir 名に対する部分一致（例: `araya` →
 // `home-koh110-dev-araya`）。path として結合しないため traversal の面を持たせない

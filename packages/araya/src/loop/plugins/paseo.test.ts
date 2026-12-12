@@ -10,8 +10,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { paseoDiscoveryPlugin, type PaseoAgentData } from './paseo-plugin.ts'
-import type { PluginContext } from './plugin.ts'
+import { paseoDiscoveryPlugin, type PaseoAgentData } from './paseo.ts'
+import type { PluginContext } from '../plugin.ts'
 
 function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
   return {

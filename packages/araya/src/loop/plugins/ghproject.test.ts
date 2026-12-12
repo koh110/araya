@@ -6,9 +6,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'vite-plus/test'
 
-import { ghProjectDiscoveryPlugin, type GhProjectBoardData } from './ghproject-plugin.ts'
-import type { PluginContext } from './plugin.ts'
-import type { BoundedCommandOptions, BoundedProcessResult } from '../infrastructure/process.ts'
+import { ghProjectDiscoveryPlugin, type GhProjectBoardData } from './ghproject.ts'
+import type { PluginContext } from '../plugin.ts'
+import type { BoundedCommandOptions, BoundedProcessResult } from '../../infrastructure/process.ts'
 
 function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
   return {
