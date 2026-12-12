@@ -13,7 +13,9 @@ import path from 'node:path'
 import os from 'node:os'
 import type { ArayaAgentSession } from '../agent/host.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
-import { githubDiscoveryPlugin } from './github-plugin.ts'
+import { githubDiscoveryPlugin } from './plugins/github.ts'
+import { ghProjectDiscoveryPlugin } from './plugins/ghproject.ts'
+import { paseoDiscoveryPlugin } from './plugins/paseo.ts'
 import type { ObservationDependencies } from './observe.ts'
 import { migrateLegacyLoopState, readLoopState } from './store.ts'
 import { createLoop, type LoopInjectInput } from './tick.ts'
@@ -115,7 +117,8 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           dataDir: deps.dataDir,
           devRoot,
           // discovery plugin の host 側 assembly（現時点は GitHub class plugin のみ）
-          plugins: [githubDiscoveryPlugin()],
+          // github repo 観測に加え、GitHub Project board 集計と Paseo agent state の観測を登録する（#175）
+          plugins: [githubDiscoveryPlugin(), ghProjectDiscoveryPlugin(), paseoDiscoveryPlugin()],
           decide: async (input) => {
             if (session.loopDecide === undefined) {
               throw new Error('loop_decide_unavailable: agent session に loopDecide がありません')

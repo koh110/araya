@@ -14,7 +14,7 @@ import {
   scopeTargetsOfGoal,
   type LoopGoal,
 } from './model.ts'
-import { githubDiscoveryPlugin } from './github-plugin.ts'
+import { githubDiscoveryPlugin } from './plugins/github.ts'
 import { isObservationRepo, type LoopRepoObservation } from './observe.ts'
 import type { PluginContext, PluginObservation } from './plugin.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
