@@ -144,6 +144,7 @@ export const OBSERVATION_SNAPSHOTS_MAX = OBSERVATION_SNAPSHOTS_KEPT + MAX_INJECT
 export const MAX_GOAL_EVIDENCE_DELIVERIES = 3
 // 1 件の inject request で submit を試行する回数。crash で pending に戻っても無限に再試行しない
 export const MAX_INJECT_ATTEMPTS = 2
+// 0 は無制限（daily limit を使わない）。1〜10 は 1 UTC 日の inject 上限
 export const MAX_INJECTS_PER_DAY_MIN = 0
 export const MAX_INJECTS_PER_DAY_MAX = 10
 export const DEFAULT_MAX_INJECTS_PER_DAY = 2

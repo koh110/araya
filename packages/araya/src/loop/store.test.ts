@@ -1841,13 +1841,23 @@ test('loop store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(overLimit.request, null)
     assert.equal(overLimit.skipped, 'daily_limit')
 
+    // maxInjectsPerDay=0 なら無制限（proposal 経由でも daily_limit にならない）
+    await updateSettings(fixture.dataDir, { maxInjectsPerDay: 0 })
+    const unlimited = await enqueueLoopInject(fixture.dataDir, {
+      proposalKey: otherKey,
+      authorizedBy: 'human',
+      nowMs: Date.parse('2026-11-20T06:00:00.000Z'),
+    })
+    assert.equal(unlimited.skipped, null)
+    assert.notEqual(unlimited.request, null)
+
     const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.injectRequests.length, 2)
+    assert.equal(state.injectRequests.length, 3)
     assert.deepEqual(
       state.injectRequests.map((entry) => {
         return entry.status
       }),
-      ['failed', 'injected'],
+      ['failed', 'injected', 'pending'],
     )
     // inject の記録は schedule・proposal・run を壊さない
     assert.equal(state.proposals.length, 3)
@@ -3898,6 +3908,18 @@ test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
     const limited = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 2 * HOUR_MS)
     assert.equal(limited.request, null)
     assert.equal(limited.skipped, 'daily_limit')
+
+    // maxInjectsPerDay=0 は無制限（same UTC 日で count が多くても skip しない）
+    await updateSettings(fixture.dataDir, { maxInjectsPerDay: 0 })
+    const unlimited1 = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 4 * HOUR_MS)
+    assert.equal(unlimited1.skipped, null)
+    await finishLoopInject(fixture.dataDir, unlimited1.request?.key ?? '', {
+      ok: true,
+      nowMs: nowMs + 4 * HOUR_MS,
+    })
+    const unlimited2 = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 5 * HOUR_MS)
+    assert.equal(unlimited2.skipped, null)
+    assert.notEqual(unlimited2.request, null)
 
     // inactive goal は skip（error にしない）
     await updateSettings(fixture.dataDir, { maxInjectsPerDay: DEFAULT_MAX_INJECTS_PER_DAY })
