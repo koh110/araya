@@ -20,7 +20,7 @@ npm ci
 npm run deploy
 ```
 
-`npm run deploy` は、`araya` コマンドをユーザーの global prefix（既定 `~/.local`）に入れ、`~/.local/bin` を PATH に足してください。data directory（既定 `~/.araya`）に `.env` がある場合は、そのまま Discord bot を systemd の user service として入れます。`.env` が無い場合は unit を入れず、次の init を案内して成功で終わります。`.env` に 1Password の参照（値が `op://` で始まる行）がある場合は、`op run --env-file` で参照を解決してから `araya discord install --auth-mode 1password` を実行します（「1Password に保存した settings を使う」）。このとき PATH に 1Password CLI（`op`）が無いか `OP_SERVICE_ACCOUNT_TOKEN` が未設定なら、araya を入れ替える前に終了 code 1 で止まります。
+`npm run deploy` は、`araya` コマンドをユーザーの global prefix（既定 `~/.local`）に入れ、`~/.local/bin` を PATH に足してください。data directory（既定 `~/.araya`）に `.env` がある場合は、そのまま Discord bot を systemd の user service として入れます。`.env` が無い場合は unit を入れず、次の init を案内して成功で終わります。`.env` に 1Password の参照（値が `op://` で始まる行）がある場合は、`OP_SERVICE_ACCOUNT_TOKEN` があれば `op run --env-file` で参照を解決してから `araya discord install --auth-mode 1password` を実行します（「1Password に保存した settings を使う」）。token が無くても、install が以前に保存した有効な既存の暗号化 credential（`~/.araya/op-service-account-token.cred`）があれば、`op run` を経由せずに install して credential を再利用します。token も既存 credential も無い場合は、araya を入れ替える前に終了 code 1 で止まります（PATH に 1Password CLI（`op`）が無い場合も同様です）。
 
 ```sh
 araya discord init
@@ -216,9 +216,9 @@ data_dir="${ARAYA_DATA_DIR:-$HOME/.araya}"
 op run --env-file="$data_dir/.env" -- araya discord install --auth-mode 1password
 ```
 
-通常の `araya discord install` は `.env` file launcher を選び、1Password CLI や Service Account を必要としません。`--auth-mode 1password` を使うには、install process の環境に `OP_SERVICE_ACCOUNT_TOKEN` を設定し、1Password CLI 2.18 以降と、`.env` の参照項目を読める Service Account を用意してください。1Password mode は systemd user manager v258 以降と `systemd-creds` が必要です。古い manager では平文保存へ fallback せず、install を拒否します。
+通常の `araya discord install` は `.env` file launcher を選び、1Password CLI や Service Account を必要としません。`--auth-mode 1password` を使うには、install process の環境に `OP_SERVICE_ACCOUNT_TOKEN` を設定するか、有効な既存の暗号化 credential が保存済みである状態（後の項の再利用）のどちらかを用意し、さらに 1Password CLI 2.18 以降と、`.env` の参照項目を読める Service Account を用意してください。1Password mode は systemd user manager v258 以降と `systemd-creds` が必要です。古い manager では平文保存へ fallback せず、install を拒否します。
 
-install は token を `systemd-creds --user --with-key=auto encrypt` の stdin に渡し、暗号文だけを `~/.araya/op-service-account-token.cred`（file mode `0600`、directory mode `0700`）へ保存します。暗号鍵の値を `.env` や環境変数で別途与える必要はありません。`auto` では systemd が利用可能な TPM2 と永続ホスト鍵を使い、どちらも利用できない場合は暗号化に失敗して install を中止します。鍵はアプリのホーム directory には保存せず、systemd 管理下の TPM2 や root のみ読める `/var/lib/systemd/credential.secret` が使われます。したがって暗号文だけを別 host や OS 再 install 後へ移しても復号できるとは限りません。常駐 unit は `LoadCredentialEncrypted=` を使い、systemd が復号した credential を service 実行中に `$CREDENTIALS_DIRECTORY` の file として渡します。Service Account token は unit file、systemd control command の環境、bot process には渡しません。`op` CLI が `.env` を解決し、Discord 設定値だけを bot process の実行時環境へ渡します。
+install は token を `systemd-creds --user --with-key=auto encrypt` の stdin に渡し、暗号文だけを `~/.araya/op-service-account-token.cred`（file mode `0600`、directory mode `0700`）へ保存します。`OP_SERVICE_ACCOUNT_TOKEN` を設定しない install（`--auth-mode 1password`）では、既に保存済みの credential が有効（mode・owner・大きさが正しい）であればそれを再利用し、credential file は書き換えません（`npm run deploy` もこの経路使います）。credential が無いか不正な場合は install を拒否し、token の再設定を促します。暗号鍵の値を `.env` や環境変数で別途与える必要はありません。`auto` では systemd が利用可能な TPM2 と永続ホスト鍵を使い、どちらも利用できない場合は暗号化に失敗して install を中止します。鍵はアプリのホーム directory には保存せず、systemd 管理下の TPM2 や root のみ読める `/var/lib/systemd/credential.secret` が使われます。したがって暗号文だけを別 host や OS 再 install 後へ移しても復号できるとは限りません。常駐 unit は `LoadCredentialEncrypted=` を使い、systemd が復号した credential を service 実行中に `$CREDENTIALS_DIRECTORY` の file として渡します。Service Account token は unit file、systemd control command の環境、bot process には渡しません。`op` CLI が `.env` を解決し、Discord 設定値だけを bot process の実行時環境へ渡します。
 
 旧形式の平文 source（`~/.config/araya/op-service-account-token`）が見つかった場合は、新しい unit の restart 成功後に、安全性を再確認して unlink します。安全に削除できない場合は warning を出します。unlink は媒体上の secure erase を保証するものではありません。systemd の unit 定義自体は `~/.config/systemd/user/` に置かれ、実行中の credential は systemd 管理の一時領域に置かれます。
 
