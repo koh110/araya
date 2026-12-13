@@ -14,6 +14,7 @@ import type {
   TailEntry,
 } from "../shared/core/types.ts";
 import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
+import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import {
   loopGoalUpdateRpc,
   loopOverviewRpc,
@@ -793,7 +794,7 @@ function LoopView({
               )}
             </Text>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              1日あたり上限 {overview.settings.maxRunsPerDay ?? "不明"}回 · 観測{" "}
+              1日あたり上限 {dailyModelRunLimitLabel(overview.settings.maxRunsPerDay)} · 観測{" "}
               {overview.loop.observationCount}件
             </Text>
             {overview.loop.consecutiveFailures !== null && overview.loop.consecutiveFailures > 0 ? (
