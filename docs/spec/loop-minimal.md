@@ -46,7 +46,7 @@ model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流
 | `enabled` | `false` | false の間は model も gh も呼ばない（tick gate を抜けない）。**inject の poll も走らない**（pending request を作らず submit しない） |
 | `mode` | `dry_run` | `dry_run` は判断の記録だけ（inject request を**作らない**。`enqueueLoopInject` は `loop_mode_dry_run`）。`active` は「承認済みの dispatch / investigate proposal を main 会話へ inject してよい」を意味する（**`loop_mode_unimplemented` での拒否は廃止**）。`active` でも既定は `autoDispatch=false` で、人間の `araya loop dispatch` の承認が無い限り inject しない |
 | `tickMinutes` | `60` | schedule occurrence の間隔（5〜1440） |
-| `maxRunsPerDay` | `8` | UTC 1 日あたりの判断 run 上限（1〜48）。**model を呼んだ run だけ**を数える。precheck の noop は budget を使わない |
+| `maxRunsPerDay` | `8` | UTC 1 日あたりの判断 run 上限。`0` は制限なし、`1〜48` は有限の上限。**model を呼んだ run だけ**を数える。precheck の noop は budget を使わない |
 | `notifyDecisions` | `["request_human", "invalid"]` | 即時 Discord に送る decision の allowlist。`noop` / `wait` 等は digest に出す（`notifyNoop` は撤去） |
 | `precheckObservation` | `true` | 観測 fingerprint が前回と同じ occurrence では model を呼ばない（観測に gap がある occurrence では precheck しない） |
 | `watchdogHours` | `24` | precheck で飛ばしていても、この時間以内に 1 回は model で全体を見せる（1〜168） |
@@ -117,7 +117,7 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 - fingerprint は **goal 単位**（`goal.updatedAt` + objective / constraints の hash + その goal の scope repo の fingerprint）で、`loop.goalFingerprints` に保存する。
 - `precheckObservation=true` で fingerprint が前回と同じ occurrence では **model を呼ばず**、`source: 'precheck'` の noop run を 1 件記録して occurrence を進める（`noop` の繰り返しで会話と model 呼び出しが自己強化しないための歯止め。reason は code 側の固定 text）。
 - 複数 goal は「1 つでも変われば model を呼ぶ」。goal の追加・`objective` / `constraint` の編集（`updatedAt` 変化）も変化として扱う。
-- 観測に **gap が 1 件でもある occurrence では precheck せず model を呼ぶ**（証拠が欠けている状態で code 側の noop を確定させない。壊れた gh のまま「変化なし」で黙り込まない）。gh が壊れた repo の fingerprint は `unknown` 寄りになり、同じ穴が続けば fingerprint は据わるが、gap がある限り precheck は発動しない。model を呼ぶ回数は `maxRunsPerDay`（既定 8）で抑止し、digest に `observation gaps: N 件` を出す。
+- 観測に **gap が 1 件でもある occurrence では precheck せず model を呼ぶ**（証拠が欠けている状態で code 側の noop を確定させない。壊れた gh のまま「変化なし」で黙り込まない）。gh が壊れた repo の fingerprint は `unknown` 寄りになり、同じ穴が続けば fingerprint は据わるが、gap がある限り precheck は発動しない。model を呼ぶ回数は `maxRunsPerDay`（既定 8、`0` は制限なし）で抑止し、digest に `observation gaps: N 件` を出す。
 - `watchdogHours`（既定 24）: `loop.lastModelRunAt` からこの時間が経っている occurrence では、precheck の条件を満たしていても model を呼ぶ。飛ばし続けて 1 日全体を見ない状態を作らない。
 - **precheck noop の occurrence でも観測 snapshot は残す**（model を呼ばなかった occurrence は次の delivery 前後の比較 side になる。呼ばなかったから証拠も捨てる、にしない）。precheck / model run と snapshot は同じ locked state update で保存し、判断中に別処理が delivery を完了した場合も最新 state の pinned key を再評価して参照中 snapshot を保持する。
 

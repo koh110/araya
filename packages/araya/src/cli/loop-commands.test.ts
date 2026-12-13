@@ -913,7 +913,7 @@ test('loop cli: settings show / set の新しい flag（notifyDecisions・preche
     )
     assert.match(shown.output, /goalReviewDays: 30（新しい goal の review 期限。0 で無期限）/u)
     assert.match(shown.output, /proposalTtlHours: 72 \/ maxProposalReminders: 3/u)
-    assert.match(shown.output, /maxRunsPerDay: 8（既定 8。model を呼んだ run だけを数える。0 で無制限）/u)
+    assert.match(shown.output, /1日あたりの model run 上限: 8回（既定 8回）/u)
     // 旧 notifyNoop は settings show に出ない
     assert.equal(shown.output.includes('notifyNoop'), false)
 
@@ -1435,6 +1435,28 @@ test('loop cli: status に open proposals・conversationRuns・lastModelRunAt・
 
     const proposalList = await fixture.run(['proposal', 'list'])
     assert.match(proposalList.output, /open 2 \/ closed 1/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: maxRunsPerDay=0 は settings と status で「制限なし」と表示する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const defaultStatus = await fixture.run(['status'])
+    assert.match(defaultStatus.output, /tickMinutes: 60 \/ 1日あたりの model run 上限: 8回/u)
+
+    const set = await fixture.run(['settings', 'set', '--max-runs-per-day', '0'])
+    assert.equal(set.ok, true)
+
+    const settings = await fixture.run(['settings'])
+    assert.match(settings.output, /1日あたりの model run 上限: 制限なし（既定 8回）/u)
+    assert.doesNotMatch(settings.output, /1日あたりの model run 上限:\s*0/u)
+
+    const status = await fixture.run(['status'])
+    assert.match(status.output, /tickMinutes: 60 \/ 1日あたりの model run 上限: 制限なし/u)
+    assert.doesNotMatch(status.output, /1日あたりの model run 上限:\s*0/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
