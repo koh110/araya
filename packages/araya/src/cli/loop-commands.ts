@@ -431,6 +431,10 @@ function evidenceGoalLines(evidence: readonly LoopGoalEvidence[]) {
   return lines
 }
 
+function dailyModelRunLimit(value: number) {
+  return value === 0 ? '制限なし' : `${value}回`
+}
+
 function nextOccurrenceOf(state: LoopState, nowMs: number) {
   const lastOccurrenceAt = parseIso(state.loop.lastOccurrenceAt)
   const plannedAt =
@@ -460,7 +464,7 @@ export function formatLoopStatus(state: LoopState, nowMs: number, dataDir: strin
           ? 'autoDispatch=true: dispatch 判断を inject request にします'
           : 'dispatch は `araya loop dispatch --key <proposal key>` の承認後に inject します'
     }）`,
-    `tickMinutes: ${settings.tickMinutes} / maxRunsPerDay: ${settings.maxRunsPerDay}`,
+    `tickMinutes: ${settings.tickMinutes} / 1日あたりの model run 上限: ${dailyModelRunLimit(settings.maxRunsPerDay)}`,
     `notifyDecisions: ${settings.notifyDecisions.join(', ')} / precheck: ${settings.precheckObservation} / watchdogHours: ${settings.watchdogHours}`,
     `digestHourUtc: ${settings.digestHourUtc ?? 'none'} / resetConversationAfterRuns: ${settings.resetConversationAfterRuns} / goalReviewDays: ${settings.goalReviewDays} / goalPatrolMinutes: ${settings.goalPatrolMinutes}`,
     `inject: autoDispatch=${settings.autoDispatch} / maxInjectsPerDay=${settings.maxInjectsPerDay} / cooldown=${settings.injectCooldownMinutes}分`,
@@ -524,7 +528,7 @@ function settingsSummary(settings: LoopSettings) {
     `enabled: ${settings.enabled}`,
     `mode: ${settings.mode}`,
     `tickMinutes: ${settings.tickMinutes}（既定 ${DEFAULT_TICK_MINUTES}、${TICK_MINUTES_MIN}〜${TICK_MINUTES_MAX}）`,
-    `maxRunsPerDay: ${settings.maxRunsPerDay}（既定 ${DEFAULT_MAX_RUNS_PER_DAY}。model を呼んだ run だけを数える。0 で無制限）`,
+    `1日あたりの model run 上限: ${dailyModelRunLimit(settings.maxRunsPerDay)}（既定 ${DEFAULT_MAX_RUNS_PER_DAY}回）`,
     `notifyDecisions: ${settings.notifyDecisions.join(', ')}（即時 Discord に送る decision。他は digest）`,
     `precheckObservation: ${settings.precheckObservation}（観測 fingerprint が同じなら model を呼ばない）`,
     `watchdogHours: ${settings.watchdogHours}（precheck で飛ばしていてもこの時間以内に 1 回は model で見る）`,
