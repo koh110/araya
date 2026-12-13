@@ -34,11 +34,11 @@ export type LoopHostDependencies = {
   // loop_inject_unavailable を投げる
   inject: (
     input: LoopInjectInput & { purpose: 'notice' | 'dispatch' },
-    reply: (text: string, nonce: string) => Promise<void>,
+    reply: (text: string, eventId: string) => Promise<void>,
   ) => Promise<string>
   // viewer への mirror push（Discord gateway の sendText など）。
   // 実装側が gateway ready でないことを確認し、ready でなければ throw する
-  pushToViewer: (text: string, nonce: string) => Promise<void>
+  pushToViewer: (text: string, eventId: string) => Promise<void>
   redactor: Redactor
   // structured log sink（redaction 前の entry を受ける。host が redactDeep してから流す）
   log: (entry: Record<string, unknown>) => void
@@ -130,18 +130,18 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // queue へ注入する。main session が本体で、Discord・Paseo・CLI はすべてその写し
           // なので、channel へ直行すると写し看不到信だが、session に入れば全 view に映る。
           // viewer への配送は inject の reply callback（notice + answer）が担う
-          deliver: async (text, nonce) => {
+          deliver: async (text, eventId) => {
             await deps.inject(
               {
                 content: text,
                 notice: 'loop 通知',
-                requestId: nonce,
+                requestId: eventId,
                 proposalKey: '',
                 injectKey: '',
                 purpose: 'notice',
               },
-              async (answerText, answerNonce) => {
-                await deps.pushToViewer(answerText, answerNonce)
+              async (answerText, answerEventId) => {
+                await deps.pushToViewer(answerText, answerEventId)
               },
             )
           },
@@ -150,8 +150,8 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           dispatchInject: async (input) => {
             const answer = await deps.inject(
               { ...input, purpose: 'dispatch' },
-              async (text, nonce) => {
-                await deps.pushToViewer(text, nonce)
+              async (text, eventId) => {
+                await deps.pushToViewer(text, eventId)
               },
             )
 

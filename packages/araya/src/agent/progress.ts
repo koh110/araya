@@ -95,7 +95,7 @@ type ProgressNotice = {
   operation: ProgressOperation
   hasDetail: boolean
   text: string
-  nonce: string
+  eventId: string
 }
 
 type TrackedActivity = ProgressActivity & {
@@ -130,7 +130,7 @@ type ProgressMonitorInput = {
   }
   root: Pick<Conversation, 'id' | 'watch'>
   context: Context
-  deliverProgress?: (text: string, nonce: string) => Promise<void>
+  deliverProgress?: (text: string, eventId: string) => Promise<void>
   log?: (entry: Record<string, unknown>) => void
   nowMs?: () => number
   /** 同一 conversation の自動通知を空ける最小間隔。省略時は PROGRESS_NOTICE_MIN_INTERVAL_MS */
@@ -586,11 +586,11 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
   } satisfies LiveSignal
 }
 
-function progressNonce(signal: LiveSignal, conversationId: ConversationId) {
+function progressEventId(signal: LiveSignal, conversationId: ConversationId) {
   return `araya-progress-${createHash('sha256')
     .update(`${conversationId.toString()}:${signal.runKey}:${signal.eventKey}:${signal.operation}`)
     .digest('hex')
-    .slice(0, 8)}`
+    .slice(0, 32)}`
 }
 
 function safeLog(log: ProgressMonitorInput['log'], entry: Record<string, unknown>) {
@@ -660,7 +660,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
 
     const delivery = (deliveryTails.get(state.id) ?? Promise.resolve())
       .then(async () => {
-        await deliver(notice.text, notice.nonce)
+        await deliver(notice.text, notice.eventId)
 
         // 送出成功を実測できるようにする（本文・command・path は log に残さない）
         safeLog(input.log, {
@@ -772,7 +772,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
           operation: signal.operation,
           hasDetail: signal.noticeDetail !== null,
           text: activityNoticeText(state, signal),
-          nonce: progressNonce(signal, state.id),
+          eventId: progressEventId(signal, state.id),
         })
       }
     }

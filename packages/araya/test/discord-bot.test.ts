@@ -1180,7 +1180,7 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
     assert.match(decision?.content ?? '', /loop 判断 \[request_human\]/u)
     assert.match(decision?.content ?? '', /優先順位を確認してください/u)
     assert.match(decision?.content ?? '', /mode: dry_run/u)
-    assert.match(decision?.requestId ?? '', /^loop-[0-9a-f]{18}$/u)
+    assert.match(decision?.requestId ?? '', /^loop-[0-9a-f]{32}$/u)
     // channel（Discord 写し）には inject の notice と answer が届く
     assert.equal(notices.length, 2)
     // nonce は discordChatReplyNonce が sha256 ハッシュする（araya- prefix）。notice と answer は

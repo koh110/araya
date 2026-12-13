@@ -22,8 +22,13 @@ import type { ObservationDependencies } from '../loop/observe.ts'
 
 // viewer（gateway・frontend）への report / progress 配送 port。session 生成時に渡す
 export type AppHostTransport = {
-  deliverReport: (name: string, text: string, nonce: string) => Promise<void>
-  deliverProgress: (text: string, nonce: string) => Promise<void>
+  deliverReport: (
+    name: string,
+    text: string,
+    eventId: string,
+    kind: 'task-report' | 'task-abort',
+  ) => Promise<void>
+  deliverProgress: (text: string, eventId: string) => Promise<void>
 }
 
 // loop の viewer 非依存 port。discord 側は handler.inject と gateway mirror push を差し込む

@@ -433,7 +433,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
 test('agent host: progress 通知に実行中の command 全文と path を載せ、tool の結果本文は載せない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const progress: { text: string; nonce: string }[] = []
+  const progress: { text: string; eventId: string }[] = []
   const logs: Record<string, unknown>[] = []
   await fs.writeFile(
     path.join(fixture.devRoot, 'progress-a.txt'),
@@ -476,8 +476,8 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       },
       redactor: createRedactor(['secret-output']),
       deliverReport: async () => {},
-      deliverProgress: async (text: string, nonce: string) => {
-        progress.push({ text, nonce })
+      deliverProgress: async (text: string, eventId: string) => {
+        progress.push({ text, eventId })
       },
       log: (entry: Record<string, unknown>) => {
         logs.push(entry)
@@ -572,10 +572,15 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       assert.equal(
         new Set(
           progress.map((message) => {
-            return message.nonce
+            return message.eventId
           }),
         ).size,
         progress.length,
+      )
+      assert.ok(
+        progress.every(({ eventId }) => {
+          return /^araya-progress-[a-f0-9]{32}$/u.test(eventId)
+        }),
       )
     } finally {
       await host.close()
@@ -638,10 +643,10 @@ test('agent host: progress 通知の配送失敗は main の実行を止めず�
   }
 })
 
-test('agent host: deliverReport 失敗後は durable state から同じ nonce で再送する', async () => {
+test('agent host: deliverReport 失敗後は durable state から同じ event ID で再送する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const deliveries: { name: string; text: string; nonce: string }[] = []
+  const deliveries: { name: string; text: string; eventId: string }[] = []
 
   const openHost = async () => {
     return await openArayaAgentHost({
@@ -651,8 +656,8 @@ test('agent host: deliverReport 失敗後は durable state から同じ nonce �
       model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
       redactor: createRedactor([]),
       deliveryRetryMs: 300,
-      deliverReport: async (name, text, nonce) => {
-        deliveries.push({ name, text, nonce })
+      deliverReport: async (name, text, eventId) => {
+        deliveries.push({ name, text, eventId })
 
         if (deliveries.length === 1) {
           throw new Error('synthetic delivery failure')
@@ -690,7 +695,8 @@ test('agent host: deliverReport 失敗後は durable state から同じ nonce �
         }, 20_000),
         'deliverReport 再送が観測されなかった',
       )
-      assert.equal(deliveries[1]?.nonce, deliveries[0]?.nonce)
+      assert.equal(deliveries[1]?.eventId, deliveries[0]?.eventId)
+      assert.match(deliveries[0]?.eventId ?? '', /^araya-report-[a-f0-9]{32}$/u)
       assert.equal(deliveries[1]?.name, 'retry-worker')
     } finally {
       await host.close()

@@ -130,7 +130,7 @@ async function makeLoopRunnerFixture(
   })
 
   const logs: Record<string, unknown>[] = []
-  const notices: { text: string; nonce: string }[] = []
+  const notices: { text: string; eventId: string }[] = []
   const decideInputs: {
     prompt: string
     requestId: string
@@ -171,8 +171,8 @@ async function makeLoopRunnerFixture(
         conversationId: 7,
       }
     },
-    deliver: async (text, nonce) => {
-      notices.push({ text, nonce })
+    deliver: async (text, eventId) => {
+      notices.push({ text, eventId })
     },
     log: (entry) => {
       logs.push(entry)
@@ -338,9 +338,9 @@ test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
     assert.equal(fixture.decideInputs.length, 1)
     assert.equal((await fixture.readState()).loop.lastOccurrenceAt, '2026-11-19T09:00:00.000Z')
 
-    // 通知は 1 回。nonce は loop- prefix
+    // 通知は 1 回。event ID は loop- prefix
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.nonce ?? '', /^loop-[0-9a-z]{18}$/u)
+    assert.match(fixture.notices[0]?.eventId ?? '', /^loop-[a-f0-9]{32}$/u)
     assert.match(fixture.notices[0]?.text ?? '', /loop 判断 \[investigate\]/u)
     assert.match(fixture.notices[0]?.text ?? '', /mode: dry_run/u)
     assert.match(

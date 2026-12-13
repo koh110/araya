@@ -8,7 +8,7 @@
 //
 // log type 名・shutdown 順序・終了 code は transport 移管前と同一動作を保つ
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -18,6 +18,8 @@ import {
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
+import { createNotificationDispatcher, type NotificationEvent } from '../notifications/delivery.ts'
+import { createNotificationStore } from '../notifications/store.ts'
 import { isFrontendBridgeEnabled, loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
@@ -222,6 +224,9 @@ export function createDiscordPlugin(
   let unit = ''
   let readyId = ''
   let redactor = createRedactor(collectSecretValues(ctx.env))
+  let notificationDispatcher: ReturnType<typeof createNotificationDispatcher> | undefined
+  let notificationStore: ReturnType<typeof createNotificationStore> | undefined
+  let nowMs = Date.now
   const waits: DiscordShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...options.shutdownWaits }
   const shutdownPolicy = shutdownDrainGiveUpAfterMs(ctx.env)
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS
@@ -245,37 +250,81 @@ export function createDiscordPlugin(
     logSafe({ type, ...extra, message: redactor.redact(errorMessage(error)).slice(0, 500) })
   }
 
-  async function deliverReport(name: string, text: string, nonce: string) {
+  function discordNonce(eventId: string, chunkIndex: number) {
+    const suffix = chunkIndex === 0 ? '' : `-${chunkIndex.toString(36)}`
+    const candidate = `${eventId}${suffix}`
+
+    if (candidate.length <= 25) return candidate
+
+    const digest = createHash('sha256').update(eventId).digest('hex').slice(0, 20)
+    return `${digest}${suffix}`.slice(0, 25)
+  }
+
+  async function deliverDiscordNotification(event: NotificationEvent) {
+    if (notificationStore === undefined) throw new Error('notification_store_unavailable')
+    if (await notificationStore.discordDelivered(event.id)) return
     const settlement = await gatewayReady
+    try {
+      if (!settlement.ok) throw settlement.error
 
-    if (!settlement.ok) {
-      throw settlement.error
-    }
+      const content = [event.title, event.body].filter((part) => part !== null && part !== '').join('\n')
+      const chunks = splitDiscordChatReply(redactor.redact(content))
 
-    const chunks = splitDiscordChatReply(redactor.redact(`task[${name}] の報告:\n${text}`))
-
-    for (const [index, chunk] of chunks.entries()) {
-      // nonce は 25 文字上限。chunk suffix を付けると再送でも同じ nonce になる
-      await settlement.gateway.sendText(
-        chunk,
-        index === 0 ? nonce : `${nonce}-${index.toString(36)}`,
-      )
+      for (const [index, chunk] of chunks.entries()) {
+        await settlement.gateway.sendText(chunk, discordNonce(event.id, index))
+      }
+      await notificationStore.markDiscordDelivered(event.id)
+    } catch (error) {
+      await notificationStore.markDiscordFailed(event.id).catch(() => {})
+      throw error
     }
   }
 
-  async function deliverProgress(text: string, nonce: string) {
-    const settlement = await gatewayReady
-
-    if (!settlement.ok) {
-      throw settlement.error
+  async function deliverNotification(event: NotificationEvent) {
+    if (notificationDispatcher === undefined) {
+      throw new Error('notification_dispatcher_unavailable')
     }
+    const safeEvent = {
+      ...event,
+      title: event.title === null ? null : redactor.redact(event.title),
+      body: redactor.redact(event.body),
+    }
+    if (notificationStore === undefined) {
+      throw new Error('notification_store_unavailable')
+    }
+    await notificationStore.append(safeEvent)
+    await notificationDispatcher.deliver(safeEvent)
+  }
 
-    await settlement.gateway.sendText(redactor.redact(text), nonce)
+  async function deliverReport(
+    name: string,
+    text: string,
+    eventId: string,
+    kind: 'task-report' | 'task-abort',
+  ) {
+    await deliverNotification({
+      id: eventId,
+      kind,
+      createdAtMs: nowMs(),
+      title: kind === 'task-report' ? `task[${name}] の報告` : null,
+      body: text,
+    })
+  }
+
+  async function deliverProgress(text: string, eventId: string) {
+    await deliverNotification({
+      id: eventId,
+      kind: 'progress',
+      createdAtMs: nowMs(),
+      title: null,
+      body: text,
+    })
   }
 
   async function prepare(ctx: ProcessContext): Promise<PreparedProcess> {
     processCtx = ctx
     const dataDir = ctx.dataDir
+    nowMs = ctx.nowMs
     let source
 
     try {
@@ -296,6 +345,23 @@ export function createDiscordPlugin(
     // .env から読んだ bot token も ledger、reply、notification の全経路で伏せる
     const secretValues = [...new Set([...collectSecretValues(ctx.env), config.botToken])]
     redactor = createRedactor(secretValues)
+    notificationStore = createNotificationStore(dataDir, { nowMs: ctx.nowMs })
+    notificationDispatcher = createNotificationDispatcher({
+      sinks: [
+        { id: 'discord', delivery: 'immediate', deliver: deliverDiscordNotification },
+        {
+          id: 'paseo',
+          delivery: 'durable-queue',
+          deliver: async (event) => {
+            if (notificationStore === undefined) {
+              throw new Error('notification_store_unavailable')
+            }
+            await notificationStore.append(event)
+          },
+        },
+      ],
+      log: logSafe,
+    })
     const dataHash = dataDirHash(await fs.promises.realpath(dataDir))
     unit = discordUnitName(dataHash)
     readyId = randomUUID()
@@ -369,14 +435,14 @@ export function createDiscordPlugin(
               },
             )
           },
-          pushToViewer: async (text, nonce) => {
-            const settlement = await gatewayReady
-
-            if (!settlement.ok) {
-              throw settlement.error
-            }
-
-            await settlement.gateway.sendText(text, nonce)
+          pushToViewer: async (text, eventId) => {
+            await deliverNotification({
+              id: eventId,
+              kind: 'loop',
+              createdAtMs: nowMs(),
+              title: null,
+              body: text,
+            })
           },
           pollMs: options.loopPollMs,
           runCommand: options.loopRunCommand,
@@ -403,6 +469,29 @@ export function createDiscordPlugin(
     const previousLastReadyAt = state.lastReadyAt
 
     let frontendBridge: ReturnType<typeof createFrontendBridge> | undefined
+    let notificationRetryTask = Promise.resolve()
+
+    async function retryPendingNotifications() {
+      while (!ctx.stopSignal.aborted) {
+        try {
+          if (notificationStore !== undefined && notificationDispatcher !== undefined) {
+            const pending = await notificationStore.pendingDiscord(25)
+            for (const event of pending) {
+              await notificationDispatcher.deliver(event).catch(() => {})
+            }
+          }
+        } catch (error) {
+          logError('notification_retry_failed', error)
+        }
+
+        try {
+          await sleep(1_000, ctx.stopSignal)
+        } catch {
+          if (ctx.stopSignal.aborted) return
+          throw new Error('notification_retry_sleep_failed')
+        }
+      }
+    }
 
     async function startFrontendBridge() {
       if (!isFrontendBridgeEnabled(ctx.env)) {
@@ -421,6 +510,12 @@ export function createDiscordPlugin(
         dataDir,
         session: chatSession,
         loopHistory: async () => (await readLoopState(dataDir)).runs,
+        notificationHistory: async (cursor, limit) => {
+          if (notificationStore === undefined) {
+            throw new Error('notification_store_unavailable')
+          }
+          return await notificationStore.history(cursor, limit)
+        },
         control: async (input) => {
           const chatHandler = chatHandlerRef.current
 
@@ -959,6 +1054,7 @@ export function createDiscordPlugin(
         return 1
       }
 
+      notificationRetryTask = retryPendingNotifications()
       logSafe({ type: 'discord_started', unit, pollMs })
 
       // #36: 起動完了をユーザーへ可視化する。投稿失敗は稼働を止めない（postDiscordRestartNotice は throw しない）
@@ -982,6 +1078,10 @@ export function createDiscordPlugin(
       // CLI の control を最初に止める（shutdown の途中で新しい stop / reset を受け取らない）
       const shutdownStartedAtMs = nowMs()
       shuttingDown = true
+
+      await notificationRetryTask.catch((error: unknown) => {
+        logError('notification_retry_stopped', error)
+      })
 
       cliControl?.stop()
 

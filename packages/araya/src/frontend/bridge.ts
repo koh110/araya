@@ -12,6 +12,7 @@ import type {
 } from '../agent/host.ts'
 import type { ProgressActivity } from '../agent/progress.ts'
 import type { LoopRun } from '../loop/model.ts'
+import type { NotificationHistory } from '../notifications/store.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
@@ -26,6 +27,7 @@ const SOCKET_PROBE_TIMEOUT_MS = 500
 const MAX_HISTORY_ITEMS = 10
 const DEFAULT_HISTORY_ITEMS = 3
 const MAX_LOOP_HISTORY_ITEMS = 5
+const MAX_NOTIFICATION_HISTORY_ITEMS = 100
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
@@ -99,6 +101,7 @@ type BridgeRequest =
       options: Record<string, string | number | boolean>
     }
   | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
+  | { version: 1; id: string; op: 'notifications.history'; cursor: number | null; limit: number }
   | {
       version: 1
       id: string
@@ -456,6 +459,34 @@ function validateRequest(
     return { ok: true, request: { version: 1, id, op: 'loop.history', cursor, limit } }
   }
 
+  if (value.op === 'notifications.history') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    const cursor = value.cursor === undefined ? null : value.cursor
+    const limit = value.limit === undefined ? MAX_NOTIFICATION_HISTORY_ITEMS : value.limit
+    if (
+      (cursor !== null &&
+        (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0)) ||
+      typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_NOTIFICATION_HISTORY_ITEMS
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    return {
+      ok: true,
+      request: { version: 1, id, op: 'notifications.history', cursor, limit },
+    }
+  }
+
   if (value.op === 'conversation.history') {
     if (
       Object.keys(value).some((key) => {
@@ -772,6 +803,7 @@ export function createFrontendBridge(deps: {
   dataDir: string
   session: FrontendBridgeSession
   loopHistory?: () => Promise<readonly LoopRun[]>
+  notificationHistory?: (cursor: number | null, limit: number) => Promise<NotificationHistory>
   control?: (input: {
     requestId: string
     commandName: 'araya' | 'loop'
@@ -1567,6 +1599,28 @@ export function createFrontendBridge(deps: {
               message,
             ),
           )
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'notifications.history') {
+      if (deps.notificationHistory === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'notifications_history_unavailable'))
+        return
+      }
+
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const history = await deps.notificationHistory?.(request.cursor, request.limit)
+          if (history === undefined) {
+            respondIfConnected(socket, errorResponse(request.id, 'notifications_history_unavailable'))
+            return
+          }
+          respondIfConnected(socket, successResponse(request.id, history))
+        } catch {
+          respondIfConnected(socket, errorResponse(request.id, 'notifications_history_unavailable'))
         }
       })()
       return

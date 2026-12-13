@@ -17,6 +17,68 @@ const loopRunSchema = z.object({
 
 type LoopRunCardData = z.infer<typeof loopRunSchema>;
 
+const notificationSchema = z.object({
+  notificationId: z.string(),
+  sequence: z.number(),
+  kind: z.enum(["task-report", "task-abort", "progress", "loop"]),
+  createdAtMs: z.number(),
+  title: z.string().nullable(),
+  body: z.string(),
+});
+
+type NotificationCardData = z.infer<typeof notificationSchema>;
+
+function NotificationCard({ item, theme }: PluginTimelineItemProps<NotificationCardData>) {
+  const notification = item.data;
+  const title = notification.title ?? {
+    "task-report": "task の報告",
+    "task-abort": "task の中断",
+    progress: "実行中の進捗",
+    loop: "Loop 通知",
+  }[notification.kind];
+
+  return (
+    <View style={{ gap: 6, paddingVertical: 2 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "baseline",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
+        }}
+      >
+        <Text selectable style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
+          {title}
+        </Text>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          {new Date(notification.createdAtMs).toLocaleString()}
+        </Text>
+      </View>
+      <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 19 }}>
+        {notification.body}
+      </Text>
+    </View>
+  );
+}
+
+const notificationGapSchema = z.object({
+  fromSequence: z.number(),
+  throughSequence: z.number(),
+  reason: z.literal("progress_history_retention"),
+});
+
+type NotificationGapCardData = z.infer<typeof notificationGapSchema>;
+
+function NotificationGapCard({ item, theme }: PluginTimelineItemProps<NotificationGapCardData>) {
+  return (
+    <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+      古い進捗通知は保持期間を過ぎたため省略されました（{item.data.fromSequence}〜
+      {item.data.throughSequence}）。
+    </Text>
+  );
+}
+
 // timeline card は web/iOS/Android の全 client で描画されるため、DOM 固有のタグではなく
 // React Native プリミティブ（View/Text）と theme 色を使う。HTML タグは RN でクラッシュする。
 function LoopRunCard({ item, theme }: PluginTimelineItemProps<LoopRunCardData>) {
@@ -148,6 +210,18 @@ export default function contribute(client: PluginClientContext) {
       version: 1,
       schema: loopRunSchema,
       Component: LoopRunCard,
+    }),
+    client.addTimelineRenderer({
+      kind: "notification",
+      version: 1,
+      schema: notificationSchema,
+      Component: NotificationCard,
+    }),
+    client.addTimelineRenderer({
+      kind: "notification-gap",
+      version: 1,
+      schema: notificationGapSchema,
+      Component: NotificationGapCard,
     }),
     client.addTimelineRenderer({
       kind: "model-list",
