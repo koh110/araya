@@ -21,32 +21,36 @@ const tailEntryKindSchema = z.enum([
 ]);
 
 export const decisionInboxSnapshotSchema = z.object({
-  items: z.array(z.object({
-    id: z.string(),
-    source: z.enum(["loop-proposal", "goal-review", "agent-decision"]),
-    sourceKey: z.string(),
-    owner: z.string().nullable(),
-    status: z.enum(["pending", "stale"]),
-    title: z.string(),
-    question: z.string(),
-    context: z.string(),
-    choices: z.array(z.object({ id: z.string(), label: z.string(), reply: z.string() })),
-    createdAt: z.string(),
-    updatedAt: z.string(),
-    dueAt: z.string().nullable(),
-    goalKeys: z.array(z.string()),
-    evidenceOccurrenceKeys: z.array(z.string()),
-  })),
+  items: z.array(
+    z.object({
+      id: z.string(),
+      source: z.enum(["loop-proposal", "goal-review", "agent-decision"]),
+      sourceKey: z.string(),
+      owner: z.string().nullable(),
+      status: z.enum(["pending", "stale"]),
+      title: z.string(),
+      question: z.string(),
+      context: z.string(),
+      choices: z.array(z.object({ id: z.string(), label: z.string(), reply: z.string() })),
+      createdAt: z.string(),
+      updatedAt: z.string(),
+      dueAt: z.string().nullable(),
+      goalKeys: z.array(z.string()),
+      evidenceOccurrenceKeys: z.array(z.string()),
+    }),
+  ),
   totalUnresolved: z.number().int().nonnegative(),
   nextCursor: z.string().nullable(),
   checkedAt: z.string(),
   complete: z.boolean(),
-  sources: z.array(z.object({
-    source: z.enum(["loop", "agent-decision"]),
-    available: z.boolean(),
-    checkedAt: z.string(),
-    warnings: z.array(z.string()),
-  })),
+  sources: z.array(
+    z.object({
+      source: z.enum(["loop", "agent-decision"]),
+      available: z.boolean(),
+      checkedAt: z.string(),
+      warnings: z.array(z.string()),
+    }),
+  ),
 });
 export type DecisionInboxSnapshot = z.infer<typeof decisionInboxSnapshotSchema>;
 
