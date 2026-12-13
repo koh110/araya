@@ -356,6 +356,12 @@ function loopDecisionItems(
   return items
 }
 
+// Sorting and cursor seeking must share the same locale-independent total order.
+function compareDecisionInboxPosition(left: Cursor, right: Cursor): number {
+  if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+}
+
 export async function listDecisionInbox(
   dataDir: string,
   input: { nowMs: number; cursor?: string | null; limit?: number; legacyPaseoHome?: string },
@@ -394,17 +400,10 @@ export async function listDecisionInbox(
   })
   if (agentDecisions.warnings.length > 0) warnings.push('agent-decision')
 
-  items.sort((left, right) => {
-    const byCreatedAt = left.createdAt.localeCompare(right.createdAt)
-    return byCreatedAt === 0 ? left.id.localeCompare(right.id) : byCreatedAt
-  })
+  items.sort(compareDecisionInboxPosition)
   const totalUnresolved = items.length
   if (cursor !== null) {
-    items = items.filter(
-      (item) =>
-        item.createdAt > cursor.createdAt ||
-        (item.createdAt === cursor.createdAt && item.id > cursor.id),
-    )
+    items = items.filter((item) => compareDecisionInboxPosition(item, cursor) > 0)
   }
   const page = items.slice(0, limit)
   const hasMore = items.length > page.length

@@ -261,3 +261,31 @@ test('decision inbox: pages stable IDs with a cursor and rejects invalid bounds'
     await fs.rm(f.root, { recursive: true, force: true })
   }
 })
+
+test('decision inbox: pagination includes every goal with tied timestamps exactly once', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      goals: [goal({ key: 'a' }), goal({ key: 'a0' })],
+    })
+
+    const unpaged = await listInbox(f)
+    assert.equal(unpaged.totalUnresolved, 2)
+    assert.equal(unpaged.items.length, 2)
+    const first = await listInbox(f, { limit: 1 })
+    assert.equal(first.totalUnresolved, 2)
+    assert.equal(first.items.length, 1)
+    assert.notEqual(first.nextCursor, null)
+    const second = await listInbox(f, { limit: 1, cursor: first.nextCursor })
+    assert.equal(second.totalUnresolved, 2)
+    assert.equal(second.items.length, 1)
+    assert.equal(second.nextCursor, null)
+
+    const pagedIds = [...first.items, ...second.items].map((item) => item.id)
+    assert.equal(new Set(pagedIds).size, 2)
+    assert.deepEqual(pagedIds, unpaged.items.map((item) => item.id))
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
