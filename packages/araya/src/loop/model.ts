@@ -99,7 +99,7 @@ export const MAX_REASON_CHARS = 300
 export const MAX_SUMMARY_CHARS = 700
 export const TICK_MINUTES_MIN = 5
 export const TICK_MINUTES_MAX = 1440
-export const MAX_RUNS_PER_DAY_MIN = 1
+export const MAX_RUNS_PER_DAY_MIN = 0
 export const MAX_RUNS_PER_DAY_MAX = 48
 
 export const DEFAULT_TICK_MINUTES = 60

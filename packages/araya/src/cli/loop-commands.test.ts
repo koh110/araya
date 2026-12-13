@@ -913,7 +913,7 @@ test('loop cli: settings show / set の新しい flag（notifyDecisions・preche
     )
     assert.match(shown.output, /goalReviewDays: 30（新しい goal の review 期限。0 で無期限）/u)
     assert.match(shown.output, /proposalTtlHours: 72 \/ maxProposalReminders: 3/u)
-    assert.match(shown.output, /maxRunsPerDay: 8（既定 8。model を呼んだ run だけを数える）/u)
+    assert.match(shown.output, /maxRunsPerDay: 8（既定 8。model を呼んだ run だけを数える。0 で無制限）/u)
     // 旧 notifyNoop は settings show に出ない
     assert.equal(shown.output.includes('notifyNoop'), false)
 
