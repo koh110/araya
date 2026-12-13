@@ -4,9 +4,10 @@ import {
   loopGoalUpdateRpc,
   loopOverviewRpc,
   listSessionsRpc,
+  tailEntryTextRpc,
   tailSessionRpc,
 } from "../shared/monitor.ts";
-import { listSessions, tailSession } from "./core/agent-db.ts";
+import { listSessions, readTailEntryText, tailSession } from "./core/agent-db.ts";
 import {
   defaultAgentDbPath,
   defaultFrontendBridgeSocketPath,
@@ -29,6 +30,9 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
       beforeEntryId: input.beforeEntryId,
     });
     return { entries, warnings };
+  });
+  server.handle(tailEntryTextRpc, (input) => {
+    return readTailEntryText(defaultAgentDbPath(), input.conversationId, input.entryId);
   });
   server.handle(loopOverviewRpc, () => {
     const overview = loopOverview(defaultLoopStatePath(), Date.now(), loopGoalEditingEnabled());

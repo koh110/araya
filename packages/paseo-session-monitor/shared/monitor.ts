@@ -113,6 +113,18 @@ export const tailSessionRpc = defineRpc({
   }),
 });
 
+export const tailEntryTextRpc = defineRpc({
+  name: "session-monitor.tail-entry-text",
+  input: z.object({
+    conversationId: z.number().int().positive(),
+    entryId: z.number().int().positive(),
+  }),
+  output: z.object({
+    text: z.string().nullable(),
+    warnings: z.array(z.string()),
+  }),
+});
+
 export const loopOverviewRpc = defineRpc({
   name: "session-monitor.loop-overview",
   input: z.object({}),
