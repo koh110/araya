@@ -9,6 +9,7 @@ const sessionsView = source.slice(sessionsViewStart, homeScreenStart);
 const expandableTextStart = source.indexOf("function ExpandableText(");
 const metadataRowStart = source.indexOf("function MetadataRow(", expandableTextStart);
 const expandableText = source.slice(expandableTextStart, metadataRowStart);
+const normalizedExpandableText = expandableText.replace(/\s+/g, " ");
 const summaryElementStart = sessionsView.indexOf("<ExpandableText");
 const summaryElementEnd = sessionsView.indexOf("/>", summaryElementStart);
 const summaryElement = sessionsView.slice(summaryElementStart, summaryElementEnd + 2);
@@ -31,12 +32,29 @@ describe("セッションの直近アクション", () => {
       "error summaries retain their danger color",
     );
     assert.ok(
-      expandableText.includes("accessibilityLabel={text}"),
+      expandableText.includes("accessibilityLabel={fullText ?? text}"),
       "screen readers receive the full summary as the button label",
     );
     assert.ok(
-      expandableText.includes('accessibilityHint={expanded ? "全文を閉じる" : "全文を開く"}'),
-      "screen readers receive the expand or collapse action as a hint",
+      normalizedExpandableText.includes(
+        'accessibilityHint={ loadFailed ? "全文の取得を再試行する" : expanded ? "全文を閉じる" : "全文を開く" }',
+      ),
+      "screen readers receive the retry, expand, or collapse action as a hint",
     );
+  });
+
+  it("省略表示から開いたとき、全文 RPC の結果を表示する", () => {
+    const homeScreen = source.slice(homeScreenStart);
+    assert.ok(
+      normalizedSummaryElement.includes("loadFullText={() => loadEntryText(entry)}"),
+      "the session summary element loads its own full entry",
+    );
+    assert.ok(expandableText.includes("loadFullText"));
+    assert.ok(expandableText.includes("await loadFullText()"));
+    assert.ok(expandableText.includes("全文を読み込み中"));
+    assert.ok(expandableText.includes("全文を表示"));
+    assert.ok(homeScreen.includes("tailEntryTextRpc"));
+    assert.ok(homeScreen.includes("conversationId: entry.conversationId"));
+    assert.ok(homeScreen.includes("entryId: entry.entryId"));
   });
 });

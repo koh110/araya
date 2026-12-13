@@ -5,7 +5,7 @@ Paseo のサイドバーに **Araya** として表示される監視プラグイ
 - **表示内容**
   - ホーム: Main session の状態と loop の概要。Main の直近アクション、loop 詳細へ移動できる
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
-  - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) を redaction 済み・切り詰め済みで表示
+  - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
 - **loop 詳細と Goal 編集**
   - Goal、proposal、inject request の各行からダイアログを開き、全文と利用可能なメタデータを確認できる
@@ -82,5 +82,5 @@ paseo plugin remove session-monitor    # 削除
 
 - loop の goal / proposal 履歴は `state.json` 直読み。schema 変更時は `core/loop-overview.ts` のテストを直すこと
 - assistant の thinking block は表示しない (長さ・秘密露出の抑止)
-- `tailSession` の summary redaction は pattern-based。Araya 本体の環境変数 secret redactor は
+- セッション履歴の redaction は pattern-based。Araya 本体の環境変数 secret redactor は
   plugin 単体では使えないため (環境変数 secret と process 環境の結合)、別層の防御として扱う

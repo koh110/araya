@@ -19,6 +19,7 @@ import {
   loopOverviewRpc,
   listSessionsRpc,
   parseLoopGoalEditorInput,
+  tailEntryTextRpc,
   tailSessionRpc,
   type LoopGoalEditorFields,
   type LoopGoalUpdateInput,
@@ -219,27 +220,79 @@ function ExpandableText({
   text,
   lines,
   color,
+  loadFullText,
 }: {
   theme: PluginScreenProps["theme"];
   text: string;
   lines: number;
   color?: string;
+  loadFullText?: () => Promise<string | null>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [fullText, setFullText] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  async function loadText(): Promise<void> {
+    if (loadFullText === undefined || fullText !== null || isLoading) {
+      return;
+    }
+    setIsLoading(true);
+    setLoadFailed(false);
+    try {
+      const loadedText = await loadFullText();
+      if (loadedText === null) {
+        setLoadFailed(true);
+        return;
+      }
+      setFullText(loadedText);
+    } catch {
+      setLoadFailed(true);
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function toggleExpanded(): Promise<void> {
+    if (expanded) {
+      if (loadFailed) {
+        await loadText();
+      } else {
+        setExpanded(false);
+      }
+      return;
+    }
+    setExpanded(true);
+    await loadText();
+  }
+
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={text}
-      accessibilityHint={expanded ? "全文を閉じる" : "全文を開く"}
+      accessibilityLabel={fullText ?? text}
+      accessibilityHint={
+        loadFailed ? "全文の取得を再試行する" : expanded ? "全文を閉じる" : "全文を開く"
+      }
       accessibilityState={{ expanded }}
-      onPress={() => setExpanded((previous) => !previous)}
+      onPress={() => void toggleExpanded()}
     >
       <Text
         style={{ color: color ?? theme.colors.foregroundMuted, fontSize: 12 }}
         numberOfLines={expanded ? undefined : lines}
       >
-        {text}
+        {fullText ?? text}
       </Text>
+      {loadFullText === undefined ? null : (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+          {isLoading
+            ? "全文を読み込み中…"
+            : loadFailed
+              ? "全文取得に失敗しました。タップして再試行"
+              : expanded
+                ? "全文を表示中 · タップして折り畳む"
+                : "タップして全文を表示"}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -1235,6 +1288,7 @@ function SessionsView({
   tailWarnings,
   tailIsLoading,
   tailIsError,
+  loadEntryText,
 }: {
   theme: PluginScreenProps["theme"];
   sessions: readonly SessionSummary[];
@@ -1249,6 +1303,7 @@ function SessionsView({
   tailWarnings: readonly string[];
   tailIsLoading: boolean;
   tailIsError: boolean;
+  loadEntryText(entry: TailEntry): Promise<string | null>;
 }) {
   return (
     <View style={{ flex: 1, gap: 10 }}>
@@ -1344,6 +1399,7 @@ function SessionsView({
                     theme={theme}
                     text={entry.summary}
                     lines={3}
+                    loadFullText={() => loadEntryText(entry)}
                     color={
                       entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground
                     }
@@ -1374,6 +1430,7 @@ function SessionsView({
 export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const listSessions = useRpc(listSessionsRpc);
   const tailSession = useRpc(tailSessionRpc);
+  const getTailEntryText = useRpc(tailEntryTextRpc);
   const fetchLoop = useRpc(loopOverviewRpc);
   const [activeView, setActiveView] = useState<ViewId>("home");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
@@ -1410,6 +1467,17 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   function selectSession(session: SessionSummary): void {
     setSelectedConversationId(session.conversationId);
     setActiveView("sessions");
+  }
+
+  async function loadEntryText(entry: TailEntry): Promise<string | null> {
+    const result = await getTailEntryText({
+      conversationId: entry.conversationId,
+      entryId: entry.entryId,
+    });
+    if (result.text === null) {
+      throw new Error(result.warnings.join(" ") || "全文を取得できませんでした");
+    }
+    return result.text;
   }
 
   return (
@@ -1454,6 +1522,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           tailWarnings={tailQuery.data?.warnings ?? []}
           tailIsLoading={tailQuery.isLoading}
           tailIsError={tailQuery.isError}
+          loadEntryText={loadEntryText}
         />
       ) : null}
       {activeView === "loop" ? (

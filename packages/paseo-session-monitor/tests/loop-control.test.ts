@@ -2,17 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMonitorHandlers } from "../server/monitor.ts";
+import { createFixtureDb, insertAssistantEntry, insertConversation } from "./fixture.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-test("session monitor registers a Loop goal update RPC", () => {
+test("session monitor registers its read and update RPCs", () => {
   const names: string[] = [];
   const server = {
     handle: (rpc: { name: string }) => {
@@ -22,7 +24,45 @@ test("session monitor registers a Loop goal update RPC", () => {
 
   registerMonitorHandlers(server);
 
+  assert.ok(names.includes("session-monitor.tail-entry-text"));
   assert.ok(names.includes("session-monitor.update-loop-goal"));
+});
+
+test("session monitor serves the full entry text from the configured agent DB", async () => {
+  const fixture = createFixtureDb();
+  const db = new DatabaseSync(fixture.path);
+  const previousAgentDb = process.env.ARAYA_AGENT_DB;
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const server = {
+    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
+      handlers.set(rpc.name, handler);
+    },
+  } as unknown as PluginServerContext;
+  try {
+    insertConversation(db, 1);
+    const fullText = `${"本文".repeat(150)}終端マーカー`;
+    insertAssistantEntry(db, {
+      id: 1,
+      conversationId: 1,
+      timestamp: Date.now(),
+      content: [{ type: "text", text: fullText }],
+    });
+    process.env.ARAYA_AGENT_DB = fixture.path;
+    registerMonitorHandlers(server);
+
+    const handler = handlers.get("session-monitor.tail-entry-text");
+    assert.ok(handler);
+    const result = await Promise.resolve(handler({ conversationId: 1, entryId: 1 }));
+    assert.deepEqual(result, { text: fullText, warnings: [] });
+  } finally {
+    db.close();
+    fixture.close();
+    if (previousAgentDb === undefined) {
+      delete process.env.ARAYA_AGENT_DB;
+    } else {
+      process.env.ARAYA_AGENT_DB = previousAgentDb;
+    }
+  }
 });
 
 test("session monitor refuses goal edits when an explicit Loop state path is configured", async () => {

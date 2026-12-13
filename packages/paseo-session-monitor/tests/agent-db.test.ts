@@ -179,7 +179,7 @@ describe("tailSession", () => {
     }
   });
 
-  it("tool-result の summary に含まれる秘密値を redaction する", () => {
+  it("tool-result の preview と全文表示から秘密値を redaction する", async () => {
     const fixture = createFixtureDb();
     const db = new DatabaseSync(fixture.path);
     try {
@@ -195,6 +195,192 @@ describe("tailSession", () => {
       const { entries } = tailSession(fixture.path, 1, {});
       assert.doesNotMatch(entries[0]?.summary ?? "", /ghp_abcdefghijklmnopqrstuvwx/u);
       assert.match(entries[0]?.summary ?? "", /GITHUB_TOKEN=\[REDACTED\]/);
+
+      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
+        string,
+        unknown
+      >;
+      const readTailEntryText = agentDb["readTailEntryText"];
+      assert.equal(typeof readTailEntryText, "function");
+      if (typeof readTailEntryText !== "function") {
+        return;
+      }
+      const result = (
+        readTailEntryText as (
+          dbPath: string,
+          conversationId: number,
+          entryId: number,
+        ) => { text: string | null; warnings: string[] }
+      )(fixture.path, 1, 1);
+      assert.equal(result.text, "export GITHUB_TOKEN=[REDACTED]");
+      assert.doesNotMatch(result.text ?? "", /«redacted:ghp_…»/u);
+    } finally {
+      db.close();
+      fixture.close();
+    }
+  });
+
+  it("全文取得は preview の文字数制限を超える redacted 本文を返す", async () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 1);
+      const fullText = `${"本文\n".repeat(150)}終端マーカー`;
+      insertAssistantEntry(db, {
+        id: 1,
+        conversationId: 1,
+        timestamp: NOW,
+        content: [
+          { type: "thinking", thinking: "表示しない内部思考" },
+          { type: "text", text: fullText },
+        ],
+      });
+
+      const preview = tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary;
+      assert.equal(preview?.endsWith("…"), true, "一覧用 preview は引き続き短く保つ");
+
+      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
+        string,
+        unknown
+      >;
+      const readTailEntryText = agentDb["readTailEntryText"];
+      assert.equal(
+        typeof readTailEntryText,
+        "function",
+        "全文を取得する server handler を公開する",
+      );
+      if (typeof readTailEntryText !== "function") {
+        return;
+      }
+
+      const result = (
+        readTailEntryText as (
+          dbPath: string,
+          conversationId: number,
+          entryId: number,
+        ) => { text: string | null; warnings: string[] }
+      )(fixture.path, 1, 1);
+      assert.deepEqual(result.warnings, []);
+      assert.equal(result.text, fullText);
+      assert.doesNotMatch(result.text ?? "", /表示しない内部思考/u);
+    } finally {
+      db.close();
+      fixture.close();
+    }
+  });
+
+  it("全文取得は tool-call arguments の120文字制限を超えて返す", async () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 1);
+      const args = { command: `run-${"x".repeat(180)}-end-marker` };
+      insertAssistantEntry(db, {
+        id: 1,
+        conversationId: 1,
+        timestamp: NOW,
+        content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: args }],
+      });
+
+      const preview = tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary;
+      assert.equal(preview?.includes("…"), true, "一覧用 tool-call preview は短く保つ");
+      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
+        string,
+        unknown
+      >;
+      const readTailEntryText = agentDb["readTailEntryText"];
+      assert.equal(typeof readTailEntryText, "function");
+      if (typeof readTailEntryText !== "function") {
+        return;
+      }
+      const result = (
+        readTailEntryText as (
+          dbPath: string,
+          conversationId: number,
+          entryId: number,
+        ) => { text: string | null; warnings: string[] }
+      )(fixture.path, 1, 1);
+      assert.deepEqual(result.warnings, []);
+      assert.equal(result.text, `⚙ bash ${JSON.stringify(args)}`);
+    } finally {
+      db.close();
+      fixture.close();
+    }
+  });
+
+  it("全文取得は user と tool-result の本文も切らない", async () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 1);
+      insertConversation(db, 2);
+      const userText = `${"user-body-".repeat(35)}user-end-marker`;
+      const toolText = `${"tool-body-".repeat(35)}tool-end-marker`;
+      insertUserEntry(db, { id: 1, conversationId: 1, timestamp: NOW, text: userText });
+      insertUserEntry(db, { id: 2, conversationId: 2, timestamp: NOW, text: "別セッションの本文" });
+      insertToolResultEntry(db, {
+        id: 3,
+        conversationId: 1,
+        timestamp: NOW,
+        toolName: "bash",
+        isError: false,
+        text: toolText,
+      });
+
+      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
+        string,
+        unknown
+      >;
+      const readTailEntryText = agentDb["readTailEntryText"];
+      assert.equal(typeof readTailEntryText, "function");
+      if (typeof readTailEntryText !== "function") {
+        return;
+      }
+      const read = readTailEntryText as (
+        dbPath: string,
+        conversationId: number,
+        entryId: number,
+      ) => { text: string | null; warnings: string[] };
+
+      const userResult = read(fixture.path, 1, 1);
+      assert.deepEqual(userResult.warnings, []);
+      assert.equal(userResult.text, userText);
+      const toolResult = read(fixture.path, 1, 3);
+      assert.deepEqual(toolResult.warnings, []);
+      assert.equal(toolResult.text, toolText);
+    } finally {
+      db.close();
+      fixture.close();
+    }
+  });
+
+  it("全文取得は別 conversation の entry を返さない", async () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 1);
+      insertConversation(db, 2);
+      insertUserEntry(db, { id: 1, conversationId: 1, timestamp: NOW, text: "対象外の本文" });
+      insertUserEntry(db, { id: 2, conversationId: 2, timestamp: NOW, text: "別の本文" });
+
+      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
+        string,
+        unknown
+      >;
+      const readTailEntryText = agentDb["readTailEntryText"];
+      assert.equal(typeof readTailEntryText, "function");
+      if (typeof readTailEntryText !== "function") {
+        return;
+      }
+      const result = (
+        readTailEntryText as (
+          dbPath: string,
+          conversationId: number,
+          entryId: number,
+        ) => { text: string | null; warnings: string[] }
+      )(fixture.path, 2, 1);
+      assert.equal(result.text, null);
+      assert.equal(result.warnings.length, 1);
     } finally {
       db.close();
       fixture.close();

@@ -14,7 +14,7 @@
  *   格納される (table column ではない)。
  */
 import { DatabaseSync } from "node:sqlite";
-import type { SessionState, StateThresholds } from "../../shared/core/classify.ts";
+import type { StateThresholds } from "../../shared/core/classify.ts";
 import { classifySessionState } from "../../shared/core/classify.ts";
 import type { SessionSummary, TailEntry, TailEntryKind } from "../../shared/core/types.ts";
 import { redactSecrets, truncate } from "./redact.ts";
@@ -129,7 +129,10 @@ export function listSessions(
   }
 }
 
-function parseEntry(entry: RawEntry): TailEntry {
+function parseEntry(
+  entry: RawEntry,
+  options: { readonly includeFullText?: boolean } = {},
+): TailEntry {
   let kindRaw: string;
   let model: unknown;
   try {
@@ -173,14 +176,21 @@ function parseEntry(entry: RawEntry): TailEntry {
     const parts: string[] = [];
     for (const block of content) {
       if (block.type === "text" && typeof block.text === "string" && block.text.trim() !== "") {
-        parts.push(truncate(redactSecrets(block.text.trim().replace(/\s+/g, " ")), MAX_SUMMARY_CHARS));
+        const normalizedText = options.includeFullText
+          ? block.text.trim()
+          : block.text.trim().replace(/\s+/g, " ");
+        const text = redactSecrets(normalizedText);
+        parts.push(options.includeFullText ? text : truncate(text, MAX_SUMMARY_CHARS));
       } else if (block.type === "toolCall") {
         toolName = typeof block.name === "string" ? block.name : toolName;
         const args =
           typeof block.arguments === "string"
             ? block.arguments
             : JSON.stringify(block.arguments ?? {});
-        parts.push(`⚙ ${String(block.name ?? "?")} ${truncate(redactSecrets(args ?? ""), 120)}`);
+        const safeArgs = redactSecrets(args ?? "");
+        parts.push(
+          `⚙ ${String(block.name ?? "?")} ${options.includeFullText ? safeArgs : truncate(safeArgs, 120)}`,
+        );
       }
       // thinking block は本文に含めない (長さ・秘密露出の抑止)
     }
@@ -193,14 +203,16 @@ function parseEntry(entry: RawEntry): TailEntry {
       .filter((part) => part !== "")
       .join(" ")
       .trim();
-    summary = truncate(redactSecrets(text.replace(/\s+/g, " ")), MAX_SUMMARY_CHARS);
+    const safeText = redactSecrets(options.includeFullText ? text : text.replace(/\s+/g, " "));
+    summary = options.includeFullText ? safeText : truncate(safeText, MAX_SUMMARY_CHARS);
   } else if (kind === "user") {
     const text = content
       .map((block) => (typeof block.text === "string" ? block.text : ""))
       .filter((part) => part !== "")
       .join(" ")
       .trim();
-    summary = truncate(redactSecrets(text.replace(/\s+/g, " ")), MAX_SUMMARY_CHARS);
+    const safeText = redactSecrets(options.includeFullText ? text : text.replace(/\s+/g, " "));
+    summary = options.includeFullText ? safeText : truncate(safeText, MAX_SUMMARY_CHARS);
   } else if (kind === "compaction") {
     summary = "会話を圧縮した";
   } else if (kind === "reset") {
@@ -235,11 +247,47 @@ export function tailSession(
     const rows = db
       .prepare(`select id, conversation_id, record from entries ${where} order by id desc limit ?`)
       .all(...params, limit) as unknown as RawEntry[];
-    const entries = rows.map(parseEntry).reverse();
+    const entries = rows.map((entry) => parseEntry(entry)).reverse();
     return { entries, warnings };
   } catch (error) {
     warnings.push(`entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`);
     return { entries: [], warnings };
+  } finally {
+    db.close();
+  }
+}
+
+export function readTailEntryText(
+  dbPath: string,
+  conversationId: number,
+  entryId: number,
+): { text: string | null; warnings: string[] } {
+  const warnings: string[] = [];
+  let db: DatabaseSync;
+  try {
+    db = openReadOnly(dbPath);
+  } catch (error) {
+    warnings.push(
+      `agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { text: null, warnings };
+  }
+  try {
+    const entry = db
+      .prepare(
+        `select id, conversation_id, record from entries where conversation_id = ? and id = ?`,
+      )
+      .get(conversationId, entryId) as RawEntry | undefined;
+    if (entry === undefined) {
+      warnings.push(`conversation ${conversationId} の entry ${entryId} が見つかりません`);
+      return { text: null, warnings };
+    }
+    return { text: parseEntry(entry, { includeFullText: true }).summary, warnings };
+  } catch (error) {
+    warnings.push(
+      `entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { text: null, warnings };
   } finally {
     db.close();
   }
