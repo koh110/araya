@@ -11,7 +11,9 @@ test("request_human_decision registers a request and waits until Confirmation Ce
     join(process.env.TMPDIR ?? process.cwd(), "confirmation-center-mcp-test-"),
   );
   const previous = process.env.PASEO_HOME;
+  const previousDataDir = process.env.ARAYA_DATA_DIR;
   process.env.PASEO_HOME = root;
+  process.env.ARAYA_DATA_DIR = root;
   const agentsDirectory = join(root, "agents", "workspace");
   await mkdir(agentsDirectory, { recursive: true });
   await writeFile(
@@ -26,6 +28,8 @@ test("request_human_decision registers a request and waits until Confirmation Ce
   t.after(async () => {
     if (previous === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = previous;
+    if (previousDataDir === undefined) delete process.env.ARAYA_DATA_DIR;
+    else process.env.ARAYA_DATA_DIR = previousDataDir;
     await rm(root, { recursive: true, force: true });
   });
 
@@ -34,7 +38,7 @@ test("request_human_decision registers a request and waits until Confirmation Ce
     command: process.execPath,
     args: [serverPath],
     cwd: process.cwd(),
-    env: { ...process.env, PASEO_HOME: root },
+    env: { ...process.env, PASEO_HOME: root, ARAYA_DATA_DIR: root },
   });
   const client = new Client({ name: "confirmation-center-test", version: "1.0.0" });
   await client.connect(transport);
@@ -59,6 +63,25 @@ test("request_human_decision registers a request and waits until Confirmation Ce
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.agentId, "test-agent");
   assert.equal(requests[0]?.agentName, "hermes-agent-verify");
+  const storedRequest = JSON.parse(
+    await readFile(
+      join(root, "decision-inbox", "agent-decisions", `${requests[0]!.id}.json`),
+      "utf8",
+    ),
+  ) as { status: string };
+  assert.equal(storedRequest.status, "pending");
+  await assert.rejects(
+    readFile(
+      join(
+        root,
+        "plugin-data",
+        "confirmation-center",
+        "agent-decisions",
+        `${requests[0]!.id}.json`,
+      ),
+    ),
+    { code: "ENOENT" },
+  );
   await answerAgentDecisionRequest(requests[0]!.id, "保全してください");
   const response = await responsePromise;
   assert.equal(response.isError, undefined);

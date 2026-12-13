@@ -12,6 +12,8 @@ import type {
 } from '../agent/host.ts'
 import type { ProgressActivity } from '../agent/progress.ts'
 import type { LoopRun } from '../loop/model.ts'
+import { DECISION_INBOX_DEFAULT_LIMIT, DECISION_INBOX_MAX_LIMIT } from '../decision-inbox.ts'
+import type { DecisionInboxSnapshot } from '../decision-inbox.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
@@ -26,6 +28,7 @@ const SOCKET_PROBE_TIMEOUT_MS = 500
 const MAX_HISTORY_ITEMS = 10
 const DEFAULT_HISTORY_ITEMS = 3
 const MAX_LOOP_HISTORY_ITEMS = 5
+const MAX_DECISION_INBOX_CURSOR_BYTES = 4 * 1024
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
@@ -99,6 +102,7 @@ type BridgeRequest =
       options: Record<string, string | number | boolean>
     }
   | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
+  | { version: 1; id: string; op: 'decision.inbox'; cursor: string | null; limit: number }
   | {
       version: 1
       id: string
@@ -398,8 +402,8 @@ function validateRequest(
           isLoopGoalUpdate && key === 'review-at'
             ? MAX_LOOP_REVIEW_AT_INPUT_BYTES
             : isLoopGoalUpdate && ['objective', 'scope', 'constraint'].includes(key)
-            ? MAX_LOOP_GOAL_UPDATE_OPTION_BYTES
-            : 1_000
+              ? MAX_LOOP_GOAL_UPDATE_OPTION_BYTES
+              : 1_000
 
         return (
           !/^[a-z][a-z0-9_-]{0,31}$/u.test(key) ||
@@ -454,6 +458,30 @@ function validateRequest(
     }
 
     return { ok: true, request: { version: 1, id, op: 'loop.history', cursor, limit } }
+  }
+
+  if (value.op === 'decision.inbox') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    const cursor = value.cursor === undefined ? null : value.cursor
+    const limit = value.limit === undefined ? DECISION_INBOX_DEFAULT_LIMIT : value.limit
+    if (
+      (cursor !== null &&
+        (typeof cursor !== 'string' ||
+          Buffer.byteLength(cursor, 'utf8') > MAX_DECISION_INBOX_CURSOR_BYTES)) ||
+      typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > DECISION_INBOX_MAX_LIMIT
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return { ok: true, request: { version: 1, id, op: 'decision.inbox', cursor, limit } }
   }
 
   if (value.op === 'conversation.history') {
@@ -772,6 +800,10 @@ export function createFrontendBridge(deps: {
   dataDir: string
   session: FrontendBridgeSession
   loopHistory?: () => Promise<readonly LoopRun[]>
+  decisionInbox?: (input: {
+    cursor: string | null
+    limit: number
+  }) => Promise<DecisionInboxSnapshot>
   control?: (input: {
     requestId: string
     commandName: 'araya' | 'loop'
@@ -1548,10 +1580,7 @@ export function createFrontendBridge(deps: {
             controlResult.goalUpdatePersisted = true
           }
           // card は追加 payload: 無いときは従来どおり { text } のみ（text 契約は不変）
-          respondIfConnected(
-            socket,
-            successResponse(request.id, controlResult),
-          )
+          respondIfConnected(socket, successResponse(request.id, controlResult))
         } catch (error) {
           // command handler の validation error（loop_invalid_argument など）は message を
           // そのまま運ぶ。Discord 側と同じ原因を client にも見せる（code だけだと原因が
@@ -1594,6 +1623,30 @@ export function createFrontendBridge(deps: {
           )
         } catch {
           respondIfConnected(socket, errorResponse(request.id, 'loop_history_unavailable'))
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'decision.inbox') {
+      if (deps.decisionInbox === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_unavailable'))
+        return
+      }
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const snapshot = await deps.decisionInbox?.({
+            cursor: request.cursor,
+            limit: request.limit,
+          })
+          if (snapshot === undefined) {
+            respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_unavailable'))
+            return
+          }
+          respondIfConnected(socket, successResponse(request.id, snapshot))
+        } catch {
+          respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_unavailable'))
         }
       })()
       return

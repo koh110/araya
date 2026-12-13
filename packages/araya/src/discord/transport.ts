@@ -11,13 +11,11 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import {
-  collectSecretValues,
-  createRedactor,
-} from '../infrastructure/redaction.ts'
+import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
+import { listDecisionInbox } from '../decision-inbox.ts'
 import { isFrontendBridgeEnabled, loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
@@ -28,12 +26,7 @@ import {
 } from './chat.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
-import type {
-  PreparedProcess,
-  ProcessContext,
-  ProcessRuntime,
-  TransportPlugin,
-} from '../main.ts'
+import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
 import { readLoopState } from '../loop/store.ts'
 import {
@@ -421,6 +414,8 @@ export function createDiscordPlugin(
         dataDir,
         session: chatSession,
         loopHistory: async () => (await readLoopState(dataDir)).runs,
+        decisionInbox: async ({ cursor, limit }) =>
+          await listDecisionInbox(dataDir, { nowMs: Date.now(), cursor, limit }),
         control: async (input) => {
           const chatHandler = chatHandlerRef.current
 
@@ -1001,7 +996,11 @@ export function createDiscordPlugin(
       const quiesceViewer = async () => {
         const chatHandler = chatHandlerRef.current
         chatHandler?.stopAccepting()
-        const pending = chatHandler?.pendingCount() ?? { queued: 0, processing: 0, elapsedMs: null }
+        const pending = chatHandler?.pendingCount() ?? {
+          queued: 0,
+          processing: 0,
+          elapsedMs: null,
+        }
         const drainDecision = decideChatDrainWait(pending, shutdownPolicy.giveUpAfterMs)
         // drain がどこまで進んだかの実測できる証跡（#36: graceful drain が動いているかを log で確かめる）
         logSafe({

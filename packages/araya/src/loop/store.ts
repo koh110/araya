@@ -1090,12 +1090,13 @@ export async function upsertProposal(
     }
     state.proposals.push(proposal)
 
-    if (state.proposals.length > MAX_PROPOSALS_KEPT) {
-      // closed（resolved / expired）を古い順に落として open を残す
-      const closedIndex = state.proposals.findIndex((entry) => {
-        return entry.status !== 'open'
+    while (state.proposals.length > MAX_PROPOSALS_KEPT) {
+      // 人間の回答前の open / expired は inbox から消さない。件数上限を超える場合は resolved のみ古い順に落とす。
+      const resolvedIndex = state.proposals.findIndex((entry) => {
+        return entry.status === 'resolved'
       })
-      state.proposals.splice(closedIndex < 0 ? 0 : closedIndex, 1)
+      if (resolvedIndex < 0) break
+      state.proposals.splice(resolvedIndex, 1)
     }
 
     return { proposal, created: true }

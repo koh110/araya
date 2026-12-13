@@ -618,3 +618,53 @@ test('frontend bridge: loop history が未接続なら明示的な unavailable �
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('frontend bridge: decision inbox は安全に検証した要求だけを一覧依存へ渡す', async () => {
+  const dataDir = await makeDataDir('decision-inbox')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const snapshot = {
+    items: [],
+    totalUnresolved: 0,
+    nextCursor: null,
+    checkedAt: '2026-12-13T00:00:00.000Z',
+    complete: true,
+    sources: [],
+  }
+  const calls: Array<{ cursor: string | null; limit: number }> = []
+  const bridge = createFrontendBridge({
+    dataDir,
+    session,
+    decisionInbox: async (input) => {
+      calls.push(input)
+      return snapshot
+    },
+  })
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'decision-inbox', op: 'decision.inbox', limit: 10 })}\n`,
+      ),
+      { version: 1, id: 'decision-inbox', ok: true, result: snapshot },
+    )
+    assert.deepEqual(calls, [{ cursor: null, limit: 10 }])
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'decision-inbox-bad-limit', op: 'decision.inbox', limit: 101 })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'decision-inbox-bad-limit',
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
+    )
+    assert.equal(calls.length, 1)
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})

@@ -1,6 +1,7 @@
 /** RPC handler を登録し、Loop Goal の更新は Araya Bridge 経由で委譲する。 */
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  decisionInboxRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
   listSessionsRpc,
@@ -15,6 +16,7 @@ import {
   loopGoalEditingEnabled,
 } from "./config.ts";
 import { updateLoopGoalThroughBridge } from "./core/loop-control.ts";
+import { readDecisionInboxThroughBridge } from "./core/decision-inbox.ts";
 import { loopOverview } from "./core/loop-overview.ts";
 
 export { defaultAgentDbPath, defaultLoopStatePath } from "./config.ts";
@@ -37,6 +39,13 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
   server.handle(loopOverviewRpc, () => {
     const overview = loopOverview(defaultLoopStatePath(), Date.now(), loopGoalEditingEnabled());
     return { overview };
+  });
+  server.handle(decisionInboxRpc, async (input) => {
+    const snapshot = await readDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), {
+      cursor: input.cursor ?? null,
+      limit: input.limit ?? 20,
+    });
+    return { snapshot };
   });
   server.handle(loopGoalUpdateRpc, async (input) => {
     if (!loopGoalEditingEnabled()) {

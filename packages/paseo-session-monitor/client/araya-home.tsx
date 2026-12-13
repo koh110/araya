@@ -1,7 +1,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -15,6 +15,7 @@ import type {
 } from "../shared/core/types.ts";
 import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import {
+  decisionInboxRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
   listSessionsRpc,
@@ -24,6 +25,7 @@ import {
   type LoopGoalEditorFields,
   type LoopGoalUpdateInput,
 } from "../shared/monitor.ts";
+import type { DecisionInboxSnapshot } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
 
 const SESSION_POLL_MS = 5_000;
@@ -34,6 +36,7 @@ const VIEW_TABS = [
   { id: "home", label: "ホーム" },
   { id: "sessions", label: "セッション" },
   { id: "loop", label: "Loop" },
+  { id: "decisions", label: "判断待ち" },
 ] as const;
 
 // Paseo >=0.18.2 の全hostで React 19.2+ が保証されないため、画面切替は条件付き描画にする。
@@ -164,10 +167,16 @@ function ViewTabs({
   theme,
   activeView,
   onSelect,
+  decisionCount,
+  decisionComplete,
+  decisionUnavailable,
 }: {
   theme: PluginScreenProps["theme"];
   activeView: ViewId;
   onSelect(view: ViewId): void;
+  decisionCount: number | null;
+  decisionComplete: boolean;
+  decisionUnavailable: boolean;
 }) {
   return (
     <View style={{ flexDirection: "row", gap: 6 }}>
@@ -196,7 +205,13 @@ function ViewTabs({
                 fontWeight: selected ? "700" : "500",
               }}
             >
-              {tab.label}
+              {tab.id === "decisions"
+                ? decisionUnavailable
+                  ? "判断待ち !"
+                  : decisionCount === null
+                    ? "判断待ち ?"
+                    : `判断待ち ${decisionComplete ? "" : "≥"}${decisionCount}`
+                : tab.label}
             </Text>
           </Pressable>
         );
@@ -1427,11 +1442,143 @@ function SessionsView({
   );
 }
 
+function DecisionInboxView({
+  theme,
+  snapshot,
+  items,
+  isLoading,
+  isError,
+  hasNextPage,
+  isFetchingNextPage,
+  onLoadMore,
+}: {
+  theme: PluginScreenProps["theme"];
+  snapshot: DecisionInboxSnapshot | null;
+  items: DecisionInboxSnapshot["items"];
+  isLoading: boolean;
+  isError: boolean;
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  onLoadMore(): void;
+}) {
+  return (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 24 }}>
+      <View style={{ gap: 4 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>
+          {snapshot === null
+            ? "判断待ちの件数は未確認"
+            : snapshot.complete
+              ? `未解決 ${snapshot.totalUnresolved} 件`
+              : `確認できた項目 ${snapshot.totalUnresolved} 件以上（一覧不完全）`}
+        </Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          {snapshot === null ? "0件とは判断できません。" : `確認時刻: ${snapshot.checkedAt}`}
+        </Text>
+      </View>
+      {isLoading && snapshot === null ? (
+        <Text style={{ color: theme.colors.foregroundMuted }}>判断待ちを確認中…</Text>
+      ) : null}
+      {isError ? (
+        <Text style={{ color: theme.colors.statusWarning }}>
+          Araya Bridge から一覧を取得できません。前回の件数や表示中の項目は最新状態とは限りません。
+        </Text>
+      ) : null}
+      {snapshot?.sources.map((source) => (
+        <View key={source.source} style={{ gap: 2 }}>
+          <Text
+            style={{
+              color: source.available ? theme.colors.foregroundMuted : theme.colors.statusWarning,
+              fontSize: 12,
+            }}
+          >
+            {source.source}: {source.available ? "利用可能" : "利用不可"}
+          </Text>
+          {source.warnings.map((warning, index) => (
+            <Text
+              key={`${source.source}-${index}`}
+              style={{ color: theme.colors.statusWarning, fontSize: 12 }}
+            >
+              {warning}
+            </Text>
+          ))}
+        </View>
+      ))}
+      {snapshot?.complete === true && snapshot.totalUnresolved === 0 ? (
+        <Text style={{ color: theme.colors.foregroundMuted }}>未解決の判断はありません。</Text>
+      ) : null}
+      {snapshot !== null && !snapshot.complete && items.length === 0 ? (
+        <Text style={{ color: theme.colors.statusWarning }}>
+          読み取れた範囲では項目がありません。すべての判断元を確認できるまで「0件」とはみなしません。
+        </Text>
+      ) : null}
+      {items.map((item) => (
+        <View
+          key={item.id}
+          style={{
+            borderColor: item.status === "stale" ? theme.colors.statusWarning : theme.colors.border,
+            borderWidth: 1,
+            borderRadius: 8,
+            padding: 10,
+            gap: 5,
+            backgroundColor: theme.colors.surface1,
+          }}
+        >
+          <Text
+            style={{
+              color: item.status === "stale" ? theme.colors.statusWarning : theme.colors.foreground,
+              fontWeight: "700",
+            }}
+          >
+            {item.status === "stale" ? "期限超過・未解決" : "判断待ち"} · {item.title}
+          </Text>
+          <Text style={{ color: theme.colors.foreground }}>{item.question}</Text>
+          {item.owner === null ? null : (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              担当: {item.owner}
+            </Text>
+          )}
+          {item.context !== "" ? (
+            <ExpandableText theme={theme} text={item.context} lines={4} />
+          ) : null}
+          {item.choices.length > 0 ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              選択肢: {item.choices.map((choice) => choice.label).join(" / ")}
+            </Text>
+          ) : null}
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            {item.source} · {item.sourceKey} · 作成 {item.createdAt}
+            {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
+          </Text>
+        </View>
+      ))}
+      {hasNextPage ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={onLoadMore}
+          disabled={isFetchingNextPage}
+          style={{
+            alignItems: "center",
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            borderRadius: 8,
+            padding: 10,
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground }}>
+            {isFetchingNextPage ? "読み込み中…" : "さらに読み込む"}
+          </Text>
+        </Pressable>
+      ) : null}
+    </ScrollView>
+  );
+}
+
 export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const listSessions = useRpc(listSessionsRpc);
   const tailSession = useRpc(tailSessionRpc);
   const getTailEntryText = useRpc(tailEntryTextRpc);
   const fetchLoop = useRpc(loopOverviewRpc);
+  const fetchDecisionInbox = useRpc(decisionInboxRpc);
   const [activeView, setActiveView] = useState<ViewId>("home");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
 
@@ -1460,9 +1607,20 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     refetchInterval: LOOP_POLL_MS,
     refetchIntervalInBackground: false,
   });
+  const decisionInboxQuery = useInfiniteQuery({
+    queryKey: ["session-monitor", "decision-inbox"],
+    queryFn: ({ pageParam }) => fetchDecisionInbox({ cursor: pageParam, limit: 20 }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.snapshot.nextCursor ?? undefined,
+    refetchInterval: LOOP_POLL_MS,
+    refetchIntervalInBackground: false,
+  });
 
   const sessions = sessionsQuery.data?.sessions ?? [];
   const overview = loopQuery.data?.overview ?? null;
+  const decisionInboxPages = decisionInboxQuery.data?.pages ?? [];
+  const decisionInboxSnapshot = decisionInboxPages[0]?.snapshot ?? null;
+  const decisionInboxItems = decisionInboxPages.flatMap((page) => page.snapshot.items);
 
   function selectSession(session: SessionSummary): void {
     setSelectedConversationId(session.conversationId);
@@ -1487,10 +1645,17 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           Araya
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Main・セッション・Loop
+          Main・セッション・Loop・判断待ち
         </Text>
       </View>
-      <ViewTabs theme={theme} activeView={activeView} onSelect={setActiveView} />
+      <ViewTabs
+        theme={theme}
+        activeView={activeView}
+        onSelect={setActiveView}
+        decisionCount={decisionInboxSnapshot?.totalUnresolved ?? null}
+        decisionComplete={decisionInboxSnapshot?.complete ?? false}
+        decisionUnavailable={decisionInboxQuery.isError}
+      />
 
       {activeView === "home" ? (
         <OverviewView
@@ -1532,6 +1697,18 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           isLoading={loopQuery.isLoading}
           isError={loopQuery.isError}
           now={now}
+        />
+      ) : null}
+      {activeView === "decisions" ? (
+        <DecisionInboxView
+          theme={theme}
+          snapshot={decisionInboxSnapshot}
+          items={decisionInboxItems}
+          isLoading={decisionInboxQuery.isLoading}
+          isError={decisionInboxQuery.isError}
+          hasNextPage={decisionInboxQuery.hasNextPage}
+          isFetchingNextPage={decisionInboxQuery.isFetchingNextPage}
+          onLoadMore={() => void decisionInboxQuery.fetchNextPage()}
         />
       ) : null}
     </View>

@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'vite-plus/test'
+
+import { runDecisionInboxCommand } from './decision-inbox.ts'
+
+async function makeDataDir() {
+  return await fs.mkdtemp(path.join(os.tmpdir(), 'araya-decisions-cli-'))
+}
+
+test('decisions CLI prints a verified zero and supports JSON output', async () => {
+  const dataDir = await makeDataDir()
+  const output: string[] = []
+  await runDecisionInboxCommand(['list', '--json'], {
+    dataDir,
+    nowMs: () => Date.parse('2026-12-13T00:00:00.000Z'),
+    stdout: (text) => output.push(text),
+  })
+  const snapshot = JSON.parse(output[0] ?? 'null') as {
+    totalUnresolved: number
+    complete: boolean
+  }
+  assert.equal(snapshot.totalUnresolved, 0)
+  assert.equal(snapshot.complete, true)
+  await fs.rm(dataDir, { recursive: true, force: true })
+})
+
+test('decisions CLI exits unsuccessfully while preserving known items from an incomplete source', async () => {
+  const dataDir = await makeDataDir()
+  await fs.mkdir(path.join(dataDir, 'loop'), { recursive: true })
+  await fs.writeFile(path.join(dataDir, 'loop', 'state.json'), '{invalid')
+  const output: string[] = []
+  await assert.rejects(
+    runDecisionInboxCommand(['list'], {
+      dataDir,
+      nowMs: () => Date.parse('2026-12-13T00:00:00.000Z'),
+      stdout: (text) => output.push(text),
+    }),
+    /decision_inbox_incomplete/u,
+  )
+  assert.match(output[0] ?? '', /一覧不完全/u)
+  assert.match(output[0] ?? '', /loop/u)
+  await fs.rm(dataDir, { recursive: true, force: true })
+})
+
+test('decisions CLI rejects unsupported arguments and limits', async () => {
+  const deps = { dataDir: await makeDataDir(), nowMs: () => 0, stdout: () => {} }
+  await assert.rejects(runDecisionInboxCommand(['help'], deps), /araya decisions list/u)
+  await assert.rejects(runDecisionInboxCommand(['list', '--limit', '101'], deps), /1〜100/u)
+  await fs.rm(deps.dataDir, { recursive: true, force: true })
+})

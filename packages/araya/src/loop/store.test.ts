@@ -1328,13 +1328,18 @@ test('loop store: proposal key は decision と goal keys だけから決まる�
   }
 })
 
-test('loop store: upsertProposal は保持上限で closed を古い順に落とし open を残す', async () => {
+test('loop store: upsertProposal は保持上限で resolved のみ古い順に落とし open / expired を残す', async () => {
   const fixture = await makeLoopFixture()
 
   try {
     const proposals = Array.from({ length: MAX_PROPOSALS_KEPT }, (unused, index) => {
       return proposalFixture(`k${String(index).padStart(3, '0')}`, {
-        status: index < MAX_PROPOSALS_KEPT - 3 ? 'resolved' : 'open',
+        status:
+          index < MAX_PROPOSALS_KEPT - 6
+            ? 'resolved'
+            : index < MAX_PROPOSALS_KEPT - 3
+              ? 'expired'
+              : 'open',
       })
     })
     await writeLoopState(fixture.dataDir, {
@@ -1355,7 +1360,7 @@ test('loop store: upsertProposal は保持上限で closed を古い順に落と
 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, MAX_PROPOSALS_KEPT)
-    // 先頭の closed（k000）が落ち、open と新しい open は残る
+    // 古い resolved（k000）が落ち、expired と open は残る
     assert.equal(
       state.proposals.some((proposal) => {
         return proposal.key === 'k000'
@@ -1378,6 +1383,37 @@ test('loop store: upsertProposal は保持上限で closed を古い順に落と
         }),
       expectedOpen,
     )
+    assert.equal(state.proposals.filter((proposal) => proposal.status === 'expired').length, 3)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: unresolved proposal が上限を超えても期限切れ案件を state から落とさない', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const proposals = Array.from({ length: MAX_PROPOSALS_KEPT }, (unused, index) => {
+      return proposalFixture(`expired-${String(index).padStart(3, '0')}`, { status: 'expired' })
+    })
+    await writeLoopState(fixture.dataDir, { ...defaultState(), proposals })
+
+    await upsertProposal(fixture.dataDir, {
+      key: 'new-proposal',
+      decision: 'request_human',
+      goalKeys: [],
+      reason: '人間の判断をお願いします',
+      occurrenceKey: 'loop:new-proposal',
+      nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
+    })
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.proposals.length, MAX_PROPOSALS_KEPT + 1)
+    assert.equal(
+      state.proposals.filter((proposal) => proposal.status === 'expired').length,
+      MAX_PROPOSALS_KEPT,
+    )
+    assert.equal(state.proposals.at(-1)?.key, 'new-proposal')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

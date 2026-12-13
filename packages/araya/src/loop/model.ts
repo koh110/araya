@@ -1412,7 +1412,6 @@ function isStateBodyShape(
     Array.isArray(value.runs) &&
     value.runs.every(runsOk) &&
     Array.isArray(value.proposals) &&
-    value.proposals.length <= MAX_PROPOSALS_KEPT &&
     value.proposals.every(isProposalShape)
   )
 }
