@@ -84,7 +84,7 @@ function printHelp() {
   araya loop status
     loop の goal・settings・schedule・直近の判断 run・open な proposal を表示する。
   araya loop goal list | add | update | pause | resume | retire | purge
-    目的（goal）の一覧と変更。add / update は --key <key> --objective "<目的>" [--scope github:owner/repo,...] [--constraint "<制約>",...]
+    目的（goal）の一覧と変更。add / update は --key <key> --objective "<目的>" [--scope github:owner/repo|github:owner/*,...] [--constraint "<制約>",...]
     [--review-at <YYYY-MM-DD|ISO datetime|none>]（goal の review 期限。過ぎた active goal は model を呼ばず自動 paused になる）
     purge は --key <key> の 1 件だけ state から除く。status=retired 以外は loop_goal_not_retired で拒否し、自動・暗黙の purge はしない
     （runs / proposals / inject request の goalKeys 参照と観測 snapshot は残る。purge した goal の delivery 後 evidence は出ない）
