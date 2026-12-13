@@ -477,6 +477,40 @@ test('loop tick: 1 日の model run 上限を超えると model を呼ばない'
   }
 })
 
+test('loop tick: maxRunsPerDay=0 なら同じ UTC 日に model run 済みでも無制限に実行する', async () => {
+  const decidedAt = '2026-11-19T08:55:00.000Z'
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5, maxRunsPerDay: 0, precheckObservation: false },
+    goals: [goalFixture()],
+    loop: { lastOccurrenceAt: '2026-11-19T08:50:00.000Z', lastRunAt: decidedAt },
+    runs: [
+      {
+        occurrenceKey: 'loop:2026-11-19T08:45:00.000Z',
+        plannedAt: '2026-11-19T08:45:00.000Z',
+        decidedAt,
+        source: 'model',
+        decision: 'noop',
+        reason: '変化なし',
+        summary: '',
+        goalKeys: [],
+        missedOccurrences: 0,
+        dispatched: false,
+        observedRepos: [],
+        observationGaps: [],
+        conversationReads: { calls: 0, entries: 0, chars: 0 },
+      },
+    ],
+  })
+
+  try {
+    const outcome = await fixture.loop.tickOnce()
+    assert.equal(outcome.kind, 'ran')
+    assert.equal(fixture.decideInputs.length, 1)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: 判断 run の失敗は run を記録せず、次予定まで cooldown（3 件連続で通知）', async () => {
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },

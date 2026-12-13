@@ -583,7 +583,7 @@ export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings
     ) {
       throw loopError(
         'loop_settings_invalid',
-        `maxRunsPerDay は ${MAX_RUNS_PER_DAY_MIN}〜${MAX_RUNS_PER_DAY_MAX} の integer にしてください`,
+        `maxRunsPerDay は ${MAX_RUNS_PER_DAY_MIN}〜${MAX_RUNS_PER_DAY_MAX} の integer にしてください（0 で無制限）`,
       )
     }
 

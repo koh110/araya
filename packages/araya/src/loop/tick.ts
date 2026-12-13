@@ -1821,7 +1821,7 @@ export function createLoop(deps: LoopTickDeps) {
 
     const runsToday = modelRunsOfToday(state, now)
 
-    if (runsToday >= settings.maxRunsPerDay) {
+    if (settings.maxRunsPerDay > 0 && runsToday >= settings.maxRunsPerDay) {
       return { kind: 'daily_limit', runsToday, maxRunsPerDay: settings.maxRunsPerDay }
     }
 

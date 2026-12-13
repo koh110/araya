@@ -362,9 +362,8 @@ test('loop store: settings の検証（mode=active は inject gate として受�
       return updateSettings(fixture.dataDir, { tickMinutes: 1 })
     }, /loop_settings_invalid/)
 
-    await assert.rejects(() => {
-      return updateSettings(fixture.dataDir, { maxRunsPerDay: 0 })
-    }, /loop_settings_invalid/)
+    const unlimited = await updateSettings(fixture.dataDir, { maxRunsPerDay: 0 })
+    assert.equal(unlimited.maxRunsPerDay, 0)
 
     // 新しい settings の範囲チェック（mergeSettings 直接でも同じ誤り）
     const current = defaultSettings()
