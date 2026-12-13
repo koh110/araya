@@ -90,6 +90,14 @@ export function isObservationRepo(value: string) {
   return REPO_PATTERN.test(value)
 }
 
+// `owner/*` wildcard（scope grammar 拡張）。scope target としてだけ現れ、実 repo ではないため
+// snapshot の repo 形（REPO_PATTERN）には載せない。実 repo への展開は github plugin の責務
+const WILDCARD_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/\*$/u
+
+export function isObservationWildcardRepo(value: string) {
+  return WILDCARD_REPO_PATTERN.test(value)
+}
+
 function parseItems(stdout: string, label: string): GhItem[] {
   let value: unknown
 

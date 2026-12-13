@@ -72,7 +72,7 @@ araya loop goal add --key araya-quality \
   --constraint "merge は人間の承認後だけ"
 ```
 
-- `scope` は現時点で `github:owner/repo` だけ（goal 1 件に最大 12 entry）。observation はそのうち最大 6 repo（`OBSERVATION_REPOS_MAX`）に集める。
+- `scope` は `github:owner/repo` と `github:owner/*` wildcard（goal 1 件に最大 12 entry）。wildcard は `gh repo list <owner>` で展開し（archived を除き repo 名昇順・決定的）、明示指定 repo を優先して dedupe した残り枠まで採用する（展開失敗・truncation は gap として記録し観測は失敗させない。snapshot に載るのは展開後の実 repo）。observation はそのうち最大 6 repo（`OBSERVATION_REPOS_MAX`）に集める。
 - status は `active` / `paused` / `retired`。active が 1 つ以上あるときだけ tick が進む。goal は最大 20 件。
 - `reviewAt` は goal の review 期限（ISO UTC。`YYYY-MM-DD` は 00:00 UTC）。未指定時の解決規則（`parseReviewAt`）: **new は `settings.goalReviewDays`（`0` なら `null` で無期限）／update は `--review-at` を渡さない限り現在の値を保持（goal 編集で review を伸ばさない）／`none`・`null`・空 text は無期限（既定日数を足し直さない）**。CLI は `--review-at <YYYY-MM-DD | ISO datetime | none>`。
 - `reviewAt` を過ぎた active goal は tick 冒頭で **model を呼ばず自動 `paused`** になり、goal ごとに 1 件案内を送る。人間の応答は `goal resume`（続ける）か `goal retire`（終わらせる）。loop が同じ空腹を繰り返さないための期限付きの歯止め。
@@ -290,7 +290,7 @@ araya loop reset-schedule
 araya loop <command> ... [--data-dir <path>]
 ```
 
-- `goal add` / `goal update` は `--key <key> --objective "<目的>" [--scope github:owner/repo,...] [--constraint "<制約>",...] [--review-at <YYYY-MM-DD|ISO datetime|none>]`。
+- `goal add` / `goal update` は `--key <key> --objective "<目的>" [--scope github:owner/repo|github:owner/*,...] [--constraint "<制約>",...] [--review-at <YYYY-MM-DD|ISO datetime|none>]`。
 - `settings set` は `[--enabled true|false] [--mode dry_run|active] [--tick-minutes N] [--max-runs-per-day N] [--notify-decisions a,b,c] [--precheck true|false] [--watchdog-hours N] [--digest-hour-utc N|none] [--reset-conversation-after-runs N] [--goal-review-days N] [--goal-patrol-minutes N] [--proposal-ttl-hours N] [--max-proposal-reminders N] [--auto-dispatch true|false] [--max-injects-per-day N] [--inject-cooldown-minutes N] [--conversation-read true|false]`（`--notify-noop` は撤去。`--mode active` は拒否しない）。値の範囲外・`--auto-dispatch` / `--conversation-read` の true/false 以外は `loop_settings_invalid`。
 - `dispatch --key <proposal key>` は main 会話への inject request を作る（`authorizedBy: 'human'`。`mode` が `dry_run` だと `loop_mode_dry_run` で作れない）。成功時は request key と「Discord bot process が次の poll で main 会話に渡します（bot が動いていないと pending のままです）」を出す。skip（cooldown / daily_limit / already_pending / auto_dispatch_off）は終了 code 1 にせず、理由と settings の案内を出す。proposal が無い・open でない・`dispatch` 以外の decision は誤り（`loop_proposal_not_found` / `loop_inject_not_injectable`）。inject で `resolved` になった key を打ち直すと、その proposal は新しい open（新しい期限・提醒 0）としてやり直す。`--key` 欠落は `loop_invalid_argument`。
 - `goal purge --key <goal key>` は **retired だけ**除く（`active` / `paused` は `loop_goal_not_retired`、無い key は `loop_goal_not_found`、`--key` 欠落は `loop_invalid_argument`。key は `--key` でだけ受け取り positional は取らない）。成功時に出すのは goal key・status・goal の件数の変化（`goal 2 → 1 件`）・残った history 参照の件数（`runs N / proposals N / inject requests N 件`）・pending inject が有るときの注意・成功 delivery の goal 後 evidence が out になる案内・undo 不能の 1 行だけで、goal の objective などの text は出さない。history の goalKeys 参照は残るので、purge 後に `goal list`・`inject list`・`proposal list`・`status` はその key を `（goal 一覧に無し）` 付きで出す

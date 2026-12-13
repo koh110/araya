@@ -2410,3 +2410,67 @@ test('loop tick: state.json の外部変更で sleep が interrupt され次の 
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
+
+test('loop tick: github:<owner>/* wildcard は gh repo list で展開され、実 repo が observedRepos と goal fingerprint になる', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true },
+    goals: [goalFixture('araya-quality', { scope: ['github:koh110/*'] })],
+    command: (args) => {
+      if (args[0] === 'repo' && args[1] === 'list') {
+        return ghResult([
+          { name: 'araya', isPrivate: false, archivedAt: null },
+          { name: 'retired', isPrivate: false, archivedAt: '2026-01-01T00:00:00Z' },
+        ])
+      }
+
+      if (args.includes('issue')) {
+        return ghResult([
+          {
+            number: 10,
+            title: 'loop discovery loop',
+            updatedAt: '2026-11-18T00:00:00Z',
+            isPullRequest: false,
+          },
+        ])
+      }
+
+      return ghResult([
+        {
+          number: 29,
+          title: 'session-first agent',
+          updatedAt: '2026-11-19T00:00:00Z',
+          isDraft: true,
+        },
+      ])
+    },
+  })
+
+  try {
+    const outcome: LoopTickOutcome = await fixture.loop.tickOnce()
+    assert.equal(outcome.kind, 'ran')
+
+    // 展開は repo 観測より先（gh repo list → repo 単位の issue/pr）
+    assert.deepEqual(fixture.commandCalls[0], [
+      'repo',
+      'list',
+      'koh110',
+      '--limit',
+      '6',
+      '--json',
+      'name,isPrivate,archivedAt',
+    ])
+    assert.equal(fixture.commandCalls.some((call) => call.includes('retired')), false)
+
+    const state = await fixture.readState()
+    assert.equal(state.runs.length, 1)
+    // wildcard target ではなく展開済み実 repo が run に載る（archived を除く）
+    assert.deepEqual(state.runs[0]?.observedRepos, ['koh110/araya'])
+    assert.deepEqual(state.runs[0]?.observationGaps, [])
+    // goal 単位の観測 fingerprint も wildcart 由来 repo から決定的に作られる
+    assert.equal(typeof state.loop.goalFingerprints['araya-quality'], 'string')
+    // prompt には scope（wildcard のまま）が載る
+    assert.match(fixture.decideInputs[0]?.prompt ?? '', /github:koh110\/\*/)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})

@@ -23,6 +23,8 @@ export const LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX = 7
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 export const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
+// 具体 repo のみ（`github:<owner>/*` wildcard は here には載せない）。wildcard は plugin が実 repo に
+// 展開し、展開後の repo が snapshot・evidence の比較対象になる（github plugin 側）
 export const GITHUB_SCOPE_PATTERN = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/u
 // snapshot の repo 名と number 文字列の bound（observe.ts の REPO_PATTERN と同じ形）
 const GITHUB_SCOPE_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u
@@ -66,11 +68,12 @@ export const MAX_GITHUB_SCOPE_REPO_CHARS = MAX_SCOPE_CHARS - 'github:'.length
 
 // Goal scope grammar `<pluginId>:<target>`（docs/spec/discovery-plugin-boundary.md）。pluginId は
 // class 識別子（github・market など）。target の受付 shape は class 中立にし、class 固有の厳密検査
-// （github の owner/repo 形など）はその class を観測する plugin 側で持つ
+// （github の owner/repo 形・`owner/*` wildcard など）はその class を観測する plugin 側で持つ。
+// `*` は wildcard 用の 1 文字而已付（受け入れ判断は plugin.acceptsTarget が行う）
 export const DISCOVERY_PLUGIN_ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/u
 export const MAX_DISCOVERY_SCOPE_TARGET_CHARS = MAX_SCOPE_CHARS - 2
 export const DISCOVERY_SCOPE_TARGET_PATTERN = new RegExp(
-  `^[A-Za-z0-9_.:/~+\\[\\]-]{1,${MAX_DISCOVERY_SCOPE_TARGET_CHARS}}$`,
+  `^[A-Za-z0-9_.:/~+\\[\\]*-]{1,${MAX_DISCOVERY_SCOPE_TARGET_CHARS}}$`,
   'u',
 )
 
