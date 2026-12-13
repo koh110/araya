@@ -218,21 +218,24 @@ function ExpandableText({
   theme,
   text,
   lines,
+  color,
 }: {
   theme: PluginScreenProps["theme"];
   text: string;
   lines: number;
+  color?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={expanded ? "全文を閉じる" : "全文を開く"}
+      accessibilityLabel={text}
+      accessibilityHint={expanded ? "全文を閉じる" : "全文を開く"}
       accessibilityState={{ expanded }}
       onPress={() => setExpanded((previous) => !previous)}
     >
       <Text
-        style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}
+        style={{ color: color ?? theme.colors.foregroundMuted, fontSize: 12 }}
         numberOfLines={expanded ? undefined : lines}
       >
         {text}
@@ -1337,18 +1340,14 @@ function SessionsView({
                     {formatClock(entry.timestamp)} · {entry.kind}
                     {entry.toolName !== null ? ` · ${entry.toolName}` : ""}
                   </Text>
-                  <Text
-                    numberOfLines={3}
-                    style={{
-                      color:
-                        entry.isError === true
-                          ? theme.colors.statusDanger
-                          : theme.colors.foreground,
-                      fontSize: 12,
-                    }}
-                  >
-                    {entry.summary}
-                  </Text>
+                  <ExpandableText
+                    theme={theme}
+                    text={entry.summary}
+                    lines={3}
+                    color={
+                      entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground
+                    }
+                  />
                 </View>
               );
             })}
