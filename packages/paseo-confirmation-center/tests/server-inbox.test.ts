@@ -95,7 +95,9 @@ function makeHarness(
 async function createHome(t: { after(callback: () => void | Promise<void>): void }, schedules: unknown[]) {
   const root = await mkdtemp(join(process.env.TMPDIR ?? process.cwd(), "confirmation-center-test-"));
   const previous = process.env.PASEO_HOME;
+  const previousDataDir = process.env.ARAYA_DATA_DIR;
   process.env.PASEO_HOME = root;
+  process.env.ARAYA_DATA_DIR = root;
   await mkdir(join(root, "schedules"), { recursive: true });
   for (const [index, schedule] of schedules.entries()) {
     await writeFile(join(root, "schedules", `${scheduleId}-${index}.json`), JSON.stringify(schedule));
@@ -103,6 +105,8 @@ async function createHome(t: { after(callback: () => void | Promise<void>): void
   t.after(async () => {
     if (previous === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = previous;
+    if (previousDataDir === undefined) delete process.env.ARAYA_DATA_DIR;
+    else process.env.ARAYA_DATA_DIR = previousDataDir;
     await rm(root, { recursive: true, force: true });
   });
   return root;

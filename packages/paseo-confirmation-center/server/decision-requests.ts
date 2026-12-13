@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 
 export const agentDecisionRequestSchema = z.object({
@@ -24,9 +24,8 @@ export type AgentDecisionRequest = z.output<typeof agentDecisionRequestSchema>;
 
 function requestDirectory(): string {
   return join(
-    process.env.PASEO_HOME || join(homedir(), ".paseo"),
-    "plugin-data",
-    "confirmation-center",
+    resolve(process.env.ARAYA_DATA_DIR?.trim() || join(homedir(), ".araya")),
+    "decision-inbox",
     "agent-decisions",
   );
 }
@@ -42,10 +41,16 @@ function outcomePath(id: string): string {
 async function atomicWrite(request: AgentDecisionRequest): Promise<void> {
   const directory = requestDirectory();
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  await chmod(directory, 0o700);
   const path = requestPath(request.id);
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, JSON.stringify(request), { encoding: "utf8", mode: 0o600 });
-  await rename(temporary, path);
+  const temporary = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify(request), { encoding: "utf8", mode: 0o600 });
+    await chmod(temporary, 0o600);
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 export async function createAgentDecisionRequest(

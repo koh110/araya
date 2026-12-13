@@ -338,3 +338,97 @@ test("session monitor handlers read environment values through config", () => {
   const source = readFileSync(new URL("../server/monitor.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /process\.env/u);
 });
+
+test("session monitor reads the unified decision inbox through the Araya Bridge", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "session-monitor-decision-inbox-"));
+  const socketPath = join(directory, "frontend", "bridge.sock");
+  const previous = {
+    dataDir: process.env.ARAYA_DATA_DIR,
+    bridgePath: process.env.ARAYA_FRONTEND_BRIDGE_SOCKET,
+    loopPath: process.env.ARAYA_LOOP_STATE,
+  };
+  let received: unknown;
+  const bridge = createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      const request: unknown = JSON.parse(buffer.slice(0, newline));
+      if (!isRecord(request) || typeof request.id !== "string") {
+        socket.destroy(new Error("invalid test request"));
+        return;
+      }
+      received = request;
+      socket.end(
+        `${JSON.stringify({
+          version: 1,
+          id: request.id,
+          ok: true,
+          result: {
+            items: [],
+            totalUnresolved: 0,
+            nextCursor: null,
+            checkedAt: "2026-12-13T00:00:00.000Z",
+            complete: false,
+            sources: [
+              {
+                source: "loop",
+                available: false,
+                checkedAt: "2026-12-13T00:00:00.000Z",
+                warnings: ["unreadable"],
+              },
+              {
+                source: "agent-decision",
+                available: true,
+                checkedAt: "2026-12-13T00:00:00.000Z",
+                warnings: [],
+              },
+            ],
+          },
+        })}\n`,
+      );
+    });
+  });
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const server = {
+    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
+      handlers.set(rpc.name, handler);
+    },
+  } as unknown as PluginServerContext;
+
+  try {
+    await mkdir(join(directory, "frontend"), { recursive: true });
+    await new Promise<void>((resolve, reject) => {
+      bridge.once("error", reject);
+      bridge.listen(socketPath, resolve);
+    });
+    process.env.ARAYA_DATA_DIR = directory;
+    delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET;
+    delete process.env.ARAYA_LOOP_STATE;
+    registerMonitorHandlers(server);
+    const handler = handlers.get("session-monitor.decision-inbox");
+    assert.ok(handler);
+    const response = (await handler({ cursor: null, limit: 10 })) as {
+      snapshot: { complete: boolean; totalUnresolved: number };
+    };
+    assert.equal(response.snapshot.complete, false);
+    assert.equal(response.snapshot.totalUnresolved, 0);
+    assert.ok(isRecord(received));
+    assert.equal(received.op, "decision.inbox");
+    assert.equal(received.limit, 10);
+  } finally {
+    for (const [key, value] of [
+      ["ARAYA_DATA_DIR", previous.dataDir],
+      ["ARAYA_FRONTEND_BRIDGE_SOCKET", previous.bridgePath],
+      ["ARAYA_LOOP_STATE", previous.loopPath],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await new Promise<void>((resolve, reject) => {
+      bridge.close((error) => (error === undefined ? resolve() : reject(error)));
+    });
+    await rm(directory, { recursive: true, force: true });
+  }
+});

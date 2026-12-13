@@ -4,6 +4,7 @@ import { parseCliArguments } from './arguments.ts'
 import { runAcpAgent } from './acp.ts'
 import { loadConfig, loadPiSdk, withPiEnvironment } from '../config/environment.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
+import { runDecisionInboxCommand } from './decision-inbox.ts'
 import { runLoopCommand } from './loop-commands.ts'
 import { CLI_CONTROL_SUBCOMMANDS, runControlCommand } from './control-commands.ts'
 import {
@@ -116,6 +117,8 @@ function printHelp() {
     判断 run の記録（decision と reason、source は model / precheck）を新しい順に表示する。
   araya loop reset-schedule
     schedule をリセットする（次の tick が次の occurrence になる）。
+  araya decisions list [--json] [--cursor <cursor>] [--limit 1..100]
+    Loop proposal・期限到来 goal review・agent decision の未解決項目を一覧する。未完了の判断元がある場合は終了 code 1。
   araya loop <command> [--data-dir <path>]
     state file を読む data directory を明示する。未指定なら稼働中 bot と同じ resolution（ARAYA_DATA_DIR /
     config file）で <ARAYA_DATA_DIR>/loop/state.json を見る。明示指定したときだけ別の file を指す（state
@@ -276,6 +279,21 @@ export async function runCli(
       env: env ?? process.env,
     })
 
+    return
+  }
+
+  if (args[0] === 'decisions') {
+    const decisionArgs = args.slice(1)
+    if (decisionArgs.includes('--help') || decisionArgs.includes('-h')) {
+      printHelp()
+      return
+    }
+    const config = loadConfig(env)
+    await runDecisionInboxCommand(decisionArgs, {
+      dataDir: config.dataDir,
+      stdout: (text) => console.log(text),
+      nowMs: () => Date.now(),
+    })
     return
   }
 

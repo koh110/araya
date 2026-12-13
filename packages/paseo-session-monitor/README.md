@@ -1,19 +1,24 @@
 # Araya
 
-Paseo のサイドバーに **Araya** として表示される監視プラグイン。ホーム、セッション、loop の Araya 固有ビューをひとつの画面にまとめる。
+Paseo のサイドバーに **Araya** として表示される監視プラグイン。ホーム、セッション、loop、判断待ちの Araya 固有ビューをひとつの画面にまとめる。
 
 - **表示内容**
   - ホーム: Main session の状態と loop の概要。Main の直近アクション、loop 詳細へ移動できる
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
   - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
+  - 判断待ち: Loop proposal・期限到来 goal review・agent decision を source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない
 - **loop 詳細と Goal 編集**
   - Goal、proposal、inject request の各行からダイアログを開き、全文と利用可能なメタデータを確認できる
   - Goal は objective / scope / constraints / reviewAt を編集可能。status・作成日時・最終巡査日時などは表示のみ
   - Goal の更新は Araya の `control.execute` Bridge 経由で既存の `loop goal update` 経路へ委譲し、`state.json` へ直接書き込まない
+- **判断待ちの一覧**
+  - Araya の read-only `decision.inbox` Bridge 操作を呼び出す。Paseo 側は proposal / agent decision の保存先を直接読まず、判断状態の所有者にもならない
+  - bridge.sock が未起動・切断・source 不完全の場合は状態を明示し、キャッシュや空配列を「判断なし」とは表示しない
 - **データアクセス**
   - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
   - loop 概要は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)
+- 判断待ちは Araya Bridge 経由で取得するため、Paseo の Loop state path 読み取りには依存しない
   - セッション履歴の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
 
 Goal 編集は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
@@ -24,12 +29,12 @@ Goal 編集は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json
 
 ## 状態判定ルール
 
-| 状態 | 条件 |
-| --- | --- |
-| running | 未 terminal の task (pending / running / completing) がある。task が無くても直近 2 分の活動があれば running |
-| waiting | 未 terminal task が waiting / sleeping のみ |
-| idle | 全 task terminal かつ直近 2 分以内に活動 (ちょうど終わった)、または task 無しで 2〜10 分に活動 |
-| finished | 全 task terminal で最終活動が 10 分以上経過 (または不明) |
+| 状態     | 条件                                                                                                        |
+| -------- | ----------------------------------------------------------------------------------------------------------- |
+| running  | 未 terminal の task (pending / running / completing) がある。task が無くても直近 2 分の活動があれば running |
+| waiting  | 未 terminal task が waiting / sleeping のみ                                                                 |
+| idle     | 全 task terminal かつ直近 2 分以内に活動 (ちょうど終わった)、または task 無しで 2〜10 分に活動              |
+| finished | 全 task terminal で最終活動が 10 分以上経過 (または不明)                                                    |
 
 閾値は `shared/core/classify.ts` の `DEFAULT_THRESHOLDS` (activeWindowMs=120s, idleWindowMs=600s)。
 agent DB の task status は Araya schema (`pending/running/waiting/sleeping/completing/terminal`) と一致。
@@ -58,7 +63,7 @@ cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
 # 3. Paseo daemon を再起動 (手動で。この worktree の作業では実行しない)
 #    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせること)
 
-# 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / loop を切り替える。
+# 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / loop / 判断待ちを切り替える。
 #    loop の各項目を押すと詳細ダイアログが開き、Goal は編集・保存できる
 ```
 
