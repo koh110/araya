@@ -20,25 +20,25 @@ const tailEntryKindSchema = z.enum([
   "unknown",
 ]);
 
+export const decisionInboxItemSchema = z.object({
+  id: z.string(),
+  source: z.enum(["loop-proposal", "goal-review", "agent-decision"]),
+  sourceKey: z.string(),
+  owner: z.string().nullable(),
+  status: z.enum(["pending", "stale"]),
+  title: z.string(),
+  question: z.string(),
+  context: z.string(),
+  choices: z.array(z.object({ id: z.string(), label: z.string(), reply: z.string() })),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  dueAt: z.string().nullable(),
+  goalKeys: z.array(z.string()),
+  evidenceOccurrenceKeys: z.array(z.string()),
+});
+
 export const decisionInboxSnapshotSchema = z.object({
-  items: z.array(
-    z.object({
-      id: z.string(),
-      source: z.enum(["loop-proposal", "goal-review", "agent-decision"]),
-      sourceKey: z.string(),
-      owner: z.string().nullable(),
-      status: z.enum(["pending", "stale"]),
-      title: z.string(),
-      question: z.string(),
-      context: z.string(),
-      choices: z.array(z.object({ id: z.string(), label: z.string(), reply: z.string() })),
-      createdAt: z.string(),
-      updatedAt: z.string(),
-      dueAt: z.string().nullable(),
-      goalKeys: z.array(z.string()),
-      evidenceOccurrenceKeys: z.array(z.string()),
-    }),
-  ),
+  items: z.array(decisionInboxItemSchema),
   totalUnresolved: z.number().int().nonnegative(),
   nextCursor: z.string().nullable(),
   checkedAt: z.string(),
@@ -53,6 +53,21 @@ export const decisionInboxSnapshotSchema = z.object({
   ),
 });
 export type DecisionInboxSnapshot = z.infer<typeof decisionInboxSnapshotSchema>;
+
+export const decisionInboxArchiveEntrySchema = z.object({
+  item: decisionInboxItemSchema.refine(
+    (item) => item.status === "stale" && item.source !== "goal-review",
+  ),
+  archivedAt: z.string(),
+});
+
+export const decisionInboxArchiveSnapshotSchema = z.object({
+  items: z.array(decisionInboxArchiveEntrySchema),
+  totalArchived: z.number().int().nonnegative(),
+  nextCursor: z.string().nullable(),
+  checkedAt: z.string(),
+});
+export type DecisionInboxArchiveSnapshot = z.infer<typeof decisionInboxArchiveSnapshotSchema>;
 
 export const sessionSummarySchema = z.object({
   conversationId: z.number().int(),
@@ -203,6 +218,27 @@ export const decisionInboxRpc = defineRpc({
     limit: z.number().int().positive().max(20).optional(),
   }),
   output: z.object({ snapshot: decisionInboxSnapshotSchema }),
+});
+
+export const decisionInboxArchiveListRpc = defineRpc({
+  name: "session-monitor.decision-inbox-archive-list",
+  input: z.object({
+    cursor: z.string().max(4096).nullable().optional(),
+    limit: z.number().int().positive().max(20).optional(),
+  }),
+  output: z.object({ snapshot: decisionInboxArchiveSnapshotSchema }),
+});
+
+export const decisionInboxArchiveItemRpc = defineRpc({
+  name: "session-monitor.decision-inbox-archive",
+  input: z.object({
+    itemId: z
+      .string()
+      .min(1)
+      .max(512)
+      .refine((value) => new TextEncoder().encode(value).byteLength <= 512),
+  }),
+  output: z.object({ archived: z.literal(true) }),
 });
 
 const MAX_LOOP_STATE_JSON_RPC_CHARS = 5 * 1024 * 1024;

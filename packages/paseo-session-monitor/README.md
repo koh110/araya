@@ -18,8 +18,10 @@ Paseo のサイドバーに **Araya** として表示される監視プラグイ
   - 完全削除後も過去のruns / proposals / inject requestsのgoalKeysと観測履歴は残る。Goal本体とGoal単位のfingerprintは削除される
   - Goal編集・退役・削除はAraya owner Bridge経由。Paseo pluginからLoop stateを直接書き換えない
 - **判断待ちの一覧**
-  - Araya の read-only `decision.inbox` Bridge 操作を呼び出す。Paseo 側は proposal / agent decision の保存先を直接読まず、判断状態の所有者にもならない
+  - 一覧・アーカイブ取得とアーカイブ操作は Araya owner Bridge 経由。Paseo 側は proposal / agent decision の保存先を直接読み書きせず、判断状態の所有者にもならない
   - bridge.sock が未起動・切断・source 不完全の場合は状態を明示し、キャッシュや空配列を「判断なし」とは表示しない
+  - 期限切れ・未解決の Loop proposal と agent decision は、確認後に通常の判断待ち一覧からアーカイブへ移動できる。元の source record は変更・削除せず、移動時点のsnapshotと日時を `$ARAYA_DATA_DIR/plugin-data/session-monitor/decision-inbox-archive/` に保存する
+  - アーカイブは専用一覧から後で確認できる。操作時に owner Bridge が判断元の最新状態を読み直し、source を確認できない場合や期限切れでない項目は拒否する。期限到来の Goal review と通常の判断待ちは対象にしない
 - **データアクセス**
   - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
   - loop 概要は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)

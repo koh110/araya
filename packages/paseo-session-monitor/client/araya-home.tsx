@@ -16,6 +16,8 @@ import type {
 import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import {
+  decisionInboxArchiveItemRpc,
+  decisionInboxArchiveListRpc,
   decisionInboxRpc,
   findArayaMainAgentRpc,
   loopGoalDeletePrepareRpc,
@@ -34,7 +36,7 @@ import {
   type LoopGoalUpdateInput,
   type LoopStateJsonSnapshot,
 } from "../shared/monitor.ts";
-import type { DecisionInboxSnapshot } from "../shared/monitor.ts";
+import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
 
 const SESSION_POLL_MS = 5_000;
@@ -1880,6 +1882,40 @@ function DecisionInboxView({
   isFetchingNextPage: boolean;
   onLoadMore(): void;
 }) {
+  const [itemToArchive, setItemToArchive] = useState<DecisionInboxSnapshot["items"][number] | null>(
+    null,
+  );
+  const [showArchive, setShowArchive] = useState(false);
+  const archiveDecisionInboxItem = useRpc(decisionInboxArchiveItemRpc);
+  const fetchDecisionInboxArchive = useRpc(decisionInboxArchiveListRpc);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const archiveQuery = useInfiniteQuery({
+    queryKey: ["session-monitor", "decision-inbox-archive"],
+    queryFn: ({ pageParam }) => fetchDecisionInboxArchive({ cursor: pageParam, limit: 20 }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.snapshot.nextCursor ?? undefined,
+    enabled: showArchive,
+    refetchInterval: showArchive ? LOOP_POLL_MS : false,
+    refetchIntervalInBackground: false,
+  });
+  const archivePages = archiveQuery.data?.pages ?? [];
+  const archiveSnapshot: DecisionInboxArchiveSnapshot | null = archivePages[0]?.snapshot ?? null;
+  const archivedItems = archivePages.flatMap((page) => page.snapshot.items);
+  const archiveMutation = useMutation({
+    mutationFn: archiveDecisionInboxItem,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "decision-inbox"] });
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "decision-inbox-archive"],
+      });
+      setItemToArchive(null);
+      toast.show("期限切れの判断待ちをアーカイブへ移しました。元の判断記録は保持されています。", {
+        variant: "success",
+      });
+    },
+  });
+
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 24 }}>
       <View style={{ gap: 4 }}>
@@ -1942,14 +1978,43 @@ function DecisionInboxView({
             backgroundColor: theme.colors.surface1,
           }}
         >
-          <Text
-            style={{
-              color: item.status === "stale" ? theme.colors.statusWarning : theme.colors.foreground,
-              fontWeight: "700",
-            }}
-          >
-            {item.status === "stale" ? "期限超過・未解決" : "判断待ち"} · {item.title}
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text
+              style={{
+                color:
+                  item.status === "stale" ? theme.colors.statusWarning : theme.colors.foreground,
+                fontWeight: "700",
+                flex: 1,
+              }}
+            >
+              {item.status === "stale" ? "期限超過・未解決" : "判断待ち"} · {item.title}
+            </Text>
+            {item.status === "stale" && item.source !== "goal-review" ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`期限切れの判断待ち「${item.title}」をアーカイブへ移動`}
+                accessibilityHint="通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。"
+                onPress={() => {
+                  archiveMutation.reset();
+                  setItemToArchive(item);
+                }}
+                disabled={archiveMutation.isPending}
+                style={{
+                  borderColor: theme.colors.border,
+                  borderWidth: 1,
+                  borderRadius: 7,
+                  padding: 7,
+                  opacity: archiveMutation.isPending ? 0.6 : 1,
+                }}
+              >
+                <Text
+                  style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "700" }}
+                >
+                  保管
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
           <Text style={{ color: theme.colors.foreground }}>{item.question}</Text>
           {item.owner === null ? null : (
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
@@ -1968,6 +2033,13 @@ function DecisionInboxView({
             {item.source} · {item.sourceKey} · 作成 {item.createdAt}
             {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
           </Text>
+          {item.status === "stale" && item.source !== "goal-review" ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持します。
+              </Text>
+            </View>
+          ) : null}
         </View>
       ))}
       {hasNextPage ? (
@@ -1988,6 +2060,178 @@ function DecisionInboxView({
           </Text>
         </Pressable>
       ) : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: showArchive }}
+        onPress={() => setShowArchive((current) => !current)}
+        style={{
+          alignItems: "center",
+          borderColor: theme.colors.border,
+          borderWidth: 1,
+          borderRadius: 8,
+          padding: 10,
+        }}
+      >
+        <Text style={{ color: theme.colors.foreground }}>
+          {showArchive ? "アーカイブを閉じる" : "アーカイブを表示"}
+        </Text>
+      </Pressable>
+      {showArchive ? (
+        <View style={{ gap: 8 }}>
+          <View style={{ gap: 3 }}>
+            <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
+              {archiveSnapshot === null
+                ? "アーカイブ件数は未確認"
+                : `アーカイブ ${archiveSnapshot.totalArchived} 件`}
+            </Text>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              {archiveSnapshot === null
+                ? "0件とは判断できません。"
+                : `確認時刻: ${archiveSnapshot.checkedAt}`}
+            </Text>
+          </View>
+          {archiveQuery.isLoading && archiveSnapshot === null ? (
+            <Text style={{ color: theme.colors.foregroundMuted }}>アーカイブを読み込み中…</Text>
+          ) : null}
+          {archiveQuery.isError ? (
+            <Text style={{ color: theme.colors.statusWarning }}>
+              Araya Bridge からアーカイブを取得できません。表示中の内容は最新状態とは限りません。
+            </Text>
+          ) : null}
+          {archiveSnapshot?.totalArchived === 0 ? (
+            <Text style={{ color: theme.colors.foregroundMuted }}>アーカイブはありません。</Text>
+          ) : null}
+          {archivedItems.map((entry) => {
+            return (
+              <View
+                key={`${entry.archivedAt}-${entry.item.id}`}
+                style={{
+                  borderColor: theme.colors.border,
+                  borderWidth: 1,
+                  borderRadius: 8,
+                  padding: 10,
+                  gap: 5,
+                  backgroundColor: theme.colors.surface1,
+                }}
+              >
+                <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
+                  {entry.item.title}
+                </Text>
+                <Text style={{ color: theme.colors.foreground }}>{entry.item.question}</Text>
+                {entry.item.owner === null ? null : (
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    担当: {entry.item.owner}
+                  </Text>
+                )}
+                {entry.item.context === "" ? null : (
+                  <ExpandableText theme={theme} text={entry.item.context} lines={4} />
+                )}
+                {entry.item.choices.length === 0 ? null : (
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    選択肢:{" "}
+                    {entry.item.choices
+                      .map((choice) => {
+                        return choice.label;
+                      })
+                      .join(" / ")}
+                  </Text>
+                )}
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                  {entry.item.source} · {entry.item.sourceKey} · 作成 {entry.item.createdAt}
+                  {entry.item.dueAt === null ? "" : ` · 期限 ${entry.item.dueAt}`} · アーカイブ{" "}
+                  {entry.archivedAt}
+                </Text>
+              </View>
+            );
+          })}
+          {archiveQuery.hasNextPage ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void archiveQuery.fetchNextPage()}
+              disabled={archiveQuery.isFetchingNextPage}
+              style={{
+                alignItems: "center",
+                borderColor: theme.colors.border,
+                borderWidth: 1,
+                borderRadius: 8,
+                padding: 10,
+              }}
+            >
+              <Text style={{ color: theme.colors.foreground }}>
+                {archiveQuery.isFetchingNextPage ? "読み込み中…" : "アーカイブをさらに読み込む"}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      <Modal
+        title="期限切れの判断待ちをアーカイブへ移動"
+        open={itemToArchive !== null}
+        onOpenChange={(open) => {
+          if (!open && !archiveMutation.isPending) {
+            setItemToArchive(null);
+            archiveMutation.reset();
+          }
+        }}
+      >
+        <Modal.Content>
+          {itemToArchive === null ? null : (
+            <View style={{ gap: 12 }}>
+              <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
+                {itemToArchive.title}
+              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+                通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。実行時に判断元の最新状態を再確認し、期限切れでない場合や確認できない場合は処理しません。
+              </Text>
+              {archiveMutation.isError ? (
+                <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                  {archiveMutation.error instanceof Error &&
+                  archiveMutation.error.message !== "decision_inbox_archive_failed"
+                    ? archiveMutation.error.message
+                    : "判断元の状態を確認できないため、アーカイブへ移動できませんでした。最新状態を読み直してください。"}
+                </Text>
+              ) : null}
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`期限切れの判断待ち「${itemToArchive.title}」をアーカイブへ移動`}
+                  disabled={archiveMutation.isPending}
+                  onPress={() => archiveMutation.mutate({ itemId: itemToArchive.id })}
+                  style={{
+                    borderColor: theme.colors.accent,
+                    borderWidth: 1,
+                    borderRadius: 7,
+                    opacity: archiveMutation.isPending ? 0.55 : 1,
+                    paddingVertical: 9,
+                    paddingHorizontal: 14,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.accent, fontWeight: "700" }}>
+                    {archiveMutation.isPending ? "処理中…" : "アーカイブへ移動"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={archiveMutation.isPending}
+                  onPress={() => {
+                    setItemToArchive(null);
+                    archiveMutation.reset();
+                  }}
+                  style={{
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                    borderRadius: 7,
+                    paddingVertical: 9,
+                    paddingHorizontal: 14,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.foregroundMuted }}>キャンセル</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+        </Modal.Content>
+      </Modal>
     </ScrollView>
   );
 }

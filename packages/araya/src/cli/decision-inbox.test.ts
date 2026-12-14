@@ -4,6 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
+import { archiveDecisionInboxItem } from '../decision-inbox.ts'
+import { defaultState, type LoopProposal } from '../loop/model.ts'
+import { writeLoopState } from '../loop/store.ts'
 import { runDecisionInboxCommand } from './decision-inbox.ts'
 
 async function makeDataDir() {
@@ -24,6 +27,46 @@ test('decisions CLI prints a verified zero and supports JSON output', async () =
   }
   assert.equal(snapshot.totalUnresolved, 0)
   assert.equal(snapshot.complete, true)
+  await fs.rm(dataDir, { recursive: true, force: true })
+})
+
+test('decisions CLI excludes archived stale items from the active inbox', async () => {
+  const dataDir = await makeDataDir()
+  const nowMs = Date.parse('2026-12-13T00:00:00.000Z')
+  const legacyPaseoHome = path.join(dataDir, 'no-legacy-paseo')
+  const expiredProposal: LoopProposal = {
+    key: 'expired',
+    decision: 'request_human',
+    goalKeys: [],
+    reason: '期限切れの確認です',
+    createdAt: '2026-12-11T00:00:00.000Z',
+    updatedAt: '2026-12-12T00:00:00.000Z',
+    lastReminderAt: null,
+    reminders: 0,
+    expiresAt: '2026-12-12T00:00:00.000Z',
+    status: 'expired',
+    evidenceOccurrenceKeys: [],
+  }
+  await writeLoopState(dataDir, { ...defaultState(), proposals: [expiredProposal] })
+  await archiveDecisionInboxItem(
+    dataDir,
+    'loop-proposal:expired:2026-12-11T00:00:00.000Z',
+    nowMs,
+    legacyPaseoHome,
+  )
+  const output: string[] = []
+  await runDecisionInboxCommand(['list', '--json'], {
+    dataDir,
+    nowMs: () => nowMs,
+    stdout: (text) => output.push(text),
+    legacyPaseoHome,
+  })
+  const snapshot = JSON.parse(output[0] ?? 'null') as {
+    totalUnresolved: number
+    items: unknown[]
+  }
+  assert.equal(snapshot.totalUnresolved, 0)
+  assert.deepEqual(snapshot.items, [])
   await fs.rm(dataDir, { recursive: true, force: true })
 })
 

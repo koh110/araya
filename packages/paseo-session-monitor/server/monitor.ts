@@ -2,6 +2,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   decisionInboxRpc,
+  decisionInboxArchiveListRpc,
+  decisionInboxArchiveItemRpc,
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
@@ -31,7 +33,11 @@ import {
   readLoopStateJsonThroughBridge,
   writeLoopStateJsonThroughBridge,
 } from "./core/loop-state-json.ts";
-import { readDecisionInboxThroughBridge } from "./core/decision-inbox.ts";
+import {
+  archiveDecisionInboxThroughBridge,
+  readDecisionInboxThroughBridge,
+  readDecisionInboxArchiveThroughBridge,
+} from "./core/decision-inbox.ts";
 import { loopOverview } from "./core/loop-overview.ts";
 
 export { defaultAgentDbPath, defaultLoopStatePath } from "./config.ts";
@@ -87,6 +93,17 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
       limit: input.limit ?? 20,
     });
     return { snapshot };
+  });
+  server.handle(decisionInboxArchiveListRpc, async (input) => {
+    const snapshot = await readDecisionInboxArchiveThroughBridge(
+      defaultFrontendBridgeSocketPath(),
+      { cursor: input.cursor ?? null, limit: input.limit ?? 20 },
+    );
+    return { snapshot };
+  });
+  server.handle(decisionInboxArchiveItemRpc, async (input) => {
+    await archiveDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), input.itemId);
+    return { archived: true as const };
   });
   server.handle(loopGoalUpdateRpc, async (input) => {
     assertLoopGoalMutationEnabled();

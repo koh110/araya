@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -51,7 +51,27 @@ export type DecisionInboxSnapshot = {
   sources: DecisionInboxSourceHealth[]
 }
 
+export type DecisionInboxArchiveEntry = {
+  item: DecisionInboxItem
+  archivedAt: string
+}
+
+export type DecisionInboxArchiveSnapshot = {
+  items: DecisionInboxArchiveEntry[]
+  totalArchived: number
+  nextCursor: string | null
+  checkedAt: string
+}
+
 type Cursor = { createdAt: string; id: string }
+type ArchiveCursor = { archivedAt: string; id: string }
+type DecisionInboxListInput = {
+  nowMs: number
+  cursor?: string | null
+  limit?: number
+  legacyPaseoHome?: string
+  archivedItemIds?: ReadonlySet<string>
+}
 type AgentDecisionRequest = {
   id: string
   agentName: string
@@ -62,6 +82,8 @@ type AgentDecisionRequest = {
   createdAt: string
   status: 'pending' | 'answered' | 'expired'
 }
+
+const MAX_DECISION_INBOX_ARCHIVE_RECORD_BYTES = 128 * 1024
 
 function recordOf(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -137,6 +159,159 @@ function encodeCursor(cursor: Cursor): string {
 
 function agentDecisionDirectory(dataDir: string): string {
   return path.join(dataDir, 'decision-inbox', 'agent-decisions')
+}
+
+function paseoDecisionInboxArchiveDirectory(dataDir: string): string {
+  return path.join(dataDir, 'plugin-data', 'session-monitor', 'decision-inbox-archive')
+}
+
+function decisionInboxArchiveFileName(itemId: string): string {
+  const hash = createHash('sha256').update(itemId, 'utf8').digest('hex')
+  return `${hash}.json`
+}
+
+function parseDecisionInboxArchiveItem(value: unknown): DecisionInboxItem | null {
+  if (
+    !recordOf(value) ||
+    (value.source !== 'loop-proposal' && value.source !== 'agent-decision') ||
+    value.status !== 'stale' ||
+    !stringOf(value.id) ||
+    !stringOf(value.sourceKey) ||
+    !stringOf(value.title) ||
+    !stringOf(value.question) ||
+    !stringOf(value.context) ||
+    !stringOf(value.createdAt) ||
+    !stringOf(value.updatedAt) ||
+    (value.owner !== null && !stringOf(value.owner)) ||
+    (value.dueAt !== null && !stringOf(value.dueAt)) ||
+    !Array.isArray(value.choices) ||
+    !Array.isArray(value.goalKeys) ||
+    !Array.isArray(value.evidenceOccurrenceKeys)
+  ) {
+    return null
+  }
+  if (
+    Buffer.byteLength(value.id, 'utf8') > 512 ||
+    value.sourceKey === '' ||
+    (value.source === 'loop-proposal' &&
+      value.id !== `loop-proposal:${value.sourceKey}:${value.createdAt}`) ||
+    (value.source === 'agent-decision' && value.id !== `agent-decision:${value.sourceKey}`)
+  ) {
+    return null
+  }
+  const choices: DecisionInboxChoice[] = []
+  for (const choice of value.choices) {
+    if (
+      !recordOf(choice) ||
+      !stringOf(choice.id) ||
+      !stringOf(choice.label) ||
+      !stringOf(choice.reply)
+    ) {
+      return null
+    }
+    choices.push({ id: choice.id, label: choice.label, reply: choice.reply })
+  }
+  if (
+    choices.length > 12 ||
+    !value.goalKeys.every(stringOf) ||
+    !value.evidenceOccurrenceKeys.every(stringOf)
+  ) {
+    return null
+  }
+  return {
+    id: value.id,
+    source: value.source,
+    sourceKey: value.sourceKey,
+    owner: value.owner,
+    status: 'stale',
+    title: value.title,
+    question: value.question,
+    context: value.context,
+    choices,
+    createdAt: value.createdAt,
+    updatedAt: value.updatedAt,
+    dueAt: value.dueAt,
+    goalKeys: value.goalKeys,
+    evidenceOccurrenceKeys: value.evidenceOccurrenceKeys,
+  }
+}
+
+async function readDecisionInboxArchiveRecord(
+  directory: string,
+  fileName: string,
+): Promise<DecisionInboxArchiveEntry> {
+  if (!/^[0-9a-f]{64}\.json$/u.test(fileName)) {
+    throw new Error('decision_inbox_archive_invalid')
+  }
+  const filePath = path.join(directory, fileName)
+  const stats = await fs.lstat(filePath)
+  if (!stats.isFile() || stats.size > MAX_DECISION_INBOX_ARCHIVE_RECORD_BYTES) {
+    throw new Error('decision_inbox_archive_invalid')
+  }
+  const value: unknown = JSON.parse(await fs.readFile(filePath, 'utf8'))
+  if (
+    !recordOf(value) ||
+    value.version !== 1 ||
+    !stringOf(value.archivedAt) ||
+    !Number.isFinite(Date.parse(value.archivedAt))
+  ) {
+    throw new Error('decision_inbox_archive_invalid')
+  }
+  const item = parseDecisionInboxArchiveItem(value.item)
+  if (item === null || decisionInboxArchiveFileName(item.id) !== fileName) {
+    throw new Error('decision_inbox_archive_invalid')
+  }
+  return { item, archivedAt: value.archivedAt }
+}
+
+async function readPaseoDecisionInboxArchive(
+  dataDir: string,
+): Promise<DecisionInboxArchiveEntry[]> {
+  const directory = paseoDecisionInboxArchiveDirectory(dataDir)
+  let entries: string[]
+  try {
+    entries = await fs.readdir(directory)
+  } catch (error) {
+    if (isEnoent(error)) return []
+    throw error
+  }
+  const archive: DecisionInboxArchiveEntry[] = []
+  for (const entry of entries) {
+    if (!entry.endsWith('.json')) continue
+    archive.push(await readDecisionInboxArchiveRecord(directory, entry))
+  }
+  return archive
+}
+
+async function persistPaseoDecisionInboxArchiveEntry(
+  dataDir: string,
+  entry: DecisionInboxArchiveEntry,
+): Promise<void> {
+  const directory = paseoDecisionInboxArchiveDirectory(dataDir)
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+  await fs.chmod(directory, 0o700)
+  const fileName = decisionInboxArchiveFileName(entry.item.id)
+  const filePath = path.join(directory, fileName)
+  const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    await fs.writeFile(temporary, JSON.stringify({ version: 1, ...entry }), {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    })
+    await fs.chmod(temporary, 0o600)
+    try {
+      await fs.link(temporary, filePath)
+    } catch (error) {
+      if (!recordOf(error) || error.code !== 'EEXIST') throw error
+      const existing = await readDecisionInboxArchiveRecord(directory, fileName)
+      if (existing.item.id !== entry.item.id) {
+        throw new Error('decision_inbox_archive_id_collision')
+      }
+    }
+  } finally {
+    await fs.rm(temporary, { force: true })
+  }
 }
 
 function legacyAgentDecisionDirectory(legacyPaseoHome?: string): string {
@@ -364,7 +539,7 @@ function compareDecisionInboxPosition(left: Cursor, right: Cursor): number {
 
 export async function listDecisionInbox(
   dataDir: string,
-  input: { nowMs: number; cursor?: string | null; limit?: number; legacyPaseoHome?: string },
+  input: DecisionInboxListInput,
 ): Promise<DecisionInboxSnapshot> {
   const checkedAt = new Date(input.nowMs).toISOString()
   const limit = input.limit ?? DECISION_INBOX_DEFAULT_LIMIT
@@ -400,6 +575,7 @@ export async function listDecisionInbox(
   })
   if (agentDecisions.warnings.length > 0) warnings.push('agent-decision')
 
+  items = items.filter((item) => item.status !== 'stale' || !input.archivedItemIds?.has(item.id))
   items.sort(compareDecisionInboxPosition)
   const totalUnresolved = items.length
   if (cursor !== null) {
@@ -420,4 +596,124 @@ export async function listDecisionInbox(
     complete: warnings.length === 0,
     sources,
   }
+}
+
+export async function listPaseoDecisionInbox(
+  dataDir: string,
+  input: Omit<DecisionInboxListInput, 'archivedItemIds'>,
+): Promise<DecisionInboxSnapshot> {
+  const archive = await readPaseoDecisionInboxArchive(dataDir)
+  return await listDecisionInbox(dataDir, {
+    ...input,
+    archivedItemIds: new Set(archive.map((entry) => entry.item.id)),
+  })
+}
+
+function decodeArchiveCursor(cursor: string | null | undefined): ArchiveCursor | null {
+  if (cursor === undefined || cursor === null || cursor === '') return null
+  try {
+    const value: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+    if (recordOf(value) && stringOf(value.archivedAt) && stringOf(value.id)) {
+      return { archivedAt: value.archivedAt, id: value.id }
+    }
+  } catch {
+    // An invalid cursor is an input error, not an empty archive.
+  }
+  throw new Error('decision_inbox_archive_invalid_cursor')
+}
+
+function encodeArchiveCursor(cursor: ArchiveCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url')
+}
+
+function compareArchivePosition(
+  left: Pick<DecisionInboxArchiveEntry, 'item' | 'archivedAt'>,
+  right: ArchiveCursor | Pick<DecisionInboxArchiveEntry, 'item' | 'archivedAt'>,
+): number {
+  if (left.archivedAt !== right.archivedAt) return left.archivedAt > right.archivedAt ? -1 : 1
+  const rightId = 'item' in right ? right.item.id : right.id
+  return left.item.id < rightId ? -1 : left.item.id > rightId ? 1 : 0
+}
+
+export async function listPaseoDecisionInboxArchive(
+  dataDir: string,
+  input: { nowMs: number; cursor?: string | null; limit?: number },
+): Promise<DecisionInboxArchiveSnapshot> {
+  const limit = input.limit ?? DECISION_INBOX_DEFAULT_LIMIT
+  if (!Number.isInteger(limit) || limit < 1 || limit > DECISION_INBOX_MAX_LIMIT) {
+    throw new Error('decision_inbox_invalid_limit')
+  }
+  const cursor = decodeArchiveCursor(input.cursor)
+  const archive = await readPaseoDecisionInboxArchive(dataDir)
+  archive.sort(compareArchivePosition)
+  const afterCursor =
+    cursor === null ? archive : archive.filter((entry) => compareArchivePosition(entry, cursor) > 0)
+  const items = afterCursor.slice(0, limit)
+  const hasMore = afterCursor.length > items.length
+  const last = items.at(-1)
+  return {
+    items,
+    totalArchived: archive.length,
+    nextCursor:
+      hasMore && last !== undefined
+        ? encodeArchiveCursor({ archivedAt: last.archivedAt, id: last.item.id })
+        : null,
+    checkedAt: new Date(input.nowMs).toISOString(),
+  }
+}
+
+export async function archiveDecisionInboxItem(
+  dataDir: string,
+  itemId: string,
+  nowMs = Date.now(),
+  legacyPaseoHome?: string,
+): Promise<void> {
+  if (itemId.length < 1 || Buffer.byteLength(itemId, 'utf8') > 512) {
+    throw new Error('decision_inbox_archive_id_invalid')
+  }
+  const expectedSource = itemId.startsWith('agent-decision:')
+    ? 'agent-decision'
+    : itemId.startsWith('loop-proposal:')
+      ? 'loop'
+      : null
+  if (expectedSource === null) {
+    throw new Error('期限切れの判断待ちだけをアーカイブできます。')
+  }
+
+  let cursor: string | null = null
+  const seenCursors = new Set<string>()
+  for (let pageNumber = 0; pageNumber < 1_000; pageNumber += 1) {
+    const snapshot = await listDecisionInbox(dataDir, {
+      nowMs,
+      cursor,
+      limit: DECISION_INBOX_MAX_LIMIT,
+      legacyPaseoHome,
+    })
+    const sourceHealth = snapshot.sources.find((source) => source.source === expectedSource)
+    const item = snapshot.items.find((candidate) => candidate.id === itemId)
+    if (item !== undefined) {
+      if (sourceHealth?.available !== true) {
+        throw new Error('判断元を確認できないため、アーカイブできません。')
+      }
+      if (item.status !== 'stale') {
+        throw new Error('期限切れの判断待ちだけをアーカイブできます。')
+      }
+      await persistPaseoDecisionInboxArchiveEntry(dataDir, {
+        item,
+        archivedAt: new Date(nowMs).toISOString(),
+      })
+      return
+    }
+    if (sourceHealth?.available !== true) {
+      throw new Error('判断元を確認できないため、アーカイブできません。')
+    }
+    if (snapshot.nextCursor === null) break
+    if (seenCursors.has(snapshot.nextCursor)) {
+      throw new Error('decision_inbox_pagination_invalid')
+    }
+    seenCursors.add(snapshot.nextCursor)
+    cursor = snapshot.nextCursor
+  }
+
+  throw new Error('判断待ちの項目を確認できないため、アーカイブできません。')
 }
