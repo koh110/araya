@@ -17,6 +17,9 @@ import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import {
   decisionInboxRpc,
+  loopGoalDeletePrepareRpc,
+  loopGoalDeletePurgeRpc,
+  loopGoalDeleteRetireRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
   loopStateJsonReadRpc,
@@ -26,6 +29,7 @@ import {
   tailEntryTextRpc,
   tailSessionRpc,
   type LoopGoalEditorFields,
+  type LoopGoalDeletionPreview,
   type LoopGoalUpdateInput,
   type LoopStateJsonSnapshot,
 } from "../shared/monitor.ts";
@@ -584,6 +588,78 @@ function GoalEditor({
   );
 }
 
+function GoalDeletionConfirmation({
+  theme,
+  preview,
+  busy,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  theme: PluginScreenProps["theme"];
+  preview: LoopGoalDeletionPreview;
+  busy: boolean;
+  error: string | null;
+  onCancel(): void;
+  onConfirm(): void;
+}) {
+  const isRetired = preview.goal.status === "retired";
+  return (
+    <View style={{ gap: 12 }}>
+      <MetadataRow theme={theme} label="key" value={preview.goal.key} />
+      <MetadataRow theme={theme} label="status" value={preview.goal.status} />
+      <MetadataRow theme={theme} label="objective" value={preview.goal.objective} />
+      {isRetired ? (
+        <Text style={{ color: theme.colors.statusWarning, fontSize: 12, lineHeight: 18 }}>
+          削除するとGoal本体とGoal単位のfingerprintが消えます。過去のruns・proposals・inject
+          requestsに保存されたgoalKeysと観測履歴は残ります。この操作は取り消せません。
+        </Text>
+      ) : (
+        <Text style={{ color: theme.colors.statusWarning, fontSize: 12, lineHeight: 18 }}>
+          ここでは削除されず、Goalを退役状態にします。完全削除する場合は、退役後に一覧から改めて削除を確認してください。
+        </Text>
+      )}
+      {error === null ? null : (
+        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>
+      )}
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={isRetired ? `Goal ${preview.goal.key} を完全削除` : `Goal ${preview.goal.key} を退役`}
+          disabled={busy}
+          onPress={onConfirm}
+          style={{
+            borderColor: theme.colors.statusDanger,
+            borderWidth: 1,
+            borderRadius: 7,
+            opacity: busy ? 0.55 : 1,
+            paddingVertical: 9,
+            paddingHorizontal: 14,
+          }}
+        >
+          <Text style={{ color: theme.colors.statusDanger, fontWeight: "700" }}>
+            {busy ? "処理中…" : isRetired ? "完全削除" : "退役する"}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={onCancel}
+          style={{
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            borderRadius: 7,
+            paddingVertical: 9,
+            paddingHorizontal: 14,
+          }}
+        >
+          <Text style={{ color: theme.colors.foregroundMuted }}>キャンセル</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function LoopStateJsonEditor({
   theme,
   snapshot,
@@ -828,12 +904,17 @@ function LoopView({
   now: number;
 }) {
   const updateLoopGoal = useRpc(loopGoalUpdateRpc);
+  const prepareLoopGoalDeletion = useRpc(loopGoalDeletePrepareRpc);
+  const retireLoopGoal = useRpc(loopGoalDeleteRetireRpc);
+  const purgeLoopGoal = useRpc(loopGoalDeletePurgeRpc);
   const fetchLoopStateJson = useRpc(loopStateJsonReadRpc);
   const saveLoopStateJson = useRpc(loopStateJsonWriteRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
   const [selectedDetail, setSelectedDetail] = useState<LoopDetail | null>(null);
   const [editingGoal, setEditingGoal] = useState(false);
+  const [goalDeletionPreview, setGoalDeletionPreview] = useState<LoopGoalDeletionPreview | null>(null);
+  const [goalDeletionError, setGoalDeletionError] = useState<string | null>(null);
   const loopStateJsonQuery = useQuery({
     queryKey: ["session-monitor", "loop-state-json"],
     queryFn: () => fetchLoopStateJson({}),
@@ -857,6 +938,60 @@ function LoopView({
       setEditingGoal(false);
     },
   });
+  const invalidateGoalDeletionQueries = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
+      queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] }),
+      queryClient.invalidateQueries({ queryKey: ["session-monitor", "decision-inbox"] }),
+    ]);
+  };
+  const goalDeletionPrepareMutation = useMutation({
+    mutationFn: prepareLoopGoalDeletion,
+    onSuccess: async (preview) => {
+      setGoalDeletionPreview(preview);
+      setGoalDeletionError(null);
+      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] });
+    },
+    onError: async (error) => {
+      setGoalDeletionPreview(null);
+      setGoalDeletionError(error instanceof Error ? error.message : "Goalの削除確認を開けませんでした。");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
+        queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] }),
+      ]);
+    },
+  });
+  const handleGoalDeletionMutationError = async (error: unknown) => {
+    setGoalDeletionPreview(null);
+    setGoalDeletionError(error instanceof Error ? error.message : "Goalの状態を確認できませんでした。");
+    await invalidateGoalDeletionQueries();
+  };
+  const goalDeletionRetireMutation = useMutation({
+    mutationFn: retireLoopGoal,
+    onSuccess: async () => {
+      await invalidateGoalDeletionQueries();
+      setGoalDeletionPreview(null);
+      setGoalDeletionError(null);
+      toast.show("Goalを退役しました。完全削除は一覧から改めて確認してください。", {
+        variant: "success",
+      });
+    },
+    onError: handleGoalDeletionMutationError,
+  });
+  const goalDeletionPurgeMutation = useMutation({
+    mutationFn: purgeLoopGoal,
+    onSuccess: async () => {
+      await invalidateGoalDeletionQueries();
+      setGoalDeletionPreview(null);
+      setGoalDeletionError(null);
+      toast.show("Goalを削除しました。履歴の参照は保持されています。", { variant: "success" });
+    },
+    onError: handleGoalDeletionMutationError,
+  });
+  const goalDeletionBusy =
+    goalDeletionPrepareMutation.isPending ||
+    goalDeletionRetireMutation.isPending ||
+    goalDeletionPurgeMutation.isPending;
   const staleWarning = staleDataWarning(overview, isError);
 
   return (
@@ -1003,31 +1138,79 @@ function LoopView({
                       </Text>
                     </Pressable>
                     {overview.goalEditingEnabled ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Goal ${goal.key} を編集`}
-                        accessibilityHint="このGoalの編集ダイアログを開きます"
-                        onPress={() => {
-                          updateGoalMutation.reset();
-                          setSelectedDetail({ kind: "goal", item: goal });
-                          setEditingGoal(true);
-                        }}
-                        style={{
-                          borderColor: theme.colors.border,
-                          borderWidth: 1,
-                          borderRadius: 7,
-                          paddingVertical: 5,
-                          paddingHorizontal: 9,
-                        }}
-                      >
-                        <Text style={{ color: theme.colors.accent, fontSize: 12 }}>編集</Text>
-                      </Pressable>
+                      <>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Goal ${goal.key} を編集`}
+                          accessibilityHint="このGoalの編集ダイアログを開きます"
+                          onPress={() => {
+                            updateGoalMutation.reset();
+                            setSelectedDetail({ kind: "goal", item: goal });
+                            setEditingGoal(true);
+                          }}
+                          style={{
+                            borderColor: theme.colors.border,
+                            borderWidth: 1,
+                            borderRadius: 7,
+                            paddingVertical: 5,
+                            paddingHorizontal: 9,
+                          }}
+                        >
+                          <Text style={{ color: theme.colors.accent, fontSize: 12 }}>編集</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            goalDeletionBusy
+                              ? `Goal ${goal.key} の操作を確認中`
+                              : `Goal ${goal.key} を${goal.status === "retired" ? "削除" : "退役"}`
+                          }
+                          accessibilityHint="対象の状態を再確認して、退役または削除を確認します"
+                          disabled={goalDeletionBusy}
+                          onPress={() => {
+                            setSelectedDetail(null);
+                            setEditingGoal(false);
+                            setGoalDeletionPreview(null);
+                            setGoalDeletionError(null);
+                            goalDeletionPrepareMutation.reset();
+                            goalDeletionRetireMutation.reset();
+                            goalDeletionPurgeMutation.reset();
+                            goalDeletionPrepareMutation.mutate({ key: goal.key });
+                          }}
+                          style={{
+                            borderColor:
+                              goal.status === "retired" ? theme.colors.statusDanger : theme.colors.border,
+                            borderWidth: 1,
+                            borderRadius: 7,
+                            opacity: goalDeletionBusy ? 0.55 : 1,
+                            paddingVertical: 5,
+                            paddingHorizontal: 9,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color:
+                                goal.status === "retired" ? theme.colors.statusDanger : theme.colors.foregroundMuted,
+                              fontSize: 12,
+                            }}
+                          >
+                            {goalDeletionBusy
+                              ? "確認中…"
+                              : goal.status === "retired"
+                                ? "削除"
+                                : "退役"}
+                          </Text>
+                        </Pressable>
+                      </>
                     ) : null}
                   </View>
                   <ExpandableText theme={theme} text={goal.objective} lines={3} />
                 </View>
               );
             })}
+            {goalDeletionError === null ? null : (
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{goalDeletionError}</Text>
+            )}
           </View>
 
           <View
@@ -1170,33 +1353,67 @@ function LoopView({
       )}
       <Modal
         title={
-          selectedDetail === null
-            ? "Loop 詳細"
-            : selectedDetail.kind === "state-json"
-              ? "Loop state.json"
-              : selectedDetail.kind === "goal"
-                ? editingGoal
-                  ? `Goal ${selectedDetail.item.key} を編集`
-                  : `Goal ${selectedDetail.item.key}`
-                : selectedDetail.kind === "proposal"
-                  ? "Proposal 詳細"
-                  : "Inject 要求の詳細"
+          goalDeletionPreview !== null
+            ? goalDeletionPreview.goal.status === "retired"
+              ? `Goal ${goalDeletionPreview.goal.key} を削除`
+              : `Goal ${goalDeletionPreview.goal.key} を退役`
+            : selectedDetail === null
+              ? "Loop 詳細"
+              : selectedDetail.kind === "state-json"
+                ? "Loop state.json"
+                : selectedDetail.kind === "goal"
+                  ? editingGoal
+                    ? `Goal ${selectedDetail.item.key} を編集`
+                    : `Goal ${selectedDetail.item.key}`
+                  : selectedDetail.kind === "proposal"
+                    ? "Proposal 詳細"
+                    : "Inject 要求の詳細"
         }
-        open={selectedDetail !== null}
+        open={selectedDetail !== null || goalDeletionPreview !== null}
         onOpenChange={(open) => {
           if (!open) {
-            if (updateGoalMutation.isPending || saveLoopStateJsonMutation.isPending) {
+            if (updateGoalMutation.isPending || saveLoopStateJsonMutation.isPending || goalDeletionBusy) {
               return;
             }
             setSelectedDetail(null);
             setEditingGoal(false);
+            setGoalDeletionPreview(null);
             updateGoalMutation.reset();
             saveLoopStateJsonMutation.reset();
+            goalDeletionPrepareMutation.reset();
+            goalDeletionRetireMutation.reset();
+            goalDeletionPurgeMutation.reset();
           }
         }}
       >
         <Modal.Content>
-          {selectedDetail === null ? null : selectedDetail.kind === "state-json" ? (
+          {goalDeletionPreview !== null ? (
+            <GoalDeletionConfirmation
+              theme={theme}
+              preview={goalDeletionPreview}
+              busy={goalDeletionRetireMutation.isPending || goalDeletionPurgeMutation.isPending}
+              error={goalDeletionError}
+              onCancel={() => {
+                setGoalDeletionPreview(null);
+                setGoalDeletionError(null);
+                goalDeletionPrepareMutation.reset();
+                goalDeletionRetireMutation.reset();
+                goalDeletionPurgeMutation.reset();
+              }}
+              onConfirm={() => {
+                const expected = {
+                  key: goalDeletionPreview.goal.key,
+                  identity: goalDeletionPreview.goal.identity,
+                  revision: goalDeletionPreview.revision,
+                };
+                if (goalDeletionPreview.goal.status === "retired") {
+                  goalDeletionPurgeMutation.mutate(expected);
+                } else {
+                  goalDeletionRetireMutation.mutate(expected);
+                }
+              }}
+            />
+          ) : selectedDetail === null ? null : selectedDetail.kind === "state-json" ? (
             loopStateJsonQuery.data === undefined ? (
               <Text
                 style={{

@@ -321,6 +321,52 @@ export const loopGoalUpdateRpc = defineRpc({
   output: z.object({ updated: z.literal(true) }),
 });
 
+const loopGoalIdentitySchema = z.string().regex(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+);
+const loopGoalDeletionRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+const loopGoalDeleteKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
+export const loopGoalDeletionPreviewSchema = z.object({
+  goal: loopGoalSummarySchema.extend({
+    identity: loopGoalIdentitySchema,
+    status: z.enum(["active", "paused", "retired"]),
+  }),
+  revision: loopGoalDeletionRevisionSchema,
+});
+const loopGoalPurgeReferencesSchema = z.object({
+  runs: z.number().int().nonnegative(),
+  proposals: z.number().int().nonnegative(),
+  injectRequests: z.number().int().nonnegative(),
+  pendingInjectRequests: z.number().int().nonnegative(),
+  injectedDeliveries: z.number().int().nonnegative(),
+});
+
+export const loopGoalDeletePrepareRpc = defineRpc({
+  name: "session-monitor.prepare-loop-goal-deletion",
+  input: z.object({ key: loopGoalDeleteKeySchema }),
+  output: loopGoalDeletionPreviewSchema,
+});
+
+const loopGoalDeleteExpectationSchema = z.object({
+  key: loopGoalDeleteKeySchema,
+  identity: loopGoalIdentitySchema,
+  revision: loopGoalDeletionRevisionSchema,
+});
+export type LoopGoalDeleteExpectation = z.infer<typeof loopGoalDeleteExpectationSchema>;
+export type LoopGoalDeletionPreview = z.infer<typeof loopGoalDeletionPreviewSchema>;
+
+export const loopGoalDeleteRetireRpc = defineRpc({
+  name: "session-monitor.retire-loop-goal",
+  input: loopGoalDeleteExpectationSchema,
+  output: z.object({ retired: z.literal(true) }),
+});
+
+export const loopGoalDeletePurgeRpc = defineRpc({
+  name: "session-monitor.purge-loop-goal",
+  input: loopGoalDeleteExpectationSchema,
+  output: z.object({ purged: z.literal(true), references: loopGoalPurgeReferencesSchema }),
+});
+
 export type LoopGoalEditorFields = {
   objective: string;
   scope: string;

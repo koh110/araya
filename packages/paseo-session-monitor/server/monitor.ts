@@ -2,6 +2,9 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   decisionInboxRpc,
+  loopGoalDeletePrepareRpc,
+  loopGoalDeletePurgeRpc,
+  loopGoalDeleteRetireRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
   loopStateJsonReadRpc,
@@ -17,7 +20,12 @@ import {
   defaultLoopStatePath,
   loopGoalEditingEnabled,
 } from "./config.ts";
-import { updateLoopGoalThroughBridge } from "./core/loop-control.ts";
+import {
+  prepareLoopGoalDeletionThroughBridge,
+  purgeLoopGoalThroughBridge,
+  retireLoopGoalThroughBridge,
+  updateLoopGoalThroughBridge,
+} from "./core/loop-control.ts";
 import {
   readLoopStateJsonThroughBridge,
   writeLoopStateJsonThroughBridge,
@@ -26,6 +34,14 @@ import { readDecisionInboxThroughBridge } from "./core/decision-inbox.ts";
 import { loopOverview } from "./core/loop-overview.ts";
 
 export { defaultAgentDbPath, defaultLoopStatePath } from "./config.ts";
+
+function assertLoopGoalMutationEnabled(): void {
+  if (!loopGoalEditingEnabled()) {
+    throw new Error(
+      "明示的な Loop state path または Bridge socket path が設定されているため、Goal の編集・削除を無効にしています",
+    );
+  }
+}
 
 export function registerMonitorHandlers(server: PluginServerContext): void {
   server.handle(listSessionsRpc, () => {
@@ -66,12 +82,20 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
     return { snapshot };
   });
   server.handle(loopGoalUpdateRpc, async (input) => {
-    if (!loopGoalEditingEnabled()) {
-      throw new Error(
-        "明示的な Loop state path または Bridge socket path が設定されているため、Goal 編集を無効にしています",
-      );
-    }
+    assertLoopGoalMutationEnabled();
     await updateLoopGoalThroughBridge(defaultFrontendBridgeSocketPath(), input);
     return { updated: true as const };
+  });
+  server.handle(loopGoalDeletePrepareRpc, async (input) => {
+    assertLoopGoalMutationEnabled();
+    return await prepareLoopGoalDeletionThroughBridge(defaultFrontendBridgeSocketPath(), input.key);
+  });
+  server.handle(loopGoalDeleteRetireRpc, async (input) => {
+    assertLoopGoalMutationEnabled();
+    return await retireLoopGoalThroughBridge(defaultFrontendBridgeSocketPath(), input);
+  });
+  server.handle(loopGoalDeletePurgeRpc, async (input) => {
+    assertLoopGoalMutationEnabled();
+    return await purgeLoopGoalThroughBridge(defaultFrontendBridgeSocketPath(), input);
   });
 }

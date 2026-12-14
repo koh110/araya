@@ -8,12 +8,15 @@ Paseo のサイドバーに **Araya** として表示される監視プラグイ
   - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
   - 判断待ち: Loop proposal・期限到来 goal review・agent decision を source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない
-- **loop 詳細と編集**
+- **loop 詳細・編集・削除**
   - Goal、proposal、inject request の各行からダイアログを開き、全文と利用可能なメタデータを確認できる
   - Goals 欄の JSON 編集ボタンから Loop state 全体を編集可能。JSON と Loop state schema を検証し、古い表示からの上書きは拒否する
   - JSON の読書きは Araya owner Bridge 経由。Paseo plugin は state file を直接書かず、Araya 側の lock・atomic write を使う
   - Goals 欄の各Goal行から個別の編集ダイアログを直接開ける。Goal 専用編集は objective / scope / constraints / reviewAt が対象。status・作成日時・最終巡査日時などは表示のみ
-  - Goal 専用編集は Araya の `control.execute` Bridge 経由で既存の `loop goal update` 経路へ委譲する
+  - 各Goal行から status に応じて退役または削除を開始できる。active / paused は先に退役し、retired のGoalだけを別途確認して完全削除する
+  - 削除確認は永続identityとGoal revisionをowner storeのlock内で照合する。確認後にGoalが変わった場合は拒否し、詳細を再読込する
+  - 完全削除後も過去のruns / proposals / inject requestsのgoalKeysと観測履歴は残る。Goal本体とGoal単位のfingerprintは削除される
+  - Goal編集・退役・削除はAraya owner Bridge経由。Paseo pluginからLoop stateを直接書き換えない
 - **判断待ちの一覧**
   - Araya の read-only `decision.inbox` Bridge 操作を呼び出す。Paseo 側は proposal / agent decision の保存先を直接読まず、判断状態の所有者にもならない
   - bridge.sock が未起動・切断・source 不完全の場合は状態を明示し、キャッシュや空配列を「判断なし」とは表示しない
@@ -21,12 +24,13 @@ Paseo のサイドバーに **Araya** として表示される監視プラグイ
   - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
   - loop 概要は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)
   - JSON 編集は Bridge owner が管理する Loop state path に対して行う。画面が読む path と Bridge の path が一致しない場合は編集を拒否する
+  - JSON 編集では Goal の削除・identity 変更はできない。Goal のライフサイクル操作は専用の退役・削除確認を使う
   - 判断待ちと Loop state JSON の読書きは Araya Bridge 経由
   - セッション履歴の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
 
-Goal 専用編集は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
+Goal の編集・退役・削除は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
 `frontend/bridge.sock` の既定構成でのみ有効。`ARAYA_LOOP_STATE` または
-`ARAYA_FRONTEND_BRIDGE_SOCKET` を明示指定すると、安全のため Goal 専用編集は無効になる。
+`ARAYA_FRONTEND_BRIDGE_SOCKET` を明示指定すると、安全のためGoalの編集・削除は無効になる。
 JSON 編集は設定済み Bridge を使い、要求した state path が Bridge owner の path と一致する場合だけ保存する。
 相対パスの `ARAYA_DATA_DIR` はプロセスの作業ディレクトリ基準で絶対パスに解決する。
 

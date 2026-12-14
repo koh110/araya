@@ -5,7 +5,7 @@
 // read-modify-write を直列化する。壊れた JSON は復旧せず誤り（人間が直す）。
 
 import { createRequire } from 'node:module'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -199,6 +199,26 @@ export async function replaceLoopStateJson(
         'loop_state_conflict',
         'Loop state が他の操作で更新されています。最新JSONを読み直してください',
       )
+    }
+    const replacementGoalKeys = new Set(replacement.goals.map((goal) => goal.key))
+    if (state.goals.some((goal) => !replacementGoalKeys.has(goal.key))) {
+      throw loopError(
+        'loop_goal_delete_requires_purge',
+        'Goal の削除は退役状態を確認してから専用の削除操作を使ってください',
+      )
+    }
+    for (const goal of replacement.goals) {
+      const existing = state.goals.find((current) => current.key === goal.key)
+      if (existing?.identity !== undefined) {
+        if (goal.identity !== existing.identity) {
+          throw loopError('loop_goal_identity_immutable', 'Goal identity は変更できません')
+        }
+        continue
+      }
+      if (goal.identity !== undefined) {
+        throw loopError('loop_goal_identity_immutable', 'Goal identity は変更できません')
+      }
+      goal.identity = randomUUID()
     }
     const mutableState = state as unknown as Record<string, unknown>
     for (const key of Object.keys(mutableState)) {
@@ -810,6 +830,7 @@ export async function setGoal(
       // 編集で巡査の基準時刻をリセットしない（lastPatrolAt / createdAt は既存の値を守る）
       state.goals[existingIndex] = {
         ...goal,
+        identity: previous?.identity ?? goal.identity,
         // 保存済み期限を再入力として正規化し直さない（年境界等の表現も含めて維持する）
         reviewAt:
           input.reviewAt === undefined
@@ -877,6 +898,7 @@ export async function updateGoal(
     )
     const updated: LoopGoal = {
       ...goal,
+      identity: previous.identity ?? goal.identity,
       // 期限未指定の部分更新は保存済み値をそのまま維持し、入力validatorへ再投入しない
       reviewAt: patch.reviewAt === undefined ? previous.reviewAt : goal.reviewAt,
       status: previous.status,
@@ -889,7 +911,55 @@ export async function updateGoal(
   })
 }
 
-export async function setGoalStatus(dataDir: string, key: string, status: LoopGoal['status']) {
+export type LoopGoalDeletionExpectation = { identity: string; revision: string }
+export type LoopGoalDeletionPreview = { goal: LoopGoal; revision: string }
+
+function loopGoalDeletionRevision(goal: LoopGoal): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        identity: goal.identity,
+        key: goal.key,
+        objective: goal.objective,
+        scope: goal.scope,
+        constraints: goal.constraints,
+        status: goal.status,
+        createdAt: goal.createdAt,
+        updatedAt: goal.updatedAt,
+        reviewAt: goal.reviewAt,
+        lastPatrolAt: goal.lastPatrolAt,
+      }),
+      'utf8',
+    )
+    .digest('hex')
+}
+
+export async function prepareGoalDeletion(dataDir: string, key: string): Promise<LoopGoalDeletionPreview> {
+  const wanted = key.trim()
+  const current = (await readLoopState(dataDir)).goals.find((goal) => goal.key === wanted)
+  if (current === undefined) {
+    throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
+  }
+  if (current.identity !== undefined) {
+    return { goal: structuredClone(current), revision: loopGoalDeletionRevision(current) }
+  }
+
+  return await updateLoopState(dataDir, (state) => {
+    const goal = state.goals.find((entry) => entry.key === wanted)
+    if (goal === undefined) {
+      throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
+    }
+    goal.identity ??= randomUUID()
+    return { goal: structuredClone(goal), revision: loopGoalDeletionRevision(goal) }
+  })
+}
+
+export async function setGoalStatus(
+  dataDir: string,
+  key: string,
+  status: LoopGoal['status'],
+  expected?: LoopGoalDeletionExpectation,
+) {
   return await updateLoopState(dataDir, (state) => {
     const goal = state.goals.find((entry) => {
       return entry.key === key.trim()
@@ -897,6 +967,12 @@ export async function setGoalStatus(dataDir: string, key: string, status: LoopGo
 
     if (goal === undefined) {
       throw loopError('loop_goal_not_found', `goal key ${key} がありません`)
+    }
+    if (
+      expected !== undefined &&
+      (goal.identity !== expected.identity || loopGoalDeletionRevision(goal) !== expected.revision)
+    ) {
+      throw loopError('loop_goal_changed', `goal ${key.trim()} は確認後に変更されています。再読込してください`)
     }
 
     const nowMs = Date.now()
@@ -938,7 +1014,11 @@ export type LoopGoalPurge = {
   references: LoopGoalPurgeReferences
 }
 
-export async function purgeGoal(dataDir: string, key: string) {
+export async function purgeGoal(
+  dataDir: string,
+  key: string,
+  expected?: LoopGoalDeletionExpectation,
+) {
   const wanted = key.trim()
 
   return await updateLoopState(dataDir, (state): LoopGoalPurge => {
@@ -954,6 +1034,14 @@ export async function purgeGoal(dataDir: string, key: string) {
     }
 
     const goal = state.goals[index]
+    if (
+      expected !== undefined &&
+      (goal === undefined ||
+        goal.identity !== expected.identity ||
+        loopGoalDeletionRevision(goal) !== expected.revision)
+    ) {
+      throw loopError('loop_goal_changed', `goal ${wanted} は確認後に変更されています。再読込してください`)
+    }
 
     if (goal === undefined || goal.status !== 'retired') {
       throw loopError(

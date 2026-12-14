@@ -14,7 +14,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-test("session monitor registers its read and update RPCs", () => {
+test("session monitor registers its read and Goal lifecycle RPCs", () => {
   const names: string[] = [];
   const server = {
     handle: (rpc: { name: string }) => {
@@ -26,6 +26,9 @@ test("session monitor registers its read and update RPCs", () => {
 
   assert.ok(names.includes("session-monitor.tail-entry-text"));
   assert.ok(names.includes("session-monitor.update-loop-goal"));
+  assert.ok(names.includes("session-monitor.prepare-loop-goal-deletion"));
+  assert.ok(names.includes("session-monitor.retire-loop-goal"));
+  assert.ok(names.includes("session-monitor.purge-loop-goal"));
 });
 
 test("session monitor serves the full entry text from the configured agent DB", async () => {
@@ -97,6 +100,23 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
         ),
       /明示的な Loop state path/u,
     );
+    const expectation = {
+      key: "goal",
+      identity: "4c145ad8-646c-4c58-9102-16dd8959d25b",
+      revision: "a".repeat(64),
+    };
+    for (const name of [
+      "session-monitor.prepare-loop-goal-deletion",
+      "session-monitor.retire-loop-goal",
+      "session-monitor.purge-loop-goal",
+    ]) {
+      const handler = handlers.get(name);
+      assert.ok(handler);
+      await assert.rejects(
+        () => Promise.resolve(handler(name.endsWith("prepare-loop-goal-deletion") ? { key: "goal" } : expectation)),
+        /Goal の編集・削除を無効/u,
+      );
+    }
   } finally {
     for (const [key, value] of [
       ["ARAYA_DATA_DIR", previous.dataDir],

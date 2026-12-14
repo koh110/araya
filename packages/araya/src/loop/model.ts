@@ -3,7 +3,7 @@
 // Issue #31（dispatch を main Discord 会話への inject として行う 1A）の state 形を扱う。
 // ここには model 呼び出し・schedule・通知の送信・main 会話への submit を入れない。
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 export const LOOP_STATE_VERSION = 8
 // v1（goal review・precheck・proposal 以前）の file を読み替えるための migration 用 version
@@ -22,6 +22,7 @@ export const LOOP_STATE_VERSION_GOAL_PATROL_HOURS = 6
 export const LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX = 7
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
+export const LOOP_GOAL_IDENTITY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 export const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
 // 具体 repo のみ（`github:<owner>/*` wildcard は here には載せない）。wildcard は plugin が実 repo に
 // 展開し、展開後の repo が snapshot・evidence の比較対象になる（github plugin 側）
@@ -194,6 +195,8 @@ export const LOOP_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
 export const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
 export type LoopGoal = {
+  // 削除確認を同じ key の再作成と区別する永続 identity。既存 state は操作前に遅延移行する。
+  identity?: string
   key: string
   objective: string
   scope: string[]
@@ -683,6 +686,7 @@ export function normalizeGoalInput(
   const now = isoUtc(Date.now())
 
   return {
+    identity: randomUUID(),
     key,
     objective,
     scope,
@@ -946,6 +950,8 @@ function isGoalShapeFields(value: unknown): boolean {
   }
 
   return (
+    (value.identity === undefined ||
+      (typeof value.identity === 'string' && LOOP_GOAL_IDENTITY_PATTERN.test(value.identity))) &&
     typeof value.key === 'string' &&
     LOOP_GOAL_KEY_PATTERN.test(value.key) &&
     typeof value.objective === 'string' &&
