@@ -3,7 +3,7 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import type {
   LoopGoalSummary,
@@ -19,7 +19,8 @@ import {
   decisionInboxArchiveItemRpc,
   decisionInboxArchiveListRpc,
   decisionInboxRpc,
-  findArayaMainAgentRpc,
+  mainConversationHistoryRpc,
+  mainConversationSubmitRpc,
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
@@ -42,8 +43,10 @@ import { staleDataWarning } from "./query-status.ts";
 const SESSION_POLL_MS = 5_000;
 const TAIL_POLL_MS = 5_000;
 const LOOP_POLL_MS = 30_000;
+let mainChatRequestCounter = 0;
 
 const VIEW_TABS = [
+  { id: "main", label: "Main" },
   { id: "home", label: "ホーム" },
   { id: "sessions", label: "セッション" },
   { id: "loop", label: "Loop" },
@@ -628,7 +631,9 @@ function GoalDeletionConfirmation({
       <View style={{ flexDirection: "row", gap: 8 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={isRetired ? `Goal ${preview.goal.key} を完全削除` : `Goal ${preview.goal.key} を退役`}
+          accessibilityLabel={
+            isRetired ? `Goal ${preview.goal.key} を完全削除` : `Goal ${preview.goal.key} を退役`
+          }
           disabled={busy}
           onPress={onConfirm}
           style={{
@@ -916,7 +921,9 @@ function LoopView({
   const toast = useToast();
   const [selectedDetail, setSelectedDetail] = useState<LoopDetail | null>(null);
   const [editingGoal, setEditingGoal] = useState(false);
-  const [goalDeletionPreview, setGoalDeletionPreview] = useState<LoopGoalDeletionPreview | null>(null);
+  const [goalDeletionPreview, setGoalDeletionPreview] = useState<LoopGoalDeletionPreview | null>(
+    null,
+  );
   const [goalDeletionError, setGoalDeletionError] = useState<string | null>(null);
   const loopStateJsonQuery = useQuery({
     queryKey: ["session-monitor", "loop-state-json"],
@@ -957,7 +964,9 @@ function LoopView({
     },
     onError: async (error) => {
       setGoalDeletionPreview(null);
-      setGoalDeletionError(error instanceof Error ? error.message : "Goalの削除確認を開けませんでした。");
+      setGoalDeletionError(
+        error instanceof Error ? error.message : "Goalの削除確認を開けませんでした。",
+      );
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
         queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] }),
@@ -966,7 +975,9 @@ function LoopView({
   });
   const handleGoalDeletionMutationError = async (error: unknown) => {
     setGoalDeletionPreview(null);
-    setGoalDeletionError(error instanceof Error ? error.message : "Goalの状態を確認できませんでした。");
+    setGoalDeletionError(
+      error instanceof Error ? error.message : "Goalの状態を確認できませんでした。",
+    );
     await invalidateGoalDeletionQueries();
   };
   const goalDeletionRetireMutation = useMutation({
@@ -1182,7 +1193,9 @@ function LoopView({
                           }}
                           style={{
                             borderColor:
-                              goal.status === "retired" ? theme.colors.statusDanger : theme.colors.border,
+                              goal.status === "retired"
+                                ? theme.colors.statusDanger
+                                : theme.colors.border,
                             borderWidth: 1,
                             borderRadius: 7,
                             opacity: goalDeletionBusy ? 0.55 : 1,
@@ -1193,7 +1206,9 @@ function LoopView({
                           <Text
                             style={{
                               color:
-                                goal.status === "retired" ? theme.colors.statusDanger : theme.colors.foregroundMuted,
+                                goal.status === "retired"
+                                  ? theme.colors.statusDanger
+                                  : theme.colors.foregroundMuted,
                               fontSize: 12,
                             }}
                           >
@@ -1212,7 +1227,9 @@ function LoopView({
               );
             })}
             {goalDeletionError === null ? null : (
-              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{goalDeletionError}</Text>
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                {goalDeletionError}
+              </Text>
             )}
           </View>
 
@@ -1375,7 +1392,11 @@ function LoopView({
         open={selectedDetail !== null || goalDeletionPreview !== null}
         onOpenChange={(open) => {
           if (!open) {
-            if (updateGoalMutation.isPending || saveLoopStateJsonMutation.isPending || goalDeletionBusy) {
+            if (
+              updateGoalMutation.isPending ||
+              saveLoopStateJsonMutation.isPending ||
+              goalDeletionBusy
+            ) {
               return;
             }
             setSelectedDetail(null);
@@ -2236,14 +2257,207 @@ function DecisionInboxView({
   );
 }
 
-export function ArayaHomeScreen({ theme, navigation }: PluginScreenProps) {
+function MainMessageComposer({
+  theme,
+  disabled,
+  onSend,
+}: {
+  theme: PluginScreenProps["theme"];
+  disabled: boolean;
+  onSend(content: string, requestId: string): Promise<void>;
+}) {
+  const { control, handleSubmit, reset } = useForm<{ content: string }>({
+    defaultValues: { content: "" },
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [inputKey, setInputKey] = useState(0);
+  const pendingRequest = useRef<{ content: string; requestId: string } | null>(null);
+  return (
+    <View style={{ gap: 8 }}>
+      <Controller
+        control={control}
+        name="content"
+        render={({ field }) => (
+          <PaseoTextInput
+            key={inputKey}
+            accessibilityLabel="Araya Main へのメッセージ"
+            defaultValue={field.value}
+            onChangeText={field.onChange}
+            multiline
+            editable={!disabled}
+            placeholder="Araya Main にメッセージを送信…"
+            style={{
+              color: theme.colors.foreground,
+              backgroundColor: theme.colors.surface1,
+              borderColor: theme.colors.border,
+              borderWidth: 1,
+              borderRadius: 8,
+              minHeight: 72,
+              padding: 10,
+              textAlignVertical: "top",
+            }}
+          />
+        )}
+      />
+      {error !== null ? <Text style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
+      <Pressable
+        accessibilityRole="button"
+        disabled={disabled}
+        onPress={() =>
+          void handleSubmit(async ({ content }) => {
+            if (content.trim() === "") return;
+            setError(null);
+            if (pendingRequest.current?.content !== content) {
+              pendingRequest.current = {
+                content,
+                requestId: `paseo-home-${Date.now()}-${++mainChatRequestCounter}`,
+              };
+            }
+            try {
+              await onSend(content, pendingRequest.current.requestId);
+              pendingRequest.current = null;
+              reset({ content: "" });
+              setInputKey((value) => value + 1);
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : "メッセージを送信できませんでした");
+            }
+          })()
+        }
+        style={{
+          alignSelf: "flex-end",
+          backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
+          borderRadius: 8,
+          paddingVertical: 9,
+          paddingHorizontal: 14,
+        }}
+      >
+        <Text
+          style={{ color: disabled ? theme.colors.foregroundMuted : theme.colors.accentForeground }}
+        >
+          {disabled ? "送信中…" : "送信"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function MainConversationView({
+  theme,
+  entries,
+  identity,
+  warnings,
+  isLoading,
+  isError,
+  hasMore,
+  isFetchingOlder,
+  onLoadOlder,
+  onLoadEntryText,
+  onSend,
+  isSending,
+}: {
+  theme: PluginScreenProps["theme"];
+  entries: TailEntry[];
+  identity: { conversationId: number; instanceId: string } | null;
+  warnings: string[];
+  isLoading: boolean;
+  isError: boolean;
+  hasMore: boolean;
+  isFetchingOlder: boolean;
+  onLoadOlder(): void;
+  onLoadEntryText(entry: TailEntry): Promise<string | null>;
+  onSend(content: string, requestId: string): Promise<void>;
+  isSending: boolean;
+}) {
+  return (
+    <View style={{ flex: 1, minHeight: 0, gap: 10 }}>
+      <View style={{ gap: 3 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700" }}>
+          Araya Main · 既存の会話
+        </Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+          {identity === null ? "接続先を確認中…" : `conversation ${identity.conversationId}`}
+          {" · 履歴は3秒ごとに更新"}
+        </Text>
+      </View>
+      {isError ? (
+        <Text style={{ color: theme.colors.statusWarning }}>
+          Main conversation に接続できません。Araya Bridge と agent DB を確認してください。
+        </Text>
+      ) : null}
+      {warnings.map((warning, index) => (
+        <Text
+          key={`${index}-${warning}`}
+          style={{ color: theme.colors.statusWarning, fontSize: 12 }}
+        >
+          {warning}
+        </Text>
+      ))}
+      <ScrollView
+        style={{ flex: 1, minHeight: 120 }}
+        contentContainerStyle={{ gap: 10, paddingBottom: 8 }}
+      >
+        {hasMore ? (
+          <Pressable accessibilityRole="button" onPress={onLoadOlder} disabled={isFetchingOlder}>
+            <Text style={{ color: theme.colors.accent, textAlign: "center" }}>
+              {isFetchingOlder ? "履歴を読み込み中…" : "さらに過去の履歴を読み込む"}
+            </Text>
+          </Pressable>
+        ) : null}
+        {isLoading && entries.length === 0 ? (
+          <Text style={{ color: theme.colors.foregroundMuted }}>会話履歴を読み込み中…</Text>
+        ) : null}
+        {entries.map((entry) => (
+          <View
+            key={`${entry.conversationId}-${entry.entryId}`}
+            style={{
+              alignSelf: entry.kind === "user" ? "flex-end" : "stretch",
+              maxWidth: entry.kind === "user" ? "88%" : "100%",
+              backgroundColor:
+                entry.kind === "user" ? theme.colors.surface2 : theme.colors.surface1,
+              borderRadius: 8,
+              padding: 9,
+              gap: 4,
+            }}
+          >
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              {entry.kind} · {formatClock(entry.timestamp)}
+              {entry.toolName === null ? "" : ` · ${entry.toolName}`}
+            </Text>
+            <ExpandableText
+              theme={theme}
+              text={entry.summary}
+              lines={5}
+              loadFullText={() => onLoadEntryText(entry)}
+              color={entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground}
+            />
+          </View>
+        ))}
+        {!isLoading && entries.length === 0 && !isError ? (
+          <Text style={{ color: theme.colors.foregroundMuted }}>まだ会話履歴がありません。</Text>
+        ) : null}
+      </ScrollView>
+      {identity !== null ? (
+        <MainMessageComposer
+          key={`${identity.conversationId}:${identity.instanceId}`}
+          theme={theme}
+          disabled={isSending}
+          onSend={onSend}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export function ArayaHomeScreen({ theme }: PluginScreenProps) {
+  const queryClient = useQueryClient();
   const listSessions = useRpc(listSessionsRpc);
+  const fetchMainHistory = useRpc(mainConversationHistoryRpc);
+  const submitMainConversation = useRpc(mainConversationSubmitRpc);
   const tailSession = useRpc(tailSessionRpc);
   const getTailEntryText = useRpc(tailEntryTextRpc);
   const fetchLoop = useRpc(loopOverviewRpc);
   const fetchDecisionInbox = useRpc(decisionInboxRpc);
-  const findMainAgent = useRpc(findArayaMainAgentRpc);
-  const [activeView, setActiveView] = useState<ViewId>("home");
+  const [activeView, setActiveView] = useState<ViewId>("main");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
 
   const now = Date.now();
@@ -2271,11 +2485,35 @@ export function ArayaHomeScreen({ theme, navigation }: PluginScreenProps) {
     refetchInterval: LOOP_POLL_MS,
     refetchIntervalInBackground: false,
   });
-  const mainAgentQuery = useQuery({
-    queryKey: ["session-monitor", "araya-main-agent"],
-    queryFn: () => findMainAgent({}),
-    refetchInterval: 30_000,
+  const mainHistoryQuery = useInfiniteQuery({
+    queryKey: ["session-monitor", "main-conversation-history"],
+    queryFn: ({ pageParam }) => fetchMainHistory(pageParam),
+    initialPageParam: {} as {
+      conversationId?: number;
+      instanceId?: string;
+      beforeEntryId?: number;
+    },
+    getNextPageParam: (lastPage) => {
+      const firstEntry = lastPage.entries[0];
+      return lastPage.hasMore && firstEntry !== undefined
+        ? {
+            conversationId: lastPage.conversationId,
+            instanceId: lastPage.instanceId,
+            beforeEntryId: firstEntry.entryId,
+          }
+        : undefined;
+    },
+    refetchInterval: 3_000,
     refetchIntervalInBackground: false,
+  });
+  const mainSubmitMutation = useMutation({
+    mutationFn: (input: Parameters<typeof submitMainConversation>[0]) =>
+      submitMainConversation(input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "main-conversation-history"],
+      });
+    },
   });
   const decisionInboxQuery = useInfiniteQuery({
     queryKey: ["session-monitor", "decision-inbox"],
@@ -2291,6 +2529,9 @@ export function ArayaHomeScreen({ theme, navigation }: PluginScreenProps) {
   const decisionInboxPages = decisionInboxQuery.data?.pages ?? [];
   const decisionInboxSnapshot = decisionInboxPages[0]?.snapshot ?? null;
   const decisionInboxItems = decisionInboxPages.flatMap((page) => page.snapshot.items);
+  const mainHistoryPages = mainHistoryQuery.data?.pages ?? [];
+  const mainConversationEntries = [...mainHistoryPages].reverse().flatMap((page) => page.entries);
+  const mainConversationIdentity = mainHistoryPages[0] ?? null;
 
   function selectSession(session: SessionSummary): void {
     setSelectedConversationId(session.conversationId);
@@ -2308,6 +2549,16 @@ export function ArayaHomeScreen({ theme, navigation }: PluginScreenProps) {
     return result.text;
   }
 
+  async function sendMainMessage(content: string, requestId: string): Promise<void> {
+    if (mainConversationIdentity === null) throw new Error("Araya Main の接続先を確認できません");
+    await mainSubmitMutation.mutateAsync({
+      conversationId: mainConversationIdentity.conversationId,
+      instanceId: mainConversationIdentity.instanceId,
+      requestId,
+      content,
+    });
+  }
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0, padding: 12, gap: 12 }}>
       <View style={{ gap: 3 }}>
@@ -2317,21 +2568,6 @@ export function ArayaHomeScreen({ theme, navigation }: PluginScreenProps) {
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           Main・セッション・Loop・判断待ち
         </Text>
-        {navigation?.openAgent && mainAgentQuery.data?.agentId ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => navigation.openAgent({ agentId: mainAgentQuery.data!.agentId! })}
-            style={{ alignSelf: "flex-start", paddingVertical: 6, paddingHorizontal: 10, backgroundColor: theme.colors.accent, borderRadius: 6 }}
-          >
-            <Text style={{ color: theme.colors.accentForeground, fontWeight: "600" }}>Araya Main を再開</Text>
-          </Pressable>
-        ) : null}
-        {mainAgentQuery.isError ? (
-          <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>Araya Main agent を確認できません。</Text>
-        ) : null}
-        {!mainAgentQuery.isLoading && !mainAgentQuery.isError && !mainAgentQuery.data?.agentId ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Araya Main provider の agent が1件に特定できません。</Text>
-        ) : null}
       </View>
       <ViewTabs
         theme={theme}
@@ -2342,6 +2578,22 @@ export function ArayaHomeScreen({ theme, navigation }: PluginScreenProps) {
         decisionUnavailable={decisionInboxQuery.isError}
       />
 
+      {activeView === "main" ? (
+        <MainConversationView
+          theme={theme}
+          entries={mainConversationEntries}
+          identity={mainConversationIdentity}
+          warnings={mainHistoryPages.flatMap((page) => page.warnings)}
+          isLoading={mainHistoryQuery.isLoading}
+          isError={mainHistoryQuery.isError}
+          hasMore={mainHistoryQuery.hasNextPage}
+          isFetchingOlder={mainHistoryQuery.isFetchingNextPage}
+          onLoadOlder={() => void mainHistoryQuery.fetchNextPage()}
+          onLoadEntryText={loadEntryText}
+          onSend={sendMainMessage}
+          isSending={mainSubmitMutation.isPending}
+        />
+      ) : null}
       {activeView === "home" ? (
         <OverviewView
           theme={theme}

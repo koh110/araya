@@ -5,7 +5,12 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import type { SessionState } from "./core/classify.ts";
-import type { LoopGoalSummary, LoopInjectSummary, LoopOverview, LoopProposalSummary } from "./core/types.ts";
+import type {
+  LoopGoalSummary,
+  LoopInjectSummary,
+  LoopOverview,
+  LoopProposalSummary,
+} from "./core/types.ts";
 import type { SessionSummary, TailEntry, TailEntryKind } from "./core/types.ts";
 
 const sessionStateSchema = z.enum(["running", "waiting", "idle", "finished"]);
@@ -149,10 +154,31 @@ export const listSessionsRpc = defineRpc({
   }),
 });
 
-export const findArayaMainAgentRpc = defineRpc({
-  name: "session-monitor.find-araya-main-agent",
-  input: z.object({}),
-  output: z.object({ agentId: z.string().nullable() }),
+export const mainConversationHistoryRpc = defineRpc({
+  name: "session-monitor.main-conversation-history",
+  input: z.object({
+    conversationId: z.number().int().positive().optional(),
+    instanceId: z.string().min(1).optional(),
+    beforeEntryId: z.number().int().positive().optional(),
+  }),
+  output: z.object({
+    conversationId: z.number().int().positive(),
+    instanceId: z.string().min(1),
+    entries: z.array(tailEntrySchema),
+    hasMore: z.boolean(),
+    warnings: z.array(z.string()),
+  }),
+});
+
+export const mainConversationSubmitRpc = defineRpc({
+  name: "session-monitor.main-conversation-submit",
+  input: z.object({
+    conversationId: z.number().int().positive(),
+    instanceId: z.string().min(1),
+    requestId: z.string().min(1).max(128),
+    content: z.string().min(1).max(32_000),
+  }),
+  output: z.object({ accepted: z.boolean() }),
 });
 
 export const tailSessionRpc = defineRpc({
@@ -265,29 +291,53 @@ export type LoopStateJsonSnapshot = z.infer<(typeof loopStateJsonReadRpc)["outpu
 
 const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64;
 
-const loopGoalUpdateInputSchema = z.object({
-  key: z.string().min(1).max(64),
-  objective: z.string().min(1).max(1_500).refine((value) => value.trim() !== "").optional(),
-  scope: z.array(z.string().min(1).max(200).refine((value) => value.trim() !== "")).max(12).optional(),
-  constraints: z.array(z.string().min(1).max(300).refine((value) => value.trim() !== "")).max(12).optional(),
-  reviewAt: z
-    .string()
-    .refine((value) => new TextEncoder().encode(value).byteLength <= MAX_LOOP_REVIEW_AT_INPUT_BYTES)
-    .refine((value) => {
-      const trimmed = value.trim();
-      return (
-        trimmed === "" ||
-        trimmed.toLowerCase() === "none" ||
-        isLoopReviewAt(trimmed)
-      );
-    })
-    .nullable()
-    .optional(),
-}).refine((value) => Object.keys(value).some((key) => key !== "key"), {
-  message: "変更するGoal項目がありません。",
-}).refine(isLoopGoalUpdateWithinTransportLimits, {
-  message: "Loop goal の更新内容が Araya Bridge の上限を超えています。",
-});
+const loopGoalUpdateInputSchema = z
+  .object({
+    key: z.string().min(1).max(64),
+    objective: z
+      .string()
+      .min(1)
+      .max(1_500)
+      .refine((value) => value.trim() !== "")
+      .optional(),
+    scope: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(200)
+          .refine((value) => value.trim() !== ""),
+      )
+      .max(12)
+      .optional(),
+    constraints: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(300)
+          .refine((value) => value.trim() !== ""),
+      )
+      .max(12)
+      .optional(),
+    reviewAt: z
+      .string()
+      .refine(
+        (value) => new TextEncoder().encode(value).byteLength <= MAX_LOOP_REVIEW_AT_INPUT_BYTES,
+      )
+      .refine((value) => {
+        const trimmed = value.trim();
+        return trimmed === "" || trimmed.toLowerCase() === "none" || isLoopReviewAt(trimmed);
+      })
+      .nullable()
+      .optional(),
+  })
+  .refine((value) => Object.keys(value).some((key) => key !== "key"), {
+    message: "変更するGoal項目がありません。",
+  })
+  .refine(isLoopGoalUpdateWithinTransportLimits, {
+    message: "Loop goal の更新内容が Araya Bridge の上限を超えています。",
+  });
 
 const MAX_LOOP_GOAL_OPTION_BYTES = 16 * 1024;
 const MAX_LOOP_GOAL_FRAME_BYTES = 32 * 1024;
@@ -326,7 +376,8 @@ function loopGoalUpdateTransportError(
       };
     }
     if (optionBytes > MAX_LOOP_GOAL_OPTION_BYTES) {
-      const field = name === "scope" ? "scope" : name === "constraint" ? "constraints" : "objective";
+      const field =
+        name === "scope" ? "scope" : name === "constraint" ? "constraints" : "objective";
       return {
         field,
         message: `${field} の JSON は Araya Bridge の16 KiB上限を超えています。`,
@@ -363,9 +414,9 @@ export const loopGoalUpdateRpc = defineRpc({
   output: z.object({ updated: z.literal(true) }),
 });
 
-const loopGoalIdentitySchema = z.string().regex(
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
-);
+const loopGoalIdentitySchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
 const loopGoalDeletionRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const loopGoalDeleteKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u);
 export const loopGoalDeletionPreviewSchema = z.object({
@@ -443,7 +494,10 @@ export function parseLoopGoalEditorInput(
       };
     }
 
-    if (!Array.isArray(parsed) || !parsed.every((value: unknown): value is string => typeof value === "string")) {
+    if (
+      !Array.isArray(parsed) ||
+      !parsed.every((value: unknown): value is string => typeof value === "string")
+    ) {
       return {
         success: false,
         field: entry.field,
@@ -480,9 +534,7 @@ export function parseLoopGoalEditorInput(
   }
 
   if (fields.reviewAt !== undefined) {
-    if (
-      new TextEncoder().encode(fields.reviewAt).byteLength > MAX_LOOP_REVIEW_AT_INPUT_BYTES
-    ) {
+    if (new TextEncoder().encode(fields.reviewAt).byteLength > MAX_LOOP_REVIEW_AT_INPUT_BYTES) {
       return {
         success: false,
         field: "reviewAt",
@@ -565,7 +617,9 @@ function isLoopReviewAt(value: string): boolean {
   if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
     return isValidCalendarDate(value);
   }
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value)) {
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value)
+  ) {
     return false;
   }
   return isValidCalendarDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value));

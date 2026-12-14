@@ -1,8 +1,9 @@
 # Araya
 
-Paseo のサイドバーに **Araya** として表示される監視プラグイン。ホーム、セッション、loop、判断待ちの Araya 固有ビューをひとつの画面にまとめる。
+Paseo のサイドバーに **Araya** として表示されるプラグイン。Main conversation、ホーム、セッション、loop、判断待ちの Araya 固有ビューをひとつの画面にまとめる。
 
 - **表示内容**
+  - Main: 既存 Araya main conversation の履歴を過去へページングして表示し、同じ会話へメッセージを送信できる。新しいPaseo agentや別conversationは作らず、Bridge identityが切り替わった場合は送信を拒否
   - ホーム: Main session の状態と loop の概要。Main の直近アクション、loop 詳細へ移動できる
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
   - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)
@@ -28,7 +29,7 @@ Paseo のサイドバーに **Araya** として表示される監視プラグイ
   - JSON 編集は Bridge owner が管理する Loop state path に対して行う。画面が読む path と Bridge の path が一致しない場合は編集を拒否する
   - JSON 編集では Goal の削除・identity 変更はできない。Goal のライフサイクル操作は専用の退役・削除確認を使う
   - 判断待ちと Loop state JSON の読書きは Araya Bridge 経由
-  - セッション履歴の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
+  - セッション履歴と Main conversation の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換。thinking block は表示しない
 
 Goal の編集・退役・削除は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
 `frontend/bridge.sock` の既定構成でのみ有効。`ARAYA_LOOP_STATE` または
@@ -72,7 +73,7 @@ cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
 # 3. Paseo daemon を再起動 (手動で。この worktree の作業では実行しない)
 #    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせること)
 
-# 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / loop / 判断待ちを切り替える。
+# 4. Paseo UI の sidebar から Araya を開き、Main / ホーム / セッション / loop / 判断待ちを切り替える。
 #    Goals 欄の「JSONを編集」から Loop state 全体を編集・保存できる
 ```
 
