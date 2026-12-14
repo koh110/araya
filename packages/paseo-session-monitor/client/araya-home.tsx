@@ -19,12 +19,15 @@ import {
   decisionInboxRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
+  loopStateJsonReadRpc,
+  loopStateJsonWriteRpc,
   listSessionsRpc,
   parseLoopGoalEditorInput,
   tailEntryTextRpc,
   tailSessionRpc,
   type LoopGoalEditorFields,
   type LoopGoalUpdateInput,
+  type LoopStateJsonSnapshot,
 } from "../shared/monitor.ts";
 import type { DecisionInboxSnapshot } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
@@ -46,7 +49,8 @@ type ViewId = (typeof VIEW_TABS)[number]["id"];
 type LoopDetail =
   | { kind: "goal"; item: LoopGoalSummary }
   | { kind: "proposal"; item: LoopProposalSummary }
-  | { kind: "inject"; item: LoopInjectSummary };
+  | { kind: "inject"; item: LoopInjectSummary }
+  | { kind: "state-json" };
 
 const STATE_LABEL: Record<SessionSummary["state"], string> = {
   running: "実行中",
@@ -580,6 +584,103 @@ function GoalEditor({
   );
 }
 
+function LoopStateJsonEditor({
+  theme,
+  snapshot,
+  busy,
+  error,
+  onCancel,
+  onSave,
+}: {
+  theme: PluginScreenProps["theme"];
+  snapshot: LoopStateJsonSnapshot;
+  busy: boolean;
+  error: string | null;
+  onCancel(): void;
+  onSave(json: string, expectedRevision: string): void;
+}) {
+  const {
+    control,
+    handleSubmit,
+    formState: { isDirty },
+  } = useForm<{ json: string }>({ defaultValues: { json: snapshot.json } });
+  const inputStyle = {
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 12,
+    minHeight: 420,
+    textAlignVertical: "top",
+  } as const;
+
+  function submit(fields: { json: string }): void {
+    onSave(fields.json, snapshot.revision);
+  }
+
+  return (
+    <View style={{ gap: 12 }}>
+      <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
+        Loop state.json 全体を置き換えます。JSONとして読めない内容は保存できません。
+      </Text>
+      <Controller
+        control={control}
+        name="json"
+        render={({ field }) => (
+          <PaseoTextInput
+            accessibilityLabel="Loop state.json"
+            editable={!busy}
+            multiline
+            numberOfLines={20}
+            defaultValue={field.value}
+            onBlur={field.onBlur}
+            onChangeText={field.onChange}
+            style={inputStyle}
+          />
+        )}
+      />
+      {error === null ? null : (
+        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>
+      )}
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy || !isDirty}
+          onPress={() => {
+            void handleSubmit(submit)();
+          }}
+          style={{
+            backgroundColor: theme.colors.accent,
+            opacity: busy || !isDirty ? 0.55 : 1,
+            paddingVertical: 9,
+            paddingHorizontal: 14,
+            borderRadius: 7,
+          }}
+        >
+          <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>
+            {busy ? "保存中…" : "JSONを保存"}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={onCancel}
+          style={{
+            borderColor: theme.colors.border,
+            borderWidth: 1,
+            paddingVertical: 9,
+            paddingHorizontal: 14,
+            borderRadius: 7,
+          }}
+        >
+          <Text style={{ color: theme.colors.foregroundMuted }}>キャンセル</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function OverviewView({
   theme,
   sessions,
@@ -727,10 +828,26 @@ function LoopView({
   now: number;
 }) {
   const updateLoopGoal = useRpc(loopGoalUpdateRpc);
+  const fetchLoopStateJson = useRpc(loopStateJsonReadRpc);
+  const saveLoopStateJson = useRpc(loopStateJsonWriteRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
   const [selectedDetail, setSelectedDetail] = useState<LoopDetail | null>(null);
   const [editingGoal, setEditingGoal] = useState(false);
+  const loopStateJsonQuery = useQuery({
+    queryKey: ["session-monitor", "loop-state-json"],
+    queryFn: () => fetchLoopStateJson({}),
+    enabled: selectedDetail?.kind === "state-json",
+  });
+  const saveLoopStateJsonMutation = useMutation({
+    mutationFn: saveLoopStateJson,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] });
+      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] });
+      toast.show("Loop state.json を保存しました。", { variant: "success" });
+      setSelectedDetail(null);
+    },
+  });
   const updateGoalMutation = useMutation({
     mutationFn: updateLoopGoal,
     onSuccess: async () => {
@@ -829,9 +946,28 @@ function LoopView({
               backgroundColor: theme.colors.surface1,
             }}
           >
-            <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
-              Goals ({overview.goals.length})
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }}>
+                Goals ({overview.goals.length})
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Loop state JSONを編集"
+                onPress={() => {
+                  saveLoopStateJsonMutation.reset();
+                  setSelectedDetail({ kind: "state-json" });
+                }}
+                style={{
+                  borderColor: theme.colors.border,
+                  borderWidth: 1,
+                  borderRadius: 7,
+                  paddingVertical: 6,
+                  paddingHorizontal: 10,
+                }}
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 12 }}>JSONを編集</Text>
+              </Pressable>
+            </View>
             {overview.goals.length === 0 ? (
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                 goal はありません。
@@ -1012,26 +1148,64 @@ function LoopView({
         title={
           selectedDetail === null
             ? "Loop 詳細"
-            : selectedDetail.kind === "goal"
-              ? `Goal ${selectedDetail.item.key}`
-              : selectedDetail.kind === "proposal"
-                ? "Proposal 詳細"
-                : "Inject 要求の詳細"
+            : selectedDetail.kind === "state-json"
+              ? "Loop state.json"
+              : selectedDetail.kind === "goal"
+                ? `Goal ${selectedDetail.item.key}`
+                : selectedDetail.kind === "proposal"
+                  ? "Proposal 詳細"
+                  : "Inject 要求の詳細"
         }
         open={selectedDetail !== null}
         onOpenChange={(open) => {
           if (!open) {
-            if (updateGoalMutation.isPending) {
+            if (updateGoalMutation.isPending || saveLoopStateJsonMutation.isPending) {
               return;
             }
             setSelectedDetail(null);
             setEditingGoal(false);
             updateGoalMutation.reset();
+            saveLoopStateJsonMutation.reset();
           }
         }}
       >
         <Modal.Content>
-          {selectedDetail === null ? null : selectedDetail.kind === "goal" ? (
+          {selectedDetail === null ? null : selectedDetail.kind === "state-json" ? (
+            loopStateJsonQuery.data === undefined ? (
+              <Text
+                style={{
+                  color: loopStateJsonQuery.isError
+                    ? theme.colors.statusDanger
+                    : theme.colors.foregroundMuted,
+                  fontSize: 12,
+                }}
+              >
+                {loopStateJsonQuery.isError
+                  ? loopStateJsonQuery.error instanceof Error
+                    ? loopStateJsonQuery.error.message
+                    : "Loop state.json を読み込めませんでした。"
+                  : "Loop state.json を読み込み中…"}
+              </Text>
+            ) : (
+              <LoopStateJsonEditor
+                key={loopStateJsonQuery.data.revision}
+                theme={theme}
+                snapshot={loopStateJsonQuery.data}
+                busy={saveLoopStateJsonMutation.isPending}
+                error={
+                  saveLoopStateJsonMutation.error instanceof Error
+                    ? saveLoopStateJsonMutation.error.message
+                    : saveLoopStateJsonMutation.isError
+                      ? "Loop state.json を保存できませんでした。"
+                      : null
+                }
+                onCancel={() => setSelectedDetail(null)}
+                onSave={(json, expectedRevision) =>
+                  saveLoopStateJsonMutation.mutate({ json, expectedRevision })
+                }
+              />
+            )
+          ) : selectedDetail.kind === "goal" ? (
             editingGoal ? (
               <GoalEditor
                 key={selectedDetail.item.key}

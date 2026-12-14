@@ -8,24 +8,27 @@ Paseo のサイドバーに **Araya** として表示される監視プラグイ
   - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
   - 判断待ち: Loop proposal・期限到来 goal review・agent decision を source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない
-- **loop 詳細と Goal 編集**
+- **loop 詳細と編集**
   - Goal、proposal、inject request の各行からダイアログを開き、全文と利用可能なメタデータを確認できる
-  - Goal は objective / scope / constraints / reviewAt を編集可能。status・作成日時・最終巡査日時などは表示のみ
-  - Goal の更新は Araya の `control.execute` Bridge 経由で既存の `loop goal update` 経路へ委譲し、`state.json` へ直接書き込まない
+  - Goals 欄の JSON 編集ボタンから Loop state 全体を編集可能。JSON と Loop state schema を検証し、古い表示からの上書きは拒否する
+  - JSON の読書きは Araya owner Bridge 経由。Paseo plugin は state file を直接書かず、Araya 側の lock・atomic write を使う
+  - Goal 専用編集は objective / scope / constraints / reviewAt が対象。status・作成日時・最終巡査日時などは表示のみ
+  - Goal 専用編集は Araya の `control.execute` Bridge 経由で既存の `loop goal update` 経路へ委譲する
 - **判断待ちの一覧**
   - Araya の read-only `decision.inbox` Bridge 操作を呼び出す。Paseo 側は proposal / agent decision の保存先を直接読まず、判断状態の所有者にもならない
   - bridge.sock が未起動・切断・source 不完全の場合は状態を明示し、キャッシュや空配列を「判断なし」とは表示しない
 - **データアクセス**
   - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
   - loop 概要は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)
-- 判断待ちは Araya Bridge 経由で取得するため、Paseo の Loop state path 読み取りには依存しない
+  - JSON 編集は Bridge owner が管理する Loop state path に対して行う。画面が読む path と Bridge の path が一致しない場合は編集を拒否する
+  - 判断待ちと Loop state JSON の読書きは Araya Bridge 経由
   - セッション履歴の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換
 
-Goal 編集は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
-`frontend/bridge.sock` の組み合わせを使う。`ARAYA_LOOP_STATE` または
-`ARAYA_FRONTEND_BRIDGE_SOCKET` を明示指定すると、安全のため Goal 編集は無効になる。
-相対パスの `ARAYA_DATA_DIR` はプロセスの作業ディレクトリ基準で絶対パスに解決し、
-読み取りと Bridge 書き込みに同じディレクトリを使う。
+Goal 専用編集は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
+`frontend/bridge.sock` の既定構成でのみ有効。`ARAYA_LOOP_STATE` または
+`ARAYA_FRONTEND_BRIDGE_SOCKET` を明示指定すると、安全のため Goal 専用編集は無効になる。
+JSON 編集は設定済み Bridge を使い、要求した state path が Bridge owner の path と一致する場合だけ保存する。
+相対パスの `ARAYA_DATA_DIR` はプロセスの作業ディレクトリ基準で絶対パスに解決する。
 
 ## 状態判定ルール
 
@@ -64,7 +67,7 @@ cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
 #    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせること)
 
 # 4. Paseo UI の sidebar から Araya を開き、ホーム / セッション / loop / 判断待ちを切り替える。
-#    loop の各項目を押すと詳細ダイアログが開き、Goal は編集・保存できる
+#    Goals 欄の「JSONを編集」から Loop state 全体を編集・保存できる
 ```
 
 - 表示名: `Araya`。plugin id は既存設定との互換性のため `session-monitor` のまま (Paseo `>=0.18.2`)
