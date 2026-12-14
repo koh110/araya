@@ -101,7 +101,7 @@ server.registerTool(
   {
     title: "人間の判断を依頼",
     description:
-      "判断が必要な場合に呼びます。依頼を確認センターに登録し、人間が回答するまでこのtool callは待機します。回答前に判断対象の操作を実行してはいけません。回答はこのtoolを呼んだ同じagentへ返ります。title・question・context・choicesを具体的に渡してください。",
+      "判断が必要な場合に呼びます。依頼を確認センターに登録し、人間が回答するまでこのtool callは待機します。回答前に判断対象の操作を実行してはいけません。回答はこのtoolを呼んだ同じagentへ返ります。title・question・context・choicesを具体的に渡してください。question・contextにGitHub参照（Issue・PR・run・commitなど）を書くときは、読者がそのまま開けるフルURL（例: https://github.com/<owner>/<repo>/pull/<n> ）で必ず書きます。番号やkeyだけにはしません。",
     inputSchema: {
       title: z.string().min(1).max(240),
       question: z.string().min(1).max(1200),
