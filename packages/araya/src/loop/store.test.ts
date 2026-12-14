@@ -13,6 +13,7 @@ import {
   mergeSettings,
   migrateLegacyLoopState,
   pauseExpiredGoals,
+  prepareGoalDeletion,
   purgeGoal,
   readLoopState,
   recordLoopDigest,
@@ -3653,6 +3654,50 @@ test('loop store purgeGoal: retired goal だけを state.goals から除き、go
     assert.equal(saved.version, LOOP_STATE_VERSION)
     assert.deepEqual(saved.goals.map((goal: { key: string }) => goal.key), [EVIDENCE_GOAL_KEY])
     assert.equal((await fs.stat(loopStateFilePath(fixture.dataDir))).mode & 0o777, 0o600)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store goal deletion: preview pins a persisted identity and stale confirmation cannot purge a replacement', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    await updateLoopState(fixture.dataDir, (state) => {
+      state.goals = [goalFixture('retired-goal', { status: 'retired' })]
+    })
+
+    const first = await prepareGoalDeletion(fixture.dataDir, 'retired-goal')
+    assert.match(first.goal.identity ?? '', /^[0-9a-f-]{36}$/u)
+    assert.match(first.revision, /^[0-9a-f]{64}$/u)
+    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.identity, first.goal.identity)
+
+    await purgeGoal(fixture.dataDir, 'retired-goal')
+    await setGoal(fixture.dataDir, {
+      key: 'retired-goal',
+      objective: '同じ key の別 Goal',
+      scope: [],
+      constraints: [],
+      reviewAt: null,
+    })
+    await setGoalStatus(fixture.dataDir, 'retired-goal', 'retired')
+
+    await assert.rejects(
+      () => purgeGoal(fixture.dataDir, 'retired-goal', {
+        identity: first.goal.identity ?? '',
+        revision: first.revision,
+      }),
+      /loop_goal_changed/u,
+    )
+    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.objective, '同じ key の別 Goal')
+
+    const current = await prepareGoalDeletion(fixture.dataDir, 'retired-goal')
+    const purged = await purgeGoal(fixture.dataDir, 'retired-goal', {
+      identity: current.goal.identity ?? '',
+      revision: current.revision,
+    })
+    assert.equal(purged.key, 'retired-goal')
+    assert.equal((await readLoopState(fixture.dataDir)).goals.length, 0)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

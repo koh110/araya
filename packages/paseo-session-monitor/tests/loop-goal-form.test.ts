@@ -244,3 +244,23 @@ test("each Goal row opens its own edit dialog directly", () => {
   assert.match(goalsRows, /setEditingGoal\(true\)/u);
   assert.match(goalsRows, />編集<\/Text>/u);
 });
+
+test("each Goal row exposes lifecycle-aware retirement and deletion with a confirmation target", () => {
+  const clientPath = fileURLToPath(new URL("../client/araya-home.tsx", import.meta.url));
+  const source = readFileSync(clientPath, "utf8");
+  const goalsStart = source.indexOf("overview.goals.map((goal) => {");
+  const proposalsStart = source.indexOf(
+    "overview.pendingProposals.map((proposal) => {",
+    goalsStart,
+  );
+  const goalsRows = source.slice(goalsStart, proposalsStart);
+
+  assert.match(goalsRows, /goal\.status === "retired" \? "削除" : "退役"/u);
+  assert.match(goalsRows, /goalDeletionPrepareMutation\.mutate\(\{ key: goal\.key \}\)/u);
+  assert.match(source, /Goal本体とGoal単位のfingerprint/u);
+  assert.match(source, /Goalを退役状態にします/u);
+  assert.match(source, /identity: goalDeletionPreview\.goal\.identity/u);
+  assert.match(source, /revision: goalDeletionPreview\.revision/u);
+  assert.match(source, /goalDeletionPurgeMutation\.mutate\(expected\)/u);
+  assert.match(source, /goalDeletionRetireMutation\.mutate\(expected\)/u);
+});

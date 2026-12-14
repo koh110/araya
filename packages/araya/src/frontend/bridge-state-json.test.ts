@@ -11,6 +11,7 @@ import {
   readLoopState,
   readLoopStateJson,
   replaceLoopStateJson,
+  setGoal,
   writeLoopState,
 } from '../loop/store.ts'
 
@@ -51,6 +52,13 @@ test('frontend bridge: Loop state JSON is read and replaced through the locked o
 
   try {
     await writeLoopState(dataDir, defaultState())
+    await setGoal(dataDir, {
+      key: 'json-goal',
+      objective: 'JSON保存時も保持するGoal',
+      scope: [],
+      constraints: [],
+      reviewAt: null,
+    })
     await bridge.start()
     const readResponse = (await requestFrame(socketPath, {
       version: 1,
@@ -103,6 +111,28 @@ test('frontend bridge: Loop state JSON is read and replaced through the locked o
     })) as { ok: boolean; error?: { message?: string } }
     assert.equal(staleWriteResponse.ok, false)
     assert.match(staleWriteResponse.error?.message ?? '', /他の操作で更新/u)
+
+    const guardedSnapshot = await readLoopStateJson(dataDir)
+    const identityEdited = JSON.parse(guardedSnapshot.json) as ReturnType<typeof defaultState>
+    assert.ok(identityEdited.goals[0]?.identity)
+    identityEdited.goals[0]!.identity = '00000000-0000-4000-8000-000000000001'
+    await assert.rejects(
+      () =>
+        replaceLoopStateJson(
+          dataDir,
+          JSON.stringify(identityEdited),
+          guardedSnapshot.revision,
+        ),
+      /Goal identity は変更できません/u,
+    )
+    const goalRemoved = JSON.parse(guardedSnapshot.json) as ReturnType<typeof defaultState>
+    goalRemoved.goals = []
+    await assert.rejects(
+      () =>
+        replaceLoopStateJson(dataDir, JSON.stringify(goalRemoved), guardedSnapshot.revision),
+      /専用の削除操作/u,
+    )
+    assert.equal((await readLoopState(dataDir)).goals[0]?.key, 'json-goal')
 
     const mismatchedPathResponse = (await requestFrame(socketPath, {
       version: 1,

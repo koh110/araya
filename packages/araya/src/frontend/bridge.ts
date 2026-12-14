@@ -12,6 +12,9 @@ import type {
 } from '../agent/host.ts'
 import type { ProgressActivity } from '../agent/progress.ts'
 import type { LoopRun } from '../loop/model.ts'
+import { LOOP_GOAL_IDENTITY_PATTERN, LOOP_GOAL_KEY_PATTERN } from '../loop/model.ts'
+import { prepareGoalDeletion, purgeGoal, setGoalStatus } from '../loop/store.ts'
+import type { LoopGoalDeletionExpectation } from '../loop/store.ts'
 import { DECISION_INBOX_DEFAULT_LIMIT, DECISION_INBOX_MAX_LIMIT } from '../decision-inbox.ts'
 import type { DecisionInboxSnapshot } from '../decision-inbox.ts'
 
@@ -23,6 +26,7 @@ export const FRONTEND_BRIDGE_MAX_CONTENT_BYTES = 6 * 1024
 const MAX_LOOP_GOAL_UPDATE_OPTION_BYTES = 16 * 1024
 const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64
 const LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY = 'loop.goal.update.receipt.v1'
+const LOOP_GOAL_DELETE_RECEIPT_CAPABILITY = 'loop.goal.delete.receipt.v1'
 const SOCKET_PATH_MAX_BYTES = 100
 const SOCKET_IDLE_TIMEOUT_MS = 5_000
 const SOCKET_PROBE_TIMEOUT_MS = 500
@@ -110,6 +114,22 @@ type BridgeRequest =
       statePath: string
       json: string
       expectedRevision: string
+    }
+  | {
+      version: 1
+      id: string
+      op: 'loop.goal.delete.prepare'
+      key: string
+      requiredCapability: typeof LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
+    }
+  | {
+      version: 1
+      id: string
+      op: 'loop.goal.delete.retire' | 'loop.goal.delete.purge'
+      key: string
+      identity: string
+      revision: string
+      requiredCapability: typeof LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
     }
   | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
   | { version: 1; id: string; op: 'decision.inbox'; cursor: string | null; limit: number }
@@ -440,6 +460,58 @@ function validateRequest(
         subcommandGroup: value.subcommandGroup,
         subcommand: value.subcommand,
         options: value.options as Record<string, string | number | boolean>,
+      },
+    }
+  }
+
+  if (value.op === 'loop.goal.delete.prepare') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'key', 'requiredCapability'].includes(key)
+      }) ||
+      typeof value.key !== 'string' ||
+      !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
+      value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: 'loop.goal.delete.prepare',
+        key: value.key,
+        requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
+      },
+    }
+  }
+
+  if (value.op === 'loop.goal.delete.retire' || value.op === 'loop.goal.delete.purge') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'key', 'identity', 'revision', 'requiredCapability'].includes(key)
+      }) ||
+      typeof value.key !== 'string' ||
+      !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
+      typeof value.identity !== 'string' ||
+      !LOOP_GOAL_IDENTITY_PATTERN.test(value.identity) ||
+      typeof value.revision !== 'string' ||
+      !/^[0-9a-f]{64}$/u.test(value.revision) ||
+      value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: value.op,
+        key: value.key,
+        identity: value.identity,
+        revision: value.revision,
+        requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
       },
     }
   }
@@ -1679,6 +1751,55 @@ export function createFrontendBridge(deps: {
               message,
             ),
           )
+        }
+      })()
+      return
+    }
+
+    if (
+      request.op === 'loop.goal.delete.prepare' ||
+      request.op === 'loop.goal.delete.retire' ||
+      request.op === 'loop.goal.delete.purge'
+    ) {
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          if (request.op === 'loop.goal.delete.prepare') {
+            const preview = await prepareGoalDeletion(deps.dataDir, request.key)
+            respondIfConnected(socket, successResponse(request.id, preview))
+            return
+          }
+
+          const expected: LoopGoalDeletionExpectation = {
+            identity: request.identity,
+            revision: request.revision,
+          }
+          if (request.op === 'loop.goal.delete.retire') {
+            const goal = await setGoalStatus(deps.dataDir, request.key, 'retired', expected)
+            respondIfConnected(
+              socket,
+              successResponse(request.id, {
+                goalRetiredPersisted: true,
+                key: goal.key,
+                identity: goal.identity,
+              }),
+            )
+            return
+          }
+
+          const purge = await purgeGoal(deps.dataDir, request.key, expected)
+          respondIfConnected(
+            socket,
+            successResponse(request.id, {
+              goalPurgedPersisted: true,
+              key: purge.key,
+              identity: expected.identity,
+              purge,
+            }),
+          )
+        } catch (error) {
+          const message = error instanceof Error ? error.message : undefined
+          respondIfConnected(socket, errorResponse(request.id, 'loop_goal_action_failed', message))
         }
       })()
       return
