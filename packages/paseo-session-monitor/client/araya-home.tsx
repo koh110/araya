@@ -17,6 +17,7 @@ import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import {
   decisionInboxRpc,
+  findArayaMainAgentRpc,
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
@@ -1991,12 +1992,13 @@ function DecisionInboxView({
   );
 }
 
-export function ArayaHomeScreen({ theme }: PluginScreenProps) {
+export function ArayaHomeScreen({ theme, navigation }: PluginScreenProps) {
   const listSessions = useRpc(listSessionsRpc);
   const tailSession = useRpc(tailSessionRpc);
   const getTailEntryText = useRpc(tailEntryTextRpc);
   const fetchLoop = useRpc(loopOverviewRpc);
   const fetchDecisionInbox = useRpc(decisionInboxRpc);
+  const findMainAgent = useRpc(findArayaMainAgentRpc);
   const [activeView, setActiveView] = useState<ViewId>("home");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
 
@@ -2023,6 +2025,12 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     queryKey: ["session-monitor", "loop"],
     queryFn: () => fetchLoop({}),
     refetchInterval: LOOP_POLL_MS,
+    refetchIntervalInBackground: false,
+  });
+  const mainAgentQuery = useQuery({
+    queryKey: ["session-monitor", "araya-main-agent"],
+    queryFn: () => findMainAgent({}),
+    refetchInterval: 30_000,
     refetchIntervalInBackground: false,
   });
   const decisionInboxQuery = useInfiniteQuery({
@@ -2065,6 +2073,21 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           Main・セッション・Loop・判断待ち
         </Text>
+        {navigation?.openAgent && mainAgentQuery.data?.agentId ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => navigation.openAgent({ agentId: mainAgentQuery.data!.agentId! })}
+            style={{ alignSelf: "flex-start", paddingVertical: 6, paddingHorizontal: 10, backgroundColor: theme.colors.accent, borderRadius: 6 }}
+          >
+            <Text style={{ color: theme.colors.accentForeground, fontWeight: "600" }}>Araya Main を再開</Text>
+          </Pressable>
+        ) : null}
+        {mainAgentQuery.isError ? (
+          <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>Araya Main agent を確認できません。</Text>
+        ) : null}
+        {!mainAgentQuery.isLoading && !mainAgentQuery.isError && !mainAgentQuery.data?.agentId ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Araya Main provider の agent が1件に特定できません。</Text>
+        ) : null}
       </View>
       <ViewTabs
         theme={theme}
