@@ -225,3 +225,22 @@ test("Loop goal editor validates serialized option and full Bridge frame byte li
     message: "Loop goal の更新内容が Araya Bridge の32 KiB上限を超えています。",
   });
 });
+
+test("each Goal row opens its own edit dialog directly", () => {
+  const clientPath = fileURLToPath(new URL("../client/araya-home.tsx", import.meta.url));
+  const source = readFileSync(clientPath, "utf8");
+  const goalsStart = source.indexOf("overview.goals.map((goal) => {");
+  const proposalsStart = source.indexOf(
+    "overview.pendingProposals.map((proposal) => {",
+    goalsStart,
+  );
+  assert.ok(goalsStart >= 0, "Goals rows are present");
+  assert.ok(proposalsStart > goalsStart, "proposal rows follow the Goals section");
+  const goalsRows = source.slice(goalsStart, proposalsStart);
+
+  assert.match(goalsRows, /overview\.goalEditingEnabled/u);
+  assert.match(goalsRows, /accessibilityLabel=\{`Goal \$\{goal\.key\} を編集`\}/u);
+  assert.match(goalsRows, /setSelectedDetail\(\{ kind: "goal", item: goal \}\)/u);
+  assert.match(goalsRows, /setEditingGoal\(true\)/u);
+  assert.match(goalsRows, />編集<\/Text>/u);
+});

@@ -12,7 +12,7 @@ Paseo のサイドバーに **Araya** として表示される監視プラグイ
   - Goal、proposal、inject request の各行からダイアログを開き、全文と利用可能なメタデータを確認できる
   - Goals 欄の JSON 編集ボタンから Loop state 全体を編集可能。JSON と Loop state schema を検証し、古い表示からの上書きは拒否する
   - JSON の読書きは Araya owner Bridge 経由。Paseo plugin は state file を直接書かず、Araya 側の lock・atomic write を使う
-  - Goal 専用編集は objective / scope / constraints / reviewAt が対象。status・作成日時・最終巡査日時などは表示のみ
+  - Goals 欄の各Goal行から個別の編集ダイアログを直接開ける。Goal 専用編集は objective / scope / constraints / reviewAt が対象。status・作成日時・最終巡査日時などは表示のみ
   - Goal 専用編集は Araya の `control.execute` Bridge 経由で既存の `loop goal update` 経路へ委譲する
 - **判断待ちの一覧**
   - Araya の read-only `decision.inbox` Bridge 操作を呼び出す。Paseo 側は proposal / agent decision の保存先を直接読まず、判断状態の所有者にもならない
