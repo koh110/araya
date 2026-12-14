@@ -6,7 +6,12 @@ import { test } from 'vite-plus/test'
 
 import { defaultState, type LoopGoal, type LoopProposal } from './loop/model.ts'
 import { writeLoopState } from './loop/store.ts'
-import { listDecisionInbox } from './decision-inbox.ts'
+import {
+  archiveDecisionInboxItem,
+  listDecisionInbox,
+  listPaseoDecisionInbox,
+  listPaseoDecisionInboxArchive,
+} from './decision-inbox.ts'
 
 const NOW_MS = Date.parse('2026-12-13T12:00:00.000Z')
 
@@ -285,6 +290,221 @@ test('decision inbox: pagination includes every goal with tied timestamps exactl
     const pagedIds = [...first.items, ...second.items].map((item) => item.id)
     assert.equal(new Set(pagedIds).size, 2)
     assert.deepEqual(pagedIds, unpaged.items.map((item) => item.id))
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: archive moves only expired items and preserves source records', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposal({ key: 'expired', status: 'expired' }),
+        proposal({ key: 'open', status: 'open' }),
+      ],
+    })
+    const expired = agentDecision({
+      id: 'a0b59013-21e5-4b26-9aa6-a2d68846cf3a',
+      title: '期限切れ依頼',
+    })
+    await writeAgentDecision(f.dataDir, expired, { status: 'expired' })
+
+    const loopItemId = 'loop-proposal:expired:2026-12-11T00:00:00.000Z'
+    const agentItemId = `agent-decision:${expired.id}`
+    await archiveDecisionInboxItem(
+      f.dataDir,
+      loopItemId,
+      NOW_MS,
+      path.join(f.root, 'no-legacy-paseo'),
+    )
+    await archiveDecisionInboxItem(
+      f.dataDir,
+      agentItemId,
+      NOW_MS,
+      path.join(f.root, 'no-legacy-paseo'),
+    )
+
+    const inbox = await listPaseoDecisionInbox(f.dataDir, {
+      nowMs: NOW_MS,
+      legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
+    })
+    assert.deepEqual(
+      inbox.items.map((item) => item.sourceKey),
+      ['open'],
+    )
+    assert.equal(inbox.totalUnresolved, 1)
+
+    const archive = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS })
+    assert.equal(archive.totalArchived, 2)
+    assert.deepEqual(
+      new Set(archive.items.map((entry) => entry.item.id)),
+      new Set([loopItemId, agentItemId]),
+    )
+    assert.equal(archive.items[0]?.archivedAt, new Date(NOW_MS).toISOString())
+    const archiveDirectory = path.join(
+      f.dataDir,
+      'plugin-data',
+      'session-monitor',
+      'decision-inbox-archive',
+    )
+    const archiveFiles = await fs.readdir(archiveDirectory)
+    assert.equal(archiveFiles.length, 2)
+    assert.ok(archiveFiles.every((file) => /^[0-9a-f]{64}\.json$/u.test(file)))
+    assert.equal((await fs.stat(archiveDirectory)).mode & 0o777, 0o700)
+    assert.equal((await fs.stat(path.join(archiveDirectory, archiveFiles[0]!))).mode & 0o777, 0o600)
+
+    const savedLoopState = JSON.parse(
+      await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'),
+    )
+    assert.equal(
+      savedLoopState.proposals.find((item: { key: string }) => item.key === 'expired').status,
+      'expired',
+    )
+    assert.equal(
+      JSON.parse(
+        await fs.readFile(
+          path.join(f.dataDir, 'decision-inbox', 'agent-decisions', `${expired.id}.outcome.json`),
+          'utf8',
+        ),
+      ).status,
+      'expired',
+    )
+
+    await Promise.all([
+      archiveDecisionInboxItem(
+        f.dataDir,
+        loopItemId,
+        NOW_MS + 1,
+        path.join(f.root, 'no-legacy-paseo'),
+      ),
+      archiveDecisionInboxItem(
+        f.dataDir,
+        loopItemId,
+        NOW_MS + 2,
+        path.join(f.root, 'no-legacy-paseo'),
+      ),
+    ])
+    const repeated = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS + 1 })
+    assert.equal(repeated.totalArchived, 2)
+    assert.equal(
+      repeated.items.find((entry) => entry.item.id === loopItemId)?.archivedAt,
+      new Date(NOW_MS).toISOString(),
+    )
+
+    await assert.rejects(
+      archiveDecisionInboxItem(
+        f.dataDir,
+        'loop-proposal:open:2026-12-11T00:00:00.000Z',
+        NOW_MS,
+        path.join(f.root, 'no-legacy-paseo'),
+      ),
+      /期限切れ/u,
+    )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: archive rejects unknown sources and fails closed on unavailable or corrupt data', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      goals: [goal()],
+      proposals: [proposal({ key: 'expired', status: 'expired' })],
+    })
+    const legacyPaseoHome = path.join(f.root, 'no-legacy-paseo')
+
+    await assert.rejects(
+      archiveDecisionInboxItem(f.dataDir, 'goal-review:review-me', NOW_MS, legacyPaseoHome),
+      /期限切れ/u,
+    )
+    await assert.rejects(
+      archiveDecisionInboxItem(
+        f.dataDir,
+        'loop-proposal:missing:2026-12-11T00:00:00.000Z',
+        NOW_MS,
+        legacyPaseoHome,
+      ),
+      /確認できない/u,
+    )
+
+    await fs.writeFile(path.join(f.dataDir, 'loop', 'state.json'), '{broken')
+    await assert.rejects(
+      archiveDecisionInboxItem(
+        f.dataDir,
+        'loop-proposal:expired:2026-12-11T00:00:00.000Z',
+        NOW_MS,
+        legacyPaseoHome,
+      ),
+      /確認できない/u,
+    )
+
+    const archiveDirectory = path.join(
+      f.dataDir,
+      'plugin-data',
+      'session-monitor',
+      'decision-inbox-archive',
+    )
+    await fs.mkdir(archiveDirectory, { recursive: true })
+    await fs.writeFile(path.join(archiveDirectory, 'corrupt.json'), '{broken')
+    await assert.rejects(
+      listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS }),
+      /decision_inbox_archive_invalid/u,
+    )
+    await assert.rejects(
+      listPaseoDecisionInbox(f.dataDir, { nowMs: NOW_MS, legacyPaseoHome }),
+      /decision_inbox_archive_invalid/u,
+    )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: concurrent archive operations retain every item and pagination is stable', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposal({ key: 'expired-a', status: 'expired' }),
+        proposal({ key: 'expired-b', status: 'expired' }),
+      ],
+    })
+    const legacyPaseoHome = path.join(f.root, 'no-legacy-paseo')
+    await Promise.all([
+      archiveDecisionInboxItem(
+        f.dataDir,
+        'loop-proposal:expired-a:2026-12-11T00:00:00.000Z',
+        NOW_MS,
+        legacyPaseoHome,
+      ),
+      archiveDecisionInboxItem(
+        f.dataDir,
+        'loop-proposal:expired-b:2026-12-11T00:00:00.000Z',
+        NOW_MS,
+        legacyPaseoHome,
+      ),
+    ])
+
+    const inbox = await listPaseoDecisionInbox(f.dataDir, { nowMs: NOW_MS, legacyPaseoHome })
+    assert.equal(inbox.totalUnresolved, 0)
+    assert.deepEqual(inbox.items, [])
+
+    const first = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS, limit: 1 })
+    assert.equal(first.totalArchived, 2)
+    assert.equal(first.items.length, 1)
+    assert.notEqual(first.nextCursor, null)
+    const second = await listPaseoDecisionInboxArchive(f.dataDir, {
+      nowMs: NOW_MS,
+      limit: 1,
+      cursor: first.nextCursor,
+    })
+    assert.equal(second.items.length, 1)
+    assert.equal(second.nextCursor, null)
+    assert.equal(new Set([...first.items, ...second.items].map((entry) => entry.item.id)).size, 2)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }

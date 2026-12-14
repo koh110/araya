@@ -668,3 +668,103 @@ test('frontend bridge: decision inbox は安全に検証した要求だけを一
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('frontend bridge: decision inbox のアーカイブ要求を検証して owner に渡す', async () => {
+  const dataDir = await makeDataDir('archive')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const itemId = 'agent-decision:a0b59013-21e5-4b26-9aa6-a2d68846cf3a'
+  const calls: string[] = []
+  const bridgeOptions = {
+    dataDir,
+    session,
+    decisionInboxArchive: async ({ itemId: received }: { itemId: string }) => {
+      calls.push(received)
+    },
+  }
+  const bridge = Reflect.apply(createFrontendBridge, undefined, [bridgeOptions]) as ReturnType<
+    typeof createFrontendBridge
+  >
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'decision-inbox-archive', op: 'decision.inbox.archive', itemId })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'decision-inbox-archive',
+        ok: true,
+        result: { archived: true },
+      },
+    )
+    assert.deepEqual(calls, [itemId])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: decision inbox archive list is paginated through the owner', async () => {
+  const dataDir = await makeDataDir('archive-list')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const calls: Array<{ cursor: string | null; limit: number }> = []
+  const snapshot = {
+    items: [
+      {
+        archivedAt: '2026-12-13T12:00:00.000Z',
+        item: {
+          id: 'agent-decision:a0b59013-21e5-4b26-9aa6-a2d68846cf3a',
+          source: 'agent-decision',
+          sourceKey: 'a0b59013-21e5-4b26-9aa6-a2d68846cf3a',
+          owner: 'Hermes agent',
+          status: 'stale',
+          title: '期限切れ依頼',
+          question: '進めてよいですか？',
+          context: '',
+          choices: [],
+          createdAt: '2026-12-11T00:00:00.000Z',
+          updatedAt: '2026-12-12T00:00:00.000Z',
+          dueAt: null,
+          goalKeys: [],
+          evidenceOccurrenceKeys: [],
+        },
+      },
+    ],
+    totalArchived: 1,
+    nextCursor: null,
+    checkedAt: '2026-12-13T12:00:00.000Z',
+  }
+  const bridgeOptions = {
+    dataDir,
+    session,
+    decisionInboxArchiveList: async (input: { cursor: string | null; limit: number }) => {
+      calls.push(input)
+      return snapshot
+    },
+  }
+  const bridge = Reflect.apply(createFrontendBridge, undefined, [bridgeOptions]) as ReturnType<
+    typeof createFrontendBridge
+  >
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'decision-inbox-archive-list', op: 'decision.inbox.archive.list', cursor: null, limit: 20 })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'decision-inbox-archive-list',
+        ok: true,
+        result: snapshot,
+      },
+    )
+    assert.deepEqual(calls, [{ cursor: null, limit: 20 }])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})

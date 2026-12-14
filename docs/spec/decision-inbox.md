@@ -29,7 +29,7 @@ The unresolved-list projection exposes these statuses (source-resolved items are
 - `stale`: a source deadline/wait expired without an answer; the unanswered obligation remains visible for renewal or explicit closure.
 - Resolved or withdrawn items are not returned in the unresolved list; their authoritative lifecycle remains in the source.
 
-A TTL or history-retention limit must not silently erase an unanswered obligation. Loop proposals that expire are projected as stale and retained until resolved; agent decision requests that time out remain discoverable as stale. A due goal review remains until its source condition is explicitly changed. Resolved history may be bounded only after its retention policy is defined; pending/stale items are not subject to that bound.
+TTL or history-retention limit must not silently erase an unanswered obligation. Loop proposals that expire are projected as stale and remain in the active inbox until a user explicitly archives them; agent decision requests that time out follow the same rule. A due goal review remains active until its source condition is explicitly changed and is not archivable. Archiving is a presentation-lifecycle action, not an answer, withdrawal, or source-record deletion. It removes the expired item from the active inbox and stores a bounded snapshot in the Araya-owned archive so it remains reviewable. Source records remain authoritative and unchanged. Archiving is never automatic.
 
 ## Data model
 
@@ -44,13 +44,17 @@ A TTL or history-retention limit must not silently erase an unanswered obligatio
 
 `DecisionInboxSnapshot` contains the bounded item page, total unresolved count, cursor, generated time, and per-source health (`available`, `checkedAt`, optional warning). If any required source is unavailable, the snapshot is partial and the UI must show that the total may be incomplete. Zero is only returned when all required sources were read successfully.
 
+`DecisionInboxArchiveEntry` contains the exact `DecisionInboxItem` snapshot presented at archive time and an `archivedAt` timestamp. Archive snapshots are presentation history, not a second source of truth for whether the decision is pending or resolved. The Araya owner stores one private file per stable source-qualified item ID under `plugin-data/session-monitor/decision-inbox-archive/`; filenames are SHA-256 hashes of the item IDs. Files use mode `0600` in a `0700` directory. Re-archiving the same ID is idempotent and preserves the first snapshot and timestamp. The archive is not automatically pruned in this feature.
+
 ## Interface and ownership
 
 - The core contract and aggregation live in the Araya application/domain layer and have no imports or assumptions about Paseo plugin RPC, screens, paths, or lifecycle.
 - The Araya CLI exposes a read-only `araya decisions list` command with human and JSON output.
-- The Araya local Bridge exposes a versioned read-only `decision.inbox` operation to any local client.
-- Paseo's Araya plugin consumes that Bridge operation and renders the unresolved count/list. It does not read source files directly for the inbox.
-- Source-specific answer/dispatch/goal-update actions remain routed to the source owner; the read-only aggregate does not invent generic mutations.
+- The Araya local Bridge exposes versioned `decision.inbox` and `decision.inbox.archive.list` read operations, plus the narrow `decision.inbox.archive` operation.
+- Paseo's Araya plugin consumes those Bridge operations to render the active list and a separate archive view. It does not read inbox source files or write archive files directly.
+- `decision.inbox.archive` accepts only a `loop-proposal` or `agent-decision` item that the owner can currently verify as stale. It stores the presented snapshot, filters that ID from the active list while it remains stale, and leaves the source record untouched. If a source later exposes the same ID as actionable `pending`, that current obligation reappears in the active list even though the old expired snapshot remains archived.
+- The archive list reads only Araya-owned snapshot files and remains available when the original source is unavailable. A malformed/unreadable archive file makes the archive request fail; it must not be reported as an empty archive.
+- Source-specific answer/dispatch/goal-update actions remain routed to the source owner; archiving does not answer, authorize, or resolve a source item.
 
 ## Agent decision persistence
 
@@ -68,7 +72,7 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 
 ## Non-functional and security requirements
 
-- No source record is copied into a second canonical store.
+- The archive snapshot is not a canonical decision record and cannot override source status. It contains only the bounded fields already present in `DecisionInboxItem`, not answers or credentials.
 - No user answer, token, credential, or secret is written into source-navigation metadata or logs.
 - Bound page size and each text field; use stable cursors so clients do not duplicate or omit items while paging.
 - Do not mark an item resolved because an agent/tool call timed out or a UI stopped polling.
@@ -78,6 +82,7 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 
 - Inferring unregistered human decisions from transcripts, free-form child reports, or `noop` runs.
 - Making Paseo the only client or requiring its daemon for persistence, listing, or lifecycle.
+- Automatically archiving expired items, deleting source records, answering items, or restoring items from the archive.
 - Automatically answering, dispatching, or authorizing any item from the aggregate view.
 - Treating operational errors as user decisions.
 
@@ -85,12 +90,14 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 
 1. Loop proposals and overdue goal reviews appear in the same provider-neutral snapshot, with stable source IDs and correct pending/stale status.
 2. Confirmation Center requests are persisted outside Paseo-owned paths and appear in the snapshot; old records are imported idempotently without loss.
-3. Timed-out unanswered requests remain visible as stale; expired loop proposals are retained and visible until explicitly resolved.
+3. Timed-out unanswered requests and expired loop proposals remain active as stale until an explicit archive action; goal reviews and normal pending items cannot be archived.
 4. `araya decisions list` works without Paseo installed or running.
 5. Any local Bridge client can query the same snapshot; the Paseo plugin uses this operation and never reads inbox source files directly.
 6. Source errors and malformed records cannot produce a false “0 decisions”; partial/unknown state is visible in CLI and UI.
-7. Tests cover create/list/timeout/answer/migration, goal due-date transitions, proposal expiry/retention, pagination, source failures, and Bridge/UI projections.
-8. Typecheck, tests, and build pass for Araya and all touched plugin packages.
+7. Archiving revalidates source health and stale status, is idempotent under retries/concurrent requests, preserves the source record, hides the item from the active list, and returns its first snapshot from the archive view.
+8. Archive corruption/unavailability is not shown as an empty archive; the archive remains readable without the live decision sources.
+9. Tests cover create/list/timeout/answer/migration, goal due-date transitions, proposal expiry/retention, pagination, source failures, archive lifecycle, and Bridge/UI projections.
+10. Typecheck, tests, and build pass for Araya and all touched plugin packages.
 
 ## Assumptions
 

@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import {
   DECISION_INBOX_DEFAULT_LIMIT,
   DECISION_INBOX_MAX_LIMIT,
-  listDecisionInbox,
+  listPaseoDecisionInbox,
   type DecisionInboxSnapshot,
 } from '../decision-inbox.ts'
 
@@ -51,7 +51,12 @@ function renderSnapshot(snapshot: DecisionInboxSnapshot): string {
 
 export async function runDecisionInboxCommand(
   args: readonly string[],
-  deps: { dataDir: string; nowMs: () => number; stdout: (text: string) => void },
+  deps: {
+    dataDir: string
+    nowMs: () => number
+    stdout: (text: string) => void
+    legacyPaseoHome?: string
+  },
 ): Promise<void> {
   let values: ReturnType<typeof parseArgs>['values']
   let positionals: string[]
@@ -78,10 +83,11 @@ export async function runDecisionInboxCommand(
   if (!Number.isInteger(limit) || limit < 1 || limit > DECISION_INBOX_MAX_LIMIT) {
     throw new Error(`decision_inbox_invalid_limit: --limit は1〜${DECISION_INBOX_MAX_LIMIT}です`)
   }
-  const snapshot = await listDecisionInbox(deps.dataDir, {
+  const snapshot = await listPaseoDecisionInbox(deps.dataDir, {
     nowMs: deps.nowMs(),
     cursor: typeof values.cursor === 'string' ? values.cursor : null,
     limit,
+    legacyPaseoHome: deps.legacyPaseoHome,
   })
   deps.stdout(values.json === true ? JSON.stringify(snapshot, null, 2) : renderSnapshot(snapshot))
   if (!snapshot.complete)

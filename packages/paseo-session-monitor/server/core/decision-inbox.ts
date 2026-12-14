@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
 import { isAbsolute } from "node:path";
-import { decisionInboxSnapshotSchema, type DecisionInboxSnapshot } from "../../shared/monitor.ts";
+import {
+  decisionInboxArchiveSnapshotSchema,
+  decisionInboxSnapshotSchema,
+  type DecisionInboxArchiveSnapshot,
+  type DecisionInboxSnapshot,
+} from "../../shared/monitor.ts";
 
 const BRIDGE_PROTOCOL_VERSION = 1;
 const MAX_BRIDGE_REQUEST_BYTES = 32 * 1024;
@@ -95,6 +100,178 @@ export async function readDecisionInboxThroughBridge(
       }
       settled = true;
       resolve(parsed.data);
+    });
+    socket.once("error", () => fail("Araya Bridge に接続できませんでした"));
+    socket.once("close", () => fail("Araya Bridge が応答前に接続を閉じました"));
+  });
+}
+
+export async function readDecisionInboxArchiveThroughBridge(
+  socketPath: string,
+  input: { cursor: string | null; limit: number },
+): Promise<DecisionInboxArchiveSnapshot> {
+  if (
+    !isAbsolute(socketPath) ||
+    Buffer.byteLength(socketPath, "utf8") > MAX_BRIDGE_SOCKET_PATH_BYTES ||
+    !Number.isInteger(input.limit) ||
+    input.limit < 1 ||
+    input.limit > MAX_INBOX_LIMIT ||
+    (input.cursor !== null && Buffer.byteLength(input.cursor, "utf8") > 4 * 1024)
+  ) {
+    throw new Error("判断待ちアーカイブの要求が不正です");
+  }
+
+  const requestId = randomUUID();
+  const frame = `${JSON.stringify({
+    version: BRIDGE_PROTOCOL_VERSION,
+    id: requestId,
+    op: "decision.inbox.archive.list",
+    cursor: input.cursor,
+    limit: input.limit,
+  })}\n`;
+  if (Buffer.byteLength(frame, "utf8") > MAX_BRIDGE_REQUEST_BYTES) {
+    throw new Error("判断待ちアーカイブの要求が Araya Bridge の上限を超えています");
+  }
+
+  return await new Promise<DecisionInboxArchiveSnapshot>((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    const chunks: Buffer[] = [];
+    let responseBytes = 0;
+    let settled = false;
+
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(new Error(message));
+    };
+
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => fail("Araya Bridge の応答がタイムアウトしました"));
+    socket.once("connect", () => socket.write(frame));
+    socket.on("data", (chunk: Buffer) => {
+      responseBytes += chunk.byteLength;
+      if (responseBytes > MAX_BRIDGE_RESPONSE_BYTES) {
+        fail("Araya Bridge の応答が上限を超えています");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    socket.once("end", () => {
+      if (settled) return;
+      let response: unknown;
+      try {
+        response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      } catch {
+        fail("Araya Bridge の応答を読み取れませんでした");
+        return;
+      }
+      if (
+        !isRecord(response) ||
+        response.version !== BRIDGE_PROTOCOL_VERSION ||
+        response.id !== requestId ||
+        typeof response.ok !== "boolean"
+      ) {
+        fail("Araya Bridge の応答形式が不正です");
+        return;
+      }
+      if (!response.ok) {
+        const error = isRecord(response.error) ? response.error : {};
+        const message =
+          typeof error.code === "string" ? error.code : "decision_inbox_archive_unavailable";
+        fail(message.slice(0, 1_000));
+        return;
+      }
+      const parsed = decisionInboxArchiveSnapshotSchema.safeParse(response.result);
+      if (!parsed.success) {
+        fail("Araya Bridge の判断待ちアーカイブが不正です");
+        return;
+      }
+      settled = true;
+      resolve(parsed.data);
+    });
+    socket.once("error", () => fail("Araya Bridge に接続できませんでした"));
+    socket.once("close", () => fail("Araya Bridge が応答前に接続を閉じました"));
+  });
+}
+
+export async function archiveDecisionInboxThroughBridge(
+  socketPath: string,
+  itemId: string,
+): Promise<void> {
+  if (
+    !isAbsolute(socketPath) ||
+    Buffer.byteLength(socketPath, "utf8") > MAX_BRIDGE_SOCKET_PATH_BYTES ||
+    itemId.length < 1 ||
+    Buffer.byteLength(itemId, "utf8") > 512
+  ) {
+    throw new Error("期限切れの判断待ちアーカイブ要求が不正です");
+  }
+
+  const requestId = randomUUID();
+  const frame = `${JSON.stringify({
+    version: BRIDGE_PROTOCOL_VERSION,
+    id: requestId,
+    op: "decision.inbox.archive",
+    itemId,
+  })}\n`;
+  if (Buffer.byteLength(frame, "utf8") > MAX_BRIDGE_REQUEST_BYTES) {
+    throw new Error("期限切れの判断待ちアーカイブ要求が Araya Bridge の上限を超えています");
+  }
+
+  return await new Promise<void>((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    const chunks: Buffer[] = [];
+    let responseBytes = 0;
+    let settled = false;
+
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(new Error(message));
+    };
+
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => fail("Araya Bridge の応答がタイムアウトしました"));
+    socket.once("connect", () => socket.write(frame));
+    socket.on("data", (chunk: Buffer) => {
+      responseBytes += chunk.byteLength;
+      if (responseBytes > MAX_BRIDGE_RESPONSE_BYTES) {
+        fail("Araya Bridge の応答が上限を超えています");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    socket.once("end", () => {
+      if (settled) return;
+      let response: unknown;
+      try {
+        response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      } catch {
+        fail("Araya Bridge の応答を読み取れませんでした");
+        return;
+      }
+      if (
+        !isRecord(response) ||
+        response.version !== BRIDGE_PROTOCOL_VERSION ||
+        response.id !== requestId ||
+        typeof response.ok !== "boolean"
+      ) {
+        fail("Araya Bridge の応答形式が不正です");
+        return;
+      }
+      if (!response.ok) {
+        const error = isRecord(response.error) ? response.error : {};
+        const message =
+          typeof error.code === "string" ? error.code : "decision_inbox_archive_failed";
+        fail(message.slice(0, 1_000));
+        return;
+      }
+      if (!isRecord(response.result) || response.result.archived !== true) {
+        fail("Araya Bridge の判断待ちアーカイブ結果が不正です");
+        return;
+      }
+      settled = true;
+      resolve();
     });
     socket.once("error", () => fail("Araya Bridge に接続できませんでした"));
     socket.once("close", () => fail("Araya Bridge が応答前に接続を閉じました"));

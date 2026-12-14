@@ -15,7 +15,11 @@ import { collectSecretValues, createRedactor } from '../infrastructure/redaction
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
-import { listDecisionInbox } from '../decision-inbox.ts'
+import {
+  archiveDecisionInboxItem,
+  listPaseoDecisionInbox,
+  listPaseoDecisionInboxArchive,
+} from '../decision-inbox.ts'
 import { isFrontendBridgeEnabled, loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
@@ -426,7 +430,10 @@ export function createDiscordPlugin(
             replaceLoopStateJson(dataDir, json, expectedRevision),
         },
         decisionInbox: async ({ cursor, limit }) =>
-          await listDecisionInbox(dataDir, { nowMs: Date.now(), cursor, limit }),
+          await listPaseoDecisionInbox(dataDir, { nowMs: Date.now(), cursor, limit }),
+        decisionInboxArchive: async ({ itemId }) => await archiveDecisionInboxItem(dataDir, itemId),
+        decisionInboxArchiveList: async ({ cursor, limit }) =>
+          await listPaseoDecisionInboxArchive(dataDir, { nowMs: Date.now(), cursor, limit }),
         control: async (input) => {
           const chatHandler = chatHandlerRef.current
 

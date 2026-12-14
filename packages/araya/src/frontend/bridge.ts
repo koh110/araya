@@ -16,7 +16,7 @@ import { LOOP_GOAL_IDENTITY_PATTERN, LOOP_GOAL_KEY_PATTERN } from '../loop/model
 import { prepareGoalDeletion, purgeGoal, setGoalStatus } from '../loop/store.ts'
 import type { LoopGoalDeletionExpectation } from '../loop/store.ts'
 import { DECISION_INBOX_DEFAULT_LIMIT, DECISION_INBOX_MAX_LIMIT } from '../decision-inbox.ts'
-import type { DecisionInboxSnapshot } from '../decision-inbox.ts'
+import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from '../decision-inbox.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
@@ -133,6 +133,14 @@ type BridgeRequest =
     }
   | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
   | { version: 1; id: string; op: 'decision.inbox'; cursor: string | null; limit: number }
+  | {
+      version: 1
+      id: string
+      op: 'decision.inbox.archive.list'
+      cursor: string | null
+      limit: number
+    }
+  | { version: 1; id: string; op: 'decision.inbox.archive'; itemId: string }
   | {
       version: 1
       id: string
@@ -611,6 +619,50 @@ function validateRequest(
     return { ok: true, request: { version: 1, id, op: 'decision.inbox', cursor, limit } }
   }
 
+  if (value.op === 'decision.inbox.archive.list') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    const cursor = value.cursor === undefined ? null : value.cursor
+    const limit = value.limit === undefined ? DECISION_INBOX_DEFAULT_LIMIT : value.limit
+    if (
+      (cursor !== null &&
+        (typeof cursor !== 'string' ||
+          Buffer.byteLength(cursor, 'utf8') > MAX_DECISION_INBOX_CURSOR_BYTES)) ||
+      typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > DECISION_INBOX_MAX_LIMIT
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: { version: 1, id, op: 'decision.inbox.archive.list', cursor, limit },
+    }
+  }
+
+  if (value.op === 'decision.inbox.archive') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'itemId'].includes(key)
+      }) ||
+      typeof value.itemId !== 'string' ||
+      value.itemId.length < 1 ||
+      Buffer.byteLength(value.itemId, 'utf8') > 512
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: { version: 1, id, op: 'decision.inbox.archive', itemId: value.itemId },
+    }
+  }
+
   if (value.op === 'conversation.history') {
     if (
       Object.keys(value).some((key) => {
@@ -950,6 +1002,11 @@ export function createFrontendBridge(deps: {
     cursor: string | null
     limit: number
   }) => Promise<DecisionInboxSnapshot>
+  decisionInboxArchiveList?: (input: {
+    cursor: string | null
+    limit: number
+  }) => Promise<DecisionInboxArchiveSnapshot>
+  decisionInboxArchive?: (input: { itemId: string }) => Promise<void>
   control?: (input: {
     requestId: string
     commandName: 'araya' | 'loop'
@@ -1865,6 +1922,53 @@ export function createFrontendBridge(deps: {
           )
         } catch {
           respondIfConnected(socket, errorResponse(request.id, 'loop_history_unavailable'))
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'decision.inbox.archive') {
+      if (deps.decisionInboxArchive === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_archive_unavailable'))
+        return
+      }
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          await deps.decisionInboxArchive?.({ itemId: request.itemId })
+          respondIfConnected(socket, successResponse(request.id, { archived: true }))
+        } catch {
+          respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_archive_failed'))
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'decision.inbox.archive.list') {
+      if (deps.decisionInboxArchiveList === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_archive_unavailable'))
+        return
+      }
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const snapshot = await deps.decisionInboxArchiveList?.({
+            cursor: request.cursor,
+            limit: request.limit,
+          })
+          if (snapshot === undefined) {
+            respondIfConnected(
+              socket,
+              errorResponse(request.id, 'decision_inbox_archive_unavailable'),
+            )
+            return
+          }
+          respondIfConnected(socket, successResponse(request.id, snapshot))
+        } catch {
+          respondIfConnected(
+            socket,
+            errorResponse(request.id, 'decision_inbox_archive_unavailable'),
+          )
         }
       })()
       return
