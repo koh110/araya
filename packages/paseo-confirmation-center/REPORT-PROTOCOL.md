@@ -15,7 +15,7 @@
 - `id`: 同じ未解決の判断ではrunをまたいでも同じ安定IDを使う。別の判断・対象・選択肢セットへ変化したら新しいIDにする。
 - `title`: 一覧で読める短い判断名。
 - `question`: ユーザーが決めることを一問で表す。
-- `context`: 事実、候補の違い、影響、リスク。URL・Issue/PR・runなどの対象を含める。
+- `context`: 事実、候補の違い、影響、リスク。URL・Issue/PR・runなどの対象を含める。GitHub参照（Issue・PR・run・commit・fileなど）は、読者がそのまま開けるフルURL（例: https://github.com/<owner>/<repo>/pull/<n> 、…/actions/runs/<id> 、…/commit/<sha> ）で必ず書く。番号やkeyだけにはしない。
 - `choices`: 任意。各choiceは `id`, `label`, `reply` を持つ。labelはUIのボタン、replyは選択時に同じagentへ送る明示的な指示文。
 - `allowFreeform`: 自由入力を許すか。通常は `true`。
 

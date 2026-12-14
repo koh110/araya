@@ -1909,15 +1909,14 @@ function DecisionInboxView({
               </Pressable>
             ) : null}
           </View>
-          <Text style={{ color: theme.colors.foreground }}>{item.question}</Text>
+          {/* GitHub参照などのURLをリンクとして開けるよう、判断本文はhostのMarkdown rendererで描画する */}
+          <Markdown>{item.question}</Markdown>
           {item.owner === null ? null : (
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               担当: {item.owner}
             </Text>
           )}
-          {item.context !== "" ? (
-            <ExpandableText theme={theme} text={item.context} lines={4} />
-          ) : null}
+          {item.context !== "" ? <Markdown>{item.context}</Markdown> : null}
           {item.choices.length > 0 ? (
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               選択肢: {item.choices.map((choice) => choice.label).join(" / ")}
@@ -2011,15 +2010,14 @@ function DecisionInboxView({
                 <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
                   {entry.item.title}
                 </Text>
-                <Text style={{ color: theme.colors.foreground }}>{entry.item.question}</Text>
+                {/* 判断本文はhostのMarkdown rendererで描画し、GitHub参照などのURLをリンクとして開けるようにする */}
+                <Markdown>{entry.item.question}</Markdown>
                 {entry.item.owner === null ? null : (
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                     担当: {entry.item.owner}
                   </Text>
                 )}
-                {entry.item.context === "" ? null : (
-                  <ExpandableText theme={theme} text={entry.item.context} lines={4} />
-                )}
+                {entry.item.context === "" ? null : <Markdown>{entry.item.context}</Markdown>}
                 {entry.item.choices.length === 0 ? null : (
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                     選択肢:{" "}
