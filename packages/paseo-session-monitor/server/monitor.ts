@@ -9,7 +9,6 @@ import {
   loopGoalDeleteRetireRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
-  findArayaMainAgentRpc,
   loopStateJsonReadRpc,
   loopStateJsonWriteRpc,
   listSessionsRpc,
@@ -38,6 +37,7 @@ import {
   readDecisionInboxThroughBridge,
   readDecisionInboxArchiveThroughBridge,
 } from "./core/decision-inbox.ts";
+import { registerMainConversationHandlers } from "./core/main-conversation.ts";
 import { loopOverview } from "./core/loop-overview.ts";
 
 export { defaultAgentDbPath, defaultLoopStatePath } from "./config.ts";
@@ -51,11 +51,7 @@ function assertLoopGoalMutationEnabled(): void {
 }
 
 export function registerMonitorHandlers(server: PluginServerContext): void {
-  server.handle(findArayaMainAgentRpc, async (_input, { paseo }) => {
-    const { entries } = await paseo.agents.list();
-    const matching = entries.filter((entry) => entry.agent.provider === "araya-main");
-    return { agentId: matching.length === 1 ? matching[0]!.agent.id : null };
-  });
+  registerMainConversationHandlers(server, defaultFrontendBridgeSocketPath(), defaultAgentDbPath());
 
   server.handle(listSessionsRpc, () => {
     const { sessions, warnings } = listSessions(defaultAgentDbPath(), { now: Date.now() });

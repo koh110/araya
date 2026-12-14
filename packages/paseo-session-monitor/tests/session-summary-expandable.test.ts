@@ -58,3 +58,25 @@ describe("セッションの直近アクション", () => {
     assert.ok(homeScreen.includes("entryId: entry.entryId"));
   });
 });
+
+describe("Main conversation view", () => {
+  it("Araya Main の履歴と送信RPCを plugin page 内から使う", () => {
+    const mainViewStart = source.indexOf("function MainConversationView(");
+    const screen = source.slice(homeScreenStart);
+    assert.notEqual(mainViewStart, -1, "main conversation view exists");
+    assert.ok(source.includes('id: "main", label: "Main"'));
+    assert.ok(screen.includes("useRpc(mainConversationHistoryRpc)"));
+    assert.ok(screen.includes("useRpc(mainConversationSubmitRpc)"));
+    assert.ok(screen.includes("onSend={sendMainMessage}"));
+    assert.ok(screen.includes('activeView === "main"'));
+    assert.ok(!screen.includes("navigation?.openAgent"), "no separate Paseo agent is opened");
+    assert.ok(
+      source.includes("defaultValue={field.value}"),
+      "composer does not control the web input value",
+    );
+    assert.ok(
+      source.includes("pendingRequest.current.requestId"),
+      "retries reuse the same request ID",
+    );
+  });
+});

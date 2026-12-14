@@ -25,6 +25,8 @@ test("session monitor registers its read and Goal lifecycle RPCs", () => {
   registerMonitorHandlers(server);
 
   assert.ok(names.includes("session-monitor.tail-entry-text"));
+  assert.ok(names.includes("session-monitor.main-conversation-history"));
+  assert.ok(names.includes("session-monitor.main-conversation-submit"));
   assert.ok(names.includes("session-monitor.update-loop-goal"));
   assert.ok(names.includes("session-monitor.prepare-loop-goal-deletion"));
   assert.ok(names.includes("session-monitor.retire-loop-goal"));
@@ -113,7 +115,10 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
       const handler = handlers.get(name);
       assert.ok(handler);
       await assert.rejects(
-        () => Promise.resolve(handler(name.endsWith("prepare-loop-goal-deletion") ? { key: "goal" } : expectation)),
+        () =>
+          Promise.resolve(
+            handler(name.endsWith("prepare-loop-goal-deletion") ? { key: "goal" } : expectation),
+          ),
         /Goal の編集・削除を無効/u,
       );
     }
