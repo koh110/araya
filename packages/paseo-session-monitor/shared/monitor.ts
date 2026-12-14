@@ -134,6 +134,12 @@ export const listSessionsRpc = defineRpc({
   }),
 });
 
+export const findArayaMainAgentRpc = defineRpc({
+  name: "session-monitor.find-araya-main-agent",
+  input: z.object({}),
+  output: z.object({ agentId: z.string().nullable() }),
+});
+
 export const tailSessionRpc = defineRpc({
   name: "session-monitor.tail-session",
   input: z.object({
