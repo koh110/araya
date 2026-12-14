@@ -13,8 +13,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0"
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.20.2",
