@@ -199,6 +199,28 @@ export const decisionInboxRpc = defineRpc({
   output: z.object({ snapshot: decisionInboxSnapshotSchema }),
 });
 
+const MAX_LOOP_STATE_JSON_RPC_CHARS = 5 * 1024 * 1024;
+const loopStateJsonRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+
+export const loopStateJsonReadRpc = defineRpc({
+  name: "session-monitor.read-loop-state-json",
+  input: z.object({}),
+  output: z.object({
+    json: z.string().max(MAX_LOOP_STATE_JSON_RPC_CHARS),
+    revision: loopStateJsonRevisionSchema,
+  }),
+});
+
+export const loopStateJsonWriteRpc = defineRpc({
+  name: "session-monitor.write-loop-state-json",
+  input: z.object({
+    json: z.string().max(MAX_LOOP_STATE_JSON_RPC_CHARS),
+    expectedRevision: loopStateJsonRevisionSchema,
+  }),
+  output: z.object({ revision: loopStateJsonRevisionSchema }),
+});
+export type LoopStateJsonSnapshot = z.infer<(typeof loopStateJsonReadRpc)["output"]>;
+
 const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64;
 
 const loopGoalUpdateInputSchema = z.object({

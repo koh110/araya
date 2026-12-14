@@ -28,7 +28,12 @@ import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands 
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
 import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
-import { readLoopState } from '../loop/store.ts'
+import {
+  loopStateFilePath,
+  readLoopState,
+  readLoopStateJson,
+  replaceLoopStateJson,
+} from '../loop/store.ts'
 import {
   createDiscordGateway,
   type DiscordGateway,
@@ -414,6 +419,12 @@ export function createDiscordPlugin(
         dataDir,
         session: chatSession,
         loopHistory: async () => (await readLoopState(dataDir)).runs,
+        loopStateJson: {
+          statePath: loopStateFilePath(dataDir),
+          read: () => readLoopStateJson(dataDir),
+          write: ({ json, expectedRevision }) =>
+            replaceLoopStateJson(dataDir, json, expectedRevision),
+        },
         decisionInbox: async ({ cursor, limit }) =>
           await listDecisionInbox(dataDir, { nowMs: Date.now(), cursor, limit }),
         control: async (input) => {

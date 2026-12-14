@@ -17,6 +17,7 @@ import type { DecisionInboxSnapshot } from '../decision-inbox.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
+const MAX_LOOP_STATE_JSON_FRAME_BYTES = 5 * 1024 * 1024 * 6 + 16 * 1024
 export const FRONTEND_BRIDGE_MAX_CHILD_ACTIVITIES = 64
 export const FRONTEND_BRIDGE_MAX_CONTENT_BYTES = 6 * 1024
 const MAX_LOOP_GOAL_UPDATE_OPTION_BYTES = 16 * 1024
@@ -100,6 +101,15 @@ type BridgeRequest =
       subcommandGroup: string | null
       subcommand: string
       options: Record<string, string | number | boolean>
+    }
+  | { version: 1; id: string; op: 'loop.state-json.read'; statePath: string }
+  | {
+      version: 1
+      id: string
+      op: 'loop.state-json.write'
+      statePath: string
+      json: string
+      expectedRevision: string
     }
   | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
   | { version: 1; id: string; op: 'decision.inbox'; cursor: string | null; limit: number }
@@ -434,6 +444,51 @@ function validateRequest(
     }
   }
 
+  if (value.op === 'loop.state-json.read') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'statePath'].includes(key)
+      }) ||
+      typeof value.statePath !== 'string' ||
+      !path.isAbsolute(value.statePath) ||
+      Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: { version: 1, id, op: 'loop.state-json.read', statePath: value.statePath },
+    }
+  }
+
+  if (value.op === 'loop.state-json.write') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'statePath', 'json', 'expectedRevision'].includes(key)
+      }) ||
+      typeof value.statePath !== 'string' ||
+      !path.isAbsolute(value.statePath) ||
+      Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024 ||
+      typeof value.json !== 'string' ||
+      Buffer.byteLength(value.json, 'utf8') > 5 * 1024 * 1024 ||
+      typeof value.expectedRevision !== 'string' ||
+      !/^[0-9a-f]{64}$/u.test(value.expectedRevision)
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: 'loop.state-json.write',
+        statePath: value.statePath,
+        json: value.json,
+        expectedRevision: value.expectedRevision,
+      },
+    }
+  }
+
   if (value.op === 'loop.history') {
     if (
       Object.keys(value).some((key) => {
@@ -687,6 +742,17 @@ async function lstatOrMissing(socketPath: string) {
   }
 }
 
+function unrefTimer(timeout: unknown) {
+  if (
+    typeof timeout === 'object' &&
+    timeout !== null &&
+    'unref' in timeout &&
+    typeof timeout.unref === 'function'
+  ) {
+    timeout.unref()
+  }
+}
+
 async function probeSocket(socketPath: string): Promise<'active' | 'stale' | 'missing'> {
   return await new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)
@@ -694,7 +760,7 @@ async function probeSocket(socketPath: string): Promise<'active' | 'stale' | 'mi
       socket.destroy()
       reject(bridgeError('frontend_bridge_socket_probe_timeout'))
     }, SOCKET_PROBE_TIMEOUT_MS)
-    timeout.unref?.()
+    unrefTimer(timeout)
 
     socket.once('connect', () => {
       clearTimeout(timeout)
@@ -800,6 +866,14 @@ export function createFrontendBridge(deps: {
   dataDir: string
   session: FrontendBridgeSession
   loopHistory?: () => Promise<readonly LoopRun[]>
+  loopStateJson?: {
+    statePath: string
+    read(): Promise<{ json: string; revision: string }>
+    write(input: {
+      json: string
+      expectedRevision: string
+    }): Promise<{ json: string; revision: string }>
+  }
   decisionInbox?: (input: {
     cursor: string | null
     limit: number
@@ -1464,7 +1538,7 @@ export function createFrontendBridge(deps: {
   }
 
   function sendFrame(socket: Socket, frame: Buffer) {
-    if (frame.byteLength > FRONTEND_BRIDGE_MAX_REQUEST_BYTES) {
+    if (frame.byteLength > MAX_LOOP_STATE_JSON_FRAME_BYTES) {
       respond(socket, errorResponse(null, 'frame_too_large'))
       return
     }
@@ -1494,6 +1568,15 @@ export function createFrontendBridge(deps: {
 
     if (!validated.ok) {
       respond(socket, validated.response)
+      return
+    }
+
+    if (
+      frame.byteLength > FRONTEND_BRIDGE_MAX_REQUEST_BYTES &&
+      validated.request.op !== 'loop.state-json.read' &&
+      validated.request.op !== 'loop.state-json.write'
+    ) {
+      respond(socket, errorResponse(validated.request.id, 'frame_too_large'))
       return
     }
 
@@ -1596,6 +1679,44 @@ export function createFrontendBridge(deps: {
               message,
             ),
           )
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'loop.state-json.read' || request.op === 'loop.state-json.write') {
+      const loopStateJson = deps.loopStateJson
+      if (loopStateJson === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'loop_state_json_unavailable'))
+        return
+      }
+      if (path.resolve(request.statePath) !== path.resolve(loopStateJson.statePath)) {
+        respondIfConnected(
+          socket,
+          errorResponse(
+            request.id,
+            'loop_state_path_mismatch',
+            '表示中の Loop state と Bridge の更新対象が一致しません',
+          ),
+        )
+        return
+      }
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          if (request.op === 'loop.state-json.read') {
+            const snapshot = await loopStateJson.read()
+            respondIfConnected(socket, successResponse(request.id, snapshot))
+            return
+          }
+          const snapshot = await loopStateJson.write({
+            json: request.json,
+            expectedRevision: request.expectedRevision,
+          })
+          respondIfConnected(socket, successResponse(request.id, { revision: snapshot.revision }))
+        } catch (error) {
+          const message = error instanceof Error ? error.message : undefined
+          respondIfConnected(socket, errorResponse(request.id, 'loop_state_json_failed', message))
         }
       })()
       return
@@ -1714,13 +1835,26 @@ export function createFrontendBridge(deps: {
         return
       }
 
-      if (frame.byteLength + chunk.byteLength > FRONTEND_BRIDGE_MAX_REQUEST_BYTES) {
+      const candidate = Buffer.concat([frame, chunk])
+      if (
+        candidate.byteLength > FRONTEND_BRIDGE_MAX_REQUEST_BYTES &&
+        !candidate
+          .toString('utf8', 0, Math.min(candidate.byteLength, 1024))
+          .trimStart()
+          .startsWith('{')
+      ) {
         handled = true
         respond(socket, errorResponse(null, 'frame_too_large'))
         return
       }
 
-      frame = Buffer.concat([frame, chunk])
+      if (candidate.byteLength > MAX_LOOP_STATE_JSON_FRAME_BYTES) {
+        handled = true
+        respond(socket, errorResponse(null, 'frame_too_large'))
+        return
+      }
+
+      frame = candidate
 
       if (frame.includes(0x0a)) {
         handled = true

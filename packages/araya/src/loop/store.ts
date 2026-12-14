@@ -5,7 +5,7 @@
 // read-modify-write を直列化する。壊れた JSON は復旧せず誤り（人間が直す）。
 
 import { createRequire } from 'node:module'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -152,6 +152,62 @@ export async function readLoopState(dataDir: string): Promise<LoopState> {
   }
 
   return migrateStateValue(value, filePath)
+}
+
+export const MAX_LOOP_STATE_JSON_BYTES = 5 * 1024 * 1024
+
+export type LoopStateJsonSnapshot = { json: string; revision: string }
+
+function serializeLoopStateJson(state: LoopState): string {
+  return `${JSON.stringify(state, null, 2)}\n`
+}
+
+function loopStateJsonRevision(json: string): string {
+  return createHash('sha256').update(json, 'utf8').digest('hex')
+}
+
+export async function readLoopStateJson(dataDir: string): Promise<LoopStateJsonSnapshot> {
+  const json = serializeLoopStateJson(await readLoopState(dataDir))
+  if (Buffer.byteLength(json, 'utf8') > MAX_LOOP_STATE_JSON_BYTES) {
+    throw loopError('loop_state_invalid', 'Loop state JSON が5 MiBを超えています')
+  }
+  return { json, revision: loopStateJsonRevision(json) }
+}
+
+export async function replaceLoopStateJson(
+  dataDir: string,
+  json: string,
+  expectedRevision: string,
+): Promise<LoopStateJsonSnapshot> {
+  if (Buffer.byteLength(json, 'utf8') > MAX_LOOP_STATE_JSON_BYTES) {
+    throw loopError('loop_state_invalid', 'Loop state JSON は5 MiB以内にしてください')
+  }
+  let replacement: unknown
+  try {
+    replacement = JSON.parse(json) as unknown
+  } catch {
+    throw loopError('loop_state_invalid', '有効なJSONではありません。保存せず修正してください')
+  }
+  if (!isLoopStateShape(replacement)) {
+    throw loopError('loop_state_invalid', 'Loop state JSON の形式が不正です')
+  }
+
+  return updateLoopState(dataDir, (state) => {
+    const currentJson = serializeLoopStateJson(state)
+    if (loopStateJsonRevision(currentJson) !== expectedRevision) {
+      throw loopError(
+        'loop_state_conflict',
+        'Loop state が他の操作で更新されています。最新JSONを読み直してください',
+      )
+    }
+    const mutableState = state as unknown as Record<string, unknown>
+    for (const key of Object.keys(mutableState)) {
+      delete mutableState[key]
+    }
+    Object.assign(mutableState, replacement)
+    const savedJson = serializeLoopStateJson(state)
+    return { json: savedJson, revision: loopStateJsonRevision(savedJson) }
+  })
 }
 
 // 読み上げた state を現行 version 8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される。

@@ -4,6 +4,8 @@ import {
   decisionInboxRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
+  loopStateJsonReadRpc,
+  loopStateJsonWriteRpc,
   listSessionsRpc,
   tailEntryTextRpc,
   tailSessionRpc,
@@ -16,6 +18,10 @@ import {
   loopGoalEditingEnabled,
 } from "./config.ts";
 import { updateLoopGoalThroughBridge } from "./core/loop-control.ts";
+import {
+  readLoopStateJsonThroughBridge,
+  writeLoopStateJsonThroughBridge,
+} from "./core/loop-state-json.ts";
 import { readDecisionInboxThroughBridge } from "./core/decision-inbox.ts";
 import { loopOverview } from "./core/loop-overview.ts";
 
@@ -39,6 +45,18 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
   server.handle(loopOverviewRpc, () => {
     const overview = loopOverview(defaultLoopStatePath(), Date.now(), loopGoalEditingEnabled());
     return { overview };
+  });
+  server.handle(loopStateJsonReadRpc, () =>
+    readLoopStateJsonThroughBridge(defaultFrontendBridgeSocketPath(), defaultLoopStatePath()),
+  );
+  server.handle(loopStateJsonWriteRpc, async (input) => {
+    const snapshot = await writeLoopStateJsonThroughBridge(
+      defaultFrontendBridgeSocketPath(),
+      defaultLoopStatePath(),
+      input.json,
+      input.expectedRevision,
+    );
+    return { revision: snapshot.revision };
   });
   server.handle(decisionInboxRpc, async (input) => {
     const snapshot = await readDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), {
