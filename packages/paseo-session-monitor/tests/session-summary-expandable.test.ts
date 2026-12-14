@@ -60,13 +60,29 @@ describe("セッションの直近アクション", () => {
 });
 
 describe("Main conversation view", () => {
+  it("会話本文を全文取得してPaseoのMarkdown rendererで表示する", () => {
+    const mainViewStart = source.indexOf("function MainConversationView(");
+    const mainViewEnd = source.indexOf("export function ArayaHomeScreen(", mainViewStart);
+    const mainView = source.slice(mainViewStart, mainViewEnd);
+    const screen = source.slice(homeScreenStart);
+
+    assert.ok(mainView.includes("<Markdown>{entry.fullText}</Markdown>"));
+    assert.ok(mainView.includes("<Markdown>{entry.summary}</Markdown>"));
+    assert.ok(!mainView.includes("<ExpandableText"), "main chat text is not collapsed");
+    assert.ok(mainView.includes("全文を読み込み中…"));
+    assert.ok(screen.includes("useQueries({"));
+    assert.ok(screen.includes('"main-conversation-entry-text"'));
+    assert.ok(screen.includes("staleTime: Infinity"));
+  });
+
   it("初回表示で履歴を読み終えたら最新発言までスクロールする", () => {
     const mainViewStart = source.indexOf("function MainConversationView(");
     const mainViewEnd = source.indexOf("export function ArayaHomeScreen(", mainViewStart);
     const mainView = source.slice(mainViewStart, mainViewEnd);
 
     assert.ok(mainView.includes("onContentSizeChange={scrollToLatest}"));
-    assert.ok(mainView.includes("entries.length === 0 || didScrollToLatest.current"));
+    assert.ok(mainView.includes("entries.length === 0 || isFetchingOlder"));
+    assert.ok(mainView.includes("didScrollToLatest.current && !isAtLatest.current"));
     assert.ok(mainView.includes("scrollView.scrollToEnd({ animated: false })"));
   });
 

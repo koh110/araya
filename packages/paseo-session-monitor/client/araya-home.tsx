@@ -1,7 +1,13 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -2352,12 +2358,17 @@ function MainConversationView({
   hasMore,
   isFetchingOlder,
   onLoadOlder,
-  onLoadEntryText,
   onSend,
   isSending,
 }: {
   theme: PluginScreenProps["theme"];
-  entries: TailEntry[];
+  entries: Array<
+    TailEntry & {
+      fullText: string | null;
+      isFullTextLoading: boolean;
+      hasFullTextError: boolean;
+    }
+  >;
   identity: { conversationId: number; instanceId: string } | null;
   warnings: string[];
   isLoading: boolean;
@@ -2365,15 +2376,18 @@ function MainConversationView({
   hasMore: boolean;
   isFetchingOlder: boolean;
   onLoadOlder(): void;
-  onLoadEntryText(entry: TailEntry): Promise<string | null>;
   onSend(content: string, requestId: string): Promise<void>;
   isSending: boolean;
 }) {
   const scrollViewRef = useRef<ScrollViewInstance | null>(null);
   const didScrollToLatest = useRef(false);
+  const isAtLatest = useRef(false);
 
   function scrollToLatest(): void {
-    if (entries.length === 0 || didScrollToLatest.current) {
+    if (entries.length === 0 || isFetchingOlder) {
+      return;
+    }
+    if (didScrollToLatest.current && !isAtLatest.current) {
       return;
     }
     const scrollView = scrollViewRef.current;
@@ -2382,6 +2396,7 @@ function MainConversationView({
     }
     scrollView.scrollToEnd({ animated: false });
     didScrollToLatest.current = true;
+    isAtLatest.current = true;
   }
 
   return (
@@ -2412,6 +2427,12 @@ function MainConversationView({
         ref={scrollViewRef}
         style={{ flex: 1, minHeight: 120 }}
         contentContainerStyle={{ gap: 10, paddingBottom: 8 }}
+        onScroll={({ nativeEvent }) => {
+          const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+          isAtLatest.current =
+            contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
+        }}
+        scrollEventThrottle={100}
         onContentSizeChange={scrollToLatest}
       >
         {hasMore ? (
@@ -2441,13 +2462,22 @@ function MainConversationView({
               {entry.kind} · {formatClock(entry.timestamp)}
               {entry.toolName === null ? "" : ` · ${entry.toolName}`}
             </Text>
-            <ExpandableText
-              theme={theme}
-              text={entry.summary}
-              lines={5}
-              loadFullText={() => onLoadEntryText(entry)}
-              color={entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground}
-            />
+            {entry.fullText !== null ? (
+              <Markdown>{entry.fullText}</Markdown>
+            ) : entry.isFullTextLoading ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                全文を読み込み中…
+              </Text>
+            ) : (
+              <View style={{ gap: 4 }}>
+                {entry.hasFullTextError ? (
+                  <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+                    全文を取得できませんでした。要約を表示します。
+                  </Text>
+                ) : null}
+                <Markdown>{entry.summary}</Markdown>
+              </View>
+            )}
           </View>
         ))}
         {!isLoading && entries.length === 0 && !isError ? (
@@ -2550,6 +2580,39 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const mainHistoryPages = mainHistoryQuery.data?.pages ?? [];
   const mainConversationEntries = [...mainHistoryPages].reverse().flatMap((page) => page.entries);
   const mainConversationIdentity = mainHistoryPages[0] ?? null;
+  const mainConversationTextQueries = useQueries({
+    queries: mainConversationEntries.map((entry) => ({
+      queryKey: [
+        "session-monitor",
+        "main-conversation-entry-text",
+        mainConversationIdentity?.instanceId,
+        entry.conversationId,
+        entry.entryId,
+      ],
+      queryFn: async () => {
+        const result = await getTailEntryText({
+          conversationId: entry.conversationId,
+          entryId: entry.entryId,
+        });
+        if (result.text === null) {
+          throw new Error(result.warnings.join(" ") || "全文を取得できませんでした");
+        }
+        return result.text;
+      },
+      enabled: activeView === "main" && mainConversationIdentity !== null,
+      staleTime: Infinity,
+      retry: false,
+    })),
+  });
+  const mainConversationEntriesWithText = mainConversationEntries.map((entry, index) => {
+    const query = mainConversationTextQueries[index];
+    return {
+      ...entry,
+      fullText: query?.data ?? null,
+      isFullTextLoading: query?.isPending ?? false,
+      hasFullTextError: query?.isError ?? false,
+    };
+  });
 
   function selectSession(session: SessionSummary): void {
     setSelectedConversationId(session.conversationId);
@@ -2599,7 +2662,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       {activeView === "main" ? (
         <MainConversationView
           theme={theme}
-          entries={mainConversationEntries}
+          entries={mainConversationEntriesWithText}
           identity={mainConversationIdentity}
           warnings={mainHistoryPages.flatMap((page) => page.warnings)}
           isLoading={mainHistoryQuery.isLoading}
@@ -2607,7 +2670,6 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           hasMore={mainHistoryQuery.hasNextPage}
           isFetchingOlder={mainHistoryQuery.isFetchingNextPage}
           onLoadOlder={() => void mainHistoryQuery.fetchNextPage()}
-          onLoadEntryText={loadEntryText}
           onSend={sendMainMessage}
           isSending={mainSubmitMutation.isPending}
         />
