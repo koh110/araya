@@ -984,22 +984,46 @@ function LoopView({
                     paddingTop: 6,
                   }}
                 >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Goal ${goal.key} の詳細を表示`}
-                    onPress={() => {
-                      updateGoalMutation.reset();
-                      setEditingGoal(false);
-                      setSelectedDetail({ kind: "goal", item: goal });
-                    }}
-                  >
-                    <Text
-                      style={{ color: theme.colors.foreground, fontSize: 12 }}
-                      numberOfLines={1}
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Goal ${goal.key} の詳細を表示`}
+                      onPress={() => {
+                        updateGoalMutation.reset();
+                        setEditingGoal(false);
+                        setSelectedDetail({ kind: "goal", item: goal });
+                      }}
+                      style={{ flex: 1 }}
                     >
-                      [{goal.status}] {goal.key}
-                    </Text>
-                  </Pressable>
+                      <Text
+                        style={{ color: theme.colors.foreground, fontSize: 12 }}
+                        numberOfLines={1}
+                      >
+                        [{goal.status}] {goal.key}
+                      </Text>
+                    </Pressable>
+                    {overview.goalEditingEnabled ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Goal ${goal.key} を編集`}
+                        accessibilityHint="このGoalの編集ダイアログを開きます"
+                        onPress={() => {
+                          updateGoalMutation.reset();
+                          setSelectedDetail({ kind: "goal", item: goal });
+                          setEditingGoal(true);
+                        }}
+                        style={{
+                          borderColor: theme.colors.border,
+                          borderWidth: 1,
+                          borderRadius: 7,
+                          paddingVertical: 5,
+                          paddingHorizontal: 9,
+                        }}
+                      >
+                        <Text style={{ color: theme.colors.accent, fontSize: 12 }}>編集</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
                   <ExpandableText theme={theme} text={goal.objective} lines={3} />
                 </View>
               );
@@ -1151,7 +1175,9 @@ function LoopView({
             : selectedDetail.kind === "state-json"
               ? "Loop state.json"
               : selectedDetail.kind === "goal"
-                ? `Goal ${selectedDetail.item.key}`
+                ? editingGoal
+                  ? `Goal ${selectedDetail.item.key} を編集`
+                  : `Goal ${selectedDetail.item.key}`
                 : selectedDetail.kind === "proposal"
                   ? "Proposal 詳細"
                   : "Inject 要求の詳細"
