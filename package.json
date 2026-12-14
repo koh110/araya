@@ -62,15 +62,15 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.0",
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
-    "@earendil-works/pi-schema": "1.7.0",
+    "@agentclientprotocol/sdk": "2.12.1",
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
     "discord.js": "^14.28.1",
     "proper-lockfile": "4.1.2",
-    "react-hook-form": "7.92.0"
+    "react-hook-form": "7.93.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
