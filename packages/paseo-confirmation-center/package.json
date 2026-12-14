@@ -33,7 +33,7 @@
   },
   "dependencies": {
     "proper-lockfile": "^4.1.2",
-    "react-hook-form": "7.92.0"
+    "react-hook-form": "7.93.0"
   },
   "overrides": {
     "zod": "$zod"
