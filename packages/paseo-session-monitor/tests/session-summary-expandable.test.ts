@@ -60,6 +60,16 @@ describe("セッションの直近アクション", () => {
 });
 
 describe("Main conversation view", () => {
+  it("初回表示で履歴を読み終えたら最新発言までスクロールする", () => {
+    const mainViewStart = source.indexOf("function MainConversationView(");
+    const mainViewEnd = source.indexOf("export function ArayaHomeScreen(", mainViewStart);
+    const mainView = source.slice(mainViewStart, mainViewEnd);
+
+    assert.ok(mainView.includes("onContentSizeChange={scrollToLatest}"));
+    assert.ok(mainView.includes("entries.length === 0 || didScrollToLatest.current"));
+    assert.ok(mainView.includes("scrollView.scrollToEnd({ animated: false })"));
+  });
+
   it("Araya Main の履歴と送信RPCを plugin page 内から使う", () => {
     const mainViewStart = source.indexOf("function MainConversationView(");
     const screen = source.slice(homeScreenStart);

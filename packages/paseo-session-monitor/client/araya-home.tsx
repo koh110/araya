@@ -5,6 +5,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { Controller, useForm } from "react-hook-form";
 import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import type { ScrollViewInstance } from "react-native";
 import type {
   LoopGoalSummary,
   LoopInjectSummary,
@@ -2368,6 +2369,21 @@ function MainConversationView({
   onSend(content: string, requestId: string): Promise<void>;
   isSending: boolean;
 }) {
+  const scrollViewRef = useRef<ScrollViewInstance | null>(null);
+  const didScrollToLatest = useRef(false);
+
+  function scrollToLatest(): void {
+    if (entries.length === 0 || didScrollToLatest.current) {
+      return;
+    }
+    const scrollView = scrollViewRef.current;
+    if (scrollView === null) {
+      return;
+    }
+    scrollView.scrollToEnd({ animated: false });
+    didScrollToLatest.current = true;
+  }
+
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 10 }}>
       <View style={{ gap: 3 }}>
@@ -2393,8 +2409,10 @@ function MainConversationView({
         </Text>
       ))}
       <ScrollView
+        ref={scrollViewRef}
         style={{ flex: 1, minHeight: 120 }}
         contentContainerStyle={{ gap: 10, paddingBottom: 8 }}
+        onContentSizeChange={scrollToLatest}
       >
         {hasMore ? (
           <Pressable accessibilityRole="button" onPress={onLoadOlder} disabled={isFetchingOlder}>
