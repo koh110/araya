@@ -44,6 +44,7 @@ import {
   type LoopGoalUpdatePatch,
   type LoopGoalPurge,
 } from '../loop/store.ts'
+import { renderProposalContext } from '../loop/proposal-context.ts'
 
 // proposal history が 1 画面に出す closed 件数（表示の bound。state の保持 bound は loop/model.ts の MAX_PROPOSALS_KEPT = 50）
 const PROPOSAL_HISTORY_SHOWN = 5
@@ -757,7 +758,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
           ...(closed.length > 0
             ? ['閉案件の履歴を見るには: araya loop proposal history / Discord は /loop proposal history']
             : []),
-        ].join('\n')
+        ].join('\n'),
       )
 
       return
@@ -787,7 +788,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
           ...closed.slice(0, PROPOSAL_HISTORY_SHOWN).flatMap((proposal) => {
             return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: false })]
           }),
-        ].join('\n'),
+        ].join('\n')
       )
 
       return
@@ -799,7 +800,15 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
       }
 
       const proposal = await resolveProposal(dataDir, key)
-      deps.stdout(`proposal ${proposal.key} を resolved にしました（[${proposal.decision}]）`)
+      deps.stdout(
+        [
+          `proposal ${proposal.key} を resolved にしました（[${proposal.decision}]）`,
+          `REASON: ${proposal.reason}`,
+          proposal.context === undefined
+            ? '判断文脈: 保存されていません（旧 proposal）'
+            : renderProposalContext(proposal.context),
+        ].join('\n'),
+      )
 
       return
     }

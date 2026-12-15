@@ -131,6 +131,12 @@ export const DEFAULT_MAX_PROPOSAL_REMINDERS = 3
 export const MAX_OPEN_PROPOSALS = 10
 export const MAX_PROPOSALS_KEPT = 50
 export const MAX_PROPOSAL_EVIDENCE_KEYS = 10
+export const MAX_PROPOSAL_CONTEXT_QUESTIONS = 6
+export const MAX_PROPOSAL_CONTEXT_ITEMS = 8
+export const MAX_PROPOSAL_CONTEXT_CHOICES = 3
+export const MAX_PROPOSAL_CONTEXT_TEXT_CHARS = 500
+export const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
+export const MAX_PROPOSAL_CONTEXT_CHARS = 16_000
 export const DIGEST_HOUR_UTC_MIN = 0
 export const DIGEST_HOUR_UTC_MAX = 23
 export const DEFAULT_DIGEST_HOUR_UTC = 21
@@ -214,6 +220,52 @@ export type LoopProposalStatus = (typeof LOOP_PROPOSAL_STATUSES)[number]
 export type LoopInjectStatus = (typeof LOOP_INJECT_STATUSES)[number]
 export type LoopInjectAuthorizer = (typeof LOOP_INJECT_AUTHORIZERS)[number]
 
+export type LoopProposalChoice = {
+  id: 'a' | 'b' | 'c'
+  meaning: string
+}
+
+export type LoopProposalRecommendation = {
+  choiceId: LoopProposalChoice['id']
+  reason: string
+}
+
+export type LoopProposalQuestionInput = {
+  question: string
+  items: Array<{ label: string; url: string; currentState: string }>
+  choices: LoopProposalChoice[]
+  ask: string
+  recommendation: LoopProposalRecommendation | null
+}
+
+export type LoopProposalContextInput = {
+  questions: LoopProposalQuestionInput[]
+}
+
+export type LoopProposalReferenceStatus = 'active' | 'stale' | 'resolved'
+
+export type LoopProposalReference = {
+  label: string
+  url: string
+  observedState: string
+  currentState: string
+  baselineKey: string | null
+  checkedAt: string | null
+  status: LoopProposalReferenceStatus
+}
+
+export type LoopProposalQuestion = Omit<LoopProposalQuestionInput, 'items'> & {
+  items: LoopProposalReference[]
+  status: LoopProposalReferenceStatus
+  statusReason: string | null
+}
+
+export type LoopProposalContext = {
+  observedAt: string
+  checkedAt: string
+  questions: LoopProposalQuestion[]
+}
+
 // 人間（または mode=active + autoDispatch）が承認した「main Discord 会話へ流す案件」。
 // ここに tool は無い。実行するのは main 会話だけで、loop 判断 run は tool を持たないままにする（Issue #31 の 1A）
 export type LoopInjectRequest = {
@@ -257,6 +309,8 @@ export type LoopProposal = {
   status: LoopProposalStatus
   // 根拠になった occurrence key（#22 の evidence 参照の public ID）
   evidenceOccurrenceKeys: string[]
+  // 人間が外部調査なしで判断するための、対象・選択肢・状態確認記録。旧 state では undefined
+  context?: LoopProposalContext
 }
 
 export type LoopSettings = {
@@ -580,6 +634,95 @@ function isStringArray(value: unknown, limit: number, maxChars: number) {
     value.every((entry) => {
       return typeof entry === 'string' && entry.trim() !== '' && entry.length <= maxChars
     })
+  )
+}
+
+function isBoundedText(value: unknown, maxChars: number) {
+  return typeof value === 'string' && value.trim() !== '' && value.length <= maxChars
+}
+
+function isProposalReferenceUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > MAX_PROPOSAL_CONTEXT_URL_CHARS) {
+    return false
+  }
+
+  try {
+    const url = new URL(value)
+    return (
+      url.protocol === 'https:' &&
+      url.hostname !== '' &&
+      url.username === '' &&
+      url.password === '' &&
+      url.hostname !== 'localhost' &&
+      !url.hostname.endsWith('.localhost') &&
+      !url.hostname.endsWith('.local')
+    )
+  } catch {
+    return false
+  }
+}
+
+function isProposalQuestionInput(value: unknown): value is LoopProposalQuestionInput {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ['question', 'items', 'choices', 'ask', 'recommendation']) ||
+    !isBoundedText(value.question, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) ||
+    !Array.isArray(value.items) ||
+    value.items.length === 0 ||
+    value.items.length > MAX_PROPOSAL_CONTEXT_ITEMS ||
+    !Array.isArray(value.choices) ||
+    value.choices.length < 2 ||
+    value.choices.length > MAX_PROPOSAL_CONTEXT_CHOICES ||
+    !isBoundedText(value.ask, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+  ) {
+    return false
+  }
+
+  const itemsValid = value.items.every((item) => {
+    return (
+      isRecord(item) &&
+      hasOnlyKeys(item, ['label', 'url', 'currentState']) &&
+      isBoundedText(item.label, 120) &&
+      isProposalReferenceUrl(item.url) &&
+      isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+    )
+  })
+  const choicesValid = value.choices.every((choice) => {
+    return (
+      isRecord(choice) &&
+      hasOnlyKeys(choice, ['id', 'meaning']) &&
+      (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
+      isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+    )
+  })
+  const choiceIds = value.choices.map((choice) => {
+    return isRecord(choice) ? choice.id : undefined
+  })
+
+  if (!itemsValid || !choicesValid || new Set(choiceIds).size !== choiceIds.length) {
+    return false
+  }
+
+  if (value.recommendation === null) {
+    return true
+  }
+
+  return (
+    isRecord(value.recommendation) &&
+    hasOnlyKeys(value.recommendation, ['choiceId', 'reason']) &&
+    choiceIds.includes(value.recommendation.choiceId) &&
+    isBoundedText(value.recommendation.reason, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+  )
+}
+
+function isProposalContextInput(value: unknown): value is LoopProposalContextInput {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, ['questions']) &&
+    Array.isArray(value.questions) &&
+    value.questions.length > 0 &&
+    value.questions.length <= MAX_PROPOSAL_CONTEXT_QUESTIONS &&
+    value.questions.every(isProposalQuestionInput)
   )
 }
 
@@ -1234,6 +1377,82 @@ function isConversationReads(value: unknown): value is LoopConversationReads {
   )
 }
 
+function isProposalContextShape(value: unknown): value is LoopProposalContext {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ['observedAt', 'checkedAt', 'questions']) ||
+    !isCanonicalIsoUtc(value.observedAt) ||
+    !isCanonicalIsoUtc(value.checkedAt) ||
+    !Array.isArray(value.questions) ||
+    value.questions.length === 0 ||
+    value.questions.length > MAX_PROPOSAL_CONTEXT_QUESTIONS
+  ) {
+    return false
+  }
+
+  return value.questions.every((question) => {
+    if (
+      !isRecord(question) ||
+      !hasOnlyKeys(question, [
+        'question',
+        'items',
+        'choices',
+        'ask',
+        'recommendation',
+        'status',
+        'statusReason',
+      ]) ||
+      !Array.isArray(question.items) ||
+      !Object.prototype.hasOwnProperty.call(question, 'recommendation') ||
+      !['active', 'stale', 'resolved'].includes(question.status as string) ||
+      (question.statusReason !== null && !isBoundedText(question.statusReason, 300))
+    ) {
+      return false
+    }
+
+    const inputItems = question.items.map((item) => {
+      if (!isRecord(item)) {
+        return item
+      }
+
+      return { label: item.label, url: item.url, currentState: item.currentState }
+    })
+    const inputQuestion = {
+      question: question.question,
+      items: inputItems,
+      choices: question.choices,
+      ask: question.ask,
+      recommendation: question.recommendation,
+    }
+
+    if (!isProposalQuestionInput(inputQuestion)) {
+      return false
+    }
+
+    return question.items.every((item) => {
+      return (
+        isRecord(item) &&
+        hasOnlyKeys(item, [
+          'label',
+          'url',
+          'observedState',
+          'currentState',
+          'baselineKey',
+          'checkedAt',
+          'status',
+        ]) &&
+        isBoundedText(item.label, 120) &&
+        isProposalReferenceUrl(item.url) &&
+        isBoundedText(item.observedState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
+        isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
+        (item.baselineKey === null || isBoundedText(item.baselineKey, 200)) &&
+        (item.checkedAt === null || isCanonicalIsoUtc(item.checkedAt)) &&
+        ['active', 'stale', 'resolved'].includes(item.status as string)
+      )
+    })
+  })
+}
+
 function isProposalShape(value: unknown): value is LoopProposal {
   if (!isRecord(value)) {
     return false
@@ -1253,7 +1472,8 @@ function isProposalShape(value: unknown): value is LoopProposal {
     value.reminders >= 0 &&
     typeof value.expiresAt === 'string' &&
     LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) &&
-    isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64)
+    isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64) &&
+    (value.context === undefined || isProposalContextShape(value.context))
   )
 }
 
@@ -1637,10 +1857,12 @@ export type DecisionParse = {
   reason: string
   summary: string
   parsed: boolean
+  proposalContext: LoopProposalContextInput | null
 }
 
 const DECISION_LINE_PATTERN = /^DECISION:\s*([A-Za-z_]+)\s*$/imu
 const REASON_LINE_PATTERN = /^REASON:\s*(.*)$/u
+const REQUEST_CONTEXT_LINE_PATTERN = /^REQUEST_CONTEXT:\s*(.*)$/u
 
 // model の answer から DECISION / REASON を読む。形式が無ければ decision = 'invalid'
 // v1 settings（notifyNoop のみ）を読むための検査。値は migration で v2 に寄せる
@@ -1662,6 +1884,27 @@ export function parseDecision(text: string): DecisionParse {
   const lines = text.split(/\r?\n/u)
   let decisionIndex = -1
   let token = ''
+  const requestContextIndexes = lines.flatMap((line, index) => {
+    return line.startsWith('REQUEST_CONTEXT:') ? [index] : []
+  })
+  let proposalContext: LoopProposalContextInput | null = null
+
+  if (requestContextIndexes.length === 1) {
+    const line = lines[requestContextIndexes[0] ?? -1] ?? ''
+    const matched = REQUEST_CONTEXT_LINE_PATTERN.exec(line)
+    const rawContext = matched?.[1] ?? ''
+
+    if (rawContext.length <= MAX_PROPOSAL_CONTEXT_CHARS) {
+      try {
+        const parsedContext: unknown = JSON.parse(rawContext)
+        if (isProposalContextInput(parsedContext)) {
+          proposalContext = parsedContext
+        }
+      } catch {
+        // invalid output is rejected below for proposal decisions
+      }
+    }
+  }
 
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const matched = DECISION_LINE_PATTERN.exec(lines[index] ?? '')
@@ -1676,7 +1919,11 @@ export function parseDecision(text: string): DecisionParse {
 
   const summaryLines = lines
     .filter((line, index) => {
-      return index !== decisionIndex && !REASON_LINE_PATTERN.test(line)
+      return (
+        index !== decisionIndex &&
+        !REASON_LINE_PATTERN.test(line) &&
+        !line.startsWith('REQUEST_CONTEXT:')
+      )
     })
     .map((line) => {
       return line.trim()
@@ -1687,7 +1934,13 @@ export function parseDecision(text: string): DecisionParse {
   const summary = summaryLines.join('\n').slice(0, MAX_SUMMARY_CHARS)
 
   if (decisionIndex < 0) {
-    return { decision: 'invalid', reason: 'DECISION 行がありません', summary, parsed: false }
+    return {
+      decision: 'invalid',
+      reason: 'DECISION 行がありません',
+      summary,
+      parsed: false,
+      proposalContext: null,
+    }
   }
 
   const decision = (LOOP_DECISIONS as readonly string[]).includes(token)
@@ -1700,6 +1953,20 @@ export function parseDecision(text: string): DecisionParse {
       reason: `unknown decision: ${token.slice(0, 40)}`,
       summary,
       parsed: false,
+      proposalContext: null,
+    }
+  }
+
+  if (
+    PROPOSAL_DECISIONS.includes(decision) &&
+    (requestContextIndexes.length !== 1 || proposalContext === null)
+  ) {
+    return {
+      decision: 'invalid',
+      reason: 'proposal に必要な REQUEST_CONTEXT の形式が不正です',
+      summary,
+      parsed: false,
+      proposalContext: null,
     }
   }
 
@@ -1715,5 +1982,6 @@ export function parseDecision(text: string): DecisionParse {
     reason: reason === '' ? 'REASON 行がありません' : reason.slice(0, MAX_REASON_CHARS),
     summary,
     parsed: true,
+    proposalContext,
   }
 }

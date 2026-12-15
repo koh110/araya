@@ -27,6 +27,11 @@ import {
   loopConversationInstructions,
 } from './prompt.ts'
 import {
+  captureProposalContext,
+  proposalContextSections,
+  refreshProposalContext,
+} from './proposal-context.ts'
+import {
   EMPTY_CONVERSATION_READS,
   INJECTABLE_DECISIONS,
   MAX_INJECT_ATTEMPTS,
@@ -61,6 +66,7 @@ import {
   type LoopGoal,
   type LoopObservationSnapshot,
   type LoopProposal,
+  type LoopProposalContext,
   type LoopRun,
   type LoopSettings,
   type LoopState,
@@ -286,25 +292,116 @@ function formatRemaining(nowMs: number, expiresAt: string): string | null {
   return `${parts.join(' ')}残り`
 }
 
-function buildReminderNotice(
+function buildReminderNotices(
   proposal: LoopProposal,
+  context: LoopProposalContext,
   reminderIndex: number,
   maxReminders: number,
   nowMs: number,
+  heading = `loop 提案の再提醒 ${reminderIndex}/${maxReminders}`,
+  extraLine = '',
 ) {
   const remaining = formatRemaining(nowMs, proposal.expiresAt)
-  const deadline =
-    remaining === null ? proposal.expiresAt : `${proposal.expiresAt}（${remaining}）`
-  return [
-    `loop 提案の再提醒 ${reminderIndex}/${maxReminders} [${proposal.decision}] ${proposal.key}`,
-    `REASON: ${proposal.reason}`,
-    `goals: ${proposal.goalKeys.join(', ') || '（なし）'}`,
-    `期限: ${deadline}（応答がなければ期限切れになります）`,
-    `応答: /loop proposal resolve key:${proposal.key}（Discord）`,
-    `      araya loop proposal resolve --key ${proposal.key}（CLI）`,
-  ]
-    .join('\n')
-    .slice(0, LOOP_NOTICE_MAX_CHARS)
+  const deadline = remaining === null ? proposal.expiresAt : `${proposal.expiresAt}（${remaining}）`
+  const response = `応答: /loop proposal resolve key:${proposal.key}（Discord） | araya loop proposal resolve --key ${proposal.key}（CLI）`
+  const sections = proposalContextSections(context)
+  const notices: string[] = []
+  const paginatedNotices = (
+    title: string,
+    lines: readonly string[],
+    footerLines: readonly string[],
+  ) => {
+    const titleTemplate = `${title} · page 999/999`
+    const footer = footerLines.join('\n')
+    const bodyBudget = LOOP_NOTICE_MAX_CHARS - titleTemplate.length - footer.length - 2
+    if (bodyBudget <= 0) {
+      throw new Error('proposal reminder の固定文が通知上限を超えています')
+    }
+
+    const fragments = lines.flatMap((line) => {
+      const chunks: string[] = []
+      let chunk = ''
+      for (const character of line) {
+        if (chunk.length + character.length > bodyBudget && chunk !== '') {
+          chunks.push(chunk)
+          chunk = ''
+        }
+        chunk += character
+      }
+      if (chunk !== '' || chunks.length === 0) chunks.push(chunk)
+      return chunks
+    })
+    const pages: string[][] = [[]]
+    let pageLength = 0
+
+    for (const fragment of fragments) {
+      const page = pages.at(-1)
+      if (page === undefined) continue
+      const addedLength = fragment.length + (page.length > 0 ? 1 : 0)
+      if (pageLength + addedLength > bodyBudget) {
+        pages.push([fragment])
+        pageLength = fragment.length
+      } else {
+        page.push(fragment)
+        pageLength += addedLength
+      }
+    }
+
+    return pages.map((page, pageIndex) => {
+      const pageTitle = titleTemplate.replace(
+        'page 999/999',
+        `page ${pageIndex + 1}/${pages.length}`,
+      )
+      const notice = [pageTitle, ...page, ...footerLines].join('\n')
+      if (notice.length > LOOP_NOTICE_MAX_CHARS) {
+        throw new Error('proposal reminder の分割後通知が上限を超えています')
+      }
+      return notice
+    })
+  }
+
+  for (const section of sections) {
+    const title = `${heading} [${proposal.decision}] ${proposal.key} · Q${section.questionNumber}`
+    const deadlineLine = `期限: ${deadline}（応答がなければ期限切れになります）`
+    const completeNotice = [
+      title,
+      `REASON: ${proposal.reason}`,
+      ...(extraLine === '' ? [] : [extraLine]),
+      `状態確認: ${context.checkedAt}`,
+      ...section.lines,
+      deadlineLine,
+      response,
+      section.askLine,
+    ].join('\n')
+
+    if (completeNotice.length <= LOOP_NOTICE_MAX_CHARS) {
+      notices.push(completeNotice)
+      continue
+    }
+
+    const footerLines = [deadlineLine, response, section.askLine]
+    notices.push(
+      ...paginatedNotices(
+        title,
+        [
+          `REASON: ${proposal.reason}`,
+          ...(extraLine === '' ? [] : [extraLine]),
+          `状態確認: ${context.checkedAt}`,
+          section.lines[0] ?? '質問',
+        ],
+        footerLines,
+      ),
+    )
+    notices.push(
+      ...paginatedNotices(
+        `${title} context`,
+        [`状態確認: ${context.checkedAt}`, ...section.lines.slice(1)],
+        footerLines,
+      ),
+    )
+  }
+
+  return notices
 }
 
 function buildDigestNotice(
@@ -483,6 +580,13 @@ export function createLoop(deps: LoopTickDeps) {
     nowMs: deps.nowMs,
     runCommand: deps.runCommand,
     timeoutMs: deps.observationTimeoutMs,
+  })
+  const proposalContextCtx = Object.freeze({
+    cwd: pluginCtx.cwd,
+    env: pluginCtx.env,
+    runCommand: pluginCtx.runCommand,
+    timeoutMs: pluginCtx.timeoutMs,
+    redact: (text: string) => deps.redactor.redact(text),
   })
 
   function pluginTextRedactor(secretValues: readonly string[]) {
@@ -1412,25 +1516,118 @@ export function createLoop(deps: LoopTickDeps) {
       return 0
     }
 
+    const expectedUpdatedAt = taken.proposal.updatedAt
+    const previousContext = taken.proposal.context
+
+    if (previousContext === undefined || previousContext === null) {
+      await updateLoopState(deps.dataDir, (next) => {
+        const current = next.proposals.find((proposal) => {
+          return (
+            proposal.key === taken.proposal.key &&
+            proposal.status === 'open' &&
+            proposal.updatedAt === expectedUpdatedAt
+          )
+        })
+
+        if (current === undefined) return false
+        current.status = 'expired'
+        current.updatedAt = isoUtc(now)
+        return true
+      })
+      deps.log({
+        type: 'loop_proposal_reminder_skipped',
+        key: taken.proposal.key,
+        reason: 'proposal context missing',
+      })
+      return 0
+    }
+
+    let refreshedContext: LoopProposalContext
+    try {
+      refreshedContext = await refreshProposalContext(previousContext, proposalContextCtx, now)
+    } catch (error) {
+      const checkedAt = isoUtc(now)
+      refreshedContext = {
+        ...previousContext,
+        checkedAt,
+        questions: previousContext.questions.map((question) => ({
+          ...question,
+          status: 'stale',
+          statusReason: '現在の状態を再確認できなかったため、この質問は無効です',
+          items: question.items.map((item) => ({
+            ...item,
+            currentState: '現在の状態を再確認できませんでした',
+            checkedAt,
+            status: 'stale',
+          })),
+        })),
+      }
+      deps.log({
+        type: 'loop_proposal_context_refresh_failed',
+        key: taken.proposal.key,
+        message: deps.redactor.redact(errorMessage(error)),
+      })
+    }
+
+    const refreshed = await updateLoopState(deps.dataDir, (next) => {
+      const current = next.proposals.find((proposal) => {
+        return (
+          proposal.key === taken.proposal.key &&
+          proposal.status === 'open' &&
+          proposal.updatedAt === expectedUpdatedAt
+        )
+      })
+
+      if (current === undefined) return null
+      current.context = refreshedContext
+      current.status = refreshedContext.questions.some((question) => {
+        return question.status === 'active'
+      })
+        ? 'open'
+        : refreshedContext.questions.every((question) => question.status === 'resolved')
+          ? 'resolved'
+          : 'expired'
+      current.updatedAt = isoUtc(now)
+      return { ...current }
+    })
+
+    if (refreshed === null || refreshed.status !== 'open') {
+      deps.log({
+        type: 'loop_proposal_reminder_skipped',
+        key: taken.proposal.key,
+        reason: refreshed?.status ?? 'proposal changed before reminder',
+      })
+      return 0
+    }
+
     const state = await readLoopState(deps.dataDir)
-    const sent = await notify(
-      buildReminderNotice(
-        taken.proposal,
-        taken.reminderIndex,
-        state.settings.maxProposalReminders,
-        now,
-      ),
-      noticeNonce(`reminder:${taken.proposal.key}:${taken.reminderIndex}`),
+    const notices = buildReminderNotices(
+      refreshed,
+      refreshedContext,
+      taken.reminderIndex,
+      state.settings.maxProposalReminders,
+      now,
+      undefined,
+      dispatchNoteOf(refreshed.decision, state.settings),
     )
+    let sent = true
+    for (const [pageIndex, notice] of notices.entries()) {
+      const pageSent = await notify(
+        notice,
+        noticeNonce(`reminder:${taken.proposal.key}:${taken.reminderIndex}:${pageIndex + 1}`),
+      )
+      sent = pageSent && sent
+    }
     deps.log({
       type: 'loop_proposal_reminder',
-      key: taken.proposal.key,
-      decision: taken.proposal.decision,
+      key: refreshed.key,
+      decision: refreshed.decision,
       reminderIndex: taken.reminderIndex,
+      pages: notices.length,
       sent,
     })
 
-    return 1
+    return notices.length > 0 ? 1 : 0
   }
 
   async function sendDigestIfNeeded(now: number) {
@@ -2099,12 +2296,17 @@ export function createLoop(deps: LoopTickDeps) {
       }
 
       let proposalKey: string | null = null
+      let proposalForNotice: LoopProposal | null = null
 
       if (PROPOSAL_DECISIONS.includes(parsed.decision)) {
         proposalKey = proposalKeyOf({
           goalKeys: run.goalKeys,
           decision: parsed.decision,
         })
+        const proposalContext =
+          parsed.proposalContext === null
+            ? undefined
+            : await captureProposalContext(parsed.proposalContext, proposalContextCtx, decidedAtMs)
         const upserted = await upsertProposal(deps.dataDir, {
           key: proposalKey,
           decision: parsed.decision,
@@ -2112,12 +2314,14 @@ export function createLoop(deps: LoopTickDeps) {
           reason: run.reason,
           occurrenceKey,
           nowMs: decidedAtMs,
+          context: proposalContext,
         })
 
         if (upserted.proposal === null) {
           deps.log({ type: 'loop_proposal_limit', occurrenceKey, key: proposalKey })
           proposalKey = null
         } else {
+          proposalForNotice = upserted.proposal
           deps.log({
             type: 'loop_proposal',
             occurrenceKey,
@@ -2159,7 +2363,28 @@ export function createLoop(deps: LoopTickDeps) {
       const shouldNotify = settings.notifyDecisions.includes(parsed.decision)
 
       if (shouldNotify) {
-        await notify(buildLoopNotice(recorded.run, settings), noticeNonce(occurrenceKey))
+        const proposalContext = proposalForNotice?.context
+        if (proposalForNotice !== null && proposalContext !== undefined) {
+          const notices = buildReminderNotices(
+            proposalForNotice,
+            proposalContext,
+            0,
+            settings.maxProposalReminders,
+            deps.nowMs(),
+            'loop 提案の提示',
+            dispatchNoteOf(proposalForNotice.decision, settings),
+          )
+          for (const [pageIndex, notice] of notices.entries()) {
+            await notify(
+              notice,
+              noticeNonce(
+                `${occurrenceKey}:proposal:${proposalForNotice.key}:initial:${pageIndex + 1}`,
+              ),
+            )
+          }
+        } else {
+          await notify(buildLoopNotice(recorded.run, settings), noticeNonce(occurrenceKey))
+        }
       }
 
       deps.log({

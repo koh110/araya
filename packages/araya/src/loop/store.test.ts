@@ -76,6 +76,7 @@ import {
   type LoopInjectRequest,
   type LoopObservationSnapshot,
   type LoopProposal,
+  type LoopProposalContext,
   type LoopRun,
   type LoopSettings,
   type LoopState,
@@ -4225,6 +4226,71 @@ test('loop store: setGoal の更新は createdAt / lastPatrolAt を保持する�
     )
     assert.equal(updated.goal.createdAt, added.goal.createdAt)
     assert.equal(updated.goal.lastPatrolAt, '2026-11-20T00:00:00.000Z')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: upsertProposal は判断文脈を保存し、stale / resolved は open にしない', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const contextFor = (status: 'active' | 'stale' | 'resolved'): LoopProposalContext => ({
+      observedAt: '2026-11-19T08:00:00.000Z',
+      checkedAt: '2026-11-19T08:30:00.000Z',
+      questions: [
+        {
+          question: 'PR #187 の処置を決めますか？',
+          items: [
+            {
+              label: 'PR #187',
+              url: 'https://github.com/koh110/araya/pull/187',
+              observedState: 'OPEN・mergeStateStatus CONFLICTING',
+              currentState:
+                status === 'active'
+                  ? 'OPEN・mergeStateStatus CONFLICTING'
+                  : 'CLOSED・updatedAt 2026-11-19T08:20:00.000Z',
+              baselineKey: status === 'active' ? 'baseline-187' : null,
+              checkedAt: '2026-11-19T08:30:00.000Z',
+              status,
+            },
+          ],
+          choices: [
+            { id: 'a', meaning: 'rebase して conflict を解消する' },
+            { id: 'b', meaning: '変更せず author の対応を待つ' },
+          ],
+          ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+          recommendation: null,
+          status,
+          statusReason: status === 'active' ? null : '対象 PR の状態が変わりました',
+        },
+      ],
+    })
+    const inputs = [
+      ['context-active', 'active'],
+      ['context-stale', 'stale'],
+      ['context-resolved', 'resolved'],
+    ] as const
+
+    for (const [key, contextStatus] of inputs) {
+      const result = await upsertProposal(fixture.dataDir, {
+        key,
+        decision: 'request_human',
+        goalKeys: ['araya-quality'],
+        reason: `proposal ${key}`,
+        occurrenceKey: `loop:${key}`,
+        context: contextFor(contextStatus),
+        nowMs: Date.parse('2026-11-19T08:00:00.000Z'),
+      })
+      assert.equal(result.proposal?.context?.questions[0]?.status, contextStatus)
+      assert.equal(
+        result.proposal?.status,
+        contextStatus === 'active' ? 'open' : contextStatus === 'stale' ? 'expired' : 'resolved',
+      )
+    }
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.proposals.length, 3)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

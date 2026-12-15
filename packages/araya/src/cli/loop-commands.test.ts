@@ -14,6 +14,7 @@ import {
   type LoopGoal,
   type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalContext,
   type LoopRun,
   type LoopState,
 } from '../loop/model.ts'
@@ -68,6 +69,37 @@ function proposalFixture(key: string, overrides: Partial<LoopProposal> = {}): Lo
     status: 'open',
     evidenceOccurrenceKeys: ['loop:2026-11-19T08:00:00.000Z'],
     ...overrides,
+  }
+}
+
+function proposalContextFixture(): LoopProposalContext {
+  return {
+    observedAt: '2026-11-19T08:30:00.000Z',
+    checkedAt: '2026-11-19T08:30:00.000Z',
+    questions: [
+      {
+        question: 'PR #187 の conflict をどう扱いますか？',
+        items: [
+          {
+            label: 'PR #187',
+            url: 'https://github.com/koh110/araya/pull/187',
+            observedState: 'OPEN・mergeStateStatus CONFLICTING',
+            currentState: 'OPEN・mergeStateStatus CONFLICTING',
+            baselineKey: 'pr-187-baseline',
+            checkedAt: '2026-11-19T08:30:00.000Z',
+            status: 'active',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: 'PR #187 を rebase して conflict を解消する' },
+          { id: 'b', meaning: '変更せず author の対応を待つ' },
+        ],
+        ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+        recommendation: { choiceId: 'a', reason: '変更範囲が PR #187 に限定されるため' },
+        status: 'active',
+        statusReason: null,
+      },
+    ],
   }
 }
 
@@ -1136,6 +1168,7 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
       reason: '優先順位を決めてください',
       occurrenceKey: 'loop:2026-11-19T09:00:00.000Z',
       nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
+      context: proposalContextFixture(),
     })
     await upsertProposal(fixture.dataDir, {
       key: 'other-proposal',
@@ -1171,6 +1204,11 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
       resolved.output,
       new RegExp(`proposal ${openKey} を resolved にしました（\\[request_human\\]）`, 'u'),
     )
+    assert.match(resolved.output, /https:\/\/github\.com\/koh110\/araya\/pull\/187/u)
+    assert.match(resolved.output, /OPEN・mergeStateStatus CONFLICTING/u)
+    assert.match(resolved.output, /\(a\) PR #187 を rebase して conflict を解消する/u)
+    assert.match(resolved.output, /推奨: \(a\).*変更範囲が PR #187 に限定されるため/u)
+    assert.match(resolved.output, /この判断が欲しい: Q1: PR #187 を rebase してよいか/u)
 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(
