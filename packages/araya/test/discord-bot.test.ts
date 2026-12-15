@@ -1259,12 +1259,13 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
     assert.match(decision?.content ?? '', /https:\/\/github\.com\/koh110\/araya\/issues\/1/u)
     assert.match(decision?.content ?? '', /優先順位を確認してください/u)
     assert.match(decision?.content ?? '', /mode: dry_run/u)
-    assert.match(decision?.requestId ?? '', /^loop-[0-9a-f]{32}$/u)
+    assert.match(decision?.requestId ?? '', /^loop-[0-9a-f]{18}$/u)
     // channel（Discord 写し）にはloop判断本文の通知eventと、main会話のanswerが届く
     assert.equal(notices.length, 2)
-    // noticeとanswerはそれぞれ安定した通知event IDからDiscord nonceを作る
+    // notice は loop event ID（25字未満）をそのまま nonce にし、answer は <requestId>:answer
+    // （25字超過）の sha256 先頭20桁を nonce にする。どちらも安定 event ID から決まる
     assert.equal(notices[0]?.content, decision.content)
-    assert.match(notices[0]?.nonce ?? '', /^[0-9a-f]{20}$/u)
+    assert.match(notices[0]?.nonce ?? '', /^loop-[0-9a-f]{18}$/u)
     assert.equal(notices[1]?.content, '会話の応答')
     assert.match(notices[1]?.nonce ?? '', /^[0-9a-f]{20}$/u)
     assert.notEqual(notices[0]?.nonce, notices[1]?.nonce)

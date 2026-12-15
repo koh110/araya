@@ -425,9 +425,10 @@ test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
     assert.equal(fixture.decideInputs.length, 1)
     assert.equal((await fixture.readState()).loop.lastOccurrenceAt, '2026-11-19T09:00:00.000Z')
 
-    // 通知は 1 回。event ID は loop- prefix
+    // 通知は 1 回。event ID は loop- prefix。桁は main conversation の requestId
+    // （冪等性キー）として base と同じ 18 桁に固定しているため 18 桁を検証する。
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.eventId ?? '', /^loop-[a-f0-9]{32}$/u)
+    assert.match(fixture.notices[0]?.eventId ?? '', /^loop-[a-f0-9]{18}$/u)
     assert.match(fixture.notices[0]?.text ?? '', /loop 提案の提示 \[investigate\]/u)
     assert.match(fixture.notices[0]?.text ?? '', /mode: dry_run/u)
     assert.match(

@@ -210,12 +210,15 @@ test('loop notice reaches the real Discord and Paseo adapters with the same even
     assert.equal(reportSendAttempts.get(reportEventId), 1, 'Discord must not resend the completed first chunk')
     assert.equal(reportSendAttempts.get(`${reportEventId}-1`), 2, 'the failed chunk should retry once')
     assert.equal(reportSendAttempts.get(`${reportEventId}-2`), 1, 'the later chunk should be sent once')
+    // discordNonce は eventId が 25 字以下ならそのまま使い、超えた場合だけ
+    // sha256(eventId).slice(0, 20) にフォールバックする。loop 通知 ID は
+    // 18 桁（計 23 字）なので nonce は eventId そのものになる。
+    const loopNonceCandidate = loopEvent?.id ?? ''
     assert.equal(
       loopDiscordMessages[0]?.nonce,
-      createHash('sha256')
-        .update(loopEvent?.id ?? '')
-        .digest('hex')
-        .slice(0, 20),
+      loopNonceCandidate.length <= 25
+        ? loopNonceCandidate
+        : createHash('sha256').update(loopNonceCandidate).digest('hex').slice(0, 20),
     )
   } finally {
     stopController.abort('test cleanup')

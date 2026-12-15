@@ -209,7 +209,12 @@ function occurrenceKeyOf(plannedAtMs: number) {
 }
 
 function noticeEventId(occurrenceKey: string) {
-  return `loop-${createHash('sha256').update(occurrenceKey).digest('hex').slice(0, 32)}`
+  // この値は loop/host が main conversation への inject requestId（冪等性キー）として
+  // そのまま使う。base（旧版）は 18 桁だったため、桁を拡張すると更新をまたぐ同一 loop
+  // 通知の requestId が既存の durable 記録と一致せず、既存回答の再利用ではなく新しい
+  // turn になり得る。通知ID側の桁要件はないので、冪等性キーを安定させるため base と
+  // 同じ 18 桁に固定する。
+  return `loop-${createHash('sha256').update(occurrenceKey).digest('hex').slice(0, 18)}`
 }
 
 export function buildLoopNotice(run: LoopRun, settings: LoopSettings) {
