@@ -4,7 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { readLoopState } from './loop/store.ts'
-import type { LoopGoal, LoopProposal } from './loop/model.ts'
+import {
+  MAX_PROPOSAL_CONTEXT_CHOICES,
+  MAX_PROPOSAL_CONTEXT_QUESTIONS,
+  type LoopGoal,
+  type LoopProposal,
+} from './loop/model.ts'
+import { renderProposalContext } from './loop/proposal-context.ts'
 
 export const DECISION_INBOX_MAX_LIMIT = 100
 export const DECISION_INBOX_DEFAULT_LIMIT = 50
@@ -211,8 +217,12 @@ function parseDecisionInboxArchiveItem(value: unknown): DecisionInboxItem | null
     }
     choices.push({ id: choice.id, label: choice.label, reply: choice.reply })
   }
+  const maxChoices =
+    value.source === 'loop-proposal'
+      ? MAX_PROPOSAL_CONTEXT_CHOICES * MAX_PROPOSAL_CONTEXT_QUESTIONS
+      : 12
   if (
-    choices.length > 12 ||
+    choices.length > maxChoices ||
     !value.goalKeys.every(stringOf) ||
     !value.evidenceOccurrenceKeys.every(stringOf)
   ) {
@@ -488,7 +498,40 @@ function loopDecisionItems(
   const items: DecisionInboxItem[] = []
   for (const proposal of proposals) {
     if (proposal.status !== 'open' && proposal.status !== 'expired') continue
-    const status = proposal.status === 'expired' ? 'stale' : 'pending'
+    const context =
+      proposal.context === undefined
+        ? null
+        : proposal.status === 'expired'
+          ? {
+              ...proposal.context,
+              questions: proposal.context.questions.map((question) => {
+                if (question.status !== 'active') return question
+                return {
+                  ...question,
+                  items: question.items.map((item) =>
+                    item.status === 'active' ? { ...item, status: 'stale' as const } : item,
+                  ),
+                  status: 'stale' as const,
+                  statusReason:
+                    question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
+                }
+              }),
+            }
+          : proposal.context
+    const activeQuestions =
+      proposal.status === 'open'
+        ? (context?.questions.flatMap((question, index) =>
+            question.status === 'active' ? [{ question, questionNumber: index + 1 }] : [],
+          ) ?? [])
+        : []
+    const status = activeQuestions.length > 0 ? 'pending' : 'stale'
+    const choices = activeQuestions.flatMap(({ question, questionNumber }) =>
+      question.choices.map((choice) => ({
+        id: `q${questionNumber}-${choice.id}`,
+        label: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+        reply: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+      })),
+    )
     const isQuestion = proposal.decision === 'request_human'
     items.push({
       id: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
@@ -497,9 +540,21 @@ function loopDecisionItems(
       owner: null,
       status,
       title: `Loop proposal: ${proposal.decision}`,
-      question: isQuestion ? proposal.reason : `${proposal.decision} の提案をどうしますか？`,
-      context: isQuestion ? '' : proposal.reason,
-      choices: [],
+      question:
+        activeQuestions.length > 0
+          ? activeQuestions
+              .map(({ question, questionNumber }) => {
+                return `Q${questionNumber}: ${question.ask.replace(/^この判断が欲しい[:：]\s*/u, '')}`
+              })
+              .join(' / ')
+          : isQuestion
+            ? proposal.reason
+            : `${proposal.decision} の提案（有効な判断質問なし）`,
+      context:
+        context === null
+          ? `判断文脈がありません。古い提案のため選択肢は無効です。\nREASON: ${proposal.reason}`
+          : renderProposalContext(context),
+      choices,
       createdAt: proposal.createdAt,
       updatedAt: proposal.updatedAt,
       dueAt: proposal.expiresAt,

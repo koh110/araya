@@ -4,7 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { defaultState, type LoopGoal, type LoopProposal } from './loop/model.ts'
+import {
+  defaultState,
+  type LoopGoal,
+  type LoopProposal,
+  type LoopProposalContext,
+} from './loop/model.ts'
 import { writeLoopState } from './loop/store.ts'
 import {
   archiveDecisionInboxItem,
@@ -61,6 +66,39 @@ function proposal(overrides: Partial<LoopProposal> = {}): LoopProposal {
     expiresAt: '2026-12-12T00:00:00.000Z',
     status: 'open',
     evidenceOccurrenceKeys: ['loop:2026-12-11T00:00:00.000Z'],
+    context: proposalContextFixture(),
+    ...overrides,
+  }
+}
+
+function proposalContextFixture(overrides: Partial<LoopProposalContext> = {}): LoopProposalContext {
+  return {
+    observedAt: '2026-12-13T11:00:00.000Z',
+    checkedAt: '2026-12-13T11:55:00.000Z',
+    questions: [
+      {
+        question: 'PR #187 の conflict を解消してよいですか？',
+        items: [
+          {
+            label: 'PR #187',
+            url: 'https://github.com/koh110/araya/pull/187',
+            observedState: 'OPEN',
+            currentState: 'OPEN・mergeStateStatus CONFLICTING・updatedAt 2026-12-13T10:00:00.000Z',
+            baselineKey: 'baseline-187',
+            checkedAt: '2026-12-13T11:55:00.000Z',
+            status: 'active',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: 'この PR を rebase して conflict を解消する' },
+          { id: 'b', meaning: '変更せず author の対応を待つ' },
+        ],
+        ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+        recommendation: { choiceId: 'a', reason: '変更範囲がこの PR に限定されるため' },
+        status: 'active',
+        statusReason: null,
+      },
+    ],
     ...overrides,
   }
 }
@@ -111,9 +149,103 @@ test('decision inbox: open / expired proposal と期限到来 goal review を so
         ['loop-proposal', 'stale'],
       ],
     )
-    assert.equal(result.items[1]?.question, '優先順位を選んでください')
+    assert.equal(result.items[1]?.question, 'Q1: PR #187 を rebase してよいか。')
     assert.equal(result.items[2]?.sourceKey, 'stale')
     assert.equal(result.items[0]?.dueAt, '2026-12-12T00:00:00.000Z')
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: loop proposal に対象 URL・実測状態・選択肢・推奨・判断依頼を表示する', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [proposal()],
+    })
+
+    const result = await listInbox(f)
+    const item = result.items.find((entry) => entry.source === 'loop-proposal')
+    assert.ok(item)
+    assert.equal(item.status, 'pending')
+    assert.match(item.context, /https:\/\/github\.com\/koh110\/araya\/pull\/187/u)
+    assert.match(item.context, /OPEN・mergeStateStatus CONFLICTING/u)
+    assert.match(item.context, /\(a\) この PR を rebase して conflict を解消する/u)
+    assert.match(item.context, /推奨: \(a\).*変更範囲がこの PR に限定されるため/u)
+    assert.match(item.context, /この判断が欲しい: Q1: PR #187 を rebase してよいか/u)
+    assert.equal(item.choices.length, 2)
+    assert.match(item.choices[0]?.label ?? '', /Q1 \(a\)/u)
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: stale 質問を無効と表示し、resolved 質問の選択肢を除く', async () => {
+  const f = await fixture()
+  try {
+    const base = proposalContextFixture()
+    const baseQuestion = base.questions[0]
+    assert.ok(baseQuestion)
+    const staleQuestion = {
+      ...baseQuestion,
+      question: '古い PR conflict の判断',
+      items: baseQuestion.items.map((item) => ({
+        ...item,
+        currentState: 'CLOSED・updatedAt 2026-12-13T11:58:00.000Z',
+        status: 'stale' as const,
+      })),
+      status: 'stale' as const,
+      statusReason: '対象 PR が更新されました',
+    }
+    const activeQuestion = {
+      ...baseQuestion,
+      question: 'issue #199 の flaky test を再調査しますか？',
+      items: baseQuestion.items.map((item) => ({
+        ...item,
+        label: 'Issue #199',
+        url: 'https://github.com/koh110/araya/issues/199',
+        currentState: 'OPEN・updatedAt 2026-12-13T11:55:00.000Z',
+      })),
+      choices: [
+        { id: 'a' as const, meaning: 'CI を再実行し flaky test の原因を調べる' },
+        { id: 'b' as const, meaning: '今回は追加調査をせず次回の失敗を待つ' },
+      ],
+      recommendation: {
+        choiceId: 'a' as const,
+        reason: '再発時の原因切り分けを早められるため',
+      },
+      ask: 'この判断が欲しい: Issue #199 の調査を承認するか。',
+    }
+    const resolvedQuestion = {
+      ...baseQuestion,
+      question: '別セッションで解決済みの質問',
+      items: baseQuestion.items.map((item) => ({ ...item, status: 'resolved' as const })),
+      status: 'resolved' as const,
+    }
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposal({
+          context: {
+            ...base,
+            questions: [staleQuestion, activeQuestion, resolvedQuestion],
+          },
+        }),
+      ],
+    })
+
+    const result = await listInbox(f)
+    const item = result.items.find((entry) => entry.source === 'loop-proposal')
+    assert.ok(item)
+    assert.equal(item.status, 'pending')
+    assert.match(item.context, /質問 Q1 \[stale\]/u)
+    assert.match(item.context, /選択肢（この質問は stale のため無効）/u)
+    assert.match(item.context, /Q2: Issue #199 の調査を承認するか/u)
+    assert.doesNotMatch(item.context, /別セッションで解決済み/u)
+    assert.equal(item.choices.length, 2)
+    assert.match(item.choices[0]?.id ?? '', /^q2-a$/u)
+    assert.doesNotMatch(item.choices.map((choice) => choice.label).join('\n'), /rebase/u)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }

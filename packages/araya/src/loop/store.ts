@@ -77,6 +77,7 @@ import {
   type LoopInjectAuthorizer,
   type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalContext,
   type LoopRun,
   type LoopSettings,
   type LoopState,
@@ -1183,11 +1184,25 @@ export async function upsertProposal(
     reason: string
     occurrenceKey: string
     nowMs: number
+    context?: LoopProposalContext
   },
 ) {
   return await updateLoopState(dataDir, (state) => {
     const nowIso = isoUtc(input.nowMs)
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
+    const statusFromContext = (
+      context: LoopProposalContext | undefined,
+    ): LoopProposal['status'] => {
+      if (
+        context === undefined ||
+        context.questions.some((question) => question.status === 'active')
+      ) {
+        return 'open'
+      }
+      return context.questions.every((question) => question.status === 'resolved')
+        ? 'resolved'
+        : 'expired'
+    }
     const existing = state.proposals.find((proposal) => {
       return proposal.key === input.key && proposal.status === 'open'
     })
@@ -1196,6 +1211,10 @@ export async function upsertProposal(
       // 最新の観測で reason と evidence だけ更新する。期限と提醒の回数は人間が応答するまで据え置く
       existing.reason = input.reason.slice(0, MAX_REASON_CHARS)
       existing.updatedAt = nowIso
+      if (input.context !== undefined) {
+        existing.context = input.context
+        existing.status = statusFromContext(input.context)
+      }
 
       if (!existing.evidenceOccurrenceKeys.includes(input.occurrenceKey)) {
         existing.evidenceOccurrenceKeys.push(input.occurrenceKey)
@@ -1211,11 +1230,12 @@ export async function upsertProposal(
       return { proposal: existing, created: false }
     }
 
+    const proposalStatus = statusFromContext(input.context)
     const openCount = state.proposals.filter((proposal) => {
       return proposal.status === 'open'
     }).length
 
-    if (openCount >= MAX_OPEN_PROPOSALS) {
+    if (proposalStatus === 'open' && openCount >= MAX_OPEN_PROPOSALS) {
       return { proposal: null as LoopProposal | null, created: false }
     }
 
@@ -1229,8 +1249,9 @@ export async function upsertProposal(
       lastReminderAt: null,
       reminders: 0,
       expiresAt,
-      status: 'open',
+      status: proposalStatus,
       evidenceOccurrenceKeys: [input.occurrenceKey],
+      ...(input.context === undefined ? {} : { context: input.context }),
     }
     state.proposals.push(proposal)
 

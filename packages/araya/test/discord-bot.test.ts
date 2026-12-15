@@ -40,7 +40,7 @@ import {
   writeControlRequest,
 } from '../src/infrastructure/control-bus.ts'
 
-import { defaultState, proposalKeyOf } from '../src/loop/model.ts'
+import { proposalKeyOf } from '../src/loop/model.ts'
 
 const BOT_TOKEN = 'synthetic-token'
 const APPLICATION_ID = '12345678901234567'
@@ -1099,7 +1099,31 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
             loopPrompts.push(request.prompt)
 
             return {
-              text: '観測: open issue 0 件\nDECISION: request_human\nREASON: 優先順位を確認してください',
+              text: [
+                '観測: open issue 0 件',
+                `REQUEST_CONTEXT: ${JSON.stringify({
+                  questions: [
+                    {
+                      question: '優先順位をどうしますか？',
+                      items: [
+                        {
+                          label: 'Issue #1',
+                          url: 'https://github.com/koh110/araya/issues/1',
+                          currentState: 'OPEN・updatedAt 2026-12-15T00:00:00.000Z',
+                        },
+                      ],
+                      choices: [
+                        { id: 'a', meaning: '先に issue #1 を調査する' },
+                        { id: 'b', meaning: '今回は保留し次回の観測を待つ' },
+                      ],
+                      ask: 'この判断が欲しい: issue #1 を先に調査するか。',
+                      recommendation: null,
+                    },
+                  ],
+                })}`,
+                'DECISION: request_human',
+                'REASON: 優先順位を確認してください',
+              ].join('\n'),
               conversationId: 42,
               conversationReads: { calls: 0, entries: 0, chars: 0 },
             }
@@ -1115,8 +1139,26 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
         cliControlPollMs: 40,
         loopPollMs: 100,
         loopRunCommand: async (_command, args) => {
+          if (args[1] === 'view') {
+            const number = args[2] ?? '1'
+            const stdout = JSON.stringify({
+              state: 'OPEN',
+              updatedAt: '2026-12-15T00:00:00.000Z',
+              url: `https://github.com/koh110/araya/issues/${number}`,
+            })
+            return {
+              exitCode: 0,
+              signal: null,
+              stdout,
+              stderr: '',
+              stdoutBytes: Buffer.byteLength(stdout),
+              stderrBytes: 0,
+              terminationReason: undefined,
+              terminationConfirmed: true,
+            }
+          }
+
           observationArgs.push([...args])
-  
           return {
             exitCode: 0,
             signal: null,
@@ -1175,9 +1217,10 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
     assert.equal(exitCode, 0)
     // 判断 run は tool を持たない会話で走り、判断 text は main session の queue へ注入される
     //（main session が本体、Discord・Paseo・CLI は写し）
-    const decision = submissions.find((s) => s.content.includes('loop 判断'))
+    const decision = submissions.find((s) => s.content.includes('loop 提案の提示'))
     assert.ok(decision !== undefined, '判断 notice が main session に注入されていない')
-    assert.match(decision?.content ?? '', /loop 判断 \[request_human\]/u)
+    assert.match(decision?.content ?? '', /loop 提案の提示 \[request_human\]/u)
+    assert.match(decision?.content ?? '', /https:\/\/github\.com\/koh110\/araya\/issues\/1/u)
     assert.match(decision?.content ?? '', /優先順位を確認してください/u)
     assert.match(decision?.content ?? '', /mode: dry_run/u)
     assert.match(decision?.requestId ?? '', /^loop-[0-9a-f]{18}$/u)

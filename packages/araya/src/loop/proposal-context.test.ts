@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { test } from "vite-plus/test";
+
+import type { BoundedCommandOptions, BoundedProcessResult } from "../infrastructure/process.ts";
+import type { LoopProposalContextInput } from "./model.ts";
+import {
+  captureProposalContext,
+  proposalContextSections,
+  refreshProposalContext,
+} from "./proposal-context.ts";
+
+const observedAt = "2026-12-15T09:00:00.000Z";
+const updatedAt = "2026-12-14T10:30:00.000Z";
+const identityRedact = (text: string) => text;
+const contextInput: LoopProposalContextInput = {
+  questions: [
+    {
+      question: "PR #187 の conflict を解消してよいですか？",
+      items: [
+        {
+          label: "PR #187",
+          url: "https://github.com/koh110/araya/pull/187",
+          currentState: "open issue list に存在",
+        },
+      ],
+      choices: [
+        { id: "a", meaning: "この PR を rebase して conflict を解消する" },
+        { id: "b", meaning: "変更せず author の対応を待つ" },
+      ],
+      ask: "この判断が欲しい: PR #187 を rebase してよいか。",
+      recommendation: null,
+    },
+  ],
+};
+
+test("captureProposalContext: PR の状態を GitHub から読み直し、初期状態として保存する", async () => {
+  const commands: string[][] = [];
+  const runCommand = async (
+    command: string,
+    args: readonly string[],
+    _options: BoundedCommandOptions,
+  ): Promise<BoundedProcessResult> => {
+    assert.equal(command, "gh");
+    commands.push([...args]);
+    return {
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify({
+        state: "OPEN",
+        updatedAt,
+        mergeStateStatus: "CONFLICTING",
+        mergedAt: null,
+        isDraft: false,
+        url: "https://github.com/koh110/araya/pull/187",
+      }),
+      stderr: "",
+      stdoutBytes: 0,
+      stderrBytes: 0,
+      terminationReason: undefined,
+      terminationConfirmed: true,
+    };
+  };
+
+  const context = await captureProposalContext(
+    contextInput,
+    { cwd: "/repo", runCommand, redact: identityRedact },
+    Date.parse(observedAt),
+  );
+
+  assert.equal(commands.length, 1);
+  assert.deepEqual(commands[0]?.slice(0, 3), ["pr", "view", "187"]);
+  const question = context.questions[0];
+  assert.ok(question);
+  assert.equal(question.status, "active");
+  assert.equal(question.items[0]?.status, "active");
+  assert.equal(
+    question.items[0]?.currentState,
+    `OPEN・mergeStateStatus CONFLICTING・not draft・updatedAt ${updatedAt}`,
+  );
+  assert.equal(question.items[0]?.observedState, "open issue list に存在");
+  assert.notEqual(question.items[0]?.baselineKey, null);
+  assert.equal(context.checkedAt, observedAt);
+});
+
+test("captureProposalContext: model 由来の判断文脈を永続化前に redact する", async () => {
+  const marker = ["private", "marker"].join("-");
+  const baseQuestion = contextInput.questions[0];
+  assert.ok(baseQuestion);
+  const input: LoopProposalContextInput = {
+    questions: [
+      {
+        ...baseQuestion,
+        question: `question ${marker}`,
+        items: baseQuestion.items.map((item) => ({
+          ...item,
+          label: `label ${marker}`,
+          currentState: `observed ${marker}`,
+        })),
+        choices: baseQuestion.choices.map((choice) => ({
+          ...choice,
+          meaning: `choice ${marker}`,
+        })),
+        ask: `ask ${marker}`,
+        recommendation: { choiceId: "a", reason: `recommendation ${marker}` },
+      },
+    ],
+  };
+  const context = await captureProposalContext(
+    input,
+    {
+      cwd: "/repo",
+      runCommand: async () => {
+        throw new Error("offline");
+      },
+      redact: (text) => text.replaceAll(marker, "[REDACTED]"),
+    },
+    Date.parse(observedAt),
+  );
+  const question = context.questions[0];
+  assert.ok(question);
+  assert.equal(question.question, "question [REDACTED]");
+  assert.equal(question.items[0]?.label, "label [REDACTED]");
+  assert.equal(question.items[0]?.observedState, "observed [REDACTED]");
+  assert.equal(question.choices[0]?.meaning, "choice [REDACTED]");
+  assert.equal(question.ask, "ask [REDACTED]");
+  assert.equal(question.recommendation?.reason, "recommendation [REDACTED]");
+});
+
+test("refreshProposalContext: close 済み PR の質問を resolved にする", async () => {
+  const results = [
+    {
+      state: "OPEN",
+      updatedAt,
+      mergeStateStatus: "CONFLICTING",
+      mergedAt: null,
+      isDraft: false,
+      url: "https://github.com/koh110/araya/pull/187",
+    },
+    {
+      state: "CLOSED",
+      updatedAt: "2026-12-15T09:30:00.000Z",
+      mergeStateStatus: "UNKNOWN",
+      mergedAt: null,
+      isDraft: false,
+      url: "https://github.com/koh110/araya/pull/187",
+    },
+  ];
+  const runCommand = async (
+    _command: string,
+    _args: readonly string[],
+    _options: BoundedCommandOptions,
+  ): Promise<BoundedProcessResult> => {
+    const data = results.shift();
+    assert.ok(data);
+    const stdout = JSON.stringify(data);
+    return {
+      exitCode: 0,
+      signal: null,
+      stdout,
+      stderr: "",
+      stdoutBytes: Buffer.byteLength(stdout),
+      stderrBytes: 0,
+      terminationReason: undefined,
+      terminationConfirmed: true,
+    };
+  };
+  const commandContext = { cwd: "/repo", runCommand, redact: identityRedact };
+  const initial = await captureProposalContext(
+    contextInput,
+    commandContext,
+    Date.parse(observedAt),
+  );
+
+  const refreshed = await refreshProposalContext(
+    initial,
+    commandContext,
+    Date.parse("2026-12-15T09:31:00.000Z"),
+  );
+
+  assert.equal(refreshed.questions[0]?.status, "resolved");
+  assert.equal(refreshed.questions[0]?.items[0]?.status, "resolved");
+  assert.match(refreshed.questions[0]?.items[0]?.currentState ?? "", /^CLOSED/u);
+});
+
+test("captureProposalContext: GitHub Project item の URL と status を確認する", async () => {
+  const baseQuestion = contextInput.questions[0];
+  assert.ok(baseQuestion);
+  const input: LoopProposalContextInput = {
+    questions: [
+      {
+        ...baseQuestion,
+        items: [
+          {
+            label: "Project item PVTI_ab12",
+            url: "https://github.com/orgs/koh110/projects/42?itemId=PVTI_ab12",
+            currentState: "Review",
+          },
+        ],
+      },
+    ],
+  };
+  let commandArgs: readonly string[] = [];
+  const context = await captureProposalContext(
+    input,
+    {
+      cwd: "/repo",
+      redact: identityRedact,
+      runCommand: async (command, args) => {
+        assert.equal(command, "gh");
+        commandArgs = args;
+        const stdout = JSON.stringify({ items: [{ id: "PVTI_ab12", status: "In Progress" }] });
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout,
+          stderr: "",
+          stdoutBytes: Buffer.byteLength(stdout),
+          stderrBytes: 0,
+          terminationReason: undefined,
+          terminationConfirmed: true,
+        };
+      },
+    },
+    Date.parse(observedAt),
+  );
+
+  assert.deepEqual(commandArgs.slice(0, 5), ["project", "item-list", "42", "--owner", "koh110"]);
+  assert.equal(context.questions[0]?.status, "active");
+  assert.equal(context.questions[0]?.items[0]?.status, "active");
+  assert.equal(context.questions[0]?.items[0]?.currentState, "board status: In Progress");
+});
+
+test("captureProposalContext: 未対応 memo URL は未確認として stale にする", async () => {
+  const baseQuestion = contextInput.questions[0];
+  assert.ok(baseQuestion);
+  const input: LoopProposalContextInput = {
+    questions: [
+      {
+        ...baseQuestion,
+        items: [
+          {
+            label: "memo 42",
+            url: "https://notes.example.test/memos/42",
+            currentState: "未アーカイブ",
+          },
+        ],
+      },
+    ],
+  };
+  let commandCount = 0;
+  const context = await captureProposalContext(
+    input,
+    {
+      cwd: "/repo",
+      redact: identityRedact,
+      runCommand: async () => {
+        commandCount += 1;
+        throw new Error("unsupported memo URL must not trigger a command");
+      },
+    },
+    Date.parse(observedAt),
+  );
+
+  assert.equal(commandCount, 0);
+  assert.equal(context.questions[0]?.status, "stale");
+  assert.equal(
+    context.questions[0]?.items[0]?.currentState,
+    "参照先の現在状態を再確認できません（read-only 取得失敗または未対応 URL）",
+  );
+  assert.ok(
+    proposalContextSections(context)[0]?.lines.includes(
+      "対象 URL: https://notes.example.test/memos/42",
+    ),
+  );
+});

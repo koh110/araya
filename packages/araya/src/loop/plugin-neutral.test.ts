@@ -76,6 +76,30 @@ function probePlugin(state: ProbePluginState, id = 'probe'): TestDiscoveryPlugin
   }
 }
 
+function probeProposalDecisionText() {
+  const context = {
+    questions: [
+      {
+        question: 'probe observation をどう扱いますか？',
+        items: [
+          {
+            label: 'Issue #1',
+            url: 'https://github.com/koh110/araya/issues/1',
+            currentState: 'OPEN・updatedAt 2026-12-01T09:00:00.000Z',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: 'probe の条件を追加調査する' },
+          { id: 'b', meaning: '追加調査せず次回の観測を待つ' },
+        ],
+        ask: 'この判断が欲しい: probe の追加調査を承認するか。',
+        recommendation: null,
+      },
+    ],
+  }
+  return `DECISION: request_human\nREQUEST_CONTEXT: ${JSON.stringify(context)}\nREASON: probe の人間判断が必要`
+}
+
 async function makeProbeLoopFixture(input: {
   pluginState: ProbePluginState
   goals?: LoopGoal[]
@@ -115,6 +139,26 @@ async function makeProbeLoopFixture(input: {
     nowMs,
     env: input.env,
     plugins: input.plugins ?? [probePlugin(input.pluginState)],
+    runCommand: async (command, args) => {
+      assert.equal(command, 'gh')
+      const number = args[2] ?? '1'
+      const url = `https://github.com/koh110/araya/issues/${number}`
+      const stdout = JSON.stringify({
+        state: 'OPEN',
+        updatedAt: new Date(nowMs()).toISOString(),
+        url,
+      })
+      return {
+        exitCode: 0,
+        signal: null,
+        stdout,
+        stderr: '',
+        stdoutBytes: Buffer.byteLength(stdout),
+        stderrBytes: 0,
+        terminationReason: undefined,
+        terminationConfirmed: true,
+      }
+    },
   })
 
   const advance = (minutes: number) => {
@@ -275,7 +319,7 @@ test('probe plugin: class-neutral observation が人間承認 proposal gate へ�
   const pluginState = { fingerprint: 'a'.repeat(16), fail: false }
   const { dataDir, loop, prompts } = await makeProbeLoopFixture({
     pluginState,
-    decisionText: 'DECISION: request_human\nREASON: probe の人間判断が必要',
+    decisionText: probeProposalDecisionText(),
   })
 
   const result = await loop.tickOnce()

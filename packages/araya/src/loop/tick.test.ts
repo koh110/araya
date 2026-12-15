@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,6 +29,7 @@ import {
   type LoopGoal,
   type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalContext,
   type LoopSettings,
   type LoopState,
 } from './model.ts'
@@ -69,6 +71,67 @@ function goalFixture(key = 'araya-quality', overrides: Partial<LoopGoal> = {}): 
   }
 }
 
+const proposalPrUpdatedAt = '2026-11-19T00:00:00.000Z'
+const proposalPrBaselineKey = createHash('sha256')
+  .update(JSON.stringify(['pr', 'OPEN', proposalPrUpdatedAt, 'CLEAN', false, '']))
+  .digest('hex')
+
+function proposalContextFixture(): LoopProposalContext {
+  return {
+    observedAt: '2026-11-19T08:30:00.000Z',
+    checkedAt: '2026-11-19T08:30:00.000Z',
+    questions: [
+      {
+        question: 'PR #187 の conflict をどう扱いますか？',
+        items: [
+          {
+            label: 'PR #187',
+            url: 'https://github.com/koh110/araya/pull/187',
+            observedState: 'OPEN・mergeStateStatus CLEAN',
+            currentState: `OPEN・mergeStateStatus CLEAN・not draft・updatedAt ${proposalPrUpdatedAt}`,
+            baselineKey: proposalPrBaselineKey,
+            checkedAt: '2026-11-19T08:30:00.000Z',
+            status: 'active',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: 'PR #187 を rebase して conflict を解消する' },
+          { id: 'b', meaning: '変更せず author の対応を待つ' },
+        ],
+        ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+        recommendation: { choiceId: 'a', reason: '変更範囲が PR #187 に限定されるため' },
+        status: 'active',
+        statusReason: null,
+      },
+    ],
+  }
+}
+
+function proposalDecisionText(decision: string, reason: string) {
+  const context = {
+    questions: [
+      {
+        question: 'PR #187 の conflict をどう扱いますか？',
+        items: [
+          {
+            label: 'PR #187',
+            url: 'https://github.com/koh110/araya/pull/187',
+            currentState: 'OPEN・mergeStateStatus CLEAN',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: 'PR #187 を rebase して conflict を解消する' },
+          { id: 'b', meaning: '変更せず author の対応を待つ' },
+        ],
+        ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+        recommendation: null,
+      },
+    ],
+  }
+
+  return `loop 判断:\nDECISION: ${decision}\nREQUEST_CONTEXT: ${JSON.stringify(context)}\nREASON: ${reason}`
+}
+
 function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
   return {
     key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' }),
@@ -82,6 +145,7 @@ function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
     expiresAt: '2026-11-19T12:00:00.000Z',
     status: 'open',
     evidenceOccurrenceKeys: ['loop:2026-11-19T08:30:00.000Z'],
+    context: proposalContextFixture(),
     ...overrides,
   }
 }
@@ -105,6 +169,7 @@ async function makeLoopRunnerFixture(
       conversationReads?: { calls: number; entries: number; chars: number }
     }>
     command?: (args: readonly string[]) => BoundedProcessResult
+    proposalCommand?: (args: readonly string[]) => BoundedProcessResult
     inject?: (input: LoopInjectInput) => Promise<void>
     env?: Record<string, string | undefined>
     nowIso?: string
@@ -167,7 +232,7 @@ async function makeLoopRunnerFixture(
       }
 
       return {
-        text: 'loop 判断:\nDECISION: investigate\nREASON: open issue 1 件',
+        text: proposalDecisionText('investigate', 'open issue 1 件'),
         conversationId: 7,
       }
     },
@@ -194,6 +259,28 @@ async function makeLoopRunnerFixture(
         }),
     runCommand: async (_command, args) => {
       commandCalls.push([...args])
+
+      if (args[1] === 'view' || args[0] === 'project') {
+        if (input.proposalCommand !== undefined) {
+          return input.proposalCommand(args)
+        }
+
+        const repoIndex = args.indexOf('--repo')
+        const repository = repoIndex >= 0 ? args[repoIndex + 1] : 'koh110/araya'
+        const number = args[2] ?? '187'
+        const url =
+          args[0] === 'issue'
+            ? `https://github.com/${repository}/issues/${number}`
+            : `https://github.com/${repository}/pull/${number}`
+        return ghResult({
+          state: 'OPEN',
+          updatedAt: proposalPrUpdatedAt,
+          mergeStateStatus: 'CLEAN',
+          mergedAt: null,
+          isDraft: false,
+          url,
+        })
+      }
 
       if (input.command !== undefined) {
         return input.command(args)
@@ -341,7 +428,7 @@ test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
     // 通知は 1 回。nonce は loop- prefix
     assert.equal(fixture.notices.length, 1)
     assert.match(fixture.notices[0]?.nonce ?? '', /^loop-[0-9a-z]{18}$/u)
-    assert.match(fixture.notices[0]?.text ?? '', /loop 判断 \[investigate\]/u)
+    assert.match(fixture.notices[0]?.text ?? '', /loop 提案の提示 \[investigate\]/u)
     assert.match(fixture.notices[0]?.text ?? '', /mode: dry_run/u)
     assert.match(
       fixture.logs.map((entry) => JSON.stringify(entry)).join('\n'),
@@ -381,7 +468,7 @@ test('loop tick: request_human は dry_run でも即時通知し、open proposal
     goals: [goalFixture()],
     decide: async () => {
       return {
-        text: 'DECISION: request_human\nREASON: 要人の判断: 優先順位を決めてください',
+        text: proposalDecisionText('request_human', '要人の判断: 優先順位を決めてください'),
         conversationId: 12,
       }
     },
@@ -732,7 +819,7 @@ test('loop tick: 観測が変われば model を呼び、open proposal は同じ
     goals: [goalFixture()],
     decide: async () => {
       return {
-        text: 'DECISION: request_human\nREASON: 優先順位を決めてください',
+        text: proposalDecisionText('request_human', '優先順位を決めてください'),
         conversationId: 14,
       }
     },
@@ -891,8 +978,14 @@ test('loop tick: open proposal の再提醒は backoff で届き、上限を超�
     assert.equal(first.kind, 'ran')
     assert.equal(first.remindersSent, 1)
     assert.equal(fixture.notices.length, 1)
-    assert.match(fixture.notices[0]?.text ?? '', /loop 提案の再提醒 1\/2/u)
-    assert.match(fixture.notices[0]?.text ?? '', /優先順位を決めてください/u)
+    const firstNotice = fixture.notices[0]?.text ?? ''
+    assert.match(firstNotice, /loop 提案の再提醒 1\/2/u)
+    assert.match(firstNotice, /優先順位を決めてください/u)
+    assert.match(firstNotice, /https:\/\/github\.com\/koh110\/araya\/pull\/187/u)
+    assert.match(firstNotice, /OPEN・mergeStateStatus CLEAN/u)
+    assert.match(firstNotice, /\(a\) PR #187 を rebase して conflict を解消する/u)
+    assert.match(firstNotice, /推奨: \(a\).*変更範囲が PR #187 に限定されるため/u)
+    assert.match(firstNotice, /この判断が欲しい: PR #187 を rebase してよいか/u)
 
     // 次は 5 分 * 2^1 = 10 分後。09:06 ではまだ送らない（model を呼ばない occurrence でも提醒は届く）
     fixture.setNow('2026-11-19T09:06:00.000Z')
@@ -920,6 +1013,173 @@ test('loop tick: open proposal の再提醒は backoff で届き、上限を超�
     assert.equal(state.proposals.length, 1)
     assert.equal(state.proposals[0]?.reminders, 2)
     assert.equal(state.proposals[0]?.status, 'open')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 再提醒は stale を区別し、解決済み質問を除外する', async () => {
+  const context = proposalContextFixture()
+  const firstQuestion = context.questions[0]
+  assert.ok(firstQuestion)
+  context.questions.push(
+    {
+      question: 'PR #203 の review をどう進めますか？',
+      items: [
+        {
+          label: 'PR #203',
+          url: 'https://github.com/koh110/araya/pull/203',
+          observedState: 'OPEN・mergeStateStatus CLEAN',
+          currentState: `OPEN・mergeStateStatus CLEAN・not draft・updatedAt ${proposalPrUpdatedAt}`,
+          baselineKey: proposalPrBaselineKey,
+          checkedAt: '2026-11-19T08:30:00.000Z',
+          status: 'active',
+        },
+      ],
+      choices: [
+        { id: 'a', meaning: 'review を依頼する' },
+        { id: 'b', meaning: 'review は保留する' },
+      ],
+      ask: 'この判断が欲しい: PR #203 の review を依頼してよいか。',
+      recommendation: null,
+      status: 'active',
+      statusReason: null,
+    },
+    {
+      question: 'PR #199 の CI flaky を再調査しますか？',
+      items: [
+        {
+          label: 'PR #199',
+          url: 'https://github.com/koh110/araya/pull/199',
+          observedState: 'OPEN・mergeStateStatus CLEAN',
+          currentState: `OPEN・mergeStateStatus CLEAN・not draft・updatedAt ${proposalPrUpdatedAt}`,
+          baselineKey: proposalPrBaselineKey,
+          checkedAt: '2026-11-19T08:30:00.000Z',
+          status: 'active',
+        },
+      ],
+      choices: [
+        { id: 'a', meaning: 'CI を再実行して原因を調べる' },
+        { id: 'b', meaning: 'flaky として記録し今回は保留する' },
+      ],
+      ask: 'この判断が欲しい: PR #199 の CI を再調査してよいか。',
+      recommendation: null,
+      status: 'active',
+      statusReason: null,
+    },
+  )
+  firstQuestion.statusReason = null
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5, maxProposalReminders: 2, digestHourUtc: null },
+    goals: [goalFixture()],
+    proposals: [proposalFixture({ context })],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }
+    },
+    proposalCommand: (args) => {
+      const number = args[2] ?? ''
+      const resolved = number === '199'
+      const updatedAt = number === '187' ? '2026-11-19T00:30:00.000Z' : proposalPrUpdatedAt
+      return ghResult({
+        state: resolved ? 'CLOSED' : 'OPEN',
+        updatedAt,
+        mergeStateStatus: number === '187' ? 'CONFLICTING' : 'CLEAN',
+        mergedAt: null,
+        isDraft: false,
+        url: `https://github.com/koh110/araya/pull/${number}`,
+      })
+    },
+  })
+
+  try {
+    const outcome = await fixture.loop.tickOnce()
+    assert.equal(outcome.kind, 'ran')
+    assert.equal(outcome.remindersSent, 1)
+    assert.equal(fixture.notices.length, 2)
+    const staleNotice = fixture.notices.find((notice) => notice.text.includes('Q1'))?.text ?? ''
+    const activeNotice = fixture.notices.find((notice) => notice.text.includes('Q2'))?.text ?? ''
+    assert.match(staleNotice, /質問 Q1 \[stale\]/u)
+    assert.match(staleNotice, /この質問は stale で、判断対象ではありません/u)
+    assert.match(staleNotice, /選択肢（この質問は stale のため無効）/u)
+    assert.match(activeNotice, /質問 Q2 \[有効\]/u)
+    assert.match(activeNotice, /https:\/\/github\.com\/koh110\/araya\/pull\/203/u)
+    assert.match(activeNotice, /この判断が欲しい: PR #203 の review を依頼してよいか/u)
+    assert.equal(
+      fixture.notices.some((notice) => notice.text.includes('#199')),
+      false,
+    )
+
+    const state = await fixture.readState()
+    assert.equal(state.proposals[0]?.status, 'open')
+    assert.deepEqual(
+      state.proposals[0]?.context?.questions.map((question) => question.status),
+      ['stale', 'active', 'resolved'],
+    )
+    assert.ok(fixture.notices.every((notice) => notice.text.length <= LOOP_NOTICE_MAX_CHARS))
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 長い判断文脈を分割して通知上限を守る', async () => {
+  const context = proposalContextFixture()
+  const baseQuestion = context.questions[0]
+  assert.ok(baseQuestion)
+  const longText = 'x'.repeat(500)
+  const longUrl = `https://github.com/koh110/araya/issues/187?${'q'.repeat(400)}`
+  const issueBaselineKey = createHash('sha256')
+    .update(JSON.stringify(['issue', 'OPEN', proposalPrUpdatedAt]))
+    .digest('hex')
+  context.questions[0] = {
+    ...baseQuestion,
+    question: longText,
+    items: Array.from({ length: 8 }, (_entry, index) => ({
+      ...baseQuestion.items[0]!,
+      label: `${index}:${'L'.repeat(116)}`,
+      url: longUrl,
+      observedState: longText,
+      baselineKey: issueBaselineKey,
+    })),
+    choices: [
+      { id: 'a', meaning: longText },
+      { id: 'b', meaning: longText },
+      { id: 'c', meaning: longText },
+    ],
+    ask: `この判断が欲しい: ${'A'.repeat(470)}`,
+    recommendation: { choiceId: 'a', reason: longText },
+  }
+  const proposalKey = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
+  const fixture = await makeLoopRunnerFixture({
+    settings: {
+      enabled: true,
+      mode: 'active',
+      autoDispatch: false,
+      tickMinutes: 5,
+      maxProposalReminders: 2,
+      digestHourUtc: null,
+    },
+    goals: [goalFixture()],
+    proposals: [
+      proposalFixture({
+        key: proposalKey,
+        decision: 'investigate',
+        reason: longText,
+        context,
+      }),
+    ],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }
+    },
+  })
+
+  try {
+    await fixture.loop.tickOnce()
+    assert.ok(fixture.notices.length > 1)
+    assert.ok(fixture.notices.every((notice) => notice.text.length <= LOOP_NOTICE_MAX_CHARS))
+    const joinedNotices = fixture.notices.map((notice) => notice.text).join('\n')
+    assert.match(joinedNotices, /この判断が欲しい/u)
+    assert.match(joinedNotices, /推奨/u)
+    assert.match(joinedNotices, /https:\/\/github\.com\/koh110\/araya\/issues\/187/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1296,7 +1556,7 @@ test('loop tick: mode=active + autoDispatch は investigate 判断も inject req
     goals: [goalFixture()],
     decide: async () => {
       return {
-        text: 'loop 判断:\nDECISION: investigate\nREASON: open issue の再現条件が観測から確定しない',
+        text: proposalDecisionText('investigate', 'open issue の再現条件が観測から確定しない'),
         conversationId: 7,
       }
     },
@@ -1326,7 +1586,7 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     goals: [goalFixture()],
     decide: async () => {
       return {
-        text: 'loop 判断:\nDECISION: dispatch\nREASON: open PR 1 件を main 会話で進めるべき',
+        text: proposalDecisionText('dispatch', 'open PR 1 件を main 会話で進めるべき'),
         conversationId: 7,
       }
     },
@@ -1359,7 +1619,7 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     settings: { enabled: true, mode: 'active', notifyDecisions: ['dispatch'] },
     goals: [goalFixture()],
     decide: async () => {
-      return { text: 'loop 判断:\nDECISION: dispatch\nREASON: open PR 1 件', conversationId: 7 }
+      return { text: proposalDecisionText('dispatch', 'open PR 1 件'), conversationId: 7 }
     },
   })
 
@@ -1384,7 +1644,7 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     settings: { enabled: true, mode: 'dry_run', autoDispatch: true },
     goals: [goalFixture()],
     decide: async () => {
-      return { text: 'loop 判断:\nDECISION: dispatch\nREASON: open PR 1 件', conversationId: 7 }
+      return { text: proposalDecisionText('dispatch', 'open PR 1 件'), conversationId: 7 }
     },
   })
 
@@ -1844,6 +2104,9 @@ test('loop tick: gh 観測を呼ばない occurrence（github scope が無い go
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture('local-goal', { scope: [] })],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 7 }
+    },
   })
 
   try {

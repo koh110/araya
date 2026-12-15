@@ -100,6 +100,22 @@ test('loop prompt: request_human のとき REASON を自己完結で書くよう
   assert.match(prompt, /用語は必ずその場で定義し/u)
 })
 
+test('loop prompt: proposal decision に判断コンテキストと対象 URL を必須にする', () => {
+  const prompt = buildDecisionPrompt({
+    goals: [goalFixture()],
+    settings: defaultState().settings,
+    observation: observationFixture(),
+    recentRuns: [],
+    nowMs: NOW_MS,
+  })
+
+  assert.match(prompt, /REQUEST_CONTEXT/u)
+  assert.match(prompt, /GitHub の完全な URL/u)
+  assert.match(prompt, /currentState/u)
+  assert.match(prompt, /choices/u)
+  assert.match(prompt, /この判断が欲しい/u)
+})
+
 test('loop prompt: conversationRead instructions に未解決 request_human の read_conversation 連動がある', () => {
   // tool がある版は、未解決 request_human の質問を自分で main 会話から先に確認するよう伝える
   assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /まず read_conversation で/u)
