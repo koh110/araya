@@ -67,6 +67,36 @@ describe("listSessions", () => {
     }
   });
 
+  it("複数の child 名を reporter task から一括で解決する", () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 1);
+      for (const child of [
+        { id: 2, name: "worker-a" },
+        { id: 3, name: "worker-b" },
+      ]) {
+        const taskId = `report-${child.id}`;
+        insertConversation(db, child.id, { conversationId: 1, taskId });
+        insertReporterTask(db, {
+          id: taskId,
+          conversationId: 1,
+          name: child.name,
+          mainConversationId: 1,
+          childConversationId: child.id,
+        });
+      }
+
+      const { sessions, warnings } = listSessions(fixture.path, { now: NOW });
+      assert.deepEqual(warnings, []);
+      assert.equal(sessions.find((session) => session.conversationId === 2)?.name, "worker-a");
+      assert.equal(sessions.find((session) => session.conversationId === 3)?.name, "worker-b");
+    } finally {
+      db.close();
+      fixture.close();
+    }
+  });
+
   it("最終活動時刻の新しい順に並び、entry 時刻から state を判定する", () => {
     const fixture = createFixtureDb();
     const db = new DatabaseSync(fixture.path);

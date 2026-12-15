@@ -35,7 +35,7 @@ function openReadOnly(dbPath: string): DatabaseSync {
 
 function childNamesByConversation(db: DatabaseSync): Map<number, { name: string; main: number }> {
   const rows = db
-    .prepare(`select record from tasks where kind = '"araya-task-report"'`)
+    .prepare(`select record from tasks where kind = 'araya-task-report'`)
     .all() as Array<{ record: string }>;
   const result = new Map<number, { name: string; main: number }>();
   for (const row of rows) {
