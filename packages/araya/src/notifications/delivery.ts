@@ -38,6 +38,7 @@ export type NotificationDeliveryProgressObserver = {
   onUnitDelivered(sinkId: string, planHash: string | undefined, unitIndex: number): void | Promise<void>
   onAttemptStarted?(sinkId: string): void | Promise<void>
   onAttemptSettled?(sinkId: string, outcome: 'delivered' | 'queued' | 'failed'): void | Promise<void>
+  onAttemptTimedOut?(sinkId: string): void | Promise<void>
 }
 
 export type NotificationSinkProgress = {
@@ -215,7 +216,9 @@ export function createNotificationDispatcher(input: {
         }
         const attemptKey = JSON.stringify([event.id, sink.id])
         if (sinkAttempts.has(attemptKey)) {
-          throw new Error('notification_sink_attempt_in_flight')
+          // 同一sinkのattemptが実行中。失敗扱いでbackoffを延ばさず、このsinkだけ未完了のまま
+          // 他のsinkの配送を続行できるようにする
+          return { sinkId: sink.id, status: 'in-flight' as const, alreadyCompleted: false as const }
         }
         sinkAttempts.add(attemptKey)
         const trackerOperations: Promise<unknown>[] = []
@@ -287,8 +290,27 @@ export function createNotificationDispatcher(input: {
         const releaseAttempt = () => {
           void Promise.allSettled(trackerOperations).then(() => sinkAttempts.delete(attemptKey))
         }
-        void attempt.then(releaseAttempt, releaseAttempt)
-        return await withinTimeout(attempt, sinkTimeoutMs)
+        let attemptSettled = false
+        void attempt.then(
+          () => {
+            attemptSettled = true
+            releaseAttempt()
+          },
+          () => {
+            attemptSettled = true
+            releaseAttempt()
+          },
+        )
+        try {
+          return await withinTimeout(attempt, sinkTimeoutMs)
+        } catch (error) {
+          // dispatcher側のtimeoutはattempt本体の終了を意味しない。observerへ通知し、
+          // event単位のin-flight追跡が恒久的に塞がれないようにする
+          if (!attemptSettled && error instanceof Error && error.message === 'notification_sink_timeout') {
+            await progressObserver?.onAttemptTimedOut?.(sink.id)
+          }
+          throw error
+        }
       }),
     )
     const delivered: string[] = []
@@ -305,7 +327,8 @@ export function createNotificationDispatcher(input: {
           queued.push(sink.id)
         } else if (result.value.status === 'delivered') {
           delivered.push(sink.id)
-        } else if (result.value.status === 'deferred') {
+        } else if (result.value.status === 'deferred' || result.value.status === 'in-flight') {
+          // deferred/in-flight は配送未了。markFailedせず（backoffを延ばさない）未完了として集約する
           failed.push(sink.id)
         }
         if (

@@ -693,6 +693,226 @@ test('a transient fallback journal read failure is retried before outbox deliver
   }
 })
 
+test('completed fallback progress is restored into the history row before the journal record is forgotten', async () => {
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fallback-restore-')),
+  )
+  const event = {
+    id: 'restore-before-forget',
+    kind: 'task-report' as const,
+    createdAtMs: Date.now(),
+    title: 'report',
+    body: 'both sinks finished during fallback delivery',
+  }
+  const store = createNotificationStore(dataDir)
+  await store.append(event, ['discord', 'paseo'], { retainForRetry: true })
+  const journal = createNotificationFallbackJournal(dataDir)
+  await journal.replace([
+    {
+      event,
+      retainForRetry: true,
+      requiredSinks: ['discord', 'paseo'],
+      delivered: ['discord'],
+      queued: ['paseo'],
+      unitPlanHashes: { discord: 'a'.repeat(64) },
+      completedUnitIndexes: { discord: [0] },
+    },
+  ])
+
+  const stopController = new AbortController()
+  const sentNonces: string[] = []
+  const task = main({
+    dataDir,
+    env: {
+      ARAYA_DISCORD_BOT_TOKEN: 'synthetic-token',
+      ARAYA_DISCORD_APPLICATION_ID: '12345678901234567',
+      ARAYA_DISCORD_GUILD_ID: '22345678901234567',
+      ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
+      ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
+      HOME: dataDir,
+    },
+    stopSignal: stopController.signal,
+    createChatSession: async () => ({
+      describe: () => ({ conversationId: 3 }),
+      async submit() {
+        return 'restore test'
+      },
+      async reset() {},
+      async close() {},
+      async loopDecide() {
+        return {
+          text: 'DECISION: wait\nREASON: restore test',
+          conversationId: 42,
+          conversationReads: { calls: 0, entries: 0, chars: 0 },
+        }
+      },
+    }),
+    log: () => {},
+    discord: {
+      verifyUnit: false,
+      shutdownWaits: { notificationRetryMs: 100 },
+      fetch: async () => new Response(null, { status: 200 }),
+      createGateway: async (_config, handlers) => ({
+        async connect() {
+          await handlers.onReady('998877665544332211')
+        },
+        async sendText(_content, nonce) {
+          if (nonce === event.id || nonce.startsWith(`${event.id}-`)) sentNonces.push(nonce)
+        },
+        async registerCommands() {
+          return 0
+        },
+        async close() {},
+      }),
+    },
+  })
+
+  try {
+    const deadline = Date.now() + 8_000
+    let journalEmptiedAt: number | undefined
+    while (Date.now() < deadline) {
+      if (sentNonces.length > 0) break
+      const records = await journal.load()
+      if (records.length === 0) {
+        // journal削除とoutbox再送は同じworker iterationで起きうるため、
+        // 削除後に最低2サイクル分 observation window を置く
+        journalEmptiedAt ??= Date.now()
+        if (Date.now() - journalEmptiedAt >= 2_500) break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.deepEqual(
+      sentNonces,
+      [],
+      'a sink already recorded as delivered in the journal must not be resent from the outbox',
+    )
+    assert.equal((await journal.load()).length, 0, 'the completed fallback record should be forgotten')
+    assert.equal((await store.deliveryState(event.id, 'discord'))?.status, 'delivered')
+    assert.equal((await store.deliveryState(event.id, 'paseo'))?.status, 'queued')
+  } finally {
+    stopController.abort('test cleanup')
+    await task
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('a hung Discord attempt does not block Paseo fallback retry', async () => {
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-hung-sink-')),
+  )
+  const eventId = 'hung-discord-attempt'
+  const reportText = 'hung discord attempt'
+  let rejectPersistence = true
+  let deliverReport: Parameters<typeof createDefaultArayaAgentSession>[0]['deliverReport'] | undefined
+  let resolveReportAttempt: (outcome: unknown) => void = () => {}
+  const reportAttempt = new Promise<unknown>((resolve) => {
+    resolveReportAttempt = resolve
+  })
+
+  const stopController = new AbortController()
+  const task = main({
+    dataDir,
+    env: {
+      ARAYA_DISCORD_BOT_TOKEN: 'synthetic-token',
+      ARAYA_DISCORD_APPLICATION_ID: '12345678901234567',
+      ARAYA_DISCORD_GUILD_ID: '22345678901234567',
+      ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
+      ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
+      HOME: dataDir,
+    },
+    stopSignal: stopController.signal,
+    createChatSession: async (sessionInput) => {
+      deliverReport = sessionInput.deliverReport
+      return {
+        describe: () => ({ conversationId: 3 }),
+        async submit() {
+          return 'hung sink test'
+        },
+        async reset() {},
+        async close() {},
+        async loopDecide() {
+          return {
+            text: 'DECISION: wait\nREASON: hung sink test',
+            conversationId: 42,
+            conversationReads: { calls: 0, entries: 0, chars: 0 },
+          }
+        },
+      }
+    },
+    log: () => {},
+    discord: {
+      verifyUnit: false,
+      shutdownWaits: { notificationRetryMs: 100 },
+      notificationStoreFactory: (storeDataDir, options) => {
+        const actual = createNotificationStore(storeDataDir, options)
+        return {
+          ...actual,
+          async append(event, sinkIds, appendOptions) {
+            if (event.id === eventId && rejectPersistence) {
+              throw new NotificationPersistenceError()
+            }
+            return await actual.append(event, sinkIds, appendOptions)
+          },
+        }
+      },
+      fetch: async () => new Response(null, { status: 200 }),
+      createGateway: async (_config, handlers) => ({
+        async connect() {
+          await handlers.onReady('998877665544332211')
+          // gateway connect を hang 付き配送で塞がない: retry worker は connect 完了後に始まるため、
+          // 配送は background で走らせて worker を起動させる
+          void (async () => {
+            if (deliverReport === undefined) {
+              resolveReportAttempt(new Error('report transport unavailable'))
+              return
+            }
+            try {
+              await deliverReport('hung', reportText, eventId, 'task-report')
+              resolveReportAttempt(new Error('expected the hung attempt to make delivery incomplete'))
+            } catch (error) {
+              resolveReportAttempt(error)
+            }
+            // dispatcher の sink timeout が発火して retry worker が attempt 終了を観測できる余裕を置き、
+            // そのあとで history store を復旧させる
+            await new Promise((resolve) => setTimeout(resolve, 1_000))
+            rejectPersistence = false
+          })()
+        },
+        async sendText(_content, nonce) {
+          if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
+            // ハングする Discord send: attempt は決して settle しない
+            await new Promise(() => {})
+          }
+        },
+        async registerCommands() {
+          return 0
+        },
+        async close() {},
+      }),
+    },
+  })
+
+  try {
+    const firstOutcome = await reportAttempt
+    assert.ok(firstOutcome instanceof Error, 'the hung attempt should make the first delivery fail')
+    const observerStore = createNotificationStore(dataDir)
+    const deadline = Date.now() + 15_000
+    while (Date.now() < deadline) {
+      if ((await observerStore.deliveryState(eventId, 'paseo'))?.status === 'queued') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(
+      (await observerStore.deliveryState(eventId, 'paseo'))?.status,
+      'queued',
+      'Paseo fallback retry must proceed while the Discord attempt is hung',
+    )
+  } finally {
+    stopController.abort('test cleanup')
+    await task
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('notification delivery stops when both history and fallback persistence fail', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fallback-write-failure-')),

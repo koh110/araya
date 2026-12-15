@@ -284,7 +284,7 @@ export function createDiscordPlugin(
     unitPlanHashes: Map<string, string>
     completedUnitIndexes: Map<string, Set<number>>
     deliveryGeneration: number
-    activeAttempts: number
+    inFlightSinks: Set<string>
     inProgress: boolean
     bytes: number
   }
@@ -398,7 +398,7 @@ export function createDiscordPlugin(
               ]),
             ),
             deliveryGeneration: 0,
-            activeAttempts: 0,
+            inFlightSinks: new Set(),
             inProgress: false,
             bytes,
           })
@@ -749,17 +749,24 @@ export function createDiscordPlugin(
         fallback.inProgress = true
         const generation = fallback.deliveryGeneration
         const progressObserver: NotificationDeliveryProgressObserver = {
-          onAttemptStarted: () => {
+          onAttemptStarted: (sinkId) => {
             if (fallback.deliveryGeneration !== generation) return
-            fallback.activeAttempts += 1
+            fallback.inFlightSinks.add(sinkId)
           },
           onAttemptSettled: async (sinkId, outcome) => {
             if (fallback.deliveryGeneration !== generation) return
-            fallback.activeAttempts = Math.max(0, fallback.activeAttempts - 1)
+            fallback.inFlightSinks.delete(sinkId)
             if (outcome === 'delivered') fallback.delivered.add(sinkId)
             if (outcome === 'queued') fallback.queued.add(sinkId)
-            if (fallback.activeAttempts === 0) fallback.inProgress = false
+            if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
             await persistFallbackJournal(eventToDeliver.id, fallback.event.kind)
+          },
+          onAttemptTimedOut: (sinkId) => {
+            // dispatcher側のtimeoutはattempt本体の終了を意味しない。当該sinkのin-flight追跡だけ
+            // 解除し、他sinkのretryが恒久的に塞がれないようにする
+            if (fallback.deliveryGeneration !== generation) return
+            fallback.inFlightSinks.delete(sinkId)
+            if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
           },
           onUnitPlan: async (sinkId, planHash) => {
             if (fallback.deliveryGeneration !== generation) return 0
@@ -800,7 +807,7 @@ export function createDiscordPlugin(
           if (track) {
             await markFallbackDeliveries(eventToDeliver.id, result, false)
             if (ownsGeneration && fallback.deliveryGeneration === generation) {
-              fallback.inProgress = fallback.activeAttempts > 0
+              fallback.inProgress = fallback.inFlightSinks.size > 0
             }
           }
           return result
@@ -821,7 +828,7 @@ export function createDiscordPlugin(
               false,
             )
             if (ownsGeneration && fallback.deliveryGeneration === generation) {
-              fallback.inProgress = fallback.activeAttempts > 0
+              fallback.inProgress = fallback.inFlightSinks.size > 0
             }
           }
           throw error
@@ -858,7 +865,7 @@ export function createDiscordPlugin(
               unitPlanHashes: new Map(),
               completedUnitIndexes: new Map(),
               deliveryGeneration: 0,
-              activeAttempts: 0,
+              inFlightSinks: new Set(),
               inProgress: false,
               bytes,
             }
@@ -905,7 +912,7 @@ export function createDiscordPlugin(
     rememberReportDelivery(eventId, result)
 
     if (fallback !== undefined) {
-      if (clearInProgress) fallback.inProgress = fallback.activeAttempts > 0
+      if (clearInProgress) fallback.inProgress = fallback.inFlightSinks.size > 0
       await persistFallbackJournal(eventId, fallback.event.kind)
     }
   }
@@ -1200,11 +1207,16 @@ export function createDiscordPlugin(
               ...fallbackEntries.slice(0, startIndex),
             ]
             for (const [eventId, fallback] of rotatedEntries
-              .filter(([, candidate]) => !candidate.inProgress)
+              .filter(([, candidate]) => {
+                // 1sinkのattemptがhangしても他sinkのretryを止めない。required sinks全体が
+                // in-flightの時のみskipする
+                if (candidate.inFlightSinks.size === 0) return !candidate.inProgress
+                const idleSinks = [...candidate.requiredSinks].filter((sinkId) => !candidate.inFlightSinks.has(sinkId))
+                return !candidate.inProgress || idleSinks.length > 0
+              })
               .slice(0, 25)) {
               if (ctx.stopSignal.aborted) return
               fallbackRetryCursor = eventId
-              if (fallback.inProgress) continue
               fallback.inProgress = true
               fallback.deliveryGeneration += 1
               try {
@@ -1212,10 +1224,13 @@ export function createDiscordPlugin(
                 await reconcileFallbackSinks(eventId, fallback, new Set(sinkIds))
                 if (
                   sinkIds.length > 0 &&
-                  fallback.activeAttempts === 0 &&
+                  fallback.inFlightSinks.size === 0 &&
                   sinkIds.every((sinkId) => fallback.delivered.has(sinkId) || fallback.queued.has(sinkId))
                 ) {
                   fallback.inProgress = false
+                  // 成功済み配送をhistory rowに反映してからjournalを破棄する。先に破棄すると
+                  // 通常outboxが配送済み通知をpendingとみなし、二重配送する
+                  await restoreFallbackProgress(eventId, fallback)
                   await forgetFallbackNotification(eventId, fallback)
                   continue
                 }
@@ -1226,12 +1241,12 @@ export function createDiscordPlugin(
                   { retainForRetry: fallback.retainForRetry },
                 )
                 if (ctx.stopSignal.aborted) {
-                  fallback.inProgress = fallback.activeAttempts > 0
+                  fallback.inProgress = fallback.inFlightSinks.size > 0
                   return
                 }
                 await restoreFallbackProgress(eventId, fallback)
                 if (ctx.stopSignal.aborted) {
-                  fallback.inProgress = fallback.activeAttempts > 0
+                  fallback.inProgress = fallback.inFlightSinks.size > 0
                   return
                 }
                 try {
@@ -1252,14 +1267,14 @@ export function createDiscordPlugin(
                   (sinkId) => !fallback.delivered.has(sinkId) && !fallback.queued.has(sinkId),
                 )
                 if (hasPendingRequiredSink) {
-                  fallback.inProgress = fallback.activeAttempts > 0
+                  fallback.inProgress = fallback.inFlightSinks.size > 0
                   await persistFallbackJournal(eventId, fallback.event.kind)
                 } else {
                   await forgetFallbackNotification(eventId, fallback)
                 }
               } catch {
                 // 保存・配送障害は次回の bounded retry で再試行する。本文と例外内容は記録しない
-                fallback.inProgress = fallback.activeAttempts > 0
+                fallback.inProgress = fallback.inFlightSinks.size > 0
               }
             }
             if (ctx.stopSignal.aborted) return
