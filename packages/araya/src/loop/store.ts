@@ -21,6 +21,9 @@ import {
   LOOP_STATE_VERSION,
   LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
   LOOP_STATE_VERSION_INJECT,
+  LOOP_STATE_VERSION_PRE_GOAL_PATROL,
+  LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
+  LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT,
   GITHUB_SCOPE_PATTERN,
   LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
   LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
@@ -38,6 +41,7 @@ import {
   MAX_OPEN_PROPOSALS,
   MAX_PROPOSALS_KEPT,
   MAX_PROPOSAL_EVIDENCE_KEYS,
+  MAX_PROPOSAL_CONTEXT_TEXT_CHARS,
   MAX_PROPOSAL_REMINDERS_MAX,
   MAX_REASON_CHARS,
   MAX_PROPOSAL_REMINDERS_MIN,
@@ -61,6 +65,7 @@ import {
   isLoopStateShapeV5,
   isLoopStateShapeV6,
   isLoopStateShapeV7,
+  isLoopStateShapeV8,
   isObservationsShape,
   isOccurrenceKey,
   isSettingsShapeV1,
@@ -78,6 +83,7 @@ import {
   type LoopInjectRequest,
   type LoopProposal,
   type LoopProposalContext,
+  type LoopProposalV8,
   type LoopRun,
   type LoopSettings,
   type LoopState,
@@ -88,6 +94,7 @@ import {
   type LoopStateV5,
   type LoopStateV6,
   type LoopStateV7,
+  type LoopStateV8,
   defaultSettings,
   defaultState,
   isoUtc,
@@ -231,51 +238,61 @@ export async function replaceLoopStateJson(
   })
 }
 
-// 読み上げた state を現行 version 8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される。
+// 読み上げた state を現行 version 9 へ寄せる（書かない）。次の updateLoopState で v9 で保存される。
 // 旧 `hoot/` path からの読みも同じ chain を通る（v7 の `hoot:` prefix key を `loop:` へ正規化する）
 function migrateStateValue(value: unknown, filePath: string): LoopState {
   if (isLoopStateShape(value)) {
     return value
   }
 
-  // version 7 の file は v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  if (isLoopStateShapeV8(value)) {
+    return migrateStateV8(value)
+  }
+
+  // version 7 の file は v8・v9 へ寄せる（書かない）。次の updateLoopState で v9 で保存される
   if (isLoopStateShapeV7(value)) {
-    return migrateStateV7(value)
+    return migrateStateV8(migrateStateV7(value))
   }
 
-  // version 6 の file は v7 を経由して v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  // version 6 の file は v7・v8 を経由して v9 へ寄せる（書かない）。
   if (isLoopStateShapeV6(value)) {
-    return migrateStateV7(migrateStateV6(value))
+    return migrateStateV8(migrateStateV7(migrateStateV6(value)))
   }
 
-  // version 5 の file は v6・v7 を経由して v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  // version 5 の file は v6・v7・v8 を経由して v9 へ寄せる（書かない）。
   if (isLoopStateShapeV5(value)) {
-    return migrateStateV7(migrateStateV6(migrateStateV5(value)))
+    return migrateStateV8(migrateStateV7(migrateStateV6(migrateStateV5(value))))
   }
 
-  // version 4 の file は v5・v6・v7 を経由して v8 へ寄せる（書かない）。次の updateLoopState で v8 で保存される
+  // version 4 の file は v5・v6・v7・v8 を経由して v9 へ寄せる（書かない）。
   if (isLoopStateShapeV4(value)) {
-    return migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(value))))
+    return migrateStateV8(migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(value)))))
   }
 
-  // version 3 の file は v4・v5・v6・v7 を経由して v8 に寄せる（書かない）。次の updateLoopState で v8 で保存される
+  // version 3 の file は v4・v5・v6・v7・v8 を経由して v9 に寄せる（書かない）。
   if (isLoopStateShapeV3(value)) {
-    return migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(value)))))
-  }
-
-  // version 2 の file は v3・v4・v5・v6・v7 を経由して v8 に寄せる
-  if (isLoopStateShapeV2(value)) {
-    return migrateStateV7(
-      migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))),
+    return migrateStateV8(
+      migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(value))))),
     )
   }
 
-  // version 1 は v2・v3・v4・v5・v6・v7 を経由して v8 に寄せる
+  // version 2 の file は v3・v4・v5・v6・v7・v8 を経由して v9 に寄せる
+  if (isLoopStateShapeV2(value)) {
+    return migrateStateV8(
+      migrateStateV7(
+        migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))),
+      ),
+    )
+  }
+
+  // version 1 は v2・v3・v4・v5・v6・v7・v8 を経由して v9 に寄せる
   if (isLoopStateShapeV1(value) && isSettingsShapeV1(value.settings)) {
-    return migrateStateV7(
-      migrateStateV6(
-        migrateStateV5(
-          migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
+    return migrateStateV8(
+      migrateStateV7(
+        migrateStateV6(
+          migrateStateV5(
+            migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
+          ),
         ),
       ),
     )
@@ -325,7 +342,7 @@ function migrateStateV4(state: LoopStateV4): LoopStateV5 {
 
   return {
     ...state,
-    version: LOOP_STATE_VERSION,
+    version: LOOP_STATE_VERSION_PRE_GOAL_PATROL,
     loop: {
       ...state.loop,
       observations,
@@ -376,10 +393,57 @@ function loopOccurrenceKeyOf(key: string) {
   return key.startsWith('hoot:') ? `loop:${key.slice('hoot:'.length)}` : key
 }
 
-function migrateStateV7(state: LoopStateV7): LoopState {
+function migrateProposalV8(proposal: LoopProposalV8): LoopProposal {
+  if (proposal.context !== undefined) {
+    return { ...proposal, context: proposal.context }
+  }
+
+  const createdAtMs = parseIso(proposal.createdAt)
+  if (createdAtMs === null) {
+    throw loopError(
+      'loop_state_invalid',
+      `proposal ${proposal.key} の createdAt が migration に使える時刻ではありません`,
+    )
+  }
+
+  const observedAt = isoUtc(createdAtMs)
+  const question =
+    proposal.reason.trim().slice(0, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) || '旧形式の proposal'
+
+  return {
+    ...proposal,
+    status: proposal.status === 'open' ? 'expired' : proposal.status,
+    context: {
+      observedAt,
+      checkedAt: observedAt,
+      questions: [
+        {
+          question,
+          items: [],
+          choices: [],
+          ask: '旧形式の proposal に判断情報がありません。現在の状態を確認した新しい proposal を作成してください。',
+          recommendation: null,
+          status: 'stale',
+          statusReason: '旧形式の state に構造化された判断文脈がないため stale としました',
+        },
+      ],
+    },
+  }
+}
+
+// version 8 -> 9。旧 proposal を stale な判断文脈へ移し、open のまま再提醒しない。
+function migrateStateV8(state: LoopStateV8): LoopState {
   return {
     ...state,
     version: LOOP_STATE_VERSION,
+    proposals: state.proposals.map(migrateProposalV8),
+  }
+}
+
+function migrateStateV7(state: LoopStateV7): LoopStateV8 {
+  return {
+    ...state,
+    version: LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT,
     runs: state.runs.map((run) => ({
       ...run,
       occurrenceKey: loopOccurrenceKeyOf(run.occurrenceKey),
@@ -407,11 +471,11 @@ function migrateStateV7(state: LoopStateV7): LoopState {
 
 // version 6 -> 7。goalPatrolHours（整数時間）を goalPatrolMinutes（整数分）に分単位へ寄せる。
 // 巡査間隔の単位を tickMinutes と揃えるため。値の数は同じ（1h = 60 分）なので意味は変わらない
-function migrateStateV6(state: LoopStateV6): LoopState {
+function migrateStateV6(state: LoopStateV6): LoopStateV7 {
   const { goalPatrolHours, ...settings } = state.settings
   return {
     ...state,
-    version: LOOP_STATE_VERSION,
+    version: LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
     settings: {
       ...settings,
       goalPatrolMinutes: goalPatrolHours * 60,
@@ -1184,19 +1248,14 @@ export async function upsertProposal(
     reason: string
     occurrenceKey: string
     nowMs: number
-    context?: LoopProposalContext
+    context: LoopProposalContext
   },
 ) {
   return await updateLoopState(dataDir, (state) => {
     const nowIso = isoUtc(input.nowMs)
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
-    const statusFromContext = (
-      context: LoopProposalContext | undefined,
-    ): LoopProposal['status'] => {
-      if (
-        context === undefined ||
-        context.questions.some((question) => question.status === 'active')
-      ) {
+    const statusFromContext = (context: LoopProposalContext): LoopProposal['status'] => {
+      if (context.questions.some((question) => question.status === 'active')) {
         return 'open'
       }
       return context.questions.every((question) => question.status === 'resolved')
@@ -1211,10 +1270,8 @@ export async function upsertProposal(
       // 最新の観測で reason と evidence だけ更新する。期限と提醒の回数は人間が応答するまで据え置く
       existing.reason = input.reason.slice(0, MAX_REASON_CHARS)
       existing.updatedAt = nowIso
-      if (input.context !== undefined) {
-        existing.context = input.context
-        existing.status = statusFromContext(input.context)
-      }
+      existing.context = input.context
+      existing.status = statusFromContext(input.context)
 
       if (!existing.evidenceOccurrenceKeys.includes(input.occurrenceKey)) {
         existing.evidenceOccurrenceKeys.push(input.occurrenceKey)
@@ -1251,7 +1308,7 @@ export async function upsertProposal(
       expiresAt,
       status: proposalStatus,
       evidenceOccurrenceKeys: [input.occurrenceKey],
-      ...(input.context === undefined ? {} : { context: input.context }),
+      context: input.context,
     }
     state.proposals.push(proposal)
 

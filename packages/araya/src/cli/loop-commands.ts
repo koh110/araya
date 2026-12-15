@@ -804,9 +804,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         [
           `proposal ${proposal.key} を resolved にしました（[${proposal.decision}]）`,
           `REASON: ${proposal.reason}`,
-          proposal.context === undefined
-            ? '判断文脈: 保存されていません（旧 proposal）'
-            : renderProposalContext(proposal.context),
+          renderProposalContext(proposal.context),
         ].join('\n'),
       )
 

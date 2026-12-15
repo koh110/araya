@@ -499,30 +499,28 @@ function loopDecisionItems(
   for (const proposal of proposals) {
     if (proposal.status !== 'open' && proposal.status !== 'expired') continue
     const context =
-      proposal.context === undefined
-        ? null
-        : proposal.status === 'expired'
-          ? {
-              ...proposal.context,
-              questions: proposal.context.questions.map((question) => {
-                if (question.status !== 'active') return question
-                return {
-                  ...question,
-                  items: question.items.map((item) =>
-                    item.status === 'active' ? { ...item, status: 'stale' as const } : item,
-                  ),
-                  status: 'stale' as const,
-                  statusReason:
-                    question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
-                }
-              }),
-            }
-          : proposal.context
+      proposal.status === 'expired'
+        ? {
+            ...proposal.context,
+            questions: proposal.context.questions.map((question) => {
+              if (question.status !== 'active') return question
+              return {
+                ...question,
+                items: question.items.map((item) =>
+                  item.status === 'active' ? { ...item, status: 'stale' as const } : item,
+                ),
+                status: 'stale' as const,
+                statusReason:
+                  question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
+              }
+            }),
+          }
+        : proposal.context
     const activeQuestions =
       proposal.status === 'open'
-        ? (context?.questions.flatMap((question, index) =>
+        ? context.questions.flatMap((question, index) =>
             question.status === 'active' ? [{ question, questionNumber: index + 1 }] : [],
-          ) ?? [])
+          )
         : []
     const status = activeQuestions.length > 0 ? 'pending' : 'stale'
     const choices = activeQuestions.flatMap(({ question, questionNumber }) =>
@@ -550,10 +548,7 @@ function loopDecisionItems(
           : isQuestion
             ? proposal.reason
             : `${proposal.decision} の提案（有効な判断質問なし）`,
-      context:
-        context === null
-          ? `判断文脈がありません。古い提案のため選択肢は無効です。\nREASON: ${proposal.reason}`
-          : renderProposalContext(context),
+      context: renderProposalContext(context),
       choices,
       createdAt: proposal.createdAt,
       updatedAt: proposal.updatedAt,

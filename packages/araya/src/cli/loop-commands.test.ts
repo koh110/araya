@@ -68,6 +68,7 @@ function proposalFixture(key: string, overrides: Partial<LoopProposal> = {}): Lo
     expiresAt: '2026-11-22T08:00:00.000Z',
     status: 'open',
     evidenceOccurrenceKeys: ['loop:2026-11-19T08:00:00.000Z'],
+    context: proposalContextFixture(),
     ...overrides,
   }
 }
@@ -1177,6 +1178,7 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
       reason: 'draft PR を見る',
       occurrenceKey: 'loop:2026-11-19T08:00:00.000Z',
       nowMs: Date.parse('2026-11-19T08:00:00.000Z'),
+      context: proposalContextFixture(),
     })
 
     const listed = await fixture.run(['proposal', 'list'])
@@ -2223,6 +2225,7 @@ test('loop cli goal purge: 履歴の goalKeys 参照は key だけ残す（一�
       reason: 'purge する goal の案件',
       occurrenceKey: 'loop:2026-11-19T08:00:00.000Z',
       nowMs: Date.parse('2026-11-19T08:00:00.000Z'),
+      context: proposalContextFixture(),
     })
     await upsertProposal(fixture.dataDir, {
       key: 'cli-proposal-keep',
@@ -2231,6 +2234,7 @@ test('loop cli goal purge: 履歴の goalKeys 参照は key だけ残す（一�
       reason: '生きている goal の案件',
       occurrenceKey: 'loop:2026-11-19T08:00:00.000Z',
       nowMs: Date.parse('2026-11-19T08:00:00.000Z'),
+      context: proposalContextFixture(),
     })
 
     const purged = await fixture.run(['goal', 'purge', '--key', 'retired-goal'])

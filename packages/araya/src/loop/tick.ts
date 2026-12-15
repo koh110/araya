@@ -1518,30 +1518,6 @@ export function createLoop(deps: LoopTickDeps) {
 
     const expectedUpdatedAt = taken.proposal.updatedAt
     const previousContext = taken.proposal.context
-
-    if (previousContext === undefined || previousContext === null) {
-      await updateLoopState(deps.dataDir, (next) => {
-        const current = next.proposals.find((proposal) => {
-          return (
-            proposal.key === taken.proposal.key &&
-            proposal.status === 'open' &&
-            proposal.updatedAt === expectedUpdatedAt
-          )
-        })
-
-        if (current === undefined) return false
-        current.status = 'expired'
-        current.updatedAt = isoUtc(now)
-        return true
-      })
-      deps.log({
-        type: 'loop_proposal_reminder_skipped',
-        key: taken.proposal.key,
-        reason: 'proposal context missing',
-      })
-      return 0
-    }
-
     let refreshedContext: LoopProposalContext
     try {
       refreshedContext = await refreshProposalContext(previousContext, proposalContextCtx, now)
@@ -2303,10 +2279,14 @@ export function createLoop(deps: LoopTickDeps) {
           goalKeys: run.goalKeys,
           decision: parsed.decision,
         })
-        const proposalContext =
-          parsed.proposalContext === null
-            ? undefined
-            : await captureProposalContext(parsed.proposalContext, proposalContextCtx, decidedAtMs)
+        if (parsed.proposalContext === null) {
+          throw new Error('proposal decision に REQUEST_CONTEXT がありません')
+        }
+        const proposalContext = await captureProposalContext(
+          parsed.proposalContext,
+          proposalContextCtx,
+          decidedAtMs,
+        )
         const upserted = await upsertProposal(deps.dataDir, {
           key: proposalKey,
           decision: parsed.decision,
@@ -2363,11 +2343,10 @@ export function createLoop(deps: LoopTickDeps) {
       const shouldNotify = settings.notifyDecisions.includes(parsed.decision)
 
       if (shouldNotify) {
-        const proposalContext = proposalForNotice?.context
-        if (proposalForNotice !== null && proposalContext !== undefined) {
+        if (proposalForNotice !== null) {
           const notices = buildReminderNotices(
             proposalForNotice,
-            proposalContext,
+            proposalForNotice.context,
             0,
             settings.maxProposalReminders,
             deps.nowMs(),

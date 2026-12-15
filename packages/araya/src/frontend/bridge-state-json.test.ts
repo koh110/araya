@@ -71,9 +71,8 @@ test('frontend bridge: Loop state JSON is read and replaced through the locked o
     }
     assert.equal(readResponse.ok, true)
     assert.ok(readResponse.result)
-    assert.match(readResponse.result.json, /"version": 8/u)
-
     const editedState = JSON.parse(readResponse.result.json) as ReturnType<typeof defaultState>
+    assert.equal(editedState.version, defaultState().version)
     editedState.settings.enabled = !editedState.settings.enabled
     const editedJson = `${JSON.stringify(editedState, null, 2)}\n${' '.repeat(48 * 1024)}`
     const writeResponse = (await requestFrame(socketPath, {
