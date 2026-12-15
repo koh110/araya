@@ -1175,32 +1175,44 @@ export function createProvider() {
         const missingSourceItemIds = new Set(
           [...sourceItemIds].filter((itemId) => !session.transcriptItemIds.has(itemId)),
         )
+        // source transcript の投影候補。lookup で収集し、sequence scan で参照元 card の位置に
+        // 実 emit する。scan 前に即投影すると全 notification card より先に映り順序が壊れる
+        const pendingProjectionItems = new Map<
+          string,
+          { id: string; role: 'user' | 'assistant'; text: string }
+        >()
         if (missingSourceItemIds.size > 0) {
-          const transcript = readBridgeResult(
-            await requestBridge(
-              session.socketPath,
-              { op: 'conversation.history', cursor: 'latest', limit: HISTORY_REPLAY_ITEMS },
-              session.controller.signal,
-            ),
-          )
-          if (
-            !Array.isArray(transcript.items) ||
-            transcript.items.length > HISTORY_REPLAY_ITEMS
-          ) {
-            throw new BridgeError('conversation_history_invalid')
-          }
-          for (const item of transcript.items) {
-            if (!isRecord(item) || typeof item.id !== 'string' || !missingSourceItemIds.has(item.id)) {
-              continue
-            }
+          try {
+            const transcript = readBridgeResult(
+              await requestBridge(
+                session.socketPath,
+                { op: 'conversation.history', cursor: 'latest', limit: HISTORY_REPLAY_ITEMS },
+                session.controller.signal,
+              ),
+            )
             if (
-              (item.role !== 'user' && item.role !== 'assistant') ||
-              typeof item.text !== 'string' ||
-              !TRANSCRIPT_ITEM_ID_PATTERN.test(item.id)
+              !Array.isArray(transcript.items) ||
+              transcript.items.length > HISTORY_REPLAY_ITEMS
             ) {
               throw new BridgeError('conversation_history_invalid')
             }
-            emitTranscriptItem(session, { id: item.id, role: item.role, text: item.text })
+            for (const item of transcript.items) {
+              if (!isRecord(item) || typeof item.id !== 'string' || !missingSourceItemIds.has(item.id)) {
+                continue
+              }
+              if (
+                (item.role !== 'user' && item.role !== 'assistant') ||
+                typeof item.text !== 'string' ||
+                !TRANSCRIPT_ITEM_ID_PATTERN.test(item.id)
+              ) {
+                throw new BridgeError('conversation_history_invalid')
+              }
+              pendingProjectionItems.set(item.id, { id: item.id, role: item.role, text: item.text })
+            }
+          } catch {
+            // 補助 transcript fetch の失敗は notification replay 全体を止めない。dedup は
+            // card 表示へ劣化させ、gap 防止（sequence scan）は影響を受けない
+            pendingProjectionItems.clear()
           }
         }
 
@@ -1247,6 +1259,17 @@ export function createProvider() {
           emitGap(sequenceCursor + 1, missingThrough)
           sequenceCursor = sequence
           if (session.deliveredNotificationIds.has(candidate.id)) continue
+          // この card が参照する source transcript item を、card の位置で sequence scan 中に
+          // emit する。scan 前に即投影すると全 notification card より先に映り順序が壊れる
+          if (Array.isArray(candidate.sourceItemIds)) {
+            for (const sourceItemId of candidate.sourceItemIds) {
+              if (typeof sourceItemId !== 'string') continue
+              const pending = pendingProjectionItems.get(sourceItemId)
+              if (pending === undefined || session.transcriptItemIds.has(sourceItemId)) continue
+              emitTranscriptItem(session, pending)
+              pendingProjectionItems.delete(sourceItemId)
+            }
+          }
           if (
             Array.isArray(candidate.sourceItemIds) &&
             candidate.sourceItemIds.some((itemId) => session.transcriptItemIds.has(itemId as string))

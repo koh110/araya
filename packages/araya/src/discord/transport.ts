@@ -1141,8 +1141,10 @@ export function createDiscordPlugin(
               },
             )
           },
-          pushToViewer: async (text, eventId) => {
-            await deliverLoopNotice(text, eventId)
+          pushToViewer: async (text, eventId, sourceItemIds) => {
+            // sourceItemIds を落とすと provider 側で transcript item と notification card の
+            // 二重投影になる。安定 ID はそのまま伝搬する
+            await deliverLoopNotice(text, eventId, sourceItemIds)
           },
           publishNotice: deliverLoopNotice,
           pollMs: options.loopPollMs,

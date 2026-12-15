@@ -238,7 +238,8 @@ export function createNotificationDispatcher(input: {
             return { sinkId: sink.id, status: 'unregistered' as const, alreadyCompleted: false as const }
           }
           if (state?.status === 'delivered' || state?.status === 'queued') {
-            return { sinkId: sink.id, status: state.status, alreadyCompleted: false as const }
+            // 過去の attempt で完了済み。成功ログを再出力しない
+            return { sinkId: sink.id, status: state.status, alreadyCompleted: true as const }
           }
           if (state !== undefined && state.retryAtMs > nowMs()) {
             return { sinkId: sink.id, status: 'deferred' as const, alreadyCompleted: false as const }
