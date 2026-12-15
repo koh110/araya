@@ -497,6 +497,8 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
     assert.ok(firstRetryAt !== undefined)
     nowMs = firstRetryAt
     await assert.rejects(dispatcher.deliver(event), /notification_delivery_incomplete/u)
+    // 排他拒否（in-flight）は実配送失敗ではなくmarkFailedしない: attemptsを進めない
+    assert.equal((await store.deliveryState(event.id, 'discord'))?.attempts, 1)
     releaseFirstChunk?.()
     await firstAttemptSettled
 
