@@ -2143,18 +2143,41 @@ function MainMessageComposer({
   const [error, setError] = useState<string | null>(null);
   const [inputKey, setInputKey] = useState(0);
   const pendingRequest = useRef<{ content: string; requestId: string } | null>(null);
+  const submitContent = async ({ content }: { content: string }) => {
+    if (content.trim() === "") return;
+    setError(null);
+    if (pendingRequest.current?.content !== content) {
+      pendingRequest.current = {
+        content,
+        requestId: `paseo-home-${Date.now()}-${++mainChatRequestCounter}`,
+      };
+    }
+    try {
+      await onSend(content, pendingRequest.current.requestId);
+      pendingRequest.current = null;
+      reset({ content: "" });
+      setInputKey((value) => value + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "メッセージを送信できませんでした");
+    }
+  };
   return (
     <View style={{ gap: 8 }}>
       <Controller
         control={control}
         name="content"
         render={({ field }) => (
+          // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
+          // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
+          // Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
           <PaseoTextInput
             key={inputKey}
             accessibilityLabel="Araya Main へのメッセージ"
             defaultValue={field.value}
             onChangeText={field.onChange}
             multiline
+            blurOnSubmit
+            onSubmitEditing={disabled ? undefined : () => void handleSubmit(submitContent)()}
             editable={!disabled}
             placeholder="Araya Main にメッセージを送信…"
             style={{
@@ -2174,26 +2197,7 @@ function MainMessageComposer({
       <Pressable
         accessibilityRole="button"
         disabled={disabled}
-        onPress={() =>
-          void handleSubmit(async ({ content }) => {
-            if (content.trim() === "") return;
-            setError(null);
-            if (pendingRequest.current?.content !== content) {
-              pendingRequest.current = {
-                content,
-                requestId: `paseo-home-${Date.now()}-${++mainChatRequestCounter}`,
-              };
-            }
-            try {
-              await onSend(content, pendingRequest.current.requestId);
-              pendingRequest.current = null;
-              reset({ content: "" });
-              setInputKey((value) => value + 1);
-            } catch (cause) {
-              setError(cause instanceof Error ? cause.message : "メッセージを送信できませんでした");
-            }
-          })()
-        }
+        onPress={() => void handleSubmit(submitContent)()}
         style={{
           alignSelf: "flex-end",
           backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
