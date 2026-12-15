@@ -10,6 +10,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
 import {
   compactionPolicyFailure,
+  createReporterTask,
   effectiveCompactionKeepRecentTokens,
   effectiveCompactionReserveTokens,
   openArayaAgentHost,
@@ -154,6 +155,48 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
   } finally {
     await removeTempFixture(fixture)
   }
+})
+
+test('agent host: abort で送信待ちの task report retention も解除する', async () => {
+  const attemptedEvents: string[] = []
+  const releasedEvents: string[] = []
+  let reportEventId = ''
+  const reporter = createReporterTask({
+    deliveryRetryMs: 100,
+    deliverReport: async (_name, _text, eventId, kind) => {
+      attemptedEvents.push(eventId)
+      if (kind === 'task-report') {
+        reportEventId = eventId
+        throw new Error('temporary delivery failure')
+      }
+    },
+    releaseReport: async (eventId) => {
+      releasedEvents.push(eventId)
+    },
+  }) as unknown as {
+    definition: {
+      phases: { send(task: unknown, runtime: unknown, context: unknown): Promise<void> }
+      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
+  }
+  const runtime = {
+    taskId: 'test-reporter-task',
+    now: () => 1_700_000_000_000,
+    commit: async (update: () => unknown) => update(),
+  }
+  const task = {
+    input: { name: 'worker' },
+    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
+  }
+
+  await reporter.definition.phases.send(task, runtime, {})
+  assert.ok(reportEventId !== '')
+  assert.equal(releasedEvents.length, 0)
+
+  await reporter.definition.abort(task, runtime, {})
+  assert.equal(attemptedEvents.length, 2)
+  assert.ok(releasedEvents.includes(reportEventId))
+  assert.equal(releasedEvents.length, 2)
 })
 
 test('agent host: describe から実行中 child の処理種別・経過時間を取得できる', async () => {
@@ -544,7 +587,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
 test('agent host: progress 通知に実行中の command 全文と path を載せ、tool の結果本文は載せない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const progress: { text: string; nonce: string }[] = []
+  const progress: { text: string; eventId: string }[] = []
   const logs: Record<string, unknown>[] = []
   await fs.writeFile(
     path.join(fixture.devRoot, 'progress-a.txt'),
@@ -587,8 +630,8 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       },
       redactor: createRedactor(['secret-output']),
       deliverReport: async () => {},
-      deliverProgress: async (text: string, nonce: string) => {
-        progress.push({ text, nonce })
+      deliverProgress: async (text: string, eventId: string) => {
+        progress.push({ text, eventId })
       },
       log: (entry: Record<string, unknown>) => {
         logs.push(entry)
@@ -683,10 +726,15 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       assert.equal(
         new Set(
           progress.map((message) => {
-            return message.nonce
+            return message.eventId
           }),
         ).size,
         progress.length,
+      )
+      assert.ok(
+        progress.every(({ eventId }) => {
+          return /^araya-progress-[a-f0-9]{32}$/u.test(eventId)
+        }),
       )
     } finally {
       await host.close()
@@ -749,10 +797,15 @@ test('agent host: progress 通知の配送失敗は main の実行を止めず�
   }
 })
 
-test('agent host: deliverReport 失敗後は durable state から同じ nonce で再送する', async () => {
+test('agent host: deliverReport 失敗後は durable state から同じ event ID で再送する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const deliveries: { name: string; text: string; nonce: string }[] = []
+  const deliveries: {
+    name: string
+    text: string
+    eventId: string
+    sourceItemIds?: readonly string[]
+  }[] = []
 
   const openHost = async () => {
     return await openArayaAgentHost({
@@ -762,8 +815,8 @@ test('agent host: deliverReport 失敗後は durable state から同じ nonce �
       model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
       redactor: createRedactor([]),
       deliveryRetryMs: 300,
-      deliverReport: async (name, text, nonce) => {
-        deliveries.push({ name, text, nonce })
+      deliverReport: async (name, text, eventId, _kind, sourceItemIds) => {
+        deliveries.push({ name, text, eventId, sourceItemIds })
 
         if (deliveries.length === 1) {
           throw new Error('synthetic delivery failure')
@@ -801,8 +854,11 @@ test('agent host: deliverReport 失敗後は durable state から同じ nonce �
         }, 20_000),
         'deliverReport 再送が観測されなかった',
       )
-      assert.equal(deliveries[1]?.nonce, deliveries[0]?.nonce)
+      assert.equal(deliveries[1]?.eventId, deliveries[0]?.eventId)
+      assert.match(deliveries[0]?.eventId ?? '', /^araya-report-[a-f0-9]{32}$/u)
       assert.equal(deliveries[1]?.name, 'retry-worker')
+      assert.match(deliveries[0]?.sourceItemIds?.[0] ?? '', /^\d+:\d+$/u)
+      assert.deepEqual(deliveries[1]?.sourceItemIds, deliveries[0]?.sourceItemIds)
     } finally {
       await host.close()
     }

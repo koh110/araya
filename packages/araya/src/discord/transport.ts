@@ -8,7 +8,7 @@
 //
 // log type 名・shutdown 順序・終了 code は transport 移管前と同一動作を保つ
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
@@ -20,6 +20,21 @@ import {
   listPaseoDecisionInbox,
   listPaseoDecisionInboxArchive,
 } from '../decision-inbox.ts'
+import {
+  createNotificationDispatcher,
+  deliverWithPersistenceFallback,
+  NotificationPersistenceError,
+  truncateNotificationBody,
+  type NotificationDeliveryResult,
+  type NotificationEvent,
+  type NotificationDeliveryProgressObserver,
+  type NotificationSinkProgress,
+} from '../notifications/delivery.ts'
+import {
+  createNotificationFallbackJournal,
+  type NotificationFallbackRecord,
+} from '../notifications/fallback-store.ts'
+import { createNotificationStore, type StoredNotification } from '../notifications/store.ts'
 import { isFrontendBridgeEnabled, loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
@@ -61,11 +76,17 @@ import {
 } from './restart-notice.ts'
 
 const DEFAULT_POLL_MS = 5_000
+const FRONTEND_BRIDGE_START_TIMEOUT_MS = 5_000
+const NOTIFICATION_SINK_TIMEOUT_MS = 5_000
+const MAX_PENDING_FALLBACK_NOTIFICATION_BYTES = 8 * 1024 * 1024
+const MAX_PENDING_FALLBACK_NOTIFICATION_COUNT = 10_000
 // #36: shutdown は budget 付きで進める。unit の TimeoutStopSec=30 に収まる合計にする（越えた分は SIGKILL になり、
 // 残留 lock（#37）と message を受信できない時間を増やす）。drain を無制限に待つことが 67 s の取りこぼしの一方の要因だった
 export const SHUTDOWN_WAIT_MS = {
   // loop 判断 run。判断 state は durable なので、待てなくても次の tick で resume する
   loopMs: 5_000,
+  // notification retry worker は gateway/store I/O を含むため、短い budget で待って先へ進む
+  notificationRetryMs: 1_000,
   // 受理済みの conversation turn と reply 送信
   drainMs: 10_000,
   // drain を待たずに置き去りにすると決めたとき、置き去り notice の送信を待つ上限（gateway を閉じる前に送る）
@@ -80,6 +101,7 @@ export const SHUTDOWN_WAIT_MS = {
 // 締めている（infrastructure/child-launcher.test.ts の invariant）
 export const SHUTDOWN_BUDGET_TOTAL_MS =
   SHUTDOWN_WAIT_MS.loopMs +
+  SHUTDOWN_WAIT_MS.notificationRetryMs +
   Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
   SHUTDOWN_WAIT_MS.gatewayMs +
   SHUTDOWN_WAIT_MS.sessionMs
@@ -145,11 +167,17 @@ const CLI_CONTROL_USER = 'cli'
 // Discord 固有 knobs。plugin options として main に渡され、createDiscordPlugin が受け取る。
 // process 単位の値は ProcessContext（main が組み立てて渡す）から来るのでここには持たない
 export type DiscordPluginOptions = {
+  // Discordを使わず、同じmain sessionをPaseo Bridgeだけで公開する foreground mode。
+  paseoOnly?: boolean
   // systemd の unit として起動したことを確かめる。foreground（araya discord run）と test では false を渡す
   verifyUnit?: boolean
   pollMs?: number
+  frontendBridgeStartTimeoutMs?: number
   // 通知投稿の REST fetch を test で差し替える。既定は global fetch
   fetch?: RestartNoticeFetch
+  frontendBridgeFactory?: typeof createFrontendBridge
+  notificationStoreFactory?: typeof createNotificationStore
+  notificationFallbackJournalFactory?: typeof createNotificationFallbackJournal
   createGateway?: (
     config: DiscordConfig,
     handlers: DiscordGatewayHandlers,
@@ -201,7 +229,9 @@ async function verifyDiscordUnit(
   if (unitName !== expectedUnit) {
     throw Object.assign(
       new Error(`discord_unit_unverified: unit の名前が一致しません（期待 ${expectedUnit}）`),
-      { code: 'discord_unit_unverified' },
+      {
+        code: 'discord_unit_unverified',
+      },
     )
   }
 }
@@ -209,6 +239,20 @@ async function verifyDiscordUnit(
 // budget 付き待機は infrastructure/budget.ts の shared helper を使う
 // （app/host.ts の shutdown と同一 semantics: budget 超過で timeout、task の throw は failed）
 const waitWithBudget = withBudget
+
+function withinTransportTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutError: () => Error = () => new Error('notification_transport_timeout'),
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<T>((_resolve, reject) => {
+    timer = setTimeout(() => reject(timeoutError()), timeoutMs)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
 
 // Discord plugin。main.ts の registry（TRANSPORT_PLUGINS）から transport 名で読み込まれ、
 // ProcessContext（main が所有する logger・lock・signal 込みの process 値）と options（knobs）で
@@ -221,9 +265,45 @@ export function createDiscordPlugin(
   let processCtx: ProcessContext
   let config: DiscordConfig
   let state: DiscordBotState
+  let paseoOnlyMode = options.paseoOnly === true
   let unit = ''
   let readyId = ''
   let redactor = createRedactor(collectSecretValues(ctx.env))
+  let notificationDispatcher: ReturnType<typeof createNotificationDispatcher> | undefined
+  let notificationStore: ReturnType<typeof createNotificationStore> | undefined
+  let notificationFallbackJournal: ReturnType<typeof createNotificationFallbackJournal> | undefined
+  let notificationFallbackJournalLoaded = false
+  let notificationFallbackJournalLoadFailedLogged = false
+  let notificationFallbackJournalLoadTask: Promise<boolean> | undefined
+  type PendingFallbackNotification = {
+    event: NotificationEvent
+    retainForRetry: boolean
+    requiredSinks: Set<string>
+    delivered: Set<string>
+    queued: Set<string>
+    unitPlanHashes: Map<string, string>
+    completedUnitIndexes: Map<string, Set<number>>
+    deliveryGeneration: number
+    activeAttempts: number
+    inProgress: boolean
+    bytes: number
+  }
+  type CachedReportNotification = {
+    event: NotificationEvent
+    delivered: Set<string>
+    queued: Set<string>
+    unitPlanHashes: Map<string, string>
+    completedUnitIndexes: Map<string, Set<number>>
+  }
+  const pendingFallbackNotifications = new Map<string, PendingFallbackNotification>()
+  const cachedReportNotifications = new Map<string, CachedReportNotification>()
+  let pendingFallbackNotificationBytes = 0
+  let resolveTransportReady: (ready: boolean) => void = () => {}
+  let transportReady = new Promise<boolean>((resolve) => {
+    resolveTransportReady = resolve
+  })
+  let paseoBridgeReady = false
+  let nowMs = Date.now
   const waits: DiscordShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...options.shutdownWaits }
   const shutdownPolicy = shutdownDrainGiveUpAfterMs(ctx.env)
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS
@@ -235,9 +315,15 @@ export function createDiscordPlugin(
   // 作成失敗時は reject とし、配送待ちの reporter が close を止めない
   type GatewaySettlement = { ok: true; gateway: DiscordGateway } | { ok: false; error: Error }
   let settleGatewayReady: (settlement: GatewaySettlement) => void = () => {}
-  const gatewayReady = new Promise<GatewaySettlement>((resolve) => {
-    settleGatewayReady = resolve
-  })
+  let gatewayReady: Promise<GatewaySettlement>
+
+  function resetGatewayReady() {
+    gatewayReady = new Promise<GatewaySettlement>((resolve) => {
+      settleGatewayReady = resolve
+    })
+  }
+
+  resetGatewayReady()
 
   function logSafe(entry: Record<string, unknown>) {
     processCtx.log(entry)
@@ -247,57 +333,694 @@ export function createDiscordPlugin(
     logSafe({ type, ...extra, message: redactor.redact(errorMessage(error)).slice(0, 500) })
   }
 
-  async function deliverReport(name: string, text: string, nonce: string) {
-    const settlement = await gatewayReady
-
-    if (!settlement.ok) {
-      throw settlement.error
-    }
-
-    const chunks = splitDiscordChatReply(redactor.redact(`task[${name}] の報告:\n${text}`))
-
-    for (const [index, chunk] of chunks.entries()) {
-      // nonce は 25 文字上限。chunk suffix を付けると再送でも同じ nonce になる
-      await settlement.gateway.sendText(
-        chunk,
-        index === 0 ? nonce : `${nonce}-${index.toString(36)}`,
-      )
+  function toFallbackJournalRecord(
+    fallback: PendingFallbackNotification,
+  ): NotificationFallbackRecord {
+    return {
+      event: fallback.event,
+      retainForRetry: fallback.retainForRetry,
+      requiredSinks: [...fallback.requiredSinks],
+      delivered: [...fallback.delivered],
+      queued: [...fallback.queued],
+      unitPlanHashes: Object.fromEntries(fallback.unitPlanHashes),
+      completedUnitIndexes: Object.fromEntries(
+        [...fallback.completedUnitIndexes].map(([sinkId, indexes]) => [sinkId, [...indexes]]),
+      ),
     }
   }
 
-  async function deliverProgress(text: string, nonce: string) {
-    const settlement = await gatewayReady
-
-    if (!settlement.ok) {
-      throw settlement.error
+  async function ensureFallbackJournalLoaded() {
+    const journal = notificationFallbackJournal
+    if (notificationFallbackJournalLoaded) return true
+    if (journal === undefined) return false
+    if (notificationFallbackJournalLoadTask !== undefined) {
+      return await notificationFallbackJournalLoadTask
     }
 
-    await settlement.gateway.sendText(redactor.redact(text), nonce)
+    const loadTask = (async () => {
+      try {
+        const records = await withinTransportTimeout(
+          journal.load(),
+          NOTIFICATION_SINK_TIMEOUT_MS,
+        )
+        const restoredBytes = records.reduce((total, record) => {
+          return (
+            total +
+            Buffer.byteLength(record.event.id, 'utf8') +
+            Buffer.byteLength(record.event.title ?? '', 'utf8') +
+            Buffer.byteLength(record.event.body, 'utf8')
+          )
+        }, 0)
+        if (
+          records.length > MAX_PENDING_FALLBACK_NOTIFICATION_COUNT ||
+          restoredBytes > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES
+        ) {
+          throw new Error('notification_fallback_journal_invalid')
+        }
+
+        const restored = new Map<string, PendingFallbackNotification>()
+        for (const record of records) {
+          const bytes =
+            Buffer.byteLength(record.event.id, 'utf8') +
+            Buffer.byteLength(record.event.title ?? '', 'utf8') +
+            Buffer.byteLength(record.event.body, 'utf8')
+          restored.set(record.event.id, {
+            event: record.event,
+            retainForRetry: record.retainForRetry,
+            requiredSinks: new Set(record.requiredSinks),
+            delivered: new Set(record.delivered),
+            queued: new Set(record.queued),
+            unitPlanHashes: new Map(Object.entries(record.unitPlanHashes)),
+            completedUnitIndexes: new Map(
+              Object.entries(record.completedUnitIndexes).map(([sinkId, indexes]) => [
+                sinkId,
+                new Set(indexes),
+              ]),
+            ),
+            deliveryGeneration: 0,
+            activeAttempts: 0,
+            inProgress: false,
+            bytes,
+          })
+        }
+        pendingFallbackNotifications.clear()
+        for (const [eventId, fallback] of restored) {
+          pendingFallbackNotifications.set(eventId, fallback)
+        }
+        pendingFallbackNotificationBytes = restoredBytes
+        notificationFallbackJournalLoaded = true
+        notificationFallbackJournalLoadFailedLogged = false
+        return true
+      } catch {
+        if (!notificationFallbackJournalLoadFailedLogged) {
+          logSafe({ type: 'notification_fallback_journal_load_failed' })
+          notificationFallbackJournalLoadFailedLogged = true
+        }
+        return false
+      }
+    })()
+    notificationFallbackJournalLoadTask = loadTask
+    try {
+      return await loadTask
+    } finally {
+      if (notificationFallbackJournalLoadTask === loadTask) {
+        notificationFallbackJournalLoadTask = undefined
+      }
+    }
+  }
+
+  async function persistFallbackJournal(eventId: string, kind: NotificationEvent['kind']) {
+    if (notificationFallbackJournal === undefined) return false
+    try {
+      await withinTransportTimeout(
+        notificationFallbackJournal.replace(
+          [...pendingFallbackNotifications.values()].map(toFallbackJournalRecord),
+        ),
+        NOTIFICATION_SINK_TIMEOUT_MS,
+      )
+      return true
+    } catch {
+      logSafe({
+        type: 'notification_fallback_journal_write_failed',
+        notificationId: eventId,
+        kind,
+      })
+      return false
+    }
+  }
+
+  async function forgetFallbackNotification(
+    eventId: string,
+    fallback: PendingFallbackNotification,
+  ) {
+    if (pendingFallbackNotifications.get(eventId) !== fallback) return true
+    pendingFallbackNotifications.delete(eventId)
+    pendingFallbackNotificationBytes -= fallback.bytes
+    if (await persistFallbackJournal(eventId, fallback.event.kind)) return true
+    pendingFallbackNotifications.set(eventId, fallback)
+    pendingFallbackNotificationBytes += fallback.bytes
+    return false
+  }
+
+  function discordNonce(eventId: string, chunkIndex: number) {
+    const suffix = chunkIndex === 0 ? '' : `-${chunkIndex.toString(36)}`
+    const candidate = `${eventId}${suffix}`
+
+    if (candidate.length <= 25) return candidate
+
+    const digest = createHash('sha256').update(eventId).digest('hex').slice(0, 20)
+    return `${digest}${suffix}`.slice(0, 25)
+  }
+
+  function discordNotificationPlan(event: NotificationEvent) {
+    const content = [event.title, event.body]
+      .filter((part) => part !== null && part !== '')
+      .join('\n')
+    const chunks = splitDiscordChatReply(redactor.redact(content))
+    return { chunks, planHash: createHash('sha256').update(JSON.stringify(chunks)).digest('hex') }
+  }
+
+  async function reconcileFallbackSinks(
+    eventId: string,
+    fallback: PendingFallbackNotification,
+    allowed: ReadonlySet<string>,
+  ) {
+    let changed = false
+    for (const sinkId of fallback.requiredSinks) {
+      if (allowed.has(sinkId)) continue
+      fallback.requiredSinks.delete(sinkId)
+      fallback.delivered.delete(sinkId)
+      fallback.queued.delete(sinkId)
+      fallback.unitPlanHashes.delete(sinkId)
+      fallback.completedUnitIndexes.delete(sinkId)
+      changed = true
+    }
+    for (const sinkId of allowed) {
+      if (fallback.requiredSinks.has(sinkId)) continue
+      fallback.requiredSinks.add(sinkId)
+      changed = true
+    }
+    if (changed && !(await persistFallbackJournal(eventId, fallback.event.kind))) {
+      throw new NotificationPersistenceError()
+    }
+  }
+
+  async function restoreFallbackProgress(eventId: string, fallback: PendingFallbackNotification) {
+    const store = notificationStore
+    const dispatcher = notificationDispatcher
+    if (store === undefined || dispatcher === undefined) {
+      throw new NotificationPersistenceError()
+    }
+    const allowed = new Set(dispatcher.sinkIds)
+    let changed = false
+    await reconcileFallbackSinks(eventId, fallback, allowed)
+    const previousPlanHash = fallback.unitPlanHashes.get('discord')
+    if (allowed.has('discord') && previousPlanHash !== undefined) {
+      const currentPlanHash = discordNotificationPlan(fallback.event).planHash
+      if (previousPlanHash !== currentPlanHash) {
+        fallback.unitPlanHashes.set('discord', currentPlanHash)
+        fallback.completedUnitIndexes.set('discord', new Set())
+        changed = true
+      }
+    }
+    if (changed && !(await persistFallbackJournal(eventId, fallback.event.kind))) {
+      throw new NotificationPersistenceError()
+    }
+    try {
+      await Promise.all([
+        ...[...fallback.delivered]
+          .filter((sinkId) => allowed.has(sinkId))
+          .map((sinkId) => store.markDelivered(eventId, sinkId, 'delivered')),
+        ...[...fallback.queued]
+          .filter((sinkId) => allowed.has(sinkId))
+          .map((sinkId) => store.markDelivered(eventId, sinkId, 'queued')),
+      ])
+      for (const [sinkId, planHash] of fallback.unitPlanHashes) {
+        if (!allowed.has(sinkId)) continue
+        if (fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)) continue
+        await store.prepareUnitPlan(eventId, sinkId, planHash)
+        const unitIndexes = [...(fallback.completedUnitIndexes.get(sinkId) ?? [])].sort(
+          (left, right) => left - right,
+        )
+        for (const unitIndex of unitIndexes) {
+          await store.markUnitDelivered(eventId, sinkId, unitIndex)
+        }
+      }
+    } catch {
+      throw new NotificationPersistenceError()
+    }
+  }
+
+  async function deliverDiscordNotification(
+    event: NotificationEvent,
+    progress: NotificationSinkProgress,
+  ) {
+    if (notificationStore === undefined) throw new Error('notification_store_unavailable')
+    const settlement = await gatewayReady
+    if (!settlement.ok) throw settlement.error
+
+    const { chunks, planHash } = discordNotificationPlan(event)
+    const completedUnits = (await progress.prepareUnitPlan?.(planHash)) ?? progress.completedUnits
+
+    for (let index = completedUnits; index < chunks.length; index += 1) {
+      const chunk = chunks[index]
+      if (chunk === undefined) continue
+      await settlement.gateway.sendText(chunk, discordNonce(event.id, index))
+      await progress.markUnitDelivered(index)
+    }
+  }
+
+  function rememberStoredReport(stored: StoredNotification) {
+    if (stored.retainForRetry !== true) return
+    const previous = cachedReportNotifications.get(stored.id)
+    const delivered = new Set(previous?.delivered ?? [])
+    const queued = new Set(previous?.queued ?? [])
+    const unitPlanHashes = new Map(previous?.unitPlanHashes ?? [])
+    const completedUnitIndexes = new Map<string, Set<number>>()
+    for (const [sinkId, indexes] of previous?.completedUnitIndexes ?? []) {
+      completedUnitIndexes.set(sinkId, new Set(indexes))
+    }
+
+    for (const [sinkId, state] of Object.entries(stored.deliveries)) {
+      if (state.status === 'delivered') delivered.add(sinkId)
+      if (state.status === 'queued') queued.add(sinkId)
+      if (state.unitPlanHash !== undefined && unitPlanHashes.get(sinkId) !== state.unitPlanHash) {
+        unitPlanHashes.set(sinkId, state.unitPlanHash)
+        completedUnitIndexes.set(sinkId, new Set())
+      }
+      if (state.unitPlanHash !== undefined) {
+        const indexes = completedUnitIndexes.get(sinkId) ?? new Set<number>()
+        for (let index = 0; index < (state.completedUnits ?? 0); index += 1) indexes.add(index)
+        for (const index of state.completedUnitIndexes ?? []) indexes.add(index)
+        completedUnitIndexes.set(sinkId, indexes)
+      }
+    }
+
+    cachedReportNotifications.set(stored.id, {
+      event: {
+        id: stored.id,
+        kind: stored.kind,
+        createdAtMs: stored.createdAtMs,
+        title: stored.title,
+        body: stored.body,
+      },
+      delivered,
+      queued,
+      unitPlanHashes,
+      completedUnitIndexes,
+    })
+  }
+
+  function rememberReportDelivery(
+    eventId: string,
+    result: Pick<NotificationDeliveryResult, 'delivered' | 'queued'>,
+  ) {
+    const cached = cachedReportNotifications.get(eventId)
+    if (cached === undefined) return
+    for (const sinkId of result.delivered) cached.delivered.add(sinkId)
+    for (const sinkId of result.queued) cached.queued.add(sinkId)
+  }
+
+  function seedFallbackWithCachedReport(
+    fallback: PendingFallbackNotification,
+    cached: CachedReportNotification | undefined,
+  ) {
+    if (cached === undefined) return
+    fallback.event = { ...fallback.event, createdAtMs: cached.event.createdAtMs }
+    for (const sinkId of cached.delivered) fallback.delivered.add(sinkId)
+    for (const sinkId of cached.queued) fallback.queued.add(sinkId)
+    for (const [sinkId, planHash] of cached.unitPlanHashes) {
+      fallback.unitPlanHashes.set(sinkId, planHash)
+    }
+    for (const [sinkId, indexes] of cached.completedUnitIndexes) {
+      const completed = fallback.completedUnitIndexes.get(sinkId) ?? new Set<number>()
+      for (const index of indexes) completed.add(index)
+      fallback.completedUnitIndexes.set(sinkId, completed)
+    }
+  }
+
+  function redactStoredEvent(event: NotificationEvent): NotificationEvent {
+    return {
+      ...event,
+      title: event.title === null ? null : redactor.redact(event.title),
+      body: truncateNotificationBody(redactor.redact(event.body)),
+    }
+  }
+
+  async function deliverNotification(
+    event: NotificationEvent,
+    options: { retainForRetry?: boolean } = {},
+  ) {
+    const dispatcher = notificationDispatcher
+    if (dispatcher === undefined) {
+      throw new Error('notification_dispatcher_unavailable')
+    }
+    if (!(await ensureFallbackJournalLoaded())) throw new NotificationPersistenceError()
+    const redactedEvent = redactStoredEvent(event)
+    const existingFallback = pendingFallbackNotifications.get(redactedEvent.id)
+    const cachedReport = options.retainForRetry === true
+      ? cachedReportNotifications.get(redactedEvent.id)
+      : undefined
+    const store = notificationStore
+    if (store === undefined) {
+      throw new Error('notification_store_unavailable')
+    }
+    if (
+      existingFallback !== undefined &&
+      (existingFallback.event.kind !== redactedEvent.kind ||
+        (!options.retainForRetry || !existingFallback.retainForRetry) &&
+          (existingFallback.event.title !== redactedEvent.title || existingFallback.event.body !== redactedEvent.body))
+    ) {
+      throw new Error('notification_id_conflict')
+    }
+    if (
+      cachedReport !== undefined &&
+      (cachedReport.event.kind !== redactedEvent.kind ||
+        cachedReport.event.title !== redactedEvent.title ||
+        cachedReport.event.body !== redactedEvent.body)
+    ) {
+      throw new Error('notification_id_conflict')
+    }
+    const pinnedReport =
+      options.retainForRetry === true ? await store.reconcilePinnedReport(redactedEvent) : undefined
+    const safeEvent =
+      pinnedReport !== undefined
+        ? {
+            id: pinnedReport.id,
+            kind: pinnedReport.kind,
+            createdAtMs: pinnedReport.createdAtMs,
+            title: pinnedReport.title,
+            body: pinnedReport.body,
+            ...(pinnedReport.sourceItemIds === undefined ? {} : { sourceItemIds: pinnedReport.sourceItemIds }),
+          }
+        : existingFallback !== undefined
+          ? { ...redactedEvent, createdAtMs: existingFallback.event.createdAtMs }
+          : cachedReport === undefined
+            ? redactedEvent
+            : { ...redactedEvent, createdAtMs: cachedReport.event.createdAtMs }
+    if (existingFallback !== undefined && options.retainForRetry === true && existingFallback.retainForRetry) {
+      const fallbackEvent = { ...safeEvent, createdAtMs: existingFallback.event.createdAtMs }
+      const bytes =
+        Buffer.byteLength(fallbackEvent.id, 'utf8') +
+        Buffer.byteLength(fallbackEvent.title ?? '', 'utf8') +
+        Buffer.byteLength(fallbackEvent.body, 'utf8')
+      const updatedTotal = pendingFallbackNotificationBytes - existingFallback.bytes + bytes
+      if (updatedTotal > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES) {
+        throw new NotificationPersistenceError()
+      }
+      pendingFallbackNotificationBytes = updatedTotal
+      existingFallback.bytes = bytes
+      existingFallback.event = fallbackEvent
+      if (!(await persistFallbackJournal(redactedEvent.id, fallbackEvent.kind))) {
+        throw new NotificationPersistenceError()
+      }
+    }
+    await deliverWithPersistenceFallback(safeEvent, {
+      append: async () => {
+        const stored = await store.append(safeEvent, dispatcher.sinkIds, options)
+        rememberStoredReport(stored)
+        const fallback = pendingFallbackNotifications.get(safeEvent.id)
+        if (fallback !== undefined) await restoreFallbackProgress(safeEvent.id, fallback)
+        return stored
+      },
+      appendTimeoutMs: NOTIFICATION_SINK_TIMEOUT_MS,
+      isPersistenceFailure: (error) =>
+        error instanceof NotificationPersistenceError ||
+        error instanceof SyntaxError ||
+        (error instanceof Error && error.message === 'notification_store_invalid'),
+      deliver: async (eventToDeliver, track) => {
+        const fallback = pendingFallbackNotifications.get(eventToDeliver.id)
+        if (fallback === undefined) {
+          try {
+            const result = await dispatcher.deliver(eventToDeliver, { track })
+            rememberReportDelivery(eventToDeliver.id, result)
+            return result
+          } catch (error) {
+            const partial = error as Partial<NotificationDeliveryResult>
+            rememberReportDelivery(eventToDeliver.id, {
+              delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
+              queued: Array.isArray(partial.queued) ? partial.queued : [],
+            })
+            throw error
+          }
+        }
+        const ownsGeneration = !fallback.inProgress
+        if (ownsGeneration) fallback.deliveryGeneration += 1
+        fallback.inProgress = true
+        const generation = fallback.deliveryGeneration
+        const progressObserver: NotificationDeliveryProgressObserver = {
+          onAttemptStarted: () => {
+            if (fallback.deliveryGeneration !== generation) return
+            fallback.activeAttempts += 1
+          },
+          onAttemptSettled: async (sinkId, outcome) => {
+            if (fallback.deliveryGeneration !== generation) return
+            fallback.activeAttempts = Math.max(0, fallback.activeAttempts - 1)
+            if (outcome === 'delivered') fallback.delivered.add(sinkId)
+            if (outcome === 'queued') fallback.queued.add(sinkId)
+            if (fallback.activeAttempts === 0) fallback.inProgress = false
+            await persistFallbackJournal(eventToDeliver.id, fallback.event.kind)
+          },
+          onUnitPlan: async (sinkId, planHash) => {
+            if (fallback.deliveryGeneration !== generation) return 0
+            if (fallback.unitPlanHashes.get(sinkId) !== planHash) {
+              fallback.unitPlanHashes.set(sinkId, planHash)
+              fallback.completedUnitIndexes.set(sinkId, new Set())
+              await persistFallbackJournal(eventToDeliver.id, fallback.event.kind)
+            }
+            const completed = fallback.completedUnitIndexes.get(sinkId)
+            let completedPrefix = 0
+            while (completed?.has(completedPrefix)) completedPrefix += 1
+            return completedPrefix
+          },
+          onUnitDelivered: async (sinkId, planHash, unitIndex) => {
+            if (
+              fallback.deliveryGeneration !== generation ||
+              planHash === undefined ||
+              fallback.unitPlanHashes.get(sinkId) !== planHash
+            ) {
+              return
+            }
+            const completed = fallback.completedUnitIndexes.get(sinkId) ?? new Set<number>()
+            completed.add(unitIndex)
+            fallback.completedUnitIndexes.set(sinkId, completed)
+            await persistFallbackJournal(eventToDeliver.id, fallback.event.kind)
+          },
+        }
+        try {
+          const completedSinks = new Map<string, 'delivered' | 'queued'>()
+          for (const sinkId of fallback.delivered) completedSinks.set(sinkId, 'delivered')
+          for (const sinkId of fallback.queued) completedSinks.set(sinkId, 'queued')
+          const result = await dispatcher.deliver(eventToDeliver, {
+            track,
+            progressObserver,
+            completedSinks,
+          })
+          rememberReportDelivery(eventToDeliver.id, result)
+          if (track) {
+            await markFallbackDeliveries(eventToDeliver.id, result, false)
+            if (ownsGeneration && fallback.deliveryGeneration === generation) {
+              fallback.inProgress = fallback.activeAttempts > 0
+            }
+          }
+          return result
+        } catch (error) {
+          if (track) {
+            const partial = error as Partial<NotificationDeliveryResult>
+            rememberReportDelivery(eventToDeliver.id, {
+              delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
+              queued: Array.isArray(partial.queued) ? partial.queued : [],
+            })
+            await markFallbackDeliveries(
+              eventToDeliver.id,
+              {
+                delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
+                queued: Array.isArray(partial.queued) ? partial.queued : [],
+                failed: Array.isArray(partial.failed) ? partial.failed : [],
+              },
+              false,
+            )
+            if (ownsGeneration && fallback.deliveryGeneration === generation) {
+              fallback.inProgress = fallback.activeAttempts > 0
+            }
+          }
+          throw error
+        }
+      },
+      onPersistenceFailure: async () => {
+        const existing = pendingFallbackNotifications.get(safeEvent.id)
+        if (existing !== undefined) {
+          if (
+            existing.event.kind !== safeEvent.kind ||
+            existing.event.title !== safeEvent.title ||
+            existing.event.body !== safeEvent.body
+          ) {
+            throw new Error('notification_id_conflict')
+          }
+          existing.retainForRetry ||= options.retainForRetry === true
+          for (const sinkId of dispatcher.sinkIds) existing.requiredSinks.add(sinkId)
+          seedFallbackWithCachedReport(existing, cachedReport)
+        } else {
+          const bytes =
+            Buffer.byteLength(safeEvent.id, 'utf8') +
+            Buffer.byteLength(safeEvent.title ?? '', 'utf8') +
+            Buffer.byteLength(safeEvent.body, 'utf8')
+          if (
+            pendingFallbackNotifications.size < MAX_PENDING_FALLBACK_NOTIFICATION_COUNT &&
+            pendingFallbackNotificationBytes + bytes <= MAX_PENDING_FALLBACK_NOTIFICATION_BYTES
+          ) {
+            const fallback: PendingFallbackNotification = {
+              event: safeEvent,
+              retainForRetry: options.retainForRetry === true,
+              requiredSinks: new Set(dispatcher.sinkIds),
+              delivered: new Set(),
+              queued: new Set(),
+              unitPlanHashes: new Map(),
+              completedUnitIndexes: new Map(),
+              deliveryGeneration: 0,
+              activeAttempts: 0,
+              inProgress: false,
+              bytes,
+            }
+            seedFallbackWithCachedReport(fallback, cachedReport)
+            pendingFallbackNotifications.set(safeEvent.id, fallback)
+            pendingFallbackNotificationBytes += bytes
+          } else {
+            logSafe({
+              type: 'notification_fallback_capacity_exceeded',
+              notificationId: safeEvent.id,
+              kind: safeEvent.kind,
+            })
+          }
+        }
+        logSafe({
+          type: 'notification_store_write_failed',
+          notificationId: safeEvent.id,
+          kind: safeEvent.kind,
+        })
+        if (
+          !pendingFallbackNotifications.has(safeEvent.id) ||
+          !(await persistFallbackJournal(safeEvent.id, safeEvent.kind))
+        ) {
+          throw new NotificationPersistenceError()
+        }
+      },
+      markFallbackDeliveries: (result) => markFallbackDeliveries(safeEvent.id, result),
+    })
+  }
+
+  async function markFallbackDeliveries(
+    eventId: string,
+    result: NotificationDeliveryResult,
+    clearInProgress = true,
+  ) {
+    const fallback = pendingFallbackNotifications.get(eventId)
+    const allowed = new Set(notificationDispatcher?.sinkIds ?? [])
+    for (const sinkId of result.delivered) {
+      if (allowed.has(sinkId)) fallback?.delivered.add(sinkId)
+    }
+    for (const sinkId of result.queued) {
+      if (allowed.has(sinkId)) fallback?.queued.add(sinkId)
+    }
+    rememberReportDelivery(eventId, result)
+
+    if (fallback !== undefined) {
+      if (clearInProgress) fallback.inProgress = fallback.activeAttempts > 0
+      await persistFallbackJournal(eventId, fallback.event.kind)
+    }
+  }
+
+  async function deliverReport(
+    name: string,
+    text: string,
+    eventId: string,
+    kind: 'task-report' | 'task-abort',
+    sourceItemIds?: readonly string[],
+  ) {
+    await deliverNotification(
+      {
+        id: eventId,
+        kind,
+        createdAtMs: nowMs(),
+        title: kind === 'task-report' ? `task[${name}] の報告` : null,
+        body: text,
+        ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
+      },
+      { retainForRetry: true },
+    )
+  }
+
+  async function releaseReport(eventId: string) {
+    const fallback = pendingFallbackNotifications.get(eventId)
+    if (fallback !== undefined) {
+      fallback.retainForRetry = false
+      await persistFallbackJournal(eventId, fallback.event.kind)
+    }
+    await notificationStore?.releaseForRetry(eventId)
+    cachedReportNotifications.delete(eventId)
+  }
+
+  async function deliverProgress(text: string, eventId: string) {
+    await deliverNotification({
+      id: eventId,
+      kind: 'progress',
+      createdAtMs: nowMs(),
+      title: null,
+      body: text,
+    })
+  }
+
+  async function deliverLoopNotice(
+    text: string,
+    eventId: string,
+    sourceItemIds?: readonly string[],
+  ) {
+    await deliverNotification({
+      id: eventId,
+      kind: 'loop',
+      createdAtMs: nowMs(),
+      title: null,
+      body: text,
+      ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
+    })
   }
 
   async function prepare(ctx: ProcessContext): Promise<PreparedProcess> {
     processCtx = ctx
     const dataDir = ctx.dataDir
-    let source
-
-    try {
-      source = await loadDiscordConfig(dataDir, ctx.env)
-    } catch (error) {
-      logError('discord_config_failed', error)
-
-      return { ok: false, exitCode: 1 }
+    nowMs = ctx.nowMs
+    let paseoOnly = paseoOnlyMode
+    const bridgeEnabled = isFrontendBridgeEnabled(ctx.env)
+    const disabledConfig: DiscordConfig = {
+      botToken: '',
+      applicationId: '',
+      guildId: '',
+      channelId: '',
+      allowedUserIds: [],
     }
 
-    if (!source.enabled) {
-      logSafe({ type: 'discord_disabled', reason: 'not_configured' })
+    if (paseoOnly) {
+      // Discord専用handlerの共通queue/control codeを再利用するための無効な値。
+      // Paseo-only modeではDiscord Gatewayを生成せず、Discord message admissionも呼ばない。
+      config = disabledConfig
+    } else {
+      let source: Awaited<ReturnType<typeof loadDiscordConfig>> | undefined
+      try {
+        source = await loadDiscordConfig(dataDir, ctx.env)
+      } catch (error) {
+        logError('discord_config_failed', error)
+        if (!bridgeEnabled) return { ok: false, exitCode: 1 }
+        paseoOnly = true
+      }
 
-      return { ok: false, exitCode: 1 }
+      if (!paseoOnly && source !== undefined && !source.enabled) {
+        logSafe({ type: 'discord_disabled', reason: 'not_configured' })
+        if (!bridgeEnabled) return { ok: false, exitCode: 1 }
+        paseoOnly = true
+      }
+
+      if (paseoOnly) {
+        config = disabledConfig
+        paseoOnlyMode = true
+        logSafe({ type: 'discord_degraded', reason: 'discord_configuration_unavailable', paseoBridge: 'configured' })
+      } else if (source?.enabled === true) {
+        config = source.config
+      } else {
+        return { ok: false, exitCode: 1 }
+      }
     }
 
-    config = source.config
     // .env から読んだ bot token も ledger、reply、notification の全経路で伏せる
-    const secretValues = [...new Set([...collectSecretValues(ctx.env), config.botToken])]
+    const secretValues = [...new Set([...collectSecretValues(ctx.env), config.botToken])].filter(
+      (value) => value !== '',
+    )
     redactor = createRedactor(secretValues)
+    notificationStore = (options.notificationStoreFactory ?? createNotificationStore)(dataDir, {
+      nowMs: ctx.nowMs,
+    })
+    notificationFallbackJournal = (options.notificationFallbackJournalFactory ??
+      createNotificationFallbackJournal)(dataDir)
+    await ensureFallbackJournalLoaded()
     const dataHash = dataDirHash(await fs.promises.realpath(dataDir))
     unit = discordUnitName(dataHash)
     readyId = randomUUID()
@@ -305,7 +1028,8 @@ export function createDiscordPlugin(
     // shutdown budget の実効値を起動ごとに残す。#69 の drain 判定は env で絞れるので、
     // 「今この process が何秒待つつもりか」を log から読めるようにする
     logSafe({
-      type: 'discord_shutdown_budget',
+      type: paseoOnly ? 'paseo_only_shutdown_budget' : 'discord_shutdown_budget',
+      notificationRetryMs: waits.notificationRetryMs,
       drainMs: waits.drainMs,
       drainNoticeMs: waits.drainNoticeMs,
       drainGiveUpAfterMs: shutdownPolicy.giveUpAfterMs,
@@ -323,18 +1047,50 @@ export function createDiscordPlugin(
       }
     }
 
-    try {
-      // 旧 version が残した既知 key 以外（通知 retry 用の cursor・backoff など）は state へ引き込まない。
-      // ここで log に出すので、次の state 書き込みで file から消える（unknown key を理由に起動は止めない）
-      state =
-        readDiscordBotState(dataDir, (keys) => {
-          logSafe({ type: 'discord_state_extra_keys', keys })
-        }) ?? newState()
-    } catch (error) {
-      logError('discord_state_failed', error)
-
-      return { ok: false, exitCode: 1 }
+    if (paseoOnly) {
+      state = newState()
+    } else {
+      try {
+        // 旧 version が残した既知 key 以外（通知 retry 用の cursor・backoff など）は state へ引き込まない。
+        // ここで log に出すので、次の state 書き込みで file から消える（unknown key を理由に起動は止めない）
+        state =
+          readDiscordBotState(dataDir, (keys) => {
+            logSafe({ type: 'discord_state_extra_keys', keys })
+          }) ?? newState()
+      } catch (error) {
+        logError('discord_state_failed', error)
+        if (!bridgeEnabled) return { ok: false, exitCode: 1 }
+        paseoOnly = true
+        paseoOnlyMode = true
+        state = newState()
+        logSafe({ type: 'discord_degraded', reason: 'discord_state_unavailable', paseoBridge: 'configured' })
+      }
     }
+
+    // State読み込み後にsinkを確定する。Discord state破損時はPaseo-onlyへ縮退するため、
+    // その状態にDiscord sinkを残すと全通知が存在しないGatewayへ配送されて失敗する。
+    const sinks = [
+      ...(!paseoOnly
+        ? [{ id: 'discord', delivery: 'immediate' as const, deliver: deliverDiscordNotification }]
+        : []),
+      {
+        id: 'paseo',
+        delivery: 'durable-queue' as const,
+        deliver: async (event: NotificationEvent) => {
+          if (notificationStore === undefined) {
+            throw new Error('notification_store_unavailable')
+          }
+          await notificationStore.append(event, notificationDispatcher?.sinkIds ?? [])
+        },
+      },
+    ]
+    notificationDispatcher = createNotificationDispatcher({
+      sinks,
+      tracker: notificationStore,
+      nowMs: ctx.nowMs,
+      sinkTimeoutMs: NOTIFICATION_SINK_TIMEOUT_MS,
+      log: logSafe,
+    })
 
     // core port（配送・loop・readiness gate）の組み立て。app host の assembly は
     // main がここから得た port だけで行う。loop のロジック自体は viewer を知らない
@@ -342,10 +1098,10 @@ export function createDiscordPlugin(
       ok: true,
       redactor,
       core: {
-        transport: { deliverReport, deliverProgress },
-        // gateway 生成成功を transportReady として伝え、core が loop を自動起動する。
-        // 生成失敗時は ok:false → core は loop を起動しない（従来どおり gateway 確認前に return する）
-        transportReady: async () => (await gatewayReady).ok,
+        transport: { deliverReport, deliverProgress, releaseReport },
+        // Discord接続成功、またはPaseo Bridge準備完了をtransportReadyとして伝え、coreがloopを自動起動する。
+        // Discord障害時もBridgeが利用可能なら共有main sessionとloopを維持する。
+        transportReady: async () => await transportReady,
         loop: {
           inject: async (input, reply) => {
             const handler = chatHandlerRef.current
@@ -358,28 +1114,30 @@ export function createDiscordPlugin(
               )
             }
 
-            const settlement = await gatewayReady
+            if (!paseoOnly && !paseoBridgeReady) {
+              const settlement = await gatewayReady
 
-            if (!settlement.ok) {
-              throw settlement.error
+              if (!settlement.ok) {
+                throw settlement.error
+              }
             }
 
             return await handler.inject(
-              { content: input.content, notice: input.notice, requestId: input.requestId },
-              async (answerText, answerNonce) => {
-                await reply(answerText, answerNonce)
+              {
+                content: input.content,
+                notice: input.notice,
+                requestId: input.requestId,
+                purpose: input.purpose,
+              },
+              async (answerText, answerNonce, sourceItemIds) => {
+                await reply(answerText, answerNonce, sourceItemIds)
               },
             )
           },
-          pushToViewer: async (text, nonce) => {
-            const settlement = await gatewayReady
-
-            if (!settlement.ok) {
-              throw settlement.error
-            }
-
-            await settlement.gateway.sendText(text, nonce)
+          pushToViewer: async (text, eventId) => {
+            await deliverLoopNotice(text, eventId)
           },
+          publishNotice: deliverLoopNotice,
           pollMs: options.loopPollMs,
           runCommand: options.loopRunCommand,
           observationTimeoutMs: options.loopObservationTimeoutMs,
@@ -401,14 +1159,163 @@ export function createDiscordPlugin(
       logError('discord_chat_unavailable', started.error)
     }
 
+    if (!paseoOnlyMode && started.ok) {
+      chatHandlerRef.current = createDiscordChatHandler({
+        config,
+        botUserId: '',
+        session: started.session,
+        dataDir,
+        nowMs,
+        redactor,
+        log: logSafe,
+      })
+    }
+
     // 起動通知を「再起動しました」「起動しました」に分ける基準。onReady が state を更新する前の値を使う
     const previousLastReadyAt = state.lastReadyAt
 
     let frontendBridge: ReturnType<typeof createFrontendBridge> | undefined
+    let notificationRetryTask = Promise.resolve()
+    let fallbackRetryCursor: string | undefined
+    let gatewayConnected = false
 
-    async function startFrontendBridge() {
-      if (!isFrontendBridgeEnabled(ctx.env)) {
-        return
+    async function retryPendingNotifications() {
+      while (!ctx.stopSignal.aborted) {
+        try {
+          if (
+            notificationStore !== undefined &&
+            notificationDispatcher !== undefined &&
+            (await ensureFallbackJournalLoaded())
+          ) {
+            const fallbackEntries = [...pendingFallbackNotifications.entries()]
+            const previousCursorIndex = fallbackEntries.findIndex(
+              ([eventId]) => eventId === fallbackRetryCursor,
+            )
+            const startIndex =
+              fallbackEntries.length === 0 || previousCursorIndex < 0
+                ? 0
+                : (previousCursorIndex + 1) % fallbackEntries.length
+            const rotatedEntries = [
+              ...fallbackEntries.slice(startIndex),
+              ...fallbackEntries.slice(0, startIndex),
+            ]
+            for (const [eventId, fallback] of rotatedEntries
+              .filter(([, candidate]) => !candidate.inProgress)
+              .slice(0, 25)) {
+              if (ctx.stopSignal.aborted) return
+              fallbackRetryCursor = eventId
+              if (fallback.inProgress) continue
+              fallback.inProgress = true
+              fallback.deliveryGeneration += 1
+              try {
+                const sinkIds = notificationDispatcher.sinkIds
+                await reconcileFallbackSinks(eventId, fallback, new Set(sinkIds))
+                if (
+                  sinkIds.length > 0 &&
+                  fallback.activeAttempts === 0 &&
+                  sinkIds.every((sinkId) => fallback.delivered.has(sinkId) || fallback.queued.has(sinkId))
+                ) {
+                  fallback.inProgress = false
+                  await forgetFallbackNotification(eventId, fallback)
+                  continue
+                }
+                const redactedFallbackEvent = redactStoredEvent(fallback.event)
+                const stored = await notificationStore.append(
+                  redactedFallbackEvent,
+                  sinkIds,
+                  { retainForRetry: fallback.retainForRetry },
+                )
+                if (ctx.stopSignal.aborted) {
+                  fallback.inProgress = fallback.activeAttempts > 0
+                  return
+                }
+                await restoreFallbackProgress(eventId, fallback)
+                if (ctx.stopSignal.aborted) {
+                  fallback.inProgress = fallback.activeAttempts > 0
+                  return
+                }
+                try {
+                  await markFallbackDeliveries(
+                    eventId,
+                    await notificationDispatcher.deliver(stored),
+                  )
+                } catch (error) {
+                  const partial = error as Partial<NotificationDeliveryResult>
+                  await markFallbackDeliveries(eventId, {
+                    delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
+                    queued: Array.isArray(partial.queued) ? partial.queued : [],
+                    failed: Array.isArray(partial.failed) ? partial.failed : [],
+                  })
+                  throw error
+                }
+                const hasPendingRequiredSink = [...fallback.requiredSinks].some(
+                  (sinkId) => !fallback.delivered.has(sinkId) && !fallback.queued.has(sinkId),
+                )
+                if (hasPendingRequiredSink) {
+                  fallback.inProgress = fallback.activeAttempts > 0
+                  await persistFallbackJournal(eventId, fallback.event.kind)
+                } else {
+                  await forgetFallbackNotification(eventId, fallback)
+                }
+              } catch {
+                // 保存・配送障害は次回の bounded retry で再試行する。本文と例外内容は記録しない
+                fallback.inProgress = fallback.activeAttempts > 0
+              }
+            }
+            if (ctx.stopSignal.aborted) return
+            const fallbackEventIds = new Set(pendingFallbackNotifications.keys())
+            const pending = await notificationDispatcher.pending(25, fallbackEventIds)
+            if (ctx.stopSignal.aborted) return
+            await Promise.allSettled(
+              pending.map(async (event) => {
+                const redacted = redactStoredEvent(event)
+                let toDeliver = event
+                if (redacted.title !== event.title || redacted.body !== event.body) {
+                  const reconciled =
+                    notificationStore === undefined
+                      ? undefined
+                      : await notificationStore.reconcileStoredEvent(redacted)
+                  toDeliver = reconciled ?? redacted
+                }
+                return await notificationDispatcher?.deliver(toDeliver)
+              }),
+            )
+          }
+        } catch {
+          logSafe({ type: 'notification_retry_failed' })
+        }
+
+        try {
+          await sleep(1_000, ctx.stopSignal)
+        } catch {
+          if (ctx.stopSignal.aborted) return
+          throw new Error('notification_retry_sleep_failed')
+        }
+      }
+    }
+
+    let notificationRetryStarted = false
+    function startNotificationRetryWorker() {
+      if (notificationRetryStarted) return
+      notificationRetryStarted = true
+      notificationRetryTask = retryPendingNotifications()
+    }
+
+    async function settleNotificationRetryTask() {
+      const outcome = await waitWithBudget(notificationRetryTask, waits.notificationRetryMs)
+      if (outcome.outcome === 'timeout') {
+        logSafe({
+          type: 'notification_retry_shutdown_timeout',
+          budgetMs: waits.notificationRetryMs,
+        })
+      } else if (outcome.outcome === 'failed') {
+        logSafe({ type: 'notification_retry_shutdown_failed' })
+      }
+    }
+
+    async function startFrontendBridge(force = false) {
+      if (!force && !isFrontendBridgeEnabled(ctx.env)) {
+        return false
       }
 
       const chatSession = appHost.session()
@@ -416,10 +1323,10 @@ export function createDiscordPlugin(
       if (chatSession === null) {
         logSafe({ type: 'frontend_bridge_skipped', reason: 'chat_session_unavailable' })
 
-        return
+        return false
       }
 
-      const bridge = createFrontendBridge({
+      const bridge = (options.frontendBridgeFactory ?? createFrontendBridge)({
         dataDir,
         session: chatSession,
         loopHistory: async () => (await readLoopState(dataDir)).runs,
@@ -434,6 +1341,22 @@ export function createDiscordPlugin(
         decisionInboxArchive: async ({ itemId }) => await archiveDecisionInboxItem(dataDir, itemId),
         decisionInboxArchiveList: async ({ cursor, limit }) =>
           await listPaseoDecisionInboxArchive(dataDir, { nowMs: Date.now(), cursor, limit }),
+        notificationHistory: async (cursor, limit) => {
+          if (notificationStore === undefined) {
+            throw new Error('notification_store_unavailable')
+          }
+          const history = await notificationStore.history(cursor, limit)
+          // 保存済み本文は登録時の redaction 設定で伏せられている。秘密の設定が増えたあとでも
+          // Paseo への公開境界では現在の redactor で伏せ直して漏らさない
+          return {
+            ...history,
+            events: history.events.map((event) => ({
+              ...event,
+              title: event.title === null ? null : redactor.redact(event.title),
+              body: redactor.redact(event.body),
+            })),
+          }
+        },
         control: async (input) => {
           const chatHandler = chatHandlerRef.current
 
@@ -470,16 +1393,165 @@ export function createDiscordPlugin(
         },
       })
 
+      const startController = new AbortController()
+      const configuredTimeoutMs = options.frontendBridgeStartTimeoutMs
+      const timeoutMs =
+        configuredTimeoutMs !== undefined &&
+        Number.isSafeInteger(configuredTimeoutMs) &&
+        configuredTimeoutMs > 0
+          ? configuredTimeoutMs
+          : FRONTEND_BRIDGE_START_TIMEOUT_MS
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      let stopListener: (() => void) | undefined
+      let bridgeCloseStarted = false
+      const closeAbandonedBridge = () => {
+        if (bridgeCloseStarted) return
+        bridgeCloseStarted = true
+        void bridge.close().catch((error: unknown) => {
+          logSafe({ type: 'frontend_bridge_close_failed', code: frontendBridgeErrorCode(error) })
+        })
+      }
+      const stopped = new Promise<never>((_resolve, reject) => {
+        stopListener = () => {
+          const error = Object.assign(new Error('frontend_bridge_start_stopped'), {
+            code: 'FRONTEND_BRIDGE_START_STOPPED',
+          })
+          startController.abort(error)
+          reject(error)
+        }
+        if (ctx.stopSignal.aborted) {
+          stopListener()
+        } else {
+          ctx.stopSignal.addEventListener('abort', stopListener, { once: true })
+        }
+      })
+      const timedOut = new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => {
+          const error = Object.assign(new Error('frontend_bridge_start_timeout'), {
+            code: 'FRONTEND_BRIDGE_START_TIMEOUT',
+          })
+          startController.abort(error)
+          reject(error)
+        }, timeoutMs)
+      })
+      const starting = Promise.resolve().then(() => bridge.start(startController.signal))
+      let abandoned = false
+      void starting.then(
+        () => {
+          if (abandoned) closeAbandonedBridge()
+        },
+        () => undefined,
+      )
+
       try {
-        await bridge.start()
+        await Promise.race([starting, stopped, timedOut])
+        if (ctx.stopSignal.aborted) {
+          throw Object.assign(new Error('frontend_bridge_start_stopped'), {
+            code: 'FRONTEND_BRIDGE_START_STOPPED',
+          })
+        }
         frontendBridge = bridge
+        paseoBridgeReady = true
         logSafe({ type: 'frontend_bridge_started' })
+        return true
       } catch (error) {
+        abandoned = true
+        startController.abort(error)
+        closeAbandonedBridge()
+        paseoBridgeReady = false
         logSafe({ type: 'frontend_bridge_start_failed', code: frontendBridgeErrorCode(error) })
+        return false
+      } finally {
+        if (timeout !== undefined) clearTimeout(timeout)
+        if (stopListener !== undefined) ctx.stopSignal.removeEventListener('abort', stopListener)
       }
     }
 
-    // #36: この process が処理を終えた（turn を完走・破棄した / backfill が処理を始めた）message id。
+    if (paseoOnlyMode) {
+      let runtimeExitCode = 0
+      let chatHandler: ReturnType<typeof createDiscordChatHandler> | undefined
+
+      try {
+        if (!started.ok) {
+          logError('paseo_only_session_unavailable', started.error)
+          runtimeExitCode = 1
+          return runtimeExitCode
+        }
+
+        chatHandler = createDiscordChatHandler({
+          config,
+          botUserId: 'paseo-local',
+          session: started.session,
+          dataDir,
+          nowMs,
+          redactor,
+          log: logSafe,
+        })
+        chatHandlerRef.current = chatHandler
+
+        if (!(await startFrontendBridge(true))) {
+          resolveTransportReady(false)
+          runtimeExitCode = ctx.stopSignal.aborted ? 0 : 1
+          return runtimeExitCode
+        }
+
+        logSafe({ type: 'paseo_only_ready' })
+        resolveTransportReady(true)
+        startNotificationRetryWorker()
+
+        while (!ctx.stopSignal.aborted) {
+          await sleep(options.pollMs ?? DEFAULT_POLL_MS, ctx.stopSignal)
+        }
+      } catch (error) {
+        if (ctx.stopSignal.aborted) {
+          logSafe({ type: 'paseo_only_stopping', reason: ctx.stopSignal.reason ?? 'signal' })
+        } else {
+          logError('paseo_only_runtime_failed', error)
+          runtimeExitCode = 1
+        }
+      } finally {
+        resolveTransportReady(false)
+        await settleNotificationRetryTask()
+        const shutdownOutcome = await appHost.shutdown({
+          loopBudgetMs: waits.loopMs,
+          sessionBudgetMs: waits.sessionMs,
+          onQuiesce: async () => {
+            chatHandler?.stopAccepting()
+            if (chatHandler !== undefined) {
+              const drained = await waitWithBudget(chatHandler.drain(), waits.drainMs)
+              if (drained.outcome === 'timeout') {
+                logSafe({ type: 'paseo_only_chat_drain_timeout', budgetMs: waits.drainMs })
+              } else if (drained.outcome === 'failed') {
+                logError('paseo_only_chat_drain_failed', drained.error)
+              }
+            }
+            if (frontendBridge !== undefined) {
+              try {
+                await frontendBridge.close()
+              } catch (error) {
+                logError('paseo_only_frontend_bridge_close_failed', error)
+              }
+            }
+          },
+        })
+        if (shutdownOutcome.loop === 'timeout') {
+          logSafe({ type: 'paseo_only_shutdown_timeout', step: 'loop_run' })
+        }
+        if (shutdownOutcome.session === 'timeout') {
+          logSafe({ type: 'paseo_only_shutdown_timeout', step: 'agent_session_close' })
+        } else if (
+          shutdownOutcome.sessionError !== null &&
+          shutdownOutcome.sessionError !== undefined
+        ) {
+          logError('paseo_only_session_close_failed', shutdownOutcome.sessionError)
+        }
+        chatHandlerRef.current = null
+      }
+
+      return runtimeExitCode
+    }
+
+    // #36: この process が処理を終えた (turn を完走・破棄した / backfill が処理を始めた) message id。
     // backfill は cursor とこの Set で重複を飛ばす。受理しただけの id はここへ書かない（次へ）
     const liveMessageIds = new Set<string>()
     // 受理して turn が実行中の ids。live と backfill が同じ message を二重に走らせないための排他で、
@@ -666,18 +1738,30 @@ export function createDiscordPlugin(
 
       saveDiscordState(noteDiscordSeenMessageId(state, messageId))
     }
+    let discordReady = false
     const handlers: DiscordGatewayHandlers = {
       onReady: (botUserId) => {
-        chatHandlerRef.current = createDiscordChatHandler({
-          config,
-          botUserId: botUserId ?? '',
-          session: appHost.session(),
-          redactor,
-          log: logSafe,
-          // Discord の message から会話 session と loop を操作する control command（Issue #33）
-          dataDir,
-          nowMs,
-        })
+        const currentGateway = gateway
+        if (currentGateway === null) {
+          logSafe({ type: 'discord_ready_ignored', reason: 'gateway_unavailable' })
+          return
+        }
+        discordReady = true
+        const currentHandler = chatHandlerRef.current
+        if (currentHandler === null) {
+          chatHandlerRef.current = createDiscordChatHandler({
+            config,
+            botUserId: botUserId ?? '',
+            session: appHost.session(),
+            redactor,
+            log: logSafe,
+            // Discord の message から会話 session と loop を操作する control command（Issue #33）
+            dataDir,
+            nowMs,
+          })
+        } else {
+          currentHandler.setBotUserId(botUserId ?? '')
+        }
         state.unit = unit
         state.readyId = readyId
         state.lastReadyAt = new Date(nowMs()).toISOString()
@@ -685,6 +1769,8 @@ export function createDiscordPlugin(
         // install の ready 判定は state file を読む（unfinished / answered の集合もここで state の形へ揃える）
         saveDiscordState(state)
         logSafe({ type: 'discord_ready', unit })
+        settleGatewayReady({ ok: true, gateway: currentGateway })
+        resolveTransportReady(true)
 
         // channel からの操作は slash command に統一する（Issue #33）。guild へ bulk overwrite で登録し、
         // 失敗しても会話機能は止めない（command が出ない状態は log で見られる）
@@ -698,7 +1784,7 @@ export function createDiscordPlugin(
           }
 
           try {
-            const registered = await gateway.registerCommands(ARAYA_SLASH_COMMANDS)
+            const registered = await currentGateway.registerCommands(ARAYA_SLASH_COMMANDS)
             logSafe({ type: 'discord_commands_registered', commands: registered })
           } catch (error) {
             logError('discord_commands_register_failed', error)
@@ -719,7 +1805,7 @@ export function createDiscordPlugin(
           const outcome = await runDiscordRestartBackfill({
             config,
             botUserId: botUserId ?? '',
-            gateway,
+            gateway: currentGateway,
             chatHandler,
             log: logSafe,
             nowMs,
@@ -813,13 +1899,13 @@ export function createDiscordPlugin(
           return
         }
 
-        // onReady（chatHandler 生成）より前に message を受け取った形。turn を走らせていないのに処理完了扱いに
+        // onReady より前に message を受け取った形。turn を走らせていないのに処理完了扱いに
         // すると、unfinished から出て answered にも入らないまま cursor だけが進む（discord_chat_received
         // も discord_chat_ignored にも載らない）。受理したが未処理なので unfinished に書き、cursor は進めない
         // （liveProcessingMessageIds には書かない：実行中の id ではないので backfill の取り直しを止める）
         const chatHandler = chatHandlerRef.current
 
-        if (chatHandler === null) {
+        if (!discordReady || chatHandler === null) {
           logSafe({
             type: 'discord_chat_ignored',
             messageId: message.messageId,
@@ -860,7 +1946,7 @@ export function createDiscordPlugin(
       onInteraction: async (request, reply) => {
         const chatHandler = chatHandlerRef.current
 
-        if (chatHandler === null) {
+        if (!discordReady || chatHandler === null) {
           await reply(CHAT_UNAVAILABLE_REPLY).catch(() => undefined)
 
           return
@@ -885,26 +1971,141 @@ export function createDiscordPlugin(
       },
     }
 
-    let gateway: DiscordGateway
+    let gateway: DiscordGateway | null = null
+    let gatewayGeneration = 0
 
-    try {
-      gateway = await (options.createGateway ?? createDiscordGateway)(config, handlers)
-    } catch (error) {
-      logError('discord_gateway_failed', error)
-      settleGatewayReady({
-        ok: false,
-        error: error instanceof Error ? error : new Error('discord gateway creation failed'),
+    async function waitForGatewayOperation<T>(
+      operation: Promise<T>,
+      stage: 'create' | 'connect',
+    ): Promise<T> {
+      let abortListener: (() => void) | undefined
+      const stopped = new Promise<never>((_resolve, reject) => {
+        abortListener = () => reject(new Error('discord_gateway_stopped'))
+        if (ctx.stopSignal.aborted) {
+          abortListener()
+        } else {
+          ctx.stopSignal.addEventListener('abort', abortListener, { once: true })
+        }
       })
+      // 正常 shutdown で stop が operation の完了と同時に発火しても、完了した
+      // operation の結果を discard しない。outcome を別捕まえておき、catch 側で
+      // stop を接続失敗（discord_connect_failed / exit 1）として扱わない。
+      type OperationOutcome =
+        | { status: 'pending' }
+        | { status: 'fulfilled'; value: T }
+        | { status: 'rejected'; reason: unknown }
+      let operationOutcome: OperationOutcome = { status: 'pending' }
+      // closure 内での代入を TS の narrowing が追跡しないため、読み出しは明示的な
+      // 戻り値型の getter 経由にする（直接読くと初期値 'pending' で narrowed され、
+      // 'fulfilled' comparison が TS2367 になる）
+      const readOperationOutcome = (): OperationOutcome => operationOutcome
+      operation.then(
+        (value) => {
+          operationOutcome = { status: 'fulfilled', value }
+        },
+        (reason) => {
+          operationOutcome = { status: 'rejected', reason }
+        },
+      )
       try {
-        await appHost.closeSession()
+        return await withinTransportTimeout(
+          Promise.race([operation, stopped]),
+          waits.gatewayMs,
+          () => new Error(`discord_gateway_${stage}_timeout`),
+        )
       } catch (error) {
-        logError('discord_chat_close_failed', error)
+        if (error instanceof Error && error.message === 'discord_gateway_stopped') {
+          if (readOperationOutcome().status === 'pending') {
+            // operation の settle handler がまだ走っていない場合に備える
+            await Promise.resolve()
+          }
+          const outcome = readOperationOutcome()
+          if (outcome.status === 'fulfilled') {
+            return outcome.value
+          }
+        }
+        throw error
+      } finally {
+        if (abortListener !== undefined) {
+          ctx.stopSignal.removeEventListener('abort', abortListener)
+        }
       }
-
-      return 1
     }
 
-    settleGatewayReady({ ok: true, gateway })
+    function scopedGatewayHandlers(): DiscordGatewayHandlers {
+      const generation = ++gatewayGeneration
+      return {
+        onReady: (botUserId) => {
+          if (generation === gatewayGeneration) return handlers.onReady(botUserId)
+        },
+        onMessage: (message, reply) => {
+          if (generation === gatewayGeneration) return handlers.onMessage(message, reply)
+        },
+        onInteraction:
+          handlers.onInteraction === undefined
+            ? undefined
+            : (request, reply) => {
+                if (generation === gatewayGeneration)
+                  return handlers.onInteraction?.(request, reply)
+              },
+        onError: (message) => {
+          if (generation === gatewayGeneration) handlers.onError(message)
+        },
+        onIgnored: (metadata, failures) => {
+          if (generation === gatewayGeneration) handlers.onIgnored?.(metadata, failures)
+        },
+      }
+    }
+
+    async function createGatewayWithinBudget(): Promise<DiscordGateway> {
+      const creation = Promise.resolve().then(() =>
+        (options.createGateway ?? createDiscordGateway)(config, scopedGatewayHandlers()),
+      )
+      try {
+        return await waitForGatewayOperation(creation, 'create')
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.message === 'discord_gateway_create_timeout' ||
+            error.message === 'discord_gateway_stopped')
+        ) {
+          gatewayGeneration += 1
+          void creation.then(
+            (lateGateway) => closeGatewayForRetry(lateGateway),
+            () => undefined,
+          )
+        }
+        throw error
+      }
+    }
+
+    async function connectGatewayWithinBudget(target: DiscordGateway) {
+      const connecting = Promise.resolve().then(() => target.connect())
+      try {
+        await waitForGatewayOperation(connecting, 'connect')
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.message === 'discord_gateway_connect_timeout' ||
+            error.message === 'discord_gateway_stopped')
+        ) {
+          gatewayGeneration += 1
+        }
+        throw error
+      }
+    }
+
+    await startFrontendBridge()
+
+    try {
+      gateway = await createGatewayWithinBudget()
+    } catch (error) {
+      if (!ctx.stopSignal.aborted) logError('discord_gateway_failed', error)
+      settleGatewayReady({
+        ok: false,
+        error: new Error('discord_gateway_unavailable'),
+      })
+    }
 
     // loop の wakeup。state が無効なら model も gh も呼ばない。
     // 起動は main が assembly した app host の transportReady gate（gatewayReady）が
@@ -961,40 +2162,123 @@ export function createDiscordPlugin(
       logError('discord_cli_control_failed', error)
     }
 
-    try {
-      await startFrontendBridge()
+    async function closeGatewayForRetry(staleGateway: DiscordGateway) {
+      try {
+        const outcome = await waitWithBudget(staleGateway.close(), waits.gatewayMs)
+        if (outcome.outcome !== 'done') {
+          logSafe({ type: 'discord_gateway_close_deferred', outcome: outcome.outcome })
+        }
+      } catch {
+        logSafe({ type: 'discord_gateway_close_deferred', outcome: 'failed' })
+      }
+    }
+
+    async function retryGatewayConnection() {
+      const staleGateway = gateway
+      gateway = null
+      gatewayConnected = false
+      discordReady = false
+      gatewayGeneration += 1
+      settleGatewayReady({ ok: false, error: new Error('discord_gateway_unavailable') })
+      resetGatewayReady()
+
+      if (staleGateway !== null) await closeGatewayForRetry(staleGateway)
 
       try {
-        await gateway.connect()
+        const nextGateway = await createGatewayWithinBudget()
+        gateway = nextGateway
+        await connectGatewayWithinBudget(nextGateway)
+        gatewayConnected = true
+        settleGatewayReady({ ok: true, gateway: nextGateway })
+        resolveTransportReady(true)
+        logSafe({ type: 'discord_reconnected' })
+        return true
       } catch (error) {
-        logError('discord_connect_failed', error)
+        if (!ctx.stopSignal.aborted) logError('discord_reconnect_failed', error)
+        const failedGateway = gateway
+        gateway = null
+        gatewayConnected = false
+        discordReady = false
+        settleGatewayReady({ ok: false, error: new Error('discord_gateway_unavailable') })
+        if (failedGateway !== null) await closeGatewayForRetry(failedGateway)
+        return false
+      }
+    }
 
-        return 1
+    async function waitInDegradedMode(reason: 'gateway_creation' | 'gateway_connect') {
+      const bridgeReady = frontendBridge !== undefined
+      resolveTransportReady(bridgeReady)
+
+      if (!bridgeReady) return ctx.stopSignal.aborted
+
+      startNotificationRetryWorker()
+      logSafe({ type: 'discord_degraded', reason, paseoBridge: 'ready' })
+      while (!ctx.stopSignal.aborted) {
+        try {
+          await sleep(pollMs, ctx.stopSignal)
+        } catch {
+          if (ctx.stopSignal.aborted) break
+          throw new Error('discord_reconnect_wait_failed')
+        }
+        if (!ctx.stopSignal.aborted && (await retryGatewayConnection())) return true
+      }
+      return true
+    }
+
+    try {
+      if (gateway === null) {
+        if (!(await waitInDegradedMode('gateway_creation'))) return 1
+      } else {
+        try {
+          await connectGatewayWithinBudget(gateway)
+          gatewayConnected = true
+          settleGatewayReady({ ok: true, gateway })
+          resolveTransportReady(true)
+        } catch (error) {
+          if (ctx.stopSignal.aborted) {
+            gatewayConnected = discordReady
+            settleGatewayReady(
+              gatewayConnected
+                ? { ok: true, gateway }
+                : { ok: false, error: new Error('discord_gateway_stopped') },
+            )
+            resolveTransportReady(gatewayConnected || paseoBridgeReady)
+          } else {
+            logError('discord_connect_failed', error)
+            settleGatewayReady({ ok: false, error: new Error('discord_gateway_unavailable') })
+
+            if (!(await waitInDegradedMode('gateway_connect'))) return 1
+          }
+        }
       }
 
-      logSafe({ type: 'discord_started', unit, pollMs })
+      if (gatewayConnected) {
+        startNotificationRetryWorker()
+        logSafe({ type: 'discord_started', unit, pollMs })
 
-      // #36: 起動完了をユーザーへ可視化する。投稿失敗は稼働を止めない（postDiscordRestartNotice は throw しない）
-      void postDiscordRestartNotice({
-        botToken: config.botToken,
-        channelId: config.channelId,
-        text: discordRestartStartedText(previousLastReadyAt),
-        fetchImpl: options.fetch,
-      }).then((ok) => {
-        logSafe({ type: 'discord_restart_notice', ok })
-      })
+        // #36: 起動完了をユーザーへ可視化する。投稿失敗は稼働を止めない（postDiscordRestartNotice は throw しない）
+        void postDiscordRestartNotice({
+          botToken: config.botToken,
+          channelId: config.channelId,
+          text: discordRestartStartedText(previousLastReadyAt),
+          fetchImpl: options.fetch,
+        }).then((ok) => {
+          logSafe({ type: 'discord_restart_notice', ok })
+        })
 
-      // report 配送は agent host の durable task 側で進む。bot loop は stop まで待つ。
-      // 待っているだけの区間で chat の停滞検査だけを動かす（実行中の turn が CHAT_STALL_WARN_MS を
-      // 超えたら discord_chat_stalled に 1 回残る。status を開いていない停滞もここで可視化する）
-      while (!ctx.stopSignal.aborted) {
-        chatHandlerRef.current?.tick()
-        await sleep(pollMs, ctx.stopSignal)
+        // report 配送は agent host の durable task 側で進む。bot loop は stop まで待つ。
+        // 待っているだけの区間で chat の停滞検査だけを動かす
+        while (!ctx.stopSignal.aborted) {
+          chatHandlerRef.current?.tick()
+          await sleep(pollMs, ctx.stopSignal)
+        }
       }
     } finally {
       // CLI の control を最初に止める（shutdown の途中で新しい stop / reset を受け取らない）
       const shutdownStartedAtMs = nowMs()
       shuttingDown = true
+
+      await settleNotificationRetryTask()
 
       cliControl?.stop()
 
@@ -1090,16 +2374,18 @@ export function createDiscordPlugin(
           }
         }
 
-        const gatewayWaited = await waitWithBudget(gateway.close(), waits.gatewayMs)
+        if (gateway !== null) {
+          const gatewayWaited = await waitWithBudget(gateway.close(), waits.gatewayMs)
 
-        if (gatewayWaited.outcome === 'timeout') {
-          logSafe({
-            type: 'discord_shutdown_timeout',
-            step: 'gateway_close',
-            budgetMs: waits.gatewayMs,
-          })
-        } else if (gatewayWaited.outcome === 'failed') {
-          logError('discord_gateway_close_failed', gatewayWaited.error)
+          if (gatewayWaited.outcome === 'timeout') {
+            logSafe({
+              type: 'discord_shutdown_timeout',
+              step: 'gateway_close',
+              budgetMs: waits.gatewayMs,
+            })
+          } else if (gatewayWaited.outcome === 'failed') {
+            logError('discord_gateway_close_failed', gatewayWaited.error)
+          }
         }
       }
 

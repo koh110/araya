@@ -34,11 +34,16 @@ export type LoopHostDependencies = {
   // loop_inject_unavailable を投げる
   inject: (
     input: LoopInjectInput & { purpose: 'notice' | 'dispatch' },
-    reply: (text: string, nonce: string) => Promise<void>,
-  ) => Promise<string>
+    reply: (text: string, eventId: string, sourceItemIds?: readonly string[]) => Promise<void>,
+  ) => Promise<{
+    answer: string
+    noticeSourceItemId?: string
+    answerSourceItemId?: string
+  }>
   // viewer への mirror push（Discord gateway の sendText など）。
   // 実装側が gateway ready でないことを確認し、ready でなければ throw する
-  pushToViewer: (text: string, nonce: string) => Promise<void>
+  pushToViewer: (text: string, eventId: string, sourceItemIds?: readonly string[]) => Promise<void>
+  publishNotice: (text: string, eventId: string, sourceItemIds?: readonly string[]) => Promise<void>
   redactor: Redactor
   // structured log sink（redaction 前の entry を受ける。host が redactDeep してから流す）
   log: (entry: Record<string, unknown>) => void
@@ -129,29 +134,75 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // 通知（reminder・digest・run 結果など）と承認済み dispatch は main session の
           // queue へ注入する。main session が本体で、Discord・Paseo・CLI はすべてその写し
           // なので、channel へ直行すると写し看不到信だが、session に入れば全 view に映る。
-          // viewer への配送は inject の reply callback（notice + answer）が担う
-          deliver: async (text, nonce) => {
-            await deps.inject(
-              {
-                content: text,
-                notice: 'loop 通知',
-                requestId: nonce,
-                proposalKey: '',
-                injectKey: '',
-                purpose: 'notice',
-              },
-              async (answerText, answerNonce) => {
-                await deps.pushToViewer(answerText, answerNonce)
-              },
-            )
+          // viewer通知とmain conversationへの注入は別portとして維持する
+          deliver: async (text, eventId) => {
+            // 外部sinkの遅延でmain会話のFIFO受付が遅れないよう、先にqueueへ入れる。
+            let injection:
+              | {
+                  answer: string
+                  noticeSourceItemId?: string
+                  answerSourceItemId?: string
+                }
+              | undefined
+            let injectionFailed = false
+            let injectionError: unknown
+            // reply callback からの answer は inject 中に届くが、channel には判断本文
+            // （publishNotice の通知 event）を先に見せるため配送を一度保留する
+            let deferredAnswer:
+              | {
+                  answerText: string
+                  answerEventId: string
+                  answerSourceItemIds?: readonly string[]
+                }
+              | undefined
+            try {
+              injection = await deps.inject(
+                {
+                  content: text,
+                  notice: 'loop 通知',
+                  requestId: eventId,
+                  proposalKey: '',
+                  injectKey: '',
+                  purpose: 'notice',
+                },
+                async (answerText, answerEventId, answerSourceItemIds) => {
+                  deferredAnswer = { answerText, answerEventId, answerSourceItemIds }
+                },
+              )
+            } catch (error) {
+              injectionFailed = true
+              injectionError = error
+            }
+
+            try {
+              await deps.publishNotice(
+                text,
+                eventId,
+                injection?.noticeSourceItemId === undefined
+                  ? undefined
+                  : [injection.noticeSourceItemId],
+              )
+            } catch {
+              deps.log({ type: 'loop_notice_publish_failed', code: 'notification_delivery_failed' })
+            }
+            if (injectionFailed) throw injectionError
+
+            // answer は判断本文（notice）の後に配送する
+            if (deferredAnswer !== undefined) {
+              await deps.pushToViewer(
+                deferredAnswer.answerText,
+                deferredAnswer.answerEventId,
+                deferredAnswer.answerSourceItemIds,
+              )
+            }
           },
           // 承認済みの dispatch を main 会話へ注入する。loop 判断 run 側には tool が無く、
           // 作業を実行するのはこの main 会話だけ。人間の message と同じ queue で直列化する
           dispatchInject: async (input) => {
-            const answer = await deps.inject(
+            const result = await deps.inject(
               { ...input, purpose: 'dispatch' },
-              async (text, nonce) => {
-                await deps.pushToViewer(text, nonce)
+              async (text, eventId, sourceItemIds) => {
+                await deps.pushToViewer(text, eventId, sourceItemIds)
               },
             )
 
@@ -161,7 +212,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               proposalKey: input.proposalKey,
               // goal 定期巡査の inject は proposalKey が空で goal を持つ
               patrolGoalKey: input.patrolGoalKey ?? null,
-              answerChars: answer.length,
+              answerChars: result.answer.length,
             })
           },
           redactor: deps.redactor,

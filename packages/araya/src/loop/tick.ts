@@ -133,7 +133,7 @@ export type LoopTickDeps = {
   decide: (input: LoopDecideInput) => Promise<LoopDecideResult>
   // 通知の配送。host（transport.ts）は main session への注入で実装する（main session が本体、
   // Discord・Paseo・CLI は写し）。test・fake では省略できる
-  deliver?: (text: string, nonce: string) => Promise<void>
+  deliver?: (text: string, eventId: string) => Promise<void>
   dispatchInject?: (input: LoopInjectInput) => Promise<void>
   redactor: Redactor
   log: (entry: Record<string, unknown>) => void
@@ -208,8 +208,8 @@ function occurrenceKeyOf(plannedAtMs: number) {
   return `loop:${isoUtc(plannedAtMs)}`
 }
 
-function noticeNonce(occurrenceKey: string) {
-  return `loop-${createHash('sha256').update(occurrenceKey).digest('hex').slice(0, 18)}`
+function noticeEventId(occurrenceKey: string) {
+  return `loop-${createHash('sha256').update(occurrenceKey).digest('hex').slice(0, 32)}`
 }
 
 export function buildLoopNotice(run: LoopRun, settings: LoopSettings) {
@@ -1473,20 +1473,20 @@ export function createLoop(deps: LoopTickDeps) {
     }
   }
 
-  async function notify(text: string, nonce: string) {
+  async function notify(text: string, eventId: string) {
     if (deps.deliver === undefined) {
       return false
     }
 
     try {
-      await deps.deliver(text, nonce)
+      await deps.deliver(text, eventId)
 
       return true
-    } catch (error) {
+    } catch {
       deps.log({
         type: 'loop_notice_failed',
-        nonce,
-        message: deps.redactor.redact(errorMessage(error)),
+        eventId,
+        code: 'notification_delivery_failed',
       })
 
       return false
@@ -1501,7 +1501,7 @@ export function createLoop(deps: LoopTickDeps) {
       deps.log({ type: 'loop_goal_review_paused', key: goal.key, reviewAt: goal.reviewAt ?? '' })
       await notify(
         buildReviewPauseNotice(goal),
-        noticeNonce(`review:${goal.key}:${goal.reviewAt ?? ''}`),
+        noticeEventId(`review:${goal.key}:${goal.reviewAt ?? ''}`),
       )
     }
 
@@ -1590,7 +1590,7 @@ export function createLoop(deps: LoopTickDeps) {
     for (const [pageIndex, notice] of notices.entries()) {
       const pageSent = await notify(
         notice,
-        noticeNonce(`reminder:${taken.proposal.key}:${taken.reminderIndex}:${pageIndex + 1}`),
+        noticeEventId(`reminder:${taken.proposal.key}:${taken.reminderIndex}:${pageIndex + 1}`),
       )
       sent = pageSent && sent
     }
@@ -1634,7 +1634,7 @@ export function createLoop(deps: LoopTickDeps) {
     }, 0)
     const sent = await notify(
       buildDigestNotice(runs, openProposals, gaps, now),
-      noticeNonce(`digest:${day}`),
+      noticeEventId(`digest:${day}`),
     )
 
     if (sent) {
@@ -1692,7 +1692,7 @@ export function createLoop(deps: LoopTickDeps) {
                 `loop goal 定期巡査の inject をできませんでした（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
                 `loop inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
               ]
-        await notify(guidance.join('\n'), noticeNonce(`inject-unavailable:${taken.key}`))
+        await notify(guidance.join('\n'), noticeEventId(`inject-unavailable:${taken.key}`))
       }
 
       return {
@@ -1768,7 +1768,7 @@ export function createLoop(deps: LoopTickDeps) {
               `error: ${message}`,
               `loop inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
             ].join('\n'),
-            noticeNonce(`patrol-inject-failed:${taken.key}`),
+            noticeEventId(`patrol-inject-failed:${taken.key}`),
           )
         }
 
@@ -1826,7 +1826,7 @@ export function createLoop(deps: LoopTickDeps) {
             `loop dispatch の inject をできませんでした（proposal: ${taken.proposalKey} が state から消えました / attempt ${settled.request.attempts}）`,
             `araya loop proposal list / araya loop inject list で状態を確認してください`,
           ].join('\n'),
-          noticeNonce(`inject-proposal-missing:${taken.key}`),
+          noticeEventId(`inject-proposal-missing:${taken.key}`),
         )
       }
 
@@ -1881,7 +1881,7 @@ export function createLoop(deps: LoopTickDeps) {
             `error: ${message}`,
             `loop inject list（CLI か Discord）で状態を確認し、必要なら loop dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
           ].join('\n'),
-          noticeNonce(`inject-failed:${taken.key}`),
+          noticeEventId(`inject-failed:${taken.key}`),
         )
       }
 
@@ -2356,13 +2356,13 @@ export function createLoop(deps: LoopTickDeps) {
           for (const [pageIndex, notice] of notices.entries()) {
             await notify(
               notice,
-              noticeNonce(
+              noticeEventId(
                 `${occurrenceKey}:proposal:${proposalForNotice.key}:initial:${pageIndex + 1}`,
               ),
             )
           }
         } else {
-          await notify(buildLoopNotice(recorded.run, settings), noticeNonce(occurrenceKey))
+          await notify(buildLoopNotice(recorded.run, settings), noticeEventId(occurrenceKey))
         }
       }
 
@@ -2431,7 +2431,7 @@ export function createLoop(deps: LoopTickDeps) {
       if (consecutiveFailures === LOOP_FAILURE_NOTICE_AFTER) {
         await notify(
           `loop 判断 run が ${consecutiveFailures} 回続けて失敗しました。araya loop status と discord.log を確認してください`,
-          noticeNonce(`${occurrenceKey}:failure:${consecutiveFailures}`),
+          noticeEventId(`${occurrenceKey}:failure:${consecutiveFailures}`),
         )
       }
 

@@ -215,7 +215,7 @@ function createBackfillHarness(
       return { text: '' }
     },
     async inject() {
-      return ''
+      return { answer: '' }
     },
     async submitExternal() {
       return ''
@@ -223,6 +223,7 @@ function createBackfillHarness(
     stopAccepting() {},
     async drain() {},
     tick() {},
+    setBotUserId() {},
     pendingCount: () => {
       return { queued: 0, processing: 0, elapsedMs: null }
     },

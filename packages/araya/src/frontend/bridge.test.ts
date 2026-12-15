@@ -28,6 +28,22 @@ async function makeDataDir(name: string) {
   )
 }
 
+test('frontend bridge: close cancels an in-flight start without waiting for it', async () => {
+  const dataDir = await makeDataDir('cancel-start')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const bridge = createFrontendBridge({ dataDir, session })
+  const starting = bridge.start()
+
+  try {
+    await bridge.close()
+    await assert.rejects(starting, /FRONTEND_BRIDGE_START_STOPPED/u)
+    await assert.rejects(fs.lstat(socketPath), { code: 'ENOENT' })
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 function requestFrame(socketPath: string, frame: string | Buffer) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)

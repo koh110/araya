@@ -15,6 +15,7 @@ import {
 } from '../infrastructure/systemd.ts'
 import { assertSupportedPlatform, type CliCommandDependencies } from './command-support.ts'
 import { runDiscordCommand, type DiscordCommandDependencies } from './discord-commands.ts'
+import { main as runMain } from '../main.ts'
 
 async function launchPi(args: string[], agentDir: string) {
   const { main } = await loadPiSdk(agentDir)
@@ -52,6 +53,8 @@ function printHelp() {
   araya discord run
     unit 稼働の確かめをせず、foreground で Discord bot を 1 度動かす（試験起動）。Ctrl+C で止める。
     1Password の op:// 参照を使う場合は op run で設定を解決してから実行する。
+  araya paseo run
+    Discord の設定なしで、同じ main conversation を Paseo Bridge のみで foreground 稼働する。Ctrl+C で止める。
   araya discord status
     unit の稼働状態を読むだけ（unit file の有無・ActiveState / SubState・restart 回数・last ready・state file の path）。
     token は読みません。bot が応答しないときの最初の確かめに使う。
@@ -202,6 +205,7 @@ export async function runCli(
   startPi = launchPi,
   env?: NodeJS.ProcessEnv,
   commandDependencies: Partial<DiscordCommandDependencies> = {},
+  runMainFn: typeof runMain = runMain,
 ) {
   if (args.length === 0) {
     await startPi([], loadConfig(env).piAgentDir)
@@ -221,6 +225,22 @@ export async function runCli(
     const config = loadConfig(env)
     await runAcpAgent(frontendBridgeSocketPath(config.dataDir))
     return
+  }
+
+  if (args[0] === 'paseo') {
+    if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
+      printHelp()
+      return
+    }
+    if (args[1] !== 'run' || args.length !== 2) {
+      throw new Error('usage: araya paseo run')
+    }
+    const config = loadConfig(env)
+    return await runMainFn({
+      dataDir: config.dataDir,
+      env: config.env,
+      discord: { paseoOnly: true, verifyUnit: false },
+    })
   }
 
   // Discord の command は独自の option を持つので、共通の引数の解析より先に振り分ける

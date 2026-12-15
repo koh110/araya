@@ -25,6 +25,8 @@ const BRIDGE_WAIT_MS = 10_000
 const BRIDGE_WAIT_TIMEOUT_MS = 15_000
 const LOOP_HISTORY_POLL_MS = 5_000
 const LOOP_HISTORY_MAX_BACKOFF_MS = 30_000
+const NOTIFICATION_HISTORY_POLL_MS = 1_000
+const MAX_NOTIFICATION_SOURCE_ITEM_IDS = 8
 const TRANSCRIPT_ITEM_ID_PATTERN = /^\d+:\d+$/u
 const INSTANCE_ID_PATTERN = /^[a-f0-9]{64}$/u
 const MODEL_ID = 'araya-main'
@@ -50,6 +52,7 @@ type BridgeRequestBody =
       options: Record<string, string>
     }
   | { op: 'loop.history'; cursor: string | null; limit: number }
+  | { op: 'notifications.history'; cursor: number | null; limit: number }
   | {
       op: 'conversation.history'
       cursor: string | null
@@ -78,6 +81,9 @@ type ProviderSession = {
   turns: Map<string, ProviderTurn>
   deliveredItemIds: Set<string>
   deliveredLoopRunKeys: Set<string>
+  notificationCursor: number
+  deliveredNotificationIds: Set<string>
+  transcriptItemIds: Set<string>
   recentUserMessages: Map<string, string>
 }
 type ProviderTurn = {
@@ -102,6 +108,7 @@ type PersistedBinding = {
   instanceId: string
   pendingTurns: PersistedTurn[]
   userMessages: PersistedUserMessage[]
+  notificationCursor: number
 }
 
 class BridgeError extends Error {
@@ -635,13 +642,18 @@ function readPersistedBinding(
   if (
     !isRecord(value) ||
     Object.keys(value).some((key) => !['version', 'data'].includes(key)) ||
-    value.version !== 2 ||
+    (value.version !== 2 && value.version !== 3) ||
     !isRecord(value.data) ||
     Object.keys(value.data).some(
       (key) =>
-        !['sessionId', 'conversationId', 'instanceId', 'pendingTurns', 'userMessages'].includes(
-          key,
-        ),
+        ![
+          'sessionId',
+          'conversationId',
+          'instanceId',
+          'pendingTurns',
+          'userMessages',
+          ...(value.version === 3 ? ['notificationCursor'] : []),
+        ].includes(key),
     ) ||
     value.data.sessionId !== 'araya:main' ||
     !Number.isSafeInteger(value.data.conversationId) ||
@@ -650,7 +662,10 @@ function readPersistedBinding(
     !Array.isArray(value.data.pendingTurns) ||
     value.data.pendingTurns.length > MAX_RETAINED_TURNS ||
     !Array.isArray(value.data.userMessages) ||
-    value.data.userMessages.length > MAX_RETAINED_TURNS
+    value.data.userMessages.length > MAX_RETAINED_TURNS ||
+    (value.version === 3 &&
+      (!Number.isSafeInteger(value.data.notificationCursor) ||
+        (value.data.notificationCursor as number) < 0))
   ) {
     throw new BridgeError('session_persistence_invalid')
   }
@@ -724,6 +739,7 @@ function readPersistedBinding(
     instanceId: value.data.instanceId,
     pendingTurns,
     userMessages,
+    notificationCursor: value.version === 2 ? 0 : (value.data.notificationCursor as number),
   }
 }
 
@@ -814,7 +830,7 @@ export function createProvider() {
 
       function persistenceFor(session: ProviderSession) {
         return {
-          version: 2,
+          version: 3,
           data: {
             sessionId: 'araya:main',
             conversationId: session.conversationId,
@@ -831,6 +847,7 @@ export function createProvider() {
               itemId,
               clientMessageId,
             })),
+            notificationCursor: session.notificationCursor,
           },
         }
       }
@@ -875,9 +892,37 @@ export function createProvider() {
         emit({ type: 'timeline.item', sessionId: session.sessionId, item })
       }
 
+      function rememberTranscriptItemId(session: ProviderSession, itemId: string) {
+        if (!TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)) return
+        session.transcriptItemIds.delete(itemId)
+        session.transcriptItemIds.add(itemId)
+        while (session.transcriptItemIds.size > MAX_RETAINED_TURNS * 2) {
+          const oldestItemId = session.transcriptItemIds.values().next().value
+          if (oldestItemId === undefined) break
+          session.transcriptItemIds.delete(oldestItemId)
+        }
+      }
+
+      function emitTranscriptItem(
+        session: ProviderSession,
+        item: { id: string; role: 'user' | 'assistant'; text: string },
+      ) {
+        // rememberTranscriptItemId は有効な transcript ID のみを保持する。
+        // emit は ID 形式に関係なく全 item を対象とし、history replay の完全性を保つ。
+        rememberTranscriptItemId(session, item.id)
+        emitTimelineItem(session, {
+          type: item.role === 'user' ? 'user_message' : 'assistant_message',
+          id: item.id,
+          text: item.text,
+          ...(item.role === 'user' && session.recentUserMessages.has(item.id)
+            ? { clientMessageId: session.recentUserMessages.get(item.id) }
+            : {}),
+        })
+      }
+
       // history の raw item（{id, role, text}）を timeline item として流す。role は
-      // user/assistant のみ adopt し、user は recentUserMessages に clientMessageId が
-      // あれば付与する。dedup は emitTimelineItem（deliveredItemIds）に任せる。
+      // user/assistant のみ adopt する。transcript ID の保持と user の clientMessageId 付与は
+      // emitTranscriptItem に、dedup は emitTimelineItem（deliveredItemIds）に任せる。
       function emitHistoryItems(session: ProviderSession, items: unknown[]) {
         for (const item of items) {
           if (!isRecord(item) || typeof item.id !== 'string' || typeof item.text !== 'string') {
@@ -886,14 +931,16 @@ export function createProvider() {
           if (item.role !== 'user' && item.role !== 'assistant') {
             continue
           }
-          emitTimelineItem(session, {
-            type: item.role === 'user' ? 'user_message' : 'assistant_message',
-            id: item.id,
-            text: item.text,
-            ...(item.role === 'user' && session.recentUserMessages.has(item.id)
-              ? { clientMessageId: session.recentUserMessages.get(item.id) }
-              : {}),
-          })
+          emitTranscriptItem(session, { id: item.id, role: item.role, text: item.text })
+        }
+      }
+
+      function rememberDeliveredNotificationId(session: ProviderSession, id: string) {
+        session.deliveredNotificationIds.add(id)
+        while (session.deliveredNotificationIds.size > MAX_RETAINED_TURNS * 4) {
+          const oldestId = session.deliveredNotificationIds.values().next().value
+          if (oldestId === undefined) break
+          session.deliveredNotificationIds.delete(oldestId)
         }
       }
 
@@ -1077,6 +1124,180 @@ export function createProvider() {
           const delayMs =
             failures === 0
               ? LOOP_HISTORY_POLL_MS
+              : Math.min(LOOP_HISTORY_MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(failures - 1, 5))
+          if (!(await waitForRetry(delayMs, session.controller.signal))) return
+        }
+      }
+
+      async function syncNotificationHistory(session: ProviderSession) {
+        if (!capabilities.includes('timeline.plugin') || session.closed) return
+        const history = readBridgeResult(
+          await requestBridge(
+            session.socketPath,
+            {
+              op: 'notifications.history',
+              cursor: session.notificationCursor,
+              limit: 100,
+            },
+            session.controller.signal,
+          ),
+        )
+        if (
+          !Array.isArray(history.events) ||
+          history.events.length > 100 ||
+          !Number.isSafeInteger(history.nextCursor) ||
+          (history.nextCursor as number) < session.notificationCursor ||
+          !Number.isSafeInteger(history.oldestCursor) ||
+          !Number.isSafeInteger(history.droppedThrough) ||
+          typeof history.reset !== 'boolean'
+        ) {
+          throw new BridgeError('notification_history_invalid')
+        }
+
+        const sourceItemIds = new Set<string>()
+        for (const candidate of history.events) {
+          if (!isRecord(candidate)) throw new BridgeError('notification_history_invalid')
+          if (candidate.sourceItemIds === undefined) continue
+          if (
+            !Array.isArray(candidate.sourceItemIds) ||
+            candidate.sourceItemIds.length < 1 ||
+            candidate.sourceItemIds.length > MAX_NOTIFICATION_SOURCE_ITEM_IDS ||
+            !candidate.sourceItemIds.every(
+              (itemId) => typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId),
+            ) ||
+            new Set(candidate.sourceItemIds).size !== candidate.sourceItemIds.length
+          ) {
+            throw new BridgeError('notification_history_invalid')
+          }
+          for (const itemId of candidate.sourceItemIds) sourceItemIds.add(itemId)
+        }
+
+        const missingSourceItemIds = new Set(
+          [...sourceItemIds].filter((itemId) => !session.transcriptItemIds.has(itemId)),
+        )
+        if (missingSourceItemIds.size > 0) {
+          const transcript = readBridgeResult(
+            await requestBridge(
+              session.socketPath,
+              { op: 'conversation.history', cursor: 'latest', limit: HISTORY_REPLAY_ITEMS },
+              session.controller.signal,
+            ),
+          )
+          if (
+            !Array.isArray(transcript.items) ||
+            transcript.items.length > HISTORY_REPLAY_ITEMS
+          ) {
+            throw new BridgeError('conversation_history_invalid')
+          }
+          for (const item of transcript.items) {
+            if (!isRecord(item) || typeof item.id !== 'string' || !missingSourceItemIds.has(item.id)) {
+              continue
+            }
+            if (
+              (item.role !== 'user' && item.role !== 'assistant') ||
+              typeof item.text !== 'string' ||
+              !TRANSCRIPT_ITEM_ID_PATTERN.test(item.id)
+            ) {
+              throw new BridgeError('conversation_history_invalid')
+            }
+            emitTranscriptItem(session, { id: item.id, role: item.role, text: item.text })
+          }
+        }
+
+        let previousSequence = 0
+        let sequenceCursor = session.notificationCursor
+        const emitGap = (fromSequence: number, throughSequence: number) => {
+          if (fromSequence > throughSequence) return
+          emitTimelineItem(session, {
+            type: 'plugin',
+            id: `notification-gap:${fromSequence}:${throughSequence}`,
+            pluginId: 'araya-main',
+            kind: 'notification-gap',
+            version: 1,
+            data: {
+              fromSequence,
+              throughSequence,
+              reason: 'notification_history_retention',
+            },
+          })
+        }
+        for (const candidate of history.events) {
+          if (
+            !isRecord(candidate) ||
+            !Number.isSafeInteger(candidate.sequence) ||
+            (candidate.sequence as number) <= previousSequence ||
+            (candidate.sequence as number) > (history.nextCursor as number) ||
+            typeof candidate.id !== 'string' ||
+            !/^[A-Za-z0-9._:-]{1,128}$/u.test(candidate.id) ||
+            !['task-report', 'task-abort', 'progress', 'loop'].includes(String(candidate.kind)) ||
+            !Number.isSafeInteger(candidate.createdAtMs) ||
+            (candidate.createdAtMs as number) < 0 ||
+            (candidate.title !== null && typeof candidate.title !== 'string') ||
+            (typeof candidate.title === 'string' &&
+              Buffer.byteLength(candidate.title, 'utf8') > 1024) ||
+            typeof candidate.body !== 'string' ||
+            Buffer.byteLength(candidate.body, 'utf8') > 64 * 1024
+          ) {
+            throw new BridgeError('notification_history_invalid')
+          }
+          previousSequence = candidate.sequence as number
+          if ((candidate.sequence as number) <= session.notificationCursor) continue
+          const sequence = candidate.sequence as number
+          const missingThrough = Math.min(sequence - 1, history.droppedThrough as number)
+          emitGap(sequenceCursor + 1, missingThrough)
+          sequenceCursor = sequence
+          if (session.deliveredNotificationIds.has(candidate.id)) continue
+          if (
+            Array.isArray(candidate.sourceItemIds) &&
+            candidate.sourceItemIds.some((itemId) => session.transcriptItemIds.has(itemId as string))
+          ) {
+            rememberDeliveredNotificationId(session, candidate.id)
+            continue
+          }
+
+          emitTimelineItem(session, {
+            type: 'plugin',
+            id: `notification:${candidate.id}`,
+            pluginId: 'araya-main',
+            kind: 'notification',
+            version: 1,
+            data: {
+              notificationId: candidate.id,
+              sequence: candidate.sequence as number,
+              kind: candidate.kind as 'task-report' | 'task-abort' | 'progress' | 'loop',
+              createdAtMs: candidate.createdAtMs as number,
+              title: candidate.title as string | null,
+              body: candidate.body,
+            },
+          })
+          rememberDeliveredNotificationId(session, candidate.id)
+        }
+
+        if (history.events.length < 100) {
+          emitGap(
+            sequenceCursor + 1,
+            Math.min(history.nextCursor as number, history.droppedThrough as number),
+          )
+        }
+
+        const cursorChanged = history.nextCursor !== session.notificationCursor
+        session.notificationCursor = history.nextCursor as number
+        if (cursorChanged) persistSession(session)
+      }
+
+      async function notificationHistoryLoop(session: ProviderSession) {
+        let failures = 0
+        while (!closed && !session.closed && !session.controller.signal.aborted) {
+          try {
+            await syncNotificationHistory(session)
+            failures = 0
+          } catch {
+            if (closed || session.closed || session.controller.signal.aborted) return
+            failures += 1
+          }
+          const delayMs =
+            failures === 0
+              ? NOTIFICATION_HISTORY_POLL_MS
               : Math.min(LOOP_HISTORY_MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(failures - 1, 5))
           if (!(await waitForRetry(delayMs, session.controller.signal))) return
         }
@@ -1277,6 +1498,9 @@ export function createProvider() {
             ),
             deliveredItemIds: new Set(),
             deliveredLoopRunKeys: new Set(),
+            notificationCursor: persistedBinding?.notificationCursor ?? 0,
+            deliveredNotificationIds: new Set(),
+            transcriptItemIds: new Set(),
             recentUserMessages: new Map(
               (persistedBinding?.userMessages ?? []).map(({ itemId, clientMessageId }) => [
                 itemId,
@@ -1332,6 +1556,7 @@ export function createProvider() {
             })
           }
           void loopHistoryLoop(providerSession)
+          void notificationHistoryLoop(providerSession)
           for (const turn of providerSession.turns.values()) {
             emit({
               type: 'session.turn',
@@ -1717,15 +1942,14 @@ export function createProvider() {
             turn.content = undefined
             rememberUserMessage(session, userItemId, turn.clientMessageId)
             persistSession(session)
-            emitTimelineItem(session, {
-              type: 'user_message',
+            emitTranscriptItem(session, {
               id: userItemId,
+              role: 'user',
               text: userText,
-              clientMessageId: turn.clientMessageId,
             })
-            emitTimelineItem(session, {
-              type: 'assistant_message',
+            emitTranscriptItem(session, {
               id: resultItemId,
+              role: 'assistant',
               text,
             })
             emit({

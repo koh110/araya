@@ -185,22 +185,32 @@ function textResult(text: string, isError = false) {
   } satisfies ToolExecutionResult
 }
 
-async function answerText(tx: Tx, conversationId: ConversationId, entryId: EntryId) {
+async function answerProjection(tx: Tx, conversationId: ConversationId, entryId: EntryId) {
   const page = await tx.scanEntries({ conversationId, minEntryId: entryId, maxEntryId: entryId }, 1)
   const entry: EntryRecord | undefined = page.items[0]
-  const message = entry?.model?.findLast((candidate) => {
-    return candidate.role === 'assistant'
-  })
+  const messageIndex =
+    entry?.model?.findLastIndex((candidate) => {
+      return candidate.role === 'assistant'
+    }) ?? -1
+  const message = messageIndex < 0 ? undefined : entry?.model?.[messageIndex]
 
   if (message === undefined || message.role !== 'assistant') {
-    return ''
+    return { text: '', sourceItemIds: [] as string[] }
   }
 
-  return message.content
+  const text = message.content
     .flatMap((block) => {
       return block.type === 'text' ? [block.text] : []
     })
     .join('')
+  return {
+    text,
+    sourceItemIds: text.trim() === '' ? [] : [`${entry?.id}:${messageIndex}`],
+  }
+}
+
+async function answerText(tx: Tx, conversationId: ConversationId, entryId: EntryId) {
+  return (await answerProjection(tx, conversationId, entryId)).text
 }
 
 type ReporterInput = {
@@ -212,18 +222,25 @@ type ReporterInput = {
 type ReporterCheckpoint =
   | { phase: 'deliver' }
   | { phase: 'report'; report: string }
-  | { phase: 'send'; report: string; answer: string }
+  | { phase: 'send'; report: string; answer: string; sourceItemIds?: readonly string[] }
 type ReporterResult = { report: string }
 
-// Discord の nonce は 25 文字上限。taskId から決めるので配送リトライで同じ nonce になる
-function reportNonce(taskId: TaskId<ReporterResult>, tag: string) {
-  return `araya-report-${createHash('sha256').update(`${taskId}:${tag}`).digest('hex').slice(0, 8)}`
+// taskId から決める安定event ID。配送リトライでも同じ通知イベントを指す
+function reportEventId(taskId: TaskId<ReporterResult>, tag: string) {
+  return `araya-report-${createHash('sha256').update(`${taskId}:${tag}`).digest('hex').slice(0, 32)}`
 }
 
-// child conversation への submit と、完了報告の main への followUp + Discord への deliver を担う background task。
+// child conversation への submit と、完了報告の main への followUp + viewer通知を担う background task。
 // requestId を taskId から決めるので、restart 後も同じ submit を重複しない
-function createReporterTask(deps: {
-  deliverReport: (name: string, text: string, nonce: string) => Promise<void>
+export function createReporterTask(deps: {
+  deliverReport: (
+    name: string,
+    text: string,
+    eventId: string,
+    kind: 'task-report' | 'task-abort',
+    sourceItemIds?: readonly string[],
+  ) => Promise<void>
+  releaseReport?: (eventId: string) => Promise<void>
   deliveryRetryMs: number
 }) {
   const completed = (report: string) => {
@@ -281,6 +298,7 @@ function createReporterTask(deps: {
         const checkpoint = task.state.checkpoint
         const main = await runtime.conversation(input.mainConversationId, context)
         let answer = ''
+        let sourceItemIds: readonly string[] | undefined
 
         if (main !== undefined) {
           const submission = await main.submit(
@@ -297,7 +315,9 @@ function createReporterTask(deps: {
 
           await runtime.commit(async (tx) => {
             if (answerId !== undefined) {
-              answer = await answerText(tx, input.mainConversationId, answerId)
+              const projection = await answerProjection(tx, input.mainConversationId, answerId)
+              answer = projection.text
+              if (projection.sourceItemIds.length > 0) sourceItemIds = projection.sourceItemIds
             }
 
             return {
@@ -306,6 +326,7 @@ function createReporterTask(deps: {
                 phase: 'send',
                 report: checkpoint.report,
                 answer,
+                ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
               },
             }
           }, context)
@@ -332,12 +353,19 @@ function createReporterTask(deps: {
             ? `task[${input.name}] の報告を main 側で処理できませんでした`
             : checkpoint.answer
 
-        // 配送完了を確かめてから terminal 化する。途中終了でも resume は同じ nonce で再送する
+        // 配送完了を確かめてから terminal 化する。途中終了でも resume は同じ event ID で再送する
+        const eventId = reportEventId(runtime.taskId, 'send')
         try {
-          await deps.deliverReport(input.name, text, reportNonce(runtime.taskId, 'send'))
+          await deps.deliverReport(
+            input.name,
+            text,
+            eventId,
+            'task-report',
+            checkpoint.sourceItemIds,
+          )
         } catch {
           // 配送の例外で task を faulted にしない。durable state 保持で再試行する。
-          // nonce 同一なので短時間の再送は Discord 側で重複排除されるが、排除に期限があるため配送は at-least-once として扱う
+          // 同じevent IDで再送し、各transportのadapterが重複を抑止する
           await runtime.commit(() => {
             return {
               status: 'sleeping',
@@ -352,6 +380,9 @@ function createReporterTask(deps: {
         await runtime.commit(() => {
           return completed(checkpoint.report)
         }, context)
+        if (deps.releaseReport !== undefined) {
+          await deps.releaseReport(eventId).catch(() => {})
+        }
       },
     },
     abort: async (task, runtime, context) => {
@@ -359,12 +390,14 @@ function createReporterTask(deps: {
       const report =
         checkpoint.phase === 'report' || checkpoint.phase === 'send' ? checkpoint.report : ''
 
+      const eventId = reportEventId(runtime.taskId, 'abort')
       await deps
         .deliverReport(
           task.input.name,
           `task[${task.input.name}] が中止されました` +
             (report === '' ? '' : `（時点の報告:\n${report}）`),
-          reportNonce(runtime.taskId, 'abort'),
+          eventId,
+          'task-abort',
         )
         .catch(() => {})
       await runtime.commit(() => {
@@ -373,6 +406,12 @@ function createReporterTask(deps: {
           outcome: { status: 'aborted', reason: 'user_abort', result: { report } },
         }
       }, context)
+      if (deps.releaseReport !== undefined) {
+        await Promise.allSettled([
+          deps.releaseReport(reportEventId(runtime.taskId, 'send')),
+          deps.releaseReport(eventId),
+        ])
+      }
     },
   })
 }
@@ -834,8 +873,15 @@ export type OpenArayaAgentHostInput = {
     policy?: ConfigCompactionPolicy
   }
   redactor: Redactor
-  deliverReport: (name: string, text: string, nonce: string) => Promise<void>
-  deliverProgress?: (text: string, nonce: string) => Promise<void>
+  deliverReport: (
+    name: string,
+    text: string,
+    eventId: string,
+    kind: 'task-report' | 'task-abort',
+    sourceItemIds?: readonly string[],
+  ) => Promise<void>
+  releaseReport?: (eventId: string) => Promise<void>
+  deliverProgress?: (text: string, eventId: string) => Promise<void>
   log?: (entry: Record<string, unknown>) => void
   /** 配送失敗時の再試行間隔 (ms)。既定 15000 */
   deliveryRetryMs?: number
@@ -972,6 +1018,7 @@ export async function openArayaAgentHost(
         : 15_000
     const reporterTask = createReporterTask({
       deliverReport: input.deliverReport,
+      releaseReport: input.releaseReport,
       deliveryRetryMs,
     })
     const taskTool = createTaskTool({
@@ -1117,13 +1164,14 @@ export async function openArayaAgentHost(
       harness: activeHarness,
       root,
       context: input.context,
+      redactor: input.redactor,
       // progress message は実行中の tool の要約を載せる。durable transcript と同じ redactor を通して
       // 設定 secret の値が channel に出ることを防ぐ
       deliverProgress:
         input.deliverProgress === undefined
           ? undefined
-          : async (text: string, nonce: string) => {
-              await input.deliverProgress?.(input.redactor.redact(text), nonce)
+          : async (text: string, eventId: string) => {
+              await input.deliverProgress?.(input.redactor.redact(text), eventId)
             },
       log: input.log,
       noticeMinIntervalMs: input.progressNoticeMinIntervalMs,
@@ -1811,8 +1859,15 @@ export async function createDefaultArayaAgentSession(input: {
   dataDir: string
   env: Readonly<Record<string, string | undefined>>
   redactor: Redactor
-  deliverReport: (name: string, text: string, nonce: string) => Promise<void>
-  deliverProgress?: (text: string, nonce: string) => Promise<void>
+  deliverReport: (
+    name: string,
+    text: string,
+    eventId: string,
+    kind: 'task-report' | 'task-abort',
+    sourceItemIds?: readonly string[],
+  ) => Promise<void>
+  releaseReport?: (eventId: string) => Promise<void>
+  deliverProgress?: (text: string, eventId: string) => Promise<void>
   log?: (entry: Record<string, unknown>) => void
   deliveryRetryMs?: number
   /** 自動進捗 message の最小間隔 (ms)。0 で無効化 */
@@ -1910,6 +1965,7 @@ export async function createDefaultArayaAgentSession(input: {
     ...(compaction === undefined ? {} : { compaction }),
     redactor: input.redactor,
     deliverReport: input.deliverReport,
+    releaseReport: input.releaseReport,
     deliverProgress: input.deliverProgress,
     log: input.log,
     deliveryRetryMs: input.deliveryRetryMs,
