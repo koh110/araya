@@ -378,10 +378,32 @@ export function createNotificationDispatcher(input: {
       if (!Number.isSafeInteger(limit) || limit < 1) {
         throw new Error('notification_pending_invalid')
       }
+      // in-flight（hang を含む）な event×sink attempt を sink ごとに収集し、limit 適用前に除外する。
+      // さもないと先頭の in-flight event が limit の枠を占有し続け、後続の期限到来 event が
+      // 恒久的に starve する（attempt は非 settle のまま sinkAttempts に残り続けるため）
+      const inFlightEventIdsBySink = new Map<string, Set<string>>()
+      for (const attemptKey of sinkAttempts) {
+        const [eventId, sinkId] = JSON.parse(attemptKey) as [string, string]
+        let eventIds = inFlightEventIdsBySink.get(sinkId)
+        if (eventIds === undefined) {
+          eventIds = new Set<string>()
+          inFlightEventIdsBySink.set(sinkId, eventIds)
+        }
+        eventIds.add(eventId)
+      }
       const pending = await Promise.all(
-        input.sinks.map((sink) =>
-          withTrackerTimeout(input.tracker?.pendingDeliveries(sink.id, limit, excludedEventIds) ?? Promise.resolve([])),
-        ),
+        input.sinks.map((sink) => {
+          const sinkExcludedEventIds = new Set(excludedEventIds ?? [])
+          const inFlightEventIds = inFlightEventIdsBySink.get(sink.id)
+          if (inFlightEventIds !== undefined) {
+            for (const eventId of inFlightEventIds) {
+              sinkExcludedEventIds.add(eventId)
+            }
+          }
+          return withTrackerTimeout(
+            input.tracker?.pendingDeliveries(sink.id, limit, sinkExcludedEventIds) ?? Promise.resolve([]),
+          )
+        }),
       )
       const events = new Map<string, NotificationEvent & { sequence: number }>()
       for (const batch of pending) {

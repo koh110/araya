@@ -1220,7 +1220,9 @@ export function createDiscordPlugin(
               if (ctx.stopSignal.aborted) return
               fallbackRetryCursor = eventId
               fallback.inProgress = true
-              fallback.deliveryGeneration += 1
+              // retry worker は progressObserver を持たない。event 全体の generation を上げると
+              // path1 の in-flight attempt observer が stale 化し、hang 後に遅延成功しても
+              // その進捗と完了が discard されるため、ここでは generation を進めない
               try {
                 const sinkIds = notificationDispatcher.sinkIds
                 await reconcileFallbackSinks(eventId, fallback, new Set(sinkIds))

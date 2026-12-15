@@ -515,3 +515,50 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('notification dispatcher: hung attempts do not starve later pending events', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-starve-'))
+  let nowMs = 1_700_000_000_000
+  const store = createNotificationStore(dataDir, { nowMs: () => nowMs })
+  const dispatcher = createNotificationDispatcher({
+    sinkTimeoutMs: 10,
+    tracker: store,
+    nowMs: () => nowMs,
+    sinks: [
+      {
+        id: 'discord',
+        delivery: 'immediate',
+        deliver: async () => await new Promise<void>(() => {}),
+      },
+    ],
+  })
+  try {
+    for (let index = 0; index < 30; index += 1) {
+      await store.append(
+        {
+          id: `starve-event-${index}`,
+          kind: 'progress' as const,
+          createdAtMs: nowMs,
+          title: null,
+          body: `body-${index}`,
+        },
+        dispatcher.sinkIds,
+      )
+    }
+    const firstBatch = await dispatcher.pending(25)
+    assert.equal(firstBatch.length, 25)
+    // 全 event の discord attempt が hang する。timeout 後は markFailed で backoff するが
+    // attempt 自体は非 settle のまま sinkAttempts に残り続ける
+    await Promise.allSettled(firstBatch.map((event) => dispatcher.deliver(event)))
+    nowMs += 15_000
+    const secondBatch = await dispatcher.pending(25)
+    // 修正前: in-flight な先頭25件が再び返り、26件目以降が恒久的に starve する
+    // 修正後: in-flight な event×sink は limit 適用前に除外され、後続 event が選ばれる
+    assert.deepEqual(
+      secondBatch.map((event) => event.id),
+      Array.from({ length: 5 }, (_, offset) => `starve-event-${25 + offset}`),
+    )
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
