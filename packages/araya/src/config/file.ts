@@ -17,6 +17,27 @@ import {
 const MAX_CONFIG_FILE_BYTES = 64 * 1024
 const TOP_LEVEL_KEYS = ['agent'] as const
 const AGENT_KEYS = ['model', 'thinkingLevel', 'fallbackModels', 'compaction'] as const
+const COMPACTION_KEYS = [
+  'model',
+  'thinkingLevel',
+  'reserveTokens',
+  'keepRecentTokens',
+  'backgroundTokens',
+] as const
+
+// compaction threshold の公開 policy（pi-durable の CompactionPolicy の部分集合、enabled は除く）。
+// 設定 file で指定した field のみを持つ。未指定 field は pi-durable の harness 既定にフォールバックする
+export type ConfigCompactionPolicy = {
+  reserveTokens?: number
+  keepRecentTokens?: number
+  backgroundTokens?: number
+}
+
+// agent.compaction。model は compaction 要約専用 model、policy は threshold の公開設定
+export type ConfigCompaction = {
+  model: ConfigModel
+  policy?: ConfigCompactionPolicy
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -42,6 +63,34 @@ function findUnknownKeys(value: Record<string, unknown>, allowed: readonly strin
   return Object.keys(value).filter((key) => {
     return !allowed.includes(key)
   })
+}
+
+// policy field は 0 以上の整数。backgroundTokens: 0 は background 圧縮の無効化（pi-durable の挙動）。
+// 1 field も無いときは undefined（policy 未指定 = 既存配線を維持する判断に使う）
+function parseCompactionPolicy(
+  configPath: string,
+  source: Record<string, unknown>,
+): ConfigCompactionPolicy | undefined {
+  const policy: ConfigCompactionPolicy = {}
+
+  for (const key of ['reserveTokens', 'keepRecentTokens', 'backgroundTokens'] as const) {
+    const value = source[key]
+
+    if (value === undefined) {
+      continue
+    }
+
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+      throw invalidConfig(
+        configPath,
+        `agent.compaction.${key} must be an integer of 0 or more`,
+      )
+    }
+
+    policy[key] = value
+  }
+
+  return Object.keys(policy).length > 0 ? policy : undefined
 }
 
 async function readBounded(fileHandle: FileHandle, limit: number) {
@@ -149,7 +198,7 @@ function parseAgentModel(configPath: string, value: unknown) {
     throw invalidConfig(configPath, `unknown key(s) in agent: ${unknownAgentKeys.join(', ')}`)
   }
 
-  let compaction: { model: ConfigModel } | null = null
+  let compaction: ConfigCompaction | null = null
 
   let fallbackModels: ConfigModel[] = []
 
@@ -195,7 +244,7 @@ function parseAgentModel(configPath: string, value: unknown) {
       throw invalidConfig(configPath, 'agent.compaction must be an object')
     }
 
-    const unknownCompactionKeys = findUnknownKeys(agent.compaction, ['model', 'thinkingLevel'])
+    const unknownCompactionKeys = findUnknownKeys(agent.compaction, COMPACTION_KEYS)
 
     if (unknownCompactionKeys.length > 0) {
       throw invalidConfig(
@@ -227,8 +276,11 @@ function parseAgentModel(configPath: string, value: unknown) {
       compactionThinkingLevel = agent.compaction.thinkingLevel
     }
 
+    const policy = parseCompactionPolicy(configPath, agent.compaction)
+
     compaction = {
       model: { ...compactionReference, thinkingLevel: compactionThinkingLevel },
+      ...(policy === undefined ? {} : { policy }),
     }
   }
 

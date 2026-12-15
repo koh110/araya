@@ -8,7 +8,11 @@ import { Harness } from '@earendil-works/pi-durable'
 import { fauxProvider } from '@earendil-works/pi-ai'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
-import { openArayaAgentHost } from './host.ts'
+import {
+  compactionPolicyFailure,
+  effectiveCompactionReserveTokens,
+  openArayaAgentHost,
+} from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { answer, createFauxModels, modelError, toolCall } from '../../test/support/faux-shiki.ts'
 import {
@@ -299,6 +303,91 @@ test('agent host: 選択中モデルの要約出力枠を使う compaction reser
     vi.restoreAllMocks()
     await removeTempFixture(fixture)
   }
+})
+
+test('agent host: agent.compaction の policy が指定されていれば harness 全体の compaction policy を使う', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const openHarness = Harness.open
+  let observed:
+    | {
+        reserveTokens?: number
+        keepRecentTokens?: number
+        backgroundTokens?: number
+        modelOverrides?: unknown
+      }
+    | undefined
+  vi.spyOn(Harness, 'open').mockImplementation(async (storage, options, context) => {
+    const settings = typeof options.settings === 'function' ? options.settings() : options.settings
+    observed = settings?.compaction
+    return await openHarness(storage, options, context)
+  })
+  let host: Awaited<ReturnType<typeof openArayaAgentHost>> | undefined
+
+  try {
+    models.script(() => {
+      return answer('policy 確認')
+    })
+    host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      compaction: {
+        provider: models.model.provider,
+        modelId: models.model.id,
+        thinkingLevel: 'low',
+        policy: { reserveTokens: 16_384, keepRecentTokens: 20_000, backgroundTokens: 0 },
+      },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    // policy 指定時は modelOverrides ではなく harness 全体の policy として渡る（spec: compaction-policy-tuning）
+    assert.equal(observed?.reserveTokens, 16_384)
+    assert.equal(observed?.keepRecentTokens, 20_000)
+    assert.equal(observed?.backgroundTokens, 0)
+    assert.equal(observed?.modelOverrides, undefined)
+    assert.equal(await host.submit('policy 確認', 'compaction-policy-1'), 'policy 確認')
+  } finally {
+    await host?.close()
+    vi.restoreAllMocks()
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent host: compaction reserveTokens の実効値は policy に追随する', () => {
+  // policy 未指定時は既存配線（modelOverrides の 81_920）
+  assert.equal(effectiveCompactionReserveTokens(undefined), 81_920)
+  // policy 指定時は設定値
+  assert.equal(effectiveCompactionReserveTokens({ reserveTokens: 16_384 }), 16_384)
+  // policy 指定で reserveTokens 欠落時は pi-durable の harness 既定
+  assert.equal(effectiveCompactionReserveTokens({ backgroundTokens: 0 }), 16_384)
+})
+
+test('agent host: compaction policy validation は contextWindow 解決不能と reserveTokens >= contextWindow を拒否する', () => {
+  // contextWindow を解決できないと threshold compaction が一切発火しないため起動拒否
+  assert.match(
+    compactionPolicyFailure('faux/model', 0, 81_920) ?? '',
+    /contextWindow を解決できない/u,
+  )
+  assert.match(
+    compactionPolicyFailure('faux/model', -1, 81_920) ?? '',
+    /contextWindow を解決できない/u,
+  )
+  // reserveTokens >= contextWindow なら blocking threshold が 0 以下になり起動拒否
+  assert.match(
+    compactionPolicyFailure('faux/model', 128_000, 128_000) ?? '',
+    /blocking threshold/u,
+  )
+  assert.match(
+    compactionPolicyFailure('faux/model', 131_072, 131_072) ?? '',
+    /blocking threshold/u,
+  )
+  // 正常な組み合わせは undefined
+  assert.equal(compactionPolicyFailure('faux/model', 131_072, 16_384), undefined)
+  assert.equal(compactionPolicyFailure('faux/model', 128_000, 81_920), undefined)
 })
 
 test('agent host: run が model_error で失敗しても後ろに queued の input を走らせる（既定 keep だと Discord 側の待ちで解鍵されない）', async () => {

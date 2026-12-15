@@ -14,6 +14,7 @@ import {
   defineTask,
   defineTool,
   Harness,
+  type CompactionSettings,
   type Conversation,
   type ConversationId,
   type EntryId,
@@ -33,8 +34,13 @@ import {
 } from '@earendil-works/pi-durable/tools'
 
 import { loadConfig } from '../config/environment.ts'
-import { loadConfigFile } from '../config/file.ts'
-import type { ConfigModel, ModelReference, SessionModel } from '../config/model.ts'
+import { loadConfigFile, type ConfigCompactionPolicy } from '../config/file.ts'
+import {
+  formatModel,
+  type ConfigModel,
+  type ModelReference,
+  type SessionModel,
+} from '../config/model.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import {
   createModelRuntime,
@@ -65,6 +71,66 @@ const SUBAGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 // Compaction uses floor(0.8 * reserveTokens) as the summary output cap.
 // 81_920 allows up to 65_536 tokens when the selected model's maxTokens is at least that high.
 const ARAYA_COMPACTION_RESERVE_TOKENS = 81_920
+// pi-durable の harness 既定 reserveTokens（harness の DEFAULT_COMPACTION_POLICY）。
+// agent.compaction の policy で reserveTokens を指定しなかったときの有効値
+const PI_DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384
+
+// compaction の実効 reserveTokens。要約出力枠（floor(0.8 × reserveTokens)）と session 起動時
+// validation の基準値。policy 未指定時は既存配線（modelOverrides の 81_920）、policy 指定時は
+// 設定値、reserveTokens 欠落時は pi-durable の既定
+export function effectiveCompactionReserveTokens(
+  policy: ConfigCompactionPolicy | undefined,
+): number {
+  if (policy === undefined) {
+    return ARAYA_COMPACTION_RESERVE_TOKENS
+  }
+
+  return policy.reserveTokens ?? PI_DEFAULT_COMPACTION_RESERVE_TOKENS
+}
+
+// session 起動時の compaction policy validation。compaction は session に必須の不変条件で、
+// contextWindow を解決できないと pi-durable の threshold compaction が一切発火せず、compaction なしで
+// context が provider overflow まで増大する。reserveTokens >= contextWindow なら blocking threshold が
+// 0 以下になり、毎 generation で blocking compaction が試みられる。不正なら理由を返し、問題なければ undefined
+export function compactionPolicyFailure(
+  modelLabel: string,
+  contextWindow: number,
+  reserveTokens: number,
+): string | undefined {
+  if (contextWindow <= 0) {
+    return `main model ${modelLabel} の contextWindow を解決できない（${contextWindow}）。compaction が発火しない session は起動しない`
+  }
+
+  if (reserveTokens >= contextWindow) {
+    return `main model ${modelLabel} の reserveTokens ${reserveTokens} が contextWindow ${contextWindow} 以上。blocking threshold が 0 以下になる session は起動しない`
+  }
+
+  return undefined
+}
+
+// HarnessOptions の compaction settings。agent.compaction の policy が指定されていれば
+// harness 全体の policy として全 conversation / model に適用する（modelOverrides は使わない）。
+// 未指定時は既存配線を維持する（main model に reserveTokens 81_920 の modelOverrides）
+function compactionHarnessSettings(
+  model: { provider: string; modelId: string },
+  policy: ConfigCompactionPolicy | undefined,
+): CompactionSettings {
+  if (policy === undefined) {
+    return {
+      modelOverrides: {
+        [`${model.provider}/${model.modelId}`]: {
+          reserveTokens: ARAYA_COMPACTION_RESERVE_TOKENS,
+        },
+      },
+    }
+  }
+
+  return {
+    ...(policy.reserveTokens === undefined ? {} : { reserveTokens: policy.reserveTokens }),
+    ...(policy.keepRecentTokens === undefined ? {} : { keepRecentTokens: policy.keepRecentTokens }),
+    ...(policy.backgroundTokens === undefined ? {} : { backgroundTokens: policy.backgroundTokens }),
+  }
+}
 
 type CodingTool = ToolRegistration
 
@@ -747,6 +813,8 @@ export type OpenArayaAgentHostInput = {
     provider: string
     modelId: string
     thinkingLevel: Exclude<ThinkingLevel, 'off'>
+    // agent.compaction の公開 policy。指定されていれば harness 全体の compaction policy として適用する
+    policy?: ConfigCompactionPolicy
   }
   redactor: Redactor
   deliverReport: (name: string, text: string, nonce: string) => Promise<void>
@@ -923,8 +991,13 @@ export async function openArayaAgentHost(
         : {
             hooks: [
               createCompactionModelHook({
-                ...input.compaction,
-                maxTokens: Math.floor(0.8 * ARAYA_COMPACTION_RESERVE_TOKENS),
+                provider: input.compaction.provider,
+                modelId: input.compaction.modelId,
+                thinkingLevel: input.compaction.thinkingLevel,
+                // 要約出力枠は実効 reserveTokens から同じ式で求める（spec: compaction-policy-tuning）
+                maxTokens: Math.floor(
+                  0.8 * effectiveCompactionReserveTokens(input.compaction.policy),
+                ),
                 log: input.log,
               }),
             ],
@@ -938,13 +1011,7 @@ export async function openArayaAgentHost(
         models: input.models,
         registry,
         settings: {
-          compaction: {
-            modelOverrides: {
-              [`${input.model.provider}/${input.model.modelId}`]: {
-                reserveTokens: ARAYA_COMPACTION_RESERVE_TOKENS,
-              },
-            },
-          },
+          compaction: compactionHarnessSettings(input.model, input.compaction?.policy),
           // 失敗で終わった run の後ろに queued になった input をそのまま走らせる。pi-durable の既定 "keep" は
           // 「次の input か queued write があるまで待たせる」なので、Discord 側が turn を待っている間は次の submit
           // が来ず、queued のまま解鍵されない（2026-11-24T09:02Z の message 1574711804037308467 は compaction の
@@ -1757,6 +1824,20 @@ export async function createDefaultArayaAgentSession(input: {
     throw new Error(`araya_agent_model_unavailable: ${resolved.message}`)
   }
 
+  // compaction は session に必須の不変条件（compactionPolicyFailure 参照）。contextWindow は
+  // threshold 計算と同じ Pi の解決値を使い、実効 reserveTokens で validation する（policy 未指定なら
+  // 既存配線の 81_920）。fail-closed: 解決できない session は起動しない
+  const mainModelDefinition = runtime.getModel(resolved.model.provider, resolved.model.id)
+  const policyFailure = compactionPolicyFailure(
+    formatModel(resolved.model),
+    mainModelDefinition?.contextWindow ?? 0,
+    effectiveCompactionReserveTokens(agentConfig.compaction?.policy),
+  )
+
+  if (policyFailure !== undefined) {
+    throw new Error(`araya_compaction_policy_invalid: ${policyFailure}`)
+  }
+
   const agentModels = withAgentModelFallbacks(runtime, resolved.candidates, (candidate) => {
     const attempt = resolveAgentModelFallback(
       runtime,
@@ -1792,6 +1873,9 @@ export async function createDefaultArayaAgentSession(input: {
       provider: resolvedCompactionModel.model.provider,
       modelId: resolvedCompactionModel.model.id,
       thinkingLevel: resolvedCompactionModel.model.thinkingLevel,
+      ...(agentConfig.compaction.policy === undefined
+        ? {}
+        : { policy: agentConfig.compaction.policy }),
     }
   }
 
