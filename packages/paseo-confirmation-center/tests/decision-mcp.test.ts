@@ -117,6 +117,62 @@ test("request_human_decision registers a request and waits until Confirmation Ce
   assert.match(JSON.stringify(ambiguousResponse.content), /はい/u);
 });
 
+test("request_human_decision registers requests with untraceable references and returns full-URL conversion guidance", async (t) => {
+  const root = await mkdtemp(
+    join(process.env.TMPDIR ?? process.cwd(), "confirmation-center-lint-test-"),
+  );
+  const previous = process.env.PASEO_HOME;
+  const previousDataDir = process.env.ARAYA_DATA_DIR;
+  process.env.PASEO_HOME = root;
+  process.env.ARAYA_DATA_DIR = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = previous;
+    if (previousDataDir === undefined) delete process.env.ARAYA_DATA_DIR;
+    else process.env.ARAYA_DATA_DIR = previousDataDir;
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const serverPath = join(import.meta.dirname, "../server/decision-mcp.ts");
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    cwd: process.cwd(),
+    env: { ...process.env, PASEO_HOME: root, ARAYA_DATA_DIR: root },
+  });
+  const client = new Client({ name: "confirmation-center-lint-test", version: "1.0.0" });
+  await client.connect(transport);
+  t.after(async () => {
+    await client.close();
+  });
+
+  const responsePromise = client.callTool({
+    name: "request_human_decision",
+    arguments: {
+      title: "PRの扱い",
+      question: "#199 をマージしますか？",
+      context: "https://github.com/koh110/araya/pull/199 と koh110/araya#200 の2件。",
+      choices: [{ id: "merge", label: "マージする", reply: "マージしてください。" }],
+    },
+  });
+  let requests = await listAgentDecisionRequests();
+  for (let attempt = 0; requests.length === 0 && attempt < 50; attempt += 1) {
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+    requests = await listAgentDecisionRequests();
+  }
+  assert.equal(requests.length, 1);
+  await answerAgentDecisionRequest(requests[0]!.id, "マージしてください");
+  const response = await responsePromise;
+  assert.equal(response.isError, undefined);
+  const text = JSON.stringify(response.content);
+  assert.match(text, /マージしてください/u);
+  assert.match(text, /追跡不能なGitHub参照/u);
+  assert.match(text, /question: #199/u);
+  assert.match(text, /koh110\/araya#200/u);
+  assert.match(text, /フルURL/u);
+  assert.match(text, /今後の依頼にも同じ形式を適用してください/u);
+});
+
 test("upsert_inbox_result keeps one latest result per namespaced source and rejects older runs", async (t) => {
   const root = await mkdtemp(
     join(process.env.TMPDIR ?? process.cwd(), "confirmation-center-result-test-"),
