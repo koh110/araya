@@ -1,4 +1,4 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
@@ -8,6 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import type { InfiniteData } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, LayoutAnimation, Platform, Pressable, ScrollView, Text, View } from "react-native";
@@ -22,12 +23,14 @@ import type {
 } from "../shared/core/types.ts";
 import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
+import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
 import {
   decisionInboxArchiveItemRpc,
   decisionInboxArchiveListRpc,
   decisionInboxRpc,
   mainConversationHistoryRpc,
   mainConversationSubmitRpc,
+  mainConversationWatchRpc,
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
@@ -43,6 +46,8 @@ import {
   type LoopGoalDeletionPreview,
   type LoopGoalUpdateInput,
   type LoopStateJsonSnapshot,
+  type MainConversationHistoryPage,
+  type MainConversationWatchInput,
 } from "../shared/monitor.ts";
 import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
@@ -50,7 +55,17 @@ import { staleDataWarning } from "./query-status.ts";
 const SESSION_POLL_MS = 5_000;
 const TAIL_POLL_MS = 5_000;
 const LOOP_POLL_MS = 30_000;
+const MAIN_HISTORY_POLL_MS = 3_000;
+// watch subscription が live でない間の fallback polling 間隔。切断中の entry 取りこぼしを防ぐ。
+const MAIN_WATCH_FALLBACK_POLL_MS = 30_000;
 let mainChatRequestCounter = 0;
+
+type MainHistoryPageParam = {
+  conversationId?: number;
+  instanceId?: string;
+  beforeEntryId?: number;
+};
+type MainHistoryInfiniteData = InfiniteData<MainConversationHistoryPage, MainHistoryPageParam>;
 
 const VIEW_TABS = [
   { id: "main", label: "Main" },
@@ -2220,6 +2235,7 @@ function MainConversationView({
   theme,
   entries,
   identity,
+  live,
   warnings,
   isLoading,
   isError,
@@ -2238,6 +2254,8 @@ function MainConversationView({
     }
   >;
   identity: { conversationId: number; instanceId: string } | null;
+  /** watch subscription が live のとき真。でなければ polling fallback。 */
+  live: boolean;
   warnings: string[];
   isLoading: boolean;
   isError: boolean;
@@ -2303,7 +2321,7 @@ function MainConversationView({
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
           {identity === null ? "接続先を確認中…" : `conversation ${identity.conversationId}`}
-          {" · 履歴は3秒ごとに更新"}
+          {live ? " · 履歴はリアルタイムに更新" : " · 履歴は3秒ごとに更新"}
         </Text>
       </View>
       {isError ? (
@@ -2403,6 +2421,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const fetchDecisionInbox = useRpc(decisionInboxRpc);
   const [activeView, setActiveView] = useState<ViewId>("main");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
+  const [mainWatchLive, setMainWatchLive] = useState(false);
 
   const now = Date.now();
   const sessionsQuery = useQuery({
@@ -2432,11 +2451,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const mainHistoryQuery = useInfiniteQuery({
     queryKey: ["session-monitor", "main-conversation-history"],
     queryFn: ({ pageParam }) => fetchMainHistory(pageParam),
-    initialPageParam: {} as {
-      conversationId?: number;
-      instanceId?: string;
-      beforeEntryId?: number;
-    },
+    initialPageParam: {} as MainHistoryPageParam,
     getNextPageParam: (lastPage) => {
       const firstEntry = lastPage.entries[0];
       return lastPage.hasMore && firstEntry !== undefined
@@ -2447,7 +2462,8 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           }
         : undefined;
     },
-    refetchInterval: 3_000,
+    // watch live 中 は 30 秒の fallback polling、非 live (切断・初回読み込み) は 3 秒 polling。
+    refetchInterval: mainWatchLive ? MAIN_WATCH_FALLBACK_POLL_MS : MAIN_HISTORY_POLL_MS,
     refetchIntervalInBackground: false,
   });
   const mainSubmitMutation = useMutation({
@@ -2476,6 +2492,50 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const mainHistoryPages = mainHistoryQuery.data?.pages ?? [];
   const mainConversationEntries = [...mainHistoryPages].reverse().flatMap((page) => page.entries);
   const mainConversationIdentity = mainHistoryPages[0] ?? null;
+  // 新着のリアルタイム push: watch subscription (server は Bridge conversation.watch を購読)。
+  // input は履歴取得時点の identity と最大 entryId を freeze する。new entry ごとに
+  // 再購読しないためで、server 側は sinceEntryId から差分だけを読んで push する。
+  const mainWatchInputRef = useRef<MainConversationWatchInput>({});
+  if (mainConversationIdentity !== null) {
+    const currentInput = mainWatchInputRef.current;
+    if (
+      currentInput.conversationId !== mainConversationIdentity.conversationId ||
+      currentInput.instanceId !== mainConversationIdentity.instanceId
+    ) {
+      const maxEntryId = mainConversationEntries.reduce(
+        (max, entry) => Math.max(max, entry.entryId),
+        0,
+      );
+      mainWatchInputRef.current = {
+        conversationId: mainConversationIdentity.conversationId,
+        instanceId: mainConversationIdentity.instanceId,
+        sinceEntryId: maxEntryId > 0 ? maxEntryId : undefined,
+      };
+    }
+  }
+  const mainConversationWatch = useSubscription(
+    mainConversationWatchRpc,
+    mainWatchInputRef.current,
+    (event) => {
+      if (
+        event.conversationId !== mainConversationIdentity?.conversationId ||
+        event.instanceId !== mainConversationIdentity?.instanceId
+      ) {
+        return;
+      }
+      queryClient.setQueryData<MainHistoryInfiniteData>(
+        ["session-monitor", "main-conversation-history"],
+        (old) => {
+          if (old === undefined) return old;
+          const { pages, appended } = appendMainConversationEntries(old.pages, event.entries);
+          return appended ? { ...old, pages } : old;
+        },
+      );
+    },
+  );
+  useEffect(() => {
+    setMainWatchLive(mainConversationWatch.status === "live");
+  }, [mainConversationWatch.status]);
   const mainConversationTextQueries = useQueries({
     queries: mainConversationEntries.map((entry) => ({
       queryKey: [
@@ -2555,6 +2615,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           theme={theme}
           entries={mainConversationEntriesWithText}
           identity={mainConversationIdentity}
+          live={mainWatchLive}
           warnings={mainHistoryPages.flatMap((page) => page.warnings)}
           isLoading={mainHistoryQuery.isLoading}
           isError={mainHistoryQuery.isError}

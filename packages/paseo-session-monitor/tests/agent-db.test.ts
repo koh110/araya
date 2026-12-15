@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { listSessions, tailSession } from "../server/core/agent-db.ts";
+import { listSessions, tailEntriesAfter, tailSession, latestEntryId } from "../server/core/agent-db.ts";
 import {
   createFixtureDb,
   insertAssistantEntry,
@@ -477,6 +477,57 @@ describe("tailSession", () => {
     const fixture = createFixtureDb();
     const { entries } = tailSession(fixture.path, 99, {});
     assert.deepEqual(entries, []);
+    fixture.close();
+  });
+});
+
+describe("latestEntryId / tailEntriesAfter", () => {
+  it("latestEntryId は最新 entryId を返し、entry がなければ null", () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 5);
+      assert.equal(latestEntryId(fixture.path, 5), null);
+      for (const id of [1, 2, 3]) {
+        insertUserEntry(db, { id, conversationId: 5, timestamp: NOW + id, text: `m-${id}` });
+      }
+      assert.equal(latestEntryId(fixture.path, 5), 3);
+      assert.equal(latestEntryId(fixture.path, 99), null);
+    } finally {
+      db.close();
+    }
+    assert.equal(latestEntryId("/unused/agent.sqlite", 5), null);
+    fixture.close();
+  });
+
+  it("tailEntriesAfter は cursor より新しい entry を昇順で返す", () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 5);
+      for (const id of [1, 2, 3, 4, 5]) {
+        insertUserEntry(db, { id, conversationId: 5, timestamp: NOW + id, text: `m-${id}` });
+      }
+      const { entries, warnings } = tailEntriesAfter(fixture.path, 5, 2, {});
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(
+        entries.map((entry) => entry.entryId),
+        [3, 4, 5],
+      );
+      assert.equal(entries[0].kind, "user");
+      assert.deepEqual(tailEntriesAfter(fixture.path, 5, 5, {}).entries, []);
+      assert.deepEqual(tailEntriesAfter(fixture.path, 99, 0, {}).entries, []);
+      const limited = tailEntriesAfter(fixture.path, 5, 0, { limit: 2 });
+      assert.deepEqual(
+        limited.entries.map((entry) => entry.entryId),
+        [1, 2],
+      );
+    } finally {
+      db.close();
+    }
+    const failed = tailEntriesAfter("/unused/agent.sqlite", 5, 0, {});
+    assert.deepEqual(failed.entries, []);
+    assert.equal(failed.warnings.length, 1);
     fixture.close();
   });
 });
