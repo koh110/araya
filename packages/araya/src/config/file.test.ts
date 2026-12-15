@@ -208,6 +208,68 @@ test('config file: agent.compaction.thinkingLevel を独立して設定できる
   }
 })
 
+test('config file: agent.compaction の policy field を設定できる', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compaction: {
+            model: 'openrouter/moonshotai/kimi-k2.6',
+            reserveTokens: 16384,
+            keepRecentTokens: 20000,
+            backgroundTokens: 0,
+          },
+        },
+      }),
+      'utf8',
+    )
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
+      compaction: {
+        model: { provider: 'openrouter', id: 'moonshotai/kimi-k2.6', thinkingLevel: null },
+        policy: { reserveTokens: 16384, keepRecentTokens: 20000, backgroundTokens: 0 },
+      },
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('config file: agent.compaction の policy は部分指定でも指定 field だけを持つ', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+
+  try {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compaction: {
+            model: 'openrouter/moonshotai/kimi-k2.6',
+            backgroundTokens: 0,
+          },
+        },
+      }),
+      'utf8',
+    )
+    assert.deepEqual(await loadConfigFile(configPath), {
+      agentModel: { provider: 'openai', id: 'gpt-5.5', thinkingLevel: null },
+      compaction: {
+        model: { provider: 'openrouter', id: 'moonshotai/kimi-k2.6', thinkingLevel: null },
+        policy: { backgroundTokens: 0 },
+      },
+    })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('config file: symlink の先が通常の file なら読む', async () => {
   const root = await makeTempDir()
   const target = path.join(root, 'real-config.json')
@@ -377,6 +439,36 @@ test('config file: 不正な内容は path と理由を含む message で拒否�
       name: 'thinkingLevel が null',
       content: JSON.stringify({ agent: { model: 'openai/gpt-5.5', thinkingLevel: null } }),
       reason: /agent\.thinkingLevel must be one of/u,
+    },
+    {
+      name: 'compaction.reserveTokens が負',
+      content: JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compaction: { model: 'openai/gpt-6-luna', reserveTokens: -1 },
+        },
+      }),
+      reason: /agent\.compaction\.reserveTokens must be an integer of 0 or more/u,
+    },
+    {
+      name: 'compaction.keepRecentTokens が整数でない',
+      content: JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compaction: { model: 'openai/gpt-6-luna', keepRecentTokens: 1.5 },
+        },
+      }),
+      reason: /agent\.compaction\.keepRecentTokens must be an integer of 0 or more/u,
+    },
+    {
+      name: 'compaction.backgroundTokens が string',
+      content: JSON.stringify({
+        agent: {
+          model: 'openai/gpt-5.5',
+          compaction: { model: 'openai/gpt-6-luna', backgroundTokens: '0' },
+        },
+      }),
+      reason: /agent\.compaction\.backgroundTokens must be an integer of 0 or more/u,
     },
   ]
 
