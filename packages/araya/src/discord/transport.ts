@@ -681,8 +681,21 @@ export function createDiscordPlugin(
     ) {
       throw new Error('notification_id_conflict')
     }
+    // pin 照合は history I/O が停止しても durable fallback への経路を塞がないよう timeout を
+    // 設ける。timeout 時は照合を skip して redactedEvent/cachedReport で続行する（永続化は後の
+    // deliverWithPersistenceFallback と fallback journal が担保する）。他の error は従来どおり伝搬
     const pinnedReport =
-      options.retainForRetry === true ? await store.reconcilePinnedReport(redactedEvent) : undefined
+      options.retainForRetry === true
+        ? await withinTransportTimeout(
+            store.reconcilePinnedReport(redactedEvent),
+            NOTIFICATION_SINK_TIMEOUT_MS,
+          ).catch((error: unknown) => {
+            if (error instanceof Error && error.message === 'notification_transport_timeout') {
+              return undefined
+            }
+            throw error
+          })
+        : undefined
     const safeEvent =
       pinnedReport !== undefined
         ? {
