@@ -2,7 +2,7 @@
  * server ↔ client で共有する RPC 定義。
  * @getpaseo/plugin の defineRpc + zod スキーマ (確認センター plugin と同 way)。
  */
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import type { SessionState } from "./core/classify.ts";
 import type {
@@ -179,6 +179,28 @@ export const mainConversationSubmitRpc = defineRpc({
     content: z.string().min(1).max(32_000),
   }),
   output: z.object({ accepted: z.boolean() }),
+});
+
+/**
+ * Main conversation の新着 entry を push する subscription。
+ * server 側は Araya Bridge の conversation.watch を購読し、changed 通知のたびに
+ * agent DB から cursor より新しい entry を読んで push する。
+ * input の identity は履歴取得済みの cache 値を freeze して渡す (再購読防止)。
+ * sinceEntryId は cache が持つ最大 entryId。省略時は server 側の最新 entryId を基準にする。
+ */
+export const mainConversationWatchRpc = defineSubscription({
+  name: "session-monitor.main-conversation-watch",
+  input: z.object({
+    conversationId: z.number().int().positive().optional(),
+    instanceId: z.string().min(1).optional(),
+    sinceEntryId: z.number().int().nonnegative().optional(),
+  }),
+  event: z.object({
+    conversationId: z.number().int().positive(),
+    instanceId: z.string().min(1),
+    entries: z.array(tailEntrySchema),
+    warnings: z.array(z.string()),
+  }),
 });
 
 export const tailSessionRpc = defineRpc({
@@ -639,3 +661,6 @@ export type LoopGoalSummaryType = LoopGoalSummary;
 export type LoopProposalSummaryType = LoopProposalSummary;
 export type LoopInjectSummaryType = LoopInjectSummary;
 export type LoopGoalUpdateInput = z.infer<typeof loopGoalUpdateInputSchema>;
+export type MainConversationHistoryPage = z.infer<(typeof mainConversationHistoryRpc)["output"]>;
+export type MainConversationWatchInput = z.infer<(typeof mainConversationWatchRpc)["input"]>;
+export type MainConversationWatchEvent = z.infer<(typeof mainConversationWatchRpc)["event"]>;

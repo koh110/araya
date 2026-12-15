@@ -298,3 +298,62 @@ export function readTailEntryText(
     db.close();
   }
 }
+
+/** Main conversation の最新 entryId。開けない・entry がない場合は null。 */
+export function latestEntryId(dbPath: string, conversationId: number): number | null {
+  let db: DatabaseSync;
+  try {
+    db = openReadOnly(dbPath);
+  } catch {
+    return null;
+  }
+  try {
+    const row = db
+      .prepare(`select max(id) as max_id from entries where conversation_id = ?`)
+      .get(conversationId) as { max_id: number | null } | undefined;
+    const maxId = row?.max_id;
+    return typeof maxId === "number" && Number.isSafeInteger(maxId) ? maxId : null;
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * afterEntryId より新しい entry を昇順で読む (watch subscription の差分 push 用)。
+ * tailSession と同じ read-only 開き・parseEntry・warnings 返却方式を維持する。
+ */
+export function tailEntriesAfter(
+  dbPath: string,
+  conversationId: number,
+  afterEntryId: number,
+  options: { readonly limit?: number } = {},
+): { entries: TailEntry[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const limit = Math.min(Math.max(options.limit ?? 40, 1), 200);
+  let db: DatabaseSync;
+  try {
+    db = openReadOnly(dbPath);
+  } catch (error) {
+    warnings.push(
+      `agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { entries: [], warnings };
+  }
+  try {
+    const rows = db
+      .prepare(
+        `select id, conversation_id, record from entries where conversation_id = ? and id > ? order by id asc limit ?`,
+      )
+      .all(conversationId, afterEntryId, limit) as unknown as RawEntry[];
+    return { entries: rows.map((entry) => parseEntry(entry)), warnings };
+  } catch (error) {
+    warnings.push(
+      `entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { entries: [], warnings };
+  } finally {
+    db.close();
+  }
+}
