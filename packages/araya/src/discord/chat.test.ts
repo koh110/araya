@@ -19,11 +19,43 @@ import {
 import type { DiscordCommandEmbed } from './gateway.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { readLoopState, upsertProposal } from '../loop/store.ts'
+import type { LoopProposalContext } from '../loop/model.ts'
 import type { DiscordConfig } from './config.ts'
 
 // control command は state file を読むので deps に dataDir が必要（この test の既存ケースは
 // loop を触らないので、存在しなくて readLoopState は default state を返すだけ）
 const chatDataDir = join(tmpdir(), 'araya-discord-chat-control-test')
+
+function proposalContextFixture(): LoopProposalContext {
+  return {
+    observedAt: '2026-11-19T08:30:00.000Z',
+    checkedAt: '2026-11-19T08:30:00.000Z',
+    questions: [
+      {
+        question: 'Issue #206 の対応を選んでください。',
+        items: [
+          {
+            label: 'Issue #206',
+            url: 'https://github.com/koh110/araya/issues/206',
+            observedState: 'OPEN',
+            currentState: 'OPEN',
+            baselineKey: 'issue-206',
+            checkedAt: '2026-11-19T08:30:00.000Z',
+            status: 'active',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: '提案を進める' },
+          { id: 'b', meaning: '追加調査を行う' },
+        ],
+        ask: 'この判断が欲しい: 提案を進めるか。',
+        recommendation: null,
+        status: 'active',
+        statusReason: null,
+      },
+    ],
+  }
+}
 
 const config: DiscordConfig = {
   botToken: 'synthetic-token',
@@ -1306,6 +1338,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
     reason: 'draft PR の diff を渡す',
     occurrenceKey: 'loop:2026-11-20T09:00:00.000Z',
     nowMs: Date.parse('2026-11-20T09:00:00.000Z'),
+    context: proposalContextFixture(),
   })
 
   await handler.handleCommand(

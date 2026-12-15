@@ -1112,7 +1112,7 @@ test('loop tick: 再提醒は stale を区別し、解決済み質問を除外�
     const state = await fixture.readState()
     assert.equal(state.proposals[0]?.status, 'open')
     assert.deepEqual(
-      state.proposals[0]?.context?.questions.map((question) => question.status),
+      state.proposals[0]?.context.questions.map((question) => question.status),
       ['stale', 'active', 'resolved'],
     )
     assert.ok(fixture.notices.every((notice) => notice.text.length <= LOOP_NOTICE_MAX_CHARS))

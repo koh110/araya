@@ -40,13 +40,44 @@ import {
   writeControlRequest,
 } from '../src/infrastructure/control-bus.ts'
 
-import { proposalKeyOf } from '../src/loop/model.ts'
+import { proposalKeyOf, type LoopProposalContext } from '../src/loop/model.ts'
 
 const BOT_TOKEN = 'synthetic-token'
 const APPLICATION_ID = '12345678901234567'
 const GUILD_ID = '22345678901234567'
 const CHANNEL_ID = '32345678901234567'
 const USER_ID = '42345678901234567'
+
+function proposalContextFixture(): LoopProposalContext {
+  return {
+    observedAt: '2026-11-19T08:30:00.000Z',
+    checkedAt: '2026-11-19T08:30:00.000Z',
+    questions: [
+      {
+        question: 'Issue #206 の対応を選んでください。',
+        items: [
+          {
+            label: 'Issue #206',
+            url: 'https://github.com/koh110/araya/issues/206',
+            observedState: 'OPEN',
+            currentState: 'OPEN',
+            baselineKey: 'issue-206',
+            checkedAt: '2026-11-19T08:30:00.000Z',
+            status: 'active',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: '提案を進める' },
+          { id: 'b', meaning: '追加調査を行う' },
+        ],
+        ask: 'この判断が欲しい: 提案を進めるか。',
+        recommendation: null,
+        status: 'active',
+        statusReason: null,
+      },
+    ],
+  }
+}
 
 async function createInertChatSession() {
   return {
@@ -1292,6 +1323,7 @@ test('discord bot: CLI で承認した loop dispatch を main 会話 session に
       reason: 'draft PR 1 件を続行すべきか判断したい',
       occurrenceKey: fixtureOccurrenceKey,
       nowMs: fixtureNowMs,
+      context: proposalContextFixture(),
     })
     const queued = await enqueueLoopInject(dataDir, {
       proposalKey,
@@ -1470,6 +1502,7 @@ test('discord bot: Discord の /loop dispatch 承認を同じ process の poll �
       reason: 'draft PR 1 件を続行すべきか判断したい',
       occurrenceKey: `loop:${new Date(fixtureNowMs).toISOString()}`,
       nowMs: fixtureNowMs,
+      context: proposalContextFixture(),
     })
     assert.equal((await readLoopState(dataDir)).injectRequests.length, 0)
 

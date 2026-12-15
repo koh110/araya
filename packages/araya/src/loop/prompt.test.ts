@@ -16,6 +16,7 @@ import {
   type LoopGoalEvidence,
   type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalContext,
 } from './model.ts'
 import type { LoopObservation } from './observe.ts'
 
@@ -38,6 +39,37 @@ function goalFixture(): LoopGoal {
   }
 }
 
+function proposalContextFixture(): LoopProposalContext {
+  return {
+    observedAt: '2026-11-19T08:30:00.000Z',
+    checkedAt: '2026-11-19T08:30:00.000Z',
+    questions: [
+      {
+        question: 'Issue #206 の対応をどう進めますか？',
+        items: [
+          {
+            label: 'Issue #206',
+            url: 'https://github.com/koh110/araya/issues/206',
+            observedState: 'OPEN',
+            currentState: 'OPEN',
+            baselineKey: 'issue-206',
+            checkedAt: '2026-11-19T08:30:00.000Z',
+            status: 'active',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: '提案を進める' },
+          { id: 'b', meaning: '追加調査を行う' },
+        ],
+        ask: 'この判断が欲しい: 提案を進めるか。',
+        recommendation: null,
+        status: 'active',
+        statusReason: null,
+      },
+    ],
+  }
+}
+
 function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
   return {
     key: PROPOSAL_KEY,
@@ -51,6 +83,7 @@ function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
     expiresAt: '2026-11-19T12:00:00.000Z',
     status: 'open',
     evidenceOccurrenceKeys: ['loop:2026-11-19T08:30:00.000Z'],
+    context: proposalContextFixture(),
     ...overrides,
   }
 }

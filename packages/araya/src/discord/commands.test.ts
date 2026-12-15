@@ -20,7 +20,39 @@ import {
 } from './slash.ts'
 import type { DiscordCommandEmbed } from './gateway.ts'
 import { readLoopState, setGoal, setGoalStatus, updateSettings, upsertProposal } from '../loop/store.ts'
+import type { LoopProposalContext } from '../loop/model.ts'
 import type { ConfigModel } from '../config/model.ts'
+
+function proposalContextFixture(): LoopProposalContext {
+  return {
+    observedAt: '2026-11-19T08:30:00.000Z',
+    checkedAt: '2026-11-19T08:30:00.000Z',
+    questions: [
+      {
+        question: 'Issue #206 の対応を選んでください。',
+        items: [
+          {
+            label: 'Issue #206',
+            url: 'https://github.com/koh110/araya/issues/206',
+            observedState: 'OPEN',
+            currentState: 'OPEN',
+            baselineKey: 'issue-206',
+            checkedAt: '2026-11-19T08:30:00.000Z',
+            status: 'active',
+          },
+        ],
+        choices: [
+          { id: 'a', meaning: '提案を進める' },
+          { id: 'b', meaning: '追加調査を行う' },
+        ],
+        ask: 'この判断が欲しい: 提案を進めるか。',
+        recommendation: null,
+        status: 'active',
+        statusReason: null,
+      },
+    ],
+  }
+}
 
 function fakeContext(
   options: {
@@ -606,6 +638,7 @@ test('Discord control command: /loop dispatch は bot process の dataDir で in
       reason: 'CI が失敗しています',
       occurrenceKey: 'loop:2026-06-30T08:00:00.000Z',
       nowMs: Date.parse('2026-06-30T08:00:00.000Z'),
+      context: proposalContextFixture(),
     })
 
     const context = fakeContext({ dataDir })
@@ -717,6 +750,7 @@ test('Discord control command: /loop proposal list・history と /loop evidence 
       reason: '優先順位を決めてください',
       occurrenceKey: 'loop:2026-06-30T08:00:00.000Z',
       nowMs: Date.parse('2026-06-30T08:00:00.000Z'),
+      context: proposalContextFixture(),
     })
     await upsertProposal(dataDir, {
       key: 'closed-one',
@@ -725,6 +759,7 @@ test('Discord control command: /loop proposal list・history と /loop evidence 
       reason: 'CI が失敗しています',
       occurrenceKey: 'loop:2026-06-30T07:00:00.000Z',
       nowMs: Date.parse('2026-06-30T07:00:00.000Z'),
+      context: proposalContextFixture(),
     })
 
     const context = fakeContext({ dataDir })

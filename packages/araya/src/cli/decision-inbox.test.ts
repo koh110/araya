@@ -46,6 +46,34 @@ test('decisions CLI excludes archived stale items from the active inbox', async 
     expiresAt: '2026-12-12T00:00:00.000Z',
     status: 'expired',
     evidenceOccurrenceKeys: [],
+    context: {
+      observedAt: '2026-12-12T00:00:00.000Z',
+      checkedAt: '2026-12-12T00:00:00.000Z',
+      questions: [
+        {
+          question: '期限切れ proposal の確認',
+          items: [
+            {
+              label: 'Issue #206',
+              url: 'https://github.com/koh110/araya/issues/206',
+              observedState: 'OPEN',
+              currentState: 'OPEN',
+              baselineKey: 'issue-206',
+              checkedAt: '2026-12-12T00:00:00.000Z',
+              status: 'active',
+            },
+          ],
+          choices: [
+            { id: 'a', meaning: '対応を続ける' },
+            { id: 'b', meaning: '対応を止める' },
+          ],
+          ask: 'この判断が欲しい: 対応を続けるか。',
+          recommendation: null,
+          status: 'active',
+          statusReason: null,
+        },
+      ],
+    },
   }
   await writeLoopState(dataDir, { ...defaultState(), proposals: [expiredProposal] })
   await archiveDecisionInboxItem(

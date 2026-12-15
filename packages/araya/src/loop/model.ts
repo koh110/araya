@@ -5,7 +5,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 
-export const LOOP_STATE_VERSION = 8
+export const LOOP_STATE_VERSION = 9
 // v1（goal review・precheck・proposal 以前）の file を読み替えるための migration 用 version
 export const LOOP_STATE_VERSION_PRECHECK = 1
 // v2（inject request 以前）の file を読み替えるための migration 用 version
@@ -20,6 +20,8 @@ export const LOOP_STATE_VERSION_PRE_GOAL_PATROL = 5
 export const LOOP_STATE_VERSION_GOAL_PATROL_HOURS = 6
 // v7（occurrence key prefix が `hoot:` の時代）の file を読み替えるための migration 用 version
 export const LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX = 7
+// v8（proposal の判断文脈導入以前）の state file を読み替えるための migration 用 version
+export const LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT = 8
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 export const LOOP_GOAL_IDENTITY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
@@ -309,9 +311,12 @@ export type LoopProposal = {
   status: LoopProposalStatus
   // 根拠になった occurrence key（#22 の evidence 参照の public ID）
   evidenceOccurrenceKeys: string[]
-  // 人間が外部調査なしで判断するための、対象・選択肢・状態確認記録。旧 state では undefined
-  context?: LoopProposalContext
+  // 人間が外部調査なしで判断するための、対象・選択肢・状態確認記録
+  context: LoopProposalContext
 }
+
+// version 8 の proposal。context は当時 optional だったため、migration 入力でだけ許容する。
+export type LoopProposalV8 = Omit<LoopProposal, 'context'> & { context?: LoopProposalContext }
 
 export type LoopSettings = {
   enabled: boolean
@@ -545,6 +550,9 @@ export type LoopState = {
   proposals: LoopProposal[]
   injectRequests: LoopInjectRequest[]
 }
+
+// version 8 の state。proposal context migration の入力にだけ使う。
+export type LoopStateV8 = Omit<LoopState, 'proposals'> & { proposals: LoopProposalV8[] }
 
 export type LoopGoalInput = {
   key: string
@@ -1425,7 +1433,16 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
       recommendation: question.recommendation,
     }
 
-    if (!isProposalQuestionInput(inputQuestion)) {
+    const legacyStaleQuestion =
+      question.status === 'stale' &&
+      question.items.length === 0 &&
+      Array.isArray(question.choices) &&
+      question.choices.length === 0 &&
+      question.recommendation === null &&
+      isBoundedText(question.question, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
+      isBoundedText(question.ask, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+
+    if (!isProposalQuestionInput(inputQuestion) && !legacyStaleQuestion) {
       return false
     }
 
@@ -1453,11 +1470,7 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
   })
 }
 
-function isProposalShape(value: unknown): value is LoopProposal {
-  if (!isRecord(value)) {
-    return false
-  }
-
+function isProposalFields(value: Record<string, unknown>) {
   return (
     typeof value.key === 'string' &&
     value.key !== '' &&
@@ -1472,9 +1485,20 @@ function isProposalShape(value: unknown): value is LoopProposal {
     value.reminders >= 0 &&
     typeof value.expiresAt === 'string' &&
     LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) &&
-    isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64) &&
+    isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64)
+  )
+}
+
+function isProposalShapeV8(value: unknown): value is LoopProposalV8 {
+  return (
+    isRecord(value) &&
+    isProposalFields(value) &&
     (value.context === undefined || isProposalContextShape(value.context))
   )
+}
+
+function isProposalShape(value: unknown): value is LoopProposal {
+  return isRecord(value) && isProposalFields(value) && isProposalContextShape(value.context)
 }
 
 function isGoalFingerprints(value: unknown) {
@@ -1542,7 +1566,7 @@ export type LoopStateV2 = {
   goals: LoopGoalV5[]
   loop: LoopRunnerStateV4
   runs: LoopRun[]
-  proposals: LoopProposal[]
+  proposals: LoopProposalV8[]
 }
 
 // version 3（inject request あり、conversationRead と run の conversationReads が無い）
@@ -1554,7 +1578,7 @@ export type LoopStateV3 = {
   goals: LoopGoalV5[]
   loop: LoopRunnerStateV4
   runs: Omit<LoopRun, 'conversationReads'>[]
-  proposals: LoopProposal[]
+  proposals: LoopProposalV8[]
   injectRequests: LoopInjectRequestV4[]
 }
 
@@ -1568,7 +1592,7 @@ export type LoopStateV4 = {
   goals: LoopGoalV5[]
   loop: LoopRunnerStateV4
   runs: LoopRun[]
-  proposals: LoopProposal[]
+  proposals: LoopProposalV8[]
   injectRequests: LoopInjectRequestV4[]
 }
 
@@ -1582,7 +1606,7 @@ export type LoopStateV5 = {
   goals: LoopGoalV5[]
   loop: LoopRunnerState
   runs: LoopRun[]
-  proposals: LoopProposal[]
+  proposals: LoopProposalV8[]
   injectRequests: LoopInjectRequestV5[]
 }
 
@@ -1591,11 +1615,10 @@ export type LoopSettingsV6 = Omit<LoopSettings, 'goalPatrolMinutes'> & {
   goalPatrolHours: number
 }
 
-export type LoopStateV6 = Omit<LoopState, 'settings'> & { settings: LoopSettingsV6 }
+export type LoopStateV6 = Omit<LoopStateV8, 'settings'> & { settings: LoopSettingsV6 }
 
-// version 7（occurrence key prefix が `hoot:` の時代）。形は現行と同じで、version 番号と
-// key の prefix 値だけが違う。v8 migration（store.ts の migrateStateV7）が prefix を `loop:` に正規化する
-export type LoopStateV7 = LoopState
+// version 7（occurrence key prefix が `hoot:` の時代）。v8 migration で key を `loop:` に正規化する。
+export type LoopStateV7 = LoopStateV8
 
 export function isLoopStateShapeV1(value: unknown): value is LoopStateV1 {
   if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRECHECK) {
@@ -1621,6 +1644,7 @@ function isStateBodyShape(
   settingsOk: (candidate: unknown) => boolean,
   runsOk: (candidate: unknown) => boolean,
   goalOk: (candidate: unknown) => boolean,
+  proposalOk: (candidate: unknown) => boolean = isProposalShapeV8,
 ) {
   const loop = value.loop
 
@@ -1638,7 +1662,7 @@ function isStateBodyShape(
     Array.isArray(value.runs) &&
     value.runs.every(runsOk) &&
     Array.isArray(value.proposals) &&
-    value.proposals.every(isProposalShape)
+    value.proposals.every(proposalOk)
   )
 }
 
@@ -1836,12 +1860,29 @@ export function isLoopStateShapeV7(value: unknown): value is LoopStateV7 {
   return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
 }
 
+// version 8（proposal の構造化 context 導入前）。migration 入力に使う
+export function isLoopStateShapeV8(value: unknown): value is LoopStateV8 {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT) {
+    return false
+  }
+
+  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape, isProposalShapeV8)) {
+    return false
+  }
+
+  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+    return false
+  }
+
+  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
+}
+
 export function isLoopStateShape(value: unknown): value is LoopState {
   if (!isRecord(value) || value.version !== LOOP_STATE_VERSION) {
     return false
   }
 
-  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape)) {
+  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape, isProposalShape)) {
     return false
   }
 
