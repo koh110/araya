@@ -199,6 +199,53 @@ test('agent host: abort で送信待ちの task report retention も解除する
   assert.equal(releasedEvents.length, 2)
 })
 
+test('agent host: abort 通知の配送が失敗しても terminal 化せず durable state で再試行する', async () => {
+  const attemptedEvents: string[] = []
+  const releasedEvents: string[] = []
+  const committedStates: Array<{ status: string }> = []
+  const reporter = createReporterTask({
+    deliveryRetryMs: 100,
+    deliverReport: async (_name, _text, eventId, kind) => {
+      attemptedEvents.push(eventId)
+      if (kind === 'task-abort') {
+        throw new Error('persistence rejected')
+      }
+    },
+    releaseReport: async (eventId) => {
+      releasedEvents.push(eventId)
+    },
+  }) as unknown as {
+    definition: {
+      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
+  }
+  const runtime = {
+    taskId: 'test-reporter-task',
+    now: () => 1_700_000_000_000,
+    commit: async (update: () => unknown) => {
+      const next = update() as { status: string }
+      committedStates.push(next)
+      return next
+    },
+  }
+  const task = {
+    input: { name: 'worker' },
+    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
+  }
+
+  await reporter.definition.abort(task, runtime, {})
+
+  // 配送・永続受付が失敗しても terminal 化せず、durable state を残して再試行可能にする
+  assert.equal(committedStates.at(-1)?.status, 'sleeping')
+  assert.ok(
+    committedStates.every((state) => state.status !== 'terminal'),
+    'abort 通知配送失敗時に terminal 化してはならない',
+  )
+  // 配送が確定するまで report retention を解除しない
+  assert.equal(releasedEvents.length, 0)
+  assert.equal(attemptedEvents.length, 1)
+})
+
 test('agent host: describe から実行中 child の処理種別・経過時間を取得できる', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)

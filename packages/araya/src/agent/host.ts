@@ -391,15 +391,28 @@ export function createReporterTask(deps: {
         checkpoint.phase === 'report' || checkpoint.phase === 'send' ? checkpoint.report : ''
 
       const eventId = reportEventId(runtime.taskId, 'abort')
-      await deps
-        .deliverReport(
+      try {
+        await deps.deliverReport(
           task.input.name,
           `task[${task.input.name}] が中止されました` +
             (report === '' ? '' : `（時点の報告:\n${report}）`),
           eventId,
           'task-abort',
         )
-        .catch(() => {})
+      } catch {
+        // abort 通知の配送・永続受付が失敗しても即 terminal 化しない。永続拒否
+        // （journal 容量上限など）は capacity 回復後に再試行可能なので、send 経路と
+        // 同じく durable state を保持して再送する。同じ event ID で再送し、adapter の
+        // 重複抑止に任せる。配送が確定するまで abort を完了としない。
+        await runtime.commit(() => {
+          return {
+            status: 'sleeping',
+            checkpoint,
+            until: runtime.now() + deps.deliveryRetryMs,
+          }
+        }, context)
+        return
+      }
       await runtime.commit(() => {
         return {
           status: 'terminal',
