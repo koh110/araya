@@ -1118,7 +1118,7 @@ test('loop tick: digest の open proposal 行は上限 3 件で、超過分は a
 })
 
 test('loop tick: digest の proposal 行は reason を全文で含む（120 文字切断しない）', async () => {
-  // 人間报告: digest の reason が途中で切られて読めなかった。全文が出ることを固定する
+  // 人間報告: digest の reason が途中で切られて読めなかった。全文が出ることを固定する
   const longReason = `${'調査状況の変化なし。'.repeat(20)}末尾マーカー-END`
   const proposal = proposalFixture({
     reminders: 1,
