@@ -1,10 +1,9 @@
 # Araya
 
-Paseo のサイドバーに **Araya** として表示されるプラグイン。Main conversation、ホーム、セッション、loop、判断待ちの Araya 固有ビューをひとつの画面にまとめる。
+Paseo のサイドバーに **Araya** として表示されるプラグイン。Main conversation、セッション、loop、判断待ちの Araya 固有ビューをひとつの画面にまとめる。
 
 - **表示内容**
   - Main: 既存 Araya main conversation の履歴を過去へページングして表示し、同じ会話へメッセージを送信できる。新しいPaseo agentや別conversationは作らず、Bridge identityが切り替わった場合は送信を拒否
-  - ホーム: Main session の状態と loop の概要。Main の直近アクション、loop 詳細へ移動できる
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
   - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
@@ -73,7 +72,7 @@ cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
 # 3. Paseo daemon を再起動 (手動で。この worktree の作業では実行しない)
 #    例: pkill -f paseo && paseo start   (利用中の Paseo の起動方法に合わせること)
 
-# 4. Paseo UI の sidebar から Araya を開き、Main / ホーム / セッション / loop / 判断待ちを切り替える。
+# 4. Paseo UI の sidebar から Araya を開き、Main / セッション / loop / 判断待ちを切り替える。
 #    Goals 欄の「JSONを編集」から Loop state 全体を編集・保存できる
 ```
 

@@ -54,7 +54,6 @@ let mainChatRequestCounter = 0;
 
 const VIEW_TABS = [
   { id: "main", label: "Main" },
-  { id: "home", label: "ホーム" },
   { id: "sessions", label: "セッション" },
   { id: "loop", label: "Loop" },
   { id: "decisions", label: "判断待ち" },
@@ -769,139 +768,6 @@ function LoopStateJsonEditor({
         </Pressable>
       </View>
     </View>
-  );
-}
-
-function OverviewView({
-  theme,
-  sessions,
-  sessionsLoading,
-  sessionsError,
-  sessionWarnings,
-  overview,
-  loopLoading,
-  loopError,
-  now,
-  onSelectSession,
-  onOpenLoop,
-}: {
-  theme: PluginScreenProps["theme"];
-  sessions: readonly SessionSummary[];
-  sessionsLoading: boolean;
-  sessionsError: boolean;
-  sessionWarnings: readonly string[];
-  overview: LoopOverview | null;
-  loopLoading: boolean;
-  loopError: boolean;
-  now: number;
-  onSelectSession(session: SessionSummary): void;
-  onOpenLoop(): void;
-}) {
-  const mainSession = sessions.find((session) => session.role === "main") ?? null;
-  const runningCount = sessions.filter((session) => session.state === "running").length;
-  const waitingCount = sessions.filter((session) => session.state === "waiting").length;
-  const loopStaleWarning = staleDataWarning(overview, loopError);
-
-  return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 12 }}>
-      <View style={{ gap: 4 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>
-          Araya の状態
-        </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          {sessions.length} セッション · 実行中 {runningCount} · 待ち {waitingCount}
-          {sessionsError ? " · 読み込み失敗" : ""}
-          {sessionsLoading && sessions.length === 0 ? " · 読み込み中…" : ""}
-        </Text>
-      </View>
-      {sessionWarnings.map((warning, index) => {
-        return (
-          <Text
-            key={`${index}-${warning}`}
-            style={{ color: theme.colors.statusWarning, fontSize: 12 }}
-          >
-            {warning}
-          </Text>
-        );
-      })}
-
-      <View
-        style={{
-          gap: 8,
-          borderColor: theme.colors.border,
-          borderWidth: 1,
-          borderRadius: 8,
-          padding: 10,
-          backgroundColor: theme.colors.surface1,
-        }}
-      >
-        <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>Main セッション</Text>
-        {mainSession === null ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            Main セッションが見つかりません。
-          </Text>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Main セッションの直近アクションを開く"
-            onPress={() => onSelectSession(mainSession)}
-            style={{ gap: 5 }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <StateBadge theme={theme} state={mainSession.state} />
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                最終活動 {formatEpoch(mainSession.lastActivityAt, now)}
-              </Text>
-            </View>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              task {mainSession.activeTaskCount}進行 · {mainSession.waitingTaskCount}待ち ·{" "}
-              {mainSession.terminalTaskCount}終了
-            </Text>
-            <Text style={{ color: theme.colors.accent, fontSize: 12 }}>直近アクションを表示 →</Text>
-          </Pressable>
-        )}
-      </View>
-
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Loop ビューを開く"
-        onPress={onOpenLoop}
-        style={{
-          gap: 6,
-          borderColor: theme.colors.border,
-          borderWidth: 1,
-          borderRadius: 8,
-          padding: 10,
-          backgroundColor: theme.colors.surface1,
-        }}
-      >
-        <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>Loop</Text>
-        {loopStaleWarning !== null ? (
-          <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-            {loopStaleWarning}
-          </Text>
-        ) : null}
-        {overview === null ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            {loopError
-              ? "状態を読み込めませんでした"
-              : loopLoading
-                ? "読み込み中…"
-                : "状態を取得できません"}
-          </Text>
-        ) : !overview.available ? (
-          <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-            {overview.warnings[0] ?? "Loop の状態を読み込めませんでした"}
-          </Text>
-        ) : (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            {loopStatus(overview)} · goal {overview.goals.length}件 · 承認待ち{" "}
-            {overview.pendingProposals.length}件
-          </Text>
-        )}
-        <Text style={{ color: theme.colors.accent, fontSize: 12 }}>Loop の詳細を表示 →</Text>
-      </Pressable>
-    </ScrollView>
   );
 }
 
@@ -2614,11 +2480,6 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     };
   });
 
-  function selectSession(session: SessionSummary): void {
-    setSelectedConversationId(session.conversationId);
-    setActiveView("sessions");
-  }
-
   async function loadEntryText(entry: TailEntry): Promise<string | null> {
     const result = await getTailEntryText({
       conversationId: entry.conversationId,
@@ -2672,21 +2533,6 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           onLoadOlder={() => void mainHistoryQuery.fetchNextPage()}
           onSend={sendMainMessage}
           isSending={mainSubmitMutation.isPending}
-        />
-      ) : null}
-      {activeView === "home" ? (
-        <OverviewView
-          theme={theme}
-          sessions={sessions}
-          sessionsLoading={sessionsQuery.isLoading}
-          sessionsError={sessionsQuery.isError}
-          sessionWarnings={sessionsQuery.data?.warnings ?? []}
-          overview={overview}
-          loopLoading={loopQuery.isLoading}
-          loopError={loopQuery.isError}
-          now={now}
-          onSelectSession={selectSession}
-          onOpenLoop={() => setActiveView("loop")}
         />
       ) : null}
       {activeView === "sessions" ? (
