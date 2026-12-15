@@ -15,6 +15,11 @@ import {
   type InboxItem,
 } from "../shared/inbox";
 import { parseDecisionManifest, type DecisionRequest } from "../shared/decision-manifest";
+import {
+  describeUntraceableReferences,
+  FULL_URL_REFERENCE_GUIDANCE,
+  lintDecisionReferences,
+} from "../shared/github-reference-lint";
 import { answerAgentDecisionRequest, listAgentDecisionRequests, readAgentDecisionRequest } from "./decision-requests";
 import { dismissPublishedResult, listPublishedResults, toPublishedResultItem } from "./published-results";
 
@@ -164,6 +169,13 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
       choices: request.choices,
       createdAt: request.createdAt,
     });
+    // 非ブロック: 依頼は表示したまま、追跡不能な参照のみ警告する。
+    const referenceFindings = lintDecisionReferences(request);
+    if (referenceFindings.length > 0) {
+      warnings.push(
+        `${agent?.title ?? request.agentName}の判断依頼「${request.title}」に追跡不能なGitHub参照が含まれています（${describeUntraceableReferences(referenceFindings)}）。参照先を特定できません。`,
+      );
+    }
   }
 
   for (const entry of agentPage.entries) {
@@ -332,6 +344,13 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
         choices: record.decision.choices,
         allowFreeform: record.decision.allowFreeform,
       });
+      // 非ブロック: 判断カードは作成したまま、追跡不能な参照のみ警告する。
+      const referenceFindings = lintDecisionReferences(record.decision);
+      if (referenceFindings.length > 0) {
+        warnings.push(
+          `${schedule.name ?? schedule.id}: 判断「${record.decision.title}」に追跡不能なGitHub参照が含まれています（${describeUntraceableReferences(referenceFindings)}）。参照先を特定できません。`,
+        );
+      }
     }
     for (const run of legacyRuns.slice(0, 3)) {
       const key = `legacy:${schedule.id}:${run.id}`;
@@ -377,11 +396,15 @@ async function answerDecision(input: AnswerInput, context: PluginHandlerContext)
   if (!decision) throw new Error("判断データが報告に見つかりません。回答は送信していません。");
   const answer = input.answer.trim();
   if (!answer || answer.length > 4000) throw new Error("回答は1〜4000文字で入力してください。");
+  const referenceFindings = lintDecisionReferences(decision);
   const message = [
     `ユーザー回答: ${decision.title}`,
     `schedule=${schedule.name ?? schedule.id} (${schedule.id}) / run=${input.runId}`,
     `decisionId=${decision.id}`,
     decision.question,
+    ...(referenceFindings.length > 0
+      ? [`注: 前回の報告には追跡不能なGitHub参照が含まれていました（${describeUntraceableReferences(referenceFindings)}）。${FULL_URL_REFERENCE_GUIDANCE}`]
+      : []),
     answer,
     "このrunは完了済みです。前回の作業状態を確認し、回答の範囲だけを同じ会話で続行してください。過去run全体を再実行せず、明示されていないmerge・deploy・不可逆操作は行わないでください。",
   ].join("\n\n");

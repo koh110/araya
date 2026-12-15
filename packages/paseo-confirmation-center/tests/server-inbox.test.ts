@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile as readTextFile, readdir, rm, writeFile } from
 import { join } from "node:path";
 import test from "node:test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { answerAgentDecisionRpc, answerLegacyReportRpc, answerNewAgentReportRpc, dismissInboxItemRpc, inboxItemSchema, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
+import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, answerNewAgentReportRpc, dismissInboxItemRpc, inboxItemSchema, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
 import { registerInboxHandlers } from "../server/inbox";
 import { createAgentDecisionRequest, listAgentDecisionRequests, readAgentDecisionRequest } from "../server/decision-requests";
 import { upsertPublishedResult } from "../server/published-results";
@@ -910,6 +910,78 @@ test("agent decision tool requests appear in the inbox and the human answer reso
   assert.equal((await readAgentDecisionRequest(request.id))?.answer, "保全してください");
   assert.deepEqual(await listAgentDecisionRequests(), []);
   await assert.rejects(answerHandler({ requestId: request.id, answer: "別の回答" } as never, harness.context as never), /解決済み/u);
+});
+
+test("warns about untraceable GitHub references in structured decisions without blocking the card", async (t) => {
+  const output = `\`\`\`paseo-decision-inbox-v1\n{"version":1,"decisions":[{"id":"task-order","title":"タスクの着手順","question":"#199 をどうしますか？","context":"https://github.com/koh110/araya/pull/199 と koh110/araya#200","choices":[{"id":"one","label":"候補1から","reply":"候補1を先に実施"}],"allowFreeform":true}]}\n\`\`\``;
+  await createHome(t, [makeSchedule(output)]);
+  const harness = makeHarness(makeAgent());
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { items: Array<{ kind: string }>; warnings: string[] };
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.kind, "decision");
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0] ?? "", /判断「タスクの着手順」に追跡不能なGitHub参照/u);
+  assert.match(result.warnings[0] ?? "", /question: #199/u);
+  assert.match(result.warnings[0] ?? "", /koh110\/araya#200/u);
+});
+
+test("does not warn about structured decisions whose GitHub references are full URLs", async (t) => {
+  const output = `\`\`\`paseo-decision-inbox-v1\n{"version":1,"decisions":[{"id":"task-order","title":"タスクの着手順","question":"https://github.com/koh110/araya/pull/199 をマージしますか？","context":"","choices":[{"id":"one","label":"マージする","reply":"https://github.com/koh110/araya/pull/199 をマージしてください。"}],"allowFreeform":true}]}\n\`\`\``;
+  await createHome(t, [makeSchedule(output)]);
+  const harness = makeHarness(makeAgent());
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { items: Array<{ kind: string }>; warnings: string[] };
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.kind, "decision");
+  assert.deepEqual(result.warnings, []);
+});
+
+test("warns about untraceable GitHub references in agent decision requests", async (t) => {
+  await createHome(t, []);
+  await createAgentDecisionRequest({
+    agentName: "hermes-agent-verify",
+    title: "PRの扱い",
+    question: "#199 をマージしますか？",
+    context: "詳細は https://github.com/koh110/araya/pull/199 。",
+    choices: [],
+  });
+  const harness = makeHarness(makeAgent());
+  const result = (await harness.handlers.get(listInboxRpc.name)?.(
+    {} as never,
+    harness.context as never,
+  )) as { items: Array<{ kind: string }>; warnings: string[] };
+  assert.equal(result.items.some((item) => item.kind === "agent-decision"), true);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0] ?? "", /hermes-agent-verifyの判断依頼「PRの扱い」に追跡不能なGitHub参照/u);
+  assert.match(result.warnings[0] ?? "", /#199/u);
+});
+
+test("answer decision follow-up asks the agent to convert untraceable references to full URLs", async (t) => {
+  const output = `\`\`\`paseo-decision-inbox-v1\n{"version":1,"decisions":[{"id":"task-order","title":"タスクの着手順","question":"#199 をどうしますか？","context":"","choices":[{"id":"one","label":"候補1から","reply":"候補1を先に実施"}],"allowFreeform":true}]}\n\`\`\``;
+  await createHome(t, [makeSchedule(output)]);
+  const harness = makeHarness(makeAgent());
+  const handler = harness.handlers.get(answerDecisionRpc.name);
+  assert.ok(handler);
+  await handler(
+    {
+      scheduleId,
+      runId,
+      agentId,
+      decisionId: "task-order",
+      answer: "候補1を先に実施してください",
+    } as never,
+    harness.context as never,
+  );
+  assert.equal(harness.sent.length, 1);
+  assert.match(harness.sent[0] ?? "", /追跡不能なGitHub参照/u);
+  assert.match(harness.sent[0] ?? "", /question: #199/u);
+  assert.match(harness.sent[0] ?? "", /フルURL/u);
+  assert.match(harness.sent[0] ?? "", /候補1を先に実施してください/u);
 });
 
 test("legacy report reply sends a follow-up to the same agent and suppresses duplicate answers", async (t) => {

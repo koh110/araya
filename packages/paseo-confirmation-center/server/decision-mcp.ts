@@ -11,9 +11,22 @@ import {
   readAgentDecisionRequest,
 } from "./decision-requests.ts";
 import { upsertInboxResultInputSchema, upsertPublishedResult } from "./published-results.ts";
+import {
+  describeUntraceableReferences,
+  FULL_URL_REFERENCE_GUIDANCE,
+  lintDecisionReferences,
+  type UntraceableGitHubReference,
+} from "../shared/github-reference-lint.ts";
 
 const MAX_WAIT_MS = 6 * 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 1000;
+
+// 追跡不能なGitHub参照を含む依頼でも登録はブロックしない（非ブロック）。
+// 回答がagentへ返るタイミングで、フルURLへの変換を促す注記を添える。
+function referenceWarningNote(findings: readonly UntraceableGitHubReference[]): string {
+  if (findings.length === 0) return "";
+  return `\n\n注: この依頼には追跡不能なGitHub参照が含まれています（${describeUntraceableReferences(findings)}）。${FULL_URL_REFERENCE_GUIDANCE}今後の依頼にも同じ形式を適用してください。`;
+}
 
 function paseoHome(): string {
   return process.env.PASEO_HOME || join(homedir(), ".paseo");
@@ -119,6 +132,7 @@ server.registerTool(
     },
   },
   async (input, extra) => {
+    const referenceFindings = lintDecisionReferences(input);
     const agent = await resolveCurrentAgent();
     const request = await createAgentDecisionRequest({
       ...input,
@@ -138,7 +152,7 @@ server.registerTool(
           content: [
             {
               type: "text",
-              text: `人間の回答を受け取りました。\n${current.answer}\n\n回答後の指示として扱い、実行前に現在状態を確認してください。`,
+              text: `人間の回答を受け取りました。\n${current.answer}${referenceWarningNote(referenceFindings)}\n\n回答後の指示として扱い、実行前に現在状態を確認してください。`,
             },
           ],
         };
@@ -152,7 +166,7 @@ server.registerTool(
         content: [
           {
             type: "text",
-            text: `人間の回答を受け取りました。\n${final.answer}\n\n回答後の指示として扱い、実行前に現在状態を確認してください。`,
+            text: `人間の回答を受け取りました。\n${final.answer}${referenceWarningNote(referenceFindings)}\n\n回答後の指示として扱い、実行前に現在状態を確認してください。`,
           },
         ],
       };
