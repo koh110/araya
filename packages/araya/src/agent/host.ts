@@ -74,6 +74,8 @@ const ARAYA_COMPACTION_RESERVE_TOKENS = 81_920
 // pi-durable の harness 既定 reserveTokens（harness の DEFAULT_COMPACTION_POLICY）。
 // agent.compaction の policy で reserveTokens を指定しなかったときの有効値
 const PI_DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384
+// pi-durable の harness 既定 keepRecentTokens。policy で指定しなかったときの有効値
+const PI_DEFAULT_COMPACTION_KEEP_RECENT_TOKENS = 20_000
 
 // compaction の実効 reserveTokens。要約出力枠（floor(0.8 × reserveTokens)）と session 起動時
 // validation の基準値。policy 未指定時は既存配線（modelOverrides の 81_920）、policy 指定時は
@@ -88,14 +90,25 @@ export function effectiveCompactionReserveTokens(
   return policy.reserveTokens ?? PI_DEFAULT_COMPACTION_RESERVE_TOKENS
 }
 
+// compaction の実効 keepRecentTokens。session 起動時 validation の基準値。policy 未指定時・
+// keepRecentTokens 欠落時は pi-durable の既定（20_000）
+export function effectiveCompactionKeepRecentTokens(
+  policy: ConfigCompactionPolicy | undefined,
+): number {
+  return policy?.keepRecentTokens ?? PI_DEFAULT_COMPACTION_KEEP_RECENT_TOKENS
+}
+
 // session 起動時の compaction policy validation。compaction は session に必須の不変条件で、
 // contextWindow を解決できないと pi-durable の threshold compaction が一切発火せず、compaction なしで
 // context が provider overflow まで増大する。reserveTokens >= contextWindow なら blocking threshold が
-// 0 以下になり、毎 generation で blocking compaction が試みられる。不正なら理由を返し、問題なければ undefined
+// 0 以下になり、毎 generation で blocking compaction が試みられる。keepRecentTokens >= contextWindow なら
+// verbatim 保持分だけで window に収まらず、圧縮後の context が每次 model call で overflow し、
+// selectCut も進歩しない（keepRecent 分しか削れないため）。不正なら理由を返し、問題なければ undefined
 export function compactionPolicyFailure(
   modelLabel: string,
   contextWindow: number,
   reserveTokens: number,
+  keepRecentTokens: number,
 ): string | undefined {
   if (contextWindow <= 0) {
     return `main model ${modelLabel} の contextWindow を解決できない（${contextWindow}）。compaction が発火しない session は起動しない`
@@ -103,6 +116,10 @@ export function compactionPolicyFailure(
 
   if (reserveTokens >= contextWindow) {
     return `main model ${modelLabel} の reserveTokens ${reserveTokens} が contextWindow ${contextWindow} 以上。blocking threshold が 0 以下になる session は起動しない`
+  }
+
+  if (keepRecentTokens >= contextWindow) {
+    return `main model ${modelLabel} の keepRecentTokens ${keepRecentTokens} が contextWindow ${contextWindow} 以上。圧縮後の context が overflow し圧縮が進歩しない session は起動しない`
   }
 
   return undefined
@@ -1832,6 +1849,7 @@ export async function createDefaultArayaAgentSession(input: {
     formatModel(resolved.model),
     mainModelDefinition?.contextWindow ?? 0,
     effectiveCompactionReserveTokens(agentConfig.compaction?.policy),
+    effectiveCompactionKeepRecentTokens(agentConfig.compaction?.policy),
   )
 
   if (policyFailure !== undefined) {

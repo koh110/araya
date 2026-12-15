@@ -46,6 +46,7 @@ araya は main model の compaction threshold である `reserveTokens` を 81,9
   - Pi の model registry から解決した main model の `contextWindow` を読む。
   - `contextWindow <= 0`（解決不能）なら session を開始しない。pi-durable は `contextWindow <= 0` で threshold 圧縮を一切発火させない（`harness/generation.js` の `thresholdCompaction`）ため、続行すると compaction されずに context が無制限に増え、provider overflow で壊れる。「圧縮はしなければならない」ため、圧縮保証のない状態では起動しない。
   - `reserveTokens >= contextWindow` なら session を開始しない（blocking threshold が 0 以下になり、全 generation で blocking 圧縮が試行される状態を防ぐ）。
+  - 実効 `keepRecentTokens >= contextWindow` なら session を開始しない。compaction は直近 `keepRecentTokens` 分を verbatim で残すため、この値が window 以上だと圧縮後 context が常に window 以上になり、每次 model call が provider overflow する。かつ `selectCut` は `keepRecentTokens` 分しか削れないため再圧縮しても進歩せず、毎 generation 再要約を繰り返す（`effectiveCompactionKeepRecentTokens`: policy 未指定・欠落時 pi-durable 既定 20,000）。
   - validation に使う `contextWindow` は Pi が解決する値（threshold 計算と同じ源）を使う。
   - 拒否時は `araya_compaction_policy_invalid: <model と理由>` を投げ、既存の model 解決失敗（`araya_agent_model_unavailable`）と同じ経路で起動を失敗させる（`compactionPolicyFailure`）。
 
@@ -54,6 +55,7 @@ araya は main model の compaction threshold である `reserveTokens` を 81,9
 - 設定値の構文不正（非整数・負値・未知キー）: config 読込時点で拒否し、設定元と理由を示す。secret は出さない。
 - `contextWindow <= 0`（解決不能）: session を開始しない。圧縮保証のない状態を起動しないため。`araya_compaction_policy_invalid` の message に解決元（model 名）と解決値を含め、既存の起動失敗経路で報告する。
 - `reserveTokens >= contextWindow`: session を開始しない。`araya_compaction_policy_invalid` の message に解決済み `contextWindow` と実効 `reserveTokens` を含める。
+- 実効 `keepRecentTokens >= contextWindow`: session を開始しない。`araya_compaction_policy_invalid` の message に解決済み `contextWindow` と実効 `keepRecentTokens` を含める。
 - cap 縮小後の summary 切断: 既存の compaction 診断イベント（`araya_compaction_model_result` の usage・outcome）で monitor し、切断が観測されたら code ではなく config の `reserveTokens` を引き上げて対応する。
 
 ## Non-functional Requirements
@@ -74,7 +76,7 @@ araya は main model の compaction threshold である `reserveTokens` を 81,9
 
 1. config parser が 3 フィールドを任意・整数 0 以上として扱い、不正値・未知キーを拒否し、未指定時の結果・挙動を維持する。
 2. policy 指定時に harness 全体の compaction policy として反映され、未指定時に既存の modelOverrides 配線がそのまま有効である。
-3. `contextWindow <= 0`（解決不能）および実効 `reserveTokens >= contextWindow` のどちらも session 起動が拒否され（policy の指定有無によらず）、拒否 message に model・`contextWindow`・`reserveTokens` の値が含まれる。
+3. `contextWindow <= 0`（解決不能）、実効 `reserveTokens >= contextWindow`、実効 `keepRecentTokens >= contextWindow` のいずれも session 起動が拒否され（policy の指定有無によらず）、拒否 message に model・該当する解決値・policy 値が含まれる。
 4. `backgroundTokens: 0` で background 圧縮の model call が発生せず、blocking 圧縮は従来どおり threshold で発火する。
 5. hook の summary 出力 cap が実効 `reserveTokens` の `floor(0.8 × reserveTokens)` になる（built-in 側は pi-durable の自動追従）。
 6. unit/integration tests、typecheck、build が通る。

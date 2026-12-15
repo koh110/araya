@@ -10,6 +10,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
 import {
   compactionPolicyFailure,
+  effectiveCompactionKeepRecentTokens,
   effectiveCompactionReserveTokens,
   openArayaAgentHost,
 } from './host.ts'
@@ -366,28 +367,49 @@ test('agent host: compaction reserveTokens の実効値は policy に追随す�
   assert.equal(effectiveCompactionReserveTokens({ backgroundTokens: 0 }), 16_384)
 })
 
-test('agent host: compaction policy validation は contextWindow 解決不能と reserveTokens >= contextWindow を拒否する', () => {
+test('agent host: compaction keepRecentTokens の実効値は policy に追随する', () => {
+  // policy 未指定時・keepRecentTokens 欠落時は pi-durable の harness 既定
+  assert.equal(effectiveCompactionKeepRecentTokens(undefined), 20_000)
+  assert.equal(effectiveCompactionKeepRecentTokens({ backgroundTokens: 0 }), 20_000)
+  // policy 指定時は設定値
+  assert.equal(effectiveCompactionKeepRecentTokens({ keepRecentTokens: 12_000 }), 12_000)
+})
+
+test('agent host: compaction policy validation は contextWindow 解決不能・reserveTokens/keepRecentTokens >= contextWindow を拒否する', () => {
   // contextWindow を解決できないと threshold compaction が一切発火しないため起動拒否
   assert.match(
-    compactionPolicyFailure('faux/model', 0, 81_920) ?? '',
+    compactionPolicyFailure('faux/model', 0, 81_920, 20_000) ?? '',
     /contextWindow を解決できない/u,
   )
   assert.match(
-    compactionPolicyFailure('faux/model', -1, 81_920) ?? '',
+    compactionPolicyFailure('faux/model', -1, 81_920, 20_000) ?? '',
     /contextWindow を解決できない/u,
   )
   // reserveTokens >= contextWindow なら blocking threshold が 0 以下になり起動拒否
   assert.match(
-    compactionPolicyFailure('faux/model', 128_000, 128_000) ?? '',
+    compactionPolicyFailure('faux/model', 128_000, 128_000, 20_000) ?? '',
     /blocking threshold/u,
   )
   assert.match(
-    compactionPolicyFailure('faux/model', 131_072, 131_072) ?? '',
+    compactionPolicyFailure('faux/model', 131_072, 131_072, 20_000) ?? '',
     /blocking threshold/u,
   )
+  // keepRecentTokens >= contextWindow なら verbatim 保持分だけで window を超え、
+  // 圧縮後 context が每次 model call で overflow し selectCut も進歩しないため起動拒否
+  assert.match(
+    compactionPolicyFailure('faux/model', 131_072, 16_384, 131_072) ?? '',
+    /keepRecentTokens/u,
+  )
+  assert.match(
+    compactionPolicyFailure('faux/model', 128_000, 16_384, 200_000) ?? '',
+    /overflow/u,
+  )
   // 正常な組み合わせは undefined
-  assert.equal(compactionPolicyFailure('faux/model', 131_072, 16_384), undefined)
-  assert.equal(compactionPolicyFailure('faux/model', 128_000, 81_920), undefined)
+  assert.equal(compactionPolicyFailure('faux/model', 131_072, 16_384, 20_000), undefined)
+  assert.equal(compactionPolicyFailure('faux/model', 128_000, 81_920, 20_000), undefined)
+  // 推奨 policy（reserveTokens 16_384 / keepRecentTokens 20_000）は両 window 解像度で正常
+  assert.equal(compactionPolicyFailure('faux/model', 131_072, 16_384, 20_000), undefined)
+  assert.equal(compactionPolicyFailure('faux/model', 128_000, 16_384, 20_000), undefined)
 })
 
 test('agent host: run が model_error で失敗しても後ろに queued の input を走らせる（既定 keep だと Discord 側の待ちで解鍵されない）', async () => {
