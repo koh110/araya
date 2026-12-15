@@ -55,7 +55,7 @@ export function insertTask(
   db.prepare("insert into tasks (id, conversation_id, kind, status, record) values (?, ?, ?, ?, ?)").run(
     options.id,
     options.conversationId,
-    JSON.stringify(options.kind),
+    options.kind,
     options.status,
     options.record === undefined ? null : JSON.stringify(options.record),
   );
