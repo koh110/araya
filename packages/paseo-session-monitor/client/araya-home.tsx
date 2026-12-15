@@ -9,8 +9,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
-import { useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Keyboard, LayoutAnimation, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import type { ScrollViewInstance } from "react-native";
 import type {
   LoopGoalSummary,
@@ -2250,6 +2250,34 @@ function MainConversationView({
   const scrollViewRef = useRef<ScrollViewInstance | null>(null);
   const didScrollToLatest = useRef(false);
   const isAtLatest = useRef(false);
+  const [keyboardInset, setKeyboardInset] = useState(0);
+
+  // iOS のキーボードはウィンドウをリサイズしないため、入力欄をキーボード高さ分
+  // 持ち上げて画面下端（キーボードの上端）に追従させる。Android は adjustResize で
+  // ウィンドウが縮み、Web はブラウザが入力欄を表示するため、ここでは操作しない。
+  useEffect(() => {
+    if (Platform.OS !== "ios") {
+      return;
+    }
+    const animateWithKeyboard = (event: { duration: number; easing: keyof typeof LayoutAnimation.Types }) => {
+      LayoutAnimation.configureNext({
+        duration: event.duration > 10 ? event.duration : 250,
+        update: { duration: 100, type: LayoutAnimation.Types[event.easing] },
+      });
+    };
+    const show = Keyboard.addListener("keyboardWillShow", (event) => {
+      animateWithKeyboard(event);
+      setKeyboardInset(event.endCoordinates.height);
+    });
+    const hide = Keyboard.addListener("keyboardWillHide", (event) => {
+      animateWithKeyboard(event);
+      setKeyboardInset(0);
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   function scrollToLatest(): void {
     if (entries.length === 0 || isFetchingOlder) {
@@ -2268,7 +2296,7 @@ function MainConversationView({
   }
 
   return (
-    <View style={{ flex: 1, minHeight: 0, gap: 10 }}>
+    <View style={{ flex: 1, minHeight: 0, gap: 10, paddingBottom: keyboardInset }}>
       <View style={{ gap: 3 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700" }}>
           Araya Main · 既存の会話
@@ -2293,7 +2321,7 @@ function MainConversationView({
       ))}
       <ScrollView
         ref={scrollViewRef}
-        style={{ flex: 1, minHeight: 120 }}
+        style={{ flex: 1 }}
         contentContainerStyle={{ gap: 10, paddingBottom: 8 }}
         onScroll={({ nativeEvent }) => {
           const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
