@@ -87,3 +87,23 @@ test('agent instructions: 報告では実行したコマンドと触った file 
     'secret を出さない rule は報告規約より前にある（出力の扱いの前提）',
   )
 })
+
+test('agent instructions: 簡体字中国語・ハングルを混入させない language guard が code 側にある', () => {
+  const main = mainInstructions('/home/testuser/dev')
+  const worker = workerInstructions('/home/testuser/dev')
+
+  // 中国系 model（Qwen4 等）が日本語文中に簡体字（为・变・归・报 等）やハングルを漏らす
+  // 問題に対し、prompt 側で明示的に止める rule を置く（2026-12-15 の利用者の指摘）。
+  assert.match(main, /日本の標準字形（常用漢字・ひらがな・カタカナ）/)
+  assert.match(main, /簡体字中国語の字形/)
+  assert.match(main, /ハングルを混入させません/)
+  assert.match(worker, /日本の標準字形（常用漢字・ひらがな・カタカナ）/)
+  assert.match(worker, /簡体字中国語の字形/)
+  assert.match(worker, /ハングルを混入させません/)
+
+  // language guard は「応答は日本語です」の直後（言語指示と同じ block として読める順）
+  assert.ok(
+    main.indexOf('簡体字中国語の字形') > main.indexOf('応答は日本語です'),
+    '簡体字 guard は言語指示の直後に置く'
+  )
+})
