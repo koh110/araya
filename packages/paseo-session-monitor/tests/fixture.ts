@@ -78,11 +78,22 @@ export function insertAssistantEntry(
 
 export function insertUserEntry(
   db: DatabaseSync,
-  options: { id: number; conversationId: number; timestamp: number; text: string },
+  options: {
+    id: number;
+    conversationId: number;
+    timestamp: number;
+    text: string;
+    content?: string | Array<Record<string, unknown>>;
+  },
 ): void {
+  // 実DBの pi.user は content がプレーンな文字列のことがある（pi-durable persistence）
+  const content =
+    options.content !== undefined
+      ? options.content
+      : [{ type: "text", text: options.text }];
   const record = {
     kind: "pi.user",
-    model: [{ role: "user", content: [{ type: "text", text: options.text }], timestamp: options.timestamp }],
+    model: [{ role: "user", content, timestamp: options.timestamp }],
   };
   db.prepare("insert into entries (id, conversation_id, record) values (?, ?, ?)").run(
     options.id,

@@ -155,9 +155,15 @@ function parseEntry(
     : null;
   const timestamp =
     first !== null && typeof first.timestamp === "number" ? first.timestamp : null;
-  const content = first !== undefined && first !== null && Array.isArray(first.content)
-    ? (first.content as Array<Record<string, unknown>>)
-    : [];
+  const firstContent = first !== null && first !== undefined ? first.content : undefined;
+  // 実DBの pi.user は content がプレーンな文字列（pi-durable persistence）のことがある。
+  // text block 配列へ正規化して、本文が空要約になるのを防ぐ。
+  const content =
+    typeof firstContent === "string"
+      ? [{ type: "text" as const, text: firstContent }]
+      : Array.isArray(firstContent)
+        ? (firstContent as Array<Record<string, unknown>>)
+        : [];
 
   const kindMap: Record<string, TailEntryKind> = {
     "pi.assistant": "assistant",

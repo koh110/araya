@@ -417,6 +417,47 @@ describe("tailSession", () => {
     }
   });
 
+  it("pi.user の content が文字列でも preview と全文に本文が出る", async () => {
+    const fixture = createFixtureDb();
+    const db = new DatabaseSync(fixture.path);
+    try {
+      insertConversation(db, 1);
+      insertUserEntry(db, {
+        id: 1,
+        conversationId: 1,
+        timestamp: NOW,
+        text: "",
+        content: "Paseo user said:\n判断待ちのリンク先がどれだかわからんのだが",
+      });
+
+      const { entries } = tailSession(fixture.path, 1, {});
+      assert.equal(entries[0]?.kind, "user");
+      assert.match(entries[0]?.summary ?? "", /判断待ちのリンク先がどれだかわからんのだが/);
+
+      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
+        string,
+        unknown
+      >;
+      const readTailEntryText = agentDb["readTailEntryText"];
+      assert.equal(typeof readTailEntryText, "function");
+      if (typeof readTailEntryText !== "function") {
+        return;
+      }
+      const result = (
+        readTailEntryText as (
+          dbPath: string,
+          conversationId: number,
+          entryId: number,
+        ) => { text: string | null; warnings: string[] }
+      )(fixture.path, 1, 1);
+      assert.deepEqual(result.warnings, []);
+      assert.equal(result.text, "Paseo user said:\n判断待ちのリンク先がどれだかわからんのだが");
+    } finally {
+      db.close();
+      fixture.close();
+    }
+  });
+
   it("壊れた record は unknown になる", () => {
     const fixture = createFixtureDb();
     const db = new DatabaseSync(fixture.path);
