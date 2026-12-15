@@ -161,9 +161,7 @@ test('Paseo Bridge remains available when Discord configuration or state is inva
   ]
 
   for (const testCase of cases) {
-    const dataDir = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), `araya-paseo-discord-${testCase.name}-`)),
-    )
+    const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `araya-paseo-discord-${testCase.name}-`)))
     const controller = new AbortController()
     const entries: Record<string, unknown>[] = []
     let gatewayCreated = false
@@ -276,16 +274,11 @@ test('Discord state failure registers only the Paseo notification sink', async (
 
     assert.equal(prepared.ok, true)
     if (!prepared.ok) return
-    await prepared.core.transport.deliverReport(
-      'state-degraded',
-      'Paseo-only report',
-      'state-degraded-report',
-      'task-report',
-    ).catch(() => {})
+    await prepared.core.transport
+      .deliverReport('state-degraded', 'Paseo-only report', 'state-degraded-report', 'task-report')
+      .catch(() => {})
 
-    const stored = JSON.parse(
-      await fs.readFile(path.join(dataDir, 'notifications', 'history.json'), 'utf8'),
-    )
+    const stored = JSON.parse(await fs.readFile(path.join(dataDir, 'notifications', 'history.json'), 'utf8'))
     assert.deepEqual(Object.keys(stored.events[0].deliveries), ['paseo'])
     assert.equal(
       (await createNotificationStore(dataDir).deliveryState('state-degraded-report', 'paseo'))?.status,
@@ -609,9 +602,7 @@ test('Discord retries a transient gateway connect failure without restarting the
 
 test('non-settling Discord gateway startup keeps the Bridge available and shutdown responsive', async () => {
   for (const stuckStage of ['create', 'connect'] as const) {
-    const dataDir = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), `araya-discord-stuck-${stuckStage}-`)),
-    )
+    const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `araya-discord-stuck-${stuckStage}-`)))
     const controller = new AbortController()
     const entries: Record<string, unknown>[] = []
     let mainTask: Promise<number> | undefined
@@ -752,8 +743,14 @@ test('stopping during a non-settling Discord gateway creation without a Bridge e
     ])
     controller.abort('test shutdown')
     assert.equal(await mainTask, 0)
-    assert.equal(entries.some((entry) => entry.type === 'discord_gateway_failed'), false)
-    assert.equal(entries.some((entry) => entry.type === 'discord_degraded'), false)
+    assert.equal(
+      entries.some((entry) => entry.type === 'discord_gateway_failed'),
+      false,
+    )
+    assert.equal(
+      entries.some((entry) => entry.type === 'discord_degraded'),
+      false,
+    )
     mainTask = undefined
   } finally {
     controller.abort('test cleanup')
@@ -923,11 +920,7 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
       lateDeliveryState = await store.deliveryState(lateEventId, 'paseo')
     }
 
-    assert.equal(
-      lateDeliveryState?.status,
-      'queued',
-      'fallback retry must progress past earlier unresolved records',
-    )
+    assert.equal(lateDeliveryState?.status, 'queued', 'fallback retry must progress past earlier unresolved records')
     controller.abort('test complete')
     assert.equal(await mainTask, 0)
     mainTask = undefined

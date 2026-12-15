@@ -653,11 +653,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
       })
     },
 
-    async pendingDeliveries(
-      sinkId: string,
-      limit = 100,
-      excludedEventIds?: ReadonlySet<string>,
-    ) {
+    async pendingDeliveries(sinkId: string, limit = 100, excludedEventIds?: ReadonlySet<string>) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_HISTORY_PAGE_SIZE) {
         throw new Error('notification_pending_invalid')
       }
@@ -668,11 +664,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         return state.events
           .filter((event) => {
             const delivery = event.deliveries[sinkId]
-            return (
-              !excludedEventIds?.has(event.id) &&
-              delivery?.status === 'pending' &&
-              delivery.retryAtMs <= now
-            )
+            return !excludedEventIds?.has(event.id) && delivery?.status === 'pending' && delivery.retryAtMs <= now
           })
           .slice(0, limit)
           .map(({ sequence, id, kind, createdAtMs, title, body }) => {

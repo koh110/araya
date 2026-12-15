@@ -326,9 +326,7 @@ test('notification fallback progress survives repeated delivery and restart befo
     assert.ok(Array.isArray(firstErrors))
     assert.equal(firstErrors.length, 2)
     assert.ok(
-      firstErrors.every(
-        (error) => error instanceof Error && /notification_delivery_incomplete/u.test(error.message),
-      ),
+      firstErrors.every((error) => error instanceof Error && /notification_delivery_incomplete/u.test(error.message)),
     )
     assert.deepEqual(reportNonces, [eventId])
 
@@ -791,9 +789,7 @@ test('notification delivery stops when both history and fallback persistence fai
 })
 
 test('corrupt notification history is preserved and new sink deliveries use the fallback journal', async () => {
-  const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-corrupt-history-')),
-  )
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-corrupt-history-')))
   const eventId = 'corrupt-history-report'
   const reportText = 'report delivered from durable fallback'
   const stopController = new AbortController()

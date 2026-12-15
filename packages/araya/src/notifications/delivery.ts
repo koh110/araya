@@ -91,10 +91,7 @@ type NotificationPersistenceFallbackInput = {
   markFallbackDeliveries: (result: NotificationDeliveryResult) => Promise<void>
 }
 
-async function deliverUntrackedFallback(
-  event: NotificationEvent,
-  input: NotificationPersistenceFallbackInput,
-) {
+async function deliverUntrackedFallback(event: NotificationEvent, input: NotificationPersistenceFallbackInput) {
   await input.onPersistenceFailure()
   try {
     await input.markFallbackDeliveries(await input.deliver(event, false))
@@ -278,11 +275,7 @@ export function createNotificationDispatcher(input: {
           } finally {
             await progressObserver?.onAttemptSettled?.(
               sink.id,
-              sinkDeliveryCompleted
-                ? sink.delivery === 'durable-queue'
-                  ? 'queued'
-                  : 'delivered'
-                : 'failed',
+              sinkDeliveryCompleted ? (sink.delivery === 'durable-queue' ? 'queued' : 'delivered') : 'failed',
             )
           }
           const status = sink.delivery === 'durable-queue' ? 'queued' : 'delivered'
@@ -356,19 +349,14 @@ export function createNotificationDispatcher(input: {
     get sinkIds() {
       return [...sinkIds]
     },
-    async pending(
-      limit = 100,
-      excludedEventIds?: ReadonlySet<string>,
-    ): Promise<readonly NotificationEvent[]> {
+    async pending(limit = 100, excludedEventIds?: ReadonlySet<string>): Promise<readonly NotificationEvent[]> {
       if (input.tracker === undefined) return []
       if (!Number.isSafeInteger(limit) || limit < 1) {
         throw new Error('notification_pending_invalid')
       }
       const pending = await Promise.all(
         input.sinks.map((sink) =>
-          withTrackerTimeout(
-            input.tracker?.pendingDeliveries(sink.id, limit, excludedEventIds) ?? Promise.resolve([]),
-          ),
+          withTrackerTimeout(input.tracker?.pendingDeliveries(sink.id, limit, excludedEventIds) ?? Promise.resolve([])),
         ),
       )
       const events = new Map<string, NotificationEvent & { sequence: number }>()

@@ -184,10 +184,7 @@ test('notification store excludes fallback events before applying the pending pa
   const excludedIds = new Set(Array.from({ length: 25 }, (_, index) => `fallback-${index + 1}`))
 
   for (const id of [...excludedIds, 'regular-1', 'regular-2']) {
-    await store.append(
-      { id, kind: 'task-report', createdAtMs: nowMs, title: null, body: id },
-      ['discord'],
-    )
+    await store.append({ id, kind: 'task-report', createdAtMs: nowMs, title: null, body: id }, ['discord'])
   }
 
   assert.deepEqual(

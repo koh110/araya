@@ -237,8 +237,7 @@ test('Paseo Provider omits a notification already represented by its source tran
     )
     assert.equal(transcriptItem.item.type, 'assistant_message')
     await stream.waitFor(
-      (event) =>
-        event.type === 'session.persistence' && event.persistence.data.notificationCursor === 1,
+      (event) => event.type === 'session.persistence' && event.persistence.data.notificationCursor === 1,
     )
     assert.equal(
       stream.events.some(
@@ -266,9 +265,7 @@ test('Paseo Provider omits a notification already represented by its source tran
       history: 'skip',
     })
     await stream.waitFor(
-      (event) =>
-        event.type === 'session.ready' &&
-        event.requestId === 'open-notification-source-lookup-session',
+      (event) => event.type === 'session.ready' && event.requestId === 'open-notification-source-lookup-session',
     )
     const lookedUpTranscriptItem = await stream.waitFor(
       (event) =>

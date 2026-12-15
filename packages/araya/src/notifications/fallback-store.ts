@@ -53,9 +53,7 @@ function isFallbackRecord(value: unknown): value is NotificationFallbackRecord {
       (!Array.isArray(event.sourceItemIds) ||
         event.sourceItemIds.length < 1 ||
         event.sourceItemIds.length > 8 ||
-        !event.sourceItemIds.every(
-          (itemId) => typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId),
-        ) ||
+        !event.sourceItemIds.every((itemId) => typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)) ||
         new Set(event.sourceItemIds).size !== event.sourceItemIds.length)) ||
     typeof event.body !== 'string' ||
     Buffer.byteLength(event.body, 'utf8') > MAX_NOTIFICATION_BODY_BYTES ||
@@ -110,10 +108,7 @@ function validateState(value: unknown): value is JournalState {
       Buffer.byteLength(record.event.id, 'utf8') +
       Buffer.byteLength(record.event.title ?? '', 'utf8') +
       Buffer.byteLength(record.event.body, 'utf8') +
-      (record.event.sourceItemIds ?? []).reduce(
-        (bytes, itemId) => bytes + Buffer.byteLength(itemId, 'utf8'),
-        0,
-      )
+      (record.event.sourceItemIds ?? []).reduce((bytes, itemId) => bytes + Buffer.byteLength(itemId, 'utf8'), 0)
     )
   }, 0)
   return eventBytes <= MAX_FALLBACK_EVENT_BYTES

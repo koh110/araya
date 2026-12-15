@@ -66,11 +66,7 @@ test('notification dispatcher forwards excluded event ids before limiting pendin
     markDelivered: async () => {},
     markUnitDelivered: async () => 0,
     markFailed: async () => {},
-    pendingDeliveries: async (
-      _sinkId: string,
-      limit: number,
-      excludedIds?: ReadonlySet<string>,
-    ) => {
+    pendingDeliveries: async (_sinkId: string, limit: number, excludedIds?: ReadonlySet<string>) => {
       observedExcludedIds = excludedIds
       return [
         {
