@@ -87,7 +87,7 @@ paseo plugin remove session-monitor    # 削除
 
 ## 開発
 
-- 実行 checks: `npm test` (node:test + tsx、fixture SQLite を使う) / `npm run typecheck`
+- 実行 checks: `npm test` (Vitest 経由の `vp test`、fixture SQLite を使う) / `npm run typecheck`
 - UI 部分は Paseo 本体に依存するため、単体では runtime 表示確認できない。Paseo への copy 後に再起動で反映
 - data layer (`server/core/`・`shared/core/`) は UI・transport から独立。fixture DB でテストしており、
   Araya の dashboard view から再利用できる

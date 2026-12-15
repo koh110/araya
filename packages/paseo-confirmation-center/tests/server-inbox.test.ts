@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile as readTextFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import test from "node:test";
+import { test } from "vitest";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, answerNewAgentReportRpc, dismissInboxItemRpc, inboxItemSchema, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
 import { registerInboxHandlers } from "../server/inbox";
@@ -92,7 +92,7 @@ function makeHarness(
   return { handlers, context, sent, permissions, created, agentListCalls, timelineRefetchCalls, providerModelCalls };
 }
 
-async function createHome(t: { after(callback: () => void | Promise<void>): void }, schedules: unknown[]) {
+async function createHome(t: { onTestFinished(callback: () => void | Promise<void>): void }, schedules: unknown[]) {
   const root = await mkdtemp(join(process.env.TMPDIR ?? process.cwd(), "confirmation-center-test-"));
   const previous = process.env.PASEO_HOME;
   const previousDataDir = process.env.ARAYA_DATA_DIR;
@@ -102,7 +102,7 @@ async function createHome(t: { after(callback: () => void | Promise<void>): void
   for (const [index, schedule] of schedules.entries()) {
     await writeFile(join(root, "schedules", `${scheduleId}-${index}.json`), JSON.stringify(schedule));
   }
-  t.after(async () => {
+  t.onTestFinished(async () => {
     if (previous === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = previous;
     if (previousDataDir === undefined) delete process.env.ARAYA_DATA_DIR;

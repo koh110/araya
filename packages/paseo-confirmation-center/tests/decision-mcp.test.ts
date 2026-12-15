@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import test from "node:test";
+import { test } from "vitest";
 import { answerAgentDecisionRequest, listAgentDecisionRequests } from "../server/decision-requests";
 
 test("request_human_decision registers a request and waits until Confirmation Center answers", async (t) => {
@@ -25,7 +25,7 @@ test("request_human_decision registers a request and waits until Confirmation Ce
       title: "hermes-agent-verify",
     }),
   );
-  t.after(async () => {
+  t.onTestFinished(async () => {
     if (previous === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = previous;
     if (previousDataDir === undefined) delete process.env.ARAYA_DATA_DIR;
@@ -42,7 +42,7 @@ test("request_human_decision registers a request and waits until Confirmation Ce
   });
   const client = new Client({ name: "confirmation-center-test", version: "1.0.0" });
   await client.connect(transport);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await client.close();
   });
 
@@ -125,7 +125,7 @@ test("request_human_decision registers requests with untraceable references and 
   const previousDataDir = process.env.ARAYA_DATA_DIR;
   process.env.PASEO_HOME = root;
   process.env.ARAYA_DATA_DIR = root;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     if (previous === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = previous;
     if (previousDataDir === undefined) delete process.env.ARAYA_DATA_DIR;
@@ -142,7 +142,7 @@ test("request_human_decision registers requests with untraceable references and 
   });
   const client = new Client({ name: "confirmation-center-lint-test", version: "1.0.0" });
   await client.connect(transport);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await client.close();
   });
 
@@ -177,7 +177,7 @@ test("upsert_inbox_result keeps one latest result per namespaced source and reje
   const root = await mkdtemp(
     join(process.env.TMPDIR ?? process.cwd(), "confirmation-center-result-test-"),
   );
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await rm(root, { recursive: true, force: true });
   });
 
@@ -190,7 +190,7 @@ test("upsert_inbox_result keeps one latest result per namespaced source and reje
   });
   const client = new Client({ name: "confirmation-center-result-test", version: "1.0.0" });
   await client.connect(transport);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await client.close();
   });
 
@@ -257,7 +257,7 @@ test("upsert_inbox_result keeps one latest result per namespaced source and reje
     version: "1.0.0",
   });
   await secondClient.connect(secondTransport);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await secondClient.close();
   });
   const publishSession = (target: Client, system: string, executionId: string) => {

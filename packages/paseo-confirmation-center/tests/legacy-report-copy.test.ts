@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import {
   LEGACY_REPORT_STATUS_NOTICE,
   LEGACY_REPORT_STATUS_TITLE,
