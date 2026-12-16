@@ -24,6 +24,7 @@ import type {
 import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
+import { isQuietEntryKind, quietEntryLabel } from "../shared/core/quiet-entry.ts";
 import {
   decisionInboxArchiveItemRpc,
   decisionInboxArchiveListRpc,
@@ -263,6 +264,41 @@ function loopStatus(overview: LoopOverview): string {
   return overview.settings.enabled
     ? `有効 · ${overview.settings.mode ?? "mode 不明"} · tick ${overview.settings.tickMinutes ?? "?"}分`
     : "無効";
+}
+
+/**
+ * system・compaction・reset のように常に読む必要のない entry を、既定で畳んだ1行で表示する。
+ * これらの kind は要約がそのまま全文なので、開いても追加の取得は行わない。
+ */
+function QuietEntryRow({
+  theme,
+  label,
+  entry,
+}: {
+  theme: PluginScreenProps["theme"];
+  label: string;
+  entry: TailEntry;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const heading = `${label} · ${formatClock(entry.timestamp)}`;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={expanded ? `${heading} ${entry.summary}` : heading}
+      accessibilityHint={expanded ? "内容を閉じる" : "内容を開く"}
+      accessibilityState={{ expanded }}
+      onPress={() => setExpanded(!expanded)}
+      style={{ paddingVertical: 6, gap: 2 }}
+    >
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+        {heading} · {expanded ? "内容を表示中 · タップして折り畳む" : "タップして内容を表示"}
+      </Text>
+      {expanded ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{entry.summary}</Text>
+      ) : null}
+    </Pressable>
+  );
 }
 
 /** 長い概要文は一覧で clamp し、操作可能な形で全文表示に切り替える。 */
@@ -1726,6 +1762,17 @@ function SessionsView({
               );
             })}
             {tailEntries.map((entry) => {
+              const quietLabel = quietEntryLabel(entry.kind);
+              if (quietLabel !== null) {
+                return (
+                  <QuietEntryRow
+                    key={entry.entryId}
+                    theme={theme}
+                    label={quietLabel}
+                    entry={entry}
+                  />
+                );
+              }
               return (
                 <View key={entry.entryId} style={{ gap: 2 }}>
                   <Text
@@ -2369,41 +2416,54 @@ function MainConversationView({
         {isLoading && entries.length === 0 ? (
           <Text style={{ color: theme.colors.foregroundMuted }}>会話履歴を読み込み中…</Text>
         ) : null}
-        {entries.map((entry) => (
-          <View
-            key={`${entry.conversationId}-${entry.entryId}`}
-            style={{
-              alignSelf: entry.kind === "user" ? "flex-end" : "stretch",
-              maxWidth: entry.kind === "user" ? "88%" : "100%",
-              backgroundColor:
-                entry.kind === "user" ? theme.colors.surface2 : theme.colors.surface1,
-              borderRadius: 8,
-              padding: 9,
-              gap: 4,
-            }}
-          >
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              {entry.kind} · {formatClock(entry.timestamp)}
-              {entry.toolName === null ? "" : ` · ${entry.toolName}`}
-            </Text>
-            {entry.fullText !== null ? (
-              <Markdown>{entry.fullText}</Markdown>
-            ) : entry.isFullTextLoading ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                全文を読み込み中…
+        {entries.map((entry) => {
+          const quietLabel = quietEntryLabel(entry.kind);
+          if (quietLabel !== null) {
+            return (
+              <QuietEntryRow
+                key={`${entry.conversationId}-${entry.entryId}`}
+                theme={theme}
+                label={quietLabel}
+                entry={entry}
+              />
+            );
+          }
+          return (
+            <View
+              key={`${entry.conversationId}-${entry.entryId}`}
+              style={{
+                alignSelf: entry.kind === "user" ? "flex-end" : "stretch",
+                maxWidth: entry.kind === "user" ? "88%" : "100%",
+                backgroundColor:
+                  entry.kind === "user" ? theme.colors.surface2 : theme.colors.surface1,
+                borderRadius: 8,
+                padding: 9,
+                gap: 4,
+              }}
+            >
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                {entry.kind} · {formatClock(entry.timestamp)}
+                {entry.toolName === null ? "" : ` · ${entry.toolName}`}
               </Text>
-            ) : (
-              <View style={{ gap: 4 }}>
-                {entry.hasFullTextError ? (
-                  <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
-                    全文を取得できませんでした。要約を表示します。
-                  </Text>
-                ) : null}
-                <Markdown>{entry.summary}</Markdown>
-              </View>
-            )}
-          </View>
-        ))}
+              {entry.fullText !== null ? (
+                <Markdown>{entry.fullText}</Markdown>
+              ) : entry.isFullTextLoading ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  全文を読み込み中…
+                </Text>
+              ) : (
+                <View style={{ gap: 4 }}>
+                  {entry.hasFullTextError ? (
+                    <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+                      全文を取得できませんでした。要約を表示します。
+                    </Text>
+                  ) : null}
+                  <Markdown>{entry.summary}</Markdown>
+                </View>
+              )}
+            </View>
+          );
+        })}
         {!isLoading && entries.length === 0 && !isError ? (
           <Text style={{ color: theme.colors.foregroundMuted }}>まだ会話履歴がありません。</Text>
         ) : null}
@@ -2565,7 +2625,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         }
         return result.text;
       },
-      enabled: activeView === "main" && mainConversationIdentity !== null,
+      // 畳んで表示する entry は要約がそのまま全文なので、全文取得 RPC を発行しない。
+      enabled:
+        activeView === "main" && mainConversationIdentity !== null && !isQuietEntryKind(entry.kind),
       staleTime: Infinity,
       retry: false,
     })),
