@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createServer } from 'node:net'
-import { test } from 'node:test'
+import { test } from 'vite-plus/test'
 
 import { readProcessEnvironment } from './config.ts'
 import { readBridgeSocketPath, defaultBridgeSocketPath } from '../../../packages/araya-main-paseo-provider/server/config.ts'

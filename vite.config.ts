@@ -5,6 +5,7 @@ export default defineConfig({
     include: [
       'packages/araya/src/**/*.test.ts',
       'packages/araya/test/**/*.test.ts',
+      'packages/araya/test/**/*.test.mjs',
       'packages/paseo-confirmation-center/tests/**/*.test.ts',
       'packages/paseo-session-monitor/tests/**/*.test.ts',
     ],
