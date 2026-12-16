@@ -853,6 +853,7 @@ export function createProvider() {
       }
 
       function persistSession(session: ProviderSession) {
+        if (session.closed) return
         emit({
           type: 'session.persistence',
           sessionId: session.sessionId,
@@ -877,7 +878,8 @@ export function createProvider() {
       }
 
       function emitTimelineItem(session: ProviderSession, item: ProviderTimelineItem) {
-        if (session.deliveredItemIds.has(item.id)) {
+        // 閉じた session（取得中に close・再 open された旧 session）からは何も出さない
+        if (session.closed || session.deliveredItemIds.has(item.id)) {
           return
         }
 
@@ -1142,6 +1144,14 @@ export function createProvider() {
             session.controller.signal,
           ),
         )
+        // cursor は接続先の conversation と instance に属する。自動再接続で別の Araya main へ繋がった
+        // 場合に、その通知を旧 session へ取り込まない
+        if (
+          history.conversationId !== session.conversationId ||
+          history.instanceId !== session.instanceId
+        ) {
+          throw new BridgeError('notification_history_identity_mismatch')
+        }
         if (
           !Array.isArray(history.events) ||
           history.events.length > 100 ||
@@ -1215,6 +1225,16 @@ export function createProvider() {
             pendingProjectionItems.clear()
           }
         }
+        // 補助取得の間に session が閉じられた・同じ sessionId で開き直された場合は、旧 session から
+        // 通知も cursor の persistence も出さない
+        if (
+          closed ||
+          session.closed ||
+          session.controller.signal.aborted ||
+          sessions.get(session.sessionId) !== session
+        ) {
+          return
+        }
 
         let previousSequence = 0
         let sequenceCursor = session.notificationCursor
@@ -1266,7 +1286,11 @@ export function createProvider() {
               if (typeof sourceItemId !== 'string') continue
               const pending = pendingProjectionItems.get(sourceItemId)
               if (pending === undefined || session.transcriptItemIds.has(sourceItemId)) continue
-              emitTranscriptItem(session, pending)
+              // transcript の本文は取得時の redaction で変わり得る。通知の body は全 transport が共通に
+              // 受け取る redaction 済みの内容なので、投影する item の本文にはそれを使う。1 つの通知が複数の
+              // item を指す場合は本文を割り当てられないので投影せず、通知の card を表示する
+              if (candidate.sourceItemIds.length !== 1) continue
+              emitTranscriptItem(session, { ...pending, text: candidate.body })
               pendingProjectionItems.delete(sourceItemId)
             }
           }

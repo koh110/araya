@@ -486,7 +486,7 @@ test('notification store: an event excluded from bounded history never reappears
   }
 })
 
-test('notification store: idempotent append registers newly enabled sinks without resetting existing delivery state', async () => {
+test('notification store: idempotent append keeps the sink obligations decided at acceptance', async () => {
   const dataDir = await makeDataDir()
   const store = createNotificationStore(dataDir, { nowMs: () => 1_700_000_000_000 })
   const event = {
@@ -500,16 +500,87 @@ test('notification store: idempotent append registers newly enabled sinks withou
   try {
     const original = await store.append(event, ['discord'])
     await store.markDelivered(event.id, 'discord', 'delivered')
-    const expanded = await store.append(event, ['discord', 'paseo'])
+    // 後から有効化された sink を、受付済みの通知の配送義務へ加えない
+    const retried = await store.append(event, ['discord', 'paseo'])
 
-    assert.equal(expanded.sequence, original.sequence)
-    assert.equal(expanded.deliveries.discord?.status, 'delivered')
-    assert.equal(expanded.deliveries.paseo?.status, 'pending')
-    assert.deepEqual(
-      (await store.pendingDeliveries('paseo', 10)).map(({ id }) => id),
-      [event.id],
-    )
+    assert.equal(retried.sequence, original.sequence)
+    assert.equal(retried.deliveries.discord?.status, 'delivered')
+    assert.equal(retried.deliveries.paseo, undefined)
+    assert.deepEqual(await store.pendingDeliveries('paseo', 10), [])
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
+})
+
+test('notification store: a report pin that was never released expires after its maximum age', async () => {
+  const dataDir = await makeDataDir()
+  let nowMs = 1_700_000_000_000
+  const store = createNotificationStore(dataDir, { nowMs: () => nowMs })
+  const event = {
+    id: 'stale-report-pin',
+    kind: 'task-report' as const,
+    createdAtMs: nowMs,
+    title: null,
+    body: 'report whose release failed',
+  }
+
+  try {
+    const first = await store.append(event, ['discord'], { retainForRetry: true })
+    await store.markDelivered(event.id, 'discord', 'delivered')
+
+    // 履歴の保持期間を越えても、上限までは pin が同じ identity を守る
+    nowMs += 90 * 24 * 60 * 60 * 1000 + 1
+    await store.history(0, 10)
+    assert.equal((await store.append(event, ['discord'], { retainForRetry: true })).sequence, first.sequence)
+
+    // 解除が失敗したまま上限を過ぎた pin は回収され、行も通常の保持規則に従って消える
+    nowMs += 90 * 24 * 60 * 60 * 1000
+    await store.history(0, 10)
+    const renewed = await store.append({ ...event, createdAtMs: nowMs }, ['discord'])
+    assert.ok(renewed.sequence > first.sequence)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('notification store: a progress failure after acceptance stays retryable and survives progress pruning', async () => {
+  const dataDir = await makeDataDir()
+  let nowMs = 1_700_000_000_000
+  const store = createNotificationStore(dataDir, { nowMs: () => nowMs })
+  // 実物の progress monitor が作る event ID と同じ形（araya-progress-<32桁>）
+  const event = {
+    id: `araya-progress-${'b'.repeat(32)}`,
+    kind: 'progress' as const,
+    createdAtMs: nowMs,
+    title: 'progress title',
+    body: 'progress body',
+  }
+
+  // progress 通知は fan-out 前に受理され、両 sink の配送状態が採択時点の obligation として残る
+  const accepted = await store.append(event, ['discord', 'paseo'])
+  assert.equal(accepted.kind, 'progress')
+
+  // Discord 配送が失敗しても pending のまま残り、Paseo は queue 済みで独立して進む
+  const pendingDiscord = await store.pendingDeliveries('discord', 100)
+  assert.equal(pendingDiscord[0]?.id, event.id)
+  await store.markDelivered(event.id, 'paseo', 'queued')
+  const stillDiscord = await store.pendingDeliveries('discord', 100)
+  assert.equal(stillDiscord[0]?.id, event.id)
+  assert.equal(stillDiscord[0]?.kind, 'progress')
+  // Paseo 側は queue 済みとして扱い、Discord retry が進んでも queue 済みを戻さない
+  assert.equal((await store.pendingDeliveries('paseo', 100)).length, 0)
+
+  // history を read-back しても、ID・種別・本文が同じ event として返る
+  const history = await store.history(0, 100)
+  const replayed = history.events.find((candidate) => candidate.id === event.id)
+  assert.equal(replayed?.kind, 'progress')
+  assert.equal(replayed?.body, event.body)
+
+  // progress の可視 history が expire しても、未配送の sink state は history とは独立して残る
+  nowMs += 25 * 60 * 60 * 1000
+  const pruned = await store.history(0, 100)
+  assert.equal(pruned.events.some((candidate) => candidate.id === event.id), false)
+  const stillPending = (await store.pendingDeliveries('discord', 100))[0]
+  assert.equal(stillPending?.id, event.id)
+  assert.equal(stillPending?.kind, 'progress')
 })

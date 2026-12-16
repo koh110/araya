@@ -726,7 +726,7 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       )
       // 進捗通知の log entry は field 仕様を変えない（command 本文・object id を log に残さない）
       const deliveredLogs = logs.filter((entry) => {
-        return entry['type'] === 'discord_progress_delivered'
+        return entry['type'] === 'progress_delivered'
       })
       assert.equal(deliveredLogs.length, 4)
       assert.deepEqual(
@@ -830,7 +830,7 @@ test('agent host: progress 通知の配送失敗は main の実行を止めず�
       assert.ok(
         await waitUntil(() => {
           return logs.some((entry) => {
-            return entry.type === 'discord_progress_delivery_failed'
+            return entry.type === 'progress_delivery_failed'
           })
         }, 5_000),
         '進捗通知の失敗記録がない',

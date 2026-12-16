@@ -23,8 +23,10 @@ import {
 import {
   createNotificationDispatcher,
   deliverWithPersistenceFallback,
+  isNotificationDeliveryIncomplete,
   NotificationPersistenceError,
   truncateNotificationBody,
+  truncateNotificationTitle,
   type NotificationDeliveryResult,
   type NotificationEvent,
   type NotificationDeliveryProgressObserver,
@@ -34,6 +36,7 @@ import {
   createNotificationFallbackJournal,
   type NotificationFallbackRecord,
 } from '../notifications/fallback-store.ts'
+import { createReportFloorStore } from '../notifications/floor-store.ts'
 import { createNotificationStore, type StoredNotification } from '../notifications/store.ts'
 import { isFrontendBridgeEnabled, loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
@@ -77,9 +80,13 @@ import {
 
 const DEFAULT_POLL_MS = 5_000
 const FRONTEND_BRIDGE_START_TIMEOUT_MS = 5_000
+// durable task report の event ID（agent/host.ts の reportEventId）。32 桁の 16 進数を持つ
+const REPORT_EVENT_ID_PATTERN = /^araya-report-([0-9a-f]{32})$/u
 const NOTIFICATION_SINK_TIMEOUT_MS = 5_000
 const MAX_PENDING_FALLBACK_NOTIFICATION_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_FALLBACK_NOTIFICATION_COUNT = 10_000
+// 登録されない sink（縮退起動・設定削除）の配送義務を fallback journal に保持する期間
+const FALLBACK_DORMANT_SINK_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 // fallback journal の容量計算。fallback-store.ts の validateState と同じ集計（sourceItemIds も算入）
 // に揃える。過小だと事前判定は通過するのに replace だけが容量エラーになり、拒否された record が
 // journal 全件の再保存を恒久的に壊すため
@@ -184,11 +191,14 @@ export type DiscordPluginOptions = {
   verifyUnit?: boolean
   pollMs?: number
   frontendBridgeStartTimeoutMs?: number
+  // fallback journal の再試行 backoff の初項（ms）。既定 15000。test で短くする
+  notificationRetryBackoffMs?: number
   // 通知投稿の REST fetch を test で差し替える。既定は global fetch
   fetch?: RestartNoticeFetch
   frontendBridgeFactory?: typeof createFrontendBridge
   notificationStoreFactory?: typeof createNotificationStore
   notificationFallbackJournalFactory?: typeof createNotificationFallbackJournal
+  reportFloorStoreFactory?: typeof createReportFloorStore
   createGateway?: (
     config: DiscordConfig,
     handlers: DiscordGatewayHandlers,
@@ -283,7 +293,10 @@ export function createDiscordPlugin(
   let notificationDispatcher: ReturnType<typeof createNotificationDispatcher> | undefined
   let notificationStore: ReturnType<typeof createNotificationStore> | undefined
   let notificationFallbackJournal: ReturnType<typeof createNotificationFallbackJournal> | undefined
+  let reportFloorStore: ReturnType<typeof createReportFloorStore> | undefined
   let notificationFallbackJournalLoaded = false
+  // journal の保存に失敗した状態。成功するまで retry worker が再保存し、record を破棄しない
+  let notificationFallbackJournalDirty = false
   let notificationFallbackJournalLoadFailedLogged = false
   let notificationFallbackJournalLoadTask: Promise<boolean> | undefined
   type PendingFallbackNotification = {
@@ -294,6 +307,9 @@ export function createDiscordPlugin(
     queued: Set<string>
     unitPlanHashes: Map<string, string>
     completedUnitIndexes: Map<string, Set<number>>
+    // 失敗した再試行の回数と、次に試みてよい時刻（backoff）
+    attempts: number
+    retryAtMs: number
     inFlightSinks: Set<string>
     inProgress: boolean
     bytes: number
@@ -356,6 +372,8 @@ export function createDiscordPlugin(
       completedUnitIndexes: Object.fromEntries(
         [...fallback.completedUnitIndexes].map(([sinkId, indexes]) => [sinkId, [...indexes]]),
       ),
+      attempts: fallback.attempts,
+      retryAtMs: fallback.retryAtMs,
     }
   }
 
@@ -397,6 +415,8 @@ export function createDiscordPlugin(
                 new Set(indexes),
               ]),
             ),
+            attempts: record.attempts ?? 0,
+            retryAtMs: record.retryAtMs ?? 0,
             inFlightSinks: new Set(),
             inProgress: false,
             bytes,
@@ -428,8 +448,10 @@ export function createDiscordPlugin(
     }
   }
 
-  async function persistFallbackJournal(eventId: string, kind: NotificationEvent['kind']) {
+  async function persistFallbackJournal(eventId?: string, kind?: NotificationEvent['kind']) {
     if (notificationFallbackJournal === undefined) return false
+    // 読込に失敗した journal を、未読込（空）の集合で上書きして既存 record を失わせない
+    if (!notificationFallbackJournalLoaded) return false
     try {
       await withinTransportTimeout(
         notificationFallbackJournal.replace(
@@ -437,12 +459,14 @@ export function createDiscordPlugin(
         ),
         NOTIFICATION_SINK_TIMEOUT_MS,
       )
+      notificationFallbackJournalDirty = false
       return true
     } catch {
+      notificationFallbackJournalDirty = true
       logSafe({
         type: 'notification_fallback_journal_write_failed',
-        notificationId: eventId,
-        kind,
+        ...(eventId === undefined ? {} : { notificationId: eventId }),
+        ...(kind === undefined ? {} : { kind }),
       })
       return false
     }
@@ -463,6 +487,13 @@ export function createDiscordPlugin(
 
   function discordNonce(eventId: string, chunkIndex: number) {
     const suffix = chunkIndex === 0 ? '' : `-${chunkIndex.toString(36)}`
+    // 旧版は durable task report の event ID（araya-report-<16 進 8 桁>）をそのまま nonce にしていた。
+    // event ID は衝突しにくい 32 桁になったが、更新を挟んだ再送でも Discord の nonce による重複抑止が
+    // 効くよう、先頭 8 桁を使った旧版と同じ nonce を送る
+    const report = REPORT_EVENT_ID_PATTERN.exec(eventId)
+
+    if (report?.[1] !== undefined) return `araya-report-${report[1].slice(0, 8)}${suffix}`
+
     const candidate = `${eventId}${suffix}`
 
     if (candidate.length <= 25) return candidate
@@ -479,14 +510,18 @@ export function createDiscordPlugin(
     return { chunks, planHash: createHash('sha256').update(JSON.stringify(chunks)).digest('hex') }
   }
 
-  async function reconcileFallbackSinks(
+  // 縮退起動などで登録されていない sink の配送義務は、受付時の記録のまま保持する。現在の登録状況で
+  // 義務を削除も追加もしない（削除すると後で Discord が復帰しても配送されず、追加すると過去の
+  // 通知が新しい sink へ送られる）。登録されないまま保持期間を過ぎた義務だけ回収する
+  async function expireDormantFallbackSinks(
     eventId: string,
     fallback: PendingFallbackNotification,
-    allowed: ReadonlySet<string>,
+    registered: ReadonlySet<string>,
   ) {
+    if (nowMs() - fallback.event.createdAtMs <= FALLBACK_DORMANT_SINK_RETENTION_MS) return false
     let changed = false
     for (const sinkId of fallback.requiredSinks) {
-      if (allowed.has(sinkId)) continue
+      if (registered.has(sinkId)) continue
       fallback.requiredSinks.delete(sinkId)
       fallback.delivered.delete(sinkId)
       fallback.queued.delete(sinkId)
@@ -494,12 +529,50 @@ export function createDiscordPlugin(
       fallback.completedUnitIndexes.delete(sinkId)
       changed = true
     }
-    for (const sinkId of allowed) {
-      if (fallback.requiredSinks.has(sinkId)) continue
-      fallback.requiredSinks.add(sinkId)
-      changed = true
+    if (!changed) return false
+    logSafe({
+      type: 'notification_fallback_dormant_sink_expired',
+      notificationId: eventId,
+      kind: fallback.event.kind,
+    })
+    if (!(await persistFallbackJournal(eventId, fallback.event.kind))) {
+      throw new NotificationPersistenceError()
     }
-    if (changed && !(await persistFallbackJournal(eventId, fallback.event.kind))) {
+    return true
+  }
+
+  // 失敗した再試行の backoff（15 秒から倍々で最大 1 時間）。history 側の markFailed と同じ間隔にする
+  function scheduleFallbackRetry(fallback: PendingFallbackNotification) {
+    fallback.attempts += 1
+    const baseMs =
+      typeof options.notificationRetryBackoffMs === 'number' &&
+      Number.isFinite(options.notificationRetryBackoffMs) &&
+      options.notificationRetryBackoffMs > 0
+        ? options.notificationRetryBackoffMs
+        : 15_000
+    fallback.retryAtMs = nowMs() + Math.min(60 * 60 * 1000, baseMs * 2 ** Math.min(fallback.attempts - 1, 8))
+  }
+
+  // retry 時の再 redaction や下限との照合で本文がより強く伏せられたら、journal の event も同じ内容に揃える。
+  // history と journal の本文が食い違うと、以降の append が ID 衝突になり回収できなくなる
+  async function adoptFallbackEvent(
+    eventId: string,
+    fallback: PendingFallbackNotification,
+    event: NotificationEvent,
+  ) {
+    if (fallback.event.title === event.title && fallback.event.body === event.body) return
+    const adopted = { ...fallback.event, title: event.title, body: event.body }
+    const bytes = fallbackEventBytes(adopted)
+    const updatedTotal = pendingFallbackNotificationBytes - fallback.bytes + bytes
+    if (updatedTotal > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES) throw new NotificationPersistenceError()
+    const previous = { event: fallback.event, bytes: fallback.bytes }
+    fallback.event = adopted
+    fallback.bytes = bytes
+    pendingFallbackNotificationBytes = updatedTotal
+    if (!(await persistFallbackJournal(eventId, adopted.kind))) {
+      fallback.event = previous.event
+      fallback.bytes = previous.bytes
+      pendingFallbackNotificationBytes = pendingFallbackNotificationBytes - bytes + previous.bytes
       throw new NotificationPersistenceError()
     }
   }
@@ -510,9 +583,9 @@ export function createDiscordPlugin(
     if (store === undefined || dispatcher === undefined) {
       throw new NotificationPersistenceError()
     }
-    const allowed = new Set(dispatcher.sinkIds)
+    // 登録されている sink のうち、受付時に義務を負った sink だけが対象
+    const allowed = new Set(dispatcher.sinkIds.filter((sinkId) => fallback.requiredSinks.has(sinkId)))
     let changed = false
-    await reconcileFallbackSinks(eventId, fallback, allowed)
     const previousPlanHash = fallback.unitPlanHashes.get('discord')
     if (allowed.has('discord') && previousPlanHash !== undefined) {
       const currentPlanHash = discordNotificationPlan(fallback.event).planHash
@@ -641,7 +714,7 @@ export function createDiscordPlugin(
   function redactStoredEvent(event: NotificationEvent): NotificationEvent {
     return {
       ...event,
-      title: event.title === null ? null : redactor.redact(event.title),
+      title: event.title === null ? null : truncateNotificationTitle(redactor.redact(event.title)),
       body: truncateNotificationBody(redactor.redact(event.body)),
     }
   }
@@ -652,6 +725,33 @@ export function createDiscordPlugin(
     return countRedactionMarkers(retained) > countRedactionMarkers(incoming) ? retained : incoming
   }
 
+  // 現在の redaction 結果に、すでに公開・退避した内容（下限）を重ねる。各 field で伏せ字が多い側を残し、
+  // その結果へ現在の秘密設定も適用する（下限の側にだけ平文で残る新しい秘密も伏せる）
+  function strongestEvent(
+    incoming: NotificationEvent,
+    retained: readonly (Pick<NotificationEvent, 'title' | 'body'> | undefined)[],
+  ): NotificationEvent {
+    let title = incoming.title
+    let body = incoming.body
+    for (const candidate of retained) {
+      if (candidate === undefined) continue
+      title = strongerRedactedField(candidate.title, title)
+      body = strongerRedactedField(candidate.body, body)
+    }
+    return redactStoredEvent({ ...incoming, title, body })
+  }
+
+  // report・abort の redaction 下限の読み書き。読めない・書けない・期限内に終わらない場合は
+  // 公開できる下限が確定しないので、配送せず NotificationPersistenceError にして再試行へ回す
+  async function withReportFloor<T>(operation: Promise<T>): Promise<T> {
+    try {
+      return await withinTransportTimeout(operation, NOTIFICATION_SINK_TIMEOUT_MS)
+    } catch (error) {
+      if (error instanceof Error && error.message === 'notification_id_conflict') throw error
+      throw new NotificationPersistenceError()
+    }
+  }
+
   async function deliverNotification(
     event: NotificationEvent,
     options: { retainForRetry?: boolean } = {},
@@ -660,48 +760,62 @@ export function createDiscordPlugin(
     if (dispatcher === undefined) {
       throw new Error('notification_dispatcher_unavailable')
     }
-    if (!(await ensureFallbackJournalLoaded())) throw new NotificationPersistenceError()
-    const redactedEvent = redactStoredEvent(event)
-    const existingFallback = pendingFallbackNotifications.get(redactedEvent.id)
-    const cachedReport = options.retainForRetry === true
-      ? cachedReportNotifications.get(redactedEvent.id)
-      : undefined
     const store = notificationStore
     if (store === undefined) {
       throw new Error('notification_store_unavailable')
     }
+    const retain = options.retainForRetry === true
+    // fallback journal は history への受付が失敗したときの退避先。読めなくても history への受付は試みる。
+    // 退避が必要になった時点で、読めていない journal を空の集合で上書きせず失敗させる
+    const journalReady = await ensureFallbackJournalLoaded()
+    const redactedEvent = redactStoredEvent(event)
+    const existingFallback = journalReady ? pendingFallbackNotifications.get(redactedEvent.id) : undefined
+    const cachedReport = retain ? cachedReportNotifications.get(redactedEvent.id) : undefined
     if (
       existingFallback !== undefined &&
       (existingFallback.event.kind !== redactedEvent.kind ||
-        (!options.retainForRetry || !existingFallback.retainForRetry) &&
+        (!retain || !existingFallback.retainForRetry) &&
           (existingFallback.event.title !== redactedEvent.title || existingFallback.event.body !== redactedEvent.body))
     ) {
       throw new Error('notification_id_conflict')
     }
-    if (
-      cachedReport !== undefined &&
-      (cachedReport.event.kind !== redactedEvent.kind ||
-        cachedReport.event.title !== redactedEvent.title ||
-        cachedReport.event.body !== redactedEvent.body)
-    ) {
+    // 同じ ID の report は伏せ字の強さだけが変わり得る（秘密設定の追加・削除後の再試行）ので、
+    // 本文の一致は要求しない。別の種類の通知が同じ ID を使うことだけを衝突とする
+    if (cachedReport !== undefined && cachedReport.event.kind !== redactedEvent.kind) {
       throw new Error('notification_id_conflict')
     }
-    // pin 照合は history I/O が停止しても durable fallback への経路を塞がないよう timeout を
-    // 設ける。timeout 時は照合を skip して redactedEvent/cachedReport で続行する（永続化は後の
-    // deliverWithPersistenceFallback と fallback journal が担保する）。他の error は従来どおり伝搬
-    const pinnedReport =
-      options.retainForRetry === true
-        ? await withinTransportTimeout(
-            store.reconcilePinnedReport(redactedEvent),
-            NOTIFICATION_SINK_TIMEOUT_MS,
-          ).catch((error: unknown) => {
-            if (error instanceof Error && error.message === 'notification_transport_timeout') {
-              return undefined
-            }
-            throw error
-          })
-        : undefined
-    const safeEvent =
+
+    const floorStore = reportFloorStore
+    if (retain && floorStore === undefined) throw new NotificationPersistenceError()
+    const floor =
+      retain && floorStore !== undefined ? await withReportFloor(floorStore.get(redactedEvent.id)) : undefined
+    if (floor !== undefined && floor.kind !== redactedEvent.kind) {
+      throw new Error('notification_id_conflict')
+    }
+    const floorEvent = strongestEvent(redactedEvent, [floor, existingFallback?.event, cachedReport?.event])
+    // pin の照合は best-effort。history を読めない間も、下限（floor）が公開内容を弱めない。
+    // timeout は照合を skip するだけで、他の error は従来どおり伝搬する
+    const pinnedReport = retain
+      ? await withinTransportTimeout(
+          store.reconcilePinnedReport(floorEvent),
+          NOTIFICATION_SINK_TIMEOUT_MS,
+        ).catch((error: unknown) => {
+          if (error instanceof Error && error.message === 'notification_transport_timeout') {
+            return undefined
+          }
+          throw error
+        })
+      : undefined
+    // 照合で得た配送完了状態を記憶する。直後の append が失敗しても、完了済み sink を再配送しない
+    if (pinnedReport !== undefined) rememberStoredReport(pinnedReport)
+    const knownReport = retain ? cachedReportNotifications.get(redactedEvent.id) : undefined
+    const createdAtMs =
+      pinnedReport?.createdAtMs ??
+      existingFallback?.event.createdAtMs ??
+      knownReport?.event.createdAtMs ??
+      floor?.createdAtMs ??
+      redactedEvent.createdAtMs
+    const safeEvent: NotificationEvent =
       pinnedReport !== undefined
         ? {
             id: pinnedReport.id,
@@ -711,22 +825,19 @@ export function createDiscordPlugin(
             body: pinnedReport.body,
             ...(pinnedReport.sourceItemIds === undefined ? {} : { sourceItemIds: pinnedReport.sourceItemIds }),
           }
-        : existingFallback !== undefined
-          ? {
-              ...redactedEvent,
-              title: strongerRedactedField(existingFallback.event.title, redactedEvent.title),
-              body: strongerRedactedField(existingFallback.event.body, redactedEvent.body),
-              createdAtMs: existingFallback.event.createdAtMs,
-            }
-          : cachedReport === undefined
-            ? redactedEvent
-            : {
-                ...redactedEvent,
-                title: strongerRedactedField(cachedReport.event.title, redactedEvent.title),
-                body: strongerRedactedField(cachedReport.event.body, redactedEvent.body),
-                createdAtMs: cachedReport.event.createdAtMs,
-              }
-    if (existingFallback !== undefined && options.retainForRetry === true && existingFallback.retainForRetry) {
+        : { ...floorEvent, createdAtMs }
+    if (retain && floorStore !== undefined) {
+      // 公開する内容を、配送より前に下限として記録する
+      await withReportFloor(
+        floorStore.raise(safeEvent.id, {
+          kind: safeEvent.kind,
+          createdAtMs: safeEvent.createdAtMs,
+          title: safeEvent.title,
+          body: safeEvent.body,
+        }),
+      )
+    }
+    if (existingFallback !== undefined && retain && existingFallback.retainForRetry) {
       const fallbackEvent = { ...safeEvent, createdAtMs: existingFallback.event.createdAtMs }
       const bytes = fallbackEventBytes(fallbackEvent)
       const updatedTotal = pendingFallbackNotificationBytes - existingFallback.bytes + bytes
@@ -742,7 +853,14 @@ export function createDiscordPlugin(
     }
     await deliverWithPersistenceFallback(safeEvent, {
       append: async () => {
-        const stored = await store.append(safeEvent, dispatcher.sinkIds, options)
+        // 受付時の配送義務。journal に record があるときはその requiredSinks に従い、現在の登録 sink で
+        // 義務を増やさない（Paseo-only で受け付けた通知が、後から有効化した Discord へ送られない）
+        const fallbackAtAppend = pendingFallbackNotifications.get(safeEvent.id)
+        const stored = await store.append(
+          safeEvent,
+          fallbackAtAppend === undefined ? dispatcher.sinkIds : [...fallbackAtAppend.requiredSinks],
+          options,
+        )
         rememberStoredReport(stored)
         const fallback = pendingFallbackNotifications.get(safeEvent.id)
         if (fallback !== undefined) await restoreFallbackProgress(safeEvent.id, fallback)
@@ -792,11 +910,15 @@ export function createDiscordPlugin(
             fallback.inFlightSinks.delete(sinkId)
             if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
           },
+          // chunk の計画・完了を journal へ保存できないまま次の chunk を送ると、再起動後に送信済みの
+          // chunk を再送する。保存に失敗したら配送 attempt を失敗させ、後続 chunk の送信を止める
           onUnitPlan: async (sinkId, planHash) => {
             if (fallback.unitPlanHashes.get(sinkId) !== planHash) {
               fallback.unitPlanHashes.set(sinkId, planHash)
               fallback.completedUnitIndexes.set(sinkId, new Set())
-              await persistFallbackJournal(eventToDeliver.id, fallback.event.kind)
+              if (!(await persistFallbackJournal(eventToDeliver.id, fallback.event.kind))) {
+                throw new NotificationPersistenceError()
+              }
             }
             const completed = fallback.completedUnitIndexes.get(sinkId)
             let completedPrefix = 0
@@ -810,7 +932,9 @@ export function createDiscordPlugin(
             const completed = fallback.completedUnitIndexes.get(sinkId) ?? new Set<number>()
             completed.add(unitIndex)
             fallback.completedUnitIndexes.set(sinkId, completed)
-            await persistFallbackJournal(eventToDeliver.id, fallback.event.kind)
+            if (!(await persistFallbackJournal(eventToDeliver.id, fallback.event.kind))) {
+              throw new NotificationPersistenceError()
+            }
           },
         }
         try {
@@ -821,6 +945,7 @@ export function createDiscordPlugin(
             track,
             progressObserver,
             completedSinks,
+            sinkIds: fallback.requiredSinks,
           })
           rememberReportDelivery(eventToDeliver.id, result)
           if (track) {
@@ -850,6 +975,8 @@ export function createDiscordPlugin(
         }
       },
       onPersistenceFailure: async () => {
+        // journal を読めていない間は退避先がない。読めない journal を空の集合で上書きしない
+        if (!(await ensureFallbackJournalLoaded())) throw new NotificationPersistenceError()
         const existing = pendingFallbackNotifications.get(safeEvent.id)
         // この呼び出しで初めて fallback を登録した場合のみ記憶し、journal 保存失敗時に巻き戻せるようにする
         let addedFallback: PendingFallbackNotification | undefined
@@ -861,9 +988,9 @@ export function createDiscordPlugin(
           ) {
             throw new Error('notification_id_conflict')
           }
-          existing.retainForRetry ||= options.retainForRetry === true
-          for (const sinkId of dispatcher.sinkIds) existing.requiredSinks.add(sinkId)
-          seedFallbackWithCachedReport(existing, cachedReport)
+          existing.retainForRetry ||= retain
+          // requiredSinks は受付時に決めた義務。現在の登録 sink で追加しない
+          seedFallbackWithCachedReport(existing, knownReport)
         } else {
           const bytes = fallbackEventBytes(safeEvent)
           if (
@@ -872,17 +999,19 @@ export function createDiscordPlugin(
           ) {
             const fallback: PendingFallbackNotification = {
               event: safeEvent,
-              retainForRetry: options.retainForRetry === true,
+              retainForRetry: retain,
               requiredSinks: new Set(dispatcher.sinkIds),
               delivered: new Set(),
               queued: new Set(),
               unitPlanHashes: new Map(),
               completedUnitIndexes: new Map(),
+              attempts: 0,
+              retryAtMs: 0,
               inFlightSinks: new Set(),
               inProgress: false,
               bytes,
             }
-            seedFallbackWithCachedReport(fallback, cachedReport)
+            seedFallbackWithCachedReport(fallback, knownReport)
             pendingFallbackNotifications.set(safeEvent.id, fallback)
             pendingFallbackNotificationBytes += bytes
             addedFallback = fallback
@@ -913,6 +1042,7 @@ export function createDiscordPlugin(
         }
       },
       markFallbackDeliveries: (result) => markFallbackDeliveries(safeEvent.id, result),
+      isStopped: () => processCtx.stopSignal.aborted,
     })
   }
 
@@ -933,6 +1063,13 @@ export function createDiscordPlugin(
 
     if (fallback !== undefined) {
       if (clearInProgress) fallback.inProgress = fallback.inFlightSinks.size > 0
+      // 失敗した sink があれば最初の失敗から backoff を置き、1 秒ごとの worker が即座に再試行しない
+      if (result.failed.length > 0) {
+        scheduleFallbackRetry(fallback)
+      } else {
+        fallback.attempts = 0
+        fallback.retryAtMs = 0
+      }
       await persistFallbackJournal(eventId, fallback.event.kind)
     }
   }
@@ -963,8 +1100,15 @@ export function createDiscordPlugin(
       fallback.retainForRetry = false
       await persistFallbackJournal(eventId, fallback.event.kind)
     }
-    await notificationStore?.releaseForRetry(eventId)
     cachedReportNotifications.delete(eventId)
+    // history の pin と redaction の下限は別々に解除する。片方が失敗しても他方は解除し、
+    // 残った分は保持期間（どちらも 180 日）で回収される
+    const outcomes = await Promise.allSettled([
+      notificationStore?.releaseForRetry(eventId),
+      reportFloorStore?.release(eventId),
+    ])
+    const failed = outcomes.find((outcome) => outcome.status === 'rejected')
+    if (failed?.status === 'rejected') throw failed.reason
   }
 
   async function deliverProgress(text: string, eventId: string) {
@@ -977,19 +1121,27 @@ export function createDiscordPlugin(
     })
   }
 
+  // loop の通知は main 会話へ注入済みの内容の写し。履歴または fallback journal へ永続受付できた時点で
+  // loop 側の配送は完了とし、sink 別の未配送は outbox・fallback の再試行へ委ねる。永続受付できなかった
+  // 失敗だけを呼び出し側へ返し、loop が通知を送信済みにせず再試行できるようにする
   async function deliverLoopNotice(
     text: string,
     eventId: string,
     sourceItemIds?: readonly string[],
   ) {
-    await deliverNotification({
-      id: eventId,
-      kind: 'loop',
-      createdAtMs: nowMs(),
-      title: null,
-      body: text,
-      ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
-    })
+    try {
+      await deliverNotification({
+        id: eventId,
+        kind: 'loop',
+        createdAtMs: nowMs(),
+        title: null,
+        body: text,
+        ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
+      })
+    } catch (error) {
+      if (!isNotificationDeliveryIncomplete(error)) throw error
+      logSafe({ type: 'loop_notice_delivery_deferred', notificationId: eventId })
+    }
   }
 
   async function prepare(ctx: ProcessContext): Promise<PreparedProcess> {
@@ -1047,6 +1199,9 @@ export function createDiscordPlugin(
     })
     notificationFallbackJournal = (options.notificationFallbackJournalFactory ??
       createNotificationFallbackJournal)(dataDir)
+    reportFloorStore = (options.reportFloorStoreFactory ?? createReportFloorStore)(dataDir, {
+      nowMs: ctx.nowMs,
+    })
     await ensureFallbackJournalLoaded()
     const dataHash = dataDirHash(await fs.promises.realpath(dataDir))
     unit = discordUnitName(dataHash)
@@ -1216,6 +1371,8 @@ export function createDiscordPlugin(
             notificationDispatcher !== undefined &&
             (await ensureFallbackJournalLoaded())
           ) {
+            // 保存に失敗した journal は、成功するまで毎周回再保存する（record は破棄しない）
+            if (notificationFallbackJournalDirty) await persistFallbackJournal()
             const fallbackEntries = [...pendingFallbackNotifications.entries()]
             const previousCursorIndex = fallbackEntries.findIndex(
               ([eventId]) => eventId === fallbackRetryCursor,
@@ -1230,6 +1387,8 @@ export function createDiscordPlugin(
             ]
             for (const [eventId, fallback] of rotatedEntries
               .filter(([, candidate]) => {
+                // 失敗後の backoff が明けるまで再試行しない
+                if ((candidate.retryAtMs ?? 0) > nowMs()) return false
                 // 1sinkのattemptがhangしても他sinkのretryを止めない。required sinks全体が
                 // in-flightの時のみskipする
                 if (candidate.inFlightSinks.size === 0) return !candidate.inProgress
@@ -1244,26 +1403,38 @@ export function createDiscordPlugin(
               // 更新する。path1 observer の帰属は dispatcher の sink 単位排他で担保されるため、
               // coordination 用の generation は持たない
               try {
-                const sinkIds = notificationDispatcher.sinkIds
-                await reconcileFallbackSinks(eventId, fallback, new Set(sinkIds))
-                if (
-                  sinkIds.length > 0 &&
-                  fallback.inFlightSinks.size === 0 &&
-                  sinkIds.every((sinkId) => fallback.delivered.has(sinkId) || fallback.queued.has(sinkId))
-                ) {
+                const registered = new Set(notificationDispatcher.sinkIds)
+                const isComplete = (sinkId: string) => fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)
+                // 義務は受付時に決まっている。登録されている sink のうち義務を負うものだけを配送し、
+                // 登録されていない（縮退・設定削除中の）sink の義務は保持して期限まで待つ
+                const activeSinks = [...fallback.requiredSinks].filter((sinkId) => registered.has(sinkId))
+                if (fallback.inFlightSinks.size === 0 && activeSinks.every(isComplete)) {
                   fallback.inProgress = false
                   // 成功済み配送をhistory rowに反映してからjournalを破棄する。先に破棄すると
                   // 通常outboxが配送済み通知をpendingとみなし、二重配送する
                   await restoreFallbackProgress(eventId, fallback)
-                  await forgetFallbackNotification(eventId, fallback)
+                  await expireDormantFallbackSinks(eventId, fallback, registered)
+                  if ([...fallback.requiredSinks].every(isComplete)) {
+                    await forgetFallbackNotification(eventId, fallback)
+                  }
                   continue
                 }
+                // history へ書く前に、保存済みの行を現在の秘密設定と整合させる。行がすでにあり
+                // 本文の伏せ字が異なると append が ID 衝突になり、この通知が永久に回収されない
                 const redactedFallbackEvent = redactStoredEvent(fallback.event)
-                const stored = await notificationStore.append(
-                  redactedFallbackEvent,
-                  sinkIds,
-                  { retainForRetry: fallback.retainForRetry },
-                )
+                const reconciledRow = await notificationStore.reconcileStoredEvent(redactedFallbackEvent)
+                if (ctx.stopSignal.aborted) {
+                  fallback.inProgress = fallback.inFlightSinks.size > 0
+                  return
+                }
+                const historyEvent =
+                  reconciledRow === undefined
+                    ? redactedFallbackEvent
+                    : { ...redactedFallbackEvent, title: reconciledRow.title, body: reconciledRow.body }
+                await adoptFallbackEvent(eventId, fallback, historyEvent)
+                const stored = await notificationStore.append(historyEvent, [...fallback.requiredSinks], {
+                  retainForRetry: fallback.retainForRetry,
+                })
                 if (ctx.stopSignal.aborted) {
                   fallback.inProgress = fallback.inFlightSinks.size > 0
                   return
@@ -1276,7 +1447,7 @@ export function createDiscordPlugin(
                 try {
                   await markFallbackDeliveries(
                     eventId,
-                    await notificationDispatcher.deliver(stored),
+                    await notificationDispatcher.deliver(stored, { sinkIds: fallback.requiredSinks }),
                   )
                 } catch (error) {
                   const partial = error as Partial<NotificationDeliveryResult>
@@ -1287,18 +1458,16 @@ export function createDiscordPlugin(
                   })
                   throw error
                 }
-                const hasPendingRequiredSink = [...fallback.requiredSinks].some(
-                  (sinkId) => !fallback.delivered.has(sinkId) && !fallback.queued.has(sinkId),
-                )
-                if (hasPendingRequiredSink) {
+                if (![...fallback.requiredSinks].every(isComplete)) {
                   fallback.inProgress = fallback.inFlightSinks.size > 0
                   await persistFallbackJournal(eventId, fallback.event.kind)
                 } else {
                   await forgetFallbackNotification(eventId, fallback)
                 }
               } catch {
-                // 保存・配送障害は次回の bounded retry で再試行する。本文と例外内容は記録しない
+                // 保存・配送障害は backoff を置いて次回の bounded retry で再試行する。本文と例外内容は記録しない
                 fallback.inProgress = fallback.inFlightSinks.size > 0
+                scheduleFallbackRetry(fallback)
               }
             }
             if (ctx.stopSignal.aborted) return
@@ -1316,6 +1485,8 @@ export function createDiscordPlugin(
                       : await notificationStore.reconcileStoredEvent(redacted)
                   toDeliver = reconciled ?? redacted
                 }
+                // 再 redaction の I/O 中に停止した場合、新しい配送 attempt を始めない
+                if (ctx.stopSignal.aborted) return undefined
                 return await notificationDispatcher?.deliver(toDeliver)
               }),
             )
@@ -1386,13 +1557,16 @@ export function createDiscordPlugin(
           }
           const history = await notificationStore.history(cursor, limit)
           // 保存済み本文は登録時の redaction 設定で伏せられている。秘密の設定が増えたあとでも
-          // Paseo への公開境界では現在の redactor で伏せ直して漏らさない
+          // Paseo への公開境界では現在の redactor で伏せ直して漏らさない。伏せ字は元の値より長く
+          // なり得るので、伏せ直した後も title・body の上限（provider が検証する値）に収める。
+          // 上限を超えたまま渡すと provider が page 全体を無効とし、cursor が進まなくなる
           return {
             ...history,
             events: history.events.map((event) => ({
               ...event,
-              title: event.title === null ? null : redactor.redact(event.title),
-              body: redactor.redact(event.body),
+              title:
+                event.title === null ? null : truncateNotificationTitle(redactor.redact(event.title)),
+              body: truncateNotificationBody(redactor.redact(event.body)),
             })),
           }
         },
@@ -1565,10 +1739,16 @@ export function createDiscordPlugin(
               }
             }
             if (frontendBridge !== undefined) {
-              try {
-                await frontendBridge.close()
-              } catch (error) {
-                logError('paseo_only_frontend_bridge_close_failed', error)
+              // Paseo-only は Gateway を持たないので、Gateway close 用の budget を Bridge close に充てる
+              const bridgeClosed = await waitWithBudget(frontendBridge.close(), waits.gatewayMs)
+              if (bridgeClosed.outcome === 'timeout') {
+                logSafe({
+                  type: 'paseo_only_shutdown_timeout',
+                  step: 'frontend_bridge_close',
+                  budgetMs: waits.gatewayMs,
+                })
+              } else if (bridgeClosed.outcome === 'failed') {
+                logError('paseo_only_frontend_bridge_close_failed', bridgeClosed.error)
               }
             }
           },
@@ -2245,7 +2425,8 @@ export function createDiscordPlugin(
     }
 
     async function waitInDegradedMode(reason: 'gateway_creation' | 'gateway_connect') {
-      const bridgeReady = frontendBridge !== undefined
+      // 停止中は loop を起動させない（Gateway 生成・接続中に停止した場合も ready にしない）
+      const bridgeReady = frontendBridge !== undefined && !ctx.stopSignal.aborted
       resolveTransportReady(bridgeReady)
 
       if (!bridgeReady) return ctx.stopSignal.aborted
@@ -2281,7 +2462,8 @@ export function createDiscordPlugin(
                 ? { ok: true, gateway }
                 : { ok: false, error: new Error('discord_gateway_stopped') },
             )
-            resolveTransportReady(gatewayConnected || paseoBridgeReady)
+            // 停止中に transport を ready にすると、app host が loop を起動して inject・tick を始めてしまう
+            resolveTransportReady(false)
           } else {
             logError('discord_connect_failed', error)
             settleGatewayReady({ ok: false, error: new Error('discord_gateway_unavailable') })
@@ -2317,18 +2499,28 @@ export function createDiscordPlugin(
       const shutdownStartedAtMs = nowMs()
       shuttingDown = true
 
-      await settleNotificationRetryTask()
-
+      // 外部からの入口（CLI control と Bridge）は、retry task の完了待ちより前に閉じ始める。
+      // Discord の会話受付は loop 停止の後に止める（loop の inject を最後の tick まで通すため）
       cliControl?.stop()
 
-      if (frontendBridge !== undefined) {
-        try {
-          await frontendBridge.close()
-          logSafe({ type: 'frontend_bridge_stopped' })
-        } catch (error) {
-          logSafe({ type: 'frontend_bridge_close_failed', code: frontendBridgeErrorCode(error) })
-        }
-      }
+      // Bridge の受付停止は close() の呼び出しで始まる。socket の片付けが終わるまでの待機は gateway close と
+      // 並行して同じ budget（gatewayMs）に収め、宣言済みの shutdown 全体の上限を延ばさない
+      const bridgeClosing =
+        frontendBridge === undefined
+          ? undefined
+          : (async () => {
+              try {
+                await frontendBridge.close()
+                logSafe({ type: 'frontend_bridge_stopped' })
+              } catch (error) {
+                logSafe({
+                  type: 'frontend_bridge_close_failed',
+                  code: frontendBridgeErrorCode(error),
+                })
+              }
+            })()
+
+      await settleNotificationRetryTask()
 
       // shutdown 順（loop stop → settle → viewer quiesce → session close）は app/host.ts が所有する。
       // gateway を閉じる前に loop を止める（送信先の gateway が無くなった後の deliver を避ける）。
@@ -2413,7 +2605,8 @@ export function createDiscordPlugin(
           }
         }
 
-        if (gateway !== null) {
+        const closeGateway = async () => {
+          if (gateway === null) return
           const gatewayWaited = await waitWithBudget(gateway.close(), waits.gatewayMs)
 
           if (gatewayWaited.outcome === 'timeout') {
@@ -2426,6 +2619,20 @@ export function createDiscordPlugin(
             logError('discord_gateway_close_failed', gatewayWaited.error)
           }
         }
+        const settleBridgeClose = async () => {
+          if (bridgeClosing === undefined) return
+          const bridgeWaited = await waitWithBudget(bridgeClosing, waits.gatewayMs)
+
+          if (bridgeWaited.outcome === 'timeout') {
+            logSafe({
+              type: 'discord_shutdown_timeout',
+              step: 'frontend_bridge_close',
+              budgetMs: waits.gatewayMs,
+            })
+          }
+        }
+
+        await Promise.all([closeGateway(), settleBridgeClose()])
       }
 
       const shutdownOutcome = await appHost.shutdown({

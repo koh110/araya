@@ -32,6 +32,10 @@ const NOTIFICATION_KINDS = new Set<NotificationKind>(['task-report', 'task-abort
 const PROGRESS_RETENTION_MS = 24 * 60 * 60 * 1000
 const MAX_RETAINED_PROGRESS = 500
 const NOTIFICATION_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
+// releaseReport が失敗しても pin が残り続けないよう、保存からこの期間を過ぎた retainForRetry は
+// 通常の保持規則へ戻す。履歴の保持期間（90 日）を越えて durable reporter が再試行する場合に備え、
+// その 2 倍を上限にする
+export const RETAINED_REPORT_PIN_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000
 const MAX_RETAINED_NOTIFICATIONS = 1_000
 const MAX_HISTORY_PAGE_SIZE = 100
 const NOTIFICATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
@@ -236,6 +240,11 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     return current
   }
 
+  // 期限内の pin だけを保持対象にする
+  function isPinned(event: StoredNotification) {
+    return event.retainForRetry === true && nowMs() - event.storedAtMs <= RETAINED_REPORT_PIN_MAX_AGE_MS
+  }
+
   function prune(state: NotificationState) {
     const progress = state.events.filter((event) => event.kind === 'progress')
     const pendingProgress = progress.filter((event) => {
@@ -250,25 +259,17 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     })
     retained = retained.filter((event) => {
       const hasPendingDelivery = Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-      return (
-        event.retainForRetry === true || nowMs() - event.storedAtMs <= NOTIFICATION_RETENTION_MS || hasPendingDelivery
-      )
+      return isPinned(event) || nowMs() - event.storedAtMs <= NOTIFICATION_RETENTION_MS || hasPendingDelivery
     })
     const pending = retained.filter((event) => {
       return Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
     })
     const pinned = retained.filter((event) => {
-      return (
-        event.retainForRetry === true &&
-        !Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-      )
+      return isPinned(event) && !Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
     })
     const completed = retained
       .filter((event) => {
-        return (
-          event.retainForRetry !== true &&
-          !Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-        )
+        return !isPinned(event) && !Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
       })
       .slice(-MAX_RETAINED_NOTIFICATIONS)
     retained = [...pending, ...pinned, ...completed].sort((left, right) => left.sequence - right.sequence)
@@ -366,16 +367,8 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
             existing.retainForRetry = true
             changed = true
           }
-          for (const sinkId of sinkIds) {
-            if (existing.deliveries[sinkId] !== undefined) continue
-            existing.deliveries[sinkId] = {
-              status: 'pending',
-              attempts: 0,
-              retryAtMs: event.createdAtMs,
-              completedUnits: 0,
-            }
-            changed = true
-          }
+          // 配送義務（sink）は行を作った受付時に決まる。再試行時の登録 sink で追加しない
+          // （後から有効化した sink へ、過去に受け付けた通知を新たに配送しないため）
           if (changed) {
             try {
               await save(state)

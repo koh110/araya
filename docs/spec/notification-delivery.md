@@ -10,7 +10,7 @@ dispatcherは登録済みadapterすべてへ並行配送し、結果をsinkご�
 
 ## Adapter
 
-- **Discord**: 既存Gatewayへ送信する即時adapter。Discord nonce上限・chunkingはadapter内でevent IDから決定する。
+- **Discord**: 既存Gatewayへ送信する即時adapter。Discord nonce上限・chunkingはadapter内でevent IDから決定する。durable task report・task abortのevent IDは`sha256(taskId:kind)`の16進32桁（`araya-report-<32桁>`）で、taskIdはchannel/userのstable IDだけで作る（表示名・会話IDを混ぜない）。Discord nonceは、更新をまたいで同じ報告が再送されても重複抑止が効くよう、durable reportについては旧版と同じ`araya-report-<digest先頭8桁>`（chunk suffix付き）を使う。
 - **Paseo**: Araya main Bridgeが管理する永続notification historyへenqueueするadapter。Paseo Providerが既存Unix socketからcursor付きでpullし、`araya-main` plugin timeline itemとして投影する。新しいconversation、Harness、schedulerは作らない。
 - 新しい宛先は `NotificationSink` を追加してdispatcherへ登録する。発生元は宛先名やDiscord APIを知らない。
 

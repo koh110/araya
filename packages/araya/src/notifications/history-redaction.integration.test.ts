@@ -73,6 +73,9 @@ test('Paseo notification history re-redacts stored bodies after a new secret is 
       discord: {
         paseoOnly: true,
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
+        notificationRetryBackoffMs: 50,
         createGateway: async () => {
           throw new Error('Paseo-only mode must not create a Discord gateway')
         },

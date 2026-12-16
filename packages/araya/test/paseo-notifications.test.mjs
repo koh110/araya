@@ -100,6 +100,8 @@ test('Paseo Provider replays notification events as timeline items and persists 
                 oldestCursor: 1,
                 droppedThrough: 0,
                 reset: false,
+                conversationId: 741,
+                instanceId: 'c'.repeat(64),
               }
             : { items: [], cursor: null, hasMore: false }
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
@@ -204,6 +206,8 @@ test('Paseo Provider omits a notification already represented by its source tran
                   oldestCursor: 1,
                   droppedThrough: 0,
                   reset: false,
+                  conversationId: 741,
+                  instanceId: 'c'.repeat(64),
                 }
               : { items: [], cursor: null, hasMore: false }
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
@@ -297,6 +301,314 @@ test('Paseo Provider omits a notification already represented by its source tran
   }
 })
 
+test('Paseo Provider does not import notification history from a different Araya main instance', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-identity-'))
+  const socketPath = path.join(directory, 'bridge.sock')
+  const requests = []
+  const server = createServer((socket) => {
+    let buffer = ''
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8')
+      const newline = buffer.indexOf('\n')
+      if (newline < 0) return
+      const request = JSON.parse(buffer.slice(0, newline))
+      requests.push(request)
+      const result =
+        request.op === 'conversation.attach'
+          ? {
+              sessionId: 'araya:main',
+              conversationId: 741,
+              instanceId: 'c'.repeat(64),
+              cwd: '/tmp',
+              progress: null,
+            }
+          : request.op === 'notifications.history'
+            ? {
+                events: [
+                  {
+                    sequence: 1,
+                    id: 'foreign-report',
+                    kind: 'task-report',
+                    createdAtMs: 10,
+                    title: null,
+                    body: '別の Araya main の通知',
+                  },
+                ],
+                nextCursor: 1,
+                oldestCursor: 1,
+                droppedThrough: 0,
+                reset: false,
+                // 自動再接続で別の instance へ繋がった状態
+                conversationId: 741,
+                instanceId: 'd'.repeat(64),
+              }
+            : { items: [], cursor: null, hasMore: false }
+      socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
+    })
+  })
+  await new Promise((resolve) => server.listen(socketPath, resolve))
+  const connection = await createProvider().connect({
+    versions: [1],
+    capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
+  })
+  const stream = eventCollector(connection)
+
+  try {
+    await connection.send({
+      type: 'session.open',
+      requestId: 'open-identity-session',
+      sessionId: 'paseo-identity-session',
+      config: {
+        cwd: '/tmp',
+        env: {},
+        mcpServers: {},
+        settings: {},
+        providerOptions: { socketPath },
+        persist: true,
+      },
+      history: 'skip',
+    })
+    await stream.waitFor((event) => event.type === 'session.ready')
+    for (
+      let attempt = 0;
+      attempt < 200 && !requests.some((request) => request.op === 'notifications.history');
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    assert.ok(requests.some((request) => request.op === 'notifications.history'))
+    assert.equal(
+      stream.events.some((event) => event.type === 'timeline.item' && event.item.kind === 'notification'),
+      false,
+      '別の instance の通知を旧 session へ取り込まない',
+    )
+    assert.equal(
+      stream.events.some(
+        (event) =>
+          event.type === 'session.persistence' && event.persistence.data?.notificationCursor === 1,
+      ),
+      false,
+      '別の instance の cursor を保存しない',
+    )
+  } finally {
+    await connection.close()
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('Paseo Provider projects a source transcript item with the redacted notification body', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-projection-'))
+  const socketPath = path.join(directory, 'bridge.sock')
+  const sourceItemId = '17:2'
+  const server = createServer((socket) => {
+    let buffer = ''
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8')
+      const newline = buffer.indexOf('\n')
+      if (newline < 0) return
+      const request = JSON.parse(buffer.slice(0, newline))
+      const result =
+        request.op === 'conversation.attach'
+          ? {
+              sessionId: 'araya:main',
+              conversationId: 741,
+              instanceId: 'c'.repeat(64),
+              cwd: '/tmp',
+              progress: null,
+            }
+          : request.op === 'conversation.history'
+            ? {
+                items: [
+                  {
+                    id: sourceItemId,
+                    entryId: 17,
+                    role: 'assistant',
+                    // transcript 側の表現。通知の本文（共通の伏せ字処理後）とは一致が保証されない
+                    text: 'transcript 側の表現 secret-value',
+                  },
+                ],
+                cursor: sourceItemId,
+                hasMore: false,
+              }
+            : request.op === 'notifications.history'
+              ? {
+                  events: [
+                    {
+                      sequence: 1,
+                      id: 'report-projection',
+                      kind: 'task-report',
+                      createdAtMs: 10,
+                      title: 'task report',
+                      body: '通知の本文 [REDACTED]',
+                      sourceItemIds: [sourceItemId],
+                    },
+                  ],
+                  nextCursor: 1,
+                  oldestCursor: 1,
+                  droppedThrough: 0,
+                  reset: false,
+                  conversationId: 741,
+                  instanceId: 'c'.repeat(64),
+                }
+              : { items: [], cursor: null, hasMore: false }
+      socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
+    })
+  })
+  await new Promise((resolve) => server.listen(socketPath, resolve))
+  const connection = await createProvider().connect({
+    versions: [1],
+    capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
+  })
+  const stream = eventCollector(connection)
+
+  try {
+    await connection.send({
+      type: 'session.open',
+      requestId: 'open-projection-session',
+      sessionId: 'paseo-projection-session',
+      config: {
+        cwd: '/tmp',
+        env: {},
+        mcpServers: {},
+        settings: {},
+        providerOptions: { socketPath },
+        persist: true,
+      },
+      history: 'skip',
+    })
+    await stream.waitFor((event) => event.type === 'session.ready')
+    const projected = await stream.waitFor(
+      (event) => event.type === 'timeline.item' && event.item.id === sourceItemId,
+    )
+
+    // 投影される item の本文は、全 transport が共通に受け取る伏せ字処理後の通知本文
+    assert.equal(projected.item.type, 'assistant_message')
+    assert.equal(projected.item.text, '通知の本文 [REDACTED]')
+    assert.equal(
+      stream.events.some(
+        (event) => event.type === 'timeline.item' && event.item.id === 'notification:report-projection',
+      ),
+      false,
+    )
+  } finally {
+    await connection.close()
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('Paseo Provider emits nothing from a session closed during the supplementary transcript fetch', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-closed-'))
+  const socketPath = path.join(directory, 'bridge.sock')
+  const sourceItemId = '17:2'
+  let releaseTranscript = () => {}
+  const transcriptReleased = new Promise((resolve) => {
+    releaseTranscript = resolve
+  })
+  let transcriptRequested = () => {}
+  const transcriptRequestSeen = new Promise((resolve) => {
+    transcriptRequested = resolve
+  })
+  const server = createServer((socket) => {
+    let buffer = ''
+    // 閉じた session の要求は provider 側から中断される。保留した応答を書くときの EPIPE は無視する
+    socket.on('error', () => {})
+    socket.on('data', async (chunk) => {
+      buffer += chunk.toString('utf8')
+      const newline = buffer.indexOf('\n')
+      if (newline < 0) return
+      const request = JSON.parse(buffer.slice(0, newline))
+      if (request.op === 'conversation.history') {
+        transcriptRequested()
+        // 補助 transcript の応答を、session を閉じるまで保留する
+        await transcriptReleased
+      }
+      const result =
+        request.op === 'conversation.attach'
+          ? {
+              sessionId: 'araya:main',
+              conversationId: 741,
+              instanceId: 'c'.repeat(64),
+              cwd: '/tmp',
+              progress: null,
+            }
+          : request.op === 'conversation.history'
+            ? {
+                items: [{ id: sourceItemId, entryId: 17, role: 'assistant', text: 'task completed' }],
+                cursor: sourceItemId,
+                hasMore: false,
+              }
+            : request.op === 'notifications.history'
+              ? {
+                  events: [
+                    {
+                      sequence: 1,
+                      id: 'report-closed',
+                      kind: 'task-report',
+                      createdAtMs: 10,
+                      title: null,
+                      body: 'task completed',
+                      sourceItemIds: [sourceItemId],
+                    },
+                  ],
+                  nextCursor: 1,
+                  oldestCursor: 1,
+                  droppedThrough: 0,
+                  reset: false,
+                  conversationId: 741,
+                  instanceId: 'c'.repeat(64),
+                }
+              : { items: [], cursor: null, hasMore: false }
+      if (!socket.destroyed) {
+        socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
+      }
+    })
+  })
+  await new Promise((resolve) => server.listen(socketPath, resolve))
+  const connection = await createProvider().connect({
+    versions: [1],
+    capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
+  })
+  const stream = eventCollector(connection)
+
+  try {
+    await connection.send({
+      type: 'session.open',
+      requestId: 'open-closed-session',
+      sessionId: 'paseo-closed-session',
+      config: {
+        cwd: '/tmp',
+        env: {},
+        mcpServers: {},
+        settings: {},
+        providerOptions: { socketPath },
+        persist: true,
+      },
+      history: 'skip',
+    })
+    await stream.waitFor((event) => event.type === 'session.ready')
+    await transcriptRequestSeen
+    const eventsBeforeClose = stream.events.length
+    await connection.send({ type: 'session.close', requestId: 'close-closed-session', sessionId: 'paseo-closed-session' })
+    await stream.waitFor((event) => event.type === 'session.closed')
+    releaseTranscript()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+
+    const afterClose = stream.events
+      .slice(eventsBeforeClose)
+      .filter((event) => event.type === 'timeline.item' || event.type === 'session.persistence')
+    assert.deepEqual(afterClose, [], '閉じた session から通知・transcript・persistence を出さない')
+  } finally {
+    releaseTranscript()
+    await connection.close()
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('Paseo Provider catches up after reconnect and signals a retention gap', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-reconnect-'))
   const socketPath = path.join(directory, 'bridge.sock')
@@ -341,6 +653,8 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
                 oldestCursor: historyEvents[0]?.sequence ?? cursor,
                 droppedThrough,
                 reset: cursor < droppedThrough,
+                conversationId: 741,
+                instanceId: 'c'.repeat(64),
               }
             : { items: [], cursor: null, hasMore: false }
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)

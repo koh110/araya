@@ -677,12 +677,15 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   ) {
     try {
       await reply(content, eventId, sourceItemIds)
-    } catch {
+    } catch (error) {
+      // 永続受付できなかった通知は viewer へ届かない。main の完了だけを成功にすると再試行元が無くなる
+      // ので、呼び出し側（loop）へ失敗として返して再試行させる。log の失敗で元の error を隠さない
       try {
         deps.log({ type: 'loop_notification_delivery_failed', eventId })
       } catch {
-        return
+        // log の失敗は無視する
       }
+      throw error
     }
   }
 
@@ -1070,12 +1073,10 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
           // notice と answer は別の共通 event ID で返す。transportごとのchunk分割はfan-out adapterに任せる。
           if (injection.purpose !== 'notice') {
-            await replyLoopNotification(
-              reply,
-              deps.redactor.redact(injection.notice),
-              noticeId,
-              noticeSourceItemId === undefined ? undefined : [noticeSourceItemId],
-            )
+            // dispatch・patrol の notice は受付を知らせる短い案内で、main へ渡した入力 prompt（user item）とは
+            // 別の内容。user item を source にすると Paseo が案内の代わりに長い prompt を表示してしまうので、
+            // source は付けない。source を付けるのは、通知本文が transcript item と同じ内容の場合（answer）だけ
+            await replyLoopNotification(reply, deps.redactor.redact(injection.notice), noticeId)
           }
           await replyLoopNotification(
             reply,

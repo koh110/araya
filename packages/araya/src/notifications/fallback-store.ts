@@ -12,6 +12,9 @@ export type NotificationFallbackRecord = {
   queued: string[]
   unitPlanHashes: Record<string, string>
   completedUnitIndexes: Record<string, number[]>
+  // 失敗した再試行の回数と、次に試みてよい時刻。省略時は未失敗（旧 journal と互換）
+  attempts?: number
+  retryAtMs?: number
 }
 
 const NOTIFICATION_KINDS = new Set<NotificationKind>(['task-report', 'task-abort', 'progress', 'loop'])
@@ -58,6 +61,8 @@ function isFallbackRecord(value: unknown): value is NotificationFallbackRecord {
     typeof event.body !== 'string' ||
     Buffer.byteLength(event.body, 'utf8') > MAX_NOTIFICATION_BODY_BYTES ||
     typeof value.retainForRetry !== 'boolean' ||
+    (value.attempts !== undefined && (!Number.isSafeInteger(value.attempts) || (value.attempts as number) < 0)) ||
+    (value.retryAtMs !== undefined && (!Number.isSafeInteger(value.retryAtMs) || (value.retryAtMs as number) < 0)) ||
     !Array.isArray(requiredSinks) ||
     !requiredSinks.every((sinkId) => typeof sinkId === 'string' && SINK_ID_PATTERN.test(sinkId)) ||
     new Set(requiredSinks).size !== requiredSinks.length ||

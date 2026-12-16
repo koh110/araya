@@ -1949,7 +1949,20 @@ export function createFrontendBridge(deps: {
             )
             return
           }
-          respondIfConnected(socket, successResponse(request.id, history))
+          // 取り込み側が接続先を確認できるよう、cursor の基準になる conversation と instance の identity を添える
+          // （自動再接続で別の Araya main へ繋がっても、その通知を旧 session へ取り込まない）
+          const conversationId = deps.session.describe().conversationId
+          if (conversationId === null || instanceId === undefined) {
+            respondIfConnected(
+              socket,
+              errorResponse(request.id, 'notifications_history_unavailable'),
+            )
+            return
+          }
+          respondIfConnected(
+            socket,
+            successResponse(request.id, { ...history, conversationId, instanceId }),
+          )
         } catch {
           respondIfConnected(socket, errorResponse(request.id, 'notifications_history_unavailable'))
         }

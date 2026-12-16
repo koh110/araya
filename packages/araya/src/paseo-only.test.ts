@@ -54,6 +54,8 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
       discord: {
         paseoOnly: true,
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
         frontendBridgeFactory: (dependencies) => {
           const bridge = createFrontendBridge(dependencies)
           return {
@@ -180,6 +182,8 @@ test('Paseo Bridge remains available when Discord configuration or state is inva
         stopSignal: controller.signal,
         discord: {
           verifyUnit: false,
+          // 起動通知の REST は外部の Discord へ送らない
+          fetch: async () => new Response(null, { status: 200 }),
           pollMs: 10,
           createGateway: async () => {
             gatewayCreated = true
@@ -321,6 +325,8 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
       stopSignal: controller.signal,
       discord: {
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
         pollMs: 10,
         frontendBridgeStartTimeoutMs: 40,
         frontendBridgeFactory: () => ({
@@ -408,6 +414,8 @@ test('stopping during a stalled Paseo-only Bridge start exits cleanly', async ()
       discord: {
         paseoOnly: true,
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
         frontendBridgeStartTimeoutMs: 5_000,
         frontendBridgeFactory: () => ({
           socketPath: frontendBridgeSocketPath(dataDir),
@@ -474,6 +482,8 @@ test('Discord gateway failure before READY keeps Bridge submissions on the exist
       stopSignal: controller.signal,
       discord: {
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
         pollMs: 10,
         createGateway: async () => ({
           async connect() {
@@ -622,6 +632,8 @@ test('non-settling Discord gateway startup keeps the Bridge available and shutdo
         stopSignal: controller.signal,
         discord: {
           verifyUnit: false,
+          // 起動通知の REST は外部の Discord へ送らない
+          fetch: async () => new Response(null, { status: 200 }),
           pollMs: 10,
           shutdownWaits: {
             gatewayMs: 30,
@@ -718,6 +730,8 @@ test('stopping during a non-settling Discord gateway creation without a Bridge e
       stopSignal: controller.signal,
       discord: {
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
         createGateway: async () => {
           gatewayCreationStarted()
           return await new Promise(() => {})
@@ -797,6 +811,8 @@ test('Paseo-only shutdown bounds the wait for a stuck notification retry worker'
       discord: {
         paseoOnly: true,
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
         pollMs: 10,
         shutdownWaits: {
           loopMs: 20,
@@ -870,6 +886,8 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
       discord: {
         paseoOnly: true,
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
         notificationStoreFactory: (storeDataDir, options) => {
           const store = createNotificationStore(storeDataDir, options)
           return {

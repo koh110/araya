@@ -62,6 +62,9 @@ test('a changed redaction setting reuses the pinned durable report without an ID
       log: (entry) => entries.push(entry),
       discord: {
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
+        notificationRetryBackoffMs: 50,
         createGateway: async (_config, handlers) => ({
           async connect() {
             await handlers.onReady('998877665544332211')
@@ -161,6 +164,9 @@ test('removing a redaction setting keeps a pinned report redacted in store and d
       log: (entry) => entries.push(entry),
       discord: {
         verifyUnit: false,
+        // 起動通知の REST は外部の Discord へ送らない
+        fetch: async () => new Response(null, { status: 200 }),
+        notificationRetryBackoffMs: 50,
         createGateway: async (_config, handlers) => ({
           async connect() {
             await handlers.onReady('998877665544332211')

@@ -1175,10 +1175,10 @@ test('progress monitor: git 実行の bare 40 / 64 字 16 進 object id は noti
     // 送出成功の log 仕様（type / operation / kind / hasDetail）は変えない
     assert.deepEqual(
       fixture.logs.filter((entry) => {
-        return entry['type'] === 'discord_progress_delivered'
+        return entry['type'] === 'progress_delivered'
       }),
       commands.map(() => {
-        return { type: 'discord_progress_delivered', operation: 'bash', kind: 'main', hasDetail: true }
+        return { type: 'progress_delivered', operation: 'bash', kind: 'main', hasDetail: true }
       }),
     )
     // log に command 本文・object id を残さない

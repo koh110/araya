@@ -636,9 +636,9 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
     replies,
     [
       {
+        // 受付の案内は入力 prompt（user item）と別の内容なので、transcript item を source にしない
         content: 'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
         nonce: 'loop-inject:abc:1:notice',
-        sourceItemIds: ['17:1'],
       },
       {
         content: redactedLoopAnswer,
@@ -652,7 +652,7 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
   assert.notEqual(replies[0]?.nonce, replies[1]?.nonce)
 })
 
-test('discord chat: viewer notice 配送失敗で main dispatch と answer 配送を失敗扱いにしない', async () => {
+test('discord chat: viewer 通知を永続受付できなかった dispatch は失敗として返し、配送詳細を log へ出さない', async () => {
   const calls: { content: string; eventId: string }[] = []
   const logs: Record<string, unknown>[] = []
   const handler = createDiscordChatHandler({
@@ -667,26 +667,29 @@ test('discord chat: viewer notice 配送失敗で main dispatch と answer 配�
     log: (entry) => logs.push(entry),
   })
 
-  const answer = await handler.inject(
-    {
-      content: 'dispatch content',
-      notice: 'dispatch accepted',
-      requestId: 'loop-inject:failure:1',
-    },
-    async (content, eventId) => {
-      calls.push({ content, eventId })
-      if (eventId.endsWith(':notice')) {
-        throw new Error('sensitive viewer delivery details: answer-secret')
-      }
-    },
+  // 受付できなかった通知を握りつぶすと、loop が dispatch を完了扱いにして再試行元を失う。
+  // main の回答は durable なので、同じ requestId の再試行は記録済みの回答から通知だけをやり直せる
+  await assert.rejects(
+    handler.inject(
+      {
+        content: 'dispatch content',
+        notice: 'dispatch accepted',
+        requestId: 'loop-inject:failure:1',
+      },
+      async (content, eventId) => {
+        calls.push({ content, eventId })
+        if (eventId.endsWith(':notice')) {
+          throw new Error('sensitive viewer delivery details: answer-secret')
+        }
+      },
+    ),
+    /sensitive viewer delivery details/u,
   )
 
-  assert.deepEqual(answer, { answer: 'answer-secret' })
   assert.deepEqual(
     calls.map(({ eventId }) => eventId),
-    ['loop-inject:failure:1:notice', 'loop-inject:failure:1:answer'],
+    ['loop-inject:failure:1:notice'],
   )
-  assert.equal(calls[1]?.content, '[REDACTED]')
   assert.deepEqual(
     logs.filter((entry) => entry.type === 'loop_notification_delivery_failed'),
     [{ type: 'loop_notification_delivery_failed', eventId: 'loop-inject:failure:1:notice' }],

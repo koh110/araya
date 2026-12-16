@@ -174,6 +174,9 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               injectionError = error
             }
 
+            // publishNotice は永続受付できたときだけ成功する（sink 別の未配送は outbox が再試行する）。
+            // 受付できなかった notice を握りつぶすと、digest などが送信済みになり再発行されない
+            let publishFailure: { error: unknown } | undefined
             try {
               await deps.publishNotice(
                 text,
@@ -182,10 +185,13 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
                   ? undefined
                   : [injection.noticeSourceItemId],
               )
-            } catch {
+            } catch (error) {
+              publishFailure = { error }
               deps.log({ type: 'loop_notice_publish_failed', code: 'notification_delivery_failed' })
             }
             if (injectionFailed) throw injectionError
+            // 同じ requestId の再試行は、main 会話に記録済みの回答を返すだけで新しい turn を始めない
+            if (publishFailure !== undefined) throw publishFailure.error
 
             // answer は判断本文（notice）の後に配送する
             if (deferredAnswer !== undefined) {

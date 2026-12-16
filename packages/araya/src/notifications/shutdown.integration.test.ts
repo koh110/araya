@@ -26,6 +26,7 @@ test('notification retry worker shutdown stays within budget while tracker stora
       discord: {
         paseoOnly: true,
         verifyUnit: false,
+        notificationRetryBackoffMs: 50,
         pollMs: 10,
         shutdownWaits: {
           loopMs: 20,
@@ -125,6 +126,7 @@ test('notification retry worker does not resume fallback delivery after shutdown
       discord: {
         paseoOnly: true,
         verifyUnit: false,
+        notificationRetryBackoffMs: 50,
         pollMs: 10,
         shutdownWaits: {
           loopMs: 20,

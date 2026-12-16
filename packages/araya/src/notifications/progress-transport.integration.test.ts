@@ -58,6 +58,7 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
       log: () => {},
       discord: {
         verifyUnit: false,
+        notificationRetryBackoffMs: 50,
         fetch: async () => new Response(null, { status: 200 }),
         createGateway: async (_config, handlers) => ({
           async connect() {

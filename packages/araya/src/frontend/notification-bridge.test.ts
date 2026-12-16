@@ -5,6 +5,8 @@ import path from 'node:path'
 import { createConnection } from 'node:net'
 import { test } from 'vite-plus/test'
 
+import { createHash } from 'node:crypto'
+
 import { createFrontendBridge, frontendBridgeSocketPath } from './bridge.ts'
 
 function requestFrame(socketPath: string, frame: string) {
@@ -85,6 +87,11 @@ test('frontend bridge notifications.history returns the durable cursor page', as
           oldestCursor: 1,
           droppedThrough: 0,
           reset: false,
+          // cursor の基準になる接続先の identity（取り込み側が別の Araya main を取り込まないための照合用）
+          conversationId: 741,
+          instanceId: createHash('sha256')
+            .update(await fs.realpath(dataDir), 'utf8')
+            .digest('hex'),
         },
       },
     )

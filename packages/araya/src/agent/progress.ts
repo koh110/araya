@@ -678,7 +678,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
 
         // 送出成功を実測できるようにする（本文・command・path は log に残さない）
         safeLog(input.log, {
-          type: 'discord_progress_delivered',
+          type: 'progress_delivered',
           operation: notice.operation,
           kind: state.kind,
           hasDetail: notice.hasDetail,
@@ -686,7 +686,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       })
       .catch(() => {
         safeLog(input.log, {
-          type: 'discord_progress_delivery_failed',
+          type: 'progress_delivery_failed',
           operation: notice.operation,
         })
       })

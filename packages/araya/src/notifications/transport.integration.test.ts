@@ -100,6 +100,7 @@ test('loop notice reaches the real Discord and Paseo adapters with the same even
       log: () => {},
       discord: {
         verifyUnit: false,
+        notificationRetryBackoffMs: 50,
         loopPollMs: 20,
         notificationStoreFactory: (storeDataDir, options) => {
           const store = createNotificationStore(storeDataDir, options)
@@ -275,6 +276,7 @@ test('notification fallback progress survives repeated delivery and restart befo
       log: () => {},
       discord: {
         verifyUnit: false,
+        notificationRetryBackoffMs: 50,
         shutdownWaits: { notificationRetryMs: 100 },
         notificationStoreFactory: (storeDataDir, options) => {
           const store = createNotificationStore(storeDataDir, options)
@@ -412,6 +414,7 @@ test('retryable report reuses cached event identity and completed sinks after a 
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       notificationStoreFactory: (storeDataDir, options) => {
         const store = createNotificationStore(storeDataDir, options)
         return {
@@ -526,6 +529,7 @@ test('a late fallback sink success is journaled before the next retry can start'
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       shutdownWaits: { notificationRetryMs: 2_000 },
       notificationStoreFactory: (storeDataDir, options) => {
         const store = createNotificationStore(storeDataDir, options)
@@ -649,6 +653,7 @@ test('reissuing a report while its attempt is hung keeps the delayed success in 
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       shutdownWaits: { notificationRetryMs: 2_000 },
       notificationStoreFactory: (storeDataDir, options) => {
         const store = createNotificationStore(storeDataDir, options)
@@ -790,6 +795,7 @@ test('a transient fallback journal read failure is retried before outbox deliver
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       notificationFallbackJournalFactory: (directory) => {
         const actual = createNotificationFallbackJournal(directory)
         return {
@@ -890,6 +896,7 @@ test('completed fallback progress is restored into the history row before the jo
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       shutdownWaits: { notificationRetryMs: 100 },
       fetch: async () => new Response(null, { status: 200 }),
       createGateway: async (_config, handlers) => ({
@@ -982,6 +989,7 @@ test('a hung Discord attempt does not block Paseo fallback retry', async () => {
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       shutdownWaits: { notificationRetryMs: 100 },
       notificationStoreFactory: (storeDataDir, options) => {
         const actual = createNotificationStore(storeDataDir, options)
@@ -1099,6 +1107,7 @@ test('notification delivery stops when both history and fallback persistence fai
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       notificationStoreFactory: (storeDataDir, options) => {
         const store = createNotificationStore(storeDataDir, options)
         return {
@@ -1196,6 +1205,7 @@ test('corrupt notification history is preserved and new sink deliveries use the 
     log: () => {},
     discord: {
       verifyUnit: false,
+      notificationRetryBackoffMs: 50,
       fetch: async () => new Response(null, { status: 200 }),
       createGateway: async (_config, handlers) => ({
         async connect() {
