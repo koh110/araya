@@ -679,8 +679,18 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
             return !excludedEventIds?.has(event.id) && delivery?.status === 'pending' && delivery.retryAtMs <= now
           })
           .slice(0, limit)
-          .map(({ sequence, id, kind, createdAtMs, title, body }) => {
-            return { sequence, id, kind, createdAtMs, title, body }
+          .map(({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) => {
+            // sourceItemIds は transcript dedup key であり retry 後に同一イベントとして復元するために必須。
+            // 未定義のときだけ key を省き、内部状態（storedAtMs/deliveries/retainForRetry）は流さない
+            return {
+              sequence,
+              id,
+              kind,
+              createdAtMs,
+              title,
+              body,
+              ...(sourceItemIds === undefined ? {} : { sourceItemIds: [...sourceItemIds] }),
+            }
           })
       })
     },
