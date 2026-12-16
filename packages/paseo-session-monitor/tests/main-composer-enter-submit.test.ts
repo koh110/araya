@@ -10,21 +10,38 @@ const normalized = composer.replace(/\s+/g, " ");
 
 // React Native renderer は未導入のため、Enter 送信の配線を source で確認する。
 describe("Araya Main へのメッセージ送信", () => {
-  it("Enter で送信し、Shift+Enter と IME 変換確定は改行のまま残す", () => {
+  it("web では Enter で送信し、Shift+Enter と IME 変換確定は改行のまま残す", () => {
     assert.notEqual(composerStart, -1, "MainMessageComposer exists");
     assert.ok(composerEnd > composerStart, "MainConversationView follows MainMessageComposer");
     // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を submit とみなす。
     // IME 変換確定（isComposing / keyCode 229）と Shift+Enter は内部で除外されるため、
     // この配線でも日本語入力の改行は壊れない。
     assert.ok(
+      normalized.includes('const supportsEnterToSubmit = Platform.OS === "web";'),
+      "Enter-to-submit is gated to web, where a physical keyboard's Shift modifier is available",
+    );
+    assert.ok(
+      normalized.includes("multiline blurOnSubmit={supportsEnterToSubmit}"),
+      "blurOnSubmit only enables Enter-as-submit when supportsEnterToSubmit is true",
+    );
+    assert.ok(
       normalized.includes(
-        "multiline blurOnSubmit onSubmitEditing={disabled ? undefined : () => void handleSubmit(submitContent)()}",
+        "onSubmitEditing={ supportsEnterToSubmit && !disabled ? () => void handleSubmit(submitContent)() : undefined }",
       ),
-      "Enter submits through the blurOnSubmit-gated submit path and stays unwired while disabled",
+      "Enter submits through the blurOnSubmit-gated submit path and stays unwired while disabled or off web",
     );
     // 日本語 IME 対策: 入力欄は uncontrolled のまま onChangeText だけへ同期する。
     assert.ok(normalized.includes("defaultValue={field.value}"), "input stays uncontrolled for IME safety");
     assert.ok(normalized.includes("onChangeText={field.onChange}"), "form state syncs only through onChangeText");
+  });
+
+  it("iOS/Android はソフトウェアキーボードの Return が常に改行で、送信は専用ボタンのみ", () => {
+    // Discord のモバイルアプリと同様、オンスクリーンキーボードには Shift 修飾が無く、
+    // Enter を改行として残す手段がないため、ネイティブモバイルでは Enter 送信自体を無効化する。
+    assert.ok(
+      normalized.includes('Platform.OS === "web"'),
+      "enter-to-submit excludes native iOS/Android where on-screen keyboards have no Shift modifier",
+    );
   });
 
   it("送信ボタンと Enter が同じ送信処理を共有する", () => {

@@ -2158,6 +2158,10 @@ function MainMessageComposer({
   const [error, setError] = useState<string | null>(null);
   const [inputKey, setInputKey] = useState(0);
   const pendingRequest = useRef<{ content: string; requestId: string } | null>(null);
+  // iOS/Android はソフトウェアキーボードに Shift 修飾が無く、Enter を改行に残せないため、
+  // Enter 送信（blurOnSubmit）は物理キーボード前提の web だけで有効にする。
+  // モバイルは Discord 同様、Return が常に改行で、送信は専用ボタンのみとする。
+  const supportsEnterToSubmit = Platform.OS === "web";
   const submitContent = async ({ content }: { content: string }) => {
     if (content.trim() === "") return;
     setError(null);
@@ -2184,15 +2188,17 @@ function MainMessageComposer({
         render={({ field }) => (
           // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
           // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
-          // Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
+          // web での Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
           <PaseoTextInput
             key={inputKey}
             accessibilityLabel="Araya Main へのメッセージ"
             defaultValue={field.value}
             onChangeText={field.onChange}
             multiline
-            blurOnSubmit
-            onSubmitEditing={disabled ? undefined : () => void handleSubmit(submitContent)()}
+            blurOnSubmit={supportsEnterToSubmit}
+            onSubmitEditing={
+              supportsEnterToSubmit && !disabled ? () => void handleSubmit(submitContent)() : undefined
+            }
             editable={!disabled}
             placeholder="Araya Main にメッセージを送信…"
             style={{
