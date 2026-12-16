@@ -3,9 +3,9 @@
 Paseo のサイドバーに **Araya** として表示されるプラグイン。Main conversation、セッション、loop、判断待ちの Araya 固有ビューをひとつの画面にまとめる。
 
 - **表示内容**
-  - Main: 既存 Araya main conversation の履歴を過去へページングして表示し、同じ会話へメッセージを送信できる。新しいPaseo agentや別conversationは作らず、Bridge identityが切り替わった場合は送信を拒否
+  - Main: 既存 Araya main conversation の履歴を過去へページングして表示し、同じ会話へメッセージを送信できる。新しいPaseo agentや別conversationは作らず、Bridge identityが切り替わった場合は送信を拒否。system・圧縮・リセットの entry は常に読む必要がないため、既定では見出しと時刻だけの1行に畳み、タップで開く（user / assistant / tool-result は従来どおり全文を表示）
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
-  - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)
+  - セッション詳細: 選択した session の直近 entry (user / assistant / tool-result) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)。system・圧縮・リセットの entry は Main と同じく既定で1行に畳み、タップで開く
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
   - 判断待ち: Loop proposal・期限到来 goal review・agent decision を source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない
 - **loop 詳細・編集・削除**
