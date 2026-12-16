@@ -23,6 +23,7 @@ export type AppHostTransport = {
     text: string,
     eventId: string,
     kind: 'task-report' | 'task-abort',
+    sourceItemIds?: readonly string[],
   ) => Promise<void>
   releaseReport?: (eventId: string) => Promise<void>
   deliverProgress: (text: string, eventId: string) => Promise<void>
