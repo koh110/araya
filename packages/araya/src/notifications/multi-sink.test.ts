@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
+import { removeTempFixture } from '../../test/support/temp-fixture-removal.ts'
 import {
   createNotificationDispatcher,
   deliverWithPersistenceFallback,
@@ -11,6 +12,17 @@ import {
   type NotificationDeliveryResult,
 } from './delivery.ts'
 import { createNotificationStore } from './store.ts'
+
+// 実 store を使う timeout テストの待ち時間。10ms のような短い値は CPU 負荷下で tracker 操作そのものが
+// timeout し、検証したい挙動ではなく I/O の揺らぎで失敗するため、負荷でも超えない余裕を持たせる
+const STORE_BACKED_SINK_TIMEOUT_MS = 250
+
+// timeout で待たれなかった markFailed などが store の直列キューに残り得る。
+// 直列化された読み取りを 1 回挟んでキューが空になってから fixture を消し、削除中の書込みによる ENOTEMPTY を避ける
+async function removeStoreFixture(store: ReturnType<typeof createNotificationStore>, dataDir: string) {
+  await store.deliveryState('fixture-drain-barrier', 'discord').catch(() => undefined)
+  await removeTempFixture({ root: dataDir })
+}
 
 test('notification body truncation preserves UTF-8 and includes an explicit marker', () => {
   const body = truncateNotificationBody('あ'.repeat(30_000))
@@ -460,7 +472,7 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
     body: 'two chunks',
   }
   const dispatcher = createNotificationDispatcher({
-    sinkTimeoutMs: 10,
+    sinkTimeoutMs: STORE_BACKED_SINK_TIMEOUT_MS,
     tracker: store,
     nowMs: () => nowMs,
     sinks: [
@@ -512,7 +524,7 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
     assert.equal((await store.deliveryState(event.id, 'discord'))?.completedUnits, 2)
   } finally {
     releaseFirstChunk?.()
-    await fs.rm(dataDir, { recursive: true, force: true })
+    await removeStoreFixture(store, dataDir)
   }
 })
 
@@ -521,7 +533,7 @@ test('notification dispatcher: hung attempts do not starve later pending events'
   let nowMs = 1_700_000_000_000
   const store = createNotificationStore(dataDir, { nowMs: () => nowMs })
   const dispatcher = createNotificationDispatcher({
-    sinkTimeoutMs: 10,
+    sinkTimeoutMs: STORE_BACKED_SINK_TIMEOUT_MS,
     tracker: store,
     nowMs: () => nowMs,
     sinks: [
@@ -559,6 +571,6 @@ test('notification dispatcher: hung attempts do not starve later pending events'
       Array.from({ length: 5 }, (_, offset) => `starve-event-${25 + offset}`),
     )
   } finally {
-    await fs.rm(dataDir, { recursive: true, force: true })
+    await removeStoreFixture(store, dataDir)
   }
 })
