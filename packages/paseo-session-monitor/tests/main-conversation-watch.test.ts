@@ -174,12 +174,7 @@ async function waitFor(
   }
 }
 
-function seedEntries(
-  db: DatabaseSync,
-  conversationId: number,
-  from: number,
-  to: number,
-): void {
+function seedEntries(db: DatabaseSync, conversationId: number, from: number, to: number): void {
   for (let id = from; id <= to; id++) {
     insertUserEntry(db, { id, conversationId, timestamp: id, text: `message-${id}` });
   }
@@ -360,7 +355,10 @@ test("watch は flush 中の changed 通知をまとめて一度だけ再 push �
 
     seedEntries(db2, identity.conversationId, 4, 4);
     bridge.emitChanged();
-    await waitFor(() => harness !== null && harness.events.length === 1, "1回目の push (gate 付き)");
+    await waitFor(
+      () => harness !== null && harness.events.length === 1,
+      "1回目の push (gate 付き)",
+    );
 
     // flush が gate で止まっている間に新たな changed と entry を送る
     bridge.emitChanged();
@@ -368,10 +366,7 @@ test("watch は flush 中の changed 通知をまとめて一度だけ再 push �
     bridge.emitChanged();
     releaseGate();
     // queued flush が一度だけ走って entry 5 を push する
-    await waitFor(
-      () => harness !== null && harness.events.length === 2,
-      "2回目の push (queue 後)",
-    );
+    await waitFor(() => harness !== null && harness.events.length === 2, "2回目の push (queue 後)");
     const second = harness.events[1] as unknown as WatchEvent;
     assert.deepEqual(
       second.entries.map((entry) => entry.entryId),
