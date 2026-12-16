@@ -40,7 +40,7 @@ describe("判断カードのGitHub参照リンク", () => {
 
   it("判断本文のMarkdown描画がhost SDKのMarkdown componentを使う", () => {
     assert.ok(
-      source.includes('import { Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui"'),
+      source.includes('import { Icon, Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui"'),
       "Markdown comes from the host-provided plugin UI module",
     );
   });
