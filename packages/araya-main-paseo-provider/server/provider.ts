@@ -50,7 +50,13 @@ type BridgeRequestBody =
       options: Record<string, string>
     }
   | { op: 'loop.history'; cursor: string | null; limit: number }
-  | { op: 'conversation.history'; cursor: string; limit: number }
+  | {
+      op: 'conversation.history'
+      cursor: string | null
+      limit: number
+      includeTools?: boolean
+      chunkLargeItems?: boolean
+    }
   | { op: 'conversation.submit'; requestId: string; content: string }
   | { op: 'conversation.wait'; requestId: string; waitMs: number }
 type BridgeResponse = {
@@ -365,6 +371,81 @@ function readBridgeResult(response: BridgeResponse) {
   }
 
   return response.result
+}
+
+// bridge の conversation.history を 1 ページ読む。cursor は null で最古ページ、文字列なら
+// その item の後。bridge が応答サイズ超過（bridge_response_too_large）を返したら limit を
+// 半減して再試行する。includeTools/chunkLargeItems は false 固定で、full message の
+// user/assistant text だけを返させる（tool 呼ば chunk 分割による断片化を避ける）。
+type BridgeHistoryPage = {
+  items: unknown[]
+  cursor: string | null
+  hasMore: boolean
+  cursorReset?: boolean
+}
+
+async function readHistory(
+  socketPath: string,
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<BridgeHistoryPage> {
+  let limit = HISTORY_REPLAY_ITEMS
+  for (;;) {
+    try {
+      const history = readBridgeResult(
+        await requestBridge(
+          socketPath,
+          {
+            op: 'conversation.history',
+            cursor,
+            limit,
+            includeTools: false,
+            chunkLargeItems: false,
+          },
+          signal,
+        ),
+      )
+      return {
+        items: Array.isArray(history.items) ? history.items : [],
+        cursor: typeof history.cursor === 'string' ? history.cursor : null,
+        hasMore: history.hasMore === true,
+        ...(history.cursorReset === true ? { cursorReset: true } : {}),
+      }
+    } catch (error) {
+      if (error instanceof BridgeError && error.code === 'bridge_response_too_large' && limit > 1) {
+        limit = Math.max(1, Math.floor(limit / 2))
+        continue
+      }
+      throw error
+    }
+  }
+}
+
+// main conversation の履歴を cursor=null から全ページ取得して時系列に集める。
+// hasMore=false で終了。cursor が進まない・seen 済み・hasMore が true でない場合は
+// history_cursor_invalid として打ち切る（無効な cursor による無限ループ防止）。
+// 返る cursor は最終ページまでの transcriptCursor（後段の watch 増分 sync の起点）。
+async function replayFullHistory(
+  socketPath: string,
+  signal?: AbortSignal,
+): Promise<{ items: unknown[]; cursor: string | null }> {
+  const items: unknown[] = []
+  const seenCursors = new Set<string>()
+  let cursor: string | null = null
+  let transcriptCursor: string | null = null
+  for (;;) {
+    const page = await readHistory(socketPath, cursor, signal)
+    items.push(...page.items)
+    if (typeof page.cursor === 'string') transcriptCursor = page.cursor
+    if (page.hasMore === false) break
+    const nextCursor = typeof page.cursor === 'string' ? page.cursor : null
+    if (page.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
+      throw new BridgeError('history_cursor_invalid')
+    }
+    seenCursors.add(nextCursor)
+    cursor = nextCursor
+  }
+  return { items, cursor: transcriptCursor }
 }
 
 // bridge の control 応答に載る構造化 card（追加 payload）。text 契約は不変で、card が
@@ -794,6 +875,28 @@ export function createProvider() {
         emit({ type: 'timeline.item', sessionId: session.sessionId, item })
       }
 
+      // history の raw item（{id, role, text}）を timeline item として流す。role は
+      // user/assistant のみ adopt し、user は recentUserMessages に clientMessageId が
+      // あれば付与する。dedup は emitTimelineItem（deliveredItemIds）に任せる。
+      function emitHistoryItems(session: ProviderSession, items: unknown[]) {
+        for (const item of items) {
+          if (!isRecord(item) || typeof item.id !== 'string' || typeof item.text !== 'string') {
+            continue
+          }
+          if (item.role !== 'user' && item.role !== 'assistant') {
+            continue
+          }
+          emitTimelineItem(session, {
+            type: item.role === 'user' ? 'user_message' : 'assistant_message',
+            id: item.id,
+            text: item.text,
+            ...(item.role === 'user' && session.recentUserMessages.has(item.id)
+              ? { clientMessageId: session.recentUserMessages.get(item.id) }
+              : {}),
+          })
+        }
+      }
+
       async function submitUntilAccepted(session: ProviderSession, turn: ProviderTurn) {
         const transientErrors = new Set([
           'bridge_timeout',
@@ -1144,15 +1247,9 @@ export function createProvider() {
             throw new BridgeError('session_persistence_mismatch')
           }
 
-          const history =
+          const replay =
             input.history === 'replay'
-              ? readBridgeResult(
-                  await requestBridge(
-                    socketPath,
-                    { op: 'conversation.history', cursor: 'latest', limit: HISTORY_REPLAY_ITEMS },
-                    controller.signal,
-                  ),
-                )
+              ? await replayFullHistory(socketPath, controller.signal)
               : null
           if (closed || controller.signal.aborted) {
             return
@@ -1164,7 +1261,7 @@ export function createProvider() {
             conversationId: attached.conversationId as number,
             instanceId: attached.instanceId,
             cwd: input.config.cwd,
-            cursor: history !== null && typeof history.cursor === 'string' ? history.cursor : null,
+            cursor: replay !== null ? replay.cursor : null,
             closed: false,
             controller: new AbortController(),
             turns: new Map(
@@ -1218,25 +1315,8 @@ export function createProvider() {
             },
           })
 
-          if (history !== null && Array.isArray(history.items)) {
-            for (const item of history.items) {
-              if (!isRecord(item) || typeof item.id !== 'string' || typeof item.text !== 'string') {
-                continue
-              }
-
-              if (item.role !== 'user' && item.role !== 'assistant') {
-                continue
-              }
-
-              emitTimelineItem(providerSession, {
-                type: item.role === 'user' ? 'user_message' : 'assistant_message',
-                id: item.id,
-                text: item.text,
-                ...(item.role === 'user' && providerSession.recentUserMessages.has(item.id)
-                  ? { clientMessageId: providerSession.recentUserMessages.get(item.id) }
-                  : {}),
-              })
-            }
+          if (replay !== null) {
+            emitHistoryItems(providerSession, replay.items)
           }
 
           emit({

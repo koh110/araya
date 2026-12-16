@@ -1279,7 +1279,7 @@ test('Paseo Provider fails closed when the import list cannot reach the Bridge',
   }
 })
 
-test('Paseo Provider requests the widened history window when it replays Araya main', async () => {
+test('Paseo Provider replays the Araya main history from the oldest item', async () => {
   const transcript = Array.from({ length: 10 }, (_unused, index) => {
     return {
       id: `${700 + index}:0`,
@@ -1306,7 +1306,9 @@ test('Paseo Provider requests the widened history window when it replays Araya m
     const historyRequest = bridge.requests.find((request) => request.op === 'conversation.history')
     assert.ok(historyRequest)
     assert.equal(historyRequest.limit, 10)
-    assert.equal(historyRequest.cursor, 'latest')
+    assert.equal(historyRequest.cursor, null)
+    assert.equal(historyRequest.includeTools, false)
+    assert.equal(historyRequest.chunkLargeItems, false)
 
     const replayed = stream.events.filter((event) => {
       return event.type === 'timeline.item'
@@ -1314,6 +1316,66 @@ test('Paseo Provider requests the widened history window when it replays Araya m
     assert.equal(replayed.length, 10)
     assert.equal(replayed[0].item.id, '700:0')
     assert.equal(replayed[9].item.id, '709:0')
+  } finally {
+    await connection.close()
+    await bridge.close()
+  }
+})
+
+test('Paseo Provider pages through the full Araya main history while replaying', async () => {
+  const pages = new Map([
+    [
+      'null',
+      {
+        items: [
+          { id: 'hist-a', role: 'user', text: 'oldest question' },
+          { id: 'hist-b', role: 'assistant', text: 'oldest answer' },
+        ],
+        cursor: 'cursor-1',
+        hasMore: true,
+      },
+    ],
+    [
+      'cursor-1',
+      {
+        items: [{ id: 'hist-c', role: 'user', text: 'middle question' }],
+        cursor: 'cursor-2',
+        hasMore: true,
+      },
+    ],
+    [
+      'cursor-2',
+      {
+        items: [{ id: 'hist-d', role: 'assistant', text: 'newest answer' }],
+        cursor: 'cursor-3',
+        hasMore: false,
+      },
+    ],
+  ])
+  const bridge = await createMockBridge((request) => {
+    if (request.op === 'conversation.attach')
+      return { sessionId: 'araya:main', conversationId: 741, instanceId: 'c'.repeat(64) }
+    if (request.op === 'conversation.history') {
+      const page = pages.get(String(request.cursor))
+      return page ?? { bridgeError: 'unexpected_history_cursor' }
+    }
+    return { bridgeError: 'unsupported_operation' }
+  })
+  const connection = await connectProvider()
+  const stream = collectEvents(connection)
+
+  try {
+    await connection.send(openSession(bridge.socketPath))
+    await stream.waitFor((event) => {
+      return event.type === 'session.ready' && event.requestId === 'open-request-1'
+    })
+
+    const historyRequests = bridge.requests.filter((request) => request.op === 'conversation.history')
+    assert.deepEqual(historyRequests.map((request) => request.cursor), [null, 'cursor-1', 'cursor-2'])
+    assert.equal(historyRequests[0].limit, 10)
+
+    const replayed = stream.events.filter((event) => event.type === 'timeline.item')
+    assert.deepEqual(replayed.map(({ item }) => item.id), ['hist-a', 'hist-b', 'hist-c', 'hist-d'])
   } finally {
     await connection.close()
     await bridge.close()
