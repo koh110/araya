@@ -597,6 +597,143 @@ test('a late fallback sink success is journaled before the next retry can start'
   }
 })
 
+test('reissuing a report while its attempt is hung keeps the delayed success in the journal', async () => {
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-overlap-retry-')),
+  )
+  const eventId = 'overlap-retry-report'
+  const reportText = 'overlap retry report'
+  const stopController = new AbortController()
+  let rejectReportHistory = true
+  let deliverReport: Parameters<typeof createDefaultArayaAgentSession>[0]['deliverReport'] | undefined
+  let resolveReportAttempt!: (outcome: unknown) => void
+  const reportAttempt = new Promise<unknown>((resolve) => {
+    resolveReportAttempt = resolve
+  })
+  let resolveSend!: () => void
+  const sendGate = new Promise<void>((resolve) => {
+    resolveSend = resolve
+  })
+  const reportNonces: string[] = []
+
+  await updateSettings(dataDir, { enabled: false, tickMinutes: 5, digestHourUtc: null })
+  const task = main({
+    dataDir,
+    env: {
+      ARAYA_DISCORD_BOT_TOKEN: 'synthetic-token',
+      ARAYA_DISCORD_APPLICATION_ID: '12345678901234567',
+      ARAYA_DISCORD_GUILD_ID: '22345678901234567',
+      ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
+      ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
+      HOME: dataDir,
+    },
+    stopSignal: stopController.signal,
+    createChatSession: async (sessionInput) => {
+      deliverReport = sessionInput.deliverReport
+      return {
+        describe: () => ({ conversationId: 3 }),
+        async submit() {
+          return 'overlap retry test'
+        },
+        async reset() {},
+        async close() {},
+        async loopDecide() {
+          return {
+            text: 'DECISION: wait\nREASON: overlap retry test',
+            conversationId: 42,
+            conversationReads: { calls: 0, entries: 0, chars: 0 },
+          }
+        },
+      }
+    },
+    log: () => {},
+    discord: {
+      verifyUnit: false,
+      shutdownWaits: { notificationRetryMs: 2_000 },
+      notificationStoreFactory: (storeDataDir, options) => {
+        const store = createNotificationStore(storeDataDir, options)
+        return {
+          ...store,
+          async append(event, sinkIds, appendOptions) {
+            if (event.id === eventId && rejectReportHistory) throw new NotificationPersistenceError()
+            return await store.append(event, sinkIds, appendOptions)
+          },
+        }
+      },
+      fetch: async () => new Response(null, { status: 200 }),
+      createGateway: async (_config, handlers) => ({
+        async connect() {
+          await handlers.onReady('998877665544332211')
+          if (deliverReport === undefined) {
+            resolveReportAttempt(new Error('report transport unavailable'))
+            return
+          }
+          try {
+            await deliverReport('overlap', reportText, eventId, 'task-report')
+            resolveReportAttempt(null)
+          } catch (error) {
+            resolveReportAttempt(error)
+          }
+        },
+        async sendText(_content, nonce) {
+          if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
+            reportNonces.push(nonce)
+            await sendGate
+          }
+        },
+        async registerCommands() {
+          return 0
+        },
+        async close() {},
+      }),
+    },
+  })
+
+  try {
+    assert.ok(await waitUntil(() => reportNonces.length > 0, 10_000), 'Discord send did not start')
+    const firstError = await reportAttempt
+    assert.ok(firstError instanceof Error)
+    assert.equal(firstError.message, 'notification_delivery_incomplete')
+
+    // durable reporter と同じく、hang した initial attempt 完了前に同じ event ID を再発行する。
+    // dispatcher の sink 単位排他により実送信は重複開始されず、未完了として reject するはず
+    if (deliverReport === undefined) throw new Error('report transport unavailable')
+    await assert.rejects(
+      deliverReport('overlap', reportText, eventId, 'task-report'),
+      /notification_delivery_incomplete/u,
+    )
+
+    // hang した initial attempt の遅延成功。retry cycle を挟んで settle しても
+    // journal に配送済み progress が残ること（generation で discard されない）
+    resolveSend()
+    let record:
+      | Awaited<ReturnType<ReturnType<typeof createNotificationFallbackJournal>['load']>>[number]
+      | undefined
+    const deadline = Date.now() + 2_000
+    while (Date.now() < deadline) {
+      record = (await createNotificationFallbackJournal(dataDir).load()).find((candidate) => {
+        return candidate.event.id === eventId
+      })
+      if (record?.delivered.includes('discord') === true) break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.ok(
+      record?.delivered.includes('discord') === true,
+      'the delayed success must be journaled even after an overlapping retry cycle',
+    )
+
+    // 遅延成功が journal に残れば、その後の再発行でも送信されない
+    rejectReportHistory = false
+    await deliverReport('overlap', reportText, eventId, 'task-report')
+    assert.deepEqual(reportNonces, [eventId], 'the journaled delivery must not be sent again')
+  } finally {
+    resolveSend()
+    stopController.abort('test cleanup')
+    await task
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('a transient fallback journal read failure is retried before outbox delivery resumes', async () => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-journal-reload-')))
   const event = {

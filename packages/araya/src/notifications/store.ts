@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { countRedactionMarkers } from '../infrastructure/redaction.ts'
 import { MAX_NOTIFICATION_BODY_BYTES, NotificationPersistenceError } from './delivery.ts'
 
 import type { NotificationEvent, NotificationKind, NotificationSinkDeliveryState } from './delivery.ts'
@@ -441,14 +442,20 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         if (existing.kind !== event.kind) throw new Error('notification_id_conflict')
 
         const sourceItemIds = event.sourceItemIds ?? existing.sourceItemIds
+        // 保存済み redaction をより弱い内容（秘密設定削除後の再 redaction 等）で上書きしない。
+        // 各 field で redaction マーカーが多い側を残す。通常の retry では両者同一で挙動は不変
+        const title =
+          countRedactionMarkers(existing.title) > countRedactionMarkers(event.title) ? existing.title : event.title
+        const body =
+          countRedactionMarkers(existing.body) > countRedactionMarkers(event.body) ? existing.body : event.body
         const changed =
-          existing.title !== event.title ||
-          existing.body !== event.body ||
+          existing.title !== title ||
+          existing.body !== body ||
           JSON.stringify(existing.sourceItemIds) !== JSON.stringify(sourceItemIds)
         if (!changed) return existing
 
-        existing.title = event.title
-        existing.body = event.body
+        existing.title = title
+        existing.body = body
         if (sourceItemIds === undefined) {
           delete existing.sourceItemIds
         } else {
@@ -489,14 +496,19 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         if (existing.kind !== event.kind) throw new Error('notification_id_conflict')
 
         const sourceItemIds = event.sourceItemIds ?? existing.sourceItemIds
+        // 保存済み redaction をより弱い内容で上書きしない（reconcilePinnedReport と同じ照合）
+        const title =
+          countRedactionMarkers(existing.title) > countRedactionMarkers(event.title) ? existing.title : event.title
+        const body =
+          countRedactionMarkers(existing.body) > countRedactionMarkers(event.body) ? existing.body : event.body
         const changed =
-          existing.title !== event.title ||
-          existing.body !== event.body ||
+          existing.title !== title ||
+          existing.body !== body ||
           JSON.stringify(existing.sourceItemIds) !== JSON.stringify(sourceItemIds)
         if (!changed) return existing
 
-        existing.title = event.title
-        existing.body = event.body
+        existing.title = title
+        existing.body = body
         if (sourceItemIds === undefined) {
           delete existing.sourceItemIds
         } else {

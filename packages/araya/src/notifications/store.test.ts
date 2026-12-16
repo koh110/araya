@@ -388,6 +388,50 @@ test('notification store: pins report identity across replay retention until tas
   assert.ok(released.sequence > first.sequence)
 })
 
+test('notification store: reconcilePinnedReport keeps a stored redaction when the incoming content is weaker', async () => {
+  const dataDir = await makeDataDir()
+  const nowMs = 1_700_000_000_000
+  const store = createNotificationStore(dataDir, { nowMs: () => nowMs })
+  const event = {
+    id: 'redaction-monotonic',
+    kind: 'task-report' as const,
+    createdAtMs: nowMs,
+    title: 'task[redaction] の報告',
+    body: 'task result contains [REDACTED]',
+  }
+  await store.append(event, ['discord'], { retainForRetry: true })
+
+  // 秘密設定削除後の再 redaction（plaintext 化）は保存済み redaction で上書きされない
+  const weaker = await store.reconcilePinnedReport({
+    ...event,
+    body: 'task result contains rotated-secret-value',
+  })
+  assert.ok(weaker)
+  assert.equal(weaker.body, 'task result contains [REDACTED]')
+  assert.equal(weaker.title, event.title)
+
+  // マーカー数が増える方向（秘密設定追加）は従来どおり上書きされる
+  const stronger = await store.reconcilePinnedReport({
+    ...event,
+    body: 'task result contains [REDACTED] and [REDACTED]',
+  })
+  assert.ok(stronger)
+  assert.equal(stronger.body, 'task result contains [REDACTED] and [REDACTED]')
+
+  // 同一内容の reconcile は no-change のまま
+  const same = await store.reconcilePinnedReport({ ...event, body: 'task result contains [REDACTED] and [REDACTED]' })
+  assert.ok(same)
+  assert.equal(same.sequence, stronger.sequence)
+
+  // reconcileStoredEvent も同じ照合を行う
+  const weakerStored = await store.reconcileStoredEvent({
+    ...event,
+    body: 'task result contains rotated-secret-value',
+  })
+  assert.ok(weakerStored)
+  assert.equal(weakerStored.body, 'task result contains [REDACTED] and [REDACTED]')
+})
+
 test('notification store: an event excluded from bounded history never reappears after progress expires', async () => {
   const dataDir = await makeDataDir()
   const nowMs = 1_700_000_000_000

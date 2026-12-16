@@ -11,7 +11,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
+import { collectSecretValues, countRedactionMarkers, createRedactor } from '../infrastructure/redaction.ts'
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
@@ -283,7 +283,6 @@ export function createDiscordPlugin(
     queued: Set<string>
     unitPlanHashes: Map<string, string>
     completedUnitIndexes: Map<string, Set<number>>
-    deliveryGeneration: number
     inFlightSinks: Set<string>
     inProgress: boolean
     bytes: number
@@ -397,7 +396,6 @@ export function createDiscordPlugin(
                 new Set(indexes),
               ]),
             ),
-            deliveryGeneration: 0,
             inFlightSinks: new Set(),
             inProgress: false,
             bytes,
@@ -647,6 +645,12 @@ export function createDiscordPlugin(
     }
   }
 
+  // 2つの event の title/body で redaction マーカーが多い側を残す。同数は受信側を優先（通常の
+  // retry では同一内容で挙動は不変）。秘密設定削除後の再 redaction による弱体化を防ぐ
+  function strongerRedactedField<T extends string | null>(retained: T, incoming: T): T {
+    return countRedactionMarkers(retained) > countRedactionMarkers(incoming) ? retained : incoming
+  }
+
   async function deliverNotification(
     event: NotificationEvent,
     options: { retainForRetry?: boolean } = {},
@@ -707,10 +711,20 @@ export function createDiscordPlugin(
             ...(pinnedReport.sourceItemIds === undefined ? {} : { sourceItemIds: pinnedReport.sourceItemIds }),
           }
         : existingFallback !== undefined
-          ? { ...redactedEvent, createdAtMs: existingFallback.event.createdAtMs }
+          ? {
+              ...redactedEvent,
+              title: strongerRedactedField(existingFallback.event.title, redactedEvent.title),
+              body: strongerRedactedField(existingFallback.event.body, redactedEvent.body),
+              createdAtMs: existingFallback.event.createdAtMs,
+            }
           : cachedReport === undefined
             ? redactedEvent
-            : { ...redactedEvent, createdAtMs: cachedReport.event.createdAtMs }
+            : {
+                ...redactedEvent,
+                title: strongerRedactedField(cachedReport.event.title, redactedEvent.title),
+                body: strongerRedactedField(cachedReport.event.body, redactedEvent.body),
+                createdAtMs: cachedReport.event.createdAtMs,
+              }
     if (existingFallback !== undefined && options.retainForRetry === true && existingFallback.retainForRetry) {
       const fallbackEvent = { ...safeEvent, createdAtMs: existingFallback.event.createdAtMs }
       const bytes =
@@ -757,17 +771,17 @@ export function createDiscordPlugin(
             throw error
           }
         }
-        const ownsGeneration = !fallback.inProgress
-        if (ownsGeneration) fallback.deliveryGeneration += 1
         fallback.inProgress = true
-        const generation = fallback.deliveryGeneration
+        // observer の帰属は event×sink 単位の排他で担保する。dispatcher は同一 (event, sink) の
+        // attempt を最大1つだけ走らせ、settlement callback は attempt の slot 解放前に必ず発火する
+        // ため、遅延 settle した callback も当該 sink の現行 attempt に帰属する。event 全体の
+        // generation で gate すると、retry が走った後に settle する正当な成功や unit 進捗が
+        // discard され、journal に配送済み progress が残らなくなる
         const progressObserver: NotificationDeliveryProgressObserver = {
           onAttemptStarted: (sinkId) => {
-            if (fallback.deliveryGeneration !== generation) return
             fallback.inFlightSinks.add(sinkId)
           },
           onAttemptSettled: async (sinkId, outcome) => {
-            if (fallback.deliveryGeneration !== generation) return
             fallback.inFlightSinks.delete(sinkId)
             if (outcome === 'delivered') fallback.delivered.add(sinkId)
             if (outcome === 'queued') fallback.queued.add(sinkId)
@@ -777,12 +791,10 @@ export function createDiscordPlugin(
           onAttemptTimedOut: (sinkId) => {
             // dispatcher側のtimeoutはattempt本体の終了を意味しない。当該sinkのin-flight追跡だけ
             // 解除し、他sinkのretryが恒久的に塞がれないようにする
-            if (fallback.deliveryGeneration !== generation) return
             fallback.inFlightSinks.delete(sinkId)
             if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
           },
           onUnitPlan: async (sinkId, planHash) => {
-            if (fallback.deliveryGeneration !== generation) return 0
             if (fallback.unitPlanHashes.get(sinkId) !== planHash) {
               fallback.unitPlanHashes.set(sinkId, planHash)
               fallback.completedUnitIndexes.set(sinkId, new Set())
@@ -794,11 +806,7 @@ export function createDiscordPlugin(
             return completedPrefix
           },
           onUnitDelivered: async (sinkId, planHash, unitIndex) => {
-            if (
-              fallback.deliveryGeneration !== generation ||
-              planHash === undefined ||
-              fallback.unitPlanHashes.get(sinkId) !== planHash
-            ) {
+            if (planHash === undefined || fallback.unitPlanHashes.get(sinkId) !== planHash) {
               return
             }
             const completed = fallback.completedUnitIndexes.get(sinkId) ?? new Set<number>()
@@ -819,9 +827,7 @@ export function createDiscordPlugin(
           rememberReportDelivery(eventToDeliver.id, result)
           if (track) {
             await markFallbackDeliveries(eventToDeliver.id, result, false)
-            if (ownsGeneration && fallback.deliveryGeneration === generation) {
-              fallback.inProgress = fallback.inFlightSinks.size > 0
-            }
+            fallback.inProgress = fallback.inFlightSinks.size > 0
           }
           return result
         } catch (error) {
@@ -840,9 +846,7 @@ export function createDiscordPlugin(
               },
               false,
             )
-            if (ownsGeneration && fallback.deliveryGeneration === generation) {
-              fallback.inProgress = fallback.inFlightSinks.size > 0
-            }
+            fallback.inProgress = fallback.inFlightSinks.size > 0
           }
           throw error
         }
@@ -877,7 +881,6 @@ export function createDiscordPlugin(
               queued: new Set(),
               unitPlanHashes: new Map(),
               completedUnitIndexes: new Map(),
-              deliveryGeneration: 0,
               inFlightSinks: new Set(),
               inProgress: false,
               bytes,
@@ -1233,9 +1236,9 @@ export function createDiscordPlugin(
               if (ctx.stopSignal.aborted) return
               fallbackRetryCursor = eventId
               fallback.inProgress = true
-              // retry worker は progressObserver を持たない。event 全体の generation を上げると
-              // path1 の in-flight attempt observer が stale 化し、hang 後に遅延成功しても
-              // その進捗と完了が discard されるため、ここでは generation を進めない
+              // retry worker は progressObserver を持たず、配送結果から直接 fallback progress を
+              // 更新する。path1 observer の帰属は dispatcher の sink 単位排他で担保されるため、
+              // coordination 用の generation は持たない
               try {
                 const sinkIds = notificationDispatcher.sinkIds
                 await reconcileFallbackSinks(eventId, fallback, new Set(sinkIds))
