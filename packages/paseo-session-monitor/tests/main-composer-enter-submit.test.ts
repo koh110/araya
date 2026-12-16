@@ -57,4 +57,14 @@ describe("Araya Main へのメッセージ送信", () => {
     assert.ok(composer.includes("mainChatRequestCounter"), "pending request identity is preserved");
     assert.ok(composer.includes("reset({ content: \"\" });"), "successful submit clears the form");
   });
+
+  it("送信ボタンは入力欄と同じ行のアイコン専用ボタンにする", () => {
+    // キーボード表示時の縦空間を確保するため、送信は独立行を設けず入力欄の右側にアイコンで置く。
+    assert.ok(
+      normalized.includes('flexDirection: "row", alignItems: "flex-end", gap: 8'),
+      "input and send button share one row",
+    );
+    assert.ok(normalized.includes('<Icon name="Send"'), "send control is a Lucide Send icon button");
+    assert.ok(!normalized.includes('"送信中…"'), "the text send button is gone");
+  });
 });

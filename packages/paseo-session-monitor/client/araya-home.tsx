@@ -1,6 +1,6 @@
 import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
 import {
   useInfiniteQuery,
   useMutation,
@@ -2182,57 +2182,61 @@ function MainMessageComposer({
   };
   return (
     <View style={{ gap: 8 }}>
-      <Controller
-        control={control}
-        name="content"
-        render={({ field }) => (
-          // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
-          // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
-          // web での Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
-          <PaseoTextInput
-            key={inputKey}
-            accessibilityLabel="Araya Main へのメッセージ"
-            defaultValue={field.value}
-            onChangeText={field.onChange}
-            multiline
-            blurOnSubmit={supportsEnterToSubmit}
-            onSubmitEditing={
-              supportsEnterToSubmit && !disabled ? () => void handleSubmit(submitContent)() : undefined
-            }
-            editable={!disabled}
-            placeholder="Araya Main にメッセージを送信…"
-            style={{
-              color: theme.colors.foreground,
-              backgroundColor: theme.colors.surface1,
-              borderColor: theme.colors.border,
-              borderWidth: 1,
-              borderRadius: 8,
-              minHeight: 72,
-              padding: 10,
-              textAlignVertical: "top",
-            }}
-          />
-        )}
-      />
       {error !== null ? <Text style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
-      <Pressable
-        accessibilityRole="button"
-        disabled={disabled}
-        onPress={() => void handleSubmit(submitContent)()}
-        style={{
-          alignSelf: "flex-end",
-          backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
-          borderRadius: 8,
-          paddingVertical: 9,
-          paddingHorizontal: 14,
-        }}
-      >
-        <Text
-          style={{ color: disabled ? theme.colors.foregroundMuted : theme.colors.accentForeground }}
+      {/* 送信ボタンを入力欄と同じ行に置いて、キーボード表示時の縦消費を抑える（Discord 同形）。 */}
+      <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
+        <Controller
+          control={control}
+          name="content"
+          render={({ field }) => (
+            // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
+            // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
+            // web での Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
+            <PaseoTextInput
+              key={inputKey}
+              accessibilityLabel="Araya Main へのメッセージ"
+              defaultValue={field.value}
+              onChangeText={field.onChange}
+              multiline
+              blurOnSubmit={supportsEnterToSubmit}
+              onSubmitEditing={
+                supportsEnterToSubmit && !disabled ? () => void handleSubmit(submitContent)() : undefined
+              }
+              editable={!disabled}
+              placeholder="Araya Main にメッセージを送信…"
+              style={{
+                flex: 1,
+                color: theme.colors.foreground,
+                backgroundColor: theme.colors.surface1,
+                borderColor: theme.colors.border,
+                borderWidth: 1,
+                borderRadius: 8,
+                minHeight: 72,
+                padding: 10,
+                textAlignVertical: "top",
+              }}
+            />
+          )}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="送信"
+          disabled={disabled}
+          onPress={() => void handleSubmit(submitContent)()}
+          style={{
+            backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
+            borderRadius: 17,
+            opacity: disabled ? 0.6 : 1,
+            padding: 8,
+          }}
         >
-          {disabled ? "送信中…" : "送信"}
-        </Text>
-      </Pressable>
+          <Icon
+            name="Send"
+            size={18}
+            color={disabled ? theme.colors.foregroundMuted : theme.colors.accentForeground}
+          />
+        </Pressable>
+      </View>
     </View>
   );
 }
