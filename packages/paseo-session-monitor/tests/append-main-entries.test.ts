@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
 
 interface Entry {
