@@ -23,12 +23,7 @@ const discordEnv = (dataDir: string, extra: Record<string, string> = {}) => ({
 })
 
 type ReportApi = {
-  deliverReport: (
-    name: string,
-    text: string,
-    id: string,
-    kind: 'task-report' | 'task-abort',
-  ) => Promise<void>
+  deliverReport: (name: string, text: string, id: string, kind: 'task-report' | 'task-abort') => Promise<void>
   releaseReport: (id: string) => Promise<void>
 }
 
@@ -101,10 +96,7 @@ async function runBot<T>(input: {
     await Promise.race([
       ready,
       new Promise<never>((_resolve, reject) =>
-        setTimeout(
-          () => reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`)),
-          5_000,
-        ),
+        setTimeout(() => reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`)), 5_000),
       ),
     ])
     assert.ok(api)
@@ -152,10 +144,7 @@ test('a retry in the same process after the secret was removed does not conflict
         discordMessages.push(content)
       },
       body: async (api) => {
-        await assert.rejects(
-          api.deliverReport('floor', reportText, eventId, 'task-report'),
-          /notification_delivery/u,
-        )
+        await assert.rejects(api.deliverReport('floor', reportText, eventId, 'task-report'), /notification_delivery/u)
         failDiscord = false
         // 失敗した sink の backoff（15 秒）が明けてから、同じ process で再試行する
         now += 60_000
@@ -165,10 +154,7 @@ test('a retry in the same process after the secret was removed does not conflict
 
     assert.equal(discordMessages.length, 1)
     assert.ok(discordMessages[0]?.includes('[REDACTED]'))
-    assert.ok(
-      !discordMessages[0]?.includes(SECRET),
-      'a removed secret must not be restored on retry',
-    )
+    assert.ok(!discordMessages[0]?.includes(SECRET), 'a removed secret must not be restored on retry')
     const event = (await createNotificationStore(dataDir).history(null, 100)).events.find(
       (candidate) => candidate.id === eventId,
     )
@@ -204,11 +190,7 @@ test('an unreadable history cannot weaken a published redaction through the fall
     assert.equal(floor?.body, 'task result contains [REDACTED]')
 
     // history が読めない状態で、秘密設定を削除して再試行する
-    await fs.writeFile(
-      path.join(dataDir, 'notifications', 'history.json'),
-      '{ invalid json',
-      'utf8',
-    )
+    await fs.writeFile(path.join(dataDir, 'notifications', 'history.json'), '{ invalid json', 'utf8')
     await runBot({
       dataDir,
       nowMs,
@@ -225,10 +207,7 @@ test('an unreadable history cannot weaken a published redaction through the fall
 
     assert.equal(discordMessages.length, 1)
     assert.ok(discordMessages[0]?.includes('[REDACTED]'))
-    assert.ok(
-      !discordMessages[0]?.includes(SECRET),
-      'the weaker re-redaction must not reach Discord',
-    )
+    assert.ok(!discordMessages[0]?.includes(SECRET), 'the weaker re-redaction must not reach Discord')
     const journal = await createNotificationFallbackJournal(dataDir).load()
     const record = journal.find((candidate) => candidate.event.id === eventId)
     assert.ok(record, 'the report must be kept in the fallback journal while history is unreadable')
@@ -246,11 +225,7 @@ test('an unreadable redaction floor stops report delivery instead of publishing 
 
   try {
     await fs.mkdir(path.join(dataDir, 'notifications'), { recursive: true })
-    await fs.writeFile(
-      path.join(dataDir, 'notifications', 'report-floors.json'),
-      '{ invalid json',
-      'utf8',
-    )
+    await fs.writeFile(path.join(dataDir, 'notifications', 'report-floors.json'), '{ invalid json', 'utf8')
     await runBot({
       dataDir,
       nowMs,

@@ -36,11 +36,7 @@ function sleepUnlessAborted(ms: number, signal: AbortSignal) {
 }
 
 // Discord Gateway を持たない Paseo-only の transport を prepare だけして、通知の port を返す
-async function preparePaseoOnly(input: {
-  dataDir: string
-  nowMs?: () => number
-  options?: DiscordPluginOptions
-}) {
+async function preparePaseoOnly(input: { dataDir: string; nowMs?: () => number; options?: DiscordPluginOptions }) {
   const controller = new AbortController()
   const ctx = {
     dataDir: input.dataDir,
@@ -57,7 +53,10 @@ async function preparePaseoOnly(input: {
   return { core: prepared.core, stop: () => controller.abort('test complete') }
 }
 
-function fakeBridge(dataDir: string, captured?: { deps?: Parameters<NonNullable<DiscordPluginOptions['frontendBridgeFactory']>>[0] }) {
+function fakeBridge(
+  dataDir: string,
+  captured?: { deps?: Parameters<NonNullable<DiscordPluginOptions['frontendBridgeFactory']>>[0] },
+) {
   return ((deps) => {
     if (captured !== undefined) captured.deps = deps
     return {
@@ -293,5 +292,9 @@ test('停止中の Gateway 待ちでは transport を ready にせず、loop を
   controller.abort('stop during gateway creation')
   assert.equal(await task, 0)
   await fs.rm(dataDir, { recursive: true, force: true })
-  assert.equal(readyResult, undefined, `停止中に loop が起動した: ${JSON.stringify(entries.map((entry) => entry.type))}`)
+  assert.equal(
+    readyResult,
+    undefined,
+    `停止中に loop が起動した: ${JSON.stringify(entries.map((entry) => entry.type))}`,
+  )
 })

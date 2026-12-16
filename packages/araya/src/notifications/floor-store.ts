@@ -24,12 +24,7 @@ type FloorState = {
   floors: Record<string, FloorEntry>
 }
 
-const NOTIFICATION_KINDS = new Set<NotificationKind>([
-  'task-report',
-  'task-abort',
-  'progress',
-  'loop',
-])
+const NOTIFICATION_KINDS = new Set<NotificationKind>(['task-report', 'task-abort', 'progress', 'loop'])
 const NOTIFICATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
 // releaseReport が失敗しても残り続けないよう、最後の更新からこの期間で回収する。
 // history の pin の上限（RETAINED_REPORT_PIN_MAX_AGE_MS）と同じ 180 日にそろえる
@@ -50,8 +45,7 @@ function isFloorEntry(value: unknown): value is FloorEntry {
     (value.createdAtMs as number) >= 0 &&
     Number.isSafeInteger(value.updatedAtMs) &&
     (value.updatedAtMs as number) >= 0 &&
-    (value.title === null ||
-      (typeof value.title === 'string' && Buffer.byteLength(value.title, 'utf8') <= 1024)) &&
+    (value.title === null || (typeof value.title === 'string' && Buffer.byteLength(value.title, 'utf8') <= 1024)) &&
     typeof value.body === 'string' &&
     Buffer.byteLength(value.body, 'utf8') <= MAX_NOTIFICATION_BODY_BYTES
   )
@@ -62,9 +56,7 @@ function validateState(value: unknown): value is FloorState {
   const entries = Object.entries(value.floors)
   return (
     entries.length <= MAX_FLOOR_RECORDS &&
-    entries.every(
-      ([eventId, entry]) => NOTIFICATION_ID_PATTERN.test(eventId) && isFloorEntry(entry),
-    )
+    entries.every(([eventId, entry]) => NOTIFICATION_ID_PATTERN.test(eventId) && isFloorEntry(entry))
   )
 }
 
@@ -182,8 +174,7 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
           body: existing === undefined ? floor.body : stronger(existing.body, floor.body),
           updatedAtMs: existing?.updatedAtMs ?? nowMs(),
         }
-        const changed =
-          existing === undefined || existing.title !== next.title || existing.body !== next.body
+        const changed = existing === undefined || existing.title !== next.title || existing.body !== next.body
         if (changed) next.updatedAtMs = nowMs()
         if (changed || expired) {
           state.floors[eventId] = next

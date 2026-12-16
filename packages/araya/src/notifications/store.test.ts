@@ -579,7 +579,10 @@ test('notification store: a progress failure after acceptance stays retryable an
   // progress の可視 history が expire しても、未配送の sink state は history とは独立して残る
   nowMs += 25 * 60 * 60 * 1000
   const pruned = await store.history(0, 100)
-  assert.equal(pruned.events.some((candidate) => candidate.id === event.id), false)
+  assert.equal(
+    pruned.events.some((candidate) => candidate.id === event.id),
+    false,
+  )
   const stillPending = (await store.pendingDeliveries('discord', 100))[0]
   assert.equal(stillPending?.id, event.id)
   assert.equal(stillPending?.kind, 'progress')

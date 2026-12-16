@@ -386,8 +386,7 @@ test('Paseo Provider does not import notification history from a different Araya
     )
     assert.equal(
       stream.events.some(
-        (event) =>
-          event.type === 'session.persistence' && event.persistence.data?.notificationCursor === 1,
+        (event) => event.type === 'session.persistence' && event.persistence.data?.notificationCursor === 1,
       ),
       false,
       '別の instance の cursor を保存しない',
@@ -480,9 +479,7 @@ test('Paseo Provider projects a source transcript item with the redacted notific
       history: 'skip',
     })
     await stream.waitFor((event) => event.type === 'session.ready')
-    const projected = await stream.waitFor(
-      (event) => event.type === 'timeline.item' && event.item.id === sourceItemId,
-    )
+    const projected = await stream.waitFor((event) => event.type === 'timeline.item' && event.item.id === sourceItemId)
 
     // 投影される item の本文は、全 transport が共通に受け取る伏せ字処理後の通知本文
     assert.equal(projected.item.type, 'assistant_message')
@@ -592,7 +589,11 @@ test('Paseo Provider emits nothing from a session closed during the supplementar
     await stream.waitFor((event) => event.type === 'session.ready')
     await transcriptRequestSeen
     const eventsBeforeClose = stream.events.length
-    await connection.send({ type: 'session.close', requestId: 'close-closed-session', sessionId: 'paseo-closed-session' })
+    await connection.send({
+      type: 'session.close',
+      requestId: 'close-closed-session',
+      sessionId: 'paseo-closed-session',
+    })
     await stream.waitFor((event) => event.type === 'session.closed')
     releaseTranscript()
     await new Promise((resolve) => setTimeout(resolve, 150))

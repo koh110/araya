@@ -602,9 +602,7 @@ test('a late fallback sink success is journaled before the next retry can start'
 })
 
 test('reissuing a report while its attempt is hung keeps the delayed success in the journal', async () => {
-  const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-overlap-retry-')),
-  )
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-overlap-retry-')))
   const eventId = 'overlap-retry-report'
   const reportText = 'overlap retry report'
   const stopController = new AbortController()
@@ -711,9 +709,7 @@ test('reissuing a report while its attempt is hung keeps the delayed success in 
     // hang した initial attempt の遅延成功。retry cycle を挟んで settle しても
     // journal に配送済み progress が残ること（generation で discard されない）
     resolveSend()
-    let record:
-      | Awaited<ReturnType<ReturnType<typeof createNotificationFallbackJournal>['load']>>[number]
-      | undefined
+    let record: Awaited<ReturnType<ReturnType<typeof createNotificationFallbackJournal>['load']>>[number] | undefined
     const deadline = Date.now() + 2_000
     while (Date.now() < deadline) {
       record = (await createNotificationFallbackJournal(dataDir).load()).find((candidate) => {
@@ -840,9 +836,7 @@ test('a transient fallback journal read failure is retried before outbox deliver
 })
 
 test('completed fallback progress is restored into the history row before the journal record is forgotten', async () => {
-  const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fallback-restore-')),
-  )
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fallback-restore-')))
   const event = {
     id: 'restore-before-forget',
     kind: 'task-report' as const,
@@ -944,9 +938,7 @@ test('completed fallback progress is restored into the history row before the jo
 })
 
 test('a hung Discord attempt does not block Paseo fallback retry', async () => {
-  const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-hung-sink-')),
-  )
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-hung-sink-')))
   const eventId = 'hung-discord-attempt'
   const reportText = 'hung discord attempt'
   let rejectPersistence = true
