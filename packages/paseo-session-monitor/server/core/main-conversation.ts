@@ -323,12 +323,9 @@ export function registerMainConversationHandlers(
           let remaining = WATCH_MAX_ENTRIES_PER_FLUSH;
           while (remaining > 0 && !context.signal.aborted) {
             const limit = Math.min(WATCH_PAGE_SIZE, remaining);
-            const { entries, warnings } = tailEntriesAfter(
-              dbPath,
-              conversationId,
-              cursor,
-              { limit },
-            );
+            const { entries, warnings } = tailEntriesAfter(dbPath, conversationId, cursor, {
+              limit,
+            });
             if (entries.length === 0) break;
             cursor = entries[entries.length - 1].entryId;
             remaining -= entries.length;

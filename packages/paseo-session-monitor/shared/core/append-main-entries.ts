@@ -11,10 +11,7 @@ export interface MainHistoryEntryLike {
 export function appendMainConversationEntries<
   Entry extends MainHistoryEntryLike,
   Page extends { readonly entries: ReadonlyArray<Entry> },
->(
-  pages: readonly Page[],
-  incoming: readonly Entry[],
-): { pages: Page[]; appended: boolean } {
+>(pages: readonly Page[], incoming: readonly Entry[]): { pages: Page[]; appended: boolean } {
   if (pages.length === 0 || incoming.length === 0) {
     return { pages: [...pages], appended: false };
   }
