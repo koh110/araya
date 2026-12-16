@@ -80,6 +80,17 @@ const FRONTEND_BRIDGE_START_TIMEOUT_MS = 5_000
 const NOTIFICATION_SINK_TIMEOUT_MS = 5_000
 const MAX_PENDING_FALLBACK_NOTIFICATION_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_FALLBACK_NOTIFICATION_COUNT = 10_000
+// fallback journal の容量計算。fallback-store.ts の validateState と同じ集計（sourceItemIds も算入）
+// に揃える。過小だと事前判定は通過するのに replace だけが容量エラーになり、拒否された record が
+// journal 全件の再保存を恒久的に壊すため
+function fallbackEventBytes(event: NotificationEvent) {
+  return (
+    Buffer.byteLength(event.id, 'utf8') +
+    Buffer.byteLength(event.title ?? '', 'utf8') +
+    Buffer.byteLength(event.body, 'utf8') +
+    (event.sourceItemIds ?? []).reduce((total, itemId) => total + Buffer.byteLength(itemId, 'utf8'), 0)
+  )
+}
 // #36: shutdown は budget 付きで進める。unit の TimeoutStopSec=30 に収まる合計にする（越えた分は SIGKILL になり、
 // 残留 lock（#37）と message を受信できない時間を増やす）。drain を無制限に待つことが 67 s の取りこぼしの一方の要因だった
 export const SHUTDOWN_WAIT_MS = {
@@ -362,14 +373,7 @@ export function createDiscordPlugin(
           journal.load(),
           NOTIFICATION_SINK_TIMEOUT_MS,
         )
-        const restoredBytes = records.reduce((total, record) => {
-          return (
-            total +
-            Buffer.byteLength(record.event.id, 'utf8') +
-            Buffer.byteLength(record.event.title ?? '', 'utf8') +
-            Buffer.byteLength(record.event.body, 'utf8')
-          )
-        }, 0)
+        const restoredBytes = records.reduce((total, record) => total + fallbackEventBytes(record.event), 0)
         if (
           records.length > MAX_PENDING_FALLBACK_NOTIFICATION_COUNT ||
           restoredBytes > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES
@@ -379,10 +383,7 @@ export function createDiscordPlugin(
 
         const restored = new Map<string, PendingFallbackNotification>()
         for (const record of records) {
-          const bytes =
-            Buffer.byteLength(record.event.id, 'utf8') +
-            Buffer.byteLength(record.event.title ?? '', 'utf8') +
-            Buffer.byteLength(record.event.body, 'utf8')
+          const bytes = fallbackEventBytes(record.event)
           restored.set(record.event.id, {
             event: record.event,
             retainForRetry: record.retainForRetry,
@@ -727,10 +728,7 @@ export function createDiscordPlugin(
               }
     if (existingFallback !== undefined && options.retainForRetry === true && existingFallback.retainForRetry) {
       const fallbackEvent = { ...safeEvent, createdAtMs: existingFallback.event.createdAtMs }
-      const bytes =
-        Buffer.byteLength(fallbackEvent.id, 'utf8') +
-        Buffer.byteLength(fallbackEvent.title ?? '', 'utf8') +
-        Buffer.byteLength(fallbackEvent.body, 'utf8')
+      const bytes = fallbackEventBytes(fallbackEvent)
       const updatedTotal = pendingFallbackNotificationBytes - existingFallback.bytes + bytes
       if (updatedTotal > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES) {
         throw new NotificationPersistenceError()
@@ -853,6 +851,8 @@ export function createDiscordPlugin(
       },
       onPersistenceFailure: async () => {
         const existing = pendingFallbackNotifications.get(safeEvent.id)
+        // この呼び出しで初めて fallback を登録した場合のみ記憶し、journal 保存失敗時に巻き戻せるようにする
+        let addedFallback: PendingFallbackNotification | undefined
         if (existing !== undefined) {
           if (
             existing.event.kind !== safeEvent.kind ||
@@ -865,10 +865,7 @@ export function createDiscordPlugin(
           for (const sinkId of dispatcher.sinkIds) existing.requiredSinks.add(sinkId)
           seedFallbackWithCachedReport(existing, cachedReport)
         } else {
-          const bytes =
-            Buffer.byteLength(safeEvent.id, 'utf8') +
-            Buffer.byteLength(safeEvent.title ?? '', 'utf8') +
-            Buffer.byteLength(safeEvent.body, 'utf8')
+          const bytes = fallbackEventBytes(safeEvent)
           if (
             pendingFallbackNotifications.size < MAX_PENDING_FALLBACK_NOTIFICATION_COUNT &&
             pendingFallbackNotificationBytes + bytes <= MAX_PENDING_FALLBACK_NOTIFICATION_BYTES
@@ -888,6 +885,7 @@ export function createDiscordPlugin(
             seedFallbackWithCachedReport(fallback, cachedReport)
             pendingFallbackNotifications.set(safeEvent.id, fallback)
             pendingFallbackNotificationBytes += bytes
+            addedFallback = fallback
           } else {
             logSafe({
               type: 'notification_fallback_capacity_exceeded',
@@ -901,10 +899,16 @@ export function createDiscordPlugin(
           notificationId: safeEvent.id,
           kind: safeEvent.kind,
         })
-        if (
-          !pendingFallbackNotifications.has(safeEvent.id) ||
-          !(await persistFallbackJournal(safeEvent.id, safeEvent.kind))
-        ) {
+        if (!pendingFallbackNotifications.has(safeEvent.id)) {
+          throw new NotificationPersistenceError()
+        }
+        if (!(await persistFallbackJournal(safeEvent.id, safeEvent.kind))) {
+          // journal 保存が拒否されたら、追加したばかりの record を巻き戻す。集合に残したままにすると
+          // 以降の全件 replace ごとに混ざり、他の収容可能なイベントの保存まで恒久的に失敗させる
+          if (addedFallback !== undefined && pendingFallbackNotifications.get(safeEvent.id) === addedFallback) {
+            pendingFallbackNotifications.delete(safeEvent.id)
+            pendingFallbackNotificationBytes -= addedFallback.bytes
+          }
           throw new NotificationPersistenceError()
         }
       },
