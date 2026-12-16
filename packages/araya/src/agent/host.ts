@@ -899,6 +899,10 @@ export type ArayaAgentSession = {
     requestId: string,
     onAccepted?: (receipt: ArayaAgentSubmissionReceipt) => void,
     onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+    // busy 中の input の扱い（pi-durable SubmissionDraft.whenBusy）。steer はターン境界で実行中 run へ注入する
+    options?: {
+      readonly whenBusy?: 'steer' | 'followUp' | 'reject'
+    },
   ): Promise<string>
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
@@ -1202,8 +1206,14 @@ export async function openArayaAgentHost(
         requestId: string,
         onAccepted?: (receipt: ArayaAgentSubmissionReceipt) => void,
         onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+        options?: {
+          readonly whenBusy?: 'steer' | 'followUp' | 'reject'
+        },
       ) => {
-        const submission = await root.submit({ type: 'input', content, requestId }, input.context)
+        const submission = await root.submit(
+          { type: 'input', content, requestId, whenBusy: options?.whenBusy },
+          input.context,
+        )
 
         try {
           onAccepted?.({

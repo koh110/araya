@@ -632,9 +632,10 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
   assert.notEqual(replies[0]?.nonce, replies[1]?.nonce)
 })
 
-test('discord chat: Paseo submit は durable receipt を返し、Discord と同じ FIFO を使う', async () => {
+test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO を迂回して steer する', async () => {
   const submitted: { content: string; requestId: string }[] = []
   const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
+  let paseoWhenBusy: string | undefined
   let markHumanStarted!: () => void
   const humanStarted = new Promise<void>((resolve) => {
     markHumanStarted = resolve
@@ -650,13 +651,16 @@ test('discord chat: Paseo submit は durable receipt を返し、Discord と同�
     dataDir: chatDataDir,
     redactor: createRedactor(['paseo-secret']),
     session: {
-      submit: async (content, requestId, onAccepted) => {
+      submit: async (content, requestId, onAccepted, _onCompleted, options) => {
         submitted.push({ content, requestId })
 
         if (requestId === '92345678901234567') {
           markHumanStarted()
           await humanGate
         } else {
+          if (requestId === 'paseo-request-1') {
+            paseoWhenBusy = options?.whenBusy
+          }
           onAccepted?.({ requestId, submissionId: 77, conversationId: 741 })
         }
 
@@ -673,20 +677,29 @@ test('discord chat: Paseo submit は durable receipt を返し、Discord と同�
   )
   await humanStarted
 
+  // human turn 実行中でも inputQueue を経由せず即座に受理される
   const external = handler.submitExternal(
     { content: 'Paseo message paseo-secret', requestId: 'paseo-request-1' },
     (receipt) => accepted.push(receipt),
   )
 
-  assert.deepEqual(
-    submitted.map((item) => item.requestId),
-    ['92345678901234567'],
-  )
-  assert.equal(handler.pendingCount().queued, 1)
+  // durable receipt は human turn の完了を待たずに返る
+  assert.deepEqual(accepted, [
+    { requestId: 'paseo-request-1', submissionId: 77, conversationId: 741 },
+  ])
+  // Paseo は session.submit へ直接送られ、whenBusy=steer（ターン境界で実行中 run へ注入）
+  assert.deepEqual(submitted.map((item) => item.requestId), [
+    '92345678901234567',
+    'paseo-request-1',
+  ])
+  assert.equal(paseoWhenBusy, 'steer')
+  // Paseo は processing counter を占有しない（Discord reply turn 専用）
   assert.equal(handler.pendingCount().processing, 1)
+  assert.equal(handler.pendingCount().queued, 0)
+
+  assert.equal(await external, 'answer for paseo-request-1')
 
   releaseHuman()
-  assert.equal(await external, 'answer for paseo-request-1')
   await human
 
   assert.deepEqual(submitted, [
@@ -696,23 +709,12 @@ test('discord chat: Paseo submit は durable receipt を返し、Discord と同�
     },
     { content: 'Paseo user said:\nPaseo message [REDACTED]', requestId: 'paseo-request-1' },
   ])
-  assert.deepEqual(accepted, [
-    { requestId: 'paseo-request-1', submissionId: 77, conversationId: 741 },
-  ])
   assert.deepEqual(handler.pendingCount(), { queued: 0, processing: 0, elapsedMs: null })
 })
 
-test('discord chat: queued Paseo submit refuses a changed conversation identity', async () => {
+test('discord chat: Paseo submit は受理時に conversation identity の変化を拒否する', async () => {
   const submittedRequestIds: string[] = []
-  let conversationId = 741
-  let markHumanStarted!: () => void
-  const humanStarted = new Promise<void>((resolve) => {
-    markHumanStarted = resolve
-  })
-  let releaseHuman!: () => void
-  const humanGate = new Promise<void>((resolve) => {
-    releaseHuman = resolve
-  })
+  let conversationId = 742
   const handler = createDiscordChatHandler({
     config,
     botUserId: '12345678901234567',
@@ -722,10 +724,6 @@ test('discord chat: queued Paseo submit refuses a changed conversation identity'
       describe: () => ({ conversationId }),
       submit: async (_content, requestId) => {
         submittedRequestIds.push(requestId)
-        if (requestId === '92345678901234568') {
-          markHumanStarted()
-          await humanGate
-        }
         return `answer for ${requestId}`
       },
       reset: async () => {},
@@ -733,26 +731,21 @@ test('discord chat: queued Paseo submit refuses a changed conversation identity'
     log: () => {},
   })
 
-  const human = handler.handle(
-    { ...message, messageId: '92345678901234568', content: 'active human turn' },
-    async () => {},
+  // conversationId が 742 に変化済み。submitExternal の conversationId:741 が不一致 → 受理時に拒否
+  await assert.rejects(
+    handler.submitExternal(
+      { content: 'Paseo turn', requestId: 'paseo-identity-changed', conversationId: 741 },
+      () => {},
+    ),
+    (error: unknown) => {
+      return error instanceof Error && error.message === 'conversation_identity_changed'
+    },
   )
-  await humanStarted
-  const external = handler.submitExternal(
-    { content: 'queued Paseo turn', requestId: 'queued-paseo-identity', conversationId: 741 },
-    () => {},
-  )
-  conversationId = 742
-  releaseHuman()
-
-  await human
-  await assert.rejects(external, (error: unknown) => {
-    return error instanceof Error && error.message === 'conversation_identity_changed'
-  })
-  assert.deepEqual(submittedRequestIds, ['92345678901234568'])
+  // 受理時に拒否したので session.submit は呼ばれない
+  assert.deepEqual(submittedRequestIds, [])
 })
 
-test('discord chat: araya stop cancels queued Paseo input but preserves an approved loop inject', async () => {
+test('discord chat: araya stop は queued な Discord message を取り消し、受理済み Paseo submit と loop inject は残す', async () => {
   const submittedRequestIds: string[] = []
   const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
   let markHumanStarted!: () => void
@@ -763,6 +756,7 @@ test('discord chat: araya stop cancels queued Paseo input but preserves an appro
   const humanGate = new Promise<void>((resolve) => {
     releaseHuman = resolve
   })
+
   const handler = createDiscordChatHandler({
     config,
     botUserId: '12345678901234567',
@@ -793,25 +787,41 @@ test('discord chat: araya stop cancels queued Paseo input but preserves an appro
   )
   await humanStarted
 
+  // 2 件目の Discord message は queue 待ち（stop の cancel 対象）
+  const queuedDiscord = handler.handle(
+    { ...message, messageId: '92345678901234581', content: 'queued human turn' },
+    async () => {},
+  )
+  // Paseo submit は即座に受理（durable）。cancel queue には載らない
   const paseo = handler.submitExternal(
-    { content: 'queued Paseo turn', requestId: 'queued-paseo-request' },
+    { content: 'Paseo turn', requestId: 'accepted-paseo-request' },
     (receipt) => accepted.push(receipt),
   )
+  // loop inject は input queue 経由で stop の cancel 対象外（承認済みの案件は消さない）
   const loop = handler.inject(
     { content: 'approved loop task', notice: 'approved', requestId: 'queued-loop-request' },
     async () => {},
   )
 
   const stopText = (await handler.runControl(commandRequest({ subcommand: 'stop' }))).text
+  // queued な Discord message の 1 件だけ取り消される。Paseo は受理済みなので対象外
   assert.match(stopText, /実行待ち 1 件を取り消しました/u)
 
   releaseHuman()
   await human
-  await assert.rejects(paseo, /conversation_input_unavailable/u)
+  await queuedDiscord
+  await paseo
   await loop
 
-  assert.deepEqual(submittedRequestIds, ['92345678901234580', 'queued-loop-request'])
-  assert.deepEqual(accepted, [], '停止されたPaseo inputはdurable submitへ進まない')
+  // queued な Discord message は skip され、Paseo と loop inject は durable submit へ進む
+  assert.deepEqual(submittedRequestIds, [
+    '92345678901234580',
+    'accepted-paseo-request',
+    'queued-loop-request',
+  ])
+  assert.deepEqual(accepted, [
+    { requestId: 'accepted-paseo-request', submissionId: 77, conversationId: 741 },
+  ])
   assert.deepEqual(handler.pendingCount(), { queued: 0, processing: 0, elapsedMs: null })
 })
 
