@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test } from "vitest";
 
 const protocol = readFileSync(new URL("../REPORT-PROTOCOL.md", import.meta.url), "utf8");
 const decisionMcp = readFileSync(new URL("../server/decision-mcp.ts", import.meta.url), "utf8");

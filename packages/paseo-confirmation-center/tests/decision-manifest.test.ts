@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import { parseDecisionManifest } from "../shared/decision-manifest.ts";
 
 const validBlock = `本文

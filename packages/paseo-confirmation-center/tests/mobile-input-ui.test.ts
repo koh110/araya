@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 
-const inboxSource = await readFile(join(process.cwd(), "client/inbox.tsx"), "utf8");
+const inboxSource = await readFile(join(import.meta.dirname, "../client/inbox.tsx"), "utf8");
 
 test("confirmation-center freeform input uses Paseo's keyboard-aware modal input", () => {
   assert.match(inboxSource, /\bModal\b/);

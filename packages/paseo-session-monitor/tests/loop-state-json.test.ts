@@ -3,7 +3,7 @@ import { createServer } from "node:net";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMonitorHandlers } from "../server/monitor.ts";
 
