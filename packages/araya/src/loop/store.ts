@@ -1249,6 +1249,33 @@ export async function pauseExpiredGoals(dataDir: string, nowMs: number) {
   })
 }
 
+// 再提案の更新先を選ぶ。応答できる pending があればそれを優先する。
+// 再提案も有効な質問を持たないときは、質問が無効になった同じ key の期限内 open 提案も更新先にする。
+// 人間が応答できない提案を毎回別の record にすると、同じ確認が積み上がり続けるため。
+// 期限切れの提案は未回答の記録として残し、更新先にしない。
+function findProposalToUpdate(
+  proposals: readonly LoopProposal[],
+  input: { key: string; nowMs: number; reuseWithoutActiveQuestion: boolean },
+) {
+  const pending = proposals.find((proposal) => {
+    return proposal.key === input.key && isLoopProposalPending(proposal, input.nowMs)
+  })
+
+  if (pending !== undefined || !input.reuseWithoutActiveQuestion) {
+    return pending
+  }
+
+  // 一覧は同じ key の最新の提案を代表にするため、更新も最新の提案へ寄せる（積み上がった旧 record は触らない）
+  return proposals.reduce<LoopProposal | undefined>((latest, proposal) => {
+    const reusable =
+      proposal.key === input.key &&
+      proposal.status === 'open' &&
+      !isLoopProposalExpired(proposal, input.nowMs)
+    if (!reusable) return latest
+    return latest === undefined || proposal.createdAt >= latest.createdAt ? proposal : latest
+  }, undefined)
+}
+
 // 判断 run の提案を goal keys + decision で 1 件に寄せる（人間が応答するまで同じ種類の提案を積み上げない）。
 // 根拠の観測 fingerprint と occurrence key は evidence として proposal に残す
 export async function upsertProposal(
@@ -1272,8 +1299,14 @@ export async function upsertProposal(
         ? 'resolved'
         : 'open'
     }
-    const existing = state.proposals.find((proposal) => {
-      return proposal.key === input.key && isLoopProposalPending(proposal, input.nowMs)
+    const proposalStatus = statusFromContext(input.context)
+    const existing = findProposalToUpdate(state.proposals, {
+      key: input.key,
+      nowMs: input.nowMs,
+      // 人間が応答できない再提案（open で有効な質問が無い）だけが、無効になった open 提案の更新先を探す
+      reuseWithoutActiveQuestion:
+        proposalStatus === 'open' &&
+        !input.context.questions.some((question) => question.status === 'active'),
     })
 
     if (existing !== undefined) {
@@ -1297,7 +1330,6 @@ export async function upsertProposal(
       return { proposal: existing, created: false }
     }
 
-    const proposalStatus = statusFromContext(input.context)
     const openCount = state.proposals.filter((proposal) => {
       return isLoopProposalPending(proposal, input.nowMs)
     }).length
