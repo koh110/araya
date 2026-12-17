@@ -11,7 +11,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { OBSERVATION_TIMEOUT_MS } from '../observe.ts'
+
 import { isoUtc } from '../model.ts'
 import type { DiscoveryPlugin, PluginContext, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
 
@@ -51,6 +51,7 @@ function sanitizeText(value: unknown, maxChars: number): string | null {
   }
 
   const text = value
+    // eslint-disable-next-line no-control-regex -- sanitize untrusted agent metadata before display.
     .replace(/[\u0000-\u001f\u007f]/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()

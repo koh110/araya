@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import {
   buildDiscordUnitFile,
   createSystemdOps,
-  dataDirHash,
+
   discordOpServiceAccountTokenFilePath,
   encryptSystemdCredential,
   isUnitFileValueSafe,

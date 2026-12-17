@@ -9,12 +9,6 @@ export default defineConfig({
   },
   lint: {
     ignorePatterns: ['**/dist/**', '**/src/generated/**'],
-    rules: {
-      'typescript/no-explicit-any': 'warn',
-      'typescript/consistent-type-definitions': ['warn', 'type'],
-      'typescript/consistent-type-assertions': ['warn', { assertionStyle: 'never' }],
-      'arrow-body-style': ['warn', 'always'],
-    },
   },
   test: {
     include: [

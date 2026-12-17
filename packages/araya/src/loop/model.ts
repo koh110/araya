@@ -885,36 +885,6 @@ function normalizeEntries(values: readonly string[], limit: number, maxChars: nu
   return [...values]
 }
 
-// goal の scope から観測対象の GitHub repository を決める（github:<owner>/<repo>）
-function githubReposOf(goals: readonly LoopGoal[]) {
-  const repos = new Set<string>()
-
-  for (const goal of goals) {
-    for (const scope of goal.scope) {
-      const matched = GITHUB_SCOPE_PATTERN.exec(scope)
-
-      if (matched?.[1] !== undefined) {
-        repos.add(matched[1])
-      }
-    }
-  }
-
-  return [...repos].sort()
-}
-
-function githubReposOfGoal(goal: LoopGoal) {
-  const repos = new Set<string>()
-
-  for (const scope of goal.scope) {
-    const matched = GITHUB_SCOPE_PATTERN.exec(scope)
-
-    if (matched?.[1] !== undefined) {
-      repos.add(matched[1])
-    }
-  }
-
-  return [...repos].sort()
-}
 
 // plugin の scope prefix から観測 target を決める（githubReposOf の class 中立版。unique・sorted）
 export function pluginTargetsOf(goals: readonly LoopGoal[], pluginId: string) {
@@ -1063,11 +1033,6 @@ export function goalPatrolKeyOf(goalKey: string, index: number) {
 // 同じ attempt を繰り返さないための requestId。attempt を含まない（上の key そのまま）。
 // 同じ key で 2 回 submit しても Pi durable は 1 回だけ実行し、記録済みの answer を返す。失敗 retry
 // の回数は attempts 側で数える
-function pendingInjectsOf(state: LoopState) {
-  return state.injectRequests.filter((request) => {
-    return request.status === 'pending' && request.attempts < MAX_INJECT_ATTEMPTS
-  })
-}
 
 export function reviewPassed(goal: LoopGoal, nowMs: number) {
   const reviewAt = parseIso(goal.reviewAt)

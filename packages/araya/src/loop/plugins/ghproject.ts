@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import { OBSERVATION_TIMEOUT_MS } from '../observe.ts'
 import { isoUtc } from '../model.ts'
 import { runBoundedCommand } from '../../infrastructure/process.ts'
-import type { DiscoveryPlugin, PluginContext, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
+import type { DiscoveryPlugin, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
 
 // target grammar: `<owner>/<projectNumber>`（例: koh110/1）。projectNumber は GitHub の numeric id
 const GHPROJECT_TARGET_PATTERN = /^[A-Za-z0-9_.-]+\/[0-9]{1,12}$/u
@@ -39,6 +39,7 @@ export type GhProjectBoardData = {
 
 function sanitizeStatusName(value: unknown): string {
   const text = (typeof value === 'string' ? value : '')
+    // eslint-disable-next-line no-control-regex -- replace control characters in GitHub-provided labels.
     .replace(/[\u0000-\u001f\u007f]/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()

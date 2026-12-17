@@ -397,7 +397,7 @@ export async function runDiscordRestartBackfill(
   // history が 0 件の fetch（channel が見えない・API が 0 件を返した）では「fetch 結果に無い」ことから
   // 何も言えないので、unfinished を対象から出さない
   if (fetchedMessageIds.size > 0) {
-    for (const messageId of [...deps.unfinishedMessageIds]) {
+    for (const messageId of deps.unfinishedMessageIds) {
       // live で受理して実行中の id は history の fetch より後に届いただけなので「fetch 結果に無い」だけで
       // 対象から出せない（案 1 では受理の事実を liveMessageIds に書かないので、isHandled にも入っていない）
       if (fetchedMessageIds.has(messageId) || deps.liveProcessingMessageIds.has(messageId) || deps.isHandled(messageId)) {
