@@ -25,7 +25,7 @@ npm run typecheck
 
 - `cli/`: 引数解析と CLI command（`araya discord init`・`install`・`uninstall`・`run`、`araya loop …`）の実行
 - `config/`: 環境変数、設定ファイル、model 設定
-- `agent/`: Discord 会話の main agent、model 解決、Pi durable session host（`openArayaAgentHost()`）。loop 判断 run の tool を持たない専用 conversation もここ
+- `agent/`: メイン会話の agent、model 解決、Pi durable session host（`openArayaAgentHost()`）。loop 判断 run の tool を持たない専用 conversation もここ
 - `loop/`: loop の state・schedule occurrence・read-only 観測・判断 prompt・wakeup loop・inject request（`store.ts` の `enqueueLoopInject` / `takePendingInject` / `finishLoopInject`、`tick.ts` の `injectOnce()`）
 - `discord/`: Discord gateway、会話入口、bot state、env/op launcher。bot process 内の loop に `dispatchInject` を配線し、main conversation への inject を `chat.ts` の `inject()` で扱う
 - `infrastructure/`: subprocess 実行、秘密の置換、systemd unit
@@ -86,9 +86,9 @@ prefix の `bin` directory が `PATH` に含まれていることを確認して
 - `araya discord install` は linger を変えずに読むだけで、出力に `linger` を含めます。`linger` が `false` のときは stderr に注意を出します。
 - 古い slash command（`/araya task` 等）への interaction には、静的な「撤去されました」の ephemeral 応答を返すだけで、option の値はどこにも書きません。Discord 側の command 定義は araya からは削除しません（guild 側で削除する）。
 
-## Discord 会話 agent（session-first）
+## Discord bot とメイン会話 agent（session-first）
 
-Discord bot process は Pi durable の Harness を持ちます。許可された channel の main conversation が orchestrator で、`openArayaAgentHost()`（`src/agent/host.ts`）が model runtime・tool・child session を接続します。
+現状、Discord bot process が Pi durable の Harness を持ち、許可された channel ごとの main conversation が orchestrator です。メイン会話は Discord 入力だけに限定されず、Paseo Bridge と loop inject も同じ会話を使います。`openArayaAgentHost()`（`src/agent/host.ts`）が model runtime・tool・child session を接続します。
 
 - main conversation は coding tool（file 読取・編集・shell 実行。cwd は development root）を持ちます。会話と child session の graph は `<dataDir>/agent/agent.sqlite` に永続化され、再起動時は `harness.resume()` で復元します。
 - main agent は Pi durable の child conversation を作成・送信・status 確認・中止でき、child 会話は main conversation の所有 background task に anchor され、main の run が終わっても動き続けます。reporter task が child へ依頼を届け、回答を待ち、followUp input として main conversation に injection します。main がそれをまとめて channel に送ります。report delivery は届くまで再送されます。

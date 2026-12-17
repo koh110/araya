@@ -1,6 +1,6 @@
 // loop の goal・settings・判断 run・inject request の形、検証、decision の解析。
 // 仕様は docs/spec/loop-minimal.md。Issue #10（Discovery / Policy）・#21（Wakeup の判断 loop）の dry-run 範囲と、
-// Issue #31（dispatch を main Discord 会話への inject として行う 1A）の state 形を扱う。
+// Issue #31（dispatch をメイン会話への inject として行う 1A）の state 形を扱う。
 // ここには model 呼び出し・schedule・通知の送信・main 会話への submit を入れない。
 
 import { createHash, randomUUID } from 'node:crypto'
@@ -165,7 +165,7 @@ export const INJECT_COOLDOWN_MINUTES_MAX = 1440
 export const DEFAULT_INJECT_COOLDOWN_MINUTES = 60
 export const MAX_INJECT_ERROR_CHARS = 300
 
-// 判断 run が main Discord 会話の transcript を読む tool（read_conversation）の settings gate
+// 判断 run がメイン会話の transcript を読む tool（read_conversation）の settings gate
 export const DEFAULT_CONVERSATION_READ = false
 
 export type LoopMode = 'dry_run' | 'active'
@@ -268,7 +268,7 @@ export type LoopProposalContext = {
   questions: LoopProposalQuestion[]
 }
 
-// 人間（または mode=active + autoDispatch）が承認した「main Discord 会話へ流す案件」。
+// 人間（または mode=active + autoDispatch）が承認した「メイン会話へ流す案件」。
 // ここに tool は無い。実行するのは main 会話だけで、loop 判断 run は tool を持たないままにする（Issue #31 の 1A）
 export type LoopInjectRequest = {
   // `loop-inject:<proposalKey>:<n>`。同じ proposal を人間が再度承認すれば n が上がって新しい key になる。

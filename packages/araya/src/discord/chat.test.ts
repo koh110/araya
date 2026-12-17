@@ -561,6 +561,7 @@ test('discord chat: stop は受付済みで未開始のキュー内 message を�
 test('discord chat: loop inject は人間の message と同じ session・queue で submit し、notice と answer を返す', async () => {
   const submitted: { content: string; requestId: string }[] = []
   const replies: { content: string; nonce: string }[] = []
+  const logs: Record<string, unknown>[] = []
   let releaseHuman: () => void = () => {}
   const humanGate = new Promise<void>((resolve) => {
     releaseHuman = resolve
@@ -585,7 +586,9 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
       },
       reset: async () => {},
     },
-    log: () => {},
+    log: (entry) => {
+      logs.push(entry)
+    },
   })
   const noopReply = async () => {}
   const replyLog = async (content: string, nonce: string) => {
@@ -610,6 +613,12 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
   const answer = await injected
   await human
 
+  assert.ok(
+    logs.some(
+      (entry) =>
+        entry.type === 'main_conversation_loop_inject' && entry.requestId === 'loop-inject:abc:1',
+    ),
+  )
   assert.deepEqual(
     submitted.map((entry) => {
       return entry.requestId
@@ -1734,7 +1743,7 @@ test('discord chat: runControl は会話切替を検出し stale conversation �
   assert.equal(stopCalls, 0)
 })
 
-test('discord chat: 実行中の turn が CHAT_STALL_WARN_MS を超えたら discord_chat_stalled を 1 回だけ log に出す', async () => {
+test('メイン会話: 実行中の turn が CHAT_STALL_WARN_MS を超えたら main_conversation_turn_stalled を 1 回だけ log に出す', async () => {
   const logs: Record<string, unknown>[] = []
   let clockMs = 1_000_000
   let releaseTurn: (() => void) | undefined
@@ -1783,7 +1792,7 @@ test('discord chat: 実行中の turn が CHAT_STALL_WARN_MS を超えたら dis
   // 基準未満の tick では log を出さない
   handler.tick()
   assert.deepEqual(
-    logs.filter((entry) => entry.type === 'discord_chat_stalled'),
+    logs.filter((entry) => entry.type === 'main_conversation_turn_stalled'),
     [],
   )
   assert.equal(handler.pendingCount().processing, 1)
@@ -1794,7 +1803,7 @@ test('discord chat: 実行中の turn が CHAT_STALL_WARN_MS を超えたら dis
   handler.tick()
 
   const stalled = logs.filter((entry) => {
-    return entry.type === 'discord_chat_stalled'
+    return entry.type === 'main_conversation_turn_stalled'
   })
   assert.equal(stalled.length, 1, '停滞 log は turn ごとに 1 回だけ')
   assert.equal(stalled[0]?.messageId, '92345678901234701')
@@ -1810,10 +1819,58 @@ test('discord chat: 実行中の turn が CHAT_STALL_WARN_MS を超えたら dis
   assert.equal(handler.pendingCount().elapsedMs, null)
   assert.equal(
     logs.filter((entry) => {
-      return entry.type === 'discord_chat_stalled'
+      return entry.type === 'main_conversation_turn_stalled'
     }).length,
     1,
   )
+})
+
+test('メイン会話: loop inject の停滞も main_conversation_turn_stalled で log に出す', async () => {
+  const logs: Record<string, unknown>[] = []
+  let clockMs = 1_000_000
+  let releaseTurn: (() => void) | undefined
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor([]),
+    nowMs: () => {
+      return clockMs
+    },
+    session: {
+      submit: async () => {
+        await new Promise<void>((resolve) => {
+          releaseTurn = resolve
+        })
+        return '遅い回答'
+      },
+      reset: async () => {},
+    },
+    log: (entry) => {
+      logs.push(entry)
+    },
+  })
+
+  const injecting = handler.inject(
+    { content: 'approved loop task', notice: 'approved', requestId: 'loop-inject:stall:1' },
+    async () => {},
+  )
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0)
+  })
+  assert.ok(releaseTurn, 'loop inject の session.submit が始まっている')
+
+  clockMs += CHAT_STALL_WARN_MS
+  handler.tick()
+
+  const stalled = logs.filter((entry) => {
+    return entry.type === 'main_conversation_turn_stalled'
+  })
+  assert.equal(stalled.length, 1)
+  assert.equal(stalled[0]?.messageId, 'loop-inject:stall:1')
+
+  releaseTurn?.()
+  await injecting
 })
 
 test('discord chat: abandon は実行中の turn を待たずに置き去りを伝え、後で reject した turn の失敗返信を重ねない', async () => {
