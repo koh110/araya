@@ -23,6 +23,10 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: Lint (warn)
+        run: npm run lint -- --deny-warnings || echo "::warning::Lint findings (warn phase)"
+      - name: Static analysis (Knip, warn)
+        run: npm run static-analysis:knip || echo "::warning::Knip findings (warn phase)"
       - run: npm run typecheck
       - run: npm run typecheck --prefix packages/paseo-session-monitor
       - run: npm test --prefix packages/paseo-session-monitor

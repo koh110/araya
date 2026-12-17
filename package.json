@@ -59,7 +59,11 @@
     "deploy": "sh scripts/deploy.sh",
     "prepack": "npm run build",
     "test": "npm run build && vp test run --config=./vite.config.ts && npm ci --prefix packages/paseo-confirmation-center --ignore-scripts --no-audit --no-fund && npm run typecheck --prefix packages/paseo-confirmation-center && npm ci --prefix packages/paseo-session-monitor --ignore-scripts --no-audit --no-fund && npm run typecheck --prefix packages/paseo-session-monitor && npm ci --prefix packages/araya-main-paseo-provider --ignore-scripts --no-audit --no-fund && npm run typecheck --prefix packages/araya-main-paseo-provider",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "vp lint",
+    "format": "vp fmt",
+    "format:check": "vp fmt --check",
+    "static-analysis:knip": "npx knip@6.48.0"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
