@@ -31,6 +31,8 @@ The unresolved-list projection exposes these statuses (source-resolved items are
 
 TTL or history-retention limit must not silently erase an unanswered obligation. Loop proposals that expire are projected as stale and remain in the active inbox until a user explicitly archives them; agent decision requests that time out follow the same rule. A due goal review remains active until its source condition is explicitly changed and is not archivable. Archiving is a presentation-lifecycle action, not an answer, withdrawal, or source-record deletion. It removes the expired item from the active inbox and stores a bounded snapshot in the Araya-owned archive so it remains reviewable. Source records remain authoritative and unchanged. Archiving is never automatic.
 
+The same confirmation is shown once. Loop proposals that share a proposal key (the same decision for the same goal set) are one confirmation: the Loop keeps at most one answerable proposal per key, but earlier proposals that can no longer be answered (expired, or every question stale) stay as open source records. The projection folds them. If the key has an answerable `pending` proposal, that proposal is shown and the stale ones are folded into it; otherwise the newest stale proposal represents the key. The representative's context records how many earlier proposals were folded and the creation time of the oldest one; proposals the user had already archived are not counted. Folding is a presentation rule only: it never modifies, resolves, or archives a source record, never hides an answerable `pending` proposal, and applies only to Loop proposals. Agent decision requests and goal reviews are never folded, even when their text is identical, because each one has its own producer or goal waiting for an answer. Folding happens before the archive filter, so archiving the representative archives the confirmation and the folded older proposals do not reappear; a newer proposal for the same key (a new `createdAt`) is a new obligation and is shown again.
+
 ## Data model
 
 `DecisionInboxItem` is a transport-neutral projection containing:
@@ -96,8 +98,9 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 6. Source errors and malformed records cannot produce a false “0 decisions”; partial/unknown state is visible in CLI and UI.
 7. Archiving revalidates source health and stale status, is idempotent under retries/concurrent requests, preserves the source record, hides the item from the active list, and returns its first snapshot from the archive view.
 8. Archive corruption/unavailability is not shown as an empty archive; the archive remains readable without the live decision sources.
-9. Tests cover create/list/timeout/answer/migration, goal due-date transitions, proposal expiry/retention, pagination, source failures, archive lifecycle, and Bridge/UI projections.
+9. Tests cover create/list/timeout/answer/migration, goal due-date transitions, proposal expiry/retention, duplicate-confirmation folding, pagination, source failures, archive lifecycle, and Bridge/UI projections.
 10. Typecheck, tests, and build pass for Araya and all touched plugin packages.
+11. Loop proposals with the same proposal key appear as one inbox item (an answerable `pending` proposal if one exists, otherwise the newest stale one). Folded proposals are noted in the item context, source records are unchanged, archiving the representative does not bring older duplicates back, and agent decisions and goal reviews are never folded.
 
 ## Assumptions
 

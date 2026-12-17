@@ -166,6 +166,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 
 - `key` は sha256 16 hex の `decision | goal keys`（goal key は sort した集合）。**観測 fingerprint は key に含めない**（title を fingerprint に含まないのと同じ理由で、観測の細かい変化では key を増やさない。変化の証拠は occurrence key 側に残す）。
 - 同じ goal 集合・同じ decision の open 提案は **1 件に寄せる**。新しい occurrence で同じ decision が出た **再確認**は `reason` / `updatedAt` / `evidenceOccurrenceKeys` だけ更新し、**`expiresAt` と `reminders` は変えない**（期限と提醒回数は人間が応答するまで据え置く。`evidenceOccurrenceKeys` は最大 10 件 `MAX_PROPOSAL_EVIDENCE_KEYS`）。
+- 期限内の open 提案が応答できなくなっていても（有効な質問が無い）、再確認の判断文脈にも有効な質問が無く全質問が resolved でもなければ（質問がすべて stale、stale と resolved の混在、質問なし）、その提案を更新先にする。人間が応答できない提案を再確認のたびに別 record にして積み上げないため。同じ key に複数あるときは `createdAt` が最新の提案を更新する。有効な質問を持つ再確認は、応答できない提案を書き換えず新しい提案（新しい `createdAt` / `expiresAt`）として作る。期限切れの提案は更新せず、未回答の記録として残す。resolved の提案は reopen しない。
 - `evidenceOccurrenceKeys` は根拠になった occurrence key そのもの（`loop:<ISO UTC>`）。JSON のまま occurrenceKey が **public evidence ID** で、`araya loop runs` の記録と突き合わせられる。
 - `expiresAt`（`createdAt + proposalTtlHours`）を過ぎても status は `open` のまま。期限超過は `expiresAt <= now` から導出し、再通知・承認・一覧では期限切れとして扱う。旧 state の `expired` は read 時に `open` へ正規化する。
 - open な proposal が `MAX_OPEN_PROPOSALS`（10）以上のとき、新しい提案は作らない（`loop_proposal_limit` に log する）。

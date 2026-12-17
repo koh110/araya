@@ -491,12 +491,61 @@ async function readAgentDecisions(
   return { items, warnings }
 }
 
+// 集約した過去の提案の件数と最も古い提案の時刻を context に残す。一覧から消えた提案を黙って隠さないため。
+function withSupersededNote(
+  item: DecisionInboxItem,
+  superseded: readonly DecisionInboxItem[],
+): DecisionInboxItem {
+  const oldest = superseded[0]
+  if (oldest === undefined) return item
+  const note = `同じ確認の過去の提案 ${superseded.length} 件をこの項目に集約しています。最も古い提案: ${oldest.createdAt}`
+  return { ...item, context: item.context === '' ? note : `${item.context}\n\n${note}` }
+}
+
+// 同じ proposal key（goal keys + decision）の提案は、Loop が 1 件の確認として扱う（upsertProposal）。
+// 期限切れや判断文脈の無効化で応答できなくなった過去の提案は、同じ key の最新の提案へ集約して、
+// 同じ確認が一覧に並ばないようにする。表示だけの集約で、source record は変更しない。
+// 応答できる pending の提案は、同じ key に別の提案があっても一覧から外さない。
+// 集約はアーカイブの絞り込みより前に行う。代表をアーカイブしたとき、古い提案が代わりに現れないようにするため。
+// 注記の件数には、既にアーカイブ済みで一覧に出ていなかった提案を含めない。
+function foldSupersededProposalItems(
+  items: readonly DecisionInboxItem[],
+  archivedItemIds: ReadonlySet<string> | undefined,
+): DecisionInboxItem[] {
+  const groups = new Map<string, DecisionInboxItem[]>()
+  for (const item of items) {
+    const group = groups.get(item.sourceKey)
+    if (group === undefined) groups.set(item.sourceKey, [item])
+    else group.push(item)
+  }
+
+  const folded: DecisionInboxItem[] = []
+  for (const group of groups.values()) {
+    group.sort(compareDecisionInboxPosition)
+    const pending = group.filter((item) => item.status === 'pending')
+    // pending 以外は応答できない提案として畳む。status が増えても、項目が一覧から黙って消えないようにする
+    const stale = group.filter((item) => item.status !== 'pending')
+    // pending があればそれを残し、無ければ最新の stale を代表にする
+    const kept = pending.length > 0 ? pending : stale.slice(-1)
+    const superseded = (pending.length > 0 ? stale : stale.slice(0, -1)).filter(
+      (item) => archivedItemIds?.has(item.id) !== true,
+    )
+    folded.push(
+      ...kept.map((item, index) =>
+        index === kept.length - 1 ? withSupersededNote(item, superseded) : item,
+      ),
+    )
+  }
+  return folded
+}
+
 function loopDecisionItems(
   goals: readonly LoopGoal[],
   proposals: readonly LoopProposal[],
   nowMs: number,
+  archivedItemIds: ReadonlySet<string> | undefined,
 ): DecisionInboxItem[] {
-  const items: DecisionInboxItem[] = []
+  const proposalItems: DecisionInboxItem[] = []
   for (const proposal of proposals) {
     if (proposal.status !== 'open') continue
     const context = isLoopProposalExpired(proposal, nowMs)
@@ -527,7 +576,7 @@ function loopDecisionItems(
       })),
     )
     const isQuestion = proposal.decision === 'request_human'
-    items.push({
+    proposalItems.push({
       id: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
       source: 'loop-proposal',
       sourceKey: proposal.key,
@@ -553,6 +602,7 @@ function loopDecisionItems(
       evidenceOccurrenceKeys: [...proposal.evidenceOccurrenceKeys],
     })
   }
+  const items = foldSupersededProposalItems(proposalItems, archivedItemIds)
   for (const goal of goals) {
     if (goal.status === 'retired' || goal.reviewAt === null) continue
     const dueMs = Date.parse(goal.reviewAt)
@@ -599,7 +649,9 @@ export async function listDecisionInbox(
 
   try {
     const state = await readLoopState(dataDir)
-    items.push(...loopDecisionItems(state.goals, state.proposals, input.nowMs))
+    items.push(
+      ...loopDecisionItems(state.goals, state.proposals, input.nowMs, input.archivedItemIds),
+    )
     sources.push({ source: 'loop', available: true, checkedAt, warnings: [] })
   } catch {
     sources.push({

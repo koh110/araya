@@ -124,6 +124,25 @@ function proposalContextFixture(): LoopProposalContext {
   }
 }
 
+// 対象の現在状態を確認できず、すべての質問が stale になった判断文脈（人間は応答できない）
+function staleProposalContextFixture(): LoopProposalContext {
+  const context = proposalContextFixture()
+
+  return {
+    ...context,
+    questions: context.questions.map((question) => ({
+      ...question,
+      items: question.items.map((item) => ({
+        ...item,
+        baselineKey: null,
+        status: 'stale' as const,
+      })),
+      status: 'stale' as const,
+      statusReason: '対象の現在状態を確認できません',
+    })),
+  }
+}
+
 async function upsertProposal(
   dataDir: string,
   input: Omit<Parameters<typeof upsertProposalWithContext>[1], 'context'>,
@@ -1353,6 +1372,268 @@ test('loop store: upsertProposal は同じ key の open を更新し、open 上�
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 質問が無効になった同じ key の proposal は、期限内なら積み上げず 1 件を更新する', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
+    const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
+    const input = (hour: number, context: LoopProposalContext) => ({
+      key,
+      decision: 'investigate' as const,
+      goalKeys: ['araya-quality'],
+      reason: `${hour} 時の理由`,
+      occurrenceKey: `loop:${hour}`,
+      nowMs: baseMs + hour * HOUR_MS,
+      context,
+    })
+
+    // 有効な質問がある間の更新と、質問が無効になった後の再提案を、同じ key で繰り返す
+    const results = [
+      await upsertProposalWithContext(fixture.dataDir, input(0, proposalContextFixture())),
+      await upsertProposalWithContext(fixture.dataDir, input(1, staleProposalContextFixture())),
+      await upsertProposalWithContext(fixture.dataDir, input(2, staleProposalContextFixture())),
+      await upsertProposalWithContext(fixture.dataDir, input(3, staleProposalContextFixture())),
+    ]
+
+    assert.deepEqual(
+      results.map((result) => result.created),
+      [true, false, false, false],
+    )
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(state.proposals.length, 1)
+    const [proposal] = state.proposals
+    assert.equal(proposal?.status, 'open')
+    assert.equal(proposal?.createdAt, '2026-11-19T00:00:00.000Z')
+    assert.equal(proposal?.updatedAt, '2026-11-19T03:00:00.000Z')
+    // 期限は最初の提案のまま据え置き、更新のたびに延ばさない
+    assert.equal(proposal?.expiresAt, results[0]?.proposal?.expiresAt)
+    assert.equal(proposal?.reason, '3 時の理由')
+    assert.deepEqual(proposal?.evidenceOccurrenceKeys, ['loop:0', 'loop:1', 'loop:2', 'loop:3'])
+    assert.equal(proposal?.context.questions[0]?.status, 'stale')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 期限が切れた stale proposal は更新せず保持し、同じ key の再提案は新しい record にする', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
+    const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
+    const first = await upsertProposalWithContext(fixture.dataDir, {
+      key,
+      decision: 'investigate',
+      goalKeys: ['araya-quality'],
+      reason: '期限内の提案',
+      occurrenceKey: 'loop:first',
+      nowMs: baseMs,
+      context: staleProposalContextFixture(),
+    })
+
+    // 既定の期限（72 時間）を過ぎた提案は、未回答の記録としてそのまま残す
+    const second = await upsertProposalWithContext(fixture.dataDir, {
+      key,
+      decision: 'investigate',
+      goalKeys: ['araya-quality'],
+      reason: '期限後の提案',
+      occurrenceKey: 'loop:second',
+      nowMs: baseMs + 73 * HOUR_MS,
+      context: staleProposalContextFixture(),
+    })
+
+    assert.equal(first.created, true)
+    assert.equal(second.created, true)
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(
+      state.proposals.map((proposal) => [proposal.reason, proposal.updatedAt]),
+      [
+        ['期限内の提案', '2026-11-19T00:00:00.000Z'],
+        ['期限後の提案', '2026-11-22T01:00:00.000Z'],
+      ],
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 有効な質問を持つ再提案は、stale の proposal を書き換えず新しい record にする', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' })
+    const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
+    const stale = await upsertProposalWithContext(fixture.dataDir, {
+      key,
+      decision: 'request_human',
+      goalKeys: ['araya-quality'],
+      reason: '状態を確認できなかった提案',
+      occurrenceKey: 'loop:stale',
+      nowMs: baseMs,
+      context: staleProposalContextFixture(),
+    })
+
+    // 質問が有効になった再提案は、新しい期限と作成時刻を持つ別の提案として人間に提示する
+    const active = await upsertProposalWithContext(fixture.dataDir, {
+      key,
+      decision: 'request_human',
+      goalKeys: ['araya-quality'],
+      reason: '状態を確認できた提案',
+      occurrenceKey: 'loop:active',
+      nowMs: baseMs + HOUR_MS,
+      context: proposalContextFixture(),
+    })
+
+    assert.equal(stale.created, true)
+    assert.equal(active.created, true)
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(
+      state.proposals.map((proposal) => [
+        proposal.reason,
+        proposal.createdAt,
+        proposal.context.questions[0]?.status,
+      ]),
+      [
+        ['状態を確認できなかった提案', '2026-11-19T00:00:00.000Z', 'stale'],
+        ['状態を確認できた提案', '2026-11-19T01:00:00.000Z', 'active'],
+      ],
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: key が違う stale proposal は、同じ goal を対象にしていても更新しない', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
+    const inputs = [
+      { decision: 'investigate', goalKeys: ['araya-quality'] },
+      { decision: 'request_human', goalKeys: ['araya-quality'] },
+      { decision: 'request_human', goalKeys: ['araya-quality', 'araya-docs'] },
+    ] as const
+
+    for (const [index, entry] of inputs.entries()) {
+      const result = await upsertProposalWithContext(fixture.dataDir, {
+        key: proposalKeyOf(entry),
+        decision: entry.decision,
+        goalKeys: [...entry.goalKeys],
+        reason: `提案 ${index}`,
+        occurrenceKey: `loop:${index}`,
+        nowMs: baseMs + index * HOUR_MS,
+        context: staleProposalContextFixture(),
+      })
+      assert.equal(result.created, true)
+    }
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.equal(new Set(state.proposals.map((proposal) => proposal.key)).size, 3)
+    assert.equal(state.proposals.length, 3)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: resolved になった proposal は、stale の再提案でも reopen せず新しい record にする', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' })
+    const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
+    await upsertProposalWithContext(fixture.dataDir, {
+      key,
+      decision: 'request_human',
+      goalKeys: ['araya-quality'],
+      reason: '回答済みの提案',
+      occurrenceKey: 'loop:answered',
+      nowMs: baseMs,
+      context: proposalContextFixture(),
+    })
+    await resolveProposal(fixture.dataDir, key, baseMs + HOUR_MS)
+
+    const reproposed = await upsertProposalWithContext(fixture.dataDir, {
+      key,
+      decision: 'request_human',
+      goalKeys: ['araya-quality'],
+      reason: '回答後の再提案',
+      occurrenceKey: 'loop:reproposed',
+      nowMs: baseMs + 2 * HOUR_MS,
+      context: staleProposalContextFixture(),
+    })
+
+    assert.equal(reproposed.created, true)
+
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(
+      state.proposals.map((proposal) => [proposal.reason, proposal.status]),
+      [
+        ['回答済みの提案', 'resolved'],
+        ['回答後の再提案', 'open'],
+      ],
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 積み上がった同じ key の stale proposal がある場合は、並び順によらず最新の提案を更新する', async () => {
+  // 一覧は同じ key の最新の提案（createdAt 基準）を代表にするので、更新先も配列の並びではなく createdAt で決める
+  for (const placement of ['append', 'prepend'] as const) {
+    const fixture = await makeLoopFixture()
+
+    try {
+      const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
+      const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
+      const input = (hour: number) => ({
+        key,
+        decision: 'investigate' as const,
+        goalKeys: ['araya-quality'],
+        reason: `${hour} 時の理由`,
+        occurrenceKey: `loop:${hour}`,
+        nowMs: baseMs + hour * HOUR_MS,
+        context: staleProposalContextFixture(),
+      })
+
+      // 重複が積み上がる旧実装の状態を再現する: 期限内の stale な open 提案が同じ key で 2 件ある
+      await upsertProposalWithContext(fixture.dataDir, input(0))
+      await updateLoopState(fixture.dataDir, (state) => {
+        const [first] = state.proposals
+        assert.ok(first !== undefined)
+        const newer = {
+          ...first,
+          reason: '1 時の理由',
+          createdAt: '2026-11-19T01:00:00.000Z',
+          updatedAt: '2026-11-19T01:00:00.000Z',
+          expiresAt: '2026-11-22T01:00:00.000Z',
+          evidenceOccurrenceKeys: ['loop:1'],
+        }
+        if (placement === 'append') state.proposals.push(newer)
+        else state.proposals.unshift(newer)
+      })
+
+      const updated = await upsertProposalWithContext(fixture.dataDir, input(2))
+      assert.equal(updated.created, false, placement)
+
+      const state = await readLoopState(fixture.dataDir)
+      assert.deepEqual(
+        Object.fromEntries(state.proposals.map((proposal) => [proposal.createdAt, proposal.reason])),
+        {
+          '2026-11-19T00:00:00.000Z': '0 時の理由',
+          '2026-11-19T01:00:00.000Z': '2 時の理由',
+        },
+        placement,
+      )
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    }
   }
 })
 
