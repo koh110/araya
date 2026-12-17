@@ -63,7 +63,7 @@
     "lint": "vp lint",
     "format": "vp fmt",
     "format:check": "vp fmt --check",
-    "static-analysis:knip": "npx knip@6.48.0"
+    "static-analysis:knip": "knip"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
@@ -79,6 +79,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "esbuild": "0.28.2",
+    "knip": "6.48.0",
     "typescript": "^7.0.2",
     "vite-plus": "^1.9.0"
   },
