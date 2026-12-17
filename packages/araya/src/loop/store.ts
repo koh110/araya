@@ -686,7 +686,7 @@ export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings
       throw loopError('loop_settings_invalid', "mode は 'dry_run' または 'active' にしてください")
     }
 
-    // active は「承認された dispatch を main Discord 会話へ inject してよい」を意味する（Issue #31）。
+    // active は「承認された dispatch をメイン会話へ inject してよい」を意味する（Issue #31）。
     // 既定の autoDispatch=false では人間の `araya loop dispatch` が無い限り inject しない
     next.mode = patch.mode
   }
@@ -696,7 +696,7 @@ export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings
       throw loopError('loop_settings_invalid', 'conversationRead は true / false にしてください')
     }
 
-    // 判断 run に main Discord 会話を読む read-only tool を渡すかどうか。true でも tool は読むだけで、
+    // 判断 run にメイン会話を読む read-only tool を渡すかどうか。true でも tool は読むだけで、
     // 会話への submit・file 編集・loop state 変更はできない
     next.conversationRead = patch.conversationRead
   }
@@ -1408,7 +1408,7 @@ export async function resolveProposal(dataDir: string, key: string, nowMs = Date
   })
 }
 
-// ---- main Discord 会話への inject request（Issue #31）----
+// ---- メイン会話への inject request（Issue #31）----
 // ここに tool は無い。pending を作るのは承認（人間の CLI か mode=active + autoDispatch）で、
 // 実行（main 会話への submit）は bot process だけが行う
 

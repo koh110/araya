@@ -1573,7 +1573,7 @@ test('loop tick: mode=active + autoDispatch は investigate 判断も inject req
     assert.equal(state.injectRequests[0]?.authorizedBy, 'mode_active')
     assert.ok(
       auto.notices.some((notice) => {
-        return notice.text.includes('investigate も次の poll で main Discord 会話へ inject')
+        return notice.text.includes('investigate も次の poll でメイン会話へ inject')
       }),
     )
   } finally {
@@ -1606,9 +1606,7 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     assert.equal(auto.injectInputs.length, 0)
     assert.ok(
       auto.notices.some((notice) => {
-        return (
-          notice.text.includes('autoDispatch') && notice.text.includes('main Discord 会話へ inject')
-        )
+        return notice.text.includes('autoDispatch') && notice.text.includes('メイン会話へ inject')
       }),
     )
   } finally {

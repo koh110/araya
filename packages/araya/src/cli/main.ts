@@ -97,11 +97,11 @@ function printHelp() {
     [--precheck true|false] [--watchdog-hours N] [--digest-hour-utc N|none] [--reset-conversation-after-runs N]
     [--goal-review-days N] [--goal-patrol-minutes N] [--proposal-ttl-hours N] [--max-proposal-reminders N]
     [--auto-dispatch true|false] [--max-injects-per-day N] [--inject-cooldown-minutes N]
-    [--conversation-read true|false]（true で loop 判断 run に main Discord 会話の transcript を読む read-only tool が入る。既定 false）
-    mode は既定 dry_run（判断の記録だけ。作業は実行しない）。mode=active は「承認済みの dispatch proposal を main Discord 会話へ
+    [--conversation-read true|false]（true で loop 判断 run にメイン会話の transcript を読む read-only tool が入る。既定 false）
+    mode は既定 dry_run（判断の記録だけ。作業は実行しない）。mode=active は「承認済みの dispatch proposal をメイン会話へ
     inject してよい」という gate で、autoDispatch（既定 false）を true にしたときだけ loop 自身の判断で inject します。
   araya loop dispatch --key <proposal key>
-    proposal list の key を人間が承認して、main Discord 会話へ流す inject request を作る（bot process の次の poll で届く）。
+    proposal list の key を人間が承認して、メイン会話へ流す inject request を作る（bot process の次の poll で届く）。
     inject してよい decision は dispatch / investigate（investigate は main 会話の read-only 調査案件になる）。dry_run では作りません。mode=active でも autoDispatch=false ならこの command が承認です。
   araya loop inject list
     inject request（pending / injected / failed）を新しい順に表示する。失敗が重なったら proposal list で作り直す。

@@ -2542,7 +2542,8 @@ export function createDiscordPlugin(
         }
 
         // report 配送は agent host の durable task 側で進む。bot loop は stop まで待つ。
-        // 待っているだけの区間で chat の停滞検査だけを動かす
+        // 待っているだけの区間で chat の停滞検査だけを動かす（実行中の turn が CHAT_STALL_WARN_MS を
+        // 超えたら main_conversation_turn_stalled に 1 回残る。status を開いていない停滞もここで可視化する）
         while (!ctx.stopSignal.aborted) {
           chatHandlerRef.current?.tick()
           await sleep(pollMs, ctx.stopSignal)

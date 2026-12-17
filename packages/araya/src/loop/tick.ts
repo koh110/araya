@@ -116,7 +116,7 @@ export type LoopDecideResult = {
   conversationReads?: { calls: number; entries: number; chars: number }
 }
 
-// main Discord 会話への inject。bot process が chatHandler 経由で実装する（tool を持つのは main 会話だけ）
+// メイン会話への inject。bot process が chatHandler 経由で実装する（tool を持つのは main 会話だけ）
 export type LoopInjectInput = {
   content: string
   notice: string
@@ -250,13 +250,13 @@ function dispatchNoteOf(decision: LoopDecision, settings: LoopSettings) {
   if (decision === 'investigate') {
     // investigate は「main 会話に read-only 調査をさせる」案件として承認できる
     return settings.autoDispatch
-      ? 'mode: active + autoDispatch（investigate も次の poll で main Discord 会話へ inject します）'
-      : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認すると main Discord 会話の read-only 調査案件になります）'
+      ? 'mode: active + autoDispatch（investigate も次の poll でメイン会話へ inject します）'
+      : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認するとメイン会話の read-only 調査案件になります）'
   }
 
   return settings.autoDispatch
-    ? 'mode: active + autoDispatch（次の poll で main Discord 会話へ inject します）'
-    : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認すると main Discord 会話へ inject します）'
+    ? 'mode: active + autoDispatch（次の poll でメイン会話へ inject します）'
+    : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認するとメイン会話へ inject します）'
 }
 
 function buildReviewPauseNotice(goal: LoopGoal) {
@@ -1657,7 +1657,7 @@ export function createLoop(deps: LoopTickDeps) {
     return sent
   }
 
-  // pending inject request を 1 件 main Discord 会話へ渡す。schedule の occurrence とは独立に動く
+  // pending inject request を 1 件メイン会話へ渡す。schedule の occurrence とは独立に動く
   // （人間が承認した案件を次の tick まで待たない）
   async function injectOnce(): Promise<LoopInjectOutcome> {
     const state = await readLoopState(deps.dataDir)

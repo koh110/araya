@@ -442,6 +442,10 @@ export type DiscordChatSession = {
     requestId: string,
     onAccepted?: (receipt: ArayaAgentSubmissionReceipt) => void,
     onCompleted?: (projection: ArayaAgentSubmissionProjection) => void,
+    // busy 中の input の扱い（pi-durable SubmissionDraft.whenBusy）。steer はターン境界で実行中 run へ注入する
+    options?: {
+      readonly whenBusy?: 'steer' | 'followUp' | 'reject'
+    },
   ): Promise<string>
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
@@ -567,7 +571,6 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   let shutdownNotices: Promise<void>[] = []
   // 受付済みで未開始の message。stop で実行中の submit とあわせて無効化する
   const queued: { message: DiscordChatMessage; reply: DiscordChatReply; cancelled: boolean }[] = []
-  const queuedExternal = new Set<{ requestId: string; cancelled: boolean }>()
   // 実行中の turn 数（status 表示用）
   let processing = 0
   // 実行中の turn が始まり、まだ終わっていない message id（stall log・status 表示共用）
@@ -623,7 +626,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
     stallLogged = true
     deps.log({
-      type: 'discord_chat_stalled',
+      type: 'main_conversation_turn_stalled',
       messageId: processingMessageId,
       elapsedMs,
       processing,
@@ -787,7 +790,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       conversationId: description?.conversationId ?? null,
       runningCount: processing,
       runningElapsedMs: processingElapsedMs(),
-      queuedCount: queued.length + [...queuedExternal].filter((item) => !item.cancelled).length,
+      queuedCount: queued.length,
       sessionAvailable: deps.session !== null,
       progress: description?.progress ?? null,
       propagateErrors: options?.propagateErrors,
@@ -796,13 +799,6 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         let cancelled = 0
 
         for (const item of queued) {
-          if (!item.cancelled) {
-            item.cancelled = true
-            cancelled += 1
-          }
-        }
-
-        for (const item of queuedExternal) {
           if (!item.cancelled) {
             item.cancelled = true
             cancelled += 1
@@ -1033,7 +1029,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       }
 
       if (deps.session === null) {
-        throw new Error('loop_inject_unavailable: Discord chat session がありません')
+        throw new Error('loop_inject_unavailable: メイン会話 session がありません')
       }
 
       // requestId（dedupe key）は attempt を含まない。同じ案件の再試行では Pi durable が記録済みの
@@ -1047,7 +1043,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         }
 
         deps.log({
-          type: 'discord_loop_inject',
+          type: 'main_conversation_loop_inject',
           requestId: injection.requestId,
           contentChars: injection.content.length,
         })
@@ -1103,8 +1099,12 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
       return operation
     },
-    // Paseo からの input も Discord message / loop injection と同じ FIFO を通す。
-    // durable receipt callback は pi-durable の root.submit が受理を確定した後に呼ばれる。
+    // Paseo からの input は FIFO を迂回して pi-durable の durable inbox へ直接受理する。
+    // root.submit が受理を確定すると durable receipt callback（onAccepted）が即座に呼ばれるので、
+    // frontend は実行中のメイン会話の turn を待つことなく acknowledged を受け取れる（旧実装は FIFO 越しの
+    // closure で session.submit が呼べず、bridge の 15 秒 timeout 超えになっていた）。
+    // whenBusy は steer なので、turn 実行中の input はターン境界（postTools）で実行中 run へ注入される。
+    // turn 同士の直列化は pi-durable の stable requestId が担う（Accepted request は cancelled しない）。
     submitExternal: (
       input: { content: string; requestId: string; conversationId?: number },
       onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
@@ -1118,64 +1118,40 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         return Promise.reject(new Error('conversation_session_unavailable'))
       }
 
-      const item = { requestId: input.requestId, cancelled: false }
+      if (
+        input.conversationId !== undefined &&
+        deps.session.describe?.().conversationId !== input.conversationId
+      ) {
+        return Promise.reject(new Error('conversation_identity_changed'))
+      }
 
-      queuedExternal.add(item)
+      const requestContent = deps.redactor.redact(input.content.trim())
 
-      return inputQueue.enqueue(async () => {
-        queuedExternal.delete(item)
+      if (requestContent === '') {
+        return Promise.reject(new Error('conversation_input_empty'))
+      }
 
-        if (item.cancelled || !accepting || deps.session === null) {
-          throw new Error('conversation_input_unavailable')
-        }
-        if (
-          input.conversationId !== undefined &&
-          deps.session.describe?.().conversationId !== input.conversationId
-        ) {
-          throw new Error('conversation_identity_changed')
-        }
+      deps.log({
+        type: 'frontend_bridge_submit',
+        requestId: input.requestId,
+        contentChars: requestContent.length,
+      })
 
-        const requestContent = deps.redactor.redact(input.content.trim())
-
-        if (requestContent === '') {
-          throw new Error('conversation_input_empty')
-        }
-
-        deps.log({
-          type: 'frontend_bridge_submit',
-          requestId: input.requestId,
-          contentChars: requestContent.length,
+      // processing counter は触らない: chat handler の processing は Discord reply を伴う turn
+      // （Discord message / loop inject）専用。Paseo turn は bridge の submission state と
+      // pi-durable の durable inbox が追跡する。
+      return deps.session
+        .submit(`Paseo user said:\n${requestContent}`, input.requestId, onAccepted, onCompleted, {
+          whenBusy: 'steer',
         })
-        processing += 1
-        processingMessageId = input.requestId
-        processingStartedAtMs = nowMs()
-        processingReply = null
-        stallLogged = false
-
-        try {
-          return await deps.session.submit(
-            `Paseo user said:\n${requestContent}`,
-            input.requestId,
-            onAccepted,
-            onCompleted,
-          )
-        } catch (error) {
+        .catch((error: unknown) => {
           deps.log({
             type: 'frontend_bridge_submit_failed',
             requestId: input.requestId,
             errorName: errorName(error),
           })
           throw error
-        } finally {
-          processing -= 1
-
-          if (processing === 0) {
-            processingMessageId = null
-            processingStartedAtMs = null
-            stallLogged = false
-          }
-        }
-      })
+        })
     },
     stopAccepting: () => {
       accepting = false
@@ -1191,10 +1167,6 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         shutdownNotices.push(
           sendText(item.reply, item.message.messageId, CHAT_SHUTDOWN_UNPROCESSED_REPLY),
         )
-      }
-
-      for (const item of queuedExternal) {
-        item.cancelled = true
       }
     },
     drain: async () => {
@@ -1237,7 +1209,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     },
     pendingCount: () => {
       return {
-        queued: queued.length + queuedExternal.size,
+        queued: queued.length,
         processing,
         elapsedMs: processingElapsedMs(),
       }

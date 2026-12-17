@@ -133,7 +133,7 @@ export const LOOP_COMMAND: SlashCommand = {
   description: '課題発見 loop を人間が操作する（承認・goal・設定・提案・inject queue）',
   options: [
     subcommand('status', 'loop の状態（goal / proposal / inject queue / 歯止め）'),
-    subcommand('dispatch', '承認済みの dispatch を main Discord 会話へ inject する承認', [
+    subcommand('dispatch', '承認済みの dispatch をメイン会話へ inject する承認', [
       stringOption('key', 'proposal key（araya loop proposal list / digest に出る key）', true),
     ]),
     subcommand('runs', '判断 run の記録（直近）'),
