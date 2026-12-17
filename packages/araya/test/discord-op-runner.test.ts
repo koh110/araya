@@ -10,6 +10,7 @@ const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const opRunnerSource = path.join(packageRoot, 'bin', 'discord-op-runner.ts')
 const discordConfigSource = path.join(packageRoot, 'src', 'discord', 'config.ts')
 const childLauncherSource = path.join(packageRoot, 'src', 'infrastructure', 'child-launcher.ts')
+const asciiControlsSource = path.join(packageRoot, 'src', 'infrastructure', 'ascii-controls.ts')
 const TEST_SERVICE_TOKEN = 'synthetic-service-account-token'
 
 function fakeOpScript(opRecordPath: string, delayMs = 0) {
@@ -146,6 +147,7 @@ async function makeFixture(botScript?: string, opDelayMs = 0) {
   await fs.copyFile(opRunnerSource, opRunnerPath)
   await fs.copyFile(discordConfigSource, path.join(packageConfigDir, 'config.ts'))
   await fs.copyFile(childLauncherSource, path.join(packageInfrastructureDir, 'child-launcher.ts'))
+  await fs.copyFile(asciiControlsSource, path.join(packageInfrastructureDir, 'ascii-controls.ts'))
   await fs.writeFile(botPath, botScript ?? fakeBotScript(botRecordPath), 'utf8')
   await fs.writeFile(opPath, fakeOpScript(opRecordPath, opDelayMs), { mode: 0o700 })
   await fs.writeFile(credentialPath, `${TEST_SERVICE_TOKEN}\n`, { mode: 0o400 })

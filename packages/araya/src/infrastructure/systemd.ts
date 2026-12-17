@@ -13,6 +13,7 @@ import {
   type BoundedCommandOptions,
   type BoundedProcessResult,
 } from './process.ts'
+import { hasAsciiControlCharacters } from './ascii-controls.ts'
 import { collectSecretValues, createRedactor, isSecretEnvName, type CutSide } from './redaction.ts'
 
 // Discord bot の unit file と systemd の操作（systemctl・loginctl の呼び出し）。test では SystemdOps を差し替える
@@ -23,8 +24,7 @@ const SYSTEMD_CREDENTIAL_OUTPUT_BYTES = 64 * 1024
 const SYSTEMD_CREDS_STDERR_BYTES = 8 * 1024
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u
 // unit file では % が specifier、$ が変数として展開され、空白・引用符・\ にも意味がある。; は ExecStart の区切り
-// eslint-disable-next-line no-control-regex -- reject control characters from systemd unit values.
-const UNIT_FILE_UNSAFE_PATTERN = /[\u0000-\u001f\u007f "'\\$%;]/u
+const UNIT_FILE_UNSAFE_CHARACTERS = new Set([' ', '"', "'", '\\', '$', '%', ';'])
 const UNIT_ENV_NAMES = ['PATH', 'LANG', 'LANGUAGE', 'TZ']
 // unit の StandardError=append: が書く file。install 側が同じ file を 0600 で用意するので、名前を here に置く
 // （unit file の path と install が chmod する path がずれないことを実装側で保つ）
@@ -46,7 +46,11 @@ export type SystemdCredentialEncryptor = (
 
 export type SystemdCredentialEncryptionDependencies = {
   resolveExecutable?: () => Promise<string>
-  runCommand?: (command: string, args: readonly string[], options: BoundedCommandOptions) => Promise<BoundedProcessResult>
+  runCommand?: (
+    command: string,
+    args: readonly string[],
+    options: BoundedCommandOptions,
+  ) => Promise<BoundedProcessResult>
 }
 
 export type SystemdOps = {
@@ -75,7 +79,13 @@ export function shellQuote(text: string) {
 
 // ASCII の制御文字、空白、"、'、\、$、%、; を含まない値だけを unit file に書く
 export function isUnitFileValueSafe(value: string) {
-  return !UNIT_FILE_UNSAFE_PATTERN.test(value)
+  if (hasAsciiControlCharacters(value)) return false
+
+  for (const character of value) {
+    if (UNIT_FILE_UNSAFE_CHARACTERS.has(character)) return false
+  }
+
+  return true
 }
 
 // unit file の Environment= に書く変数。秘密とみなす名前と一覧に無い変数は書かない。
@@ -106,9 +116,9 @@ export function selectUnitEnvironment(
 
   selected.set('ARAYA_CODING_AGENT_DIR', resolved.piAgentDir)
 
-  const environment: UnitEnvironment = [...selected.entries()].sort(([left], [right]) => {
-    return left < right ? -1 : left > right ? 1 : 0
-  })
+  const environment: UnitEnvironment = [...selected.entries()].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  )
 
   return environment
 }
@@ -243,7 +253,6 @@ export function buildDiscordUnitFile(input: DiscordUnitFileInput) {
 
   return `${lines.join('\n')}\n`
 }
-
 
 // Discord の1Password launcher（bin/discord-op-runner）をpackage内から解決する
 export async function resolveDiscordOpRunnerEntrypoint(moduleUrl: string = import.meta.url) {
@@ -548,7 +557,6 @@ async function runCommand(
     return commandResult
   }
 }
-
 
 // 本物の systemd の操作。systemctl・loginctl は、env の PATH から探した絶対 path を使う
 export async function createSystemdOps(env: Readonly<Record<string, string | undefined>>) {

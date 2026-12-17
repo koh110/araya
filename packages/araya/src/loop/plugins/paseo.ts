@@ -11,9 +11,14 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-
 import { isoUtc } from '../model.ts'
-import type { DiscoveryPlugin, PluginContext, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
+import { replaceAsciiControlCharacters } from '../../infrastructure/ascii-controls.ts'
+import type {
+  DiscoveryPlugin,
+  PluginContext,
+  PluginObservation,
+  PluginOccurrenceView,
+} from '../plugin.ts'
 
 // target grammar: `<paseoDir>/agents` 直下の workspace dir 名に対する部分一致（例: `araya` →
 // `home-koh110-dev-araya`）。path として結合しないため traversal の面を持たせない
@@ -45,25 +50,28 @@ export type PaseoAgentData = {
   note: string | null
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
+}
+
 function sanitizeText(value: unknown, maxChars: number): string | null {
   if (typeof value !== 'string') {
     return null
   }
 
-  const text = value
-    // eslint-disable-next-line no-control-regex -- sanitize untrusted agent metadata before display.
-    .replace(/[\u0000-\u001f\u007f]/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim()
-    .slice(0, maxChars)
+  const text = replaceAsciiControlCharacters(value).replace(/\s+/gu, ' ').trim().slice(0, maxChars)
 
   return text === '' ? null : text
 }
 
 function resolveAgentsDir(ctx: PluginContext): string {
   const override = sanitizeText(ctx.env?.ARAYA_PASEO_DIR, 400)
-  const base =
-    override ?? path.join(sanitizeText(ctx.env?.HOME, 400) ?? os.homedir(), '.paseo')
+  const base = override ?? path.join(sanitizeText(ctx.env?.HOME, 400) ?? os.homedir(), '.paseo')
 
   return path.join(base, 'agents')
 }
@@ -75,9 +83,15 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
   try {
     entries = await fs.readdir(agentsDir, { withFileTypes: true })
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (errorCode(error) === 'ENOENT') {
       // paseo 未導入の環境は「空観測」。precheck を殺さないため gap にしない
-      return { matchedDirs: [], agents: [], skipped: 0, truncated: false, note: 'agent dir が存在しない' }
+      return {
+        matchedDirs: [],
+        agents: [],
+        skipped: 0,
+        truncated: false,
+        note: 'agent dir が存在しない',
+      }
     }
 
     throw error
@@ -93,7 +107,13 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
     .sort()
 
   if (matchedDirs.length === 0) {
-    return { matchedDirs: [], agents: [], skipped: 0, truncated: false, note: 'target に一致する agent dir なし' }
+    return {
+      matchedDirs: [],
+      agents: [],
+      skipped: 0,
+      truncated: false,
+      note: 'target に一致する agent dir なし',
+    }
   }
 
   const agents: PaseoAgentState[] = []
@@ -117,7 +137,7 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
         })
         .sort()
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if (errorCode(error) === 'ENOENT') {
         continue
       }
 
@@ -142,18 +162,16 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
         continue
       }
 
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      if (!isRecord(parsed)) {
         skipped += 1
         continue
       }
 
-      const record = parsed as Record<string, unknown>
-
       agents.push({
         label: `${dirName}/${fileName.replace(/\.json$/u, '')}`.slice(0, PASEO_LABEL_CHARS),
-        lastStatus: sanitizeText(record.lastStatus, PASEO_STATUS_CHARS),
-        requiresAttention: record.requiresAttention === true,
-        attentionReason: sanitizeText(record.attentionReason, PASEO_REASON_CHARS),
+        lastStatus: sanitizeText(parsed.lastStatus, PASEO_STATUS_CHARS),
+        requiresAttention: parsed.requiresAttention === true,
+        attentionReason: sanitizeText(parsed.attentionReason, PASEO_REASON_CHARS),
       })
     }
   }
@@ -231,7 +249,9 @@ export function paseoDiscoveryPlugin(): DiscoveryPlugin<PaseoAgentData> {
     acceptsTarget(target) {
       return PASEO_TARGET_PATTERN.test(target)
     },
-    secretValues: () => [],
+    secretValues: () => {
+      return []
+    },
     async collect(targets, ctx) {
       const observations: PluginObservation<PaseoAgentData>[] = []
 
@@ -272,7 +292,9 @@ export function paseoDiscoveryPlugin(): DiscoveryPlugin<PaseoAgentData> {
       const view: PluginOccurrenceView = {
         observation: {
           collectedAt:
-            observations.find((entry) => entry.observedAt !== undefined)?.observedAt ?? isoUtc(ctx.nowMs()),
+            observations.find((entry) => {
+              return entry.observedAt !== undefined
+            })?.observedAt ?? isoUtc(ctx.nowMs()),
           repos: [],
           sections,
         },

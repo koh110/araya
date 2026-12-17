@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { OBSERVATION_TIMEOUT_MS } from '../observe.ts'
 import { isoUtc } from '../model.ts'
 import { runBoundedCommand } from '../../infrastructure/process.ts'
+import { replaceAsciiControlCharacters } from '../../infrastructure/ascii-controls.ts'
 import type { DiscoveryPlugin, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
 
 // target grammar: `<owner>/<projectNumber>`（例: koh110/1）。projectNumber は GitHub の numeric id
@@ -22,6 +23,10 @@ const GHPROJECT_STDOUT_LIMIT_BYTES = 4 * 1024 * 1024
 const GHPROJECT_STATUS_NAME_CHARS = 60
 const GHPROJECT_STATUS_COUNTS_MAX = 8
 const GHPROJECT_ERROR_CHARS = 200
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 type GhProjectBoardStatus = {
   name: string
@@ -38,9 +43,7 @@ export type GhProjectBoardData = {
 }
 
 function sanitizeStatusName(value: unknown): string {
-  const text = (typeof value === 'string' ? value : '')
-    // eslint-disable-next-line no-control-regex -- replace control characters in GitHub-provided labels.
-    .replace(/[\u0000-\u001f\u007f]/gu, ' ')
+  const text = replaceAsciiControlCharacters(typeof value === 'string' ? value : '')
     .replace(/\s+/gu, ' ')
     .trim()
     .slice(0, GHPROJECT_STATUS_NAME_CHARS)
@@ -59,11 +62,11 @@ function parseBoard(target: string, stdout: string): GhProjectBoardData {
     throw new Error(`ghproject: ${target}: JSON を読めません`)
   }
 
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     throw new Error(`ghproject: ${target}: JSON が object ではありません`)
   }
 
-  const { items, totalCount } = parsed as Record<string, unknown>
+  const { items, totalCount } = parsed
 
   if (!Array.isArray(items)) {
     throw new Error(`ghproject: ${target}: items が array ではありません`)
@@ -76,7 +79,7 @@ function parseBoard(target: string, stdout: string): GhProjectBoardData {
       continue
     }
 
-    const status = sanitizeStatusName((item as Record<string, unknown>).status)
+    const status = sanitizeStatusName(Reflect.get(item, 'status'))
     counts.set(status, (counts.get(status) ?? 0) + 1)
   }
 
@@ -114,11 +117,9 @@ function boardFingerprint(board: GhProjectBoardData): string {
 
 function boardLine(board: GhProjectBoardData): string {
   const shown = board.statusCounts.slice(0, GHPROJECT_STATUS_COUNTS_MAX)
-  const rest = board.statusCounts
-    .slice(GHPROJECT_STATUS_COUNTS_MAX)
-    .reduce((total, status) => {
-      return total + status.count
-    }, 0)
+  const rest = board.statusCounts.slice(GHPROJECT_STATUS_COUNTS_MAX).reduce((total, status) => {
+    return total + status.count
+  }, 0)
   const parts = shown.map((status) => {
     return `${status.name} ${status.count}`
   })
@@ -137,7 +138,9 @@ export function ghProjectDiscoveryPlugin(): DiscoveryPlugin<GhProjectBoardData> 
     acceptsTarget(target) {
       return GHPROJECT_TARGET_PATTERN.test(target)
     },
-    secretValues: () => [],
+    secretValues: () => {
+      return []
+    },
     async collect(targets, ctx) {
       const runCommand = ctx.runCommand ?? runBoundedCommand
       const observations: PluginObservation<GhProjectBoardData>[] = []
@@ -146,14 +149,28 @@ export function ghProjectDiscoveryPlugin(): DiscoveryPlugin<GhProjectBoardData> 
         const [owner, number] = target.split('/')
 
         if (owner === undefined || number === undefined) {
-          observations.push({ target, fingerprint: null, gaps: [`ghproject: ${target}: target が読めません`] })
+          observations.push({
+            target,
+            fingerprint: null,
+            gaps: [`ghproject: ${target}: target が読めません`],
+          })
           continue
         }
 
         try {
           const result = await runCommand(
             'gh',
-            ['project', 'item-list', number, '--owner', owner, '--limit', String(GHPROJECT_ITEMS_LIMIT), '--format', 'json'],
+            [
+              'project',
+              'item-list',
+              number,
+              '--owner',
+              owner,
+              '--limit',
+              String(GHPROJECT_ITEMS_LIMIT),
+              '--format',
+              'json',
+            ],
             {
               cwd: ctx.cwd,
               env: ctx.env,
@@ -204,7 +221,9 @@ export function ghProjectDiscoveryPlugin(): DiscoveryPlugin<GhProjectBoardData> 
       const view: PluginOccurrenceView = {
         observation: {
           collectedAt:
-            observations.find((entry) => entry.observedAt !== undefined)?.observedAt ?? isoUtc(ctx.nowMs()),
+            observations.find((entry) => {
+              return entry.observedAt !== undefined
+            })?.observedAt ?? isoUtc(ctx.nowMs()),
           repos: [],
           sections,
         },
