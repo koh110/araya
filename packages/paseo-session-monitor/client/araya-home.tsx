@@ -24,7 +24,7 @@ import type {
 import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
-import { isQuietEntryKind, quietEntryLabel } from "../shared/core/quiet-entry.ts";
+import { isQuietEntry, isToolExecutionEntry, quietEntryLabel } from "../shared/core/quiet-entry.ts";
 import {
   decisionInboxArchiveItemRpc,
   decisionInboxArchiveListRpc,
@@ -1817,8 +1817,9 @@ function SessionsView({
             {tailEntries.map((entry) => {
               const quietLabel = quietEntryLabel(entry);
               if (quietLabel !== null) {
-                const loadFullText =
-                  entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;
+                const loadFullText = isToolExecutionEntry(entry)
+                  ? () => loadEntryText(entry)
+                  : undefined;
                 return (
                   <QuietEntryRow
                     key={entry.entryId}
@@ -2477,8 +2478,9 @@ function MainConversationView({
         {entries.map((entry) => {
           const quietLabel = quietEntryLabel(entry);
           if (quietLabel !== null) {
-            const loadFullText =
-              entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;
+            const loadFullText = isToolExecutionEntry(entry)
+              ? () => loadEntryText(entry)
+              : undefined;
             return (
               <QuietEntryRow
                 key={`${entry.conversationId}-${entry.entryId}`}
@@ -2686,9 +2688,8 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         }
         return result.text;
       },
-      // 畳んで表示する entry の全文は先出ししない。tool-result は展開時にその場で取得する。
-      enabled:
-        activeView === "main" && mainConversationIdentity !== null && !isQuietEntryKind(entry.kind),
+      // 畳んで表示する entry の全文は先出ししない。tool-call と tool-result は展開時に取得する。
+      enabled: activeView === "main" && mainConversationIdentity !== null && !isQuietEntry(entry),
       staleTime: Infinity,
       retry: false,
     })),
