@@ -1083,13 +1083,9 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       // （Discord message / loop inject）専用。Paseo turn は bridge の submission state と
       // pi-durable の durable inbox が追跡する。
       return deps.session
-        .submit(
-          `Paseo user said:\n${requestContent}`,
-          input.requestId,
-          onAccepted,
-          onCompleted,
-          { whenBusy: 'steer' },
-        )
+        .submit(`Paseo user said:\n${requestContent}`, input.requestId, onAccepted, onCompleted, {
+          whenBusy: 'steer',
+        })
         .catch((error: unknown) => {
           deps.log({
             type: 'frontend_bridge_submit_failed',

@@ -1605,9 +1605,7 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     assert.equal(auto.injectInputs.length, 0)
     assert.ok(
       auto.notices.some((notice) => {
-        return (
-          notice.text.includes('autoDispatch') && notice.text.includes('メイン会話へ inject')
-        )
+        return notice.text.includes('autoDispatch') && notice.text.includes('メイン会話へ inject')
       }),
     )
   } finally {

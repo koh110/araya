@@ -697,10 +697,10 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
     { requestId: 'paseo-request-1', submissionId: 77, conversationId: 741 },
   ])
   // Paseo は session.submit へ直接送られ、whenBusy=steer（ターン境界で実行中 run へ注入）
-  assert.deepEqual(submitted.map((item) => item.requestId), [
-    '92345678901234567',
-    'paseo-request-1',
-  ])
+  assert.deepEqual(
+    submitted.map((item) => item.requestId),
+    ['92345678901234567', 'paseo-request-1'],
+  )
   assert.equal(paseoWhenBusy, 'steer')
   // Paseo は processing counter を占有しない（Discord reply turn 専用）
   assert.equal(handler.pendingCount().processing, 1)
