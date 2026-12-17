@@ -1,6 +1,21 @@
 import { configDefaults, defineConfig } from 'vite-plus'
 
 export default defineConfig({
+  fmt: {
+    ignorePatterns: ['**/dist/**'],
+    singleQuote: true,
+    semi: false,
+    trailingComma: 'all',
+  },
+  lint: {
+    ignorePatterns: ['**/dist/**', '**/src/generated/**'],
+    rules: {
+      'typescript/no-explicit-any': 'warn',
+      'typescript/consistent-type-definitions': ['warn', 'type'],
+      'typescript/consistent-type-assertions': ['warn', { assertionStyle: 'never' }],
+      'arrow-body-style': ['warn', 'always'],
+    },
+  },
   test: {
     include: [
       'packages/araya/src/**/*.test.ts',
