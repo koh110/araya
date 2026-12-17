@@ -23,6 +23,7 @@ const SYSTEMD_CREDENTIAL_OUTPUT_BYTES = 64 * 1024
 const SYSTEMD_CREDS_STDERR_BYTES = 8 * 1024
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u
 // unit file では % が specifier、$ が変数として展開され、空白・引用符・\ にも意味がある。; は ExecStart の区切り
+// eslint-disable-next-line no-control-regex -- reject control characters from systemd unit values.
 const UNIT_FILE_UNSAFE_PATTERN = /[\u0000-\u001f\u007f "'\\$%;]/u
 const UNIT_ENV_NAMES = ['PATH', 'LANG', 'LANGUAGE', 'TZ']
 // unit の StandardError=append: が書く file。install 側が同じ file を 0600 で用意するので、名前を here に置く
@@ -243,34 +244,6 @@ export function buildDiscordUnitFile(input: DiscordUnitFileInput) {
   return `${lines.join('\n')}\n`
 }
 
-async function resolveDiscordEntrypoint(moduleUrl: string = import.meta.url) {
-  const modulePath = fileURLToPath(moduleUrl)
-  const packageRoot = path.dirname(path.dirname(path.dirname(modulePath)))
-  const entrypoint = path.join(packageRoot, 'bin', `discord-bot${path.extname(modulePath)}`)
-  let stat
-
-  try {
-    stat = await fs.lstat(entrypoint)
-  } catch (error) {
-    if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTDIR')) {
-      throw systemdError(
-        'discord_entrypoint_unavailable',
-        `Discord bot の entrypoint がありません: ${entrypoint}`,
-      )
-    }
-
-    throw error
-  }
-
-  if (!stat.isFile()) {
-    throw systemdError(
-      'discord_entrypoint_unavailable',
-      `Discord bot の entrypoint が通常の file ではありません: ${entrypoint}`,
-    )
-  }
-
-  return entrypoint
-}
 
 // Discord の1Password launcher（bin/discord-op-runner）をpackage内から解決する
 export async function resolveDiscordOpRunnerEntrypoint(moduleUrl: string = import.meta.url) {
@@ -576,12 +549,6 @@ async function runCommand(
   }
 }
 
-function describeCommandFailure(name: string, result: CommandResult) {
-  const status = result.timedOut ? 'timed out' : `exited with ${result.exitCode ?? 'no exit code'}`
-  const stderr = result.stderr.trim()
-
-  return `${name} ${status}${stderr === '' ? '' : `: ${stderr}`}`
-}
 
 // 本物の systemd の操作。systemctl・loginctl は、env の PATH から探した絶対 path を使う
 export async function createSystemdOps(env: Readonly<Record<string, string | undefined>>) {

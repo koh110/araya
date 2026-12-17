@@ -293,10 +293,6 @@ DECISION: noop | wait | investigate | dispatch | request_human
 REASON: ${'1 行の理由'}（最大 ${MAX_REASON_CHARS} 文字）`
 }
 
-type LoopNotice = {
-  text: string
-  eventId: string
-}
 
 // ---- メイン会話への inject（Issue #31）----
 // loop 判断 run には tool が無い。dispatch を実行するのは main 会話なので、承認の範囲と

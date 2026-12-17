@@ -22,7 +22,7 @@ test("does not infer a decision from ordinary report prose", () => {
 });
 
 test("fails closed on malformed structured decision data", () => {
-  const result = parseDecisionManifest("\`\`\`paseo-decision-inbox-v1\n{bad json}\n\`\`\`");
+  const result = parseDecisionManifest("```paseo-decision-inbox-v1\n{bad json}\n```");
   assert.deepEqual(result, { decisions: [], malformed: true });
 });
 

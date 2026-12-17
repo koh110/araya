@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+
 import { redactSecrets, truncate } from "../server/core/redact.ts";
 
 // GitHub push protection（secrets scanning）に弾かれないよう、

@@ -11,7 +11,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const DISCORD_LOCK_OWNER_FILE_NAME = '.discord-bot.lock-owner.json'
 
 export type ProcessLockOwner = {
   pid: number
@@ -41,8 +40,6 @@ export type ProcessLockReclaim = {
 
 // 互換のために残す alias（transport 非依存の型へ改名。discord の file 名は従来と同一）
 type DiscordLockOwner = ProcessLockOwner
-type DiscordLockOwnerStatus = ProcessLockOwnerStatus
-type DiscordLockReclaim = ProcessLockReclaim
 
 export function processLockFilePath(dataDir: string, name: string): string {
   return path.join(dataDir, `.${name}-bot.lock`)
@@ -110,9 +107,6 @@ export async function removeProcessLockOwner(dataDir: string, name: string): Pro
   }
 }
 
-async function removeDiscordLockOwner(dataDir: string): Promise<void> {
-  await removeProcessLockOwner(dataDir, 'discord')
-}
 
 async function readProcessLockOwner(dataDir: string, name: string): Promise<ProcessLockOwner | null> {
   let parsed: unknown

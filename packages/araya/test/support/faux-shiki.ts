@@ -114,28 +114,3 @@ export async function createFauxModels(
 
   return { faux, runtime, model, script }
 }
-
-// tool の結果の JSON（araya_create_worktree の worktreePath など）を読む
-function parseToolJson(result: FauxToolResult | undefined) {
-  if (result === undefined) {
-    throw new Error('no tool result')
-  }
-
-  const value: unknown = JSON.parse(result.text)
-
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error(`tool result is not an object: ${result.text}`)
-  }
-
-  return value
-}
-
-function worktreePathFrom(result: FauxToolResult | undefined) {
-  const value = parseToolJson(result)
-
-  if (!('worktreePath' in value) || typeof value.worktreePath !== 'string') {
-    throw new Error(`no worktreePath in ${result?.text ?? ''}`)
-  }
-
-  return value.worktreePath
-}

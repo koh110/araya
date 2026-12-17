@@ -151,16 +151,17 @@ test('wildcard: gh repo list は archived を除き repo 名昇順で決定的�
   const observations = await plugin.collect(['koh110/*'], ctx)
   assert.equal(observations.length, 1)
   const first = observations[0]
+  assert.ok(first)
   assert.equal(first?.target, 'koh110/*')
-  assert.ok(Array.isArray(first?.data))
+  assert.ok(Array.isArray(first.data))
   // archived・grammar 外 name を除き名前昇順
   assert.deepEqual(
-    (first?.data as readonly { repo: string }[]).map((repo) => repo.repo),
+    first.data.map((repo) => repo.repo),
     ['koh110/alpha', 'koh110/beta', 'koh110/zeta'],
   )
   // expansion fingerprint は決定的（16 hex）。repo list の args 形も固定
-  assert.equal(typeof first?.fingerprint, 'string')
-  assert.equal((first?.fingerprint as string).length, 16)
+  assert.equal(typeof first.fingerprint, 'string')
+  assert.equal(first.fingerprint?.length, 16)
   assert.deepEqual(first?.gaps, [])
   const listArgs = seenArgs.find((args) => repoListArgsOf(args))
   assert.deepEqual(listArgs, [
@@ -207,9 +208,10 @@ test('wildcard: 明示指定 repo を優先し、残り枠まで採用。重複�
     'koh110/*',
   ])
   const wildcard = observations[4]
-  assert.ok(Array.isArray(wildcard?.data))
+  assert.ok(wildcard)
+  assert.ok(Array.isArray(wildcard.data))
   assert.deepEqual(
-    (wildcard?.data as readonly { repo: string }[]).map((repo) => repo.repo),
+    wildcard.data.map((repo) => repo.repo),
     ['koh110/alpha', 'koh110/beta'],
   )
   assert.equal(

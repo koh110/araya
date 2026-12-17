@@ -57,18 +57,6 @@ export function loadPiSdk(agentDir: string) {
   return loading
 }
 
-function withoutDiscordEnvironment(env: NodeJS.ProcessEnv) {
-  const filtered: Record<string, string> = {}
-
-  for (const [name, value] of Object.entries(env)) {
-    if (!name.startsWith('ARAYA_DISCORD_') && value !== undefined) {
-      filtered[name] = value
-    }
-  }
-
-  return filtered
-}
-
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const dataDir = path.resolve(env.ARAYA_DATA_DIR || path.join(env.HOME || os.homedir(), '.araya'))
 

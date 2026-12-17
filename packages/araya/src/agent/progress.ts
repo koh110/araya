@@ -184,12 +184,14 @@ const PROGRESS_NOTICE_CAP_PER_RUN = 8
 const PROGRESS_NOTICE_MIN_INTERVAL_MS = 10_000
 const PROGRESS_DETAIL_OPERATIONS = new Set<ProgressOperation>(['read', 'write', 'edit', 'bash'])
 // command 本文: \n と tab はレイアウトとして残し、それ以外の制御文字だけ空白に置き換える
+// eslint-disable-next-line no-control-regex -- strip terminal control characters from displayed commands.
 const PROGRESS_COMMAND_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu
 // 明示的な credential の形。git 行でも常に伏せる
 const PROGRESS_SECRET_PATTERN =
   /op:\/\/|ov2\.[A-Za-z0-9+/=_-]{4,}|ghp_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{4,}|xox[baprs]-|sk-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|PRIVATE KEY|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/u
 
 function flattenDetail(value: string) {
+  // eslint-disable-next-line no-control-regex -- remove control characters before rendering details.
   return value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim()
 }
 

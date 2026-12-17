@@ -7,7 +7,7 @@ import {
   mainConversationSubmitRpc,
   mainConversationWatchRpc,
 } from "../../shared/monitor.ts";
-import type { TailEntry } from "../../shared/core/types.ts";
+
 import { latestEntryId, tailEntriesAfter, tailSession } from "./agent-db.ts";
 
 const BRIDGE_PROTOCOL_VERSION = 1;
@@ -395,5 +395,3 @@ export function registerMainConversationHandlers(
     });
   });
 }
-
-type MainConversationEntry = TailEntry;

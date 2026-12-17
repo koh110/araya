@@ -114,6 +114,7 @@ async function readServiceAccountToken(credentialsDirectory: string | undefined)
         ? text.slice(0, -1)
         : text
 
+    // eslint-disable-next-line no-control-regex -- reject control characters in the service credential.
     if (token === '' || /[\u0000-\u001f\u007f]/u.test(token)) {
       throw runnerError('1Password Service Account credential の内容が不正です')
     }

@@ -23,8 +23,8 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - name: Lint (warn)
-        run: npm run lint -- --deny-warnings || echo "::warning::Lint findings (warn phase)"
+      - name: Lint
+        run: npm run lint -- --deny-warnings
       - name: Static analysis (Knip)
         run: npm run static-analysis:knip
       - run: npm run typecheck
