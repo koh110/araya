@@ -611,7 +611,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
     stallLogged = true
     deps.log({
-      type: 'discord_chat_stalled',
+      type: 'main_conversation_turn_stalled',
       messageId: processingMessageId,
       elapsedMs,
       processing,
@@ -991,7 +991,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       }
 
       if (deps.session === null) {
-        throw new Error('loop_inject_unavailable: Discord chat session がありません')
+        throw new Error('loop_inject_unavailable: メイン会話 session がありません')
       }
 
       // requestId（dedupe key）は attempt を含まない。同じ案件の再試行では Pi durable が記録済みの
@@ -1005,7 +1005,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         }
 
         deps.log({
-          type: 'discord_loop_inject',
+          type: 'main_conversation_loop_inject',
           requestId: injection.requestId,
           contentChars: injection.content.length,
         })
@@ -1043,7 +1043,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     },
     // Paseo からの input は FIFO を迂回して pi-durable の durable inbox へ直接受理する。
     // root.submit が受理を確定すると durable receipt callback（onAccepted）が即座に呼ばれるので、
-    // frontend は実行中の Discord turn を待つことなく acknowledged を受け取れる（旧実装は FIFO 越しの
+    // frontend は実行中のメイン会話の turn を待つことなく acknowledged を受け取れる（旧実装は FIFO 越しの
     // closure で session.submit が呼べず、bridge の 15 秒 timeout 超えになっていた）。
     // whenBusy は steer なので、turn 実行中の input はターン境界（postTools）で実行中 run へ注入される。
     // turn 同士の直列化は pi-durable の stable requestId が担う（Accepted request は cancelled しない）。

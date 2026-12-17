@@ -4,7 +4,7 @@
 
 loop は「Araya が人間の依頼を待っている時間」に、設定した目的（goal）について **観測し、次の一手を判断し、記録する** loop。判断 result は state に残り、必要なら Discord へ 1 件通知する。**loop の判断 run 自身には tool が無い**（model に tool を渡さず、file を書き換えず、process を起動しない）。判断 run が `dispatch` を出しても、ここで作業は始まらない。
 
-作業に繋がる導線は 1 本だけ。承認された `dispatch` / `investigate` proposal を **main Discord 会話（channel ごとの main agent session）へ inject** し、実際の作業や read-only 調査はその会話の agent が進める（`investigate` は main 会話側の read-only 調査案件で、loop 判断 run 自身に tool は無い）（Issue #31 の 1A。詳細は「main Discord 会話への inject」）。承認を作るのは人間の CLI（`araya loop dispatch --key <proposal key>`）か Discord の slash command（`/loop dispatch key:<proposal key>`）か `mode=active` + `autoDispatch=true` で、**既定（`autoDispatch=false`）では人間の承認が無い限り inject しない**。main agent session の bash から承認系 command は実行できない（「CLI」の「Discord から打つ loop command」）。
+作業に繋がる導線は 1 本だけ。承認された `dispatch` / `investigate` proposal を **メイン会話（channel ごとの main agent session）へ inject** し、実際の作業や read-only 調査はその会話の agent が進める（`investigate` は main 会話側の read-only 調査案件で、loop 判断 run 自身に tool は無い）（Issue #31 の 1A。詳細は「メイン会話への inject」）。承認を作るのは人間の CLI（`araya loop dispatch --key <proposal key>`）か Discord の slash command（`/loop dispatch key:<proposal key>`）か `mode=active` + `autoDispatch=true` で、**既定（`autoDispatch=false`）では人間の承認が無い限り inject しない**。main agent session の bash から承認系 command は実行できない（「CLI」の「Discord から打つ loop command」）。
 
 Discord bot process の中に loop として常駐し、`<dataDir>/loop/state.json` を single source of truth にする。CLI（`araya loop`）と同じ file を lock で共有する。
 
@@ -59,7 +59,7 @@ model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流
 | `autoDispatch` | `false` | `mode=active` のとき `dispatch` 判断を自動で inject request にするか。false の間は自動承認しない（request を作るのは人間の CLI だけ） |
 | `maxInjectsPerDay` | `2` | UTC 1 日に inject request を作る上限（0〜10）。**人間の承認で作った分も数える**。0 は無制限（daily limit を使わない） |
 | `injectCooldownMinutes` | `60` | 直前の inject request の `createdAt` からの cooldown（0〜1440 分）。0 で無効 |
-| `conversationRead` | `false` | true のときだけ判断 run に **main Discord 会話の transcript を読む read-only tool**（`read_conversation`）を入れる。main 会話への送信・file 編集・child 作成はできない（下の「判断会話から main 会話を読む」） |
+| `conversationRead` | `false` | true のときだけ判断 run に **メイン会話の transcript を読む read-only tool**（`read_conversation`）を入れる。main 会話への送信・file 編集・child 作成はできない（下の「判断会話から main 会話を読む」） |
 
 ## goal
 
@@ -96,7 +96,7 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 - 起動していなかった間に過ぎた occurrence は **catch-up しない**。now 以下の最新の occurrence 1 件だけ走り、飛ばした件数は `missedOccurrences`（最大 1000）に記録する。
 - 同じ occurrence key の run が既にあれば再実行しない（schedule 更新前に crash した場合も、run 記録を見て schedule だけ進めて `occurrence_recorded` で終える）。
 - precheck の noop run も occurrence を 1 件消費する（model を呼ばなくても schedule は前に進む）。
-- tick が run に進まない理由（`disabled` / `no_active_goal` / `not_due` / `failure_cooldown` / `daily_limit` / `occurrence_recorded` / `already_running`）は `LoopTickOutcome.kind` として返す。model も gh も呼ばない。review 期限超過で goal を paused にした tick は `goals_review_paused` で終わり、ここで model も gh も呼ばない。run した tick の kind は `ran`（model を呼んだ）と `prechecked_noop`（呼ばなかった）で、どちらも `remindersSent` / `digestSent` を返し、`ran` は加えて `injectKey` / `injectSkipped`（`autoDispatch` で request を作れたか、作れなかった理由）を返す。inject の poll（`injectOnce`）はこれらの gate より **先に**走る（schedule が動かなくても承認済みの案件は出る。「main Discord 会話への inject」）。
+- tick が run に進まない理由（`disabled` / `no_active_goal` / `not_due` / `failure_cooldown` / `daily_limit` / `occurrence_recorded` / `already_running`）は `LoopTickOutcome.kind` として返す。model も gh も呼ばない。review 期限超過で goal を paused にした tick は `goals_review_paused` で終わり、ここで model も gh も呼ばない。run した tick の kind は `ran`（model を呼んだ）と `prechecked_noop`（呼ばなかった）で、どちらも `remindersSent` / `digestSent` を返し、`ran` は加えて `injectKey` / `injectSkipped`（`autoDispatch` で request を作れたか、作れなかった理由）を返す。inject の poll（`injectOnce`）はこれらの gate より **先に**走る（schedule が動かなくても承認済みの案件は出る。「メイン会話への inject」）。
 
 ## 観測（Araya の deterministic code）
 
@@ -137,7 +137,7 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 loop の判断は goal と観測（gh の open issue / PR などの factual snapshot）だけ見て走る。channel で人間が言ったこと・main 会話の agent が何を済ませたかは観測に入らないため、`conversationRead=true` のときだけ判断会話に **読み取り専用の tool 1 本**（`read_conversation`）を入れる。これで loop は main 会話の transcript を検索して「もう人間が処理した」「人間が方向を変えた」を確認できる。
 
 - **人間が有効化する permission**。既定 `false`。有効化は人間の `araya loop settings set --conversation-read true` か Discord の `/loop settings set conversation-read:true`（agent の shell からも同じ CLI が叩けるが、依頼なしに agent が自分を有効化しない約束は instructions 側で持つ）。tool は extension 経由で harness の registry に登録するが、**main 会話の `tools` / `modelTools` には入れないので main 会話の model は使えない**。判断会話側だけを `configure({ tools, modelTools })` で切り替える（`settings` を false に戻せば次の run から tool は消える）
-- **読めるのは main Discord 会話の transcript だけ**。Pi durable の `Conversation.entries()`（committed raw history、`order: 'descending'`）を読み、`user` / `assistant` の text block だけを出す（tool result・thinking・image は出さない）。loop 自身の判断会話・他の conversation・file・gh は読まない
+- **読めるのはメイン会話の transcript だけ**。Pi durable の `Conversation.entries()`（committed raw history、`order: 'descending'`）を読み、`user` / `assistant` の text block だけを出す（tool result・thinking・image は出さない）。loop 自身の判断会話・他の conversation・file・gh は読まない
 - **送信はできない**。tool は `main.entries()` を読むだけで、`submit()`・`inject()`・file 編集・child 作成・loop state 変更・Discord 送信のどれ持たない。境界は tool の実装側で持し model の判断に任せない
 - **上限（`host.ts` の constants。run ごとに `emptyConversationReadBudget()` でリセット）**:
   - `CONVERSATION_READ_CALLS_PER_RUN = 4`（1 判断 run 4 回まで。超過は `isError` の tool result）
@@ -173,9 +173,9 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - 人間の応答は `araya loop proposal resolve --key <key>`（open を `resolved` にする）。status は `open` / `resolved` / `expired`。
 - `dispatch` の open proposal は人間の `araya loop dispatch --key <proposal key>`（または `mode=active` + `autoDispatch=true`）で inject request になる（次の節）。**main 会話へ渡し終えた（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる**（2026-11-26。open のまま再提醒を走らせず、「未完了の pending」としても数えない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。人間が手で閉じる `proposal resolve` はそのままする。`investigate` も inject できる（`INJECTABLE_DECISIONS` は `investigate` / `dispatch`。2026-11-23 まで `dispatch` のみだった。人間が承認した read-only 調査を main 会話に着手させるため反転した）。
 
-## main Discord 会話への inject（dispatch の実行経路 / 1A）
+## メイン会話への inject（dispatch の実行経路 / 1A）
 
-`dispatch` を実行するのは main Discord 会話（channel ごとの main agent session）だけ。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を main 会話の input として流す（`investigate` は file 変更・commit・deploy・merge をしない read-only 調査）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/discord/bot.ts` の `dispatchInject` → `src/discord/chat.ts` の `inject()`（main 会話の `session.submit`）。
+`dispatch` を実行するのはメイン会話（channel ごとの main agent session）だけ。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を main 会話の input として流す（`investigate` は file 変更・commit・deploy・merge をしない read-only 調査）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/discord/bot.ts` の `dispatchInject` → `src/discord/chat.ts` の `inject()`（main 会話の `session.submit`）。
 
 ### request を作るのは「承認」だけ（`enqueueLoopInject`）
 
@@ -209,7 +209,7 @@ skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由�
 - 失敗は `finishLoopInject(ok:false)`。`attempts < 2` なら `pending` に戻して次の poll で再試行し、`attempts` が 2 なら `failed` にして 1 件だけ人間へ案内を送る（`araya loop inject list` か `/loop inject list` で状態を確認し、`/loop dispatch key:<proposal key>` で新しい承認を作り直せる旨。submit まで到達していた失敗は同じ dedupe key の再試行なので、人間が打ち直さない限り同じ案件は自動で再実行しない）。**submit 前の失敗**（chat handler が停止中・session が無い `loop_inject_unavailable`）は durable な submission を作らないので、次の attempt で本物の再試行が走る。request が見つからないときは `loop_inject_not_found`。`LoopInjectOutcome.kind` は `nothing` / `injected` / `failed` / `unavailable`。
 - `finishLoopInject(ok:true)` は request を `injected`（`injectedAt` を記録）にし、**同じ key の open proposal があれば `resolved` に寄せる**（`LoopInjectFinish.proposalResolved`。success の log `loop_inject` に `proposalResolved` を出す）。open が無い・closed だけのときは何もしない。失敗（`pending` / `failed`）では proposal を open のまま残す（人間が dispatch をやり直せる）。
 - inject の件数は `maxInjectsPerDay` と `injectCooldownMinutes` で抑止し、**判断 run の budget（`maxRunsPerDay`）とは別**にする。inject は loop 判断 run の model 呼び出しではない（main 会話の submit 1 回）。
-- log は `loop_inject_queued` / `loop_inject_skipped` / `loop_inject`（success）/ `loop_inject_failed` / `loop_inject_unavailable` / `loop_inject_proposal_missing` / `loop_inject_poll_failed` / bot 側の `loop_inject_delivered`・`discord_loop_inject`。すべて redaction 後に `<dataDir>/logs/discord.log` へ書く。
+- log は `loop_inject_queued` / `loop_inject_skipped` / `loop_inject`（success）/ `loop_inject_failed` / `loop_inject_unavailable` / `loop_inject_proposal_missing` / `loop_inject_poll_failed` / bot 側の `loop_inject_delivered`・`main_conversation_loop_inject`。すべて redaction 後に `<dataDir>/logs/discord.log` へ書く。
 
 ### inject の文面（`buildInjectPrompt`）
 
@@ -257,7 +257,7 @@ main 会話に渡した案件（delivery）の後、GitHub の open list がど�
 
 - 即時通知は `notifyDecisions` の allowlist が決める（既定は `request_human` と `invalid`＝安全側）。`noop` / `wait` / `investigate` / `dispatch` は送らず digest で返し、提案は state に残る。
 - 1 occurrence 1 件。nonce は `loop-<sha256(occurrenceKey) 18 hex>`（再送で同じ nonce）。他の通知は nonce の hash input を `reminder:<key>:<n>`（再提醒）、`digest:<UTC day>`、`review:<goal key>:<reviewAt>`（自動 pause）、`<occurrenceKey>:failure:<回数>`（連続失敗）、`inject-failed:<inject key>`（inject 失敗）、`inject-unavailable:<inject key>`（main 会話を持たない loop）、`inject-proposal-missing:<inject key>`（取り出した request の proposal が state から消えた）にして、同じ key が同じ nonce になるようにする。text は 1800 文字で切る。
-- `dispatch` / `investigate` の即時通知には mode と承認の状態を 1 行で添える（`buildLoopNotice` の dispatch note）。`dry_run` は「mode: dry_run（提案の記録だけ。作業は実行していません）」、`active` + `investigate` は「CLI か Discord の dispatch 承認で main Discord 会話の read-only 調査案件になります」（`autoDispatch=true` なら「investigate も次の poll で main Discord 会話へ inject します」）、`active` + `autoDispatch=true` は「次の poll で main Discord 会話へ inject します」、`active` + `autoDispatch=false` は「`araya loop dispatch --key <proposal key>`（Discord では `/loop dispatch key:<proposal key>`）で承認すると main Discord 会話へ inject します」。inject そのものは通知ではなく main 会話の answer が Discord に届く（上の allowlist とは別に、inject に失敗したときだけ 1 件案内を送る）。
+- `dispatch` / `investigate` の即時通知には mode と承認の状態を 1 行で添える（`buildLoopNotice` の dispatch note）。`dry_run` は「mode: dry_run（提案の記録だけ。作業は実行していません）」、`active` + `investigate` は「CLI か Discord の dispatch 承認でメイン会話の read-only 調査案件になります」（`autoDispatch=true` なら「investigate も次の poll でメイン会話へ inject します」）、`active` + `autoDispatch=true` は「次の poll でメイン会話へ inject します」、`active` + `autoDispatch=false` は「`araya loop dispatch --key <proposal key>`（Discord では `/loop dispatch key:<proposal key>`）で承認するとメイン会話へ inject します」。inject そのものは通知ではなく main 会話の answer が Discord に届く（上の allowlist とは別に、inject に失敗したときだけ 1 件案内を送る）。
 - **digest**（`digestHourUtc`、既定 21 UTC、0〜23 / none）: UTC 1 日 1 回、`utcHour(now)` が `digestHourUtc` と一致する tick で送る（`loop.lastDigestAt` が同じ UTC 日なら送らない）。中身はその UTC 日の run 内訳（model 判断 / precheck noop の数と decision 別の件数、最大 6 種 `LOOP_DIGEST_DECISION_LINES`。run が無ければ `判断なし`）、最新の `request_human` の reason、**open proposals（key 付き。最大 3 行 `LOOP_DIGEST_PROPOSAL_LINES`。超過分は「他 N 件は araya loop proposal list」）**、observation gaps 件数。 集計対象は保持している `runs`（直近 200 件 `MAX_RUNS_KEPT`）内でその UTC 日のものだけなので、`tickMinutes` を極端に小さくして run が 200 件を超えると内訳は保持分だけになる（digest の数字は「直近 200 run のうちその日」の値）。
 - 再提醒の text は `[decision] key`・REASON・goals・期限を含む（`loop 提案の再提醒 <n>/<max>`）。goal の自動 pause は resume / retire の案内を添える。
 - 判断 run が 3 回続けて失敗したときに 1 件だけ失敗通知を送る（同じ streak で繰り返さない）。
