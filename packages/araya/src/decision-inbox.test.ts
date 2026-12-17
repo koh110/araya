@@ -11,7 +11,7 @@ import {
   type LoopProposal,
   type LoopProposalContext,
 } from './loop/model.ts'
-import { writeLoopState } from './loop/store.ts'
+import { readLoopState, upsertProposal, writeLoopState } from './loop/store.ts'
 import {
   archiveDecisionInboxItem,
   listDecisionInbox,
@@ -976,6 +976,69 @@ test('decision inbox: アーカイブ済みの提案は集約の件数に数え�
     const representativeArchived = await list(['2026-12-12T00:00:00.000Z'])
     assert.equal(representativeArchived.totalUnresolved, 0)
     assert.deepEqual(representativeArchived.items, [])
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: アーカイブ済みの stale 提案は、質問の無い再提案で更新されても隠れたままで、有効な質問を持つ再提案は新しい確認として表示される', async () => {
+  const f = await fixture()
+  try {
+    const key = proposalKeyOf({ goalKeys: ['review-me'], decision: 'investigate' })
+    const legacyPaseoHome = path.join(f.root, 'no-legacy-paseo')
+    const createdAt = '2026-12-12T00:00:00.000Z'
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposal({
+          key,
+          decision: 'investigate',
+          createdAt,
+          updatedAt: createdAt,
+          context: staleProposalContext(),
+        }),
+      ],
+    })
+    await archiveDecisionInboxItem(
+      f.dataDir,
+      `loop-proposal:${key}:${createdAt}`,
+      NOW_MS,
+      legacyPaseoHome,
+    )
+
+    // 実際の producer（upsertProposal）で再提案する。同じ時刻を評価時刻にして一覧を読む
+    const repropose = (context: LoopProposalContext, nowMs: number) =>
+      upsertProposal(f.dataDir, {
+        key,
+        decision: 'investigate',
+        goalKeys: ['review-me'],
+        reason: '再確認',
+        occurrenceKey: `loop:${new Date(nowMs).toISOString()}`,
+        nowMs,
+        context,
+      })
+    const list = (nowMs: number) => listPaseoDecisionInbox(f.dataDir, { nowMs, legacyPaseoHome })
+
+    // 質問の無い再提案は、アーカイブ済みの提案をそのまま更新する。新しい record を作らないので、隠れたままになる
+    const quietMs = NOW_MS + 60_000
+    const quiet = await repropose(staleProposalContext(), quietMs)
+    assert.equal(quiet.created, false)
+    assert.equal((await readLoopState(f.dataDir)).proposals.length, 1)
+    const afterQuiet = await list(quietMs)
+    assert.equal(afterQuiet.totalUnresolved, 0)
+    assert.deepEqual(afterQuiet.items, [])
+
+    // 有効な質問を持つ再提案は新しい record になり、新しい確認として表示される。アーカイブ済みの提案は数えない
+    const answerableMs = NOW_MS + 120_000
+    const answerable = await repropose(proposalContextFixture(), answerableMs)
+    assert.equal(answerable.created, true)
+    assert.equal((await readLoopState(f.dataDir)).proposals.length, 2)
+    const afterAnswerable = await list(answerableMs)
+    assert.deepEqual(
+      afterAnswerable.items.map((item) => [item.id, item.status]),
+      [[`loop-proposal:${key}:${new Date(answerableMs).toISOString()}`, 'pending']],
+    )
+    assert.doesNotMatch(afterAnswerable.items[0]?.context ?? '', /過去の提案/u)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }
