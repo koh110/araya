@@ -1561,18 +1561,20 @@ export function createLoop(deps: LoopTickDeps) {
 
       if (current === undefined) return null
       current.context = refreshedContext
-      current.status = refreshedContext.questions.some((question) => {
-        return question.status === 'active'
-      })
-        ? 'open'
-        : refreshedContext.questions.every((question) => question.status === 'resolved')
+      current.status =
+        refreshedContext.questions.length > 0 &&
+        refreshedContext.questions.every((question) => question.status === 'resolved')
           ? 'resolved'
-          : 'expired'
+          : 'open'
       current.updatedAt = isoUtc(now)
       return { ...current }
     })
 
-    if (refreshed === null || refreshed.status !== 'open') {
+    if (
+      refreshed === null ||
+      refreshed.status !== 'open' ||
+      !refreshed.context.questions.some((question) => question.status === 'active')
+    ) {
       deps.log({
         type: 'loop_proposal_reminder_skipped',
         key: taken.proposal.key,

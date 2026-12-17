@@ -7,6 +7,7 @@ import { readLoopState } from './loop/store.ts'
 import {
   MAX_PROPOSAL_CONTEXT_CHOICES,
   MAX_PROPOSAL_CONTEXT_QUESTIONS,
+  isLoopProposalExpired,
   type LoopGoal,
   type LoopProposal,
 } from './loop/model.ts'
@@ -497,31 +498,26 @@ function loopDecisionItems(
 ): DecisionInboxItem[] {
   const items: DecisionInboxItem[] = []
   for (const proposal of proposals) {
-    if (proposal.status !== 'open' && proposal.status !== 'expired') continue
-    const context =
-      proposal.status === 'expired'
-        ? {
-            ...proposal.context,
-            questions: proposal.context.questions.map((question) => {
-              if (question.status !== 'active') return question
-              return {
-                ...question,
-                items: question.items.map((item) =>
-                  item.status === 'active' ? { ...item, status: 'stale' as const } : item,
-                ),
-                status: 'stale' as const,
-                statusReason:
-                  question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
-              }
-            }),
-          }
-        : proposal.context
-    const activeQuestions =
-      proposal.status === 'open'
-        ? context.questions.flatMap((question, index) =>
-            question.status === 'active' ? [{ question, questionNumber: index + 1 }] : [],
-          )
-        : []
+    if (proposal.status !== 'open') continue
+    const context = isLoopProposalExpired(proposal, nowMs)
+      ? {
+          ...proposal.context,
+          questions: proposal.context.questions.map((question) => {
+            if (question.status !== 'active') return question
+            return {
+              ...question,
+              items: question.items.map((item) =>
+                item.status === 'active' ? { ...item, status: 'stale' as const } : item,
+              ),
+              status: 'stale' as const,
+              statusReason: question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
+            }
+          }),
+        }
+      : proposal.context
+    const activeQuestions = context.questions.flatMap((question, index) =>
+      question.status === 'active' ? [{ question, questionNumber: index + 1 }] : [],
+    )
     const status = activeQuestions.length > 0 ? 'pending' : 'stale'
     const choices = activeQuestions.flatMap(({ question, questionNumber }) =>
       question.choices.map((choice) => ({

@@ -1200,7 +1200,7 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
     assert.match(resolveMissingKey.message, /loop_proposal_not_found/u)
 
     const resolved = await fixture.run(['proposal', 'resolve', '--key', openKey])
-    assert.equal(resolved.ok, true)
+    assert.equal(resolved.ok, true, resolved.message)
     assert.match(resolved.output, /resolved/u)
     assert.match(
       resolved.output,
@@ -1243,12 +1243,12 @@ test('loop cli proposal history: closed の総数と updatedAt の新しい順�
   const fixture = await makeLoopCliFixture()
   // 挿入順を updatedAt の順とわざとずらす（history の並びは state の保持順ではない）
   const closedFixtures = [
-    proposalFixture('loop-prop-closed-old', { status: 'expired', updatedAt: '2026-11-18T01:00:00.000Z' }),
+    proposalFixture('loop-prop-closed-old', { updatedAt: '2026-11-18T01:00:00.000Z', expiresAt: '2026-11-19T08:59:00.000Z' }),
     proposalFixture('loop-prop-closed-2', { status: 'resolved', updatedAt: '2026-11-18T05:00:00.000Z' }),
-    proposalFixture('loop-prop-closed-4', { status: 'expired', updatedAt: '2026-11-19T02:00:00.000Z' }),
+    proposalFixture('loop-prop-closed-4', { updatedAt: '2026-11-19T02:00:00.000Z', expiresAt: '2026-11-19T08:59:00.000Z' }),
     proposalFixture('loop-prop-closed-6', { status: 'resolved', updatedAt: '2026-11-19T07:00:00.000Z' }),
     proposalFixture('loop-prop-closed-3', { status: 'resolved', updatedAt: '2026-11-18T23:00:00.000Z' }),
-    proposalFixture('loop-prop-closed-5', { status: 'expired', updatedAt: '2026-11-19T04:00:00.000Z' }),
+    proposalFixture('loop-prop-closed-5', { updatedAt: '2026-11-19T04:00:00.000Z', expiresAt: '2026-11-19T08:59:00.000Z' }),
   ]
 
   try {
@@ -1369,7 +1369,8 @@ test('loop cli proposal list: closed の中身は出さず総数と案内だけ�
       ...defaultState(),
       proposals: [
         proposalFixture('loop-prop-closed-only', {
-          status: 'expired',
+          status: 'open',
+          expiresAt: '2026-11-19T08:59:00.000Z',
           updatedAt: '2026-11-19T06:00:00.000Z',
         }),
       ],

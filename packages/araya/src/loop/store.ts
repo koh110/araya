@@ -66,6 +66,8 @@ import {
   isLoopStateShapeV6,
   isLoopStateShapeV7,
   isLoopStateShapeV8,
+  isLoopProposalExpired,
+  isLoopProposalPending,
   isObservationsShape,
   isOccurrenceKey,
   isSettingsShapeV1,
@@ -242,7 +244,7 @@ export async function replaceLoopStateJson(
 // 旧 `hoot/` path からの読みも同じ chain を通る（v7 の `hoot:` prefix key を `loop:` へ正規化する）
 function migrateStateValue(value: unknown, filePath: string): LoopState {
   if (isLoopStateShape(value)) {
-    return value
+    return normalizeExpiredProposalStatuses(value)
   }
 
   if (isLoopStateShapeV8(value)) {
@@ -303,6 +305,16 @@ function migrateStateValue(value: unknown, filePath: string): LoopState {
 
 // version 3 -> 4。conversationRead の settings と run の参照記録が無くても読めるようにする
 // loop.observations と inject の deliveredEvidenceKey は migrateStateV4 で埋める
+function normalizeExpiredProposalStatuses(state: LoopState): LoopState {
+  let changed = false
+  const proposals = state.proposals.map((proposal) => {
+    if ((proposal as { status: string }).status !== 'expired') return proposal
+    changed = true
+    return { ...proposal, status: 'open' as const }
+  })
+  return changed ? { ...state, proposals } : state
+}
+
 function migrateStateV3(state: LoopStateV3): LoopStateV4 {
   const raw = state.settings as unknown as Record<string, unknown>
 
@@ -412,7 +424,7 @@ function migrateProposalV8(proposal: LoopProposalV8): LoopProposal {
 
   return {
     ...proposal,
-    status: proposal.status === 'open' ? 'expired' : proposal.status,
+    status: proposal.status === 'resolved' ? 'resolved' : 'open',
     context: {
       observedAt,
       checkedAt: observedAt,
@@ -1255,15 +1267,13 @@ export async function upsertProposal(
     const nowIso = isoUtc(input.nowMs)
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
     const statusFromContext = (context: LoopProposalContext): LoopProposal['status'] => {
-      if (context.questions.some((question) => question.status === 'active')) {
-        return 'open'
-      }
-      return context.questions.every((question) => question.status === 'resolved')
+      return context.questions.length > 0 &&
+        context.questions.every((question) => question.status === 'resolved')
         ? 'resolved'
-        : 'expired'
+        : 'open'
     }
     const existing = state.proposals.find((proposal) => {
-      return proposal.key === input.key && proposal.status === 'open'
+      return proposal.key === input.key && isLoopProposalPending(proposal, input.nowMs)
     })
 
     if (existing !== undefined) {
@@ -1289,7 +1299,7 @@ export async function upsertProposal(
 
     const proposalStatus = statusFromContext(input.context)
     const openCount = state.proposals.filter((proposal) => {
-      return proposal.status === 'open'
+      return isLoopProposalPending(proposal, input.nowMs)
     }).length
 
     if (proposalStatus === 'open' && openCount >= MAX_OPEN_PROPOSALS) {
@@ -1338,14 +1348,6 @@ export async function takeProposalReminder(
   return await updateLoopState(dataDir, (state) => {
     const nowIso = isoUtc(input.nowMs)
 
-    for (const proposal of state.proposals) {
-      const expiresAt = parseIso(proposal.expiresAt)
-
-      if (proposal.status === 'open' && expiresAt !== null && expiresAt <= input.nowMs) {
-        proposal.status = 'expired'
-      }
-    }
-
     if (state.settings.maxProposalReminders === 0) {
       return null as ProposalReminder | null
     }
@@ -1366,6 +1368,7 @@ export async function takeProposalReminder(
       if (proposal.status !== 'open' || proposal.reminders >= state.settings.maxProposalReminders) {
         return false
       }
+      if (!isLoopProposalPending(proposal, input.nowMs)) return false
 
       if (pendingInjectKeys.has(proposal.key)) {
         return false
@@ -1394,7 +1397,9 @@ export async function takeProposalReminder(
 export async function resolveProposal(dataDir: string, key: string, nowMs = Date.now()) {
   return await updateLoopState(dataDir, (state) => {
     const proposal = state.proposals.find((entry) => {
-      return entry.key === key.trim() && entry.status === 'open'
+      return (
+        entry.key === key.trim() && isLoopProposalPending(entry, nowMs)
+      )
     })
 
     if (proposal === undefined) {
@@ -1442,7 +1447,9 @@ export async function enqueueLoopInject(
     // 人間が承認するのは open の方なので open を先に選ぶ。inject された proposal を人間がもう一度
     // 承認したときは inject の delivery で resolved になっているので、新しい open を作り直す
     const openProposal = state.proposals.find((entry) => {
-      return entry.key === key && entry.status === 'open'
+      return (
+        entry.key === key && isLoopProposalPending(entry, input.nowMs)
+      )
     })
     const closedProposal = state.proposals.find((entry) => {
       return entry.key === key && entry.status === 'resolved'
@@ -1454,7 +1461,13 @@ export async function enqueueLoopInject(
         return entry.key === key
       })
       const reason =
-        any === undefined ? 'ありません' : `は open ではありません（status: ${any.status}）`
+        any === undefined
+          ? 'ありません'
+          : `は open ではありません（status: ${
+              any.status === 'open' && isLoopProposalExpired(any, input.nowMs)
+                ? 'expired'
+                : any.status
+            }）`
 
       throw loopError('loop_proposal_not_found', `proposal key ${key} ${reason}`)
     }

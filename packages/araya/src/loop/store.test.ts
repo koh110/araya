@@ -762,7 +762,7 @@ test('loop store: version 1 の state.json は読み取り時に v2 へ migratio
     const migrated = await readLoopState(fixture.dataDir)
 
     assert.equal(migrated.version, LOOP_STATE_VERSION)
-    // settings は v1 の値を写して新项目は既定。notifyNoop は notifyDecisions の noop 1 本に寄せる
+    // settings は v1 の値を写して新項目は既定。notifyNoop は notifyDecisions の noop 1 本に寄せる
     assert.equal(migrated.settings.enabled, true)
     assert.equal(migrated.settings.mode, 'dry_run')
     assert.equal(migrated.settings.tickMinutes, 30)
@@ -1417,9 +1417,7 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
         status:
           index < MAX_PROPOSALS_KEPT - 6
             ? 'resolved'
-            : index < MAX_PROPOSALS_KEPT - 3
-              ? 'expired'
-              : 'open',
+            : 'open',
       })
     })
     await writeLoopState(fixture.dataDir, {
@@ -1440,7 +1438,7 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, MAX_PROPOSALS_KEPT)
-    // 古い resolved（k000）が落ち、expired と open は残る
+    // 古い resolved（k000）が落ち、期限超過を含む open は残る
     assert.equal(
       state.proposals.some((proposal) => {
         return proposal.key === 'k000'
@@ -1448,8 +1446,8 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
       false,
     )
     const expectedOpen = [
-      ...Array.from({ length: 3 }, (unused, index) => {
-        return `k${String(MAX_PROPOSALS_KEPT - 3 + index).padStart(3, '0')}`
+      ...Array.from({ length: 6 }, (unused, index) => {
+        return `k${String(MAX_PROPOSALS_KEPT - 6 + index).padStart(3, '0')}`
       }),
       'brand-new',
     ]
@@ -1463,18 +1461,20 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
         }),
       expectedOpen,
     )
-    assert.equal(state.proposals.filter((proposal) => proposal.status === 'expired').length, 3)
+    assert.equal(state.proposals.filter((proposal) => proposal.status === 'open').length, 7)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('loop store: unresolved proposal が上限を超えても期限切れ案件を state から落とさない', async () => {
+test('loop store: 期限切れopen proposal は上限を超えても state から落とさない', async () => {
   const fixture = await makeLoopFixture()
 
   try {
     const proposals = Array.from({ length: MAX_PROPOSALS_KEPT }, (unused, index) => {
-      return proposalFixture(`expired-${String(index).padStart(3, '0')}`, { status: 'expired' })
+      return proposalFixture(`expired-${String(index).padStart(3, '0')}`, {
+        expiresAt: '2026-11-19T08:59:00.000Z',
+      })
     })
     await writeLoopState(fixture.dataDir, { ...defaultState(), proposals })
 
@@ -1490,8 +1490,8 @@ test('loop store: unresolved proposal が上限を超えても期限切れ案件
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, MAX_PROPOSALS_KEPT + 1)
     assert.equal(
-      state.proposals.filter((proposal) => proposal.status === 'expired').length,
-      MAX_PROPOSALS_KEPT,
+      state.proposals.filter((proposal) => proposal.status === 'open').length,
+      MAX_PROPOSALS_KEPT + 1,
     )
     assert.equal(state.proposals.at(-1)?.key, 'new-proposal')
   } finally {
@@ -1499,7 +1499,7 @@ test('loop store: unresolved proposal が上限を超えても期限切れ案件
   }
 })
 
-test('loop store: takeProposalReminder は期限切れを closed にし、backoff で 1 件だけ取り出す', async () => {
+test('loop store: takeProposalReminder は期限切れを state 変更せず、backoff で 1 件だけ取り出す', async () => {
   const fixture = await makeLoopFixture()
 
   try {
@@ -1537,7 +1537,7 @@ test('loop store: takeProposalReminder は期限切れを closed にし、backof
     assert.equal(first?.proposal.lastReminderAt, '2026-11-19T09:00:00.000Z')
     assert.equal(first?.proposal.status, 'open')
 
-    // 同じ now では 2 件目を送らない。期限切れの closed は file に書き込まれる
+    // 同じ now では 2 件目を送らず、期限切れproposalのstatusはopenのまま
     assert.equal(
       await takeProposalReminder(fixture.dataDir, {
         nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
@@ -1548,7 +1548,7 @@ test('loop store: takeProposalReminder は期限切れを closed にし、backof
     let state = await readLoopState(fixture.dataDir)
     assert.equal(
       state.proposals.find((proposal) => proposal.key === 'p-expired')?.status,
-      'expired',
+      'open',
     )
 
     // backoff は everyMs * 2 ** reminders（60 分 → 120 分 → 240 分）
@@ -1588,14 +1588,14 @@ test('loop store: takeProposalReminder は期限切れを closed にし、backof
       state.proposals.map((proposal) => {
         return `${proposal.key}=${proposal.status}/${proposal.reminders}`
       }),
-      ['p-backoff=open/3', 'p-expired=expired/0'],
+      ['p-backoff=open/3', 'p-expired=open/0'],
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('loop store: takeProposalReminder は maxProposalReminders=0 で送らない（期限切れの closed 更新は行う）', async () => {
+test('loop store: takeProposalReminder は maxProposalReminders=0 で送らず、期限切れstatusも変えない', async () => {
   const fixture = await makeLoopFixture()
 
   try {
@@ -1614,8 +1614,38 @@ test('loop store: takeProposalReminder は maxProposalReminders=0 で送らな�
     assert.equal(taken, null)
 
     const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.proposals[0]?.status, 'expired')
+    assert.equal(state.proposals[0]?.status, 'open')
     assert.equal(state.proposals[0]?.reminders, 0)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 旧stateのexpired statusは期限に従いopenへ正規化される', async () => {
+  const fixture = await makeLoopFixture()
+  try {
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      proposals: [proposalFixture('legacy-expired', { expiresAt: '2026-11-19T08:59:00.000Z' })],
+    })
+    const statePath = path.join(fixture.dataDir, 'loop', 'state.json')
+    const raw = JSON.parse(await fs.readFile(statePath, 'utf8')) as {
+      proposals: Array<{ status: string }>
+    }
+    raw.proposals[0]!.status = 'expired'
+    await fs.writeFile(statePath, JSON.stringify(raw))
+
+    const migrated = await readLoopState(fixture.dataDir)
+    assert.equal(migrated.proposals[0]?.status, 'open')
+    assert.equal(migrated.proposals[0]?.expiresAt, '2026-11-19T08:59:00.000Z')
+    await takeProposalReminder(fixture.dataDir, {
+      nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
+      everyMs: HOUR_MS,
+    })
+    const persisted = JSON.parse(await fs.readFile(statePath, 'utf8')) as {
+      proposals: Array<{ status: string }>
+    }
+    assert.equal(persisted.proposals[0]?.status, 'open')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -2397,7 +2427,11 @@ test('loop store: 同じ key に open と closed が並ぶとき dispatch は op
     await writeLoopState(fixture.dataDir, {
       ...state,
       proposals: [
-        proposalFixture(key, { decision: 'dispatch', goalKeys: ['quality'], status: 'expired' }),
+        proposalFixture(key, {
+          decision: 'dispatch',
+          goalKeys: ['quality'],
+          expiresAt: '2026-11-19T08:59:00.000Z',
+        }),
       ],
       injectRequests: [],
     })
@@ -2670,7 +2704,7 @@ test('loop store: version 8 の旧 proposal を stale context へ移行し、次
     const proposal = migrated.proposals[0]
 
     assert.equal(migrated.version, LOOP_STATE_VERSION)
-    assert.equal(proposal?.status, 'expired')
+    assert.equal(proposal?.status, 'open')
     assert.ok(proposal)
     assert.equal(proposal.context.questions[0]?.status, 'stale')
     assert.deepEqual(proposal.context.questions[0]?.items, [])
@@ -2775,7 +2809,7 @@ test('loop store: version 7 の state file は occurrence key の hoot: prefix �
     assert.deepEqual(state.proposals[0]?.evidenceOccurrenceKeys, [
       'loop:2026-11-19T00:00:00.000Z',
     ])
-    assert.equal(state.proposals[0]?.status, 'expired')
+    assert.equal(state.proposals[0]?.status, 'open')
     assert.equal(state.proposals[0]?.context.questions[0]?.status, 'stale')
     assert.equal(state.loop.observations[0]?.occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
     assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, 'loop:2026-11-19T00:00:00.000Z')
@@ -4439,7 +4473,7 @@ test('loop store: upsertProposal は判断文脈を保存し、stale / resolved 
       assert.equal(result.proposal?.context.questions[0]?.status, contextStatus)
       assert.equal(
         result.proposal?.status,
-        contextStatus === 'active' ? 'open' : contextStatus === 'stale' ? 'expired' : 'resolved',
+        contextStatus === 'active' ? 'open' : contextStatus === 'stale' ? 'open' : 'resolved',
       )
     }
 

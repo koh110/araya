@@ -26,6 +26,8 @@ import {
   type LoopGoalStatus,
   type LoopInjectRequest,
   type LoopProposal,
+  isLoopProposalExpired,
+  isLoopProposalPending,
   type LoopSettings,
   type LoopState,
 } from '../loop/model.ts'
@@ -339,9 +341,17 @@ function goalPurgeLines(purged: LoopGoalPurge) {
   return lines.join('\n')
 }
 
-function proposalLine(state: LoopState, proposal: LoopProposal) {
+function proposalLine(state: LoopState, proposal: LoopProposal, nowMs = Date.now()) {
+  const status =
+    proposal.status !== 'open'
+      ? proposal.status
+      : isLoopProposalExpired(proposal, nowMs)
+        ? 'expired'
+        : isLoopProposalPending(proposal, nowMs)
+          ? 'open'
+          : 'stale'
   return [
-    `- ${proposal.key} [${proposal.status}] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
+    `- ${proposal.key} [${status}] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
     `  reason: ${proposal.reason}`,
     `  created: ${proposal.createdAt} / confirmed: ${proposal.updatedAt} / expires: ${proposal.expiresAt} / reminders: ${proposal.reminders}`,
   ].join('\n')
@@ -480,14 +490,14 @@ export function formatLoopStatus(state: LoopState, nowMs: number, dataDir: strin
   ]
 
   const openProposals = state.proposals.filter((proposal) => {
-    return proposal.status === 'open'
+    return isLoopProposalPending(proposal, nowMs)
   })
 
   if (openProposals.length > 0) {
     lines.push(`open proposals: ${openProposals.length}`)
     lines.push(
       ...openProposals.flatMap((proposal) => {
-        return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
+        return [proposalLine(state, proposal, nowMs), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
       }),
     )
   }
@@ -734,11 +744,12 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
   if (command === 'proposal') {
     if (subcommand === undefined || subcommand === 'list') {
       const state = await readLoopState(dataDir)
+      const nowMs = deps.nowMs()
       const open = state.proposals.filter((proposal) => {
-        return proposal.status === 'open'
+        return isLoopProposalPending(proposal, nowMs)
       })
       const closed = state.proposals.filter((proposal) => {
-        return proposal.status !== 'open'
+        return proposal.status === 'resolved' || !isLoopProposalPending(proposal, nowMs)
       })
 
       if (open.length === 0 && closed.length === 0) {
@@ -753,7 +764,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
           `open ${open.length} / closed ${closed.length}`,
           ...(open.length === 0 ? ['open proposal はありません'] : []),
           ...open.flatMap((proposal) => {
-            return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
+            return [proposalLine(state, proposal, nowMs), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
           }),
           ...(closed.length > 0
             ? ['閉案件の履歴を見るには: araya loop proposal history / Discord は /loop proposal history']
@@ -767,8 +778,9 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     if (subcommand === 'history') {
       // 読むだけ（closed の status も proposal key も変えず、見た順を変えて出すだけ。保持 bound と life cycle は proposal list と同じ）
       const state = await readLoopState(dataDir)
+      const nowMs = deps.nowMs()
       const closed = state.proposals.filter((proposal) => {
-        return proposal.status !== 'open'
+        return proposal.status === 'resolved' || !isLoopProposalPending(proposal, nowMs)
       })
 
       if (closed.length === 0) {
@@ -786,7 +798,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         [
           `closed ${closed.length}（updatedAt の新しい順に直近 ${PROPOSAL_HISTORY_SHOWN} 件）`,
           ...closed.slice(0, PROPOSAL_HISTORY_SHOWN).flatMap((proposal) => {
-            return [proposalLine(state, proposal), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: false })]
+            return [proposalLine(state, proposal, nowMs), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: false })]
           }),
         ].join('\n')
       )
@@ -799,7 +811,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         throw new Error('loop_invalid_argument: araya loop proposal resolve --key <key>')
       }
 
-      const proposal = await resolveProposal(dataDir, key)
+      const proposal = await resolveProposal(dataDir, key, deps.nowMs())
       deps.stdout(
         [
           `proposal ${proposal.key} を resolved にしました（[${proposal.decision}]）`,

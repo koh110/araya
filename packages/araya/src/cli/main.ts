@@ -107,7 +107,7 @@ function printHelp() {
     inject request（pending / injected / failed）を新しい順に表示する。失敗が重なったら proposal list で作り直す。
   araya loop proposal list | history | resolve --key <key>
     人間の応答を待つ未解決の提案（investigate / dispatch / request_human）の一覧と解決。list は open だけを出し、closed
-    になった案件は総数と「araya loop proposal history」への案内だけに出します。期限切れは expired になります。
+    になった案件は総数と「araya loop proposal history」への案内だけに出します。期限超過は expiresAt から判定します。
   araya loop proposal history
     closed になった proposal の履歴を総数付きで読む（updatedAt の新しい順に最大 5 件。1 件ずつ key・status・decision・
     goals・reason・created / confirmed / expires / reminders・inject 対応の latest / oldest を出す。read-only で proposal・

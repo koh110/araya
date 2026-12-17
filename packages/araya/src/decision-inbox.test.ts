@@ -63,7 +63,7 @@ function proposal(overrides: Partial<LoopProposal> = {}): LoopProposal {
     updatedAt: '2026-12-12T00:00:00.000Z',
     lastReminderAt: null,
     reminders: 0,
-    expiresAt: '2026-12-12T00:00:00.000Z',
+    expiresAt: '2026-12-14T00:00:00.000Z',
     status: 'open',
     evidenceOccurrenceKeys: ['loop:2026-12-11T00:00:00.000Z'],
     context: proposalContextFixture(),
@@ -136,7 +136,10 @@ test('decision inbox: open / expired proposal と期限到来 goal review を so
     await writeLoopState(f.dataDir, {
       ...defaultState(),
       goals: [goal(), goal({ key: 'future', reviewAt: '2026-12-14T00:00:00.000Z' })],
-      proposals: [proposal(), proposal({ key: 'stale', status: 'expired' })],
+      proposals: [
+        proposal(),
+        proposal({ key: 'stale', expiresAt: '2026-12-12T00:00:00.000Z' }),
+      ],
     })
     const result = await listInbox(f)
     assert.equal(result.complete, true)
@@ -433,7 +436,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
     await writeLoopState(f.dataDir, {
       ...defaultState(),
       proposals: [
-        proposal({ key: 'expired', status: 'expired' }),
+        proposal({ key: 'expired', expiresAt: '2026-12-12T00:00:00.000Z' }),
         proposal({ key: 'open', status: 'open' }),
       ],
     })
@@ -492,7 +495,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
     )
     assert.equal(
       savedLoopState.proposals.find((item: { key: string }) => item.key === 'expired').status,
-      'expired',
+      'open',
     )
     assert.equal(
       JSON.parse(
@@ -545,7 +548,9 @@ test('decision inbox: archive rejects unknown sources and fails closed on unavai
     await writeLoopState(f.dataDir, {
       ...defaultState(),
       goals: [goal()],
-      proposals: [proposal({ key: 'expired', status: 'expired' })],
+      proposals: [
+        proposal({ key: 'expired', expiresAt: '2026-12-12T00:00:00.000Z' }),
+      ],
     })
     const legacyPaseoHome = path.join(f.root, 'no-legacy-paseo')
 
@@ -601,8 +606,8 @@ test('decision inbox: concurrent archive operations retain every item and pagina
     await writeLoopState(f.dataDir, {
       ...defaultState(),
       proposals: [
-        proposal({ key: 'expired-a', status: 'expired' }),
-        proposal({ key: 'expired-b', status: 'expired' }),
+        proposal({ key: 'expired-a', expiresAt: '2026-12-12T00:00:00.000Z' }),
+        proposal({ key: 'expired-b', expiresAt: '2026-12-12T00:00:00.000Z' }),
       ],
     })
     const legacyPaseoHome = path.join(f.root, 'no-legacy-paseo')
