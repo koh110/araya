@@ -1,12 +1,35 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import { createConnection } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
 import { main } from '../main.ts'
+import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
 import { createNotificationFallbackJournal, type NotificationFallbackRecord } from './fallback-store.ts'
 import { createNotificationStore } from './store.ts'
+
+async function requestBridge(socketPath: string, request: Record<string, unknown>) {
+  return await new Promise<Record<string, unknown>>((resolve, reject) => {
+    const socket = createConnection(socketPath)
+    let response = ''
+    socket.setTimeout(5_000, () => socket.destroy(new Error('frontend Bridge request timed out')))
+    socket.once('connect', () => socket.write(JSON.stringify(request) + String.fromCharCode(10)))
+    socket.on('data', (chunk) => {
+      response += chunk.toString('utf8')
+      const newline = response.indexOf(String.fromCharCode(10))
+      if (newline < 0) return
+      socket.end()
+      try {
+        resolve(JSON.parse(response.slice(0, newline)) as Record<string, unknown>)
+      } catch (error) {
+        reject(error)
+      }
+    })
+    socket.once('error', reject)
+  })
+}
 
 test('notification retry worker shutdown stays within budget while tracker storage is slow', async () => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-shutdown-')))
@@ -72,6 +95,95 @@ test('notification retry worker shutdown stays within budget while tracker stora
     assert.ok(Date.now() - shutdownStartedAt < 500)
     assert.ok(entries.some((entry) => entry.type === 'notification_retry_shutdown_timeout' && entry.budgetMs === 40))
   } finally {
+    controller.abort('test cleanup')
+    await task
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('Paseo-only Bridge rejects new submissions before retry-worker shutdown settles', async () => {
+  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-shutdown-bridge-')))
+  const controller = new AbortController()
+  const entries: Record<string, unknown>[] = []
+  let notifyPendingStarted = () => {}
+  let releasePending = () => {}
+  let submissions = 0
+  const pendingStarted = new Promise<void>((resolve) => {
+    notifyPendingStarted = resolve
+  })
+  const pendingGate = new Promise<void>((resolve) => {
+    releasePending = resolve
+  })
+  let task: Promise<number> | undefined
+
+  try {
+    task = main({
+      dataDir,
+      env: { ARAYA_FRONTEND_BRIDGE_ENABLED: '1' },
+      stopSignal: controller.signal,
+      discord: {
+        paseoOnly: true,
+        verifyUnit: false,
+        pollMs: 10,
+        shutdownWaits: {
+          loopMs: 20,
+          notificationRetryMs: 2_000,
+          drainMs: 30,
+          drainNoticeMs: 20,
+          gatewayMs: 20,
+          sessionMs: 20,
+        },
+        notificationStoreFactory: (storeDataDir, options) => {
+          const store = createNotificationStore(storeDataDir, options)
+          return {
+            ...store,
+            async pendingDeliveries() {
+              notifyPendingStarted()
+              await pendingGate
+              return []
+            },
+          }
+        },
+      },
+      log: (entry) => entries.push(entry),
+      createChatSession: async () => ({
+        async submit(_content, requestId, onAccepted) {
+          submissions += 1
+          onAccepted?.({ requestId, submissionId: submissions, conversationId: 1 })
+          return 'unexpected shutdown-time response'
+        },
+        describe: () => ({ conversationId: 1 }),
+        async reset() {},
+        async close() {},
+      }),
+    })
+
+    const readyDeadline = Date.now() + 5_000
+    while (!entries.some((entry) => entry.type === 'paseo_only_ready') && Date.now() < readyDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.ok(entries.some((entry) => entry.type === 'paseo_only_ready'))
+    await pendingStarted
+
+    controller.abort('Bridge shutdown admission test')
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const response = await requestBridge(frontendBridgeSocketPath(dataDir), {
+      version: 1,
+      id: 'shutdown-submit',
+      op: 'conversation.submit',
+      requestId: 'shutdown-submit',
+      content: 'must not be submitted after shutdown starts',
+    })
+
+    assert.deepEqual(response, {
+      version: 1,
+      id: 'shutdown-submit',
+      ok: false,
+      error: { code: 'bridge_stopping' },
+    })
+    assert.equal(submissions, 0)
+  } finally {
+    releasePending()
     controller.abort('test cleanup')
     await task
     await fs.rm(dataDir, { recursive: true, force: true })

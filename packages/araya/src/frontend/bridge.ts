@@ -218,6 +218,7 @@ type BridgeState = 'new' | 'starting' | 'listening' | 'closed'
 export type FrontendBridge = {
   readonly socketPath: string
   start(signal?: AbortSignal): Promise<void>
+  stopAccepting(): void
   close(): Promise<void>
 }
 
@@ -1055,6 +1056,7 @@ export function createFrontendBridge(deps: {
   const socketPath = frontendBridgeSocketPath(deps.dataDir)
   let instanceId: string | undefined
   let state: BridgeState = 'new'
+  let accepting = true
   let server: Server | undefined
   let startPromise: Promise<void> | undefined
   let startAbortController: AbortController | undefined
@@ -1743,6 +1745,11 @@ export function createFrontendBridge(deps: {
 
     const request = validated.request
 
+    if (!accepting) {
+      respondIfConnected(socket, errorResponse(request.id, 'bridge_stopping'))
+      return
+    }
+
     if (request.op === 'conversation.watch') {
       if (
         !classifyBridgeClient(
@@ -2325,10 +2332,15 @@ export function createFrontendBridge(deps: {
         if (startAbortController === controller) startAbortController = undefined
       }
     },
+    stopAccepting() {
+      accepting = false
+    },
     async close() {
       if (state === 'closed') {
         return
       }
+
+      accepting = false
 
       if (state === 'starting') {
         state = 'closed'

@@ -341,6 +341,7 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
               signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
             })
           },
+          stopAccepting() {},
           close: async () => {
             bridgeCloses += 1
           },
@@ -429,6 +430,7 @@ test('stopping during a stalled Paseo-only Bridge start exits cleanly', async ()
               signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
             })
           },
+          stopAccepting() {},
           close: async () => {
             bridgeCloses += 1
           },

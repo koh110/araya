@@ -512,7 +512,8 @@ export function createDiscordPlugin(
 
   // 縮退起動などで登録されていない sink の配送義務は、受付時の記録のまま保持する。現在の登録状況で
   // 義務を削除も追加もしない（削除すると後で Discord が復帰しても配送されず、追加すると過去の
-  // 通知が新しい sink へ送られる）。登録されないまま保持期間を過ぎた義務だけ回収する
+  // 通知が新しい sink へ送られる）。event の生成から保持期間（7 日）を過ぎた義務だけ回収する
+  // （sink が登録されない期間は数えない）
   async function expireDormantFallbackSinks(
     eventId: string,
     fallback: PendingFallbackNotification,
@@ -719,26 +720,41 @@ export function createDiscordPlugin(
     }
   }
 
-  // 2つの event の title/body で redaction マーカーが多い側を残す。同数は受信側を優先（通常の
-  // retry では同一内容で挙動は不変）。秘密設定削除後の再 redaction による弱体化を防ぐ
-  function strongerRedactedField<T extends string | null>(retained: T, incoming: T): T {
-    return countRedactionMarkers(retained) > countRedactionMarkers(incoming) ? retained : incoming
+  // field の候補から redaction マーカーが最も多いものを選ぶ。同数は下限（retained）を優先する。通常の retry では
+  // 下限と incoming は同一内容で挙動は変わらず、秘密設定の追加と削除が同時に起きて数が揃っても、すでに伏せた
+  // 範囲を失わない。retained 同士の同数は先に並べた側（floor）を残す
+  function strongestRedactedField<T extends string | null>(retained: readonly T[], incoming: T): T {
+    let best: T | undefined
+    for (const value of retained) {
+      if (best === undefined || countRedactionMarkers(value) > countRedactionMarkers(best)) best = value
+    }
+    if (best === undefined) return incoming
+    return countRedactionMarkers(incoming) > countRedactionMarkers(best) ? incoming : best
   }
 
-  // 現在の redaction 結果に、すでに公開・退避した内容（下限）を重ねる。各 field で伏せ字が多い側を残し、
-  // その結果へ現在の秘密設定も適用する（下限の側にだけ平文で残る新しい秘密も伏せる）
+  // 現在の redaction 結果に、すでに公開・退避した内容（下限）を重ねる。下限にも現在の秘密設定を適用してから
+  // field ごとに伏せ字が多い側を残す。下限が伏せた範囲と現在の秘密設定の範囲の両方が結果で伏せられ、
+  // 下限の側にだけ平文で残る新しい秘密も伏せる
   function strongestEvent(
     incoming: NotificationEvent,
     retained: readonly (Pick<NotificationEvent, 'title' | 'body'> | undefined)[],
   ): NotificationEvent {
-    let title = incoming.title
-    let body = incoming.body
-    for (const candidate of retained) {
-      if (candidate === undefined) continue
-      title = strongerRedactedField(candidate.title, title)
-      body = strongerRedactedField(candidate.body, body)
-    }
-    return redactStoredEvent({ ...incoming, title, body })
+    const current = retained.flatMap((candidate) => {
+      return candidate === undefined
+        ? []
+        : [redactStoredEvent({ ...incoming, title: candidate.title, body: candidate.body })]
+    })
+    return redactStoredEvent({
+      ...incoming,
+      title: strongestRedactedField(
+        current.map((candidate) => candidate.title),
+        incoming.title,
+      ),
+      body: strongestRedactedField(
+        current.map((candidate) => candidate.body),
+        incoming.body,
+      ),
+    })
   }
 
   // report・abort の redaction 下限の読み書き。読めない・書けない・期限内に終わらない場合は
@@ -1262,7 +1278,14 @@ export function createDiscordPlugin(
           if (notificationStore === undefined) {
             throw new Error('notification_store_unavailable')
           }
-          await notificationStore.append(event, notificationDispatcher?.sinkIds ?? [])
+          // fallback journal に受付時の配送義務がある通知は、その requiredSinks で履歴行を作る。
+          // 現在の登録 sink で義務を増やさない（Paseo-only で受け付けた通知が、後から有効化した
+          // Discord へ outbox 経由で送られる）
+          const fallback = pendingFallbackNotifications.get(event.id)
+          await notificationStore.append(
+            event,
+            fallback === undefined ? (notificationDispatcher?.sinkIds ?? []) : [...fallback.requiredSinks],
+          )
         },
       },
     ]
@@ -1362,6 +1385,18 @@ export function createDiscordPlugin(
     let notificationRetryTask = Promise.resolve()
     let fallbackRetryCursor: string | undefined
     let gatewayConnected = false
+    let gatewayConnectCompleted = false
+    let shuttingDown = false
+    const stopExternalAdmission = () => {
+      shuttingDown = true
+      // Bridge 側だけを先に閉じ、loop が停止する前の内部 inject は onQuiesce まで妨げない
+      frontendBridge?.stopAccepting()
+    }
+    if (ctx.stopSignal.aborted) {
+      stopExternalAdmission()
+    } else {
+      ctx.stopSignal.addEventListener('abort', stopExternalAdmission, { once: true })
+    }
 
     async function retryPendingNotifications() {
       while (!ctx.stopSignal.aborted) {
@@ -1723,6 +1758,8 @@ export function createDiscordPlugin(
           runtimeExitCode = 1
         }
       } finally {
+        stopExternalAdmission()
+        ctx.stopSignal.removeEventListener('abort', stopExternalAdmission)
         resolveTransportReady(false)
         await settleNotificationRetryTask()
         const shutdownOutcome = await appHost.shutdown({
@@ -1788,9 +1825,7 @@ export function createDiscordPlugin(
     // 同じ nonce を過去数分のあいだ 1 通にまとめるだけなので、restart 後の再応答は nonce では止められない。
     // state.json に残して再応答を抑える（answered だけに依存する択は state.ts の field comment に書いた）
     const answeredMessageIds = new Set<string>(state.answeredMessageIds ?? [])
-    // shutdown に入ったら cursor を進めない。drain budget で置き去りにした turn の promise が後で
-    // 解決して cursor が動くと、その message が backfill の対象から消える
-    let shuttingDown = false
+    // shutdown signal は上で同期的に shuttingDown へ反映し、後続の message を unfinished に残す
     // 起動時の backfill が 1 回走り終わったかどうか。走るまでの state 書き込みでは、state.json から復元した
     // cursor より古い unfinished を prune しない（prune すると backfill が読む前に取り直し対象が消える）
     let startupBackfillSettled = false
@@ -2118,6 +2153,19 @@ export function createDiscordPlugin(
           return
         }
 
+        if (shuttingDown) {
+          // shutdown開始後のmessageは処理済みにせず、次回起動のbackfill対象として保存する
+          logSafe({
+            type: 'discord_chat_ignored',
+            messageId: message.messageId,
+            reason: 'shutting_down',
+          })
+          unfinishedMessageIds.add(message.messageId)
+          saveDiscordState(state)
+
+          return
+        }
+
         // onReady より前に message を受け取った形。turn を走らせていないのに処理完了扱いに
         // すると、unfinished から出て answered にも入らないまま cursor だけが進む（discord_chat_received
         // も discord_chat_ignored にも載らない）。受理したが未処理なので unfinished に書き、cursor は進めない
@@ -2165,7 +2213,7 @@ export function createDiscordPlugin(
       onInteraction: async (request, reply) => {
         const chatHandler = chatHandlerRef.current
 
-        if (!discordReady || chatHandler === null) {
+        if (shuttingDown || !discordReady || chatHandler === null) {
           await reply(CHAT_UNAVAILABLE_REPLY).catch(() => undefined)
 
           return
@@ -2299,9 +2347,11 @@ export function createDiscordPlugin(
     }
 
     async function connectGatewayWithinBudget(target: DiscordGateway) {
+      gatewayConnectCompleted = false
       const connecting = Promise.resolve().then(() => target.connect())
       try {
         await waitForGatewayOperation(connecting, 'connect')
+        gatewayConnectCompleted = true
       } catch (error) {
         if (
           error instanceof Error &&
@@ -2477,15 +2527,19 @@ export function createDiscordPlugin(
         startNotificationRetryWorker()
         logSafe({ type: 'discord_started', unit, pollMs })
 
-        // #36: 起動完了をユーザーへ可視化する。投稿失敗は稼働を止めない（postDiscordRestartNotice は throw しない）
-        void postDiscordRestartNotice({
-          botToken: config.botToken,
-          channelId: config.channelId,
-          text: discordRestartStartedText(previousLastReadyAt),
-          fetchImpl: options.fetch,
-        }).then((ok) => {
-          logSafe({ type: 'discord_restart_notice', ok })
-        })
+        // #36: 起動完了をユーザーへ可視化する。投稿失敗は稼働を止めない（postDiscordRestartNotice は throw しない）。
+        // READY 後でも connect 自体がまだ完了していない間に停止したら投稿しない。
+        // connect が完了した直後の停止は、起動が成立した通知を取り消さない。
+        if (gatewayConnectCompleted) {
+          void postDiscordRestartNotice({
+            botToken: config.botToken,
+            channelId: config.channelId,
+            text: discordRestartStartedText(previousLastReadyAt),
+            fetchImpl: options.fetch,
+          }).then((ok) => {
+            logSafe({ type: 'discord_restart_notice', ok })
+          })
+        }
 
         // report 配送は agent host の durable task 側で進む。bot loop は stop まで待つ。
         // 待っているだけの区間で chat の停滞検査だけを動かす
@@ -2495,9 +2549,10 @@ export function createDiscordPlugin(
         }
       }
     } finally {
-      // CLI の control を最初に止める（shutdown の途中で新しい stop / reset を受け取らない）
+      // CLI control を最初に止める（shutdown の途中で新しい stop / reset を受け取らない）
       const shutdownStartedAtMs = nowMs()
-      shuttingDown = true
+      stopExternalAdmission()
+      ctx.stopSignal.removeEventListener('abort', stopExternalAdmission)
 
       // 外部からの入口（CLI control と Bridge）は、retry task の完了待ちより前に閉じ始める。
       // Discord の会話受付は loop 停止の後に止める（loop の inject を最後の tick まで通すため）

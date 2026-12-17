@@ -44,6 +44,71 @@ test('frontend bridge: close cancels an in-flight start without waiting for it',
   }
 })
 
+test('frontend bridge: stopAccepting rejects new requests without dispatching them', async () => {
+  const dataDir = await makeDataDir('stop-accepting')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  let submitCalls = 0
+  const bridge = createFrontendBridge({
+    dataDir,
+    session,
+    submit: async ({ requestId }, onAccepted) => {
+      submitCalls += 1
+      onAccepted({ requestId, submissionId: submitCalls, conversationId: 741 })
+      return 'accepted response'
+    },
+  })
+
+  try {
+    await bridge.start()
+    const accepted = await requestFrame(
+      socketPath,
+      `${JSON.stringify({
+        version: 1,
+        id: 'before-stop',
+        op: 'conversation.submit',
+        requestId: 'before-stop',
+        content: 'accepted before shutdown',
+      })}\n`,
+    )
+    assert.deepEqual(accepted, {
+      version: 1,
+      id: 'before-stop',
+      ok: true,
+      result: {
+        status: 'accepted',
+        requestId: 'before-stop',
+        submissionId: 1,
+        conversationId: 741,
+      },
+    })
+    assert.equal(submitCalls, 1)
+
+    bridge.stopAccepting()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'after-stop',
+          op: 'conversation.submit',
+          requestId: 'after-stop',
+          content: 'must not be accepted during shutdown',
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'after-stop',
+        ok: false,
+        error: { code: 'bridge_stopping' },
+      },
+    )
+    assert.equal(submitCalls, 1)
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 function requestFrame(socketPath: string, frame: string | Buffer) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)

@@ -167,6 +167,11 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
         if (existing !== undefined && existing.kind !== floor.kind) {
           throw new Error('notification_id_conflict')
         }
+        // load は MAX_FLOOR_RECORDS を超える file を拒否する。上限を超える書込みで file 全体を読めなくし、
+        // 既存の下限を含む全 report・abort の配送を止めないよう、新しい ID の記録だけを拒否して再試行へ回す
+        if (existing === undefined && Object.keys(state.floors).length >= MAX_FLOOR_RECORDS) {
+          throw new Error('notification_report_floor_full')
+        }
         const next: FloorEntry = {
           kind: floor.kind,
           createdAtMs: existing?.createdAtMs ?? floor.createdAtMs,
