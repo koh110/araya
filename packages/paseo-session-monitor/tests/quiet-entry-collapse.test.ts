@@ -26,7 +26,7 @@ describe("畳んだ entry の行", () => {
   it("既定では閉じ、タップで開閉できる", () => {
     const row = quietRowSource();
     assert.ok(row.includes("const [expanded, setExpanded] = useState(false);"));
-    assert.ok(row.includes("onPress={() => setExpanded(!expanded)}"));
+    assert.ok(row.includes("onPress={() => void toggleExpanded()}"));
     assert.ok(row.includes('accessibilityRole="button"'));
     assert.ok(row.includes("accessibilityState={{ expanded }}"));
     assert.ok(
@@ -35,7 +35,7 @@ describe("畳んだ entry の行", () => {
     );
   });
 
-  it("閉じている間は見出し・時刻・開く案内だけを出し、開いたときだけ要約を出す", () => {
+  it("閉じている間は見出し・時刻・開く案内だけを出し、開いたときだけ全文または要約を出す", () => {
     const row = quietRowSource();
     assert.ok(row.includes("const heading = `${label} · ${formatClock(entry.timestamp)}`;"));
     assert.ok(
@@ -44,44 +44,67 @@ describe("畳んだ entry の行", () => {
       ),
       "wording follows ExpandableText",
     );
-
-    const bodyStart = row.indexOf("{expanded ? ( <Text");
-    const bodyEnd = row.indexOf(") : null}", bodyStart);
-    assert.notEqual(bodyStart, -1, "summary lives in the expanded branch");
-    assert.notEqual(bodyEnd, -1, "expanded branch is closed");
-    assert.ok(row.slice(bodyStart, bodyEnd).includes("{entry.summary}"));
     assert.ok(
-      !row.slice(0, bodyStart).includes(">{entry.summary}"),
+      row.includes("loadFullText?: () => Promise<string | null>;"),
+      "full text loader is an optional prop",
+    );
+
+    const bodyStart = row.indexOf("{expanded ? (");
+    assert.notEqual(bodyStart, -1, "body lives in the expanded branch");
+    const body = row.slice(bodyStart);
+    assert.ok(body.includes("全文を読み込み中…"), "loading state while fetching full text");
+    assert.ok(body.includes("{fullText}"), "loaded full text is the expanded body");
+    assert.ok(
+      body.includes("全文を取得できませんでした。要約を表示します。"),
+      "failed loads fall back to the summary with a warning",
+    );
+    assert.ok(
+      body.includes("{entry.summary}"),
+      "summary is the body without a loader or when the load fails",
+    );
+    assert.ok(
+      !row.slice(0, bodyStart).includes("{entry.summary}"),
       "summary is not rendered while closed",
     );
-    assert.ok(!row.includes("loadFullText"), "summary is the whole body for these kinds");
   });
 });
 
 describe("畳む対象の振り分け", () => {
-  it("Main 会話は system・compaction・reset を畳んだ行にし、他は従来の本文カードで出す", () => {
+  it("Main 会話は system・compaction・reset・tool-result を畳んだ行にし、他は従来の本文カードで出す", () => {
     const mainView = normalize(
       sliceBetween("function MainConversationView(", "export function ArayaHomeScreen("),
     );
-    const quietBranch = mainView.indexOf("quietEntryLabel(entry.kind)");
+    const quietBranch = mainView.indexOf("quietEntryLabel(entry)");
     const card = mainView.indexOf("<Markdown>{entry.fullText}</Markdown>");
 
     assert.notEqual(quietBranch, -1, "kind is routed through quietEntryLabel");
     assert.notEqual(card, -1, "regular entries keep the full-text card");
     assert.ok(quietBranch < card, "quiet kinds are handled before the card is built");
     assert.ok(mainView.includes("<QuietEntryRow"));
+    assert.ok(
+      mainView.includes(
+        'const loadFullText = entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;',
+      ),
+      "tool-result fetches full text when expanded",
+    );
     assert.ok(!mainView.includes("<ExpandableText"), "main chat text is not collapsed");
   });
 
-  it("セッション詳細も system・compaction・reset を畳んだ行にする", () => {
+  it("セッション詳細も system・compaction・reset・tool-result を畳んだ行にする", () => {
     const sessionsView = normalize(
       sliceBetween("function SessionsView({", "export function ArayaHomeScreen("),
     );
-    const quietBranch = sessionsView.indexOf("quietEntryLabel(entry.kind)");
+    const quietBranch = sessionsView.indexOf("quietEntryLabel(entry)");
     const expandable = sessionsView.indexOf("<ExpandableText");
 
     assert.notEqual(quietBranch, -1, "kind is routed through quietEntryLabel");
     assert.ok(sessionsView.includes("<QuietEntryRow"));
+    assert.ok(
+      sessionsView.includes(
+        'const loadFullText = entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;',
+      ),
+      "tool-result fetches full text when expanded",
+    );
     assert.ok(quietBranch < expandable, "quiet kinds are handled before the summary element");
   });
 
