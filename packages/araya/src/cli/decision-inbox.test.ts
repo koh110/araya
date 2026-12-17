@@ -44,7 +44,7 @@ test('decisions CLI excludes archived stale items from the active inbox', async 
     lastReminderAt: null,
     reminders: 0,
     expiresAt: '2026-12-12T00:00:00.000Z',
-    status: 'expired',
+    status: 'open',
     evidenceOccurrenceKeys: [],
     context: {
       observedAt: '2026-12-12T00:00:00.000Z',

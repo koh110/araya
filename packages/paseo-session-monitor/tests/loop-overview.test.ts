@@ -57,9 +57,9 @@ describe("loopOverview", () => {
             { updatedAt: "2026-05-31T23:30:00Z" },
           ],
           proposals: [
-            { key: "p1", decision: "dispatch", goalKeys: ["reduce-waiting"], status: "open", createdAt: "2026-05-31T23:30:00Z", expiresAt: "2026-06-01T01:00:00Z" },
+            { key: "p1", decision: "dispatch", goalKeys: ["reduce-waiting"], status: "open", createdAt: "2026-05-31T23:30:00Z", expiresAt: "2026-06-01T01:00:00Z", context: { questions: [{ status: "active" }] } },
             { key: "p0", decision: "request_human", goalKeys: [], status: "resolved", createdAt: "2026-05-30T10:00:00Z", expiresAt: "2026-05-30T12:00:00Z" },
-            { key: "p2", decision: "investigate", goalKeys: [], status: "expired", createdAt: "2026-05-29T10:00:00Z", expiresAt: "2026-05-29T12:00:00Z" },
+            { key: "p2", decision: "investigate", goalKeys: [], status: "open", createdAt: "2026-05-29T10:00:00Z", expiresAt: "2026-05-29T12:00:00Z" },
           ],
           injectRequests: [
             { key: "i1", status: "injected", decision: "dispatch", injectedAt: "2026-05-31T23:31:00Z" },
@@ -139,6 +139,7 @@ describe("loopOverview", () => {
               lastReminderAt: "2026-05-31T23:35:00Z",
               reminders: 2,
               expiresAt: "2026-06-01T01:00:00Z",
+              context: { questions: [{ status: "active" }] },
               evidenceOccurrenceKeys: proposalEvidenceKeys,
             },
           ],

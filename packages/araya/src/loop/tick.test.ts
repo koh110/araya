@@ -1216,7 +1216,7 @@ test('loop tick: 再提醒に応答コマンドと期限残量を載せる', asy
   }
 })
 
-test('loop tick: proposal の期限切れは closed にし、digest 以外の通知を増やさない', async () => {
+test('loop tick: proposal の期限切れは status を変えず、digest 以外の通知を増やさない', async () => {
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: null },
     goals: [goalFixture()],
@@ -1231,8 +1231,8 @@ test('loop tick: proposal の期限切れは closed にし、digest 以外の通
     assert.equal(outcome.kind, 'ran')
     assert.equal(outcome.remindersSent, 0)
     const state = await fixture.readState()
-    assert.equal(state.proposals[0]?.status, 'expired')
-    // 期限切れを人間に繰り返して通知しない（status 変更だけ）
+    assert.equal(state.proposals[0]?.status, 'open')
+    // 期限切れを人間に繰り返して通知しない
     assert.equal(fixture.notices.length, 0)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -1379,7 +1379,7 @@ test('loop tick: digest の open proposal 行は上限 3 件で、超過分は a
 })
 
 test('loop tick: digest の proposal 行は reason を全文で含む（120 文字切断しない）', async () => {
-  // 人間报告: digest の reason が途中で切られて読めなかった。全文が出ることを固定する
+  // 人間報告: digest の reason が途中で切られて読めなかった。全文が出ることを固定する
   const longReason = `${'調査状況の変化なし。'.repeat(20)}末尾マーカー-END`
   const proposal = proposalFixture({
     reminders: 1,

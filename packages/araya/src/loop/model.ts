@@ -190,8 +190,8 @@ export const PROPOSAL_DECISIONS: readonly LoopDecision[] = [
   'dispatch',
   'request_human',
 ]
-// 人間が CLI で resolve / expire できる status
-export const LOOP_PROPOSAL_STATUSES = ['open', 'resolved', 'expired'] as const
+// 人間が CLI で resolve できる永続 status。期限超過は expiresAt から導出する。
+export const LOOP_PROPOSAL_STATUSES = ['open', 'resolved'] as const
 
 // 即時に Discord へ送る decision の既定。noop / wait 等は digest で返す
 export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human', 'invalid']
@@ -313,6 +313,21 @@ export type LoopProposal = {
   evidenceOccurrenceKeys: string[]
   // 人間が外部調査なしで判断するための、対象・選択肢・状態確認記録
   context: LoopProposalContext
+}
+
+// 期限超過は保存せず、expiresAt と現在時刻から導出する。
+export function isLoopProposalExpired(proposal: LoopProposal, nowMs: number) {
+  const expiresAtMs = parseIso(proposal.expiresAt)
+  return expiresAtMs !== null && expiresAtMs <= nowMs
+}
+
+// 判断文脈に有効な質問が残っている proposal だけを、人間が応答できる pending とする。
+export function isLoopProposalPending(proposal: LoopProposal, nowMs: number) {
+  return (
+    proposal.status === 'open' &&
+    !isLoopProposalExpired(proposal, nowMs) &&
+    proposal.context.questions.some((question) => question.status === 'active')
+  )
 }
 
 // version 8 の proposal。context は当時 optional だったため、migration 入力でだけ許容する。
@@ -1484,7 +1499,8 @@ function isProposalFields(value: Record<string, unknown>) {
     Number.isInteger(value.reminders) &&
     value.reminders >= 0 &&
     typeof value.expiresAt === 'string' &&
-    LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) &&
+    (LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) ||
+      value.status === 'expired') &&
     isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64)
   )
 }

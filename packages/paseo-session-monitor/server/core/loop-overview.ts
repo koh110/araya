@@ -105,10 +105,32 @@ export function loopOverview(
   const goalsByKey = new Map(goals.map((goal) => [String(goal.key ?? ""), goal]));
   const proposalsByKey = new Map(proposals.map((proposal) => [String(proposal.key ?? ""), proposal]));
 
-  // proposal の status 語彙は open / resolved / expired（araya 側 LOOP_PROPOSAL_STATUSES）。
-  // 「承認待ち」は open。"pending" は inject の語彙で proposal には存在しない
+  // proposal の永続 status は open / resolved。期限切れは expiresAt から算出する。
+  // 「承認待ち」は期限内の open。"pending" は inject の語彙で proposal には存在しない
   const pendingProposals: LoopProposalSummary[] = proposals
-    .filter((proposal) => proposal.status === "open")
+    .filter((proposal) => {
+      const expiresAt =
+        typeof proposal.expiresAt === "string" ? Date.parse(proposal.expiresAt) : Number.NaN;
+      const questions =
+        typeof proposal.context === "object" &&
+        proposal.context !== null &&
+        "questions" in proposal.context &&
+        Array.isArray(proposal.context.questions)
+          ? proposal.context.questions
+          : [];
+      const hasActiveQuestion = questions.some(
+        (question) =>
+          typeof question === "object" &&
+          question !== null &&
+          "status" in question &&
+          question.status === "active",
+      );
+      return (
+        proposal.status === "open" &&
+        hasActiveQuestion &&
+        (!Number.isFinite(expiresAt) || expiresAt > now)
+      );
+    })
     .map((proposal) => {
       const goalKeys = stringList(proposal.goalKeys);
       const goals = [...new Set(goalKeys)].flatMap((key) => {
