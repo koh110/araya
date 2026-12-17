@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import type { Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
+import type { Redactor } from '../infrastructure/redaction.ts'
 import {
   defineDoc,
   LiveDoc,
@@ -95,7 +96,7 @@ type ProgressNotice = {
   operation: ProgressOperation
   hasDetail: boolean
   text: string
-  nonce: string
+  eventId: string
 }
 
 type TrackedActivity = ProgressActivity & {
@@ -130,7 +131,8 @@ type ProgressMonitorInput = {
   }
   root: Pick<Conversation, 'id' | 'watch'>
   context: Context
-  deliverProgress?: (text: string, nonce: string) => Promise<void>
+  redactor?: Redactor
+  deliverProgress?: (text: string, eventId: string) => Promise<void>
   log?: (entry: Record<string, unknown>) => void
   nowMs?: () => number
   /** 同一 conversation の自動通知を空ける最小間隔。省略時は PROGRESS_NOTICE_MIN_INTERVAL_MS */
@@ -373,7 +375,11 @@ function commandDetailOf(command: string) {
   return truncateDetail(firstSegment)
 }
 
-function progressDetailOf(operation: ProgressOperation, args: Record<string, unknown> | undefined) {
+function progressDetailOf(
+  operation: ProgressOperation,
+  args: Record<string, unknown> | undefined,
+  redactor?: Redactor,
+) {
   if (args === undefined) {
     return null
   }
@@ -381,13 +387,15 @@ function progressDetailOf(operation: ProgressOperation, args: Record<string, unk
   if (operation === 'bash') {
     const command = args['command']
 
-    return typeof command === 'string' ? commandDetailOf(command) : null
+    return typeof command === 'string'
+      ? commandDetailOf(redactor?.redact(command) ?? command)
+      : null
   }
 
   if (operation === 'read' || operation === 'write' || operation === 'edit') {
     const path = args['path']
 
-    return typeof path === 'string' ? truncateDetail(path) : null
+    return typeof path === 'string' ? truncateDetail(redactor?.redact(path) ?? path) : null
   }
 
   // task と未知 tool は名前も引数も出さない
@@ -395,7 +403,11 @@ function progressDetailOf(operation: ProgressOperation, args: Record<string, unk
 }
 
 /** notice の本文材料。bash は command 全文、read / write / edit は path（120 字上限は従来どおり） */
-function noticeDetailOf(operation: ProgressOperation, args: Record<string, unknown> | undefined) {
+function noticeDetailOf(
+  operation: ProgressOperation,
+  args: Record<string, unknown> | undefined,
+  redactor?: Redactor,
+) {
   if (args === undefined) {
     return null
   }
@@ -403,13 +415,15 @@ function noticeDetailOf(operation: ProgressOperation, args: Record<string, unkno
   if (operation === 'bash') {
     const command = args['command']
 
-    return typeof command === 'string' ? commandNoticeOf(command) : null
+    return typeof command === 'string'
+      ? commandNoticeOf(redactor?.redact(command) ?? command)
+      : null
   }
 
   if (operation === 'read' || operation === 'write' || operation === 'edit') {
     const path = args['path']
 
-    return typeof path === 'string' ? truncateDetail(path) : null
+    return typeof path === 'string' ? truncateDetail(redactor?.redact(path) ?? path) : null
   }
 
   return null
@@ -497,7 +511,7 @@ function toolSignal(
   return undefined
 }
 
-function withDetail(signal: ToolSignal, view: ConversationView) {
+function withDetail(signal: ToolSignal, view: ConversationView, redactor?: Redactor) {
   const args:
     | Record<string, unknown>
     | undefined =
@@ -509,15 +523,15 @@ function withDetail(signal: ToolSignal, view: ConversationView) {
     runKey: signal.runKey,
     eventKey: signal.eventKey,
     detail: PROGRESS_DETAIL_OPERATIONS.has(signal.operation)
-      ? progressDetailOf(signal.operation, args)
+      ? progressDetailOf(signal.operation, args, redactor)
       : null,
     noticeDetail: PROGRESS_DETAIL_OPERATIONS.has(signal.operation)
-      ? noticeDetailOf(signal.operation, args)
+      ? noticeDetailOf(signal.operation, args, redactor)
       : null,
   } satisfies LiveSignal
 }
 
-function liveSignal(view: ConversationView, conversationId: ConversationId) {
+function liveSignal(view: ConversationView, conversationId: ConversationId, redactor?: Redactor) {
   const live = asObject(view.docs[LiveDoc.definition.kind])
   const run = asObject(live?.run)
 
@@ -549,13 +563,13 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
   const nestedTool = toolSignal(live.nestedTools, runKey, 'running')
 
   if (nestedTool !== undefined) {
-    return withDetail(nestedTool, view)
+    return withDetail(nestedTool, view, redactor)
   }
 
   const runningTool = toolSignal(live.tools, runKey, 'running')
 
   if (runningTool !== undefined) {
-    return withDetail(runningTool, view)
+    return withDetail(runningTool, view, redactor)
   }
 
   const generation = asObject(live.generation)
@@ -574,7 +588,7 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
     toolSignal(live.nestedTools, runKey, 'pending') ?? toolSignal(live.tools, runKey, 'pending')
 
   if (pendingTool !== undefined) {
-    return withDetail({ ...pendingTool, operation: 'waiting' }, view) satisfies LiveSignal
+    return withDetail({ ...pendingTool, operation: 'waiting' }, view, redactor) satisfies LiveSignal
   }
 
   return {
@@ -586,11 +600,11 @@ function liveSignal(view: ConversationView, conversationId: ConversationId) {
   } satisfies LiveSignal
 }
 
-function progressNonce(signal: LiveSignal, conversationId: ConversationId) {
+function progressEventId(signal: LiveSignal, conversationId: ConversationId) {
   return `araya-progress-${createHash('sha256')
     .update(`${conversationId.toString()}:${signal.runKey}:${signal.eventKey}:${signal.operation}`)
     .digest('hex')
-    .slice(0, 8)}`
+    .slice(0, 32)}`
 }
 
 function safeLog(log: ProgressMonitorInput['log'], entry: Record<string, unknown>) {
@@ -660,11 +674,11 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
 
     const delivery = (deliveryTails.get(state.id) ?? Promise.resolve())
       .then(async () => {
-        await deliver(notice.text, notice.nonce)
+        await deliver(notice.text, notice.eventId)
 
         // 送出成功を実測できるようにする（本文・command・path は log に残さない）
         safeLog(input.log, {
-          type: 'discord_progress_delivered',
+          type: 'progress_delivered',
           operation: notice.operation,
           kind: state.kind,
           hasDetail: notice.hasDetail,
@@ -672,7 +686,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       })
       .catch(() => {
         safeLog(input.log, {
-          type: 'discord_progress_delivery_failed',
+          type: 'progress_delivery_failed',
           operation: notice.operation,
         })
       })
@@ -689,7 +703,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
   }
 
   function applyView(state: TrackedConversation, view: ConversationView, initial: boolean) {
-    const signal = liveSignal(view, state.id)
+    const signal = liveSignal(view, state.id, input.redactor)
 
     if (signal === null) {
       state.current = null
@@ -772,7 +786,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
           operation: signal.operation,
           hasDetail: signal.noticeDetail !== null,
           text: activityNoticeText(state, signal),
-          nonce: progressNonce(signal, state.id),
+          eventId: progressEventId(signal, state.id),
         })
       }
     }

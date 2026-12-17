@@ -9,7 +9,9 @@ import { fauxProvider } from '@earendil-works/pi-ai'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
 import {
+  ABORT_NOTICE_MAX_ATTEMPTS,
   compactionPolicyFailure,
+  createReporterTask,
   effectiveCompactionKeepRecentTokens,
   effectiveCompactionReserveTokens,
   openArayaAgentHost,
@@ -154,6 +156,193 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
   } finally {
     await removeTempFixture(fixture)
   }
+})
+
+test('agent host: abort で送信待ちの task report retention も解除する', async () => {
+  const attemptedEvents: string[] = []
+  const releasedEvents: string[] = []
+  let reportEventId = ''
+  const reporter = createReporterTask({
+    deliveryRetryMs: 100,
+    deliverReport: async (_name, _text, eventId, kind) => {
+      attemptedEvents.push(eventId)
+      if (kind === 'task-report') {
+        reportEventId = eventId
+        throw new Error('temporary delivery failure')
+      }
+    },
+    releaseReport: async (eventId) => {
+      releasedEvents.push(eventId)
+    },
+  }) as unknown as {
+    definition: {
+      phases: { send(task: unknown, runtime: unknown, context: unknown): Promise<void> }
+      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
+  }
+  const runtime = {
+    taskId: 'test-reporter-task',
+    now: () => 1_700_000_000_000,
+    commit: async (update: () => unknown) => update(),
+  }
+  const task = {
+    input: { name: 'worker' },
+    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
+  }
+
+  await reporter.definition.phases.send(task, runtime, {})
+  assert.ok(reportEventId !== '')
+  assert.equal(releasedEvents.length, 0)
+
+  await reporter.definition.abort(task, runtime, {})
+  assert.equal(attemptedEvents.length, 2)
+  assert.ok(releasedEvents.includes(reportEventId))
+  assert.equal(releasedEvents.length, 2)
+})
+
+test('agent host: abort 通知の永続受付に失敗しても handler の中で再試行し、受付できたら terminal 化する', async () => {
+  const attemptedEvents: string[] = []
+  const releasedEvents: string[] = []
+  const committedStates: Array<{ status: string }> = []
+  const reporter = createReporterTask({
+    deliveryRetryMs: 1,
+    deliverReport: async (_name, _text, eventId, kind) => {
+      attemptedEvents.push(eventId)
+      // 最初の 2 回は永続受付が拒否される（journal 容量上限など）。3 回目に受け付けられる
+      if (kind === 'task-abort' && attemptedEvents.length <= 2) {
+        throw new Error('persistence rejected')
+      }
+    },
+    releaseReport: async (eventId) => {
+      releasedEvents.push(eventId)
+    },
+  }) as unknown as {
+    definition: {
+      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
+  }
+  const runtime = {
+    taskId: 'test-reporter-task',
+    now: () => 1_700_000_000_000,
+    signal: new AbortController().signal,
+    commit: async (update: () => unknown) => {
+      const next = update() as { status: string }
+      committedStates.push(next)
+      return next
+    },
+  }
+  const task = {
+    input: { name: 'worker' },
+    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
+  }
+
+  await reporter.definition.abort(task, runtime, {})
+
+  // pi-durable は abort handler の sleep を拒否して task を faulted にするので、sleeping へは戻さない。
+  // 受付できるまで handler の中で同じ event ID で再送し、受け付けたら terminal 化する
+  assert.equal(attemptedEvents.length, 3)
+  assert.equal(new Set(attemptedEvents).size, 1)
+  assert.deepEqual(
+    committedStates.map((state) => state.status),
+    ['terminal'],
+  )
+  assert.ok(releasedEvents.length > 0)
+})
+
+test('agent host: abort 通知の受付待ち中に signal が止まったら terminal 化せず、再起動後の再実行に任せる', async () => {
+  const attemptedEvents: string[] = []
+  const releasedEvents: string[] = []
+  const committedStates: Array<{ status: string }> = []
+  const controller = new AbortController()
+  const reporter = createReporterTask({
+    // 待ち時間より先に signal が止まる（Harness の close）ことを確かめるため、長い待ち時間にする
+    deliveryRetryMs: 60_000,
+    deliverReport: async (_name, _text, eventId) => {
+      attemptedEvents.push(eventId)
+      throw new Error('persistence rejected')
+    },
+    releaseReport: async (eventId) => {
+      releasedEvents.push(eventId)
+    },
+  }) as unknown as {
+    definition: {
+      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
+  }
+  const runtime = {
+    taskId: 'test-reporter-task',
+    now: () => 1_700_000_000_000,
+    signal: controller.signal,
+    commit: async (update: () => unknown) => {
+      const next = update() as { status: string }
+      committedStates.push(next)
+      return next
+    },
+  }
+  const task = {
+    input: { name: 'worker' },
+    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
+  }
+
+  const running = reporter.definition.abort(task, runtime, {})
+  assert.ok(
+    await waitUntil(() => {
+      return attemptedEvents.length >= 1
+    }, 5_000),
+    'abort 通知の最初の受付が試されなかった',
+  )
+  controller.abort()
+  await running
+
+  // terminal にも sleeping にもせず、retention も解除しない（通知を受け付けていないので）
+  assert.deepEqual(committedStates, [])
+  assert.deepEqual(releasedEvents, [])
+  assert.equal(attemptedEvents.length, 1)
+})
+
+test('agent host: abort 通知を受け付けられないまま上限回数に達したら、abort を終えるため terminal 化する', async () => {
+  const attemptedEvents: string[] = []
+  const committedStates: Array<{ status: string }> = []
+  const logs: Record<string, unknown>[] = []
+  const reporter = createReporterTask({
+    deliveryRetryMs: 0,
+    deliverReport: async (_name, _text, eventId) => {
+      attemptedEvents.push(eventId)
+      throw new Error('persistence rejected: secret-detail')
+    },
+    log: (entry) => logs.push(entry),
+  }) as unknown as {
+    definition: {
+      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
+  }
+  const runtime = {
+    taskId: 'test-reporter-task',
+    now: () => 1_700_000_000_000,
+    signal: new AbortController().signal,
+    commit: async (update: () => unknown) => {
+      const next = update() as { status: string }
+      committedStates.push(next)
+      return next
+    },
+  }
+  const task = {
+    input: { name: 'worker' },
+    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
+  }
+
+  await reporter.definition.abort(task, runtime, {})
+
+  assert.equal(attemptedEvents.length, ABORT_NOTICE_MAX_ATTEMPTS)
+  assert.deepEqual(
+    committedStates.map((state) => state.status),
+    ['terminal'],
+  )
+  // 通知を失ったことは log に残すが、通知本文・例外本文は残さない
+  assert.deepEqual(logs, [
+    { type: 'task_abort_notice_dropped', eventId: attemptedEvents[0], attempts: ABORT_NOTICE_MAX_ATTEMPTS },
+  ])
+  assert.doesNotMatch(JSON.stringify(logs), /partial report|main answer|secret-detail/u)
 })
 
 test('agent host: describe から実行中 child の処理種別・経過時間を取得できる', async () => {
@@ -395,7 +584,7 @@ test('agent host: compaction policy validation は contextWindow 解決不能・
     /blocking threshold/u,
   )
   // keepRecentTokens >= contextWindow なら verbatim 保持分だけで window を超え、
-  // 圧縮後 context が每次 model call で overflow し selectCut も進歩しないため起動拒否
+  // 圧縮後 context が model call ごとに overflow し selectCut も進歩しないため起動拒否
   assert.match(
     compactionPolicyFailure('faux/model', 131_072, 16_384, 131_072) ?? '',
     /keepRecentTokens/u,
@@ -544,7 +733,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
 test('agent host: progress 通知に実行中の command 全文と path を載せ、tool の結果本文は載せない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const progress: { text: string; nonce: string }[] = []
+  const progress: { text: string; eventId: string }[] = []
   const logs: Record<string, unknown>[] = []
   await fs.writeFile(
     path.join(fixture.devRoot, 'progress-a.txt'),
@@ -587,8 +776,8 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       },
       redactor: createRedactor(['secret-output']),
       deliverReport: async () => {},
-      deliverProgress: async (text: string, nonce: string) => {
-        progress.push({ text, nonce })
+      deliverProgress: async (text: string, eventId: string) => {
+        progress.push({ text, eventId })
       },
       log: (entry: Record<string, unknown>) => {
         logs.push(entry)
@@ -636,7 +825,7 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       )
       // 進捗通知の log entry は field 仕様を変えない（command 本文・object id を log に残さない）
       const deliveredLogs = logs.filter((entry) => {
-        return entry['type'] === 'discord_progress_delivered'
+        return entry['type'] === 'progress_delivered'
       })
       assert.equal(deliveredLogs.length, 4)
       assert.deepEqual(
@@ -683,10 +872,15 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       assert.equal(
         new Set(
           progress.map((message) => {
-            return message.nonce
+            return message.eventId
           }),
         ).size,
         progress.length,
+      )
+      assert.ok(
+        progress.every(({ eventId }) => {
+          return /^araya-progress-[a-f0-9]{32}$/u.test(eventId)
+        }),
       )
     } finally {
       await host.close()
@@ -735,7 +929,7 @@ test('agent host: progress 通知の配送失敗は main の実行を止めず�
       assert.ok(
         await waitUntil(() => {
           return logs.some((entry) => {
-            return entry.type === 'discord_progress_delivery_failed'
+            return entry.type === 'progress_delivery_failed'
           })
         }, 5_000),
         '進捗通知の失敗記録がない',
@@ -749,10 +943,15 @@ test('agent host: progress 通知の配送失敗は main の実行を止めず�
   }
 })
 
-test('agent host: deliverReport 失敗後は durable state から同じ nonce で再送する', async () => {
+test('agent host: deliverReport 失敗後は durable state から同じ event ID で再送する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const deliveries: { name: string; text: string; nonce: string }[] = []
+  const deliveries: {
+    name: string
+    text: string
+    eventId: string
+    sourceItemIds?: readonly string[]
+  }[] = []
 
   const openHost = async () => {
     return await openArayaAgentHost({
@@ -762,8 +961,8 @@ test('agent host: deliverReport 失敗後は durable state から同じ nonce �
       model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
       redactor: createRedactor([]),
       deliveryRetryMs: 300,
-      deliverReport: async (name, text, nonce) => {
-        deliveries.push({ name, text, nonce })
+      deliverReport: async (name, text, eventId, _kind, sourceItemIds) => {
+        deliveries.push({ name, text, eventId, sourceItemIds })
 
         if (deliveries.length === 1) {
           throw new Error('synthetic delivery failure')
@@ -801,10 +1000,181 @@ test('agent host: deliverReport 失敗後は durable state から同じ nonce �
         }, 20_000),
         'deliverReport 再送が観測されなかった',
       )
-      assert.equal(deliveries[1]?.nonce, deliveries[0]?.nonce)
+      assert.equal(deliveries[1]?.eventId, deliveries[0]?.eventId)
+      assert.match(deliveries[0]?.eventId ?? '', /^araya-report-[a-f0-9]{32}$/u)
       assert.equal(deliveries[1]?.name, 'retry-worker')
+      assert.match(deliveries[0]?.sourceItemIds?.[0] ?? '', /^\d+:\d+$/u)
+      assert.deepEqual(deliveries[1]?.sourceItemIds, deliveries[0]?.sourceItemIds)
     } finally {
       await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
+// 実 Harness で abort 通知を試す共通の組み立て。child は release file ができるまで bash で止まり、
+// main は child を spawn して answer を返す。host.stop() で main と background task を止めると reporter の abort handler が走る
+async function openAbortScenario(input: {
+  fixture: Awaited<ReturnType<typeof makeAgentFixture>>
+  models: Awaited<ReturnType<typeof createFauxModels>>
+  deliverReport: NonNullable<Parameters<typeof openArayaAgentHost>[0]['deliverReport']>
+  progress: string[]
+  deliveryRetryMs?: number
+}) {
+  input.models.script((view) => {
+    if (view.prompt.includes('CHILD-WORK')) {
+      if (view.toolResults.length === 0) {
+        return toolCall('bash', { command: 'while [ ! -f .abort-child-release ]; do sleep 0.02; done' })
+      }
+
+      return answer('child 作業完了')
+    }
+
+    if (view.toolResults.length === 0) {
+      return toolCall('task', { action: 'spawn', name: 'abort-worker', message: 'CHILD-WORK を実施' })
+    }
+
+    return answer('main 作業完了')
+  })
+
+  return await openArayaAgentHost({
+    dataDir: input.fixture.dataDir,
+    devRoot: input.fixture.devRoot,
+    models: input.models.runtime,
+    model: {
+      provider: input.models.model.provider,
+      modelId: input.models.model.id,
+      thinkingLevel: 'medium',
+    },
+    redactor: createRedactor([]),
+    deliveryRetryMs: input.deliveryRetryMs ?? 50,
+    deliverReport: input.deliverReport,
+    deliverProgress: async (text: string) => {
+      input.progress.push(text)
+    },
+    progressNoticeMinIntervalMs: 0,
+    context: BACKGROUND_CONTEXT,
+  })
+}
+
+test('agent host: 実 Harness の abort handler で、通知の永続受付が失敗しても同じ event ID で再試行して受け付ける', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const progress: string[] = []
+  const abortAttempts: { eventId: string; text: string }[] = []
+
+  try {
+    const host = await openAbortScenario({
+      fixture,
+      models,
+      progress,
+      deliverReport: async (_name, text, eventId, kind) => {
+        if (kind !== 'task-abort') return
+        abortAttempts.push({ eventId, text })
+        // 最初の 2 回は永続受付が拒否される。abort handler は sleep できないので、この中で再試行する必要がある
+        if (abortAttempts.length <= 2) throw new Error('persistence rejected')
+      },
+    })
+
+    try {
+      assert.equal(await host.submit('abort 通知の再試行', 'abort-retry-1'), 'main 作業完了')
+      assert.ok(
+        await waitUntil(() => {
+          return progress.some((message) => message.includes('コマンドを実行中'))
+        }, 20_000),
+        `child の実行開始が観測されなかった: ${progress.join(' | ')}`,
+      )
+
+      assert.ok(host.stop !== undefined, 'host.stop が提供されていない')
+      await host.stop()
+
+      assert.ok(
+        await waitUntil(() => {
+          return abortAttempts.length >= 3
+        }, 20_000),
+        `abort 通知が再試行されなかった（受付試行 ${abortAttempts.length} 回）`,
+      )
+      assert.equal(new Set(abortAttempts.map((attempt) => attempt.eventId)).size, 1)
+      assert.match(abortAttempts[0]?.eventId ?? '', /^araya-report-[a-f0-9]{32}$/u)
+      assert.match(abortAttempts[2]?.text ?? '', /task\[abort-worker\] が中止されました/u)
+    } finally {
+      await fs.writeFile(path.join(fixture.devRoot, '.abort-child-release'), 'release')
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent host: 実 Harness の abort handler が通知待ち中に close されても fault にせず、再起動後に同じ event ID で再送する', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const progress: string[] = []
+  const firstAttempts: string[] = []
+  const secondAttempts: string[] = []
+
+  try {
+    const first = await openAbortScenario({
+      fixture,
+      models,
+      progress,
+      // 再試行の待ち時間の途中で close する（上限回数まで使い切らない）ため、長い待ち時間にする
+      deliveryRetryMs: 30_000,
+      // 永続受付が回復しない状態。handler は受付を待って再試行を続ける
+      deliverReport: async (_name, _text, eventId, kind) => {
+        if (kind !== 'task-abort') return
+        firstAttempts.push(eventId)
+        throw new Error('persistence rejected')
+      },
+    })
+
+    try {
+      assert.equal(await first.submit('abort 通知の再起動', 'abort-restart-1'), 'main 作業完了')
+      assert.ok(
+        await waitUntil(() => {
+          return progress.some((message) => message.includes('コマンドを実行中'))
+        }, 20_000),
+        `child の実行開始が観測されなかった: ${progress.join(' | ')}`,
+      )
+
+      assert.ok(first.stop !== undefined, 'host.stop が提供されていない')
+      // stop() は abort handler が終わるまで戻らない。handler が通知の受付を待っている間に close したいので待たない
+      first.stop().catch(() => {})
+      assert.ok(
+        await waitUntil(() => {
+          return firstAttempts.length >= 1
+        }, 20_000),
+        'abort 通知の受付が試されなかった',
+      )
+    } finally {
+      // 通知を受け付けられないまま close する。signal が止まった handler は terminal にも fault にもせず戻る
+      await first.close()
+    }
+    assert.equal(firstAttempts.length, 1, 'close 前に上限回数まで使い切ってはならない')
+
+    await fs.writeFile(path.join(fixture.devRoot, '.abort-child-release'), 'release')
+
+    const second = await openAbortScenario({
+      fixture,
+      models,
+      progress,
+      deliverReport: async (_name, _text, eventId, kind) => {
+        if (kind === 'task-abort') secondAttempts.push(eventId)
+      },
+    })
+
+    try {
+      // 再起動後に abort handler が再実行され、受け付けられなかった通知が同じ event ID で再送される
+      assert.ok(
+        await waitUntil(() => {
+          return secondAttempts.length >= 1
+        }, 20_000),
+        '再起動後に abort 通知が再送されなかった（abort handler が fault などで終わった可能性）',
+      )
+      assert.equal(secondAttempts[0], firstAttempts[0])
+    } finally {
+      await second.close()
     }
   } finally {
     await removeTempFixture(fixture)
@@ -907,9 +1277,17 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   // openArayaAgentHost の mkdir(dataDir/agent, {recursive:true})、NodeExecutionEnv.writeFile の
   // mkdir(dirname, {recursive:true})、FileAuthStorageBackend.ensureParentDir + ensureFileExists と同じ
   // 「消しかけた dir を親ごと作り直す」呼び出しを teardown と並走させて rmdir の窓を開く。
+  // CI の並列負荷でも削除期限を超えないよう、競合を作る時間を有限にし、再作成処理を停止して完了を待つ。
+  let stopRecreating = false
+  let recreationWorkersStarted = 0
+  let recreationOperations = 0
   const recreating = Promise.all(
     Array.from({ length: 4 }, async () => {
-      for (let round = 0; round < 200; round += 1) {
+      recreationWorkersStarted += 1
+
+      for (let round = 0; round < 200 && !stopRecreating; round += 1) {
+        recreationOperations += 1
+
         try {
           await fs.mkdir(path.join(fixture.dataDir, 'agent'), { recursive: true })
           await fs.mkdir(fixture.agentDir, { recursive: true })
@@ -924,13 +1302,19 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   const failures: TempRemovalFailure[] = []
   const onRetry = (failure: TempRemovalFailure) => {
     failures.push(failure)
+    stopRecreating = true
   }
   let removal: TempRemovalResult | undefined
   let sweep: TempRemovalResult | undefined
+  const stopRecreatingTimer = setTimeout(() => {
+    stopRecreating = true
+  }, 1_000)
 
   try {
     removal = await removeTempFixture(fixture, { onRetry })
   } finally {
+    clearTimeout(stopRecreatingTimer)
+    stopRecreating = true
     await recreating
     // churn の最後の mkdir で復活した分も helper がスイープできる (idempotent)
     sweep = await removeTempFixture(fixture, { onRetry })
@@ -939,6 +1323,8 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   // churn が走った後の 1 回目の削除は root が有るので最低 1 試行する
   assert.equal(removal.removed, true)
   assert.ok(removal.attempts >= 1, `attempts: ${removal.attempts}`)
+  assert.equal(recreationWorkersStarted, 4)
+  assert.ok(recreationOperations > 0, `recreationOperations: ${recreationOperations}`)
   // churn が消えた後の 2 回目も root を残さない (idempotent)
   assert.equal(sweep.removed, true)
   // teardown 中に起きた失敗は transient として retry 対象になっている (transient でない error は throw される)

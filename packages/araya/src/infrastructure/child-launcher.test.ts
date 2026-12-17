@@ -8,7 +8,7 @@ import {
   stderrLineWriter,
 } from './child-launcher.ts'
 import { discordUnitSections } from './systemd.ts'
-import { SHUTDOWN_BUDGET_TOTAL_MS } from '../discord/transport.ts'
+import { SHUTDOWN_BUDGET_TOTAL_MS, SHUTDOWN_WAIT_MS } from '../discord/transport.ts'
 
 test('child launcher: stderrLineWriter は 1 件を 1 行として書き、改行を二重エスケープしない', () => {
   const chunks: string[] = []
@@ -49,6 +49,8 @@ test('child launcher: bot の stderr は行ごとに redact して writeError �
 })
 
 test('child launcher: stop wait の default は bot の shutdown budget と unit TimeoutStopSec の間に入る', () => {
+  assert.equal(SHUTDOWN_WAIT_MS.notificationRetryMs, 1_000)
+  assert.equal(SHUTDOWN_BUDGET_TOTAL_MS, 26_000)
   assert.equal(launcherStopWaitMs({}), DEFAULT_LAUNCHER_STOP_WAIT_MS)
   assert.equal(launcherStopWaitMs({ ARAYA_LAUNCHER_STOP_WAIT_MS: '21000' }), 21_000)
   // 数字でない物と bounds 外は default に戻す

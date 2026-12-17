@@ -17,6 +17,7 @@ import { prepareGoalDeletion, purgeGoal, setGoalStatus } from '../loop/store.ts'
 import type { LoopGoalDeletionExpectation } from '../loop/store.ts'
 import { DECISION_INBOX_DEFAULT_LIMIT, DECISION_INBOX_MAX_LIMIT } from '../decision-inbox.ts'
 import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from '../decision-inbox.ts'
+import type { NotificationHistory } from '../notifications/store.ts'
 
 export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
@@ -34,6 +35,7 @@ const MAX_HISTORY_ITEMS = 10
 const DEFAULT_HISTORY_ITEMS = 3
 const MAX_LOOP_HISTORY_ITEMS = 5
 const MAX_DECISION_INBOX_CURSOR_BYTES = 4 * 1024
+const MAX_NOTIFICATION_HISTORY_ITEMS = 100
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
 const MAX_ACTIVE_SUBMISSIONS = 32
@@ -133,6 +135,7 @@ type BridgeRequest =
     }
   | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
   | { version: 1; id: string; op: 'decision.inbox'; cursor: string | null; limit: number }
+  | { version: 1; id: string; op: 'notifications.history'; cursor: number | null; limit: number }
   | {
       version: 1
       id: string
@@ -214,7 +217,8 @@ type BridgeState = 'new' | 'starting' | 'listening' | 'closed'
 
 export type FrontendBridge = {
   readonly socketPath: string
-  start(): Promise<void>
+  start(signal?: AbortSignal): Promise<void>
+  stopAccepting(): void
   close(): Promise<void>
 }
 
@@ -663,6 +667,32 @@ function validateRequest(
     }
   }
 
+  if (value.op === 'notifications.history') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    const cursor = value.cursor === undefined ? null : value.cursor
+    const limit = value.limit === undefined ? MAX_NOTIFICATION_HISTORY_ITEMS : value.limit
+    if (
+      (cursor !== null &&
+        (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0)) ||
+      typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_NOTIFICATION_HISTORY_ITEMS
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: { version: 1, id, op: 'notifications.history', cursor, limit },
+    }
+  }
+
   if (value.op === 'conversation.history') {
     if (
       Object.keys(value).some((key) => {
@@ -1007,6 +1037,7 @@ export function createFrontendBridge(deps: {
     limit: number
   }) => Promise<DecisionInboxArchiveSnapshot>
   decisionInboxArchive?: (input: { itemId: string }) => Promise<void>
+  notificationHistory?: (cursor: number | null, limit: number) => Promise<NotificationHistory>
   control?: (input: {
     requestId: string
     commandName: 'araya' | 'loop'
@@ -1025,8 +1056,11 @@ export function createFrontendBridge(deps: {
   const socketPath = frontendBridgeSocketPath(deps.dataDir)
   let instanceId: string | undefined
   let state: BridgeState = 'new'
+  let accepting = true
   let server: Server | undefined
   let startPromise: Promise<void> | undefined
+  let startAbortController: AbortController | undefined
+  let closePromise: Promise<void> | undefined
   let socketIdentity: SocketIdentity | undefined
   const clients = new Set<Socket>()
   const historyWatchClients = new Set<Socket>()
@@ -1711,6 +1745,11 @@ export function createFrontendBridge(deps: {
 
     const request = validated.request
 
+    if (!accepting) {
+      respondIfConnected(socket, errorResponse(request.id, 'bridge_stopping'))
+      return
+    }
+
     if (request.op === 'conversation.watch') {
       if (
         !classifyBridgeClient(
@@ -1895,6 +1934,44 @@ export function createFrontendBridge(deps: {
         } catch (error) {
           const message = error instanceof Error ? error.message : undefined
           respondIfConnected(socket, errorResponse(request.id, 'loop_state_json_failed', message))
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'notifications.history') {
+      if (deps.notificationHistory === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'notifications_history_unavailable'))
+        return
+      }
+
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const history = await deps.notificationHistory?.(request.cursor, request.limit)
+          if (history === undefined) {
+            respondIfConnected(
+              socket,
+              errorResponse(request.id, 'notifications_history_unavailable'),
+            )
+            return
+          }
+          // 取り込み側が接続先を確認できるよう、cursor の基準になる conversation と instance の identity を添える
+          // （自動再接続で別の Araya main へ繋がっても、その通知を旧 session へ取り込まない）
+          const conversationId = deps.session.describe().conversationId
+          if (conversationId === null || instanceId === undefined) {
+            respondIfConnected(
+              socket,
+              errorResponse(request.id, 'notifications_history_unavailable'),
+            )
+            return
+          }
+          respondIfConnected(
+            socket,
+            successResponse(request.id, { ...history, conversationId, instanceId }),
+          )
+        } catch {
+          respondIfConnected(socket, errorResponse(request.id, 'notifications_history_unavailable'))
         }
       })()
       return
@@ -2124,15 +2201,23 @@ export function createFrontendBridge(deps: {
     }
   }
 
-  async function startInternal() {
+  function ensureStartActive(signal: AbortSignal) {
+    if (signal.aborted) throw bridgeError('FRONTEND_BRIDGE_START_STOPPED')
+  }
+
+  async function startInternal(signal: AbortSignal) {
+    ensureStartActive(signal)
     if (Buffer.byteLength(socketPath, 'utf8') > SOCKET_PATH_MAX_BYTES) {
       throw bridgeError('frontend_bridge_socket_path_too_long')
     }
 
     await secureBridgeDirectory(path.dirname(socketPath))
+    ensureStartActive(signal)
     const canonicalDataDir = await fs.realpath(deps.dataDir)
+    ensureStartActive(signal)
     instanceId = createHash('sha256').update(canonicalDataDir, 'utf8').digest('hex')
     await removeStaleSocket(socketPath)
+    ensureStartActive(signal)
 
     const activeServer = createServer(handleConnection)
     server = activeServer
@@ -2142,60 +2227,97 @@ export function createFrontendBridge(deps: {
       }
     })
 
-    await listen(activeServer, socketPath)
+    try {
+      await listen(activeServer, socketPath)
+      const socketStat = await fs.lstat(socketPath)
 
-    const socketStat = await fs.lstat(socketPath)
+      if (!socketStat.isSocket() || socketStat.uid !== process.getuid?.()) {
+        throw bridgeError('frontend_bridge_socket_untrusted')
+      }
 
-    if (!socketStat.isSocket() || socketStat.uid !== process.getuid?.()) {
-      throw bridgeError('frontend_bridge_socket_untrusted')
+      socketIdentity = { dev: socketStat.dev, ino: socketStat.ino }
+      ensureStartActive(signal)
+      await fs.chmod(socketPath, BRIDGE_SOCKET_MODE)
+      ensureStartActive(signal)
+      const securedSocketStat = await fs.lstat(socketPath)
+      ensureStartActive(signal)
+
+      if (
+        !securedSocketStat.isSocket() ||
+        securedSocketStat.uid !== process.getuid?.() ||
+        securedSocketStat.dev !== socketIdentity.dev ||
+        securedSocketStat.ino !== socketIdentity.ino ||
+        (securedSocketStat.mode & 0o777) !== BRIDGE_SOCKET_MODE
+      ) {
+        throw bridgeError('frontend_bridge_socket_permissions')
+      }
+
+      state = 'listening'
+    } catch (error) {
+      await closeInternal().catch(() => {})
+      throw error
     }
-
-    socketIdentity = { dev: socketStat.dev, ino: socketStat.ino }
-    await fs.chmod(socketPath, BRIDGE_SOCKET_MODE)
-    const securedSocketStat = await fs.lstat(socketPath)
-
-    if (
-      !securedSocketStat.isSocket() ||
-      securedSocketStat.uid !== process.getuid?.() ||
-      securedSocketStat.dev !== socketIdentity.dev ||
-      securedSocketStat.ino !== socketIdentity.ino ||
-      (securedSocketStat.mode & 0o777) !== BRIDGE_SOCKET_MODE
-    ) {
-      throw bridgeError('frontend_bridge_socket_permissions')
-    }
-
-    state = 'listening'
   }
 
   async function closeInternal() {
-    for (const client of clients) {
-      client.destroy()
+    if (closePromise !== undefined) {
+      await closePromise
+      if (server === undefined && socketIdentity === undefined && clients.size === 0) return
     }
-    clients.clear()
+    const closing = (async () => {
+      for (const client of clients) {
+        client.destroy()
+      }
+      clients.clear()
 
-    if (server !== undefined) {
-      await closeServer(server)
-      server = undefined
+      if (server !== undefined) {
+        const activeServer = server
+        await closeServer(activeServer)
+        if (server === activeServer) server = undefined
+      }
+
+      await unlinkOwnedSocket()
+      socketIdentity = undefined
+    })()
+    closePromise = closing
+    try {
+      await closing
+    } finally {
+      if (closePromise === closing) closePromise = undefined
     }
-
-    await unlinkOwnedSocket()
-    socketIdentity = undefined
   }
 
   return {
     socketPath,
-    async start() {
+    async start(signal?: AbortSignal) {
       if (state !== 'new') {
         throw bridgeError('frontend_bridge_already_started')
       }
 
       state = 'starting'
-      startPromise = startInternal()
+      const controller = new AbortController()
+      startAbortController = controller
+      let abortListener: (() => void) | undefined
+      const stopped = new Promise<never>((_resolve, reject) => {
+        abortListener = () => {
+          const error = bridgeError('FRONTEND_BRIDGE_START_STOPPED')
+          controller.abort(error)
+          reject(error)
+        }
+        if (signal?.aborted) {
+          abortListener()
+        } else {
+          signal?.addEventListener('abort', abortListener, { once: true })
+        }
+      })
+      startPromise = startInternal(controller.signal)
 
       try {
-        await startPromise
+        await Promise.race([startPromise, stopped])
+        ensureStartActive(controller.signal)
         state = 'listening'
       } catch (error) {
+        controller.abort(error)
         state = 'closed'
 
         try {
@@ -2205,20 +2327,26 @@ export function createFrontendBridge(deps: {
         }
 
         throw error
+      } finally {
+        if (abortListener !== undefined) signal?.removeEventListener('abort', abortListener)
+        if (startAbortController === controller) startAbortController = undefined
       }
+    },
+    stopAccepting() {
+      accepting = false
     },
     async close() {
       if (state === 'closed') {
         return
       }
 
-      if (state === 'starting' && startPromise !== undefined) {
-        try {
-          await startPromise
-        } catch {
-          state = 'closed'
-          return
-        }
+      accepting = false
+
+      if (state === 'starting') {
+        state = 'closed'
+        startAbortController?.abort(bridgeError('FRONTEND_BRIDGE_START_STOPPED'))
+        await closeInternal()
+        return
       }
 
       state = 'closed'

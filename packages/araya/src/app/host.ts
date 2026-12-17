@@ -13,23 +13,27 @@ import type { ArayaAgentSession } from '../agent/host.ts'
 import { createDefaultArayaAgentSession } from '../agent/host.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
 import { withBudget, type BudgetOutcome } from '../infrastructure/budget.ts'
-import {
-  createLoopHost,
-  type LoopHost,
-  type LoopHostDependencies,
-} from '../loop/host.ts'
+import { createLoopHost, type LoopHost, type LoopHostDependencies } from '../loop/host.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
 
 // viewer（gateway・frontend）への report / progress 配送 port。session 生成時に渡す
 export type AppHostTransport = {
-  deliverReport: (name: string, text: string, nonce: string) => Promise<void>
-  deliverProgress: (text: string, nonce: string) => Promise<void>
+  deliverReport: (
+    name: string,
+    text: string,
+    eventId: string,
+    kind: 'task-report' | 'task-abort',
+    sourceItemIds?: readonly string[],
+  ) => Promise<void>
+  releaseReport?: (eventId: string) => Promise<void>
+  deliverProgress: (text: string, eventId: string) => Promise<void>
 }
 
 // loop の viewer 非依存 port。discord 側は handler.inject と gateway mirror push を差し込む
 export type AppHostLoopPorts = {
   inject: LoopHostDependencies['inject']
   pushToViewer: LoopHostDependencies['pushToViewer']
+  publishNotice: LoopHostDependencies['publishNotice']
   pollMs?: number
   runCommand?: ObservationDependencies['runCommand']
   observationTimeoutMs?: number
@@ -53,9 +57,7 @@ export type AppHostDependencies = {
   createSession?: typeof createDefaultArayaAgentSession
 }
 
-export type AppHostStart =
-  | { ok: true; session: ArayaAgentSession }
-  | { ok: false; error: Error }
+export type AppHostStart = { ok: true; session: ArayaAgentSession } | { ok: false; error: Error }
 
 export type AppHostShutdown = {
   loop: 'settled' | 'timeout' | 'not_started'
@@ -103,6 +105,7 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
         env: deps.env,
         redactor: deps.redactor,
         deliverReport: deps.transport.deliverReport,
+        releaseReport: deps.transport.releaseReport,
         deliverProgress: deps.transport.deliverProgress,
         log: deps.log,
       })
@@ -150,6 +153,7 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
       session: currentSession,
       inject: deps.loop.inject,
       pushToViewer: deps.loop.pushToViewer,
+      publishNotice: deps.loop.publishNotice,
       redactor: deps.redactor,
       log: deps.log,
       nowMs: deps.nowMs,

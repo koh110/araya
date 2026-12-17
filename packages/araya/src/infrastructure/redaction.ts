@@ -2,6 +2,12 @@
 
 export const REDACTED = '[REDACTED]'
 
+// テキストに含まれる redaction マーカーの数。保存済み redaction を弱める書き換えかどうかの判定に使う
+export function countRedactionMarkers(text: string | null | undefined): number {
+  if (text == null) return 0
+  return text.split(REDACTED).length - 1
+}
+
 const SECRET_NAME_PARTS = ['TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'API_KEY', 'APIKEY', 'PRIVATE_KEY', 'CREDENTIAL', 'AUTH']
 const MIN_SECRET_VALUE_CHARS = 8
 // <scheme>://<userinfo>@ の <userinfo>。scheme の規則は RFC 3986。<userinfo> は空白・/・?・# の手前までの最後の @ まで

@@ -560,8 +560,10 @@ test('discord chat: stop は受付済みで未開始のキュー内 message を�
 
 test('discord chat: loop inject は人間の message と同じ session・queue で submit し、notice と answer を返す', async () => {
   const submitted: { content: string; requestId: string }[] = []
-  const replies: { content: string; nonce: string }[] = []
+  const replies: { content: string; nonce: string; sourceItemIds?: readonly string[] }[] = []
   const logs: Record<string, unknown>[] = []
+  const loopAnswer = `${'loop answer segment '.repeat(140)}loop-secret`
+  const redactedLoopAnswer = `${'loop answer segment '.repeat(140)}[REDACTED]`
   let releaseHuman: () => void = () => {}
   const humanGate = new Promise<void>((resolve) => {
     releaseHuman = resolve
@@ -573,16 +575,23 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
     dataDir: chatDataDir,
     redactor: createRedactor(['loop-secret']),
     session: {
-      submit: async (content, requestId) => {
+      submit: async (content, requestId, _onAccepted, onCompleted) => {
         submitted.push({ content, requestId })
 
         if (requestId === '82345678901234567') {
           await humanGate
+        } else {
+          onCompleted?.({
+            userItemId: '17:1',
+            userText: 'loop dispatch request',
+            assistantItemId: '17:2',
+            assistantText: loopAnswer,
+          })
         }
 
         return requestId === '82345678901234567'
           ? 'human answer'
-          : 'loop 案件を進めました loop-secret'
+          : loopAnswer
       },
       reset: async () => {},
     },
@@ -591,8 +600,8 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
     },
   })
   const noopReply = async () => {}
-  const replyLog = async (content: string, nonce: string) => {
-    replies.push({ content, nonce })
+  const replyLog = async (content: string, nonce: string, sourceItemIds?: readonly string[]) => {
+    replies.push({ content, nonce, ...(sourceItemIds === undefined ? {} : { sourceItemIds }) })
   }
 
   const human = handler.handle(
@@ -627,18 +636,75 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
   )
   // main 会話に渡す content は secret を置き換えてある
   assert.equal(submitted[1]?.content, 'loop dispatch の承認済み案件 [REDACTED]')
-  assert.equal(answer, 'loop 案件を進めました loop-secret')
+  assert.deepEqual(answer, {
+    answer: loopAnswer,
+    noticeSourceItemId: '17:1',
+    answerSourceItemId: '17:2',
+  })
   assert.deepEqual(
-    replies.map((entry) => {
-      return entry.content
-    }),
+    replies,
     [
-      'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
-      'loop 案件を進めました [REDACTED]',
+      {
+        // 受付の案内は入力 prompt（user item）と別の内容なので、transcript item を source にしない
+        content: 'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
+        nonce: 'loop-inject:abc:1:notice',
+      },
+      {
+        content: redactedLoopAnswer,
+        nonce: 'loop-inject:abc:1:answer',
+        sourceItemIds: ['17:2'],
+      },
     ],
   )
-  // notice と answer の nonce は違う（同じだと gateway の dedupe で answer が落ちる）
+  // Discord用chunk nonceではなく、全sink共通のevent identityを一度ずつ渡す
+  assert.equal(replies.length, 2)
   assert.notEqual(replies[0]?.nonce, replies[1]?.nonce)
+})
+
+test('discord chat: viewer 通知を永続受付できなかった dispatch は失敗として返し、配送詳細を log へ出さない', async () => {
+  const calls: { content: string; eventId: string }[] = []
+  const logs: Record<string, unknown>[] = []
+  const handler = createDiscordChatHandler({
+    config,
+    botUserId: '12345678901234567',
+    dataDir: chatDataDir,
+    redactor: createRedactor(['answer-secret']),
+    session: {
+      submit: async () => 'answer-secret',
+      reset: async () => {},
+    },
+    log: (entry) => logs.push(entry),
+  })
+
+  // 受付できなかった通知を握りつぶすと、loop が dispatch を完了扱いにして再試行元を失う。
+  // main の回答は durable なので、同じ requestId の再試行は記録済みの回答から通知だけをやり直せる
+  await assert.rejects(
+    handler.inject(
+      {
+        content: 'dispatch content',
+        notice: 'dispatch accepted',
+        requestId: 'loop-inject:failure:1',
+      },
+      async (content, eventId) => {
+        calls.push({ content, eventId })
+        if (eventId.endsWith(':notice')) {
+          throw new Error('sensitive viewer delivery details: answer-secret')
+        }
+      },
+    ),
+    /sensitive viewer delivery details/u,
+  )
+
+  assert.deepEqual(
+    calls.map(({ eventId }) => eventId),
+    ['loop-inject:failure:1:notice'],
+  )
+  assert.deepEqual(
+    logs.filter((entry) => entry.type === 'loop_notification_delivery_failed'),
+    [{ type: 'loop_notification_delivery_failed', eventId: 'loop-inject:failure:1:notice' }],
+  )
+  assert.equal(JSON.stringify(logs).includes('sensitive viewer delivery details'), false)
+  assert.equal(JSON.stringify(logs).includes('answer-secret'), false)
 })
 
 test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO を迂回して steer する', async () => {

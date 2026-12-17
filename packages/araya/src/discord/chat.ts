@@ -458,7 +458,16 @@ export type DiscordChatSession = {
   describe?(): { conversationId: number | null; progress?: ProgressSnapshot | null }
 }
 
-export type DiscordChatReply = (content: string, nonce: string) => Promise<void>
+export type DiscordChatReply = (
+  content: string,
+  nonce: string,
+  sourceItemIds?: readonly string[],
+) => Promise<void>
+export type DiscordChatInjectionResult = {
+  answer: string
+  noticeSourceItemId?: string
+  answerSourceItemId?: string
+}
 
 // slash command の応答（ephemeral）。nonce は不要なので本文だけ渡す
 export type DiscordCommandReply = (
@@ -470,6 +479,7 @@ export type DiscordCommandReply = (
 // 人間の message と同じ queue で直列化するので、会話の途中に別の agent が割り込まない
 export type DiscordChatInjection = {
   content: string
+  purpose?: 'notice' | 'dispatch'
   // main 会話の submit の requestId。loop の inject request から作る（同じ案件を繰り返さない）
   requestId: string
   // 「何を自動化したか」を人間に返す 1 文
@@ -512,7 +522,10 @@ export type DiscordChatHandler = {
     expectedConversationId?: number,
     options?: DiscordControlRunOptions,
   ): Promise<DiscordControlRunResult>
-  inject(injection: DiscordChatInjection, reply: DiscordChatReply): Promise<string>
+  inject(
+    injection: DiscordChatInjection,
+    reply: DiscordChatReply,
+  ): Promise<DiscordChatInjectionResult>
   submitExternal(
     input: { content: string; requestId: string; conversationId?: number },
     onAccepted: (receipt: ArayaAgentSubmissionReceipt) => void,
@@ -522,6 +535,7 @@ export type DiscordChatHandler = {
   drain(): Promise<void>
   // 実行中の turn が CHAT_STALL_WARN_MS を超えて続いているかを log に出す（bot の poll loop から呼ぶ）
   tick(): void
+  setBotUserId(botUserId: string): void
   // shutdown log 用の pending 内訳（実行待ちの queue 残り と 実行中の turn。elapsedMs は turn の経過時間）
   pendingCount(): { queued: number; processing: number; elapsedMs: number | null }
 }
@@ -551,6 +565,7 @@ function errorName(error: unknown) {
 
 export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   let accepting = true
+  let botUserId = deps.botUserId
   const inputQueue = deps.inputQueue ?? createArayaInputQueue()
   // 終了時に打ち切った message へ送る「未処理」返信。gateway を閉じる前に drain が待つ
   let shutdownNotices: Promise<void>[] = []
@@ -657,8 +672,28 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     await sendText(reply, message.messageId, content)
   }
 
+  async function replyLoopNotification(
+    reply: DiscordChatReply,
+    content: string,
+    eventId: string,
+    sourceItemIds?: readonly string[],
+  ) {
+    try {
+      await reply(content, eventId, sourceItemIds)
+    } catch (error) {
+      // 永続受付できなかった通知は viewer へ届かない。main の完了だけを成功にすると再試行元が無くなる
+      // ので、呼び出し側（loop）へ失敗として返して再試行させる。log の失敗で元の error を隠さない
+      try {
+        deps.log({ type: 'loop_notification_delivery_failed', eventId })
+      } catch {
+        // log の失敗は無視する
+      }
+      throw error
+    }
+  }
+
   async function process(message: DiscordChatMessage, reply: DiscordChatReply) {
-    const content = stripDiscordBotMention(message.content, deps.botUserId)
+    const content = stripDiscordBotMention(message.content, botUserId)
 
     if (content === '') {
       if (message.mentionsBot) {
@@ -812,6 +847,9 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   }
 
   return {
+    setBotUserId: (value: string) => {
+      botUserId = value
+    },
     // slash command の interaction。allowlist 検証と redaction は chat と同じ規則にする
     handleCommand: async (request: DiscordCommandRequest, reply: DiscordCommandReply) => {
       // allowlist 判定は message と同じ規則。拒否したときは落とした条件（guild / channel / user など）を
@@ -1017,17 +1055,37 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
 
         try {
           // state に残った text（model・gh 由来）を main 会話に渡す前に秘密を置き換える
+          let noticeSourceItemId: string | undefined
+          let answerSourceItemId: string | undefined
           const answer = await deps.session.submit(
             deps.redactor.redact(injection.content),
             injection.requestId,
+            undefined,
+            (projection) => {
+              noticeSourceItemId = projection.userItemId
+              answerSourceItemId = projection.assistantItemId
+            },
           )
 
-          // notice と answer は別の messageId で送る（同じ messageId / chunk index だと reply nonce が重複して
-          // gateway の dedupe で answer が落ちる）
-          await sendText(reply, noticeId, injection.notice)
-          await sendText(reply, answerId, answer === '' ? '応答を生成できませんでした。' : answer)
+          // notice と answer は別の共通 event ID で返す。transportごとのchunk分割はfan-out adapterに任せる。
+          if (injection.purpose !== 'notice') {
+            // dispatch・patrol の notice は受付を知らせる短い案内で、main へ渡した入力 prompt（user item）とは
+            // 別の内容。user item を source にすると Paseo が案内の代わりに長い prompt を表示してしまうので、
+            // source は付けない。source を付けるのは、通知本文が transcript item と同じ内容の場合（answer）だけ
+            await replyLoopNotification(reply, deps.redactor.redact(injection.notice), noticeId)
+          }
+          await replyLoopNotification(
+            reply,
+            deps.redactor.redact(answer === '' ? '応答を生成できませんでした。' : answer),
+            answerId,
+            answerSourceItemId === undefined ? undefined : [answerSourceItemId],
+          )
 
-          return answer
+          return {
+            answer,
+            ...(noticeSourceItemId === undefined ? {} : { noticeSourceItemId }),
+            ...(answerSourceItemId === undefined ? {} : { answerSourceItemId }),
+          }
         } finally {
           processing -= 1
 

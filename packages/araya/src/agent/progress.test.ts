@@ -19,6 +19,7 @@ import {
 } from '@earendil-works/pi-durable'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 
+import { createRedactor } from '../infrastructure/redaction.ts'
 import { createArayaProgressMonitor, PROGRESS_OPERATION_LABELS } from './progress.ts'
 
 function liveView(live: JsonObject) {
@@ -175,6 +176,7 @@ function makeProgressFixture(
     rootView?: ConversationView
     childView?: ConversationView
     deliverProgress?: (text: string) => Promise<void>
+    redactor?: ReturnType<typeof createRedactor>
     noticeMinIntervalMs?: number
     nowMs?: () => number
   } = {},
@@ -241,6 +243,7 @@ function makeProgressFixture(
         },
       },
       context: BACKGROUND_CONTEXT,
+      redactor: input.redactor,
       log: (entry) => {
         logs.push(entry)
       },
@@ -1172,10 +1175,10 @@ test('progress monitor: git 実行の bare 40 / 64 字 16 進 object id は noti
     // 送出成功の log 仕様（type / operation / kind / hasDetail）は変えない
     assert.deepEqual(
       fixture.logs.filter((entry) => {
-        return entry['type'] === 'discord_progress_delivered'
+        return entry['type'] === 'progress_delivered'
       }),
       commands.map(() => {
-        return { type: 'discord_progress_delivered', operation: 'bash', kind: 'main', hasDetail: true }
+        return { type: 'progress_delivered', operation: 'bash', kind: 'main', hasDetail: true }
       }),
     )
     // log に command 本文・object id を残さない
@@ -1266,6 +1269,38 @@ test('progress monitor: 行 / command 区間ごとに判定する（git 行の s
       'git -C /home/koh110/dev/araya show \\ 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
       'echo first git show 3ef6fb746e396fbba822dcf59e9955544efdaa28 --stat',
     ])
+  } finally {
+    await monitor.close()
+  }
+})
+
+test('progress monitor: 設定secretを切り詰め前にredactして断片漏えいを防ぐ', async () => {
+  const secret = 'secret-from-config-98765'
+  const fixture = makeProgressFixture({
+    rootView: liveView({ run: { inputs: ['main-run'] } }),
+    redactor: createRedactor([secret]),
+  })
+  const monitor = await fixture.monitorPromise
+
+  try {
+    const command = `echo ${'safe '.repeat(117)}${secret}`
+    await fixture.updateRoot(
+      callView(
+        {
+          run: { inputs: ['main-run'] },
+          tools: [{ status: 'running', name: 'bash', callId: 'redaction-cutoff' }],
+        },
+        { id: 'redaction-cutoff', name: 'bash', arguments: { command } },
+      ),
+    )
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0)
+    })
+
+    assert.equal(fixture.delivered.length, 1)
+    assert.ok(fixture.delivered[0]?.includes('[REDACTED]'))
+    assert.equal(fixture.delivered[0]?.includes(secret.slice(0, 9)), false)
+    assert.equal(monitor.snapshot().main?.detail?.includes(secret.slice(0, 9)), false)
   } finally {
     await monitor.close()
   }

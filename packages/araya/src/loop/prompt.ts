@@ -295,7 +295,7 @@ REASON: ${'1 行の理由'}（最大 ${MAX_REASON_CHARS} 文字）`
 
 export type LoopNotice = {
   text: string
-  nonce: string
+  eventId: string
 }
 
 // ---- メイン会話への inject（Issue #31）----

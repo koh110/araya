@@ -36,6 +36,8 @@ araya discord install
 
 `araya discord install` は unit file を書いて有効化し、起動して稼働を確かめます（「Discord bot を管理する」）。`araya discord` に Linux と systemd の user manager が必要で、Linux 以外・user manager に接続できない環境では終了 code 69 で終わります。その場合 `npm run deploy` は unit を入れずに成功で終わり、`araya discord install` 単体では 69 で終わります。`araya discord run` は unit を使わない foreground の試験起動です（Ctrl+C で止まります）。unit 経由にこだわらない運用は、この `araya discord run` を systemd などの仕組みで常駐させることもできます。
 
+Discord を設定せず Paseo から同じ main conversation を使う場合は `araya paseo run` を foreground で起動します（Ctrl+C で停止）。この mode は Discord Gateway を作らず、既存の `araya-main` Paseo Provider が接続する local Bridge と main session を起動します。
+
 `araya discord` の失敗は理由を stderr に出し、終了 code 1 で終わります（その環境で使えない理由による失敗は 69）。`npm run deploy` は、その環境に Discord bot を入れられる host かどうかを確かめません。Linux 以外の環境でも `araya` 自体（Pi coding agent の TUI）は使えます。
 
 ## Paseo 用の確認センター（任意）

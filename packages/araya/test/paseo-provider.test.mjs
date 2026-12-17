@@ -491,13 +491,14 @@ test('Paseo Provider replays Araya history and streams a completed main-conversa
     )
     assert.ok(stream.events.some((event) => event.type === 'session.opened'))
     const opened = stream.events.find((event) => event.type === 'session.opened')
-    assert.equal(opened.persistence.version, 2)
+    assert.equal(opened.persistence.version, 3)
     assert.deepEqual(opened.persistence.data, {
       sessionId: 'araya:main',
       conversationId: 741,
       instanceId: 'c'.repeat(64),
       pendingTurns: [],
       userMessages: [],
+      notificationCursor: 0,
     })
     assert.ok(stream.events.some((event) => event.type === 'session.ready'))
     assert.ok(

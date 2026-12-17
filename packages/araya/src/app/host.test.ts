@@ -40,6 +40,7 @@ function appHostDependencies(overrides: Record<string, unknown> = {}) {
           throw new Error('inject unused in this test')
         },
         pushToViewer: async () => {},
+        publishNotice: async () => {},
       },
       ...overrides,
     },

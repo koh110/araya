@@ -1230,6 +1230,11 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
                   setTimeout(resolve, 50)
                 })
               }
+              assert.equal(
+                notices.length,
+                2,
+                'gateway.connect が loop readiness を循環待ちしている',
+              )
   
               stopController.abort()
             },
@@ -1255,14 +1260,14 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
     assert.match(decision?.content ?? '', /優先順位を確認してください/u)
     assert.match(decision?.content ?? '', /mode: dry_run/u)
     assert.match(decision?.requestId ?? '', /^loop-[0-9a-f]{18}$/u)
-    // channel（Discord 写し）には inject の notice と answer が届く
+    // channel（Discord 写し）にはloop判断本文の通知eventと、main会話のanswerが届く
     assert.equal(notices.length, 2)
-    // nonce は discordChatReplyNonce が sha256 ハッシュする（araya- prefix）。notice と answer は
-    // 別の messageId から決まるので別 nonce になる
-    assert.equal(notices[0]?.content, 'loop 通知')
-    assert.match(notices[0]?.nonce ?? '', /^araya-[0-9a-f]{18}$/u)
+    // notice は loop event ID（25字未満）をそのまま nonce にし、answer は <requestId>:answer
+    // （25字超過）の sha256 先頭20桁を nonce にする。どちらも安定 event ID から決まる
+    assert.equal(notices[0]?.content, decision.content)
+    assert.match(notices[0]?.nonce ?? '', /^loop-[0-9a-f]{18}$/u)
     assert.equal(notices[1]?.content, '会話の応答')
-    assert.match(notices[1]?.nonce ?? '', /^araya-[0-9a-f]{18}$/u)
+    assert.match(notices[1]?.nonce ?? '', /^[0-9a-f]{20}$/u)
     assert.notEqual(notices[0]?.nonce, notices[1]?.nonce)
     // 観測は gh の read-only list だけ（test では fake command）
     assert.equal(observationArgs.length, 2)
@@ -4900,9 +4905,10 @@ test('discord bot: drain の give-up 判定は実行中 turn の経過だけ。e
   })
 })
 
-test('discord bot: shutdown budget total は drain と置き去り notice の max（launcher の stop wait と unit を越えない）', () => {
+test('discord bot: shutdown budget は notification retry と drain の長い方を含む', () => {
   const total =
     SHUTDOWN_WAIT_MS.loopMs +
+    SHUTDOWN_WAIT_MS.notificationRetryMs +
     Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
     SHUTDOWN_WAIT_MS.gatewayMs +
     SHUTDOWN_WAIT_MS.sessionMs
