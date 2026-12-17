@@ -27,6 +27,7 @@ import {
   redactSecretValues,
   stderrLineWriter,
 } from '../src/infrastructure/child-launcher.ts'
+import { hasAsciiControlCharacters } from '../src/infrastructure/ascii-controls.ts'
 const MAX_SERVICE_ACCOUNT_TOKEN_BYTES = 16 * 1024
 const OP_AUTH_ENVIRONMENT_NAMES = [
   'CREDENTIALS_DIRECTORY',
@@ -114,8 +115,7 @@ async function readServiceAccountToken(credentialsDirectory: string | undefined)
         ? text.slice(0, -1)
         : text
 
-    // eslint-disable-next-line no-control-regex -- reject control characters in the service credential.
-    if (token === '' || /[\u0000-\u001f\u007f]/u.test(token)) {
+    if (token === '' || hasAsciiControlCharacters(token)) {
       throw runnerError('1Password Service Account credential の内容が不正です')
     }
 

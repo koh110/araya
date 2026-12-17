@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
 import type { Redactor } from '../infrastructure/redaction.ts'
+import { replaceAsciiControlCharacters } from '../infrastructure/ascii-controls.ts'
 import {
   defineDoc,
   LiveDoc,
@@ -51,12 +52,8 @@ export const SubagentsDoc = defineDoc<SubagentsState>({
   scope: 'conversation',
   history: 'latest',
   fork: 'current',
-  initial: () => {
-    return { agents: {} }
-  },
-  checkpointWhen: () => {
-    return false
-  },
+  initial: () => ({ agents: {} }),
+  checkpointWhen: () => false,
 })
 
 export const PROGRESS_OPERATION_LABELS: Record<ProgressOperation, string> = {
@@ -184,15 +181,13 @@ const PROGRESS_NOTICE_CAP_PER_RUN = 8
 const PROGRESS_NOTICE_MIN_INTERVAL_MS = 10_000
 const PROGRESS_DETAIL_OPERATIONS = new Set<ProgressOperation>(['read', 'write', 'edit', 'bash'])
 // command 本文: \n と tab はレイアウトとして残し、それ以外の制御文字だけ空白に置き換える
-// eslint-disable-next-line no-control-regex -- strip terminal control characters from displayed commands.
-const PROGRESS_COMMAND_CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu
+const PROGRESS_COMMAND_PRESERVED_CODE_POINTS = new Set([0x09, 0x0a])
 // 明示的な credential の形。git 行でも常に伏せる
 const PROGRESS_SECRET_PATTERN =
   /op:\/\/|ov2\.[A-Za-z0-9+/=_-]{4,}|ghp_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{4,}|xox[baprs]-|sk-[A-Za-z0-9-]{4,}|AKIA[0-9A-Z]{8,}|PRIVATE KEY|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/u
 
 function flattenDetail(value: string) {
-  // eslint-disable-next-line no-control-regex -- remove control characters before rendering details.
-  return value.replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim()
+  return replaceAsciiControlCharacters(value).replace(/\s+/gu, ' ').trim()
 }
 
 /**
@@ -212,7 +207,10 @@ type TokenContext = {
 /** 1 つの command 区間が git 実行か。行頭の env 指定（`GIT_DIR=... git show`）は飛ばす */
 function commandRegionRunsGit(region: string) {
   // 継続行（\ で改行を繋いだ form）は同じ command の続きなので結合してから command word を見る
-  const words = region.replace(/\\[ \t]*\n/gu, ' ').trimStart().split(/\s+/u)
+  const words = region
+    .replace(/\\[ \t]*\n/gu, ' ')
+    .trimStart()
+    .split(/\s+/u)
   let index = 0
 
   while (index < words.length && PROGRESS_ENV_ASSIGNMENT_PATTERN.test(words[index] ?? '')) {
@@ -321,12 +319,12 @@ function truncateNoticeText(value: string, maxChars: number) {
 
 /** 実行中 notice の command 全文。改行とインデントを保ち、先頭から PROGRESS_COMMAND_MAX_CHARS 字で切る */
 function commandNoticeOf(command: string) {
-  const layout = command
-    .replace(/\r\n/gu, '\n')
-    // CRLF は改行に寄せた後の lone \r は progress bar などの残りで、本文の中では空白として扱う
-    .replace(/\r/gu, ' ')
-    .replace(PROGRESS_COMMAND_CONTROL_PATTERN, ' ')
-    .trim()
+  // CRLF は改行に寄せた後の lone \r は progress bar などの残りで、本文の中では空白として扱う
+  const normalizedCommand = command.replace(/\r\n/gu, '\n').replace(/\r/gu, ' ')
+  const layout = replaceAsciiControlCharacters(
+    normalizedCommand,
+    PROGRESS_COMMAND_PRESERVED_CODE_POINTS,
+  ).trim()
 
   if (layout.length === 0) {
     return null
@@ -514,9 +512,7 @@ function toolSignal(
 }
 
 function withDetail(signal: ToolSignal, view: ConversationView, redactor?: Redactor) {
-  const args:
-    | Record<string, unknown>
-    | undefined =
+  const args: Record<string, unknown> | undefined =
     signal.slotArguments ??
     (signal.callId === undefined ? undefined : toolArgumentsOf(view, signal.callId))
 
@@ -749,7 +745,8 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
     }
 
     const changed =
-      signal.operation !== state.lastNotifiedOperation || signal.eventKey !== state.lastNotifiedEventKey
+      signal.operation !== state.lastNotifiedOperation ||
+      signal.eventKey !== state.lastNotifiedEventKey
 
     if (
       !suppressInitial &&
@@ -762,7 +759,8 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       // 同一 run 内の通知数は上限で抑える
       const nowMs = (input.nowMs ?? Date.now)()
       const minIntervalMs = input.noticeMinIntervalMs ?? PROGRESS_NOTICE_MIN_INTERVAL_MS
-      const windowOpen = state.lastNotifiedAtMs === null || nowMs - state.lastNotifiedAtMs >= minIntervalMs
+      const windowOpen =
+        state.lastNotifiedAtMs === null || nowMs - state.lastNotifiedAtMs >= minIntervalMs
 
       if (state.notifiedCount >= PROGRESS_NOTICE_CAP_PER_RUN) {
         if (!state.noticeCapLogged) {
