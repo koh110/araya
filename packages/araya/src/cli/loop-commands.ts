@@ -458,7 +458,7 @@ function nextOccurrenceOf(state: LoopState, nowMs: number) {
   }
 }
 
-export function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
+function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
   const settings = state.settings
   const active = state.goals.filter((goal) => {
     return goal.status === 'active'

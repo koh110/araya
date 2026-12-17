@@ -43,7 +43,7 @@ export const MODEL_LIST_USAGE_HINT =
   '切りかた: /araya model <provider>/<model id> [--thinking <level>]'
 
 // 送信 edge が表現を選ぶ: Discord edge は embeds、bridge edge は content（markdown）+ card
-export type DiscordControlSend = (
+type DiscordControlSend = (
   content: string,
   embeds?: readonly DiscordCommandEmbed[],
   card?: ControlCardPayload,

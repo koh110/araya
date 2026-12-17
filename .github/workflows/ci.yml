@@ -25,8 +25,8 @@ jobs:
       - run: npm ci
       - name: Lint (warn)
         run: npm run lint -- --deny-warnings || echo "::warning::Lint findings (warn phase)"
-      - name: Static analysis (Knip, warn)
-        run: npm run static-analysis:knip || echo "::warning::Knip findings (warn phase)"
+      - name: Static analysis (Knip)
+        run: npm run static-analysis:knip
       - run: npm run typecheck
       - run: npm run typecheck --prefix packages/paseo-session-monitor
       - run: npm test --prefix packages/paseo-session-monitor

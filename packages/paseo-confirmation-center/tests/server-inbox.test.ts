@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile as readTextFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { answerAgentDecisionRpc, answerDecisionRpc, answerLegacyReportRpc, answerNewAgentReportRpc, dismissInboxItemRpc, inboxItemSchema, listInboxRpc, respondPermissionRpc } from "../shared/inbox";
 import { registerInboxHandlers } from "../server/inbox";

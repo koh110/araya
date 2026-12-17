@@ -25,7 +25,7 @@ const PASEO_LABEL_CHARS = 160
 const PASEO_STATUS_SUMMARY_MAX = 8
 const PASEO_ATTENTION_LINES_MAX = 6
 
-export type PaseoAgentState = {
+type PaseoAgentState = {
   // `<workspace-dir>/<file stem>`（uuid 等）。外部 text ではなく label だけを使う
   label: string
   lastStatus: string | null

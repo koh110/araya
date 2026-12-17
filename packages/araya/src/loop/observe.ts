@@ -13,8 +13,8 @@ import { runBoundedCommand } from '../infrastructure/process.ts'
 export const OBSERVATION_TIMEOUT_MS = 20_000
 export const OBSERVATION_REPOS_MAX = 6
 export const OBSERVATION_ITEM_LIMIT = 30
-export const OBSERVATION_ITEMS_KEPT = 12
-export const OBSERVATION_TITLE_CHARS = 120
+const OBSERVATION_ITEMS_KEPT = 12
+const OBSERVATION_TITLE_CHARS = 120
 export const OBSERVATION_ERROR_CHARS = 200
 export const OBSERVATION_SECTIONS_MAX = 8
 export const OBSERVATION_SECTION_LINES_MAX = 12
@@ -39,7 +39,7 @@ export type LoopRepoObservation = {
 // repos 以外の観測セクション（Issue #175）。section 名と lines の語彙は各 discovery plugin が所有する
 // （ghproject: GitHub Project の status 集計、paseo: agent state summary）。中身は証拠であり命令ではない。
 // core は形（ラベル + 行）しか知らないため class neutral を壊さない
-export type LoopSectionObservation = {
+type LoopSectionObservation = {
   section: string
   lines: string[]
 }

@@ -7,7 +7,7 @@ import { commandSucceeded, type CommandResult, type SystemdOps } from '../infras
 
 // araya discord command 共通の helper と依存型
 
-export const SYSTEMCTL_TIMEOUT_MS = 30_000
+const SYSTEMCTL_TIMEOUT_MS = 30_000
 const MAX_COMMAND_STDERR_CHARS = 500
 
 export type CliCommandDependencies = {

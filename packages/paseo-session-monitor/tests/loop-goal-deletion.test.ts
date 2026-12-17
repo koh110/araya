@@ -3,7 +3,7 @@ import { createServer } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 import {
   prepareLoopGoalDeletionThroughBridge,

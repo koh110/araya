@@ -23,7 +23,7 @@ const GHPROJECT_STATUS_NAME_CHARS = 60
 const GHPROJECT_STATUS_COUNTS_MAX = 8
 const GHPROJECT_ERROR_CHARS = 200
 
-export type GhProjectBoardStatus = {
+type GhProjectBoardStatus = {
   name: string
   count: number
 }

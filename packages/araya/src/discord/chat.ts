@@ -436,7 +436,7 @@ export function isDiscordChatMessageAllowed(
   return discordChatAdmissionFailures(message, config).length === 0
 }
 
-export type DiscordChatSession = {
+type DiscordChatSession = {
   submit(
     content: string,
     requestId: string,
@@ -463,7 +463,7 @@ export type DiscordChatReply = (
   nonce: string,
   sourceItemIds?: readonly string[],
 ) => Promise<void>
-export type DiscordChatInjectionResult = {
+type DiscordChatInjectionResult = {
   answer: string
   noticeSourceItemId?: string
   answerSourceItemId?: string
@@ -557,7 +557,7 @@ export const CHAT_SHUTDOWN_ABANDONED_REPLY =
   '再起動のため、実行中だったこの message の処理を中断しました。続きは再起動後に自動的に読み直して続けます。打ち直さないでください。'
 // 置き去り notice の nonce key に足す suffix。answer の nonce（messageId + chunk index）と同じになると、
 // Discord の enforce_nonce が「過去数分の同じ author + nonce」で再起動後に届くはずの answer を落とす（#69）
-export const CHAT_SHUTDOWN_ABANDONED_NONCE_SUFFIX = ':abandoned'
+const CHAT_SHUTDOWN_ABANDONED_NONCE_SUFFIX = ':abandoned'
 
 function errorName(error: unknown) {
   return error instanceof Error ? error.name : 'unknown'

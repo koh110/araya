@@ -18,7 +18,7 @@ import { runLoopCommand } from './loop-commands.ts'
 
 export const CLI_CONTROL_SUBCOMMANDS = CONTROL_COMMANDS
 // bot の poll は既定 1 秒。人間の体感で待たせないように 30 秒まで待つ（reset は SQLite の作り直しで時間がかかる）
-export const CLI_CONTROL_WAIT_MS = 30_000
+const CLI_CONTROL_WAIT_MS = 30_000
 const CLI_CONTROL_POLL_MS = 200
 const CLI_CONTROL_WAIT_MAX_S = 120
 
@@ -54,7 +54,7 @@ async function loopStatusText(dataDir: string, deps: CliControlCommandDependenci
   return lines.join('\n')
 }
 
-export function controlPositionalsOf(args: readonly string[]) {
+function controlPositionalsOf(args: readonly string[]) {
   const parsed = parseArgs({
     args: args.slice(),
     options: {

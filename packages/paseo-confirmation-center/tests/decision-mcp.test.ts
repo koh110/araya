@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { answerAgentDecisionRequest, listAgentDecisionRequests } from "../server/decision-requests";
 
 test("request_human_decision registers a request and waits until Confirmation Center answers", async (t) => {

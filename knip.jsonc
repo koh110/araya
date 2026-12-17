@@ -1,0 +1,36 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      // root package publishes the Araya CLI plus plugins compiled from child workspaces;
+      // runtime deps are intentionally mirrored here because the shipped files resolve from root.
+      "ignoreDependencies": [
+        "@agentclientprotocol/sdk",
+        "@earendil-works/chord",
+        "@earendil-works/pi-ai",
+        "@earendil-works/pi-durable",
+        "@earendil-works/pi-schema",
+        "discord.js",
+        "proper-lockfile",
+        "react-hook-form",
+      ],
+    },
+    "packages/araya": {
+      "entry": ["bin/*.ts!"],
+      // The CJS lockfile API is loaded through createRequire(import.meta.url), not a static import.
+      "ignoreDependencies": ["proper-lockfile"],
+    },
+    "packages/paseo-confirmation-center": {
+      "entry": ["index.client.tsx!", "index.server.ts!"],
+    },
+    "packages/paseo-session-monitor": {
+      "entry": ["index.client.tsx!", "index.server.ts!"],
+    },
+    "packages/pi-durable-paseo-provider": {
+      "entry": ["index.server.ts!", "server/contribute.ts!"],
+    },
+    "packages/araya-main-paseo-provider": {
+      "entry": ["index.client.tsx!", "index.server.ts!"],
+    },
+  },
+}

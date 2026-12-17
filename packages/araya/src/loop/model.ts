@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 
 export const LOOP_STATE_VERSION = 9
 // v1（goal review・precheck・proposal 以前）の file を読み替えるための migration 用 version
-export const LOOP_STATE_VERSION_PRECHECK = 1
+const LOOP_STATE_VERSION_PRECHECK = 1
 // v2（inject request 以前）の file を読み替えるための migration 用 version
 export const LOOP_STATE_VERSION_INJECT = 2
 // v3（main 会話を読む tool の settings と run の参照記録以前）の file を読み替えるための migration 用 version
@@ -25,7 +25,7 @@ export const LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT = 8
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 export const LOOP_GOAL_IDENTITY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
-export const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
+const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
 // 具体 repo のみ（`github:<owner>/*` wildcard は here には載せない）。wildcard は plugin が実 repo に
 // 展開し、展開後の repo が snapshot・evidence の比較対象になる（github plugin 側）
 export const GITHUB_SCOPE_PATTERN = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/u
@@ -36,7 +36,7 @@ const SNAPSHOT_NUMBER_PATTERN = /^\d{1,12}$/u
 // version 7 以前の file は旧 prefix `hoot:` を保持する（両 prefix はともに 5 文字）ため双方を受理し、
 // version 8 migration で `loop:` に正規化する。
 // 識別子ではない text（改行入りの external text など）を state file 経由で evidence の表示・prompt に入れないため
-export const OCCURRENCE_KEY_PATTERN = /^(?:hoot|loop):\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
+const OCCURRENCE_KEY_PATTERN = /^(?:hoot|loop):\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 
 function isCanonicalIsoUtc(value: unknown): value is string {
   if (
@@ -64,17 +64,17 @@ export function isOccurrenceKey(value: unknown) {
 
 export const MAX_GOALS = 20
 export const MAX_RUNS_KEPT = 200
-export const MAX_OBJECTIVE_CHARS = 1500
+const MAX_OBJECTIVE_CHARS = 1500
 export const MAX_SCOPE_ENTRIES = 12
 export const MAX_SCOPE_CHARS = 200
-export const MAX_GITHUB_SCOPE_REPO_CHARS = MAX_SCOPE_CHARS - 'github:'.length
+const MAX_GITHUB_SCOPE_REPO_CHARS = MAX_SCOPE_CHARS - 'github:'.length
 
 // Goal scope grammar `<pluginId>:<target>`（docs/spec/discovery-plugin-boundary.md）。pluginId は
 // class 識別子（github・market など）。target の受付 shape は class 中立にし、class 固有の厳密検査
 // （github の owner/repo 形・`owner/*` wildcard など）はその class を観測する plugin 側で持つ。
 // `*` は wildcard 用の 1 文字而已付（受け入れ判断は plugin.acceptsTarget が行う）
 export const DISCOVERY_PLUGIN_ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/u
-export const MAX_DISCOVERY_SCOPE_TARGET_CHARS = MAX_SCOPE_CHARS - 2
+const MAX_DISCOVERY_SCOPE_TARGET_CHARS = MAX_SCOPE_CHARS - 2
 export const DISCOVERY_SCOPE_TARGET_PATTERN = new RegExp(
   `^[A-Za-z0-9_.:/~+\\[\\]*-]{1,${MAX_DISCOVERY_SCOPE_TARGET_CHARS}}$`,
   'u',
@@ -96,8 +96,8 @@ export function parseDiscoveryScope(scope: string): { pluginId: string; target: 
 
   return { pluginId, target }
 }
-export const MAX_CONSTRAINT_ENTRIES = 12
-export const MAX_CONSTRAINT_CHARS = 300
+const MAX_CONSTRAINT_ENTRIES = 12
+const MAX_CONSTRAINT_CHARS = 300
 export const MAX_REASON_CHARS = 300
 export const MAX_SUMMARY_CHARS = 700
 export const TICK_MINUTES_MIN = 5
@@ -110,8 +110,8 @@ export const DEFAULT_MAX_RUNS_PER_DAY = 8
 
 export const WATCHDOG_HOURS_MIN = 1
 export const WATCHDOG_HOURS_MAX = 168
-export const DEFAULT_WATCHDOG_HOURS = 24
-export const DEFAULT_RESET_CONVERSATION_AFTER_RUNS = 24
+const DEFAULT_WATCHDOG_HOURS = 24
+const DEFAULT_RESET_CONVERSATION_AFTER_RUNS = 24
 export const GOAL_REVIEW_DAYS_MIN = 0
 export const GOAL_REVIEW_DAYS_MAX = 365
 export const DEFAULT_GOAL_REVIEW_DAYS = 30
@@ -126,22 +126,22 @@ export const DEFAULT_GOAL_PATROL_MINUTES = 60
 export const GOAL_PATROL_MIN_INTERVAL_MS = 30 * 60_000
 export const PROPOSAL_TTL_HOURS_MIN = 1
 export const PROPOSAL_TTL_HOURS_MAX = 720
-export const DEFAULT_PROPOSAL_TTL_HOURS = 72
+const DEFAULT_PROPOSAL_TTL_HOURS = 72
 export const MAX_PROPOSAL_REMINDERS_MIN = 0
 export const MAX_PROPOSAL_REMINDERS_MAX = 10
-export const DEFAULT_MAX_PROPOSAL_REMINDERS = 3
+const DEFAULT_MAX_PROPOSAL_REMINDERS = 3
 export const MAX_OPEN_PROPOSALS = 10
 export const MAX_PROPOSALS_KEPT = 50
 export const MAX_PROPOSAL_EVIDENCE_KEYS = 10
 export const MAX_PROPOSAL_CONTEXT_QUESTIONS = 6
-export const MAX_PROPOSAL_CONTEXT_ITEMS = 8
+const MAX_PROPOSAL_CONTEXT_ITEMS = 8
 export const MAX_PROPOSAL_CONTEXT_CHOICES = 3
 export const MAX_PROPOSAL_CONTEXT_TEXT_CHARS = 500
-export const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
-export const MAX_PROPOSAL_CONTEXT_CHARS = 16_000
+const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
+const MAX_PROPOSAL_CONTEXT_CHARS = 16_000
 export const DIGEST_HOUR_UTC_MIN = 0
 export const DIGEST_HOUR_UTC_MAX = 23
-export const DEFAULT_DIGEST_HOUR_UTC = 21
+const DEFAULT_DIGEST_HOUR_UTC = 21
 // inject request（main 会話へ流す承認済みの案件）。pending を溜め続けられないための保持上限
 export const MAX_INJECTS_KEPT = 20
 // delivery 後の effect を open list の変化で確かめる observation snapshot の bound。
@@ -166,9 +166,9 @@ export const DEFAULT_INJECT_COOLDOWN_MINUTES = 60
 export const MAX_INJECT_ERROR_CHARS = 300
 
 // 判断 run がメイン会話の transcript を読む tool（read_conversation）の settings gate
-export const DEFAULT_CONVERSATION_READ = false
+const DEFAULT_CONVERSATION_READ = false
 
-export type LoopMode = 'dry_run' | 'active'
+type LoopMode = 'dry_run' | 'active'
 export type LoopGoalStatus = 'active' | 'paused' | 'retired'
 
 // `invalid` は model が決められない形式で答えたことを表す Araya 側の値。Issue #21 の decision には含まれない
@@ -191,7 +191,7 @@ export const PROPOSAL_DECISIONS: readonly LoopDecision[] = [
   'request_human',
 ]
 // 人間が CLI で resolve できる永続 status。期限超過は expiresAt から導出する。
-export const LOOP_PROPOSAL_STATUSES = ['open', 'resolved'] as const
+const LOOP_PROPOSAL_STATUSES = ['open', 'resolved'] as const
 
 // 即時に Discord へ送る decision の既定。noop / wait 等は digest で返す
 export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human', 'invalid']
@@ -199,8 +199,8 @@ export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human
 // main 会話への inject を認める decision。loop の判断 run には tool が無いので、調査も dispatch も
 // 実行するのは main 会話。investigate は承認（人間の dispatch か autoDispatch）で read-only 調査案件になる
 export const INJECTABLE_DECISIONS: readonly LoopDecision[] = ['investigate', 'dispatch']
-export const LOOP_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
-export const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
+const LOOP_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
+const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
 export type LoopGoal = {
   // 削除確認を同じ key の再作成と区別する永続 identity。既存 state は操作前に遅延移行する。
@@ -218,21 +218,21 @@ export type LoopGoal = {
   lastPatrolAt: string | null
 }
 
-export type LoopProposalStatus = (typeof LOOP_PROPOSAL_STATUSES)[number]
-export type LoopInjectStatus = (typeof LOOP_INJECT_STATUSES)[number]
+type LoopProposalStatus = (typeof LOOP_PROPOSAL_STATUSES)[number]
+type LoopInjectStatus = (typeof LOOP_INJECT_STATUSES)[number]
 export type LoopInjectAuthorizer = (typeof LOOP_INJECT_AUTHORIZERS)[number]
 
-export type LoopProposalChoice = {
+type LoopProposalChoice = {
   id: 'a' | 'b' | 'c'
   meaning: string
 }
 
-export type LoopProposalRecommendation = {
+type LoopProposalRecommendation = {
   choiceId: LoopProposalChoice['id']
   reason: string
 }
 
-export type LoopProposalQuestionInput = {
+type LoopProposalQuestionInput = {
   question: string
   items: Array<{ label: string; url: string; currentState: string }>
   choices: LoopProposalChoice[]
@@ -244,7 +244,7 @@ export type LoopProposalContextInput = {
   questions: LoopProposalQuestionInput[]
 }
 
-export type LoopProposalReferenceStatus = 'active' | 'stale' | 'resolved'
+type LoopProposalReferenceStatus = 'active' | 'stale' | 'resolved'
 
 export type LoopProposalReference = {
   label: string
@@ -409,7 +409,7 @@ export function conversationReadsOf(
 
 // ---- delivery 後の effect を確かめる observation snapshot（Issue #10 acceptance 5）----
 // title など external text は入れない。open 件数・number list・fingerprint・時刻だけ保持する
-export type LoopRepoSnapshot = {
+type LoopRepoSnapshot = {
   repo: string
   openIssues: number | null
   openPrs: number | null
@@ -535,7 +535,7 @@ export function appendObservationSnapshot(
   return pruned.slice(-OBSERVATION_SNAPSHOTS_MAX)
 }
 
-export type LoopRunnerState = {
+type LoopRunnerState = {
   lastOccurrenceAt: string | null
   lastRunAt: string | null
   // 実際に model を呼んだ最後の時刻（watchdog の基準）
@@ -578,7 +578,7 @@ export type LoopGoalInput = {
   reviewAt?: string | null
 }
 
-export function parseReviewAt(
+function parseReviewAt(
   value: string | undefined | null,
   nowMs: number,
   defaultDays: number,
@@ -886,7 +886,7 @@ function normalizeEntries(values: readonly string[], limit: number, maxChars: nu
 }
 
 // goal の scope から観測対象の GitHub repository を決める（github:<owner>/<repo>）
-export function githubReposOf(goals: readonly LoopGoal[]) {
+function githubReposOf(goals: readonly LoopGoal[]) {
   const repos = new Set<string>()
 
   for (const goal of goals) {
@@ -902,7 +902,7 @@ export function githubReposOf(goals: readonly LoopGoal[]) {
   return [...repos].sort()
 }
 
-export function githubReposOfGoal(goal: LoopGoal) {
+function githubReposOfGoal(goal: LoopGoal) {
   const repos = new Set<string>()
 
   for (const scope of goal.scope) {
@@ -1063,7 +1063,7 @@ export function goalPatrolKeyOf(goalKey: string, index: number) {
 // 同じ attempt を繰り返さないための requestId。attempt を含まない（上の key そのまま）。
 // 同じ key で 2 回 submit しても Pi durable は 1 回だけ実行し、記録済みの answer を返す。失敗 retry
 // の回数は attempts 側で数える
-export function pendingInjectsOf(state: LoopState) {
+function pendingInjectsOf(state: LoopState) {
   return state.injectRequests.filter((request) => {
     return request.status === 'pending' && request.attempts < MAX_INJECT_ATTEMPTS
   })
@@ -1131,7 +1131,7 @@ function isGoalShapeFields(value: unknown): boolean {
 }
 
 // version 2〜5 の goal の形（lastPatrolAt を要求しない）。migration 入力に使う
-export type LoopGoalV5 = Omit<LoopGoal, 'lastPatrolAt'>
+type LoopGoalV5 = Omit<LoopGoal, 'lastPatrolAt'>
 
 function isGoalShapeV5(value: unknown): value is LoopGoalV5 {
   if (!isRecord(value) || !isGoalShapeFields(value)) {
@@ -1208,12 +1208,12 @@ function isSettingsShapeBase(value: unknown) {
   )
 }
 
-export function isSettingsShapeV2(value: unknown): value is LoopSettingsV2 {
+function isSettingsShapeV2(value: unknown): value is LoopSettingsV2 {
   return isSettingsShapeBase(value)
 }
 
 // version 3 の settings（inject 用 field は必須、conversationRead は無い）
-export function isSettingsShapeV3(value: unknown): value is LoopSettingsV3 {
+function isSettingsShapeV3(value: unknown): value is LoopSettingsV3 {
   if (!isSettingsShapeBase(value)) {
     return false
   }
@@ -1232,7 +1232,7 @@ export function isSettingsShapeV3(value: unknown): value is LoopSettingsV3 {
 }
 
 // version 5 の settings（conversationRead は必須、goalPatrolHours は無い）。migration 入力に使う
-export function isSettingsShapeV5(value: unknown): value is LoopSettingsV5 {
+function isSettingsShapeV5(value: unknown): value is LoopSettingsV5 {
   if (!isSettingsShapeV3(value)) {
     return false
   }
@@ -1241,7 +1241,7 @@ export function isSettingsShapeV5(value: unknown): value is LoopSettingsV5 {
 }
 
 // version 6 の settings（goalPatrolHours あり、goalPatrolMinutes は無い）。migration 入力に使う
-export function isSettingsShapeV6(value: unknown): value is LoopSettingsV6 {
+function isSettingsShapeV6(value: unknown): value is LoopSettingsV6 {
   if (!isSettingsShapeV5(value)) {
     return false
   }
@@ -1253,7 +1253,7 @@ export function isSettingsShapeV6(value: unknown): value is LoopSettingsV6 {
   )
 }
 
-export function isSettingsShape(value: unknown): value is LoopSettings {
+function isSettingsShape(value: unknown): value is LoopSettings {
   if (!isSettingsShapeV5(value)) {
     return false
   }
@@ -1567,7 +1567,7 @@ export type LoopStateV1 = {
 }
 
 // version 2（precheck・proposal・goal review あり、inject request なし）。v6 への migration 入力
-export type LoopSettingsV2 = Omit<
+type LoopSettingsV2 = Omit<
   LoopSettings,
   | 'autoDispatch'
   | 'maxInjectsPerDay'
@@ -1586,7 +1586,7 @@ export type LoopStateV2 = {
 }
 
 // version 3（inject request あり、conversationRead と run の conversationReads が無い）
-export type LoopSettingsV3 = Omit<LoopSettings, 'conversationRead' | 'goalPatrolMinutes'>
+type LoopSettingsV3 = Omit<LoopSettings, 'conversationRead' | 'goalPatrolMinutes'>
 
 export type LoopStateV3 = {
   version: number
@@ -1599,8 +1599,8 @@ export type LoopStateV3 = {
 }
 
 // version 4（observation snapshot・deliveredEvidenceKey のない形）。v6 migration の入力
-export type LoopRunnerStateV4 = Omit<LoopRunnerState, 'observations'>
-export type LoopInjectRequestV4 = Omit<LoopInjectRequest, 'deliveredEvidenceKey' | 'patrolGoalKey'>
+type LoopRunnerStateV4 = Omit<LoopRunnerState, 'observations'>
+type LoopInjectRequestV4 = Omit<LoopInjectRequest, 'deliveredEvidenceKey' | 'patrolGoalKey'>
 
 export type LoopStateV4 = {
   version: number
@@ -1613,8 +1613,8 @@ export type LoopStateV4 = {
 }
 
 // version 5（goal patrol 以前）。v6 migration の入力
-export type LoopInjectRequestV5 = Omit<LoopInjectRequest, 'patrolGoalKey'>
-export type LoopSettingsV5 = Omit<LoopSettings, 'goalPatrolMinutes'>
+type LoopInjectRequestV5 = Omit<LoopInjectRequest, 'patrolGoalKey'>
+type LoopSettingsV5 = Omit<LoopSettings, 'goalPatrolMinutes'>
 
 export type LoopStateV5 = {
   version: number
@@ -1627,7 +1627,7 @@ export type LoopStateV5 = {
 }
 
 // version 6（goalPatrolHours の時代。分単位化以前）。v7 migration の入力
-export type LoopSettingsV6 = Omit<LoopSettings, 'goalPatrolMinutes'> & {
+type LoopSettingsV6 = Omit<LoopSettings, 'goalPatrolMinutes'> & {
   goalPatrolHours: number
 }
 

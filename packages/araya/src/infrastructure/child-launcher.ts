@@ -7,7 +7,7 @@ import type { ChildProcess } from 'node:child_process'
 
 export const DEFAULT_LAUNCHER_STOP_WAIT_MS = 28_000
 // child の exit 後に stderr が閉じるのを待つ上限（launcher log に最後の trace を残すため）
-export const MAX_CHILD_STDIO_DRAIN_MS = 1_000
+const MAX_CHILD_STDIO_DRAIN_MS = 1_000
 
 export type ChildStopOutcome = {
   exitCode: number

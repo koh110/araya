@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/
 import { join, resolve } from "node:path";
 import { z } from "zod";
 
-export const agentDecisionRequestSchema = z.object({
+const agentDecisionRequestSchema = z.object({
   id: z.string().uuid(),
   agentId: z.string().optional(),
   agentName: z.string().min(1).max(240).default("Hermes agent"),

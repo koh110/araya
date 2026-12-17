@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMainConversationHandlers } from "../server/core/main-conversation.ts";
 import { insertUserEntry, insertConversation, createFixtureDb } from "./fixture.ts";

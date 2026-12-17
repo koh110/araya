@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-export const DISCORD_LOCK_OWNER_FILE_NAME = '.discord-bot.lock-owner.json'
+const DISCORD_LOCK_OWNER_FILE_NAME = '.discord-bot.lock-owner.json'
 
 export type ProcessLockOwner = {
   pid: number
@@ -22,7 +22,7 @@ export type ProcessLockOwner = {
 
 export type ProcessLockOwnerStatus = 'alive' | 'dead' | 'pid_reused'
 
-export type ProcessLockReclaimReason =
+type ProcessLockReclaimReason =
   | 'no_lock'
   | 'no_owner_record'
   | 'owner_alive'
@@ -40,15 +40,15 @@ export type ProcessLockReclaim = {
 }
 
 // 互換のために残す alias（transport 非依存の型へ改名。discord の file 名は従来と同一）
-export type DiscordLockOwner = ProcessLockOwner
-export type DiscordLockOwnerStatus = ProcessLockOwnerStatus
-export type DiscordLockReclaim = ProcessLockReclaim
+type DiscordLockOwner = ProcessLockOwner
+type DiscordLockOwnerStatus = ProcessLockOwnerStatus
+type DiscordLockReclaim = ProcessLockReclaim
 
 export function processLockFilePath(dataDir: string, name: string): string {
   return path.join(dataDir, `.${name}-bot.lock`)
 }
 
-export function processLockOwnerFilePath(dataDir: string, name: string): string {
+function processLockOwnerFilePath(dataDir: string, name: string): string {
   return path.join(dataDir, `.${name}-bot.lock-owner.json`)
 }
 
@@ -110,7 +110,7 @@ export async function removeProcessLockOwner(dataDir: string, name: string): Pro
   }
 }
 
-export async function removeDiscordLockOwner(dataDir: string): Promise<void> {
+async function removeDiscordLockOwner(dataDir: string): Promise<void> {
   await removeProcessLockOwner(dataDir, 'discord')
 }
 
@@ -141,7 +141,7 @@ async function readProcessLockOwner(dataDir: string, name: string): Promise<Proc
   }
 }
 
-export function processLockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus {
+function processLockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus {
   try {
     process.kill(owner.pid, 0)
   } catch (error) {

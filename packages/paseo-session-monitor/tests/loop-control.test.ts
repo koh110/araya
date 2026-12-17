@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMonitorHandlers } from "../server/monitor.ts";
 import { createFixtureDb, insertAssistantEntry, insertConversation } from "./fixture.ts";

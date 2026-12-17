@@ -110,7 +110,7 @@ type Lockfile = {
 
 const properLockfile = createRequire(import.meta.url)('proper-lockfile') as Lockfile
 
-export const LOOP_LOCK_STALE_MS = 30_000
+const LOOP_LOCK_STALE_MS = 30_000
 
 export function loopDirectory(dataDir: string) {
   return path.join(dataDir, 'loop')
@@ -164,7 +164,7 @@ export async function readLoopState(dataDir: string): Promise<LoopState> {
   return migrateStateValue(value, filePath)
 }
 
-export const MAX_LOOP_STATE_JSON_BYTES = 5 * 1024 * 1024
+const MAX_LOOP_STATE_JSON_BYTES = 5 * 1024 * 1024
 
 export type LoopStateJsonSnapshot = { json: string; revision: string }
 
@@ -1075,7 +1075,7 @@ export async function setGoalStatus(
 // 同じ key を goal add したとき、古い fingerprint と比較して「変化なし」の precheck に使われる。
 // 観測 snapshot と inject request の deliveredEvidenceKey は goal 単位ではないので保つ（他の goal の
 // evidence が失われない）。purge した goal 自身の evidence は goal が無いため以後出ない
-export type LoopGoalPurgeReferences = {
+type LoopGoalPurgeReferences = {
   runs: number
   proposals: number
   injectRequests: number
@@ -1367,7 +1367,7 @@ export async function upsertProposal(
   })
 }
 
-export type ProposalReminder = {
+type ProposalReminder = {
   proposal: LoopProposal
   reminderIndex: number
 }

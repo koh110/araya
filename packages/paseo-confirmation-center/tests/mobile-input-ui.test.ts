@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 
 const inboxSource = await readFile(join(import.meta.dirname, "../client/inbox.tsx"), "utf8");
 

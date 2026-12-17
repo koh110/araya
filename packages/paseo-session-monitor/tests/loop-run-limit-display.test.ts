@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import { fileURLToPath } from "node:url";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 

@@ -22,10 +22,10 @@ import {
 } from './observe.ts'
 
 export const PROMPT_RECENT_RUNS = 8
-export const RECENT_RUN_REASON_CHARS = 160
+const RECENT_RUN_REASON_CHARS = 160
 // evidence block が long-lived な判断 prompt を伸ばさない bound
 export const PROMPT_EVIDENCE_GOALS = 6
-export const PROMPT_EVIDENCE_DELTAS = 4
+const PROMPT_EVIDENCE_DELTAS = 4
 
 export const LOOP_CONVERSATION_INSTRUCTIONS = `あなたは Araya の loop 判断 run です。
 この会話には tool がありません。file の変更・command の実行・child の作成はできません。
@@ -293,7 +293,7 @@ DECISION: noop | wait | investigate | dispatch | request_human
 REASON: ${'1 行の理由'}（最大 ${MAX_REASON_CHARS} 文字）`
 }
 
-export type LoopNotice = {
+type LoopNotice = {
   text: string
   eventId: string
 }

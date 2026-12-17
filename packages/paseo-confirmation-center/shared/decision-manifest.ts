@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const decisionManifestSchema = z.object({
+const decisionManifestSchema = z.object({
   version: z.literal(1),
   decisions: z.array(z.object({
     id: z.string().min(1).max(120),
