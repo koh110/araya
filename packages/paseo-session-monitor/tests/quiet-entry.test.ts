@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { isQuietEntryKind, quietEntryLabel } from "../shared/core/quiet-entry.ts";
+import {
+  isQuietEntry,
+  isQuietEntryKind,
+  isToolExecutionEntry,
+  quietEntryLabel,
+} from "../shared/core/quiet-entry.ts";
 import type { TailEntry, TailEntryKind } from "../shared/core/types.ts";
 
 const QUIET_KINDS = [
@@ -37,10 +42,22 @@ describe("既定で畳む entry の判定", () => {
     }
   });
 
+  it("toolCall を含む assistant entry も tool execution として畳む", () => {
+    const toolCall = entry({ kind: "assistant", toolName: "bash" });
+    assert.equal(isQuietEntry(toolCall), true);
+    assert.equal(isToolExecutionEntry(toolCall), true);
+    assert.equal(isQuietEntry(entry({ kind: "assistant" })), false);
+    assert.equal(isToolExecutionEntry(entry({ kind: "assistant" })), false);
+  });
+
   it("畳んだ行の見出しを日本語で返し、対象外には返さない", () => {
     assert.equal(quietEntryLabel(entry({ kind: "system" })), "システム");
     assert.equal(quietEntryLabel(entry({ kind: "compaction" })), "圧縮");
     assert.equal(quietEntryLabel(entry({ kind: "reset" })), "リセット");
+    assert.equal(
+      quietEntryLabel(entry({ kind: "assistant", toolName: "bash" })),
+      "ツール呼び出し: bash",
+    );
     for (const kind of VISIBLE_KINDS) {
       assert.equal(quietEntryLabel(entry({ kind })), null, kind);
     }

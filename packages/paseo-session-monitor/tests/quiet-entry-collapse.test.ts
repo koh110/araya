@@ -70,7 +70,7 @@ describe("畳んだ entry の行", () => {
 });
 
 describe("畳む対象の振り分け", () => {
-  it("Main 会話は system・compaction・reset・tool-result を畳んだ行にし、他は従来の本文カードで出す", () => {
+  it("Main 会話は system・compaction・reset・tool-call・tool-result を畳んだ行にし、他は従来の本文カードで出す", () => {
     const mainView = normalize(
       sliceBetween("function MainConversationView(", "export function ArayaHomeScreen("),
     );
@@ -83,14 +83,14 @@ describe("畳む対象の振り分け", () => {
     assert.ok(mainView.includes("<QuietEntryRow"));
     assert.ok(
       mainView.includes(
-        'const loadFullText = entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;',
+        "const loadFullText = isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined;",
       ),
-      "tool-result fetches full text when expanded",
+      "tool-call and tool-result fetch full text when expanded",
     );
     assert.ok(!mainView.includes("<ExpandableText"), "main chat text is not collapsed");
   });
 
-  it("セッション詳細も system・compaction・reset・tool-result を畳んだ行にする", () => {
+  it("セッション詳細も system・compaction・reset・tool-call・tool-result を畳んだ行にする", () => {
     const sessionsView = normalize(
       sliceBetween("function SessionsView({", "export function ArayaHomeScreen("),
     );
@@ -101,9 +101,9 @@ describe("畳む対象の振り分け", () => {
     assert.ok(sessionsView.includes("<QuietEntryRow"));
     assert.ok(
       sessionsView.includes(
-        'const loadFullText = entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;',
+        "const loadFullText = isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined;",
       ),
-      "tool-result fetches full text when expanded",
+      "tool-call and tool-result fetch full text when expanded",
     );
     assert.ok(quietBranch < expandable, "quiet kinds are handled before the summary element");
   });
@@ -117,7 +117,7 @@ describe("畳む対象の振り分け", () => {
     );
     assert.ok(
       queries.includes(
-        'enabled: activeView === "main" && mainConversationIdentity !== null && !isQuietEntryKind(entry.kind),',
+        'enabled: activeView === "main" && mainConversationIdentity !== null && !isQuietEntry(entry),',
       ),
       "quiet entries are skipped while the existing guards stay in place",
     );
