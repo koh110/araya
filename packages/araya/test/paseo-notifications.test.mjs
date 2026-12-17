@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createConnection, createServer } from 'node:net'
-import { test } from 'node:test'
+import { test } from 'vite-plus/test'
 
 import { frontendBridgeSocketPath } from '../src/frontend/bridge.ts'
 import { main } from '../src/main.ts'
