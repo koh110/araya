@@ -13,7 +13,7 @@ loop通知（reminder・digest・run結果など）では、main conversationへ
 ## Adapter
 
 - **Discord**: 既存Gatewayへ送信する即時adapter。Discord nonce上限・chunkingはadapter内でevent IDから決定する。durable task report・task abortのevent IDは`sha256(taskId:kind)`の16進32桁（`araya-report-<32桁>`）で、taskIdはchannel/userのstable IDだけで作る（表示名・会話IDを混ぜない）。Discord nonceは、更新をまたいで同じ報告が再送されても重複抑止が効くよう、durable reportについては旧版と同じ`araya-report-<digest先頭8桁>`（chunk suffix付き）を使う。
-- **Paseo**: Araya main Bridgeが管理する永続notification historyへenqueueするadapter。Paseo Providerが既存Unix socketからcursor付きでpullし、`araya-main` plugin timeline itemとして投影する。新しいconversation、Harness、schedulerは作らない。
+- **Paseo**: Araya main Bridgeが管理する永続notification historyへenqueueするadapter。Paseo Providerが既存Unix socketからcursor付きでpullし、`araya-main` plugin timeline itemとして投影する。新しいconversation、Harness、schedulerは作らない。通知が`sourceItemIds`を持つ場合、Providerは同じ内容をtranscript itemとnotification cardに二重表示しないよう次の規則で投影する。(1) 参照先のtranscript itemがそのsessionのtimelineに既にある場合（`history=replay`で流した全件、およびこのsessionで流した直近256件のitem）は、cardを出さず通知を表示済みとして扱う。(2) まだ無い場合は、直近のtranscriptの補助取得で見つかった分だけを、cardの位置にtranscript itemとして投影する。`sourceItemIds`が1件のときに限り、本文には全transport共通のredaction済み通知bodyを使う。複数件を指す通知は本文を割り当てられないので投影せず、cardを出す。(3) 補助取得に失敗した場合や参照先が見つからない場合は、cardを出す（notification replay自体は止めない）。
 - 新しい宛先は `NotificationSink` を追加してdispatcherへ登録する。発生元は宛先名やDiscord APIを知らない。
 
 ## 再送・重複抑止

@@ -301,6 +301,126 @@ test('Paseo Provider omits a notification already represented by its source tran
   }
 })
 
+test('Paseo Provider omits notification cards for sources replayed beyond the retained transcript window', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-notification-long-replay-'))
+  const socketPath = path.join(directory, 'bridge.sock')
+  // 最新 256 件に絞る transcriptItemIds を超える長さの履歴（先頭の 44 件が window の外になる）
+  const transcript = Array.from({ length: 300 }, (_, index) => ({
+    id: `${index + 1}:1`,
+    entryId: index + 1,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    text: `message ${index + 1}`,
+  }))
+  const oldSourceItemId = '2:1'
+  const recentSourceItemId = '300:1'
+  const event = (sequence, id, sourceItemIds) => ({
+    sequence,
+    id,
+    kind: 'task-report',
+    createdAtMs: sequence,
+    title: 'task report',
+    body: `body ${id}`,
+    ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
+  })
+  const transcriptPage = (request) => {
+    if (request.cursor === 'latest') {
+      const items = transcript.slice(-request.limit)
+      return { items, cursor: items.at(-1)?.id ?? null, hasMore: false }
+    }
+    const start = request.cursor === null ? 0 : transcript.findIndex((item) => item.id === request.cursor) + 1
+    const items = transcript.slice(start, start + request.limit)
+    return {
+      items,
+      cursor: items.at(-1)?.id ?? request.cursor,
+      hasMore: start + request.limit < transcript.length,
+    }
+  }
+  const server = createServer((socket) => {
+    let buffer = ''
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8')
+      const newline = buffer.indexOf('\n')
+      if (newline < 0) return
+      const request = JSON.parse(buffer.slice(0, newline))
+      const result =
+        request.op === 'conversation.attach'
+          ? {
+              sessionId: 'araya:main',
+              conversationId: 741,
+              instanceId: 'c'.repeat(64),
+              cwd: '/tmp',
+              progress: null,
+            }
+          : request.op === 'conversation.history'
+            ? transcriptPage(request)
+            : request.op === 'notifications.history'
+              ? {
+                  events: [
+                    event(1, 'report-old', [oldSourceItemId]),
+                    event(2, 'report-recent', [recentSourceItemId]),
+                    event(3, 'report-orphan', ['9999:1']),
+                    event(4, 'report-plain'),
+                  ],
+                  nextCursor: 4,
+                  oldestCursor: 1,
+                  droppedThrough: 0,
+                  reset: false,
+                  conversationId: 741,
+                  instanceId: 'c'.repeat(64),
+                }
+              : { items: [], cursor: null, hasMore: false }
+      socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
+    })
+  })
+  await new Promise((resolve) => server.listen(socketPath, resolve))
+  const connection = await createProvider().connect({
+    versions: [1],
+    capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
+  })
+  const stream = eventCollector(connection)
+
+  try {
+    await connection.send({
+      type: 'session.open',
+      requestId: 'open-notification-long-replay-session',
+      sessionId: 'paseo-notification-long-replay-session',
+      config: {
+        cwd: '/tmp',
+        env: {},
+        mcpServers: {},
+        settings: {},
+        providerOptions: { socketPath },
+        persist: true,
+      },
+      history: 'replay',
+    })
+    await stream.waitFor((event) => event.type === 'session.ready')
+    await stream.waitFor(
+      (event) => event.type === 'session.persistence' && event.persistence.data.notificationCursor === 4,
+    )
+    const timelineIds = stream.events.filter((event) => event.type === 'timeline.item').map((event) => event.item.id)
+
+    assert.equal(
+      timelineIds.filter((id) => id === oldSourceItemId).length,
+      1,
+      'the old source transcript item is replayed exactly once',
+    )
+    assert.equal(
+      timelineIds.includes('notification:report-old'),
+      false,
+      'a source replayed outside the retained window must not also appear as a card',
+    )
+    assert.equal(timelineIds.includes('notification:report-recent'), false)
+    // 履歴に無い source と source の無い通知は、card として残す
+    assert.equal(timelineIds.includes('notification:report-orphan'), true)
+    assert.equal(timelineIds.includes('notification:report-plain'), true)
+  } finally {
+    await connection.close()
+    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('Paseo Provider does not import notification history from a different Araya main instance', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-identity-'))
   const socketPath = path.join(directory, 'bridge.sock')
