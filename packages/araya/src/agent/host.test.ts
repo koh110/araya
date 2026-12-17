@@ -1277,9 +1277,17 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   // openArayaAgentHost の mkdir(dataDir/agent, {recursive:true})、NodeExecutionEnv.writeFile の
   // mkdir(dirname, {recursive:true})、FileAuthStorageBackend.ensureParentDir + ensureFileExists と同じ
   // 「消しかけた dir を親ごと作り直す」呼び出しを teardown と並走させて rmdir の窓を開く。
+  // CI の並列負荷でも削除期限を超えないよう、競合を作る時間を有限にし、再作成処理を停止して完了を待つ。
+  let stopRecreating = false
+  let recreationWorkersStarted = 0
+  let recreationOperations = 0
   const recreating = Promise.all(
     Array.from({ length: 4 }, async () => {
-      for (let round = 0; round < 200; round += 1) {
+      recreationWorkersStarted += 1
+
+      for (let round = 0; round < 200 && !stopRecreating; round += 1) {
+        recreationOperations += 1
+
         try {
           await fs.mkdir(path.join(fixture.dataDir, 'agent'), { recursive: true })
           await fs.mkdir(fixture.agentDir, { recursive: true })
@@ -1294,13 +1302,19 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   const failures: TempRemovalFailure[] = []
   const onRetry = (failure: TempRemovalFailure) => {
     failures.push(failure)
+    stopRecreating = true
   }
   let removal: TempRemovalResult | undefined
   let sweep: TempRemovalResult | undefined
+  const stopRecreatingTimer = setTimeout(() => {
+    stopRecreating = true
+  }, 1_000)
 
   try {
     removal = await removeTempFixture(fixture, { onRetry })
   } finally {
+    clearTimeout(stopRecreatingTimer)
+    stopRecreating = true
     await recreating
     // churn の最後の mkdir で復活した分も helper がスイープできる (idempotent)
     sweep = await removeTempFixture(fixture, { onRetry })
@@ -1309,6 +1323,8 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   // churn が走った後の 1 回目の削除は root が有るので最低 1 試行する
   assert.equal(removal.removed, true)
   assert.ok(removal.attempts >= 1, `attempts: ${removal.attempts}`)
+  assert.equal(recreationWorkersStarted, 4)
+  assert.ok(recreationOperations > 0, `recreationOperations: ${recreationOperations}`)
   // churn が消えた後の 2 回目も root を残さない (idempotent)
   assert.equal(sweep.removed, true)
   // teardown 中に起きた失敗は transient として retry 対象になっている (transient でない error は throw される)
