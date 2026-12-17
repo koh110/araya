@@ -267,35 +267,88 @@ function loopStatus(overview: LoopOverview): string {
 }
 
 /**
- * system・compaction・reset のように常に読む必要のない entry を、既定で畳んだ1行で表示する。
- * これらの kind は要約がそのまま全文なので、開いても追加の取得は行わない。
+ * system・compaction・reset・tool-result のように常に読む必要のない entry を、
+ * 既定では1行に畳んで表示する。
+ * system・compaction・reset は要約がそのまま全文なので開いても追加の取得は行わない。
+ * tool-result は展開時に全文を取得し、取得に失敗したら要約を表示する。
  */
 function QuietEntryRow({
   theme,
   label,
   entry,
+  loadFullText,
 }: {
   theme: PluginScreenProps["theme"];
   label: string;
   entry: TailEntry;
+  loadFullText?: () => Promise<string | null>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [fullText, setFullText] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const heading = `${label} · ${formatClock(entry.timestamp)}`;
+
+  async function loadText(): Promise<void> {
+    if (loadFullText === undefined || fullText !== null || isLoading) {
+      return;
+    }
+    setIsLoading(true);
+    setLoadFailed(false);
+    try {
+      const loadedText = await loadFullText();
+      if (loadedText === null) {
+        setLoadFailed(true);
+        return;
+      }
+      setFullText(loadedText);
+    } catch {
+      setLoadFailed(true);
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function toggleExpanded(): Promise<void> {
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
+    setExpanded(true);
+    await loadText();
+  }
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={expanded ? `${heading} ${entry.summary}` : heading}
+      accessibilityLabel={expanded ? `${heading} ${fullText ?? entry.summary}` : heading}
       accessibilityHint={expanded ? "内容を閉じる" : "内容を開く"}
       accessibilityState={{ expanded }}
-      onPress={() => setExpanded(!expanded)}
+      onPress={() => void toggleExpanded()}
       style={{ paddingVertical: 6, gap: 2 }}
     >
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
         {heading} · {expanded ? "内容を表示中 · タップして折り畳む" : "タップして内容を表示"}
       </Text>
       {expanded ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{entry.summary}</Text>
+        isLoading ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+            全文を読み込み中…
+          </Text>
+        ) : fullText !== null ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{fullText}</Text>
+        ) : (
+          <View style={{ gap: 2 }}>
+            {loadFailed ? (
+              <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+                全文を取得できませんでした。要約を表示します。
+              </Text>
+            ) : null}
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              {entry.summary}
+            </Text>
+          </View>
+        )
       ) : null}
     </Pressable>
   );
@@ -1762,14 +1815,17 @@ function SessionsView({
               );
             })}
             {tailEntries.map((entry) => {
-              const quietLabel = quietEntryLabel(entry.kind);
+              const quietLabel = quietEntryLabel(entry);
               if (quietLabel !== null) {
+                const loadFullText =
+                  entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;
                 return (
                   <QuietEntryRow
                     key={entry.entryId}
                     theme={theme}
                     label={quietLabel}
                     entry={entry}
+                    loadFullText={loadFullText}
                   />
                 );
               }
@@ -2291,6 +2347,7 @@ function MainMessageComposer({
 function MainConversationView({
   theme,
   entries,
+  loadEntryText,
   identity,
   live,
   warnings,
@@ -2310,6 +2367,7 @@ function MainConversationView({
       hasFullTextError: boolean;
     }
   >;
+  loadEntryText(entry: TailEntry): Promise<string | null>;
   identity: { conversationId: number; instanceId: string } | null;
   /** watch subscription が live のとき真。でなければ polling fallback。 */
   live: boolean;
@@ -2417,14 +2475,17 @@ function MainConversationView({
           <Text style={{ color: theme.colors.foregroundMuted }}>会話履歴を読み込み中…</Text>
         ) : null}
         {entries.map((entry) => {
-          const quietLabel = quietEntryLabel(entry.kind);
+          const quietLabel = quietEntryLabel(entry);
           if (quietLabel !== null) {
+            const loadFullText =
+              entry.kind === "tool-result" ? () => loadEntryText(entry) : undefined;
             return (
               <QuietEntryRow
                 key={`${entry.conversationId}-${entry.entryId}`}
                 theme={theme}
                 label={quietLabel}
                 entry={entry}
+                loadFullText={loadFullText}
               />
             );
           }
@@ -2625,7 +2686,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         }
         return result.text;
       },
-      // 畳んで表示する entry は要約がそのまま全文なので、全文取得 RPC を発行しない。
+      // 畳んで表示する entry の全文は先出ししない。tool-result は展開時にその場で取得する。
       enabled:
         activeView === "main" && mainConversationIdentity !== null && !isQuietEntryKind(entry.kind),
       staleTime: Infinity,
@@ -2686,6 +2747,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         <MainConversationView
           theme={theme}
           entries={mainConversationEntriesWithText}
+          loadEntryText={loadEntryText}
           identity={mainConversationIdentity}
           live={mainWatchLive}
           warnings={mainHistoryPages.flatMap((page) => page.warnings)}

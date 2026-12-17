@@ -1,18 +1,31 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { isQuietEntryKind, quietEntryLabel } from "../shared/core/quiet-entry.ts";
-import type { TailEntryKind } from "../shared/core/types.ts";
+import type { TailEntry, TailEntryKind } from "../shared/core/types.ts";
 
-const QUIET_KINDS = ["system", "compaction", "reset"] as const satisfies readonly TailEntryKind[];
-const VISIBLE_KINDS = [
-  "user",
-  "assistant",
+const QUIET_KINDS = [
+  "system",
+  "compaction",
+  "reset",
   "tool-result",
-  "unknown",
 ] as const satisfies readonly TailEntryKind[];
+const VISIBLE_KINDS = ["user", "assistant", "unknown"] as const satisfies readonly TailEntryKind[];
+
+function entry(overrides: Partial<TailEntry>): TailEntry {
+  return {
+    entryId: 1,
+    conversationId: 1,
+    timestamp: null,
+    kind: "system",
+    summary: "",
+    toolName: null,
+    isError: null,
+    ...overrides,
+  };
+}
 
 describe("既定で畳む entry の判定", () => {
-  it("system・compaction・reset は畳む対象にする", () => {
+  it("system・compaction・reset・tool-result は畳む対象にする", () => {
     for (const kind of QUIET_KINDS) {
       assert.equal(isQuietEntryKind(kind), true, kind);
     }
@@ -25,11 +38,20 @@ describe("既定で畳む entry の判定", () => {
   });
 
   it("畳んだ行の見出しを日本語で返し、対象外には返さない", () => {
-    assert.equal(quietEntryLabel("system"), "システム");
-    assert.equal(quietEntryLabel("compaction"), "圧縮");
-    assert.equal(quietEntryLabel("reset"), "リセット");
+    assert.equal(quietEntryLabel(entry({ kind: "system" })), "システム");
+    assert.equal(quietEntryLabel(entry({ kind: "compaction" })), "圧縮");
+    assert.equal(quietEntryLabel(entry({ kind: "reset" })), "リセット");
     for (const kind of VISIBLE_KINDS) {
-      assert.equal(quietEntryLabel(kind), null, kind);
+      assert.equal(quietEntryLabel(entry({ kind })), null, kind);
     }
+  });
+
+  it("tool-result の見出しにはツール名と失敗状態を添える", () => {
+    assert.equal(quietEntryLabel(entry({ kind: "tool-result", toolName: "bash" })), "ツール: bash");
+    assert.equal(
+      quietEntryLabel(entry({ kind: "tool-result", toolName: "bash", isError: true })),
+      "ツール: bash (失敗)",
+    );
+    assert.equal(quietEntryLabel(entry({ kind: "tool-result" })), "ツール");
   });
 });
