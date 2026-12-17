@@ -9,7 +9,7 @@ const SNOWFLAKE_PATTERN = /^[0-9]{17,20}$/u
 const ENV_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/u
 const MAX_BOT_TOKEN_CHARS = 255
 
-export const DISCORD_ENV_FILE_NAME = '.env'
+const DISCORD_ENV_FILE_NAME = '.env'
 export const DISCORD_ENV_CREDENTIAL_NAME = 'discord-env'
 export const OP_SERVICE_ACCOUNT_CREDENTIAL_NAME = 'op-service-account-token'
 export const OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME = 'OP_SERVICE_ACCOUNT_TOKEN'
@@ -46,7 +46,7 @@ export type DiscordConfig = {
 
 export type DiscordAuthMode = 'env-file' | '1password'
 
-export const FRONTEND_BRIDGE_ENABLED_ENV_NAME = 'ARAYA_FRONTEND_BRIDGE_ENABLED'
+const FRONTEND_BRIDGE_ENABLED_ENV_NAME = 'ARAYA_FRONTEND_BRIDGE_ENABLED'
 
 export function isFrontendBridgeEnabled(env: Readonly<Record<string, string | undefined>>) {
   return env[FRONTEND_BRIDGE_ENABLED_ENV_NAME] === '1'
@@ -111,7 +111,7 @@ export function discordBotEnvironment(
   return env
 }
 
-export type DiscordConfigSource =
+type DiscordConfigSource =
   | { enabled: false; reason: 'not_configured'; envFilePath: string }
   | {
       enabled: true
@@ -127,7 +127,7 @@ export type DiscordConfigLoadOptions = {
   authMode?: DiscordAuthMode
 }
 
-export function discordConfigError(code: string, message: string) {
+function discordConfigError(code: string, message: string) {
   return Object.assign(new Error(`${code}: ${message}`), { code })
 }
 

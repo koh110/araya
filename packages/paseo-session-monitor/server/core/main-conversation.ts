@@ -396,4 +396,4 @@ export function registerMainConversationHandlers(
   });
 }
 
-export type MainConversationEntry = TailEntry;
+type MainConversationEntry = TailEntry;

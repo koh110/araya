@@ -38,7 +38,7 @@ export const upsertInboxResultInputSchema = z.object({
   }),
 });
 
-export const publishedResultRecordSchema = publishedResultItemSchema.extend({
+const publishedResultRecordSchema = publishedResultItemSchema.extend({
   dismissedRevision: z.number().int().positive().nullable(),
 });
 

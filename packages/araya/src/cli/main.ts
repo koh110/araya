@@ -156,7 +156,7 @@ function printHelp() {
 const UNSUPPORTED_ENVIRONMENT_CODES = ['unsupported_platform', 'systemd_unavailable']
 // その誤りの終了 code（sysexits.h の EX_UNAVAILABLE）。Node.js が自分の誤りに使う終了 code（14 以下、124、128 より大きい値）と重ならない。
 // npm run deploy は、この終了 code のときに Discord bot の unit を入れずに成功で終わる
-export const UNSUPPORTED_ENVIRONMENT_EXIT_CODE = 69
+const UNSUPPORTED_ENVIRONMENT_EXIT_CODE = 69
 
 // CLI の誤りの終了 code。この環境では使えない誤りは UNSUPPORTED_ENVIRONMENT_EXIT_CODE、それ以外は 1
 export function exitCodeOf(error: unknown) {

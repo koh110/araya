@@ -202,7 +202,7 @@ export function newState() {
 }
 
 // Discord snowflake: 先頭 42 bit が millisecond timestamp。id 単調増加なので比較に使える
-export function isDiscordMessageId(value: string) {
+function isDiscordMessageId(value: string) {
   return /^[0-9]{1,20}$/u.test(value)
 }
 

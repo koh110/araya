@@ -34,7 +34,7 @@ export type ConfigCompactionPolicy = {
 }
 
 // agent.compaction。model は compaction 要約専用 model、policy は threshold の公開設定
-export type ConfigCompaction = {
+type ConfigCompaction = {
   model: ConfigModel
   policy?: ConfigCompactionPolicy
 }

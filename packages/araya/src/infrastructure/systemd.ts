@@ -28,7 +28,7 @@ const UNIT_ENV_NAMES = ['PATH', 'LANG', 'LANGUAGE', 'TZ']
 // unit の StandardError=append: が書く file。install 側が同じ file を 0600 で用意するので、名前を here に置く
 // （unit file の path と install が chmod する path がずれないことを実装側で保つ）
 export const DISCORD_LAUNCHER_LOG_NAME = 'discord-launcher.log'
-export type UnitEnvironment = (readonly [string, string])[]
+type UnitEnvironment = (readonly [string, string])[]
 
 export type CommandResult = {
   // 起動できなかった、終わったことを確かめられなかったときは null
@@ -122,7 +122,7 @@ function assertUnitFileValue(label: string, value: string) {
 }
 
 // unit file の section ごとの property。本物の systemd の test は、これを transient unit の property に使う
-export type DiscordUnitFileCommon = {
+type DiscordUnitFileCommon = {
   dataDir: string
   nodePath: string
   botEntrypoint: string
@@ -243,7 +243,7 @@ export function buildDiscordUnitFile(input: DiscordUnitFileInput) {
   return `${lines.join('\n')}\n`
 }
 
-export async function resolveDiscordEntrypoint(moduleUrl: string = import.meta.url) {
+async function resolveDiscordEntrypoint(moduleUrl: string = import.meta.url) {
   const modulePath = fileURLToPath(moduleUrl)
   const packageRoot = path.dirname(path.dirname(path.dirname(modulePath)))
   const entrypoint = path.join(packageRoot, 'bin', `discord-bot${path.extname(modulePath)}`)
@@ -463,7 +463,7 @@ async function trustedSystemdCredsExecutable(candidate: string) {
 }
 
 // systemd-creds は token を stdin から受け取るため、PATH 上の user-owned executable は使わない
-export async function resolveSystemdCredsPath() {
+async function resolveSystemdCredsPath() {
   for (const candidate of SYSTEMD_CREDS_CANDIDATES) {
     const executable = await trustedSystemdCredsExecutable(candidate)
 

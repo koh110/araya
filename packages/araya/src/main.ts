@@ -46,7 +46,7 @@ export type ProcessContext = {
 }
 
 // app host の assembly に transport が差し込む port（配送・loop・readiness gate）
-export type CorePorts = Pick<AppHostDependencies, 'transport' | 'loop' | 'transportReady'>
+type CorePorts = Pick<AppHostDependencies, 'transport' | 'loop' | 'transportReady'>
 
 // prepare の結果。起動を続けられない場合（config 無効・unit 未検証など）は exitCode を返す。
 // log（discord_disabled など）は transport 側の仕事なので、main は code だけ返す
@@ -111,7 +111,7 @@ const TRANSPORT_PLUGINS = {
   discord: createDiscordPlugin,
 } as const
 
-export type TransportName = keyof typeof TRANSPORT_PLUGINS
+type TransportName = keyof typeof TRANSPORT_PLUGINS
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)

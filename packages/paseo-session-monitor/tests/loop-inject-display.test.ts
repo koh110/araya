@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import type { LoopInjectSummary } from "../shared/core/types.ts";
 import { injectAuthorizerLabel, injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
 

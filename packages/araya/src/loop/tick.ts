@@ -90,17 +90,17 @@ import {
   type LoopInjectSkip,
 } from './store.ts'
 
-export const LOOP_TICK_POLL_MS = 60_000
+const LOOP_TICK_POLL_MS = 60_000
 // 期限が何も無い（disabled 等）idle 時の sleep 上限。state.json の watch が効いている間だけ
 // この上限まで寝て、外部からの変更（wake）で起きたら期限を再計算する
 export const LOOP_SLEEP_MAX_MS = 15 * 60_000
 export const LOOP_NOTICE_MAX_CHARS = 1800
-export const LOOP_FAILURE_NOTICE_AFTER = 3
-export const LOOP_DIGEST_DECISION_LINES = 6
+const LOOP_FAILURE_NOTICE_AFTER = 3
+const LOOP_DIGEST_DECISION_LINES = 6
 // digest に並べる open proposal の行数（全部は Discord に流さない。full list は CLI）
-export const LOOP_DIGEST_PROPOSAL_LINES = 3
+const LOOP_DIGEST_PROPOSAL_LINES = 3
 
-export type LoopDecideInput = {
+type LoopDecideInput = {
   prompt: string
   requestId: string
   conversationId: number | null
@@ -109,7 +109,7 @@ export type LoopDecideInput = {
   conversationRead: boolean
 }
 
-export type LoopDecideResult = {
+type LoopDecideResult = {
   text: string
   conversationId: number
   // 判断 run が tool を使った実績。host 以外（test・fake）は省略できる
@@ -217,7 +217,7 @@ function noticeEventId(occurrenceKey: string) {
   return `loop-${createHash('sha256').update(occurrenceKey).digest('hex').slice(0, 18)}`
 }
 
-export function buildLoopNotice(run: LoopRun, settings: LoopSettings) {
+function buildLoopNotice(run: LoopRun, settings: LoopSettings) {
   const dispatchedNote = dispatchNoteOf(run.decision, settings)
   const lines = [
     `loop 判断 [${run.decision}] ${run.plannedAt}`,

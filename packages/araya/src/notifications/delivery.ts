@@ -10,13 +10,13 @@ export type NotificationEvent = {
 }
 
 export const MAX_NOTIFICATION_BODY_BYTES = 64 * 1024
-export const MAX_NOTIFICATION_TITLE_BYTES = 1024
+const MAX_NOTIFICATION_TITLE_BYTES = 1024
 const NOTIFICATION_TRUNCATION_MARKER = '\n\n[…通知本文をサイズ上限に合わせて省略しました]'
 
 // 全 sink へ渡す共通イベントの投影。保存レコード（sequence・deliveries・retainForRetry など
 // 内部状態を持つ StoredNotification）が渡されても、sink には共通の項目だけを見せる。
 // 初回配送・通常 outbox の再送・fallback の再送で sink が受け取る契約を同一にする
-export function projectNotificationEvent(event: NotificationEvent): NotificationEvent {
+function projectNotificationEvent(event: NotificationEvent): NotificationEvent {
   return {
     id: event.id,
     kind: event.kind,
@@ -90,7 +90,7 @@ export function isNotificationDeliveryIncomplete(error: unknown): boolean {
   return error instanceof Error && error.message === 'notification_delivery_incomplete'
 }
 
-export class NotificationAppendTimeoutError extends Error {
+class NotificationAppendTimeoutError extends Error {
   constructor() {
     super('notification_append_timeout_ambiguous')
     this.name = 'NotificationAppendTimeoutError'

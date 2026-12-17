@@ -30,9 +30,9 @@ export type ControlResult = {
 
 // 古い request は bot が起動していない間に溜まるので、期限で「実行しませんでした」として閉じる
 export const CONTROL_REQUEST_TTL_MS = 3 * 60 * 1000
-export const CONTROL_RESULT_TTL_MS = 10 * 60 * 1000
+const CONTROL_RESULT_TTL_MS = 10 * 60 * 1000
 // 溜まりすぎを防ぐ（CLI が wait を諦めた case の file を無限に残さない）
-export const CONTROL_MAX_FILES = 40
+const CONTROL_MAX_FILES = 40
 
 export function isControlCommandName(value: string): value is ControlCommandName {
   return (CONTROL_COMMANDS as readonly string[]).includes(value)

@@ -80,7 +80,7 @@ const UNIT_NOT_LOADED_PATTERN = /not loaded/iu
 const LEGACY_RUNNER_UNIT_NAME_PATTERN = /^araya-runner-[0-9a-f]{12}\.service$/
 const LEGACY_RUNNER_UNIT_LIST_ARG = 'araya-runner-*.service'
 
-export const DISCORD_SUBCOMMANDS = ['init', 'install', 'uninstall', 'run', 'status'] as const
+const DISCORD_SUBCOMMANDS = ['init', 'install', 'uninstall', 'run', 'status'] as const
 
 export type DiscordCommandDependencies = CliCommandDependencies & {
   // test 用に差し替える。既定は実際の bot 実行（composition root の main を直接呼ぶ）

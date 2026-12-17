@@ -17,7 +17,7 @@ import { createLoopHost, type LoopHost, type LoopHostDependencies } from '../loo
 import type { ObservationDependencies } from '../loop/observe.ts'
 
 // viewer（gateway・frontend）への report / progress 配送 port。session 生成時に渡す
-export type AppHostTransport = {
+type AppHostTransport = {
   deliverReport: (
     name: string,
     text: string,
@@ -30,7 +30,7 @@ export type AppHostTransport = {
 }
 
 // loop の viewer 非依存 port。discord 側は handler.inject と gateway mirror push を差し込む
-export type AppHostLoopPorts = {
+type AppHostLoopPorts = {
   inject: LoopHostDependencies['inject']
   pushToViewer: LoopHostDependencies['pushToViewer']
   publishNotice: LoopHostDependencies['publishNotice']
@@ -59,14 +59,14 @@ export type AppHostDependencies = {
 
 export type AppHostStart = { ok: true; session: ArayaAgentSession } | { ok: false; error: Error }
 
-export type AppHostShutdown = {
+type AppHostShutdown = {
   loop: 'settled' | 'timeout' | 'not_started'
   session: 'closed' | 'timeout'
   // closeSession が throw したときのエラー（timeout の場合は null）
   sessionError: unknown
 }
 
-export type AppHostShutdownOptions = {
+type AppHostShutdownOptions = {
   loopBudgetMs: number
   sessionBudgetMs: number
   // loop settle と session close の間にはさんで transport 側の drain（handler drain・

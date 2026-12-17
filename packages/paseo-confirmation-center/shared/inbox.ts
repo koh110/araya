@@ -3,7 +3,7 @@ import { z } from "zod";
 
 export const INBOX_TEXT_LIMIT = 60_000;
 
-export const permissionItemSchema = z.object({
+const permissionItemSchema = z.object({
   id: z.string(),
   kind: z.literal("permission"),
   agentId: z.string(),
@@ -16,7 +16,7 @@ export const permissionItemSchema = z.object({
   actions: z.array(z.object({ id: z.string(), label: z.string(), behavior: z.enum(["allow", "deny"]) })),
 });
 
-export const decisionItemSchema = z.object({
+const decisionItemSchema = z.object({
   id: z.string(),
   kind: z.literal("decision"),
   scheduleId: z.string(),
@@ -32,7 +32,7 @@ export const decisionItemSchema = z.object({
   allowFreeform: z.boolean(),
 });
 
-export const agentDecisionItemSchema = z.object({
+const agentDecisionItemSchema = z.object({
   id: z.string(),
   kind: z.literal("agent-decision"),
   agentId: z.string().optional(),
@@ -45,7 +45,7 @@ export const agentDecisionItemSchema = z.object({
   createdAt: z.string(),
 });
 
-export const legacyItemSchema = z.object({
+const legacyItemSchema = z.object({
   id: z.string(),
   kind: z.literal("legacy-report"),
   scheduleId: z.string(),
@@ -56,7 +56,7 @@ export const legacyItemSchema = z.object({
   output: z.string(),
 });
 
-export const failedReportItemSchema = z.object({
+const failedReportItemSchema = z.object({
   id: z.string(),
   kind: z.literal("failed-report"),
   scheduleId: z.string(),
@@ -68,7 +68,7 @@ export const failedReportItemSchema = z.object({
   output: z.string().nullable(),
 });
 
-export const newAgentReportItemSchema = z.object({
+const newAgentReportItemSchema = z.object({
   id: z.string(),
   kind: z.literal("new-agent-report"),
   scheduleId: z.string(),

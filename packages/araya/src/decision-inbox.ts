@@ -16,16 +16,16 @@ import { renderProposalContext } from './loop/proposal-context.ts'
 export const DECISION_INBOX_MAX_LIMIT = 100
 export const DECISION_INBOX_DEFAULT_LIMIT = 50
 
-export type DecisionInboxStatus = 'pending' | 'stale'
-export type DecisionInboxSource = 'loop-proposal' | 'goal-review' | 'agent-decision'
+type DecisionInboxStatus = 'pending' | 'stale'
+type DecisionInboxSource = 'loop-proposal' | 'goal-review' | 'agent-decision'
 
-export type DecisionInboxChoice = {
+type DecisionInboxChoice = {
   id: string
   label: string
   reply: string
 }
 
-export type DecisionInboxItem = {
+type DecisionInboxItem = {
   id: string
   source: DecisionInboxSource
   sourceKey: string
@@ -42,7 +42,7 @@ export type DecisionInboxItem = {
   evidenceOccurrenceKeys: string[]
 }
 
-export type DecisionInboxSourceHealth = {
+type DecisionInboxSourceHealth = {
   source: DecisionInboxSource | 'loop'
   available: boolean
   checkedAt: string
@@ -58,7 +58,7 @@ export type DecisionInboxSnapshot = {
   sources: DecisionInboxSourceHealth[]
 }
 
-export type DecisionInboxArchiveEntry = {
+type DecisionInboxArchiveEntry = {
   item: DecisionInboxItem
   archivedAt: string
 }

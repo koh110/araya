@@ -16,13 +16,13 @@ import type { ConfigModel } from '../../src/config/model.ts'
 
 const MAX_RESPONSES = 5000
 
-export type FauxToolResult = {
+type FauxToolResult = {
   toolName: string
   isError: boolean
   text: string
 }
 
-export type FauxView = {
+type FauxView = {
   taskKey: string
   // 最初の user message（課題の prompt）の text
   prompt: string
@@ -116,7 +116,7 @@ export async function createFauxModels(
 }
 
 // tool の結果の JSON（araya_create_worktree の worktreePath など）を読む
-export function parseToolJson(result: FauxToolResult | undefined) {
+function parseToolJson(result: FauxToolResult | undefined) {
   if (result === undefined) {
     throw new Error('no tool result')
   }
@@ -130,7 +130,7 @@ export function parseToolJson(result: FauxToolResult | undefined) {
   return value
 }
 
-export function worktreePathFrom(result: FauxToolResult | undefined) {
+function worktreePathFrom(result: FauxToolResult | undefined) {
   const value = parseToolJson(result)
 
   if (!('worktreePath' in value) || typeof value.worktreePath !== 'string') {

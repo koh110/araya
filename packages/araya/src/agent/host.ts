@@ -64,8 +64,8 @@ import {
 // main conversation が coding tools（read / write / edit / bash）を直接使って作業する。
 // Task は Araya 側の runner を持たず、main agent が task tool で作る background child conversation が担う。
 
-export const ARAYA_AGENT_EXTENSION_NAME = 'araya-agent'
-export const ARAYA_TASK_TOOL_NAME = 'task'
+const ARAYA_AGENT_EXTENSION_NAME = 'araya-agent'
+const ARAYA_TASK_TOOL_NAME = 'task'
 
 const SUBAGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 // Compaction uses floor(0.8 * reserveTokens) as the summary output cap.
@@ -633,17 +633,17 @@ function createTaskTool(deps: TaskToolDependencies) {
   })
 }
 
-export const LOOP_CONVERSATION_TOOL_NAME = 'read_conversation'
+const LOOP_CONVERSATION_TOOL_NAME = 'read_conversation'
 
 // 判断 run がメイン会話の transcript を読む tool の上限。
 // 判断 run に tool が増えるので、呼び出し回数・取得件数・文字数を run 単位で縛る
-export const CONVERSATION_READ_LIMIT_MIN = 1
-export const CONVERSATION_READ_LIMIT_MAX = 20
-export const CONVERSATION_READ_LIMIT_DEFAULT = 10
-export const CONVERSATION_READ_CALLS_PER_RUN = 4
-export const CONVERSATION_READ_CHARS_PER_RUN = 8_000
-export const CONVERSATION_READ_ENTRY_CHARS = 1_200
-export const CONVERSATION_READ_MATCH_MAX = 200
+const CONVERSATION_READ_LIMIT_MIN = 1
+const CONVERSATION_READ_LIMIT_MAX = 20
+const CONVERSATION_READ_LIMIT_DEFAULT = 10
+const CONVERSATION_READ_CALLS_PER_RUN = 4
+const CONVERSATION_READ_CHARS_PER_RUN = 8_000
+const CONVERSATION_READ_ENTRY_CHARS = 1_200
+const CONVERSATION_READ_MATCH_MAX = 200
 // match filter は絞り込み後に件数が決まるので、limit より広く scan してから絞る
 const CONVERSATION_READ_SCAN_LIMIT = 80
 // Paseo の history replay は 10 item を要求する。Pi Durable の entry には toolResult のみの
@@ -688,13 +688,13 @@ function redactTranscriptValue(value: unknown, redactor: Redactor): unknown {
 }
 
 // 判断 run 1 回の tool 使用量。loopDecide が run ごとに作り替え、結果を LoopRun に残す
-export type ConversationReadBudget = {
+type ConversationReadBudget = {
   calls: number
   entries: number
   chars: number
 }
 
-export function emptyConversationReadBudget(): ConversationReadBudget {
+function emptyConversationReadBudget(): ConversationReadBudget {
   return { calls: 0, entries: 0, chars: 0 }
 }
 
@@ -964,7 +964,7 @@ export type ArayaAgentTranscriptItem = {
   toolCalls?: ArayaAgentToolTranscriptItem[]
 }
 
-export type ArayaAgentToolTranscriptItem = {
+type ArayaAgentToolTranscriptItem = {
   id: string
   name: string
   input: Record<string, unknown>
@@ -1015,7 +1015,7 @@ export type ArayaAgentSession = {
   loopDecide?(input: LoopDecideRequest): Promise<LoopDecideResult>
 }
 
-export type LoopDecideRequest = {
+type LoopDecideRequest = {
   prompt: string
   // 同じ requestId の submit を繰り返さないための stable key（loop は schedule occurrence を使う）
   requestId: string
@@ -1026,7 +1026,7 @@ export type LoopDecideRequest = {
   conversationRead: boolean
 }
 
-export type LoopDecideResult = {
+type LoopDecideResult = {
   text: string
   conversationId: number
   // この run で read_conversation を使った実績（未使用なら 0）。LoopRun に保存して監査できるようにする

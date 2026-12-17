@@ -13,7 +13,7 @@ import type {
   LoopProposalSummary,
 } from "../../shared/core/types.ts";
 
-export type { LoopGoalSummary, LoopInjectSummary, LoopOverview, LoopProposalSummary };
+export type {   LoopOverview,  };
 
 const MAX_TEXT = 160;
 

@@ -57,7 +57,7 @@ export function loadPiSdk(agentDir: string) {
   return loading
 }
 
-export function withoutDiscordEnvironment(env: NodeJS.ProcessEnv) {
+function withoutDiscordEnvironment(env: NodeJS.ProcessEnv) {
   const filtered: Record<string, string> = {}
 
   for (const [name, value] of Object.entries(env)) {

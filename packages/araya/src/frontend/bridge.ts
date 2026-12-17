@@ -19,11 +19,11 @@ import { DECISION_INBOX_DEFAULT_LIMIT, DECISION_INBOX_MAX_LIMIT } from '../decis
 import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from '../decision-inbox.ts'
 import type { NotificationHistory } from '../notifications/store.ts'
 
-export const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
+const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
 const MAX_LOOP_STATE_JSON_FRAME_BYTES = 5 * 1024 * 1024 * 6 + 16 * 1024
-export const FRONTEND_BRIDGE_MAX_CHILD_ACTIVITIES = 64
-export const FRONTEND_BRIDGE_MAX_CONTENT_BYTES = 6 * 1024
+const FRONTEND_BRIDGE_MAX_CHILD_ACTIVITIES = 64
+const FRONTEND_BRIDGE_MAX_CONTENT_BYTES = 6 * 1024
 const MAX_LOOP_GOAL_UPDATE_OPTION_BYTES = 16 * 1024
 const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64
 const LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY = 'loop.goal.update.receipt.v1'

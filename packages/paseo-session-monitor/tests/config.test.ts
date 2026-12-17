@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { test } from "vitest";
+import { test } from "vite-plus/test";
 import {
   defaultAgentDbPath,
   defaultFrontendBridgeSocketPath,

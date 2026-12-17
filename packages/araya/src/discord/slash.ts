@@ -6,19 +6,19 @@
 
 import { THINKING_LEVELS } from '../config/model.ts'
 
-export const SLASH_SUB_COMMAND_TYPE = 1 as const
+const SLASH_SUB_COMMAND_TYPE = 1 as const
 export const SLASH_SUB_COMMAND_GROUP_TYPE = 2 as const
-export const SLASH_STRING_TYPE = 3 as const
-export const SLASH_INTEGER_TYPE = 4 as const
-export const SLASH_BOOLEAN_TYPE = 5 as const
+const SLASH_STRING_TYPE = 3 as const
+const SLASH_INTEGER_TYPE = 4 as const
+const SLASH_BOOLEAN_TYPE = 5 as const
 
 // 会話 session を操作する command と、loop を操作する command の 2 本。
 // Discord の subcommand は「group -> subcommand」の 2 段までなので `loop goal add` は /loop の group にした
-export const ARAYA_COMMAND_NAMES = ['araya', 'loop'] as const
+const ARAYA_COMMAND_NAMES = ['araya', 'loop'] as const
 export const SESSION_COMMAND_NAME = 'araya'
 export const LOOP_COMMAND_NAME = 'loop'
 
-export type SlashOption = {
+type SlashOption = {
   name: string
   description: string
   type: number
@@ -33,7 +33,7 @@ export type SlashSubCommand = {
   options?: SlashOption[]
 }
 
-export type SlashSubCommandGroup = {
+type SlashSubCommandGroup = {
   type: typeof SLASH_SUB_COMMAND_GROUP_TYPE
   name: string
   description: string
@@ -107,7 +107,7 @@ const SETTINGS_SET_OPTIONS: SlashOption[] = [
   integerOption('inject-cooldown-minutes', 'inject 同士の間隔（分）'),
 ]
 
-export const SESSION_COMMAND: SlashCommand = {
+const SESSION_COMMAND: SlashCommand = {
   name: SESSION_COMMAND_NAME,
   description: 'Araya の会話 session を操作する（実行中・待ちでも効く。model には渡さない）',
   options: [

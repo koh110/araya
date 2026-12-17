@@ -36,7 +36,7 @@ export type PiModelSettings = {
 
 // session が使う model。source は、設定ファイル（config.json）と Pi の既定のどちらから決めたか
 // clampThinkingLevel の返り値なので Pi 側の ThinkingLevel（'off' は Pi の値に写像済み）
-export type AgentModel = {
+type AgentModel = {
   provider: string
   id: string
   thinkingLevel: PiThinkingLevel

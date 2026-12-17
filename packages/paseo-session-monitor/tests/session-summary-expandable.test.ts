@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it } from "vitest";
+import { describe, it } from "vite-plus/test";
 
 const source = readFileSync(new URL("../client/araya-home.tsx", import.meta.url), "utf8");
 const sessionsViewStart = source.indexOf("function SessionsView({");

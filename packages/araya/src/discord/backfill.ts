@@ -28,9 +28,9 @@ export const BACKFILL_MAX_MESSAGES = 20
 // stop していた期間が長かった（bot が落ちてしばらく起動していなかった）ときに、古い会話を後から走らせない上限。
 // unfinished（受理済みで turn が終わっていない）の id はこの上限を見ない：at-least-once の約束で
 // 必ず取り直す対象なので、cursor より新しい unfinished を age で捨てるとそのまま恒久的に消える
-export const BACKFILL_MAX_AGE_MS = 15 * 60_000
+const BACKFILL_MAX_AGE_MS = 15 * 60_000
 // history fetch が止まっても shutdown を止めない
-export const BACKFILL_FETCH_TIMEOUT_MS = 8_000
+const BACKFILL_FETCH_TIMEOUT_MS = 8_000
 
 // Discord snowflake: 先頭 42 bit が millisecond timestamp（Discord epoch 2015-01-01T00:00:00Z）。
 // Discord REST が返す timestamp と一致する値を使う。1_420_064_800_000（2014-12-31T22:26:40Z）を
@@ -38,8 +38,8 @@ export const BACKFILL_FETCH_TIMEOUT_MS = 8_000
 // 取り直しの対象になった message が全て stale になっていた（#36 の human backfill が一発も処理されなかった実因）
 const DISCORD_EPOCH_MS = 1_420_070_400_000
 
-export type BackfillSkipReason = 'self_message' | 'not_allowed' | 'empty' | 'stale' | 'over_limit'
-export type BackfillSkip = { messageId: string; reason: BackfillSkipReason }
+type BackfillSkipReason = 'self_message' | 'not_allowed' | 'empty' | 'stale' | 'over_limit'
+type BackfillSkip = { messageId: string; reason: BackfillSkipReason }
 
 export type BackfillSelection = {
   candidates: DiscordHistoryMessage[]
@@ -59,7 +59,7 @@ export function discordMessageTimestampMs(messageId: string): number | null {
 }
 
 // 受信できていなかった期間の長さを測るための、history の中で最新の id 時刻。id 単調増加なので比較だけで決まる
-export function latestDiscordHistoryTimestampMs(
+function latestDiscordHistoryTimestampMs(
   history: readonly DiscordHistoryMessage[],
 ): number | null {
   let newest: number | null = null

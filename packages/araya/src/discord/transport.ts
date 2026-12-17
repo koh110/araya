@@ -123,7 +123,7 @@ export const SHUTDOWN_BUDGET_TOTAL_MS =
   Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
   SHUTDOWN_WAIT_MS.gatewayMs +
   SHUTDOWN_WAIT_MS.sessionMs
-export type DiscordShutdownWaits = { [key in keyof typeof SHUTDOWN_WAIT_MS]: number }
+type DiscordShutdownWaits = { [key in keyof typeof SHUTDOWN_WAIT_MS]: number }
 
 // #69: 実行中の conversation turn を drain budget だけ待って救えるのは「終わりかけの turn」だけ。
 // production の discord.log で置き去りにした turn の経過時間は 2026-11-24〜11-29 の 14 件で
@@ -134,7 +134,7 @@ export const SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS = 20_000
 export const SHUTDOWN_DRAIN_GIVE_UP_MAX_MS = 5 * 60_000
 // bot process に渡す設定名。systemd unit の Environment= は `araya discord install` が ARAYA_DISCORD_* を unit に
 // 書かない設計なので、`systemctl edit --user <unit>` の drop-in で渡す（runner の allowlist を通る）
-export const SHUTDOWN_DRAIN_GIVE_UP_ENV_NAME = 'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS'
+const SHUTDOWN_DRAIN_GIVE_UP_ENV_NAME = 'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS'
 
 // env が読める形の shutdown policy。不正値は default に落として起動は止めない（log に source を出す）
 export function shutdownDrainGiveUpAfterMs(env: Readonly<Record<string, string | undefined>>): {

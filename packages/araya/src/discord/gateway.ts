@@ -26,14 +26,14 @@ export type DiscordCommandRequest = {
 // command reply の embed。description はコードブロック（等幅）の本文。上限は Discord の 4096 字
 export type DiscordCommandEmbed = { title: string; description: string }
 export const DISCORD_EMBED_DESCRIPTION_MAX_CHARS = 4096
-export type DiscordCommandReplyFn = (
+type DiscordCommandReplyFn = (
   content: string,
   embeds?: readonly DiscordCommandEmbed[],
 ) => Promise<void>
-export type DiscordMessageReplyFn = (content: string, nonce: string) => Promise<void>
+type DiscordMessageReplyFn = (content: string, nonce: string) => Promise<void>
 
 // 許可条件に落ちて session に渡らなかった message の証跡（IDs のみ・本文を含めない）
-export type DiscordIgnoredMessage = DiscordChatMessageMetadata & { messageId: string }
+type DiscordIgnoredMessage = DiscordChatMessageMetadata & { messageId: string }
 
 // 起動時に channel から読み戻す history message。live の messageCreate と同じ形にしておくと
 // backfill 側で同じ admission gate を通せる

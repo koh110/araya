@@ -28,7 +28,7 @@ const NOTIFICATION_KINDS = new Set<NotificationKind>(['task-report', 'task-abort
 const NOTIFICATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
 // releaseReport が失敗しても残り続けないよう、最後の更新からこの期間で回収する。
 // history の pin の上限（RETAINED_REPORT_PIN_MAX_AGE_MS）と同じ 180 日にそろえる
-export const REPORT_FLOOR_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000
+const REPORT_FLOOR_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000
 const MAX_FLOOR_RECORDS = 2_000
 const MAX_FLOOR_FILE_BYTES = 16 * 1024 * 1024
 

@@ -12,7 +12,7 @@ export type StoredNotification = NotificationEvent & {
   retainForRetry?: boolean
   historyVisible?: boolean
 }
-export type NotificationHistoryEvent = NotificationEvent & { sequence: number }
+type NotificationHistoryEvent = NotificationEvent & { sequence: number }
 export type NotificationHistory = {
   events: readonly NotificationHistoryEvent[]
   nextCursor: number
@@ -35,7 +35,7 @@ const NOTIFICATION_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
 // releaseReport が失敗しても pin が残り続けないよう、保存からこの期間を過ぎた retainForRetry は
 // 通常の保持規則へ戻す。履歴の保持期間（90 日）を越えて durable reporter が再試行する場合に備え、
 // その 2 倍を上限にする
-export const RETAINED_REPORT_PIN_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000
+const RETAINED_REPORT_PIN_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000
 const MAX_RETAINED_NOTIFICATIONS = 1_000
 const MAX_HISTORY_PAGE_SIZE = 100
 const NOTIFICATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u

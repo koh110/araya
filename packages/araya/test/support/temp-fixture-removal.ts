@@ -13,8 +13,8 @@ import fs from 'node:fs/promises'
 // packages/araya/bin と packages/araya/src の *.ts (test file は除く) だけなので、ここは dist に出ず
 // production code から import されない。
 
-export const FIXTURE_REMOVAL_TIMEOUT_MS = 10_000
-export const FIXTURE_REMOVAL_RETRY_DELAY_MS = 100
+const FIXTURE_REMOVAL_TIMEOUT_MS = 10_000
+const FIXTURE_REMOVAL_RETRY_DELAY_MS = 100
 export const TRANSIENT_REMOVAL_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EAGAIN', 'EPERM'])
 
 /** 削除を試行して transient error で失敗した 1 試行の記録 (1 始まり)。 */
