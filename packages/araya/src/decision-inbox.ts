@@ -3,11 +3,12 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { readLoopState } from './loop/store.ts'
+import { readLoopState, updateLoopState } from './loop/store.ts'
 import {
   MAX_PROPOSAL_CONTEXT_CHOICES,
   MAX_PROPOSAL_CONTEXT_QUESTIONS,
   isLoopProposalExpired,
+  isLoopProposalPending,
   type LoopGoal,
   type LoopProposal,
 } from './loop/model.ts'
@@ -551,8 +552,9 @@ function loopDecisionItems(
 ): DecisionInboxItem[] {
   const proposalItems: DecisionInboxItem[] = []
   for (const proposal of proposals) {
-    if (proposal.status !== 'open') continue
-    const context = isLoopProposalExpired(proposal, nowMs)
+    const isArchived = proposal.status === 'archived'
+    if (proposal.status !== 'open' && !isArchived) continue
+    const context = isArchived || isLoopProposalExpired(proposal, nowMs)
       ? {
           ...proposal.context,
           questions: proposal.context.questions.map((question) => {
@@ -568,9 +570,12 @@ function loopDecisionItems(
           }),
         }
       : proposal.context
-    const activeQuestions = context.questions.flatMap((question, index) => {
-      return question.status === 'active' ? [{ question, questionNumber: index + 1 }] : []
-    })
+    const activeQuestions =
+      proposal.status === 'open'
+        ? context.questions.flatMap((question, index) => {
+            return question.status === 'active' ? [{ question, questionNumber: index + 1 }] : []
+          })
+        : []
     const status = activeQuestions.length > 0 ? 'pending' : 'stale'
     const choices = activeQuestions.flatMap(({ question, questionNumber }) => {
       return question.choices.map((choice) => {
@@ -795,6 +800,9 @@ export async function archiveDecisionInboxItem(
   if (expectedSource === null) {
     throw new Error('期限切れの判断待ちだけをアーカイブできます。')
   }
+  if ((await readPaseoDecisionInboxArchive(dataDir)).some((entry) => entry.item.id === itemId)) {
+    return
+  }
 
   let cursor: string | null = null
   const seenCursors = new Set<string>()
@@ -817,6 +825,26 @@ export async function archiveDecisionInboxItem(
       }
       if (item.status !== 'stale') {
         throw new Error('期限切れの判断待ちだけをアーカイブできます。')
+      }
+      if (item.source === 'loop-proposal') {
+        await updateLoopState(dataDir, (state) => {
+          const proposal = state.proposals.find(
+            (candidate) =>
+              candidate.key === item.sourceKey && candidate.createdAt === item.createdAt,
+          )
+          if (proposal === undefined) {
+            throw new Error('判断元のproposalが更新済み、または存在しません。')
+          }
+          if (proposal.status === 'archived') return
+          if (proposal.status !== 'open') {
+            throw new Error('判断元のproposalが更新済み、または存在しません。')
+          }
+          if (isLoopProposalPending(proposal, nowMs)) {
+            throw new Error('有効な判断質問があるため、アーカイブできません。')
+          }
+          proposal.status = 'archived'
+          proposal.updatedAt = new Date(nowMs).toISOString()
+        })
       }
       await persistPaseoDecisionInboxArchiveEntry(dataDir, {
         item,

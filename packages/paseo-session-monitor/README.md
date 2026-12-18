@@ -21,12 +21,13 @@ Paseo のサイドバーに **Araya** として表示されるプラグイン。
   - 一覧・アーカイブ取得とアーカイブ操作は Araya owner Bridge 経由。Paseo 側は proposal / agent decision の保存先を直接読み書きせず、判断状態の所有者にもならない
   - bridge.sock が未起動・切断・source 不完全の場合は状態を明示し、キャッシュや空配列を「判断なし」とは表示しない
   - 同じ Loop proposal key（同じ decision・同じ goal 集合）の確認は 1 件にまとめて表示する。応答できる提案があればそれを残し、無ければ最新の期限切れを代表にして、集約した過去の提案の件数と最も古い提案の時刻を本文に記す。agent decision は文面が同じでも依頼ごとに表示する。元の source record は変更しない
-  - 期限切れ・未解決の Loop proposal と agent decision は、確認後に通常の判断待ち一覧からアーカイブへ移動できる。元の source record は変更・削除せず、移動時点のsnapshotと日時を `$ARAYA_DATA_DIR/plugin-data/session-monitor/decision-inbox-archive/` に保存する
+  - 期限切れ・未解決の Loop proposal と agent decision は、確認後に通常の判断待ち一覧からアーカイブへ移動できる。Loop proposal は owner state で `archived` にし、再提案で更新・再利用しない。判断記録自体は削除せず、移動時点のsnapshotと日時を `$ARAYA_DATA_DIR/plugin-data/session-monitor/decision-inbox-archive/` に保存する
   - アーカイブは専用一覧から後で確認できる。操作時に owner Bridge が判断元の最新状態を読み直し、source を確認できない場合や期限切れでない項目は拒否する。期限到来の Goal review と通常の判断待ちは対象にしない
 - **データアクセス**
   - agent DB (`~/.araya/agent/agent.sqlite`) は `node:sqlite` を `readOnly: true` で開く。journal 変更・書き込みなし
   - loop 概要は `~/.araya/loop/state.json` を読み取り (この checkout の loop は sqlite を使わない設定)
   - JSON 編集は Bridge owner が管理する Loop state path に対して行う。画面が読む path と Bridge の path が一致しない場合は編集を拒否する
+  - JSON 編集で Loop proposal の全質問を `stale` にすると、保存時に親 proposal も `archived` にする。通常の読み込みでは親 status を再導出せず、明示的な再提案を妨げない
   - JSON 編集では Goal の削除・identity 変更はできない。Goal のライフサイクル操作は専用の退役・削除確認を使う
   - 判断待ちと Loop state JSON の読書きは Araya Bridge 経由
   - セッション履歴と Main conversation の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換。thinking block は表示しない

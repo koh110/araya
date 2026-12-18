@@ -1812,7 +1812,11 @@ function DecisionInboxView({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`期限切れの判断待ち「${item.title}」をアーカイブへ移動`}
-                  accessibilityHint="通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。"
+                  accessibilityHint={
+                    item.source === "loop-proposal"
+                      ? "通常の判断待ち一覧からアーカイブへ移動します。Loop proposal は終了状態になり、元の判断記録は保持されます。"
+                      : "通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。"
+                  }
                   onPress={() => {
                     archiveMutation.reset();
                     setItemToArchive(item);

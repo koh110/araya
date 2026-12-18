@@ -3037,7 +3037,7 @@ test('loop store evidence migration: version 4 の file は observations と del
   }
 })
 
-test('loop store: version 8 の旧 proposal を stale context へ移行し、次の write で version 9 を保存する', async () => {
+test('loop store: version 8 の旧 proposal を stale context へ移行し、次の write で最新 version を保存する', async () => {
   const fixture = await makeLoopFixture()
 
   try {
@@ -3113,6 +3113,31 @@ test('loop store: version 8 に保存済みの proposal context は migration �
     assert.equal(migrated.version, LOOP_STATE_VERSION)
     assert.equal(migrated.proposals[0]?.status, 'open')
     assert.deepEqual(migrated.proposals[0]?.context, proposal.context)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: version 9 は archived status 導入後の version へ読み替える', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const legacyState = { ...defaultState(), version: 9 }
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
+
+    const migrated = await readLoopState(fixture.dataDir)
+    assert.equal(migrated.version, LOOP_STATE_VERSION)
+
+    const persisted = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
+      version: number
+    }
+    assert.equal(persisted.version, 9)
+    await resetSchedule(fixture.dataDir)
+    const afterWrite = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
+      version: number
+    }
+    assert.equal(afterWrite.version, LOOP_STATE_VERSION)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

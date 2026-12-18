@@ -11,7 +11,13 @@ import {
   type LoopProposal,
   type LoopProposalContext,
 } from './loop/model.ts'
-import { readLoopState, upsertProposal, writeLoopState } from './loop/store.ts'
+import {
+  readLoopState,
+  readLoopStateJson,
+  replaceLoopStateJson,
+  upsertProposal,
+  writeLoopState,
+} from './loop/store.ts'
 import {
   archiveDecisionInboxItem,
   listDecisionInbox,
@@ -289,6 +295,40 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
   }
 })
 
+test('loop state JSON: 明示的に全質問を stale にすると proposal も archived になる', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [proposal()],
+    })
+    const snapshot = await readLoopStateJson(f.dataDir)
+    const edited = JSON.parse(snapshot.json) as {
+      proposals: Array<{
+        status: string
+        context: {
+          questions: Array<{
+            status: string
+            statusReason: string | null
+            items: Array<{ status: string }>
+          }>
+        }
+      }>
+    }
+    const question = edited.proposals[0]!.context.questions[0]!
+    question.status = 'stale'
+    question.statusReason = 'ユーザーが stale を明示'
+    for (const item of question.items) item.status = 'stale'
+
+    const saved = await replaceLoopStateJson(f.dataDir, JSON.stringify(edited), snapshot.revision)
+    const savedState = JSON.parse(saved.json) as { proposals: Array<{ status: string }> }
+    assert.equal(savedState.proposals[0]?.status, 'archived')
+    assert.equal((await readLoopState(f.dataDir)).proposals[0]?.status, 'archived')
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
 test('decision inbox: retired / 未到来 goal と resolved proposal は一覧に出さない', async () => {
   const f = await fixture()
   try {
@@ -480,7 +520,7 @@ test('decision inbox: pagination includes every goal with tied timestamps exactl
   }
 })
 
-test('decision inbox: archive moves only expired items and preserves source records', async () => {
+test('decision inbox: archive moves only expired items, closes Loop proposals, and preserves request records', async () => {
   const f = await fixture()
   try {
     await writeLoopState(f.dataDir, {
@@ -557,7 +597,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
       savedLoopState.proposals.find((item: { key: string }) => {
         return item.key === 'expired'
       }).status,
-      'open',
+      'archived',
     )
     assert.equal(
       JSON.parse(
@@ -601,6 +641,38 @@ test('decision inbox: archive moves only expired items and preserves source reco
       ),
       /期限切れ/u,
     )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: archiving an explicitly stale open proposal makes the owner record terminal', async () => {
+  const f = await fixture()
+  try {
+    const context = proposalContextFixture()
+    context.questions[0]!.status = 'stale'
+    context.questions[0]!.statusReason = 'ユーザーが stale を明示'
+    for (const item of context.questions[0]!.items) item.status = 'stale'
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [proposal({ key: 'stale-open', context })],
+    })
+
+    const itemId = 'loop-proposal:stale-open:2026-12-11T00:00:00.000Z'
+    await archiveDecisionInboxItem(
+      f.dataDir,
+      itemId,
+      NOW_MS,
+      path.join(f.root, 'no-legacy-paseo'),
+    )
+
+    const saved = JSON.parse(
+      await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'),
+    ) as { proposals: Array<{ key: string; status: string }> }
+    assert.equal(saved.proposals.find((entry) => entry.key === 'stale-open')?.status, 'archived')
+    assert.equal((await listPaseoDecisionInbox(f.dataDir, { nowMs: NOW_MS })).totalUnresolved, 0)
+    const archive = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS })
+    assert.ok(archive.items.some((entry) => entry.item.id === itemId))
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }
@@ -1073,7 +1145,7 @@ test('decision inbox: アーカイブ済みの提案は集約の件数に数え�
   }
 })
 
-test('decision inbox: アーカイブ済みの stale 提案は、質問の無い再提案で更新されても隠れたままで、有効な質問を持つ再提案は新しい確認として表示される', async () => {
+test('decision inbox: アーカイブ済みの stale 提案は再利用せず、新しい提案を別記録として表示する', async () => {
   const f = await fixture()
   try {
     const key = proposalKeyOf({ goalKeys: ['review-me'], decision: 'investigate' })
@@ -1097,6 +1169,9 @@ test('decision inbox: アーカイブ済みの stale 提案は、質問の無い
       NOW_MS,
       legacyPaseoHome,
     )
+    const archivedProposal = (await readLoopState(f.dataDir)).proposals[0]
+    assert.equal(archivedProposal?.status, 'archived')
+    assert.ok(archivedProposal)
 
     // 実際の producer（upsertProposal）で再提案する。同じ時刻を評価時刻にして一覧を読む
     const repropose = (context: LoopProposalContext, nowMs: number) => {
@@ -1114,20 +1189,25 @@ test('decision inbox: アーカイブ済みの stale 提案は、質問の無い
       return listPaseoDecisionInbox(f.dataDir, { nowMs, legacyPaseoHome })
     }
 
-    // 質問の無い再提案は、アーカイブ済みの提案をそのまま更新する。新しい record を作らないので、隠れたままになる
+    // stale な再提案も archived record を変更せず、新しい record として作る
     const quietMs = NOW_MS + 60_000
     const quiet = await repropose(staleProposalContext(), quietMs)
-    assert.equal(quiet.created, false)
-    assert.equal((await readLoopState(f.dataDir)).proposals.length, 1)
+    assert.equal(quiet.created, true)
+    const afterQuietState = await readLoopState(f.dataDir)
+    assert.equal(afterQuietState.proposals.length, 2)
+    assert.equal(afterQuietState.proposals[0]?.status, 'archived')
+    assert.equal(afterQuietState.proposals[0]?.updatedAt, archivedProposal.updatedAt)
     const afterQuiet = await list(quietMs)
-    assert.equal(afterQuiet.totalUnresolved, 0)
-    assert.deepEqual(afterQuiet.items, [])
+    assert.deepEqual(
+      afterQuiet.items.map((item) => [item.id, item.status]),
+      [[`loop-proposal:${key}:${new Date(quietMs).toISOString()}`, 'stale']],
+    )
 
-    // 有効な質問を持つ再提案は新しい record になり、新しい確認として表示される。アーカイブ済みの提案は数えない
+    // 有効な質問を持つ再提案はさらに別 record となり、新しい確認として表示される。archived record は集約しない
     const answerableMs = NOW_MS + 120_000
     const answerable = await repropose(proposalContextFixture(), answerableMs)
     assert.equal(answerable.created, true)
-    assert.equal((await readLoopState(f.dataDir)).proposals.length, 2)
+    assert.equal((await readLoopState(f.dataDir)).proposals.length, 3)
     const afterAnswerable = await list(answerableMs)
     assert.deepEqual(
       afterAnswerable.items.map((item) => {
@@ -1135,7 +1215,8 @@ test('decision inbox: アーカイブ済みの stale 提案は、質問の無い
       }),
       [[`loop-proposal:${key}:${new Date(answerableMs).toISOString()}`, 'pending']],
     )
-    assert.doesNotMatch(afterAnswerable.items[0]?.context ?? '', /過去の提案/u)
+    assert.match(afterAnswerable.items[0]?.context ?? '', /過去の提案 1 件/u)
+    assert.doesNotMatch(afterAnswerable.items[0]?.context ?? '', /2026-12-12T00:00:00\.000Z/u)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }

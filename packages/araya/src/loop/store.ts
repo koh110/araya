@@ -65,6 +65,7 @@ import {
   isLoopStateShapeV6,
   isLoopStateShapeV7,
   isLoopStateShapeV8,
+  isLoopStateShapeV9,
   isLoopProposalExpired,
   isLoopProposalPending,
   isObservationsShape,
@@ -243,50 +244,55 @@ export async function replaceLoopStateJson(
       Reflect.deleteProperty(state, key)
     }
     Object.assign(state, replacement)
+    synchronizeProposalStatuses(state)
     const savedJson = serializeLoopStateJson(state)
     return { json: savedJson, revision: loopStateJsonRevision(savedJson) }
   })
 }
 
-// 読み上げた state を現行 version 9 へ寄せる（書かない）。次の updateLoopState で v9 で保存される。
+// 読み上げた state を現行 version 10 へ寄せる（書かない）。次の updateLoopState で v10 で保存される。
 // 旧 `hoot/` path からの読みも同じ chain を通る（v7 の `hoot:` prefix key を `loop:` へ正規化する）
 function migrateStateValue(value: unknown, filePath: string): LoopState {
   if (isLoopStateShape(value)) {
     return normalizeExpiredProposalStatuses(value)
   }
 
+  if (isLoopStateShapeV9(value)) {
+    return normalizeExpiredProposalStatuses({ ...value, version: LOOP_STATE_VERSION })
+  }
+
   if (isLoopStateShapeV8(value)) {
     return migrateStateV8(value)
   }
 
-  // version 7 の file は v8・v9 へ寄せる（書かない）。次の updateLoopState で v9 で保存される
+  // version 7 の file は v8・v9・v10 へ寄せる（書かない）。次の updateLoopState で v10 で保存される
   if (isLoopStateShapeV7(value)) {
     return migrateStateV8(migrateStateV7(value))
   }
 
-  // version 6 の file は v7・v8 を経由して v9 へ寄せる（書かない）。
+  // version 6 の file は v7・v8・v9・v10 へ寄せる（書かない）。
   if (isLoopStateShapeV6(value)) {
     return migrateStateV8(migrateStateV7(migrateStateV6(value)))
   }
 
-  // version 5 の file は v6・v7・v8 を経由して v9 へ寄せる（書かない）。
+  // version 5 の file は v6・v7・v8・v9・v10 へ寄せる（書かない）。
   if (isLoopStateShapeV5(value)) {
     return migrateStateV8(migrateStateV7(migrateStateV6(migrateStateV5(value))))
   }
 
-  // version 4 の file は v5・v6・v7・v8 を経由して v9 へ寄せる（書かない）。
+  // version 4 の file は v5・v6・v7・v8・v9・v10 へ寄せる（書かない）。
   if (isLoopStateShapeV4(value)) {
     return migrateStateV8(migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(value)))))
   }
 
-  // version 3 の file は v4・v5・v6・v7・v8 を経由して v9 に寄せる（書かない）。
+  // version 3 の file は v4・v5・v6・v7・v8・v9・v10 に寄せる（書かない）。
   if (isLoopStateShapeV3(value)) {
     return migrateStateV8(
       migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(value))))),
     )
   }
 
-  // version 2 の file は v3・v4・v5・v6・v7・v8 を経由して v9 に寄せる
+  // version 2 の file は v3・v4・v5・v6・v7・v8・v9・v10 に寄せる
   if (isLoopStateShapeV2(value)) {
     return migrateStateV8(
       migrateStateV7(
@@ -295,7 +301,7 @@ function migrateStateValue(value: unknown, filePath: string): LoopState {
     )
   }
 
-  // version 1 は v2・v3・v4・v5・v6・v7・v8 を経由して v9 に寄せる
+  // version 1 は v2・v3・v4・v5・v6・v7・v8・v9・v10 に寄せる
   if (isLoopStateShapeV1(value) && isSettingsShapeV1(value.settings)) {
     return migrateStateV8(
       migrateStateV7(
@@ -309,6 +315,25 @@ function migrateStateValue(value: unknown, filePath: string): LoopState {
   }
 
   throw loopError('loop_state_invalid', `${filePath} が loop state の形ではありません`)
+}
+
+function synchronizeProposalStatuses(state: LoopState): void {
+  // 人間が state JSON の編集で全質問を stale にした場合、親 proposal も open のまま残さない。
+  // 通常の Loop read では再導出せず、upsert が明示的な再提案を作れる余地を保つ。
+  for (const proposal of state.proposals) {
+    const questions = proposal.context.questions
+    if (
+      proposal.status !== 'open' ||
+      questions.length === 0 ||
+      questions.some((question) => question.status === 'active')
+    ) {
+      continue
+    }
+
+    proposal.status = questions.every((question) => question.status === 'resolved')
+      ? 'resolved'
+      : 'archived'
+  }
 }
 
 // version 3 -> 4。conversationRead の settings と run の参照記録が無くても読めるようにする
@@ -451,7 +476,7 @@ function migrateProposalV8(proposal: LoopProposalV8): LoopProposal {
   }
 }
 
-// version 8 -> 9。旧 proposal を stale な判断文脈へ移し、open のまま再提醒しない。
+// version 8 -> 10。旧 proposal を stale な判断文脈へ移し、open のまま再提醒しない。
 function migrateStateV8(state: LoopStateV8): LoopState {
   return {
     ...state,
@@ -1389,12 +1414,12 @@ export async function upsertProposal(
     state.proposals.push(proposal)
 
     while (state.proposals.length > MAX_PROPOSALS_KEPT) {
-      // 人間の回答前の open / expired は inbox から消さない。件数上限を超える場合は resolved のみ古い順に落とす。
-      const resolvedIndex = state.proposals.findIndex((entry) => {
-        return entry.status === 'resolved'
+      // archive snapshot は別に保持されるため、件数上限を超えたら resolved / archived を古い順に整理する。
+      const terminalIndex = state.proposals.findIndex((entry) => {
+        return entry.status === 'resolved' || entry.status === 'archived'
       })
-      if (resolvedIndex < 0) break
-      state.proposals.splice(resolvedIndex, 1)
+      if (terminalIndex < 0) break
+      state.proposals.splice(terminalIndex, 1)
     }
 
     return { proposal, created: true }
