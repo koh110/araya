@@ -799,7 +799,7 @@ export async function archiveDecisionInboxItem(
       ? 'loop'
       : null
   if (expectedSource === null) {
-    throw new Error('期限切れの判断待ちだけをアーカイブできます。')
+    throw new Error('回答できない判断待ちだけをアーカイブできます。')
   }
   if (
     (await readPaseoDecisionInboxArchive(dataDir)).some((entry) => {
@@ -829,7 +829,7 @@ export async function archiveDecisionInboxItem(
         throw new Error('判断元を確認できないため、アーカイブできません。')
       }
       if (item.status !== 'stale') {
-        throw new Error('期限切れの判断待ちだけをアーカイブできます。')
+        throw new Error('回答できない判断待ちだけをアーカイブできます。')
       }
       if (item.source === 'loop-proposal') {
         await updateLoopState(dataDir, (state) => {
