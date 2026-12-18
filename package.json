@@ -35,6 +35,7 @@
     "packages/paseo-session-monitor/shared",
     "scripts/configure-pi-package.mjs",
     "scripts/migrate-loop-state-v10.mjs",
+    "scripts/migrate-archived-loop-proposals.mjs",
     "packages/pi-durable-paseo-provider/paseo-plugin.json",
     "packages/pi-durable-paseo-provider/README.md",
     "packages/pi-durable-paseo-provider/index.server.ts",

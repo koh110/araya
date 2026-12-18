@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -82,6 +83,9 @@ const MINUTE_MS = 60_000
 const execFileAsync = promisify(execFile)
 const LOOP_STATE_MIGRATION_SCRIPT = fileURLToPath(
   new URL('../../../../scripts/migrate-loop-state-v10.mjs', import.meta.url),
+)
+const ARCHIVED_PROPOSAL_MIGRATION_SCRIPT = fileURLToPath(
+  new URL('../../../../scripts/migrate-archived-loop-proposals.mjs', import.meta.url),
 )
 
 async function makeLoopFixture() {
@@ -2505,6 +2509,99 @@ test('loop store: deploy migration が直前の state を現行形式へ変換�
       await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'),
     )
     assert.equal(afterWrite.version, LOOP_STATE_VERSION)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: deploy migration は既存archiveと一致するopen proposalを終端化し、その後upsertも既存記録を変更しない', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const createdAt = '2026-11-19T08:00:00.000Z'
+    const archivedAt = '2026-11-19T09:00:00.000Z'
+    const nowMs = Date.parse('2026-11-19T10:00:00.000Z')
+    const key = 'archived-proposal-key'
+    const archivedProposal = proposalFixture(key, {
+      createdAt,
+      updatedAt: createdAt,
+      expiresAt: isoUtc(nowMs + 72 * HOUR_MS),
+      context: staleProposalContextFixture(),
+    })
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      proposals: [archivedProposal],
+    })
+
+    const itemId = `loop-proposal:${key}:${createdAt}`
+    const archiveDirectory = path.join(
+      fixture.dataDir,
+      'plugin-data',
+      'session-monitor',
+      'decision-inbox-archive',
+    )
+    const fileName = `${createHash('sha256').update(itemId, 'utf8').digest('hex')}.json`
+    await fs.mkdir(archiveDirectory, { recursive: true })
+    await fs.writeFile(
+      path.join(archiveDirectory, fileName),
+      JSON.stringify({
+        version: 1,
+        archivedAt,
+        item: {
+          id: itemId,
+          source: 'loop-proposal',
+          sourceKey: key,
+          owner: null,
+          status: 'stale',
+          title: 'Loop proposal: request_human',
+          question: '以前の判断項目',
+          context: '',
+          choices: [],
+          createdAt,
+          updatedAt: createdAt,
+          dueAt: archivedProposal.expiresAt,
+          goalKeys: archivedProposal.goalKeys,
+          evidenceOccurrenceKeys: archivedProposal.evidenceOccurrenceKeys,
+        },
+      }),
+    )
+
+    await execFileAsync(process.execPath, [ARCHIVED_PROPOSAL_MIGRATION_SCRIPT, fixture.dataDir], {
+      timeout: 60_000,
+    })
+
+    const migrated = await readLoopState(fixture.dataDir)
+    const terminalProposal = migrated.proposals[0]
+    assert.equal(terminalProposal?.status, 'archived')
+    assert.equal(terminalProposal?.updatedAt, archivedProposal.updatedAt)
+    assert.equal(terminalProposal?.reason, archivedProposal.reason)
+
+    await upsertProposalWithContext(fixture.dataDir, {
+      key,
+      decision: 'request_human',
+      goalKeys: archivedProposal.goalKeys,
+      reason: '新しい観測による提案',
+      occurrenceKey: 'loop:after-archive',
+      nowMs,
+      context: staleProposalContextFixture(),
+    })
+    const afterUpsert = await readLoopState(fixture.dataDir)
+    assert.deepEqual(
+      afterUpsert.proposals.map((proposal) => {
+        return [proposal.status, proposal.reason, proposal.createdAt]
+      }),
+      [
+        ['archived', archivedProposal.reason, createdAt],
+        ['open', '新しい観測による提案', isoUtc(nowMs)],
+      ],
+    )
+
+    const beforeRetry = await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')
+    await execFileAsync(process.execPath, [ARCHIVED_PROPOSAL_MIGRATION_SCRIPT, fixture.dataDir], {
+      timeout: 60_000,
+    })
+    const afterRetry = await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')
+    assert.equal(afterRetry, beforeRetry)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
