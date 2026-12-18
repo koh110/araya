@@ -522,18 +522,22 @@ function foldSupersededProposalItems(
   const folded: DecisionInboxItem[] = []
   for (const group of groups.values()) {
     group.sort(compareDecisionInboxPosition)
-    const pending = group.filter((item) => item.status === 'pending')
+    const pending = group.filter((item) => {
+      return item.status === 'pending'
+    })
     // pending 以外は応答できない提案として畳む。status が増えても、項目が一覧から黙って消えないようにする
-    const stale = group.filter((item) => item.status !== 'pending')
+    const stale = group.filter((item) => {
+      return item.status !== 'pending'
+    })
     // pending があればそれを残し、無ければ最新の stale を代表にする
     const kept = pending.length > 0 ? pending : stale.slice(-1)
-    const superseded = (pending.length > 0 ? stale : stale.slice(0, -1)).filter(
-      (item) => archivedItemIds?.has(item.id) !== true,
-    )
+    const superseded = (pending.length > 0 ? stale : stale.slice(0, -1)).filter((item) => {
+      return archivedItemIds?.has(item.id) !== true
+    })
     folded.push(
-      ...kept.map((item, index) =>
-        index === kept.length - 1 ? withSupersededNote(item, superseded) : item,
-      ),
+      ...kept.map((item, index) => {
+        return index === kept.length - 1 ? withSupersededNote(item, superseded) : item
+      }),
     )
   }
   return folded

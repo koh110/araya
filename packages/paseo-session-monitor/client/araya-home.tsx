@@ -1,13 +1,7 @@
 import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@getpaseo/plugin/client/ui";
-import {
-  useInfiniteQuery,
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InfiniteData } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { useEffect, useRef, useState } from "react";
@@ -59,6 +53,11 @@ const LOOP_POLL_MS = 30_000;
 const MAIN_HISTORY_POLL_MS = 3_000;
 // watch subscription が live でない間の fallback polling 間隔。切断中の entry 取りこぼしを防ぐ。
 const MAIN_WATCH_FALLBACK_POLL_MS = 30_000;
+
+function initialDecisionInboxCursor(): string | null {
+  return null;
+}
+
 let mainChatRequestCounter = 0;
 
 type MainHistoryPageParam = {
@@ -131,13 +130,7 @@ function formatClock(ms: number | null): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-function StateBadge({
-  theme,
-  state,
-}: {
-  theme: PluginScreenProps["theme"];
-  state: SessionSummary["state"];
-}) {
+function StateBadge({ theme, state }: { theme: PluginScreenProps["theme"]; state: SessionSummary["state"] }) {
   return (
     <View
       style={{
@@ -148,9 +141,7 @@ function StateBadge({
         alignSelf: "flex-start",
       }}
     >
-      <Text style={{ color: theme.colors.surface0, fontSize: 11, fontWeight: "700" }}>
-        {STATE_LABEL[state]}
-      </Text>
+      <Text style={{ color: theme.colors.surface0, fontSize: 11, fontWeight: "700" }}>{STATE_LABEL[state]}</Text>
     </View>
   );
 }
@@ -184,10 +175,7 @@ function SessionRow({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Text
-          style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }}
-          numberOfLines={1}
-        >
+        <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
           {session.role === "main" ? "Main" : (session.name ?? `child #${session.conversationId}`)}
         </Text>
         <StateBadge theme={theme} state={session.state} />
@@ -225,7 +213,9 @@ function ViewTabs({
             accessibilityRole="button"
             accessibilityLabel={`${tab.label}ビュー`}
             accessibilityState={{ selected }}
-            onPress={() => onSelect(tab.id)}
+            onPress={() => {
+              return onSelect(tab.id);
+            }}
             style={{
               flex: 1,
               alignItems: "center",
@@ -324,7 +314,9 @@ function QuietEntryRow({
       accessibilityLabel={expanded ? `${heading} ${fullText ?? entry.summary}` : heading}
       accessibilityHint={expanded ? "内容を閉じる" : "内容を開く"}
       accessibilityState={{ expanded }}
-      onPress={() => void toggleExpanded()}
+      onPress={() => {
+        return void toggleExpanded();
+      }}
       style={{ paddingVertical: 6, gap: 2 }}
     >
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
@@ -332,9 +324,7 @@ function QuietEntryRow({
       </Text>
       {expanded ? (
         isLoading ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            全文を読み込み中…
-          </Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>全文を読み込み中…</Text>
         ) : fullText !== null ? (
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{fullText}</Text>
         ) : (
@@ -344,9 +334,7 @@ function QuietEntryRow({
                 全文を取得できませんでした。要約を表示します。
               </Text>
             ) : null}
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              {entry.summary}
-            </Text>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{entry.summary}</Text>
           </View>
         )
       ) : null}
@@ -410,11 +398,11 @@ function ExpandableText({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={fullText ?? text}
-      accessibilityHint={
-        loadFailed ? "全文の取得を再試行する" : expanded ? "全文を閉じる" : "全文を開く"
-      }
+      accessibilityHint={loadFailed ? "全文の取得を再試行する" : expanded ? "全文を閉じる" : "全文を開く"}
       accessibilityState={{ expanded }}
-      onPress={() => void toggleExpanded()}
+      onPress={() => {
+        return void toggleExpanded();
+      }}
     >
       <Text
         style={{ color: color ?? theme.colors.foregroundMuted, fontSize: 12 }}
@@ -448,9 +436,7 @@ function MetadataRow({
 }) {
   return (
     <View style={{ gap: 3 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>
-        {label}
-      </Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>{label}</Text>
       <Text selectable style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 18 }}>
         {value === null || value === "" ? "—" : value}
       </Text>
@@ -469,9 +455,7 @@ function MetadataList({
 }) {
   return (
     <View style={{ gap: 3 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>
-        {label}
-      </Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>{label}</Text>
       {values.length === 0 ? (
         <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>—</Text>
       ) : (
@@ -559,113 +543,109 @@ function GoalEditor({
       <Controller
         control={control}
         name="objective"
-        render={({ field, fieldState }) => (
-          <View style={{ gap: 5 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
-              objective
-            </Text>
-            <PaseoTextInput
-              accessibilityLabel="objective"
-              editable={!busy}
-              multiline
-              numberOfLines={6}
-              defaultValue={field.value}
-              onBlur={field.onBlur}
-              onChangeText={field.onChange}
-              style={{ ...inputStyle, minHeight: 132, textAlignVertical: "top" }}
-            />
-            {fieldState.error ? (
-              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-                {fieldState.error.message}
-              </Text>
-            ) : null}
-          </View>
-        )}
+        render={({ field, fieldState }) => {
+          return (
+            <View style={{ gap: 5 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>objective</Text>
+              <PaseoTextInput
+                accessibilityLabel="objective"
+                editable={!busy}
+                multiline
+                numberOfLines={6}
+                defaultValue={field.value}
+                onBlur={field.onBlur}
+                onChangeText={field.onChange}
+                style={{ ...inputStyle, minHeight: 132, textAlignVertical: "top" }}
+              />
+              {fieldState.error ? (
+                <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{fieldState.error.message}</Text>
+              ) : null}
+            </View>
+          );
+        }}
       />
       <Controller
         control={control}
         name="scope"
-        render={({ field, fieldState }) => (
-          <View style={{ gap: 5 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
-              scope（文字列のJSON配列）
-            </Text>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              値にカンマや改行が含まれる場合も、そのまま保持できます。
-            </Text>
-            <PaseoTextInput
-              accessibilityLabel="scope（文字列のJSON配列）"
-              editable={!busy}
-              multiline
-              numberOfLines={5}
-              defaultValue={field.value}
-              onBlur={field.onBlur}
-              onChangeText={field.onChange}
-              style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
-            />
-            {fieldState.error ? (
-              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-                {fieldState.error.message}
+        render={({ field, fieldState }) => {
+          return (
+            <View style={{ gap: 5 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+                scope（文字列のJSON配列）
               </Text>
-            ) : null}
-          </View>
-        )}
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                値にカンマや改行が含まれる場合も、そのまま保持できます。
+              </Text>
+              <PaseoTextInput
+                accessibilityLabel="scope（文字列のJSON配列）"
+                editable={!busy}
+                multiline
+                numberOfLines={5}
+                defaultValue={field.value}
+                onBlur={field.onBlur}
+                onChangeText={field.onChange}
+                style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
+              />
+              {fieldState.error ? (
+                <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{fieldState.error.message}</Text>
+              ) : null}
+            </View>
+          );
+        }}
       />
       <Controller
         control={control}
         name="constraints"
-        render={({ field, fieldState }) => (
-          <View style={{ gap: 5 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
-              constraints（文字列のJSON配列）
-            </Text>
-            <PaseoTextInput
-              accessibilityLabel="constraints（文字列のJSON配列）"
-              editable={!busy}
-              multiline
-              numberOfLines={5}
-              defaultValue={field.value}
-              onBlur={field.onBlur}
-              onChangeText={field.onChange}
-              style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
-            />
-            {fieldState.error ? (
-              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-                {fieldState.error.message}
+        render={({ field, fieldState }) => {
+          return (
+            <View style={{ gap: 5 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+                constraints（文字列のJSON配列）
               </Text>
-            ) : null}
-          </View>
-        )}
+              <PaseoTextInput
+                accessibilityLabel="constraints（文字列のJSON配列）"
+                editable={!busy}
+                multiline
+                numberOfLines={5}
+                defaultValue={field.value}
+                onBlur={field.onBlur}
+                onChangeText={field.onChange}
+                style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
+              />
+              {fieldState.error ? (
+                <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{fieldState.error.message}</Text>
+              ) : null}
+            </View>
+          );
+        }}
       />
       <Controller
         control={control}
         name="reviewAt"
-        render={({ field, fieldState }) => (
-          <View style={{ gap: 5 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
-              レビュー期限（YYYY-MM-DD / ISO datetime、空欄で無期限）
-            </Text>
-            <PaseoTextInput
-              accessibilityLabel="レビュー期限"
-              editable={!busy}
-              placeholder="YYYY-MM-DD または ISO datetime"
-              placeholderTextColor={theme.colors.foregroundMuted}
-              defaultValue={field.value}
-              onBlur={field.onBlur}
-              onChangeText={field.onChange}
-              style={inputStyle}
-            />
-            {fieldState.error ? (
-              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-                {fieldState.error.message}
+        render={({ field, fieldState }) => {
+          return (
+            <View style={{ gap: 5 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+                レビュー期限（YYYY-MM-DD / ISO datetime、空欄で無期限）
               </Text>
-            ) : null}
-          </View>
-        )}
+              <PaseoTextInput
+                accessibilityLabel="レビュー期限"
+                editable={!busy}
+                placeholder="YYYY-MM-DD または ISO datetime"
+                placeholderTextColor={theme.colors.foregroundMuted}
+                defaultValue={field.value}
+                onBlur={field.onBlur}
+                onChangeText={field.onChange}
+                style={inputStyle}
+              />
+              {fieldState.error ? (
+                <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{fieldState.error.message}</Text>
+              ) : null}
+            </View>
+          );
+        }}
       />
-      {error !== null ? (
-        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>
-      ) : null}
+      {error !== null ? <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text> : null}
       <View style={{ flexDirection: "row", gap: 8 }}>
         <Pressable
           accessibilityRole="button"
@@ -681,9 +661,7 @@ function GoalEditor({
             borderRadius: 7,
           }}
         >
-          <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>
-            {busy ? "保存中…" : "保存"}
-          </Text>
+          <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>{busy ? "保存中…" : "保存"}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -735,15 +713,11 @@ function GoalDeletionConfirmation({
           ここでは削除されず、Goalを退役状態にします。完全削除する場合は、退役後に一覧から改めて削除を確認してください。
         </Text>
       )}
-      {error === null ? null : (
-        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>
-      )}
+      {error === null ? null : <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>}
       <View style={{ flexDirection: "row", gap: 8 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={
-            isRetired ? `Goal ${preview.goal.key} を完全削除` : `Goal ${preview.goal.key} を退役`
-          }
+          accessibilityLabel={isRetired ? `Goal ${preview.goal.key} を完全削除` : `Goal ${preview.goal.key} を退役`}
           disabled={busy}
           onPress={onConfirm}
           style={{
@@ -821,22 +795,22 @@ function LoopStateJsonEditor({
       <Controller
         control={control}
         name="json"
-        render={({ field }) => (
-          <PaseoTextInput
-            accessibilityLabel="Loop state.json"
-            editable={!busy}
-            multiline
-            numberOfLines={20}
-            defaultValue={field.value}
-            onBlur={field.onBlur}
-            onChangeText={field.onChange}
-            style={inputStyle}
-          />
-        )}
+        render={({ field }) => {
+          return (
+            <PaseoTextInput
+              accessibilityLabel="Loop state.json"
+              editable={!busy}
+              multiline
+              numberOfLines={20}
+              defaultValue={field.value}
+              onBlur={field.onBlur}
+              onChangeText={field.onChange}
+              style={inputStyle}
+            />
+          );
+        }}
       />
-      {error === null ? null : (
-        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>
-      )}
+      {error === null ? null : <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>}
       <View style={{ flexDirection: "row", gap: 8 }}>
         <Pressable
           accessibilityRole="button"
@@ -898,13 +872,13 @@ function LoopView({
   const toast = useToast();
   const [selectedDetail, setSelectedDetail] = useState<LoopDetail | null>(null);
   const [editingGoal, setEditingGoal] = useState(false);
-  const [goalDeletionPreview, setGoalDeletionPreview] = useState<LoopGoalDeletionPreview | null>(
-    null,
-  );
+  const [goalDeletionPreview, setGoalDeletionPreview] = useState<LoopGoalDeletionPreview | null>(null);
   const [goalDeletionError, setGoalDeletionError] = useState<string | null>(null);
   const loopStateJsonQuery = useQuery({
     queryKey: ["session-monitor", "loop-state-json"],
-    queryFn: () => fetchLoopStateJson({}),
+    queryFn: () => {
+      return fetchLoopStateJson({});
+    },
     enabled: selectedDetail?.kind === "state-json",
   });
   const saveLoopStateJsonMutation = useMutation({
@@ -941,9 +915,7 @@ function LoopView({
     },
     onError: async (error) => {
       setGoalDeletionPreview(null);
-      setGoalDeletionError(
-        error instanceof Error ? error.message : "Goalの削除確認を開けませんでした。",
-      );
+      setGoalDeletionError(error instanceof Error ? error.message : "Goalの削除確認を開けませんでした。");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
         queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] }),
@@ -952,9 +924,7 @@ function LoopView({
   });
   const handleGoalDeletionMutationError = async (error: unknown) => {
     setGoalDeletionPreview(null);
-    setGoalDeletionError(
-      error instanceof Error ? error.message : "Goalの状態を確認できませんでした。",
-    );
+    setGoalDeletionError(error instanceof Error ? error.message : "Goalの状態を確認できませんでした。");
     await invalidateGoalDeletionQueries();
   };
   const goalDeletionRetireMutation = useMutation({
@@ -988,9 +958,7 @@ function LoopView({
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 12 }}>
       <View style={{ gap: 4 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>
-          Loop
-        </Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>Loop</Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           Araya の自動運用状態。Goal・proposal・inject request の詳細とメタデータを確認できます。
         </Text>
@@ -1005,11 +973,7 @@ function LoopView({
             fontSize: 12,
           }}
         >
-          {isError
-            ? "Loop の状態を読み込めませんでした。"
-            : isLoading
-              ? "読み込み中…"
-              : "状態を取得できません。"}
+          {isError ? "Loop の状態を読み込めませんでした。" : isLoading ? "読み込み中…" : "状態を取得できません。"}
         </Text>
       ) : !overview.available ? (
         <View
@@ -1039,15 +1003,11 @@ function LoopView({
             }}
           >
             <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>稼働状況</Text>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              {loopStatus(overview)}
-            </Text>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{loopStatus(overview)}</Text>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               run {overview.recentRuns.count}回 · 最終{" "}
               {formatEpoch(
-                overview.recentRuns.lastRunAt === null
-                  ? null
-                  : Date.parse(overview.recentRuns.lastRunAt),
+                overview.recentRuns.lastRunAt === null ? null : Date.parse(overview.recentRuns.lastRunAt),
                 now,
               )}
             </Text>
@@ -1095,9 +1055,7 @@ function LoopView({
               </Pressable>
             </View>
             {overview.goals.length === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                goal はありません。
-              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>goal はありません。</Text>
             ) : null}
             {overview.goals.map((goal) => {
               return (
@@ -1121,10 +1079,7 @@ function LoopView({
                       }}
                       style={{ flex: 1 }}
                     >
-                      <Text
-                        style={{ color: theme.colors.foreground, fontSize: 12 }}
-                        numberOfLines={1}
-                      >
+                      <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
                         [{goal.status}] {goal.key}
                       </Text>
                     </Pressable>
@@ -1169,10 +1124,7 @@ function LoopView({
                             goalDeletionPrepareMutation.mutate({ key: goal.key });
                           }}
                           style={{
-                            borderColor:
-                              goal.status === "retired"
-                                ? theme.colors.statusDanger
-                                : theme.colors.border,
+                            borderColor: goal.status === "retired" ? theme.colors.statusDanger : theme.colors.border,
                             borderWidth: 1,
                             borderRadius: 7,
                             opacity: goalDeletionBusy ? 0.55 : 1,
@@ -1183,17 +1135,11 @@ function LoopView({
                           <Text
                             style={{
                               color:
-                                goal.status === "retired"
-                                  ? theme.colors.statusDanger
-                                  : theme.colors.foregroundMuted,
+                                goal.status === "retired" ? theme.colors.statusDanger : theme.colors.foregroundMuted,
                               fontSize: 12,
                             }}
                           >
-                            {goalDeletionBusy
-                              ? "確認中…"
-                              : goal.status === "retired"
-                                ? "削除"
-                                : "退役"}
+                            {goalDeletionBusy ? "確認中…" : goal.status === "retired" ? "削除" : "退役"}
                           </Text>
                         </Pressable>
                       </>
@@ -1204,9 +1150,7 @@ function LoopView({
               );
             })}
             {goalDeletionError === null ? null : (
-              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
-                {goalDeletionError}
-              </Text>
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{goalDeletionError}</Text>
             )}
           </View>
 
@@ -1224,9 +1168,7 @@ function LoopView({
               承認待ち proposal ({overview.pendingProposals.length})
             </Text>
             {overview.pendingProposals.length === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                承認待ちはありません。
-              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>承認待ちはありません。</Text>
             ) : null}
             {overview.pendingProposals.map((proposal) => {
               return (
@@ -1248,16 +1190,11 @@ function LoopView({
                       setSelectedDetail({ kind: "proposal", item: proposal });
                     }}
                   >
-                    <Text
-                      style={{ color: theme.colors.statusWarning, fontSize: 12 }}
-                      numberOfLines={2}
-                    >
+                    <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }} numberOfLines={2}>
                       {proposal.decision || proposal.key}
                     </Text>
                   </Pressable>
-                  {proposal.reason ? (
-                    <ExpandableText theme={theme} text={proposal.reason} lines={4} />
-                  ) : null}
+                  {proposal.reason ? <ExpandableText theme={theme} text={proposal.reason} lines={4} /> : null}
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                     {proposal.goalKeys.length} goal · 期限 {proposal.expiresAt ?? "不明"}
                   </Text>
@@ -1280,9 +1217,7 @@ function LoopView({
               Inject 要求 ({overview.injectRequests.length})
             </Text>
             {overview.injectRequests.length === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                Inject 要求はありません。
-              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Inject 要求はありません。</Text>
             ) : null}
             {overview.injectRequests.map((request) => {
               return (
@@ -1304,18 +1239,11 @@ function LoopView({
                       setSelectedDetail({ kind: "inject", item: request });
                     }}
                   >
-                    <Text
-                      style={{ color: theme.colors.foreground, fontSize: 12 }}
-                      numberOfLines={1}
-                    >
+                    <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
                       [{request.status}]{" "}
-                      {request.patrolGoalKey
-                        ? `goal 巡査 (${request.patrolGoalKey})`
-                        : request.decision || request.key}
+                      {request.patrolGoalKey ? `goal 巡査 (${request.patrolGoalKey})` : request.decision || request.key}
                     </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                      {request.key}
-                    </Text>
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{request.key}</Text>
                   </Pressable>
                   {request.proposalReason ? (
                     <ExpandableText theme={theme} text={request.proposalReason} lines={3} />
@@ -1324,10 +1252,7 @@ function LoopView({
                     {injectDeliveryLabel(request)}
                   </Text>
                   {request.status === "failed" && request.lastError ? (
-                    <Text
-                      style={{ color: theme.colors.statusWarning, fontSize: 11 }}
-                      numberOfLines={2}
-                    >
+                    <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }} numberOfLines={2}>
                       最終エラー: {request.lastError}
                     </Text>
                   ) : null}
@@ -1338,10 +1263,7 @@ function LoopView({
 
           {overview.warnings.map((warning, index) => {
             return (
-              <Text
-                key={`${index}-${warning}`}
-                style={{ color: theme.colors.statusWarning, fontSize: 12 }}
-              >
+              <Text key={`${index}-${warning}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
                 {warning}
               </Text>
             );
@@ -1369,11 +1291,7 @@ function LoopView({
         open={selectedDetail !== null || goalDeletionPreview !== null}
         onOpenChange={(open) => {
           if (!open) {
-            if (
-              updateGoalMutation.isPending ||
-              saveLoopStateJsonMutation.isPending ||
-              goalDeletionBusy
-            ) {
+            if (updateGoalMutation.isPending || saveLoopStateJsonMutation.isPending || goalDeletionBusy) {
               return;
             }
             setSelectedDetail(null);
@@ -1418,9 +1336,7 @@ function LoopView({
             loopStateJsonQuery.data === undefined ? (
               <Text
                 style={{
-                  color: loopStateJsonQuery.isError
-                    ? theme.colors.statusDanger
-                    : theme.colors.foregroundMuted,
+                  color: loopStateJsonQuery.isError ? theme.colors.statusDanger : theme.colors.foregroundMuted,
                   fontSize: 12,
                 }}
               >
@@ -1443,10 +1359,12 @@ function LoopView({
                       ? "Loop state.json を保存できませんでした。"
                       : null
                 }
-                onCancel={() => setSelectedDetail(null)}
-                onSave={(json, expectedRevision) =>
-                  saveLoopStateJsonMutation.mutate({ json, expectedRevision })
-                }
+                onCancel={() => {
+                  return setSelectedDetail(null);
+                }}
+                onSave={(json, expectedRevision) => {
+                  return saveLoopStateJsonMutation.mutate({ json, expectedRevision });
+                }}
               />
             )
           ) : selectedDetail.kind === "goal" ? (
@@ -1467,35 +1385,21 @@ function LoopView({
                   setEditingGoal(false);
                   updateGoalMutation.reset();
                 }}
-                onSave={(input) => updateGoalMutation.mutate(input)}
+                onSave={(input) => {
+                  return updateGoalMutation.mutate(input);
+                }}
               />
             ) : (
               <View style={{ gap: 12 }}>
                 <MetadataRow theme={theme} label="key" value={selectedDetail.item.key} />
                 <MetadataRow theme={theme} label="status" value={selectedDetail.item.status} />
-                <MetadataRow
-                  theme={theme}
-                  label="objective"
-                  value={selectedDetail.item.objective}
-                />
+                <MetadataRow theme={theme} label="objective" value={selectedDetail.item.objective} />
                 <MetadataList theme={theme} label="scope" values={selectedDetail.item.scope} />
-                <MetadataList
-                  theme={theme}
-                  label="constraints"
-                  values={selectedDetail.item.constraints}
-                />
+                <MetadataList theme={theme} label="constraints" values={selectedDetail.item.constraints} />
                 <MetadataRow theme={theme} label="作成日時" value={selectedDetail.item.createdAt} />
                 <MetadataRow theme={theme} label="更新日時" value={selectedDetail.item.updatedAt} />
-                <MetadataRow
-                  theme={theme}
-                  label="レビュー期限"
-                  value={selectedDetail.item.reviewAt}
-                />
-                <MetadataRow
-                  theme={theme}
-                  label="最終patrol日時"
-                  value={selectedDetail.item.lastPatrolAt}
-                />
+                <MetadataRow theme={theme} label="レビュー期限" value={selectedDetail.item.reviewAt} />
+                <MetadataRow theme={theme} label="最終patrol日時" value={selectedDetail.item.lastPatrolAt} />
                 {overview?.goalEditingEnabled ? (
                   <Pressable
                     accessibilityRole="button"
@@ -1512,14 +1416,11 @@ function LoopView({
                       borderRadius: 7,
                     }}
                   >
-                    <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>
-                      編集
-                    </Text>
+                    <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>編集</Text>
                   </Pressable>
                 ) : (
                   <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                    明示的な Loop state / Bridge path
-                    が設定されているため、この画面からのGoal編集は無効です。
+                    明示的な Loop state / Bridge path が設定されているため、この画面からのGoal編集は無効です。
                   </Text>
                 )}
               </View>
@@ -1529,67 +1430,31 @@ function LoopView({
               <MetadataRow theme={theme} label="key" value={selectedDetail.item.key} />
               <MetadataRow theme={theme} label="status" value={selectedDetail.item.status} />
               <MetadataRow theme={theme} label="decision" value={selectedDetail.item.decision} />
-              <MetadataRow
-                theme={theme}
-                label="proposal reason（全文）"
-                value={selectedDetail.item.reason}
-              />
+              <MetadataRow theme={theme} label="proposal reason（全文）" value={selectedDetail.item.reason} />
               <MetadataList theme={theme} label="goal keys" values={selectedDetail.item.goalKeys} />
               {selectedDetail.item.goals.map((goal) => {
                 const goalLabel = `Goal ${goal.key}`;
                 return (
                   <View key={goal.key} style={{ gap: 8 }}>
                     <MetadataRow theme={theme} label={`${goalLabel} status`} value={goal.status} />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} objective（全文）`}
-                      value={goal.objective}
-                    />
+                    <MetadataRow theme={theme} label={`${goalLabel} objective（全文）`} value={goal.objective} />
                     <MetadataList theme={theme} label={`${goalLabel} scope`} values={goal.scope} />
-                    <MetadataList
-                      theme={theme}
-                      label={`${goalLabel} constraints`}
-                      values={goal.constraints}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} createdAt`}
-                      value={goal.createdAt}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} updatedAt`}
-                      value={goal.updatedAt}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} reviewAt`}
-                      value={goal.reviewAt}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} lastPatrolAt`}
-                      value={goal.lastPatrolAt}
-                    />
+                    <MetadataList theme={theme} label={`${goalLabel} constraints`} values={goal.constraints} />
+                    <MetadataRow theme={theme} label={`${goalLabel} createdAt`} value={goal.createdAt} />
+                    <MetadataRow theme={theme} label={`${goalLabel} updatedAt`} value={goal.updatedAt} />
+                    <MetadataRow theme={theme} label={`${goalLabel} reviewAt`} value={goal.reviewAt} />
+                    <MetadataRow theme={theme} label={`${goalLabel} lastPatrolAt`} value={goal.lastPatrolAt} />
                   </View>
                 );
               })}
               <MetadataRow theme={theme} label="作成日時" value={selectedDetail.item.createdAt} />
               <MetadataRow theme={theme} label="更新日時" value={selectedDetail.item.updatedAt} />
               <MetadataRow theme={theme} label="有効期限" value={selectedDetail.item.expiresAt} />
-              <MetadataRow
-                theme={theme}
-                label="最終提醒日時"
-                value={selectedDetail.item.lastReminderAt}
-              />
+              <MetadataRow theme={theme} label="最終提醒日時" value={selectedDetail.item.lastReminderAt} />
               <MetadataRow
                 theme={theme}
                 label="提醒回数"
-                value={
-                  selectedDetail.item.reminders === null
-                    ? null
-                    : String(selectedDetail.item.reminders)
-                }
+                value={selectedDetail.item.reminders === null ? null : String(selectedDetail.item.reminders)}
               />
               <MetadataList
                 theme={theme}
@@ -1602,11 +1467,7 @@ function LoopView({
               <MetadataRow theme={theme} label="key" value={selectedDetail.item.key} />
               <MetadataRow theme={theme} label="status" value={selectedDetail.item.status} />
               <MetadataRow theme={theme} label="decision" value={selectedDetail.item.decision} />
-              <MetadataRow
-                theme={theme}
-                label="proposal key"
-                value={selectedDetail.item.proposalKey}
-              />
+              <MetadataRow theme={theme} label="proposal key" value={selectedDetail.item.proposalKey} />
               <MetadataRow
                 theme={theme}
                 label="Inject request の proposal reason（全文）"
@@ -1617,84 +1478,35 @@ function LoopView({
                 label="proposal evidence occurrence keys"
                 values={selectedDetail.item.proposalEvidenceOccurrenceKeys}
               />
-              <MetadataRow
-                theme={theme}
-                label="patrol goal key"
-                value={selectedDetail.item.patrolGoalKey}
-              />
+              <MetadataRow theme={theme} label="patrol goal key" value={selectedDetail.item.patrolGoalKey} />
               <MetadataList theme={theme} label="goal keys" values={selectedDetail.item.goalKeys} />
               {selectedDetail.item.goals.map((goal) => {
-                const goalLabel =
-                  goal.key === selectedDetail.item.patrolGoalKey ? "巡査対象" : `Goal ${goal.key}`;
+                const goalLabel = goal.key === selectedDetail.item.patrolGoalKey ? "巡査対象" : `Goal ${goal.key}`;
                 return (
                   <View key={goal.key} style={{ gap: 8 }}>
                     <MetadataRow theme={theme} label={`${goalLabel} status`} value={goal.status} />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} objective（全文）`}
-                      value={goal.objective}
-                    />
+                    <MetadataRow theme={theme} label={`${goalLabel} objective（全文）`} value={goal.objective} />
                     <MetadataList theme={theme} label={`${goalLabel} scope`} values={goal.scope} />
-                    <MetadataList
-                      theme={theme}
-                      label={`${goalLabel} constraints`}
-                      values={goal.constraints}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} createdAt`}
-                      value={goal.createdAt}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} updatedAt`}
-                      value={goal.updatedAt}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} reviewAt`}
-                      value={goal.reviewAt}
-                    />
-                    <MetadataRow
-                      theme={theme}
-                      label={`${goalLabel} lastPatrolAt`}
-                      value={goal.lastPatrolAt}
-                    />
+                    <MetadataList theme={theme} label={`${goalLabel} constraints`} values={goal.constraints} />
+                    <MetadataRow theme={theme} label={`${goalLabel} createdAt`} value={goal.createdAt} />
+                    <MetadataRow theme={theme} label={`${goalLabel} updatedAt`} value={goal.updatedAt} />
+                    <MetadataRow theme={theme} label={`${goalLabel} reviewAt`} value={goal.reviewAt} />
+                    <MetadataRow theme={theme} label={`${goalLabel} lastPatrolAt`} value={goal.lastPatrolAt} />
                   </View>
                 );
               })}
-              <MetadataRow
-                theme={theme}
-                label="authorization"
-                value={selectedDetail.item.authorizedBy}
-              />
-              <MetadataRow
-                theme={theme}
-                label="承認日時"
-                value={selectedDetail.item.authorizedAt}
-              />
+              <MetadataRow theme={theme} label="authorization" value={selectedDetail.item.authorizedBy} />
+              <MetadataRow theme={theme} label="承認日時" value={selectedDetail.item.authorizedAt} />
               <MetadataRow theme={theme} label="request ID" value={selectedDetail.item.requestId} />
               <MetadataRow theme={theme} label="作成日時" value={selectedDetail.item.createdAt} />
               <MetadataRow theme={theme} label="更新日時" value={selectedDetail.item.updatedAt} />
               <MetadataRow
                 theme={theme}
                 label="attempts"
-                value={
-                  selectedDetail.item.attempts === null
-                    ? null
-                    : String(selectedDetail.item.attempts)
-                }
+                value={selectedDetail.item.attempts === null ? null : String(selectedDetail.item.attempts)}
               />
-              <MetadataRow
-                theme={theme}
-                label="Inject日時"
-                value={selectedDetail.item.injectedAt}
-              />
-              <MetadataRow
-                theme={theme}
-                label="last error（全文）"
-                value={selectedDetail.item.lastError}
-              />
+              <MetadataRow theme={theme} label="Inject日時" value={selectedDetail.item.injectedAt} />
+              <MetadataRow theme={theme} label="last error（全文）" value={selectedDetail.item.lastError} />
               <MetadataRow
                 theme={theme}
                 label="delivered evidence key"
@@ -1748,10 +1560,7 @@ function SessionsView({
         </Text>
         {warnings.map((warning, index) => {
           return (
-            <Text
-              key={`${index}-${warning}`}
-              style={{ color: theme.colors.statusWarning, fontSize: 12 }}
-            >
+            <Text key={`${index}-${warning}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
               {warning}
             </Text>
           );
@@ -1760,9 +1569,7 @@ function SessionsView({
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6 }}>
         {sessions.length === 0 && !isLoading ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            表示できるセッションはありません。
-          </Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>表示できるセッションはありません。</Text>
         ) : null}
         {sessions.map((session) => {
           return (
@@ -1772,7 +1579,9 @@ function SessionsView({
               session={session}
               selected={session.conversationId === selectedConversationId}
               now={now}
-              onPress={() => onSelectConversation(session.conversationId)}
+              onPress={() => {
+                return onSelectConversation(session.conversationId);
+              }}
             />
           );
         })}
@@ -1806,10 +1615,7 @@ function SessionsView({
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 4 }}>
             {tailWarnings.map((warning, index) => {
               return (
-                <Text
-                  key={`${index}-${warning}`}
-                  style={{ color: theme.colors.statusWarning, fontSize: 12 }}
-                >
+                <Text key={`${index}-${warning}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
                   {warning}
                 </Text>
               );
@@ -1836,10 +1642,7 @@ function SessionsView({
                 <View key={entry.entryId} style={{ gap: 2 }}>
                   <Text
                     style={{
-                      color:
-                        entry.isError === true
-                          ? theme.colors.statusDanger
-                          : theme.colors.foregroundMuted,
+                      color: entry.isError === true ? theme.colors.statusDanger : theme.colors.foregroundMuted,
                       fontSize: 11,
                     }}
                   >
@@ -1850,26 +1653,22 @@ function SessionsView({
                     theme={theme}
                     text={entry.summary}
                     lines={3}
-                    loadFullText={() => loadEntryText(entry)}
-                    color={
-                      entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground
-                    }
+                    loadFullText={() => {
+                      return loadEntryText(entry);
+                    }}
+                    color={entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground}
                   />
                 </View>
               );
             })}
             {tailEntries.length === 0 && !tailIsLoading && !tailIsError ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                直近アクションはありません。
-              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>直近アクションはありません。</Text>
             ) : null}
             {tailIsLoading && tailEntries.length === 0 ? (
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>読み込み中…</Text>
             ) : null}
             {tailIsError ? (
-              <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-                entry を読み込めませんでした。
-              </Text>
+              <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>entry を読み込めませんでした。</Text>
             ) : null}
           </ScrollView>
         </View>
@@ -1897,9 +1696,7 @@ function DecisionInboxView({
   isFetchingNextPage: boolean;
   onLoadMore(): void;
 }) {
-  const [itemToArchive, setItemToArchive] = useState<DecisionInboxSnapshot["items"][number] | null>(
-    null,
-  );
+  const [itemToArchive, setItemToArchive] = useState<DecisionInboxSnapshot["items"][number] | null>(null);
   const [showArchive, setShowArchive] = useState(false);
   const archiveDecisionInboxItem = useRpc(decisionInboxArchiveItemRpc);
   const fetchDecisionInboxArchive = useRpc(decisionInboxArchiveListRpc);
@@ -1907,16 +1704,22 @@ function DecisionInboxView({
   const toast = useToast();
   const archiveQuery = useInfiniteQuery({
     queryKey: ["session-monitor", "decision-inbox-archive"],
-    queryFn: ({ pageParam }) => fetchDecisionInboxArchive({ cursor: pageParam, limit: 20 }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => lastPage.snapshot.nextCursor ?? undefined,
+    queryFn: ({ pageParam }) => {
+      return fetchDecisionInboxArchive({ cursor: pageParam, limit: 20 });
+    },
+    initialPageParam: initialDecisionInboxCursor(),
+    getNextPageParam: (lastPage) => {
+      return lastPage.snapshot.nextCursor ?? undefined;
+    },
     enabled: showArchive,
     refetchInterval: showArchive ? LOOP_POLL_MS : false,
     refetchIntervalInBackground: false,
   });
   const archivePages = archiveQuery.data?.pages ?? [];
   const archiveSnapshot: DecisionInboxArchiveSnapshot | null = archivePages[0]?.snapshot ?? null;
-  const archivedItems = archivePages.flatMap((page) => page.snapshot.items);
+  const archivedItems = archivePages.flatMap((page) => {
+    return page.snapshot.items;
+  });
   const archiveMutation = useMutation({
     mutationFn: archiveDecisionInboxItem,
     onSuccess: async () => {
@@ -1953,26 +1756,27 @@ function DecisionInboxView({
           Araya Bridge から一覧を取得できません。前回の件数や表示中の項目は最新状態とは限りません。
         </Text>
       ) : null}
-      {snapshot?.sources.map((source) => (
-        <View key={source.source} style={{ gap: 2 }}>
-          <Text
-            style={{
-              color: source.available ? theme.colors.foregroundMuted : theme.colors.statusWarning,
-              fontSize: 12,
-            }}
-          >
-            {source.source}: {source.available ? "利用可能" : "利用不可"}
-          </Text>
-          {source.warnings.map((warning, index) => (
+      {snapshot?.sources.map((source) => {
+        return (
+          <View key={source.source} style={{ gap: 2 }}>
             <Text
-              key={`${source.source}-${index}`}
-              style={{ color: theme.colors.statusWarning, fontSize: 12 }}
+              style={{
+                color: source.available ? theme.colors.foregroundMuted : theme.colors.statusWarning,
+                fontSize: 12,
+              }}
             >
-              {warning}
+              {source.source}: {source.available ? "利用可能" : "利用不可"}
             </Text>
-          ))}
-        </View>
-      ))}
+            {source.warnings.map((warning, index) => {
+              return (
+                <Text key={`${source.source}-${index}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
+                  {warning}
+                </Text>
+              );
+            })}
+          </View>
+        );
+      })}
       {snapshot?.complete === true && snapshot.totalUnresolved === 0 ? (
         <Text style={{ color: theme.colors.foregroundMuted }}>未解決の判断はありません。</Text>
       ) : null}
@@ -1981,81 +1785,81 @@ function DecisionInboxView({
           読み取れた範囲では項目がありません。すべての判断元を確認できるまで「0件」とはみなしません。
         </Text>
       ) : null}
-      {items.map((item) => (
-        <View
-          key={item.id}
-          style={{
-            borderColor: item.status === "stale" ? theme.colors.statusWarning : theme.colors.border,
-            borderWidth: 1,
-            borderRadius: 8,
-            padding: 10,
-            gap: 5,
-            backgroundColor: theme.colors.surface1,
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text
-              style={{
-                color:
-                  item.status === "stale" ? theme.colors.statusWarning : theme.colors.foreground,
-                fontWeight: "700",
-                flex: 1,
-              }}
-            >
-              {item.status === "stale" ? "期限超過・未解決" : "判断待ち"} · {item.title}
-            </Text>
-            {item.status === "stale" && item.source !== "goal-review" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`期限切れの判断待ち「${item.title}」をアーカイブへ移動`}
-                accessibilityHint="通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。"
-                onPress={() => {
-                  archiveMutation.reset();
-                  setItemToArchive(item);
-                }}
-                disabled={archiveMutation.isPending}
+      {items.map((item) => {
+        return (
+          <View
+            key={item.id}
+            style={{
+              borderColor: item.status === "stale" ? theme.colors.statusWarning : theme.colors.border,
+              borderWidth: 1,
+              borderRadius: 8,
+              padding: 10,
+              gap: 5,
+              backgroundColor: theme.colors.surface1,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text
                 style={{
-                  borderColor: theme.colors.border,
-                  borderWidth: 1,
-                  borderRadius: 7,
-                  padding: 7,
-                  opacity: archiveMutation.isPending ? 0.6 : 1,
+                  color: item.status === "stale" ? theme.colors.statusWarning : theme.colors.foreground,
+                  fontWeight: "700",
+                  flex: 1,
                 }}
               >
-                <Text
-                  style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "700" }}
+                {item.status === "stale" ? "期限超過・未解決" : "判断待ち"} · {item.title}
+              </Text>
+              {item.status === "stale" && item.source !== "goal-review" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`期限切れの判断待ち「${item.title}」をアーカイブへ移動`}
+                  accessibilityHint="通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。"
+                  onPress={() => {
+                    archiveMutation.reset();
+                    setItemToArchive(item);
+                  }}
+                  disabled={archiveMutation.isPending}
+                  style={{
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                    borderRadius: 7,
+                    padding: 7,
+                    opacity: archiveMutation.isPending ? 0.6 : 1,
+                  }}
                 >
-                  保管
+                  <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "700" }}>保管</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {/* GitHub参照などのURLをリンクとして開けるよう、判断本文はhostのMarkdown rendererで描画する */}
+            <Markdown>{item.question}</Markdown>
+            {item.owner === null ? null : (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>担当: {item.owner}</Text>
+            )}
+            {item.context !== "" ? <Markdown>{item.context}</Markdown> : null}
+            {item.choices.length > 0 ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                選択肢:{" "}
+                {item.choices
+                  .map((choice) => {
+                    return choice.label;
+                  })
+                  .join(" / ")}
+              </Text>
+            ) : null}
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              {item.source} · {item.sourceKey} · 作成 {item.createdAt}
+              {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
+            </Text>
+            {item.status === "stale" && item.source !== "goal-review" ? (
+              <View style={{ gap: 4 }}>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                  通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持します。
                 </Text>
-              </Pressable>
+              </View>
             ) : null}
           </View>
-          {/* GitHub参照などのURLをリンクとして開けるよう、判断本文はhostのMarkdown rendererで描画する */}
-          <Markdown>{item.question}</Markdown>
-          {item.owner === null ? null : (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              担当: {item.owner}
-            </Text>
-          )}
-          {item.context !== "" ? <Markdown>{item.context}</Markdown> : null}
-          {item.choices.length > 0 ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              選択肢: {item.choices.map((choice) => choice.label).join(" / ")}
-            </Text>
-          ) : null}
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-            {item.source} · {item.sourceKey} · 作成 {item.createdAt}
-            {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
-          </Text>
-          {item.status === "stale" && item.source !== "goal-review" ? (
-            <View style={{ gap: 4 }}>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持します。
-              </Text>
-            </View>
-          ) : null}
-        </View>
-      ))}
+        );
+      })}
       {hasNextPage ? (
         <Pressable
           accessibilityRole="button"
@@ -2077,7 +1881,11 @@ function DecisionInboxView({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: showArchive }}
-        onPress={() => setShowArchive((current) => !current)}
+        onPress={() => {
+          setShowArchive((current) => {
+            return !current;
+          });
+        }}
         style={{
           alignItems: "center",
           borderColor: theme.colors.border,
@@ -2094,14 +1902,10 @@ function DecisionInboxView({
         <View style={{ gap: 8 }}>
           <View style={{ gap: 3 }}>
             <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
-              {archiveSnapshot === null
-                ? "アーカイブ件数は未確認"
-                : `アーカイブ ${archiveSnapshot.totalArchived} 件`}
+              {archiveSnapshot === null ? "アーカイブ件数は未確認" : `アーカイブ ${archiveSnapshot.totalArchived} 件`}
             </Text>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              {archiveSnapshot === null
-                ? "0件とは判断できません。"
-                : `確認時刻: ${archiveSnapshot.checkedAt}`}
+              {archiveSnapshot === null ? "0件とは判断できません。" : `確認時刻: ${archiveSnapshot.checkedAt}`}
             </Text>
           </View>
           {archiveQuery.isLoading && archiveSnapshot === null ? (
@@ -2128,15 +1932,11 @@ function DecisionInboxView({
                   backgroundColor: theme.colors.surface1,
                 }}
               >
-                <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
-                  {entry.item.title}
-                </Text>
+                <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{entry.item.title}</Text>
                 {/* 判断本文はhostのMarkdown rendererで描画し、GitHub参照などのURLをリンクとして開けるようにする */}
                 <Markdown>{entry.item.question}</Markdown>
                 {entry.item.owner === null ? null : (
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                    担当: {entry.item.owner}
-                  </Text>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>担当: {entry.item.owner}</Text>
                 )}
                 {entry.item.context === "" ? null : <Markdown>{entry.item.context}</Markdown>}
                 {entry.item.choices.length === 0 ? null : (
@@ -2151,8 +1951,7 @@ function DecisionInboxView({
                 )}
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                   {entry.item.source} · {entry.item.sourceKey} · 作成 {entry.item.createdAt}
-                  {entry.item.dueAt === null ? "" : ` · 期限 ${entry.item.dueAt}`} · アーカイブ{" "}
-                  {entry.archivedAt}
+                  {entry.item.dueAt === null ? "" : ` · 期限 ${entry.item.dueAt}`} · アーカイブ {entry.archivedAt}
                 </Text>
               </View>
             );
@@ -2160,7 +1959,9 @@ function DecisionInboxView({
           {archiveQuery.hasNextPage ? (
             <Pressable
               accessibilityRole="button"
-              onPress={() => void archiveQuery.fetchNextPage()}
+              onPress={() => {
+                return void archiveQuery.fetchNextPage();
+              }}
               disabled={archiveQuery.isFetchingNextPage}
               style={{
                 alignItems: "center",
@@ -2190,9 +1991,7 @@ function DecisionInboxView({
         <Modal.Content>
           {itemToArchive === null ? null : (
             <View style={{ gap: 12 }}>
-              <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
-                {itemToArchive.title}
-              </Text>
+              <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{itemToArchive.title}</Text>
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
                 通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。実行時に判断元の最新状態を再確認し、期限切れでない場合や確認できない場合は処理しません。
               </Text>
@@ -2209,7 +2008,9 @@ function DecisionInboxView({
                   accessibilityRole="button"
                   accessibilityLabel={`期限切れの判断待ち「${itemToArchive.title}」をアーカイブへ移動`}
                   disabled={archiveMutation.isPending}
-                  onPress={() => archiveMutation.mutate({ itemId: itemToArchive.id })}
+                  onPress={() => {
+                    return archiveMutation.mutate({ itemId: itemToArchive.id });
+                  }}
                   style={{
                     borderColor: theme.colors.accent,
                     borderWidth: 1,
@@ -2281,7 +2082,9 @@ function MainMessageComposer({
       await onSend(content, pendingRequest.current.requestId);
       pendingRequest.current = null;
       reset({ content: "" });
-      setInputKey((value) => value + 1);
+      setInputKey((value) => {
+        return value + 1;
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "メッセージを送信できませんでした");
     }
@@ -2294,41 +2097,49 @@ function MainMessageComposer({
         <Controller
           control={control}
           name="content"
-          render={({ field }) => (
-            // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
-            // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
-            // web での Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
-            <PaseoTextInput
-              key={inputKey}
-              accessibilityLabel="Araya Main へのメッセージ"
-              defaultValue={field.value}
-              onChangeText={field.onChange}
-              multiline
-              blurOnSubmit={supportsEnterToSubmit}
-              onSubmitEditing={
-                supportsEnterToSubmit && !disabled ? () => void handleSubmit(submitContent)() : undefined
-              }
-              editable={!disabled}
-              placeholder="Araya Main にメッセージを送信…"
-              style={{
-                flex: 1,
-                color: theme.colors.foreground,
-                backgroundColor: theme.colors.surface1,
-                borderColor: theme.colors.border,
-                borderWidth: 1,
-                borderRadius: 8,
-                minHeight: 72,
-                padding: 10,
-                textAlignVertical: "top",
-              }}
-            />
-          )}
+          render={({ field }) => {
+            return (
+              // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
+              // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
+              // web での Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
+              <PaseoTextInput
+                key={inputKey}
+                accessibilityLabel="Araya Main へのメッセージ"
+                defaultValue={field.value}
+                onChangeText={field.onChange}
+                multiline
+                blurOnSubmit={supportsEnterToSubmit}
+                onSubmitEditing={
+                  supportsEnterToSubmit && !disabled
+                    ? () => {
+                        return void handleSubmit(submitContent)();
+                      }
+                    : undefined
+                }
+                editable={!disabled}
+                placeholder="Araya Main にメッセージを送信…"
+                style={{
+                  flex: 1,
+                  color: theme.colors.foreground,
+                  backgroundColor: theme.colors.surface1,
+                  borderColor: theme.colors.border,
+                  borderWidth: 1,
+                  borderRadius: 8,
+                  minHeight: 72,
+                  padding: 10,
+                  textAlignVertical: "top",
+                }}
+              />
+            );
+          }}
         />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="送信"
           disabled={disabled}
-          onPress={() => void handleSubmit(submitContent)()}
+          onPress={() => {
+            return void handleSubmit(submitContent)();
+          }}
           style={{
             backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
             borderRadius: 17,
@@ -2336,11 +2147,7 @@ function MainMessageComposer({
             padding: 8,
           }}
         >
-          <Icon
-            name="Send"
-            size={18}
-            color={disabled ? theme.colors.foregroundMuted : theme.colors.accentForeground}
-          />
+          <Icon name="Send" size={18} color={disabled ? theme.colors.foregroundMuted : theme.colors.accentForeground} />
         </Pressable>
       </View>
     </View>
@@ -2434,9 +2241,7 @@ function MainConversationView({
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 10, paddingBottom: keyboardInset }}>
       <View style={{ gap: 3 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700" }}>
-          Araya Main · 既存の会話
-        </Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700" }}>Araya Main · 既存の会話</Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
           {identity === null ? "接続先を確認中…" : `conversation ${identity.conversationId}`}
           {live ? " · 履歴はリアルタイムに更新" : " · 履歴は3秒ごとに更新"}
@@ -2447,22 +2252,20 @@ function MainConversationView({
           Main conversation に接続できません。Araya Bridge と agent DB を確認してください。
         </Text>
       ) : null}
-      {warnings.map((warning, index) => (
-        <Text
-          key={`${index}-${warning}`}
-          style={{ color: theme.colors.statusWarning, fontSize: 12 }}
-        >
-          {warning}
-        </Text>
-      ))}
+      {warnings.map((warning, index) => {
+        return (
+          <Text key={`${index}-${warning}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
+            {warning}
+          </Text>
+        );
+      })}
       <ScrollView
         ref={scrollViewRef}
         style={{ flex: 1 }}
         contentContainerStyle={{ gap: 10, paddingBottom: 8 }}
         onScroll={({ nativeEvent }) => {
           const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
-          isAtLatest.current =
-            contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
+          isAtLatest.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 24;
         }}
         scrollEventThrottle={100}
         onContentSizeChange={scrollToLatest}
@@ -2501,8 +2304,7 @@ function MainConversationView({
               style={{
                 alignSelf: entry.kind === "user" ? "flex-end" : "stretch",
                 maxWidth: entry.kind === "user" ? "88%" : "100%",
-                backgroundColor:
-                  entry.kind === "user" ? theme.colors.surface2 : theme.colors.surface1,
+                backgroundColor: entry.kind === "user" ? theme.colors.surface2 : theme.colors.surface1,
                 borderRadius: 8,
                 padding: 9,
                 gap: 4,
@@ -2515,9 +2317,7 @@ function MainConversationView({
               {entry.fullText !== null ? (
                 <Markdown>{entry.fullText}</Markdown>
               ) : entry.isFullTextLoading ? (
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                  全文を読み込み中…
-                </Text>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>全文を読み込み中…</Text>
               ) : (
                 <View style={{ gap: 4 }}>
                   {entry.hasFullTextError ? (
@@ -2563,7 +2363,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const now = Date.now();
   const sessionsQuery = useQuery({
     queryKey: ["session-monitor", "sessions"],
-    queryFn: () => listSessions({}),
+    queryFn: () => {
+      return listSessions({});
+    },
     refetchInterval: SESSION_POLL_MS,
     refetchIntervalInBackground: false,
   });
@@ -2581,14 +2383,19 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   });
   const loopQuery = useQuery({
     queryKey: ["session-monitor", "loop"],
-    queryFn: () => fetchLoop({}),
+    queryFn: () => {
+      return fetchLoop({});
+    },
     refetchInterval: LOOP_POLL_MS,
     refetchIntervalInBackground: false,
   });
+  const mainHistoryInitialPageParam: MainHistoryPageParam = {};
   const mainHistoryQuery = useInfiniteQuery({
     queryKey: ["session-monitor", "main-conversation-history"],
-    queryFn: ({ pageParam }) => fetchMainHistory(pageParam),
-    initialPageParam: {} as MainHistoryPageParam,
+    queryFn: ({ pageParam }) => {
+      return fetchMainHistory(pageParam);
+    },
+    initialPageParam: mainHistoryInitialPageParam,
     getNextPageParam: (lastPage) => {
       const firstEntry = lastPage.entries[0];
       return lastPage.hasMore && firstEntry !== undefined
@@ -2604,8 +2411,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     refetchIntervalInBackground: false,
   });
   const mainSubmitMutation = useMutation({
-    mutationFn: (input: Parameters<typeof submitMainConversation>[0]) =>
-      submitMainConversation(input),
+    mutationFn: (input: Parameters<typeof submitMainConversation>[0]) => {
+      return submitMainConversation(input);
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ["session-monitor", "main-conversation-history"],
@@ -2614,9 +2422,13 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   });
   const decisionInboxQuery = useInfiniteQuery({
     queryKey: ["session-monitor", "decision-inbox"],
-    queryFn: ({ pageParam }) => fetchDecisionInbox({ cursor: pageParam, limit: 20 }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => lastPage.snapshot.nextCursor ?? undefined,
+    queryFn: ({ pageParam }) => {
+      return fetchDecisionInbox({ cursor: pageParam, limit: 20 });
+    },
+    initialPageParam: initialDecisionInboxCursor(),
+    getNextPageParam: (lastPage) => {
+      return lastPage.snapshot.nextCursor ?? undefined;
+    },
     refetchInterval: LOOP_POLL_MS,
     refetchIntervalInBackground: false,
   });
@@ -2625,9 +2437,13 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const overview = loopQuery.data?.overview ?? null;
   const decisionInboxPages = decisionInboxQuery.data?.pages ?? [];
   const decisionInboxSnapshot = decisionInboxPages[0]?.snapshot ?? null;
-  const decisionInboxItems = decisionInboxPages.flatMap((page) => page.snapshot.items);
+  const decisionInboxItems = decisionInboxPages.flatMap((page) => {
+    return page.snapshot.items;
+  });
   const mainHistoryPages = mainHistoryQuery.data?.pages ?? [];
-  const mainConversationEntries = [...mainHistoryPages].reverse().flatMap((page) => page.entries);
+  const mainConversationEntries = [...mainHistoryPages].reverse().flatMap((page) => {
+    return page.entries;
+  });
   const mainConversationIdentity = mainHistoryPages[0] ?? null;
   // 新着のリアルタイム push: watch subscription (server は Bridge conversation.watch を購読)。
   // input は履歴取得時点の identity と最大 entryId を freeze する。new entry ごとに
@@ -2639,10 +2455,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       currentInput.conversationId !== mainConversationIdentity.conversationId ||
       currentInput.instanceId !== mainConversationIdentity.instanceId
     ) {
-      const maxEntryId = mainConversationEntries.reduce(
-        (max, entry) => Math.max(max, entry.entryId),
-        0,
-      );
+      const maxEntryId = mainConversationEntries.reduce((max, entry) => {
+        return Math.max(max, entry.entryId);
+      }, 0);
       mainWatchInputRef.current = {
         conversationId: mainConversationIdentity.conversationId,
         instanceId: mainConversationIdentity.instanceId,
@@ -2650,53 +2465,48 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       };
     }
   }
-  const mainConversationWatch = useSubscription(
-    mainConversationWatchRpc,
-    mainWatchInputRef.current,
-    (event) => {
-      if (
-        event.conversationId !== mainConversationIdentity?.conversationId ||
-        event.instanceId !== mainConversationIdentity?.instanceId
-      ) {
-        return;
-      }
-      queryClient.setQueryData<MainHistoryInfiniteData>(
-        ["session-monitor", "main-conversation-history"],
-        (old) => {
-          if (old === undefined) return old;
-          const { pages, appended } = appendMainConversationEntries(old.pages, event.entries);
-          return appended ? { ...old, pages } : old;
-        },
-      );
-    },
-  );
+  const mainConversationWatch = useSubscription(mainConversationWatchRpc, mainWatchInputRef.current, (event) => {
+    if (
+      event.conversationId !== mainConversationIdentity?.conversationId ||
+      event.instanceId !== mainConversationIdentity?.instanceId
+    ) {
+      return;
+    }
+    queryClient.setQueryData<MainHistoryInfiniteData>(["session-monitor", "main-conversation-history"], (old) => {
+      if (old === undefined) return old;
+      const { pages, appended } = appendMainConversationEntries(old.pages, event.entries);
+      return appended ? { ...old, pages } : old;
+    });
+  });
   useEffect(() => {
     setMainWatchLive(mainConversationWatch.status === "live");
   }, [mainConversationWatch.status]);
   const mainConversationTextQueries = useQueries({
-    queries: mainConversationEntries.map((entry) => ({
-      queryKey: [
-        "session-monitor",
-        "main-conversation-entry-text",
-        mainConversationIdentity?.instanceId,
-        entry.conversationId,
-        entry.entryId,
-      ],
-      queryFn: async () => {
-        const result = await getTailEntryText({
-          conversationId: entry.conversationId,
-          entryId: entry.entryId,
-        });
-        if (result.text === null) {
-          throw new Error(result.warnings.join(" ") || "全文を取得できませんでした");
-        }
-        return result.text;
-      },
-      // 畳んで表示する entry の全文は先出ししない。tool-call と tool-result は展開時に取得する。
-      enabled: activeView === "main" && mainConversationIdentity !== null && !isQuietEntry(entry),
-      staleTime: Infinity,
-      retry: false,
-    })),
+    queries: mainConversationEntries.map((entry) => {
+      return {
+        queryKey: [
+          "session-monitor",
+          "main-conversation-entry-text",
+          mainConversationIdentity?.instanceId,
+          entry.conversationId,
+          entry.entryId,
+        ],
+        queryFn: async () => {
+          const result = await getTailEntryText({
+            conversationId: entry.conversationId,
+            entryId: entry.entryId,
+          });
+          if (result.text === null) {
+            throw new Error(result.warnings.join(" ") || "全文を取得できませんでした");
+          }
+          return result.text;
+        },
+        // 畳んで表示する entry の全文は先出ししない。tool-call と tool-result は展開時に取得する。
+        enabled: activeView === "main" && mainConversationIdentity !== null && !isQuietEntry(entry),
+        staleTime: Infinity,
+        retry: false,
+      };
+    }),
   });
   const mainConversationEntriesWithText = mainConversationEntries.map((entry, index) => {
     const query = mainConversationTextQueries[index];
@@ -2732,12 +2542,8 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0, padding: 12, gap: 12 }}>
       <View style={{ gap: 3 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 18, fontWeight: "700" }}>
-          Araya
-        </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Main・セッション・Loop・判断待ち
-        </Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: 18, fontWeight: "700" }}>Araya</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Main・セッション・Loop・判断待ち</Text>
       </View>
       <ViewTabs
         theme={theme}
@@ -2755,12 +2561,16 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           loadEntryText={loadEntryText}
           identity={mainConversationIdentity}
           live={mainWatchLive}
-          warnings={mainHistoryPages.flatMap((page) => page.warnings)}
+          warnings={mainHistoryPages.flatMap((page) => {
+            return page.warnings;
+          })}
           isLoading={mainHistoryQuery.isLoading}
           isError={mainHistoryQuery.isError}
           hasMore={mainHistoryQuery.hasNextPage}
           isFetchingOlder={mainHistoryQuery.isFetchingNextPage}
-          onLoadOlder={() => void mainHistoryQuery.fetchNextPage()}
+          onLoadOlder={() => {
+            return void mainHistoryQuery.fetchNextPage();
+          }}
           onSend={sendMainMessage}
           isSending={mainSubmitMutation.isPending}
         />
@@ -2774,7 +2584,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           isError={sessionsQuery.isError}
           selectedConversationId={selectedConversationId}
           onSelectConversation={setSelectedConversationId}
-          onClearSelection={() => setSelectedConversationId(null)}
+          onClearSelection={() => {
+            return setSelectedConversationId(null);
+          }}
           now={now}
           tailEntries={tailQuery.data?.entries ?? []}
           tailWarnings={tailQuery.data?.warnings ?? []}
@@ -2801,7 +2613,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           isError={decisionInboxQuery.isError}
           hasNextPage={decisionInboxQuery.hasNextPage}
           isFetchingNextPage={decisionInboxQuery.isFetchingNextPage}
-          onLoadMore={() => void decisionInboxQuery.fetchNextPage()}
+          onLoadMore={() => {
+            return void decisionInboxQuery.fetchNextPage();
+          }}
         />
       ) : null}
     </View>

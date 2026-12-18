@@ -27,7 +27,6 @@ import {
   GITHUB_SCOPE_PATTERN,
   LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
   LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
-
   INJECTABLE_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
   INJECT_COOLDOWN_MINUTES_MIN,
@@ -108,7 +107,7 @@ type Lockfile = {
   lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
 }
 
-const properLockfile = createRequire(import.meta.url)('proper-lockfile') as Lockfile
+const properLockfile: Lockfile = createRequire(import.meta.url)('proper-lockfile')
 
 const LOOP_LOCK_STALE_MS = 30_000
 
@@ -194,7 +193,7 @@ export async function replaceLoopStateJson(
   }
   let replacement: unknown
   try {
-    replacement = JSON.parse(json) as unknown
+    replacement = JSON.parse(json)
   } catch {
     throw loopError('loop_state_invalid', '有効なJSONではありません。保存せず修正してください')
   }
@@ -210,15 +209,25 @@ export async function replaceLoopStateJson(
         'Loop state が他の操作で更新されています。最新JSONを読み直してください',
       )
     }
-    const replacementGoalKeys = new Set(replacement.goals.map((goal) => goal.key))
-    if (state.goals.some((goal) => !replacementGoalKeys.has(goal.key))) {
+    const replacementGoalKeys = new Set(
+      replacement.goals.map((goal) => {
+        return goal.key
+      }),
+    )
+    if (
+      state.goals.some((goal) => {
+        return !replacementGoalKeys.has(goal.key)
+      })
+    ) {
       throw loopError(
         'loop_goal_delete_requires_purge',
         'Goal の削除は退役状態を確認してから専用の削除操作を使ってください',
       )
     }
     for (const goal of replacement.goals) {
-      const existing = state.goals.find((current) => current.key === goal.key)
+      const existing = state.goals.find((current) => {
+        return current.key === goal.key
+      })
       if (existing?.identity !== undefined) {
         if (goal.identity !== existing.identity) {
           throw loopError('loop_goal_identity_immutable', 'Goal identity は変更できません')
@@ -230,11 +239,10 @@ export async function replaceLoopStateJson(
       }
       goal.identity = randomUUID()
     }
-    const mutableState = state as unknown as Record<string, unknown>
-    for (const key of Object.keys(mutableState)) {
-      delete mutableState[key]
+    for (const key of Object.keys(state)) {
+      Reflect.deleteProperty(state, key)
     }
-    Object.assign(mutableState, replacement)
+    Object.assign(state, replacement)
     const savedJson = serializeLoopStateJson(state)
     return { json: savedJson, revision: loopStateJsonRevision(savedJson) }
   })
@@ -308,7 +316,8 @@ function migrateStateValue(value: unknown, filePath: string): LoopState {
 function normalizeExpiredProposalStatuses(state: LoopState): LoopState {
   let changed = false
   const proposals = state.proposals.map((proposal) => {
-    if ((proposal as { status: string }).status !== 'expired') return proposal
+    const status: unknown = proposal.status
+    if (status !== 'expired') return proposal
     changed = true
     return { ...proposal, status: 'open' as const }
   })
@@ -316,15 +325,15 @@ function normalizeExpiredProposalStatuses(state: LoopState): LoopState {
 }
 
 function migrateStateV3(state: LoopStateV3): LoopStateV4 {
-  const raw = state.settings as unknown as Record<string, unknown>
+  const conversationRead: unknown = Reflect.get(state.settings, 'conversationRead')
 
   return {
     version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
     settings: {
       ...state.settings,
       conversationRead:
-        typeof raw.conversationRead === 'boolean'
-          ? raw.conversationRead
+        typeof conversationRead === 'boolean'
+          ? conversationRead
           : defaultSettings().conversationRead,
     },
     goals: state.goals,
@@ -341,9 +350,9 @@ function migrateStateV3(state: LoopStateV3): LoopStateV4 {
 // 無い field は empty / null で埋めるが、値が壊れている field（observations に array 以外や
 // 形が合わない snapshot が入っている file など）は migration で直さず loop_state_invalid にする
 function migrateStateV4(state: LoopStateV4): LoopStateV5 {
-  const rawLoop = state.loop as unknown as Record<string, unknown>
+  const rawObservations: unknown = Reflect.get(state.loop, 'observations')
   // まだ無い file は empty。入っている file は形の検査を通るものだけ使う
-  const observations = rawLoop.observations === undefined ? [] : rawLoop.observations
+  const observations = rawObservations === undefined ? [] : rawObservations
 
   if (!isObservationsShape(observations)) {
     throw loopError(
@@ -360,8 +369,7 @@ function migrateStateV4(state: LoopStateV4): LoopStateV5 {
       observations,
     },
     injectRequests: state.injectRequests.map((request) => {
-      const raw = request as unknown as Record<string, unknown>
-      const evidenceKey = raw.deliveredEvidenceKey
+      const evidenceKey: unknown = Reflect.get(request, 'deliveredEvidenceKey')
 
       if (evidenceKey !== undefined && evidenceKey !== null && !isOccurrenceKey(evidenceKey)) {
         throw loopError(
@@ -456,28 +464,36 @@ function migrateStateV7(state: LoopStateV7): LoopStateV8 {
   return {
     ...state,
     version: LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT,
-    runs: state.runs.map((run) => ({
-      ...run,
-      occurrenceKey: loopOccurrenceKeyOf(run.occurrenceKey),
-    })),
-    proposals: state.proposals.map((proposal) => ({
-      ...proposal,
-      evidenceOccurrenceKeys: proposal.evidenceOccurrenceKeys.map(loopOccurrenceKeyOf),
-    })),
+    runs: state.runs.map((run) => {
+      return {
+        ...run,
+        occurrenceKey: loopOccurrenceKeyOf(run.occurrenceKey),
+      }
+    }),
+    proposals: state.proposals.map((proposal) => {
+      return {
+        ...proposal,
+        evidenceOccurrenceKeys: proposal.evidenceOccurrenceKeys.map(loopOccurrenceKeyOf),
+      }
+    }),
     loop: {
       ...state.loop,
-      observations: state.loop.observations.map((entry) => ({
-        ...entry,
-        occurrenceKey: loopOccurrenceKeyOf(entry.occurrenceKey),
-      })),
+      observations: state.loop.observations.map((entry) => {
+        return {
+          ...entry,
+          occurrenceKey: loopOccurrenceKeyOf(entry.occurrenceKey),
+        }
+      }),
     },
-    injectRequests: state.injectRequests.map((request) => ({
-      ...request,
-      deliveredEvidenceKey:
-        request.deliveredEvidenceKey === null
-          ? null
-          : loopOccurrenceKeyOf(request.deliveredEvidenceKey),
-    })),
+    injectRequests: state.injectRequests.map((request) => {
+      return {
+        ...request,
+        deliveredEvidenceKey:
+          request.deliveredEvidenceKey === null
+            ? null
+            : loopOccurrenceKeyOf(request.deliveredEvidenceKey),
+      }
+    }),
   }
 }
 
@@ -499,22 +515,23 @@ function migrateStateV6(state: LoopStateV6): LoopStateV7 {
 // 返す型は v3 の形（conversationRead と conversationReads は migrateStateV3 で埋める）
 function migrateStateV2(state: LoopStateV2): LoopStateV3 {
   const defaults = defaultSettings()
-  const raw = state.settings as unknown as Record<string, unknown>
+  const autoDispatch: unknown = Reflect.get(state.settings, 'autoDispatch')
+  const maxInjectsPerDay: unknown = Reflect.get(state.settings, 'maxInjectsPerDay')
+  const injectCooldownMinutes: unknown = Reflect.get(state.settings, 'injectCooldownMinutes')
 
   return {
     version: LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
     settings: {
       ...defaults,
       ...state.settings,
-      autoDispatch:
-        typeof raw.autoDispatch === 'boolean' ? raw.autoDispatch : defaults.autoDispatch,
+      autoDispatch: typeof autoDispatch === 'boolean' ? autoDispatch : defaults.autoDispatch,
       maxInjectsPerDay:
-        typeof raw.maxInjectsPerDay === 'number' && Number.isInteger(raw.maxInjectsPerDay)
-          ? raw.maxInjectsPerDay
+        typeof maxInjectsPerDay === 'number' && Number.isInteger(maxInjectsPerDay)
+          ? maxInjectsPerDay
           : defaults.maxInjectsPerDay,
       injectCooldownMinutes:
-        typeof raw.injectCooldownMinutes === 'number' && Number.isInteger(raw.injectCooldownMinutes)
-          ? raw.injectCooldownMinutes
+        typeof injectCooldownMinutes === 'number' && Number.isInteger(injectCooldownMinutes)
+          ? injectCooldownMinutes
           : defaults.injectCooldownMinutes,
     },
     goals: state.goals,
@@ -536,7 +553,7 @@ function migrateStateV1(state: LoopStateV1, nowMs: number): LoopStateV2 {
   // v1 の notifyNoop は notifyDecisions の noop 1 本として引き継ぐ（無い場合は既定のまま）
   settings.notifyDecisions =
     state.settings.notifyNoop === true
-      ? [...DEFAULT_NOTIFY_DECISIONS, 'noop' as LoopDecision]
+      ? [...DEFAULT_NOTIFY_DECISIONS, 'noop' satisfies LoopDecision]
       : [...DEFAULT_NOTIFY_DECISIONS]
 
   return {
@@ -675,10 +692,7 @@ export async function migrateLegacyLoopState(dataDir: string) {
       return false
     }
 
-    await writeLoopState(
-      dataDir,
-      migrateStateValue(value, legacyLoopStateFilePath(dataDir)),
-    )
+    await writeLoopState(dataDir, migrateStateValue(value, legacyLoopStateFilePath(dataDir)))
 
     return true
   } finally {
@@ -921,7 +935,11 @@ export async function setGoal(
         lastPatrolAt: previous?.lastPatrolAt ?? goal.lastPatrolAt,
       }
 
-      return { goal: state.goals[existingIndex] as LoopGoal, created: false }
+      const updatedGoal = state.goals[existingIndex]
+      if (updatedGoal === undefined) {
+        throw loopError('loop_goal_not_found', `goal key ${input.key} がありません`)
+      }
+      return { goal: updatedGoal, created: false }
     }
 
     state.goals.push(goal)
@@ -937,11 +955,7 @@ export type LoopGoalUpdatePatch = {
   reviewAt?: string | null
 }
 
-export async function updateGoal(
-  dataDir: string,
-  key: string,
-  patch: LoopGoalUpdatePatch,
-) {
+export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUpdatePatch) {
   if (
     patch.objective === undefined &&
     patch.scope === undefined &&
@@ -958,7 +972,10 @@ export async function updateGoal(
     const previous = state.goals[index]
 
     if (previous === undefined) {
-      throw loopError('loop_goal_not_found', `goal key ${key} がありません（update を使ってください）`)
+      throw loopError(
+        'loop_goal_not_found',
+        `goal key ${key} がありません（update を使ってください）`,
+      )
     }
 
     const nowMs = Date.now()
@@ -1011,9 +1028,14 @@ function loopGoalDeletionRevision(goal: LoopGoal): string {
     .digest('hex')
 }
 
-export async function prepareGoalDeletion(dataDir: string, key: string): Promise<LoopGoalDeletionPreview> {
+export async function prepareGoalDeletion(
+  dataDir: string,
+  key: string,
+): Promise<LoopGoalDeletionPreview> {
   const wanted = key.trim()
-  const current = (await readLoopState(dataDir)).goals.find((goal) => goal.key === wanted)
+  const current = (await readLoopState(dataDir)).goals.find((goal) => {
+    return goal.key === wanted
+  })
   if (current === undefined) {
     throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
   }
@@ -1022,7 +1044,9 @@ export async function prepareGoalDeletion(dataDir: string, key: string): Promise
   }
 
   return await updateLoopState(dataDir, (state) => {
-    const goal = state.goals.find((entry) => entry.key === wanted)
+    const goal = state.goals.find((entry) => {
+      return entry.key === wanted
+    })
     if (goal === undefined) {
       throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
     }
@@ -1049,7 +1073,10 @@ export async function setGoalStatus(
       expected !== undefined &&
       (goal.identity !== expected.identity || loopGoalDeletionRevision(goal) !== expected.revision)
     ) {
-      throw loopError('loop_goal_changed', `goal ${key.trim()} は確認後に変更されています。再読込してください`)
+      throw loopError(
+        'loop_goal_changed',
+        `goal ${key.trim()} は確認後に変更されています。再読込してください`,
+      )
     }
 
     const nowMs = Date.now()
@@ -1117,7 +1144,10 @@ export async function purgeGoal(
         goal.identity !== expected.identity ||
         loopGoalDeletionRevision(goal) !== expected.revision)
     ) {
-      throw loopError('loop_goal_changed', `goal ${wanted} は確認後に変更されています。再読込してください`)
+      throw loopError(
+        'loop_goal_changed',
+        `goal ${wanted} は確認後に変更されています。再読込してください`,
+      )
     }
 
     if (goal === undefined || goal.status !== 'retired') {
@@ -1295,7 +1325,9 @@ export async function upsertProposal(
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
     const statusFromContext = (context: LoopProposalContext): LoopProposal['status'] => {
       return context.questions.length > 0 &&
-        context.questions.every((question) => question.status === 'resolved')
+        context.questions.every((question) => {
+          return question.status === 'resolved'
+        })
         ? 'resolved'
         : 'open'
     }
@@ -1306,7 +1338,9 @@ export async function upsertProposal(
       // 人間が応答できない再提案（open で有効な質問が無い）だけが、無効になった open 提案の更新先を探す
       reuseWithoutActiveQuestion:
         proposalStatus === 'open' &&
-        !input.context.questions.some((question) => question.status === 'active'),
+        !input.context.questions.some((question) => {
+          return question.status === 'active'
+        }),
     })
 
     if (existing !== undefined) {
@@ -1381,7 +1415,7 @@ export async function takeProposalReminder(
     const nowIso = isoUtc(input.nowMs)
 
     if (state.settings.maxProposalReminders === 0) {
-      return null as ProposalReminder | null
+      return null
     }
 
     // main 会話へ渡す列に入っている案件（pending inject）を人間に再提醒しない。delivery は bot process
@@ -1416,7 +1450,7 @@ export async function takeProposalReminder(
     })
 
     if (due === undefined) {
-      return null as ProposalReminder | null
+      return null
     }
 
     due.reminders += 1
@@ -1429,9 +1463,7 @@ export async function takeProposalReminder(
 export async function resolveProposal(dataDir: string, key: string, nowMs = Date.now()) {
   return await updateLoopState(dataDir, (state) => {
     const proposal = state.proposals.find((entry) => {
-      return (
-        entry.key === key.trim() && isLoopProposalPending(entry, nowMs)
-      )
+      return entry.key === key.trim() && isLoopProposalPending(entry, nowMs)
     })
 
     if (proposal === undefined) {
@@ -1479,9 +1511,7 @@ export async function enqueueLoopInject(
     // 人間が承認するのは open の方なので open を先に選ぶ。inject された proposal を人間がもう一度
     // 承認したときは inject の delivery で resolved になっているので、新しい open を作り直す
     const openProposal = state.proposals.find((entry) => {
-      return (
-        entry.key === key && isLoopProposalPending(entry, input.nowMs)
-      )
+      return entry.key === key && isLoopProposalPending(entry, input.nowMs)
     })
     const closedProposal = state.proposals.find((entry) => {
       return entry.key === key && entry.status === 'resolved'
@@ -1570,10 +1600,7 @@ export async function enqueueLoopInject(
     }).length
 
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (
-      state.settings.maxInjectsPerDay > 0 &&
-      todayCount >= state.settings.maxInjectsPerDay
-    ) {
+    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1682,10 +1709,7 @@ export async function enqueueGoalPatrolInject(
     }).length
 
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (
-      state.settings.maxInjectsPerDay > 0 &&
-      todayCount >= state.settings.maxInjectsPerDay
-    ) {
+    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1754,7 +1778,7 @@ export async function takePendingInject(dataDir: string, nowMs: number) {
     const candidate = candidates[0]
 
     if (candidate === undefined) {
-      return null as LoopInjectRequest | null
+      return null
     }
 
     candidate.attempts += 1
