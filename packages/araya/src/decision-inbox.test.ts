@@ -520,7 +520,7 @@ test('decision inbox: pagination includes every goal with tied timestamps exactl
   }
 })
 
-test('decision inbox: archive moves only expired items, closes Loop proposals, and preserves request records', async () => {
+test('decision inbox: archive moves stale items, closes Loop proposals, and preserves request records', async () => {
   const f = await fixture()
   try {
     await writeLoopState(f.dataDir, {
@@ -639,7 +639,7 @@ test('decision inbox: archive moves only expired items, closes Loop proposals, a
         NOW_MS,
         path.join(f.root, 'no-legacy-paseo'),
       ),
-      /期限切れ/u,
+      /回答できない/u,
     )
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
@@ -694,7 +694,7 @@ test('decision inbox: archive rejects unknown sources and fails closed on unavai
 
     await assert.rejects(
       archiveDecisionInboxItem(f.dataDir, 'goal-review:review-me', NOW_MS, legacyPaseoHome),
-      /期限切れ/u,
+      /回答できない/u,
     )
     await assert.rejects(
       archiveDecisionInboxItem(
