@@ -1,0 +1,2 @@
+export const LOOP_LOCK_STALE_MS = 30_000
+export const MAX_LOOP_STATE_JSON_BYTES = 5 * 1024 * 1024
