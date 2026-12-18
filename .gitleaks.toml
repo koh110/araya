@@ -1,0 +1,61 @@
+title = "Araya Gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "既存のbridgeテストfixture（特定コミット・ファイル・行形式のみ）"
+condition = "AND"
+commits = ["7b43afb23a0d6d10256a893143ebcface41c24a6"]
+paths = ['''^packages/araya/src/frontend/bridge\.test\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*sourceKey\s*:''']
+
+[[rules.allowlists]]
+description = "既存のplugin-neutralテストfixture（特定コミット・ファイル・変数宣言のみ）"
+condition = "AND"
+commits = [
+  "4f9c6276783f7a9d009be2124e409360f034f9f6",
+  "8babfea7aa7a9a084b2ba004ba7ae4f2fd1e4e75",
+]
+paths = ['''^packages/araya/src/hoot/plugin-neutral\.test\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*const\s+(?:secret|replacementSecret)\s*=''']
+
+[[rules.allowlists]]
+description = "既存のArayaテストfixture（特定コミット・指定テストファイル・変数宣言のみ）"
+condition = "AND"
+commits = ["9e88bf1d73971a3e5f93fb4767e6a613f794f051"]
+paths = [
+  '''^packages/araya/test/task-attempt\.test\.ts$''',
+  '''^packages/araya/test/task-ledger\.test\.ts$''',
+  '''^packages/araya/test/task-runner-failures\.test\.ts$''',
+  '''^packages/araya/test/systemd-units\.test\.ts$''',
+]
+regexTarget = "line"
+regexes = ['''^\s*const\s+(?:secret|longSecret)\s*=''']
+
+[[rules]]
+id = "jwt"
+
+[[rules.allowlists]]
+description = "既存のredactテスト用JWT fixture（特定コミット・ファイル・変数宣言のみ）"
+condition = "AND"
+commits = ["f545aa5de4d7df3ce88d491e111192398427e6be"]
+paths = ['''^packages/paseo-session-monitor/tests/redact\.test\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*const\s+jwt\s*=''']
+
+[[rules]]
+id = "discord-client-id"
+
+[[rules.allowlists]]
+description = "既存のDiscordテスト用ID fixture（特定コミット・ファイル・変数宣言のみ）"
+condition = "AND"
+commits = ["c7be0082872dfe57706be2b5464f9d1a90bc1c48"]
+paths = ['''^packages/araya/test/discord\.test\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*const\s+(?:opportunityId|submittedId)\s*=''']
