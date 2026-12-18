@@ -45,6 +45,15 @@ const OUTPUT_LIMIT = INBOX_TEXT_LIMIT;
 const SENT_LIMIT = 5_000;
 const MAX_HISTORICAL_AGENT_PAGES = 50;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
 type Schedule = z.output<typeof scheduleSchema>;
 type Decision = DecisionRequest;
 type AnswerInput = { scheduleId: string; runId: string; agentId: string; decisionId: string; answer: string };
@@ -61,12 +70,12 @@ function handledPath(): string {
 async function readHandled(): Promise<Set<string>> {
   try {
     const raw: unknown = JSON.parse(await readFile(handledPath(), "utf8"));
-    if (!Array.isArray(raw) || !raw.every((key): key is string => typeof key === "string")) {
+    if (!Array.isArray(raw) || !raw.every((key): key is string => {return typeof key === "string"})) {
       return new Set();
     }
     return new Set(raw.slice(-SENT_LIMIT));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    if (errorCode(error) === "ENOENT") return new Set();
     throw error;
   }
 }
@@ -94,7 +103,7 @@ function hasRunReference(text: string, label: "schedule" | "run", value: string)
 
 function recoverFailedReport(entries: Array<{ item: { type: string; text?: string } }>, scheduleId: string, runId: string, scheduleRunIds: string[]): string | null {
   const shortRunId = runId.slice(0, 8);
-  const shortRunIdIsUnique = scheduleRunIds.filter((candidate) => candidate.startsWith(shortRunId)).length === 1;
+  const shortRunIdIsUnique = scheduleRunIds.filter((candidate) => {return candidate.startsWith(shortRunId)}).length === 1;
   for (const entry of entries) {
     if (entry.item.type !== "assistant_message" || typeof entry.item.text !== "string") continue;
     if (
@@ -134,9 +143,9 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
     readSchedules(),
     paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } }),
     listAgentDecisionRequests(),
-    listPublishedResults().then((records) => ({ records })).catch(() => ({ records: null })),
+    listPublishedResults().then((records) => {return { records }}).catch(() => {return { records: null }}),
   ]);
-  const agents = new Map(agentPage.entries.map((entry) => [entry.agent.id, entry.agent]));
+  const agents = new Map(agentPage.entries.map((entry) => {return [entry.agent.id, entry.agent]}));
   const handled = await readHandled();
   const items: InboxItem[] = [];
   const warnings = [...scheduleResult.warnings];
@@ -191,7 +200,7 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
         title: permission.title ?? permission.name,
         description: permission.description ?? "",
         ...(permission.input ? { input: permission.input } : {}),
-        actions: (permission.actions ?? []).map((action) => ({ id: action.id, label: action.label, behavior: action.behavior })),
+        actions: (permission.actions ?? []).map((action) => {return { id: action.id, label: action.label, behavior: action.behavior }}),
       });
     }
   }
@@ -199,8 +208,8 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
   for (const schedule of scheduleResult.schedules) {
     if (schedule.target.type === "new-agent") {
       const latestRun = [...schedule.runs]
-        .filter((run) => run.status !== "running" && (run.status === "failed" || Boolean(run.output?.trim())))
-        .sort((left, right) => right.startedAt.localeCompare(left.startedAt))[0];
+        .filter((run) => {return run.status !== "running" && (run.status === "failed" || Boolean(run.output?.trim()))})
+        .sort((left, right) => {return right.startedAt.localeCompare(left.startedAt)})[0];
       if (!latestRun || latestRun.status === "running") continue;
       const key = `new-agent-report:${schedule.id}:${latestRun.id}`;
       if (handled.has(key)) continue;
@@ -222,10 +231,10 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
     const agent = agents.get(agentId);
     const latestByDecision = new Map<string, { run: Schedule["runs"][number]; decision: Decision }>();
     const legacyRuns: Schedule["runs"] = [];
-    const runs = [...schedule.runs].sort((left, right) => right.startedAt.localeCompare(left.startedAt));
-    const failedRuns = runs.filter((run) => run.status === "failed" && (!run.agentId || run.agentId === agentId)).slice(0, 3);
+    const runs = [...schedule.runs].sort((left, right) => {return right.startedAt.localeCompare(left.startedAt)});
+    const failedRuns = runs.filter((run) => {return run.status === "failed" && (!run.agentId || run.agentId === agentId)}).slice(0, 3);
     let timelineEntries: Array<{ item: { type: string; text?: string } }> = [];
-    const needsTimelineRecovery = failedRuns.some((run) => !handled.has(`failed:${schedule.id}:${run.id}`) && !run.output?.trim());
+    const needsTimelineRecovery = failedRuns.some((run) => {return !handled.has(`failed:${schedule.id}:${run.id}`) && !run.output?.trim()});
     if (needsTimelineRecovery) {
       try {
         const timeline = await paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
@@ -258,12 +267,12 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
         error: run.error ?? "実行に失敗しました",
         output: run.output?.trim()
           ? run.output.slice(0, OUTPUT_LIMIT)
-          : recoverFailedReport(timelineEntries, schedule.id, run.id, runs.map((candidate) => candidate.id)),
+          : recoverFailedReport(timelineEntries, schedule.id, run.id, runs.map((candidate) => {return candidate.id})),
       });
     }
     if (!agent) {
       const hasUnhandledDecision = [...latestByDecision.keys()].some(
-        (decisionId) => !handled.has(`decision:${schedule.id}:${decisionId}`),
+        (decisionId) => {return !handled.has(`decision:${schedule.id}:${decisionId}`)},
       );
       if (hasUnhandledDecision) {
         if (!historicalAgentLookupComplete && !historicalAgentLookupFailed && !historicalAgents.has(agentId)) {
@@ -278,15 +287,15 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
               });
               historicalAgentPagesRead += 1;
               const pageInfo: unknown = allAgentPage.pageInfo;
-              if (!pageInfo || typeof pageInfo !== "object" || Array.isArray(pageInfo)) {
+              if (!isRecord(pageInfo)) {
                 throw new Error("Paseo returned invalid agent pagination state");
               }
-              const pagination = pageInfo as { hasMore?: unknown; nextCursor?: unknown };
-              if (typeof pagination.hasMore !== "boolean") {
+              const hasMore = pageInfo.hasMore;
+              if (typeof hasMore !== "boolean") {
                 throw new Error("Paseo returned invalid agent pagination state");
               }
-              if (pagination.hasMore) {
-                const nextCursor = pagination.nextCursor;
+              if (hasMore) {
+                const nextCursor = pageInfo.nextCursor;
                 if (typeof nextCursor !== "string" || nextCursor.length === 0 || seenCursors.has(nextCursor)) {
                   throw new Error("Paseo returned invalid agent pagination state");
                 }
@@ -298,7 +307,7 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
               for (const entry of allAgentPage.entries) {
                 historicalAgents.set(entry.agent.id, entry.agent);
               }
-              if (!pagination.hasMore) {
+              if (!hasMore) {
                 break;
               }
             }
@@ -367,22 +376,22 @@ async function listInbox({ paseo }: PluginHandlerContext): Promise<{ items: Inbo
       });
     }
   }
-  items.sort((left, right) => left.kind === "permission" ? -1 : right.kind === "permission" ? 1 : 0);
+  items.sort((left, right) => {return left.kind === "permission" ? -1 : right.kind === "permission" ? 1 : 0});
   return { items, warnings };
 }
 
 async function sendToAgent(paseo: PluginHandlerContext["paseo"], agentId: string, body: string): Promise<void> {
   const agents = await paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } });
-  const target = agents.entries.map((entry) => entry.agent).find((agent) => agent.id === agentId);
+  const target = agents.entries.map((entry) => {return entry.agent}).find((agent) => {return agent.id === agentId});
   if (!target || target.status === "closed") throw new Error("対象エージェントが現在の一覧にありません。回答は送信していません。");
   await paseo.agents.ref(agentId).send(body);
 }
 
 async function findRun(scheduleId: string, runId: string, agentId: string): Promise<{ schedule: Schedule; output: string }> {
   const { schedules } = await readSchedules();
-  const schedule = schedules.find((item) => item.id === scheduleId);
+  const schedule = schedules.find((item) => {return item.id === scheduleId});
   if (!schedule || schedule.target.type !== "agent" || schedule.target.agentId !== agentId) throw new Error("対象スケジュールが一致しません。回答は送信していません。");
-  const run = schedule.runs.find((item) => item.id === runId && item.agentId === agentId && item.status === "succeeded");
+  const run = schedule.runs.find((item) => {return item.id === runId && item.agentId === agentId && item.status === "succeeded"});
   if (!run?.output) throw new Error("対象runの報告が見つからないため、回答は送信していません。");
   return { schedule, output: run.output.slice(0, OUTPUT_LIMIT) };
 }
@@ -392,7 +401,7 @@ async function answerDecision(input: AnswerInput, context: PluginHandlerContext)
   if ((await readHandled()).has(key)) throw new Error("この判断にはすでに回答済みです。");
   const { schedule, output } = await findRun(input.scheduleId, input.runId, input.agentId);
   const { decisions } = decisionsFromOutput(output);
-  const decision = decisions.find((item) => item.id === input.decisionId);
+  const decision = decisions.find((item) => {return item.id === input.decisionId});
   if (!decision) throw new Error("判断データが報告に見つかりません。回答は送信していません。");
   const answer = input.answer.trim();
   if (!answer || answer.length > 4000) throw new Error("回答は1〜4000文字で入力してください。");
@@ -456,8 +465,8 @@ async function resolveProviderModel(
   if (trimmed.includes("/")) return trimmed;
   const { models, error } = await context.paseo.providers.listModels(trimmed, { cwd });
   if (error) throw new Error(`プロバイダー ${trimmed} のモデル一覧を取得できなかったため、指示は送信していません: ${error}`);
-  const selectable = (models ?? []).filter((model) => model.isSelectable !== false && model.legacy !== true);
-  const chosen = selectable.find((model) => model.isDefault === true) ?? selectable[0];
+  const selectable = (models ?? []).filter((model) => {return model.isSelectable !== false && model.legacy !== true});
+  const chosen = selectable.find((model) => {return model.isDefault === true}) ?? selectable[0];
   if (!chosen) throw new Error(`プロバイダー ${trimmed} で利用可能なモデルが見つからないため、指示は送信していません。`);
   return `${trimmed}/${chosen.id}`;
 }
@@ -466,9 +475,9 @@ async function answerNewAgentReport(input: { scheduleId: string; runId: string; 
   const key = `new-agent-report:${input.scheduleId}:${input.runId}`;
   if ((await readHandled()).has(key)) throw new Error("この報告にはすでに指示を送付済みです。");
   const { schedules } = await readSchedules();
-  const schedule = schedules.find((item) => item.id === input.scheduleId);
+  const schedule = schedules.find((item) => {return item.id === input.scheduleId});
   if (!schedule || schedule.target.type !== "new-agent") throw new Error("対象のnew-agentスケジュールが見つからないため、指示は送信していません。");
-  const run = schedule.runs.find((item) => item.id === input.runId && item.status !== "running");
+  const run = schedule.runs.find((item) => {return item.id === input.runId && item.status !== "running"});
   if (!run) throw new Error("対象runの報告が見つからないため、指示は送信していません。");
   const answer = input.answer.trim();
   if (!answer || answer.length > 4000) throw new Error("指示は1〜4000文字で入力してください。");
@@ -496,7 +505,7 @@ async function answerNewAgentReport(input: { scheduleId: string; runId: string; 
 
 async function dismissInboxItem(input: { id: string; revision?: number }, context: PluginHandlerContext): Promise<{ dismissed: true }> {
   const { items } = await listInbox(context);
-  const item = items.find((candidate) => candidate.id === input.id);
+  const item = items.find((candidate) => {return candidate.id === input.id});
   if (!item) throw new Error("対象項目がすでに削除済み、または一覧にありません。");
   if (item.kind === "permission") throw new Error("Paseoの承認待ちは削除できません。許可または拒否で応答してください。");
   if (item.kind === "published-result") {
@@ -512,10 +521,10 @@ async function dismissInboxItem(input: { id: string; revision?: number }, contex
 
 async function respondPermission(input: { agentId: string; permissionId: string; behavior: "allow" | "deny"; selectedActionId?: string; updatedInput?: Record<string, unknown> }, context: PluginHandlerContext): Promise<{ resolved: true }> {
   const agents = await context.paseo.agents.list({ page: { limit: 200 }, filter: { includeArchived: false } });
-  const target = agents.entries.map((entry) => entry.agent).find((agent) => agent.id === input.agentId);
-  const permission = target?.pendingPermissions?.find((request) => request.id === input.permissionId);
+  const target = agents.entries.map((entry) => {return entry.agent}).find((agent) => {return agent.id === input.agentId});
+  const permission = target?.pendingPermissions?.find((request) => {return request.id === input.permissionId});
   if (!target || !permission) throw new Error("承認待ちが更新済み、または存在しません。");
-  const action = input.selectedActionId ? permission.actions?.find((item) => item.id === input.selectedActionId) : undefined;
+  const action = input.selectedActionId ? permission.actions?.find((item) => {return item.id === input.selectedActionId}) : undefined;
   if (input.selectedActionId && (!action || action.behavior !== input.behavior)) throw new Error("選択した操作が承認待ちの内容と一致しません。");
   if (input.updatedInput && input.behavior !== "allow") throw new Error("質問への回答は許可応答にのみ添付できます。");
   await context.paseo.agents.ref(input.agentId).respondToPermission({
@@ -526,11 +535,11 @@ async function respondPermission(input: { agentId: string; permissionId: string;
 }
 
 export function registerInboxHandlers(server: PluginServerContext): void {
-  server.handle(listInboxRpc, (_input, context) => listInbox(context));
-  server.handle(answerDecisionRpc, (input, context) => answerDecision(input, context));
-  server.handle(answerAgentDecisionRpc, (input) => answerAgentDecision(input));
-  server.handle(answerLegacyReportRpc, (input, context) => answerLegacy(input, context));
-  server.handle(answerNewAgentReportRpc, (input, context) => answerNewAgentReport(input, context));
-  server.handle(dismissInboxItemRpc, (input, context) => dismissInboxItem(input, context));
-  server.handle(respondPermissionRpc, (input, context) => respondPermission(input, context));
+  server.handle(listInboxRpc, (_input, context) => {return listInbox(context)});
+  server.handle(answerDecisionRpc, (input, context) => {return answerDecision(input, context)});
+  server.handle(answerAgentDecisionRpc, (input) => {return answerAgentDecision(input)});
+  server.handle(answerLegacyReportRpc, (input, context) => {return answerLegacy(input, context)});
+  server.handle(answerNewAgentReportRpc, (input, context) => {return answerNewAgentReport(input, context)});
+  server.handle(dismissInboxItemRpc, (input, context) => {return dismissInboxItem(input, context)});
+  server.handle(respondPermissionRpc, (input, context) => {return respondPermission(input, context)});
 }

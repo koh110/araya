@@ -280,7 +280,11 @@ export async function runCli(
 
   // Discord の slash command と同じ operation を CLI にも置く（araya status・stop・reset）。
   // 会話 session を操作するのは bot process なので、要求は file の control request で渡す
-  if ((CLI_CONTROL_SUBCOMMANDS as readonly string[]).includes(args[0] ?? '')) {
+  if (
+    CLI_CONTROL_SUBCOMMANDS.some((subcommand) => {
+      return subcommand === args[0]
+    })
+  ) {
     if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
       printHelp()
 
@@ -311,8 +315,12 @@ export async function runCli(
     const config = loadConfig(env)
     await runDecisionInboxCommand(decisionArgs, {
       dataDir: config.dataDir,
-      stdout: (text) => console.log(text),
-      nowMs: () => Date.now(),
+      stdout: (text) => {
+        return console.log(text)
+      },
+      nowMs: () => {
+        return Date.now()
+      },
     })
     return
   }

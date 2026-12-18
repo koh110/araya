@@ -86,6 +86,29 @@ test('control bus: 期限を超えた request は実行せずに「stale」の r
   assert.equal(result?.command, 'stop')
 })
 
+test('control bus: non-string result command falls back to status', async () => {
+  const dataDir = await tempDataDir('araya-control-bus-invalid-result-command-')
+  const id = 'invalid-result-command'
+  const resultsDir = controlResultsDir(dataDir)
+  await fs.mkdir(resultsDir, { recursive: true })
+  await fs.writeFile(
+    path.join(resultsDir, `${id}.json`),
+    JSON.stringify({
+      version: 1,
+      id,
+      command: ['status'],
+      ok: true,
+      output: '',
+      finishedAt: new Date().toISOString(),
+    }),
+    'utf8',
+  )
+
+  const result = await readControlResult(dataDir, id)
+
+  assert.equal(result?.command, 'status')
+})
+
 test('control bus: 未知の command の request は読まない（注入された file を実行しない）', async () => {
   const dataDir = await tempDataDir('araya-control-bus-unknown-')
   const requestsDir = controlRequestsDir(dataDir)
@@ -115,7 +138,9 @@ test('cli control loop: request を拾って run を呼び、result と log を�
 
   const loop = createCliControlLoop({
     dataDir,
-    nowMs: () => Date.now(),
+    nowMs: () => {
+      return Date.now()
+    },
     log: (entry) => {
       return logs.push(entry)
     },
@@ -147,7 +172,9 @@ test('cli control loop: run が失敗したら result を ok:false で閉じ、d
 
   const loop = createCliControlLoop({
     dataDir,
-    nowMs: () => Date.now(),
+    nowMs: () => {
+      return Date.now()
+    },
     log: (entry) => {
       return logs.push(entry)
     },
@@ -206,7 +233,9 @@ test('araya status・stop・reset: 稼働中の bot の応答を stdout に出�
     stdout: (text) => {
       return outputs.push(text)
     },
-    nowMs: () => Date.now(),
+    nowMs: () => {
+      return Date.now()
+    },
     env: {},
     waitMs: 5_000,
     pollMs: 20,
@@ -223,7 +252,9 @@ test('bot が応答しないとき: stop / reset は araya_control_unavailable�
     stdout: (text: string) => {
       return outputs.push(text)
     },
-    nowMs: () => Date.now(),
+    nowMs: () => {
+      return Date.now()
+    },
     env: {},
     waitMs: 400,
     pollMs: 30,
@@ -255,7 +286,9 @@ test('araya status・stop・reset: 未知の command は拒否する（control b
     return await runControlCommand(['dispatch'], {
       dataDir,
       stdout: () => {},
-      nowMs: () => Date.now(),
+      nowMs: () => {
+        return Date.now()
+      },
       env: {},
       waitMs: 200,
       pollMs: 20,
@@ -266,7 +299,8 @@ test('araya status・stop・reset: 未知の command は拒否する（control b
     assert.deepEqual(await fs.readdir(controlResultsDir(dataDir)), [])
   } catch (error) {
     // results dir 未作成（要求を書いていない）も可
-    assert.equal((error as NodeJS.ErrnoException).code, 'ENOENT')
+    assert.ok(error instanceof Error && 'code' in error)
+    assert.equal(error.code, 'ENOENT')
   }
 })
 
@@ -276,7 +310,9 @@ test('bot 側の run は slash command と同じ control kernel を通す（runC
 
   const loop = createCliControlLoop({
     dataDir,
-    nowMs: () => Date.now(),
+    nowMs: () => {
+      return Date.now()
+    },
     log: () => {},
     pollMs: 20,
     // transport.ts は chat handler の runControl をここで呼ぶ（fake は同じ応答文を返す）
@@ -297,7 +333,9 @@ test('bot 側の run は slash command と同じ control kernel を通す（runC
       stdout: (text) => {
         return outputs.push(text)
       },
-      nowMs: () => Date.now(),
+      nowMs: () => {
+        return Date.now()
+      },
       env: {},
       waitMs: 3_000,
       pollMs: 20,
@@ -320,7 +358,9 @@ test('cli control loop: result file に書く文字列は redact する（error 
 
   const loop = createCliControlLoop({
     dataDir,
-    nowMs: () => Date.now(),
+    nowMs: () => {
+      return Date.now()
+    },
     log: () => {},
     redact: (text) => {
       return text.replaceAll('synthetic-bot-token', '[REDACTED]')

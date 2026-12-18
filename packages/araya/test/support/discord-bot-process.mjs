@@ -22,14 +22,14 @@ const exitCode = await main({
       discord: {
         verifyUnit: false,
         pollMs: 60_000,
-        createGateway: async (_config, handlers) => ({
+        createGateway: async (_config, handlers) => {return {
       connect: async () => {
         handlers.onReady()
         process.stdout.write('ready\n')
       },
       sendText: async () => {},
       close: async () => {},
-    }),
+    }},
       },
     })
 

@@ -10,17 +10,47 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { paseoDiscoveryPlugin, type PaseoAgentData } from './paseo.ts'
+import { paseoDiscoveryPlugin } from './paseo.ts'
 import type { PluginContext } from '../plugin.ts'
 
 function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
   return {
     cwd: '/tmp',
     env: {},
-    nowMs: () => new Date('2026-12-01T09:00:00.000Z').getTime(),
+    nowMs: () => {return new Date('2026-12-01T09:00:00.000Z').getTime()},
     timeoutMs: 5_000,
     ...overrides,
   }
+}
+
+type PaseoAgentDataView = {
+  matchedDirs: string[]
+  agents: unknown[]
+  skipped: number
+  note: string | null
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item): item is string => {return typeof item === 'string'})
+}
+
+function isPaseoAgentDataView(value: unknown): value is PaseoAgentDataView {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return (
+    'matchedDirs' in value &&
+    isStringArray(value.matchedDirs) &&
+    'agents' in value &&
+    Array.isArray(value.agents) &&
+    'skipped' in value &&
+    typeof value.skipped === 'number' &&
+    'note' in value &&
+    (typeof value.note === 'string' || value.note === null)
+  )
+}
+
+function paseoAgentDataView(value: unknown): PaseoAgentDataView {
+  if (!isPaseoAgentDataView(value)) throw new Error('Paseo plugin data has an invalid shape')
+  return value
 }
 
 async function makeTmpDir(prefix: string): Promise<string> {
@@ -64,7 +94,7 @@ test('paseo: agent state を集計し attentionReason=finished は attention 扱
   const observations = await plugin.collect(['araya'], pluginCtx({
     env: { ARAYA_PASEO_DIR: paseoDir },
   }))
-  const data = observations[0]?.data as PaseoAgentData
+  const data = paseoAgentDataView(observations[0]?.data)
   assert.equal(observations[0]?.fingerprint === null, false)
   assert.equal(data.matchedDirs.length, 1)
   assert.equal(data.agents.length, 2)
@@ -93,7 +123,7 @@ test('paseo: 壊れた JSON は skip として数え、collect は成功する',
 
   const plugin = paseoDiscoveryPlugin()
   const observations = await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }))
-  const data = observations[0]?.data as PaseoAgentData
+  const data = paseoAgentDataView(observations[0]?.data)
 
   assert.notEqual(observations[0]?.fingerprint, null)
   assert.deepEqual(observations[0]?.gaps, [])
@@ -107,7 +137,7 @@ test('paseo: agent dir 不在は空観測（gap にしない・fingerprint は�
   const paseoDir = await makeTmpDir('araya-paseo-test-')
   const plugin = paseoDiscoveryPlugin()
   const observations = await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }))
-  const data = observations[0]?.data as PaseoAgentData
+  const data = paseoAgentDataView(observations[0]?.data)
 
   assert.deepEqual(observations[0]?.gaps, [])
   assert.equal(data.agents.length, 0)

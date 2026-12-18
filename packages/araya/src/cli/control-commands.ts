@@ -77,7 +77,7 @@ export async function runControlCommand(
 
   if (!isControlCommandName(name)) {
     throw new Error(
-      `不明な control の command: ${positionals.join(' ') || '（なし）'}。${(CONTROL_COMMANDS as readonly string[]).join(' / ')} のどれかを指定してください（araya --help で一覧）`,
+      `不明な control の command: ${positionals.join(' ') || '（なし）'}。${CONTROL_COMMANDS.join(' / ')} のどれかを指定してください（araya --help で一覧）`,
     )
   }
 

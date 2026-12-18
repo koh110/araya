@@ -184,7 +184,7 @@ async function acquireProcessLock(
   }
 
   const reclaim = await reclaimDeadProcessLock(canonicalDataDir, name, {
-    nowMs: (): number => Date.now(),
+    nowMs: (): number => {return Date.now()},
     minLockAgeMs: PROCESS_LOCK_MIN_RECLAIM_AGE_MS,
   })
 
@@ -223,28 +223,22 @@ function lockDiagnosticsOf(error: unknown): Record<string, unknown> {
     return {}
   }
 
-  const record = error as Error & {
-    lockReason?: unknown
-    lockOwnerPid?: unknown
-    lockOwnerStatus?: unknown
-    lockAgeMs?: unknown
-  }
   const entry: Record<string, unknown> = {}
 
-  if (typeof record.lockReason === 'string') {
-    entry.lockReason = record.lockReason
+  if ('lockReason' in error && typeof error.lockReason === 'string') {
+    entry.lockReason = error.lockReason
   }
 
-  if (typeof record.lockOwnerPid === 'number') {
-    entry.lockOwnerPid = record.lockOwnerPid
+  if ('lockOwnerPid' in error && typeof error.lockOwnerPid === 'number') {
+    entry.lockOwnerPid = error.lockOwnerPid
   }
 
-  if (typeof record.lockOwnerStatus === 'string') {
-    entry.lockOwnerStatus = record.lockOwnerStatus
+  if ('lockOwnerStatus' in error && typeof error.lockOwnerStatus === 'string') {
+    entry.lockOwnerStatus = error.lockOwnerStatus
   }
 
-  if (typeof record.lockAgeMs === 'number') {
-    entry.lockAgeMs = record.lockAgeMs
+  if ('lockAgeMs' in error && typeof error.lockAgeMs === 'number') {
+    entry.lockAgeMs = error.lockAgeMs
   }
 
   return entry
@@ -340,7 +334,7 @@ export async function main(deps: MainDependencies): Promise<number> {
       dataDir: deps.dataDir,
       env: deps.env,
       log,
-      nowMs: deps.nowMs ?? (() => Date.now()),
+      nowMs: deps.nowMs ?? (() => {return Date.now()}),
       sleep: deps.sleep ?? defaultSleep,
       stopSignal: shutdown.signal,
     }

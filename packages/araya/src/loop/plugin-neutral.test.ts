@@ -50,8 +50,12 @@ function probePlugin(state: ProbePluginState, id = 'probe'): TestDiscoveryPlugin
   return {
     id,
     maxTargets: 6,
-    acceptsTarget: () => true,
-    secretValues: () => state.secretValues ?? [],
+    acceptsTarget: () => {
+      return true
+    },
+    secretValues: () => {
+      return state.secretValues ?? []
+    },
     async collect(targets: readonly string[]): Promise<PluginObservation[]> {
       if (state.fail) {
         throw new Error(state.failureMessage ?? 'probe observe failed')
@@ -135,7 +139,9 @@ async function makeProbeLoopFixture(input: {
         conversationId: 11,
       }
     },
-    log: (entry) => logs.push(entry),
+    log: (entry) => {
+      return logs.push(entry)
+    },
     nowMs,
     env: input.env,
     plugins: input.plugins ?? [probePlugin(input.pluginState)],
@@ -373,7 +379,7 @@ test('probe plugin: assemble 失敗時も直前に申告された secret で gap
     fingerprint: 'a'.repeat(16),
     fail: false,
     failAssembly: true,
-    secretValues: [] as readonly string[],
+    secretValues: [],
   }
   const plugin = probePlugin(pluginState)
   plugin.secretValues = () => {
@@ -382,9 +388,14 @@ test('probe plugin: assemble 失敗時も直前に申告された secret で gap
   }
   plugin.collect = async (targets) => {
     return targets.map((target) => {
-      return { target, fingerprint: pluginState.fingerprint, gaps: [`probe gap ${secret}`] }
+      return {
+        target,
+        fingerprint: pluginState.fingerprint,
+        gaps: [`probe gap ${secret}`],
+      }
     })
   }
+
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState,
     plugins: [plugin],
@@ -417,7 +428,11 @@ test('probe plugin: collect 失敗時も assemble target を伏せて内部 fing
     throw new Error(`probe collect failed ${secret}`)
   }
   plugin.assemble = (_occurrenceKey, observations) => {
-    assembledTargets.push(...observations.map((observation) => observation.target))
+    assembledTargets.push(
+      ...observations.map((observation) => {
+        return observation.target
+      }),
+    )
     return null
   }
   const { dataDir, loop, logs } = await makeProbeLoopFixture({
@@ -447,7 +462,10 @@ test('probe plugins: collect rejection secret survives a later plugin secret rot
   let currentSecrets: readonly string[] = []
   const failingState = { fingerprint: null, fail: false, secretValues: [] }
   const failingPlugin = probePlugin(failingState)
-  failingPlugin.secretValues = () => currentSecrets
+  failingPlugin.secretValues = () => {
+    return currentSecrets
+  }
+
   failingPlugin.collect = async () => {
     currentSecrets = [secret]
     throw new Error(`collect rejected ${secret}`)
@@ -461,7 +479,11 @@ test('probe plugins: collect rejection secret survives a later plugin secret rot
   const goal = { ...probeGoal(), scope: [`probe:${secret}`, 'other:alpha'] }
   const assembledTargets: string[] = []
   failingPlugin.assemble = (_occurrenceKey, observations) => {
-    assembledTargets.push(...observations.map((observation) => observation.target))
+    assembledTargets.push(
+      ...observations.map((observation) => {
+        return observation.target
+      }),
+    )
     return null
   }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
@@ -486,7 +508,7 @@ test('probe plugin: assemble 前に初めて申告された secret で collect f
   const pluginState = {
     fingerprint: 'a'.repeat(16),
     fail: false,
-    secretValues: [] as readonly string[],
+    secretValues: [],
   }
   const goal = { ...probeGoal(), scope: [`probe:${secret}`] }
   const plugin = probePlugin(pluginState)
@@ -499,7 +521,11 @@ test('probe plugin: assemble 前に初めて申告された secret で collect f
   }
   const assembledTargets: string[] = []
   plugin.assemble = (_occurrenceKey, observations) => {
-    assembledTargets.push(...observations.map((observation) => observation.target))
+    assembledTargets.push(
+      ...observations.map((observation) => {
+        return observation.target
+      }),
+    )
     return null
   }
   const { dataDir, loop, logs } = await makeProbeLoopFixture({
@@ -529,7 +555,7 @@ test('probe plugin: observation copy failure でも直前に取得した secret 
   const pluginState = {
     fingerprint: 'a'.repeat(16),
     fail: false,
-    secretValues: [] as readonly string[],
+    secretValues: [],
   }
   const goal = { ...probeGoal(), scope: [`probe:${secret}`] }
   const plugin = probePlugin(pluginState)
@@ -538,17 +564,23 @@ test('probe plugin: observation copy failure でも直前に取得した secret 
     return secretCalls === 2 ? [secret] : []
   }
   plugin.collect = async () => {
-    const brokenObservation = Object.defineProperty({ target: secret, fingerprint: null }, 'gaps', {
-      get() {
+    const brokenObservation: PluginObservation = {
+      target: secret,
+      fingerprint: null,
+      get gaps(): readonly string[] {
         throw new Error(`probe observation read failed ${secret}`)
       },
-    })
+    }
 
-    return [brokenObservation as unknown as PluginObservation]
+    return [brokenObservation]
   }
   const assembledTargets: string[] = []
   plugin.assemble = (_occurrenceKey, observations) => {
-    assembledTargets.push(...observations.map((observation) => observation.target))
+    assembledTargets.push(
+      ...observations.map((observation) => {
+        return observation.target
+      }),
+    )
     return null
   }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
@@ -577,7 +609,10 @@ test('probe plugins: cross-plugin secrets redact rejected scopes and failure gap
   const secret = 'other_private_token_123'
   const declaringState = { fingerprint: null, fail: false, secretValues: [secret] }
   const declaringPlugin = probePlugin(declaringState)
-  declaringPlugin.acceptsTarget = () => false
+  declaringPlugin.acceptsTarget = () => {
+    return false
+  }
+
   const failingState = {
     fingerprint: 'a'.repeat(16),
     fail: false,
@@ -770,7 +805,10 @@ test('probe plugin: secretValues array method は呼び出さず host-owned iter
       throw new Error('plugin array some must not run')
     },
   })
-  plugin.secretValues = () => declared
+  plugin.secretValues = () => {
+    return declared
+  }
+
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState,
     plugins: [plugin],
@@ -889,25 +927,27 @@ test('probe plugins: assemble 前に全 plugin の最新 secret を集約して�
     laterSecretReads += 1
     return laterSecretReads >= 3 ? [longSecret] : []
   }
-  firstPlugin.assemble = (_occurrenceKey, observations) => ({
-    observation: {
-      collectedAt: '2026-12-01T09:00:00.000Z',
-      repos: [
-        {
-          repo: observations[0]?.target ?? target,
-          openIssues: 0,
-          openPrs: 0,
-          draftPrs: 0,
-          items: [observations[0]?.target ?? target],
-          issueNumbers: [],
-          prNumbers: [],
-          gaps: [],
-          fingerprint: 'a'.repeat(16),
-        },
-      ],
-    },
-    snapshot: null,
-  })
+  firstPlugin.assemble = (_occurrenceKey, observations) => {
+    return {
+      observation: {
+        collectedAt: '2026-12-01T09:00:00.000Z',
+        repos: [
+          {
+            repo: observations[0]?.target ?? target,
+            openIssues: 0,
+            openPrs: 0,
+            draftPrs: 0,
+            items: [observations[0]?.target ?? target],
+            issueNumbers: [],
+            prNumbers: [],
+            gaps: [],
+            fingerprint: 'a'.repeat(16),
+          },
+        ],
+      },
+      snapshot: null,
+    }
+  }
   const goal = { ...probeGoal(), scope: [`first:${target}`, 'later:owner/other'] }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
     pluginState: firstState,
@@ -948,29 +988,31 @@ test('probe plugin: assemble view の getter は検証・copy 間に読み直さ
   let gapsReads = 0
   const pluginState = { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] }
   const plugin = probePlugin(pluginState)
-  plugin.assemble = () => ({
-    observation: {
-      collectedAt: '2026-12-01T09:00:00.000Z',
-      repos: [
-        {
-          repo: 'owner/repo',
-          openIssues: 0,
-          openPrs: 0,
-          draftPrs: 0,
-          items: [],
-          issueNumbers: [],
-          prNumbers: [],
-          fingerprint: pluginState.fingerprint,
-          get gaps() {
-            gapsReads += 1
-            if (gapsReads > 1) throw new Error(secret)
-            return []
+  plugin.assemble = () => {
+    return {
+      observation: {
+        collectedAt: '2026-12-01T09:00:00.000Z',
+        repos: [
+          {
+            repo: 'owner/repo',
+            openIssues: 0,
+            openPrs: 0,
+            draftPrs: 0,
+            items: [],
+            issueNumbers: [],
+            prNumbers: [],
+            fingerprint: pluginState.fingerprint,
+            get gaps() {
+              gapsReads += 1
+              if (gapsReads > 1) throw new Error(secret)
+              return []
+            },
           },
-        },
-      ],
-    },
-    snapshot: null,
-  })
+        ],
+      },
+      snapshot: null,
+    }
+  }
   const { dataDir, loop, logs } = await makeProbeLoopFixture({ pluginState, plugins: [plugin] })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
@@ -981,34 +1023,40 @@ test('probe plugin: assemble view の getter は検証・copy 間に読み直さ
 })
 
 test('probe plugins: concatenated repo views are capped to the run schema limit', async () => {
-  const goals = Array.from({ length: 3 }, (_, pluginIndex) => ({
-    ...probeGoal(),
-    key: `probe-quality-${pluginIndex}`,
-    scope: Array.from(
-      { length: 5 },
-      (_, repoIndex) => `p${pluginIndex}:owner${pluginIndex}/repo${repoIndex}`,
-    ),
-  }))
+  const goals = Array.from({ length: 3 }, (_, pluginIndex) => {
+    return {
+      ...probeGoal(),
+      key: `probe-quality-${pluginIndex}`,
+      scope: Array.from({ length: 5 }, (_, repoIndex) => {
+        return `p${pluginIndex}:owner${pluginIndex}/repo${repoIndex}`
+      }),
+    }
+  })
   const plugins = Array.from({ length: 3 }, (_, pluginIndex) => {
     const state = { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] }
     const plugin = probePlugin(state, `p${pluginIndex}`)
-    plugin.assemble = (_occurrenceKey, observations) => ({
-      observation: {
-        collectedAt: '2026-12-01T09:00:00.000Z',
-        repos: observations.map((entry, repoIndex) => ({
-          repo: pluginIndex === 0 && repoIndex === 0 ? `owner/${'x'.repeat(195)}` : entry.target,
-          openIssues: 0,
-          openPrs: 0,
-          draftPrs: 0,
-          items: [],
-          issueNumbers: [],
-          prNumbers: [],
-          gaps: [],
-          fingerprint: entry.fingerprint,
-        })),
-      },
-      snapshot: null,
-    })
+    plugin.assemble = (_occurrenceKey, observations) => {
+      return {
+        observation: {
+          collectedAt: '2026-12-01T09:00:00.000Z',
+          repos: observations.map((entry, repoIndex) => {
+            return {
+              repo:
+                pluginIndex === 0 && repoIndex === 0 ? `owner/${'x'.repeat(195)}` : entry.target,
+              openIssues: 0,
+              openPrs: 0,
+              draftPrs: 0,
+              items: [],
+              issueNumbers: [],
+              prNumbers: [],
+              gaps: [],
+              fingerprint: entry.fingerprint,
+            }
+          }),
+        },
+        snapshot: null,
+      }
+    }
     return plugin
   })
   const { dataDir, loop } = await makeProbeLoopFixture({
@@ -1021,11 +1069,15 @@ test('probe plugins: concatenated repo views are capped to the run schema limit'
   const state = await readLoopState(dataDir)
   assert.equal(state.runs[0]?.observedRepos.length, 12)
   assert.equal(
-    state.runs[0]?.observedRepos.every((repo) => repo.trim().length > 0 && repo.length <= 200),
+    state.runs[0]?.observedRepos.every((repo) => {
+      return repo.trim().length > 0 && repo.length <= 200
+    }),
     true,
   )
   assert.equal(
-    state.runs[0]?.observedRepos.some((repo) => repo === `owner/${'x'.repeat(195)}`),
+    state.runs[0]?.observedRepos.some((repo) => {
+      return repo === `owner/${'x'.repeat(195)}`
+    }),
     false,
   )
 })
@@ -1034,15 +1086,21 @@ test('probe plugin: collect observations array iterator は実行せず host-own
   const pluginState = { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] }
   const plugin = probePlugin(pluginState)
   plugin.collect = async (targets) => {
-    const observations = targets.map((target) => ({
-      target,
-      fingerprint: pluginState.fingerprint,
-      gaps: [],
-    }))
+    const observations = targets.map((target) => {
+      return {
+        target,
+        fingerprint: pluginState.fingerprint,
+        gaps: [],
+      }
+    })
     Object.defineProperty(observations, Symbol.iterator, {
-      value: () => ({
-        next: () => ({ done: true, value: undefined }),
-      }),
+      value: () => {
+        return {
+          next: () => {
+            return { done: true, value: undefined }
+          },
+        }
+      },
     })
     return observations
   }
@@ -1065,7 +1123,10 @@ test('probe plugin: PluginContext is immutable after it crosses the plugin bound
     ctx.nowMs = () => {
       throw new Error(secret)
     }
-    ;(ctx.env as Record<string, string | undefined>).PLUGIN_MUTATION = secret
+    if (ctx.env === undefined) {
+      throw new Error('PluginContext env is missing')
+    }
+    Object.assign(ctx.env, { PLUGIN_MUTATION: secret })
     return null
   }
   const { dataDir, loop, logs } = await makeProbeLoopFixture({
@@ -1094,7 +1155,10 @@ test('probe plugin: assemble は core-owned observations を mutate できない
   const plugin = probePlugin(pluginState)
   plugin.assemble = (_occurrenceKey, observations) => {
     const first = observations[0]
-    ;(first?.gaps as string[] | undefined)?.push(secret)
+    const gaps = first?.gaps
+    if (gaps !== undefined) {
+      Reflect.apply(Array.prototype.push, gaps, [secret])
+    }
     return null
   }
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
@@ -1263,17 +1327,19 @@ test('probe plugins: late assemble secrets trigger a full-union assemble retry',
     return {
       observation: {
         collectedAt: '2026-12-01T09:00:00.000Z',
-        repos: observations.map((entry) => ({
-          repo: entry.target,
-          openIssues: 0,
-          openPrs: 0,
-          draftPrs: 0,
-          items: [],
-          issueNumbers: [],
-          prNumbers: [],
-          gaps: [...entry.gaps],
-          fingerprint: entry.fingerprint,
-        })),
+        repos: observations.map((entry) => {
+          return {
+            repo: entry.target,
+            openIssues: 0,
+            openPrs: 0,
+            draftPrs: 0,
+            items: [],
+            issueNumbers: [],
+            prNumbers: [],
+            gaps: [...entry.gaps],
+            fingerprint: entry.fingerprint,
+          }
+        }),
       },
       snapshot: null,
     }
@@ -1421,17 +1487,19 @@ test('probe plugins: retry failure retains newly captured secrets and suppresses
     return {
       observation: {
         collectedAt: '2026-12-01T09:00:00.000Z',
-        repos: observations.map((entry) => ({
-          repo: entry.target,
-          openIssues: 0,
-          openPrs: 0,
-          draftPrs: 0,
-          items: [],
-          issueNumbers: [],
-          prNumbers: [],
-          gaps: [...entry.gaps],
-          fingerprint: entry.fingerprint,
-        })),
+        repos: observations.map((entry) => {
+          return {
+            repo: entry.target,
+            openIssues: 0,
+            openPrs: 0,
+            draftPrs: 0,
+            items: [],
+            issueNumbers: [],
+            prNumbers: [],
+            gaps: [...entry.gaps],
+            fingerprint: entry.fingerprint,
+          }
+        }),
       },
       snapshot: null,
     }
@@ -1518,7 +1586,10 @@ test('probe plugin: rejected target run-level secret refresh failure creates a g
   const state: ProbePluginState = { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] }
   const plugin = probePlugin(state, 'reject')
   let secretReads = 0
-  plugin.acceptsTarget = () => false
+  plugin.acceptsTarget = () => {
+    return false
+  }
+
   plugin.secretValues = () => {
     secretReads += 1
     if (secretReads % 2 === 0) throw new Error('do-not-store-this-secret')
@@ -1566,25 +1637,27 @@ test('probe plugin: 初回 secret 配列の部分取得値も prompt・run・log
   peer.collect = async () => {
     throw new Error(secret)
   }
-  peer.assemble = (occurrenceKey) => ({
-    observation: {
-      collectedAt: '2026-12-01T09:00:00.000Z',
-      repos: [
-        {
-          repo: secret,
-          openIssues: 0,
-          openPrs: 0,
-          draftPrs: 0,
-          items: [],
-          issueNumbers: [],
-          prNumbers: [],
-          gaps: [],
-          fingerprint: peerState.fingerprint,
-        },
-      ],
-    },
-    snapshot: { occurrenceKey, observedAt: '2026-12-01T09:00:00.000Z', repos: [] },
-  })
+  peer.assemble = (occurrenceKey) => {
+    return {
+      observation: {
+        collectedAt: '2026-12-01T09:00:00.000Z',
+        repos: [
+          {
+            repo: secret,
+            openIssues: 0,
+            openPrs: 0,
+            draftPrs: 0,
+            items: [],
+            issueNumbers: [],
+            prNumbers: [],
+            gaps: [],
+            fingerprint: peerState.fingerprint,
+          },
+        ],
+      },
+      snapshot: { occurrenceKey, observedAt: '2026-12-01T09:00:00.000Z', repos: [] },
+    }
+  }
   const goal = {
     ...probeGoal(),
     objective: secret,
@@ -1613,12 +1686,17 @@ test('probe plugin: retry failure gap survives the persisted gap limit', async (
   }
   const first = probePlugin(firstState, 'first')
   first.collect = async (targets) => {
-    return targets.map((target) => ({
-      target,
-      fingerprint: firstState.fingerprint,
-      gaps: Array.from({ length: 12 }, (_, index) => `collect gap ${index}`),
-    }))
+    return targets.map((target) => {
+      return {
+        target,
+        fingerprint: firstState.fingerprint,
+        gaps: Array.from({ length: 12 }, (_, index) => {
+          return `collect gap ${index}`
+        }),
+      }
+    })
   }
+
   let firstAssembleCalls = 0
   first.assemble = (occurrenceKey) => {
     firstAssembleCalls += 1
@@ -1775,25 +1853,27 @@ test('probe plugins: a failed retry remains local and preserves collected finger
     secretValues: [],
   }
   const first = probePlugin(firstState, 'first')
-  first.assemble = (occurrenceKey) => ({
-    observation: {
-      collectedAt: '2026-12-01T09:00:00.000Z',
-      repos: [
-        {
-          repo: 'owner/first',
-          openIssues: 0,
-          openPrs: 0,
-          draftPrs: 0,
-          items: [],
-          issueNumbers: [],
-          prNumbers: [],
-          gaps: [],
-          fingerprint: fingerprintSecret,
-        },
-      ],
-    },
-    snapshot: { occurrenceKey, observedAt: '2026-12-01T09:00:00.000Z', repos: [] },
-  })
+  first.assemble = (occurrenceKey) => {
+    return {
+      observation: {
+        collectedAt: '2026-12-01T09:00:00.000Z',
+        repos: [
+          {
+            repo: 'owner/first',
+            openIssues: 0,
+            openPrs: 0,
+            draftPrs: 0,
+            items: [],
+            issueNumbers: [],
+            prNumbers: [],
+            gaps: [],
+            fingerprint: fingerprintSecret,
+          },
+        ],
+      },
+      snapshot: { occurrenceKey, observedAt: '2026-12-01T09:00:00.000Z', repos: [] },
+    }
+  }
   const later = probePlugin(laterState, 'later')
   let laterSecretReads = 0
   later.secretValues = () => {

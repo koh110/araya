@@ -1,0 +1,83 @@
+name: Static analysis
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro" --workdir /repo
+          docker.io/rhysd/actionlint:latest -no-color
+          -ignore 'label "ubuntu-26.04" is unknown' .github/workflows
+
+  zizmor:
+    name: zizmor (warn)
+    runs-on: ubuntu-latest
+    permissions: {}
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install zizmor
+        run: python3 -m venv "$RUNNER_TEMP/zizmor-venv" && "$RUNNER_TEMP/zizmor-venv/bin/pip" install zizmor
+      - name: zizmor
+        run: >-
+          "$RUNNER_TEMP/zizmor-venv/bin/zizmor" --offline .github/workflows
+
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: git ls-files -z '*.sh' | xargs -0 docker run --rm -v "$PWD:/src:ro" --workdir /src koalaman/shellcheck:stable
+
+  gitleaks:
+    name: gitleaks (warn)
+    runs-on: ubuntu-latest
+    permissions: {}
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          output="$(docker run --rm \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e 'GIT_CONFIG_VALUE_0=*' \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:latest \
+            detect --source /repo --no-banner --redact=100 -v 2>&1)"
+          printf '%s\n' "$output"
+          if ! printf '%s' "$output" | grep -qE '[1-9][0-9]* commits scanned'; then
+            echo '::error::gitleaks did not scan at least one commit'
+            exit 1
+          fi
+          if printf '%s' "$output" | grep -qE '[1-9][0-9]* leaks found'; then
+            exit 1
+          fi

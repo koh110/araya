@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
 
-interface Entry {
+type Entry = {
   readonly entryId: number;
 }
 
-interface Page {
+type Page = {
   readonly entries: ReadonlyArray<Entry>;
   readonly hasMore?: boolean;
 }
@@ -23,17 +23,17 @@ describe("appendMainConversationEntries", () => {
     ]);
     assert.equal(appended, true);
     assert.deepEqual(
-      next[0].entries.map((entry) => entry.entryId),
+      next[0].entries.map((entry) => {return entry.entryId}),
       [3, 4, 5, 6],
     );
     assert.equal(next[0].hasMore, true);
     assert.deepEqual(
-      next[1].entries.map((entry) => entry.entryId),
+      next[1].entries.map((entry) => {return entry.entryId}),
       [1, 2],
     );
     // 入力の pages は変更しない
     assert.deepEqual(
-      pages[0].entries.map((entry) => entry.entryId),
+      pages[0].entries.map((entry) => {return entry.entryId}),
       [3, 4],
     );
   });
@@ -46,7 +46,7 @@ describe("appendMainConversationEntries", () => {
     ]);
     assert.equal(appended, true);
     assert.deepEqual(
-      next[0].entries.map((entry) => entry.entryId),
+      next[0].entries.map((entry) => {return entry.entryId}),
       [2, 4, 5],
     );
   });

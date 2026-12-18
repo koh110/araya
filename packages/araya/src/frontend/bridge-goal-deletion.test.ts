@@ -8,23 +8,28 @@ import { test } from 'vite-plus/test'
 import { createFrontendBridge, frontendBridgeSocketPath } from './bridge.ts'
 import { readLoopState, setGoal } from '../loop/store.ts'
 
-const session = { describe: () => ({ conversationId: 1 }) }
+const session = { describe: () => {return { conversationId: 1 }} }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 async function requestFrame(socketPath: string, request: Record<string, unknown>) {
   return await new Promise<unknown>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
-    socket.once('connect', () => socket.write(`${JSON.stringify(request)}\n`))
-    socket.on('data', (chunk: Buffer) => chunks.push(chunk))
+    socket.once('connect', () => {return socket.write(`${JSON.stringify(request)}\n`)})
+    socket.on('data', (chunk: Buffer) => {return chunks.push(chunk)})
     socket.once('end', () => {
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        resolve(parsed)
       } catch (error) {
         reject(error)
       }
     })
     socket.once('error', reject)
-    socket.setTimeout(5_000, () => socket.destroy(new Error('bridge response timeout')))
+    socket.setTimeout(5_000, () => {return socket.destroy(new Error('bridge response timeout'))})
   })
 }
 
@@ -44,20 +49,24 @@ test('frontend Bridge exposes identity-fenced Goal retirement and purge through 
     })
     await bridge.start()
 
-    const prepared = (await requestFrame(socketPath, {
+    const prepared = await requestFrame(socketPath, {
       version: 1,
       id: 'goal-prepare',
       op: 'loop.goal.delete.prepare',
       key: 'goal-delete',
       requiredCapability: capability,
-    })) as {
-      ok: boolean
-      result?: { goal: { identity: string; status: string }; revision: string }
-    }
+    })
+    assert.ok(isRecord(prepared))
     assert.equal(prepared.ok, true)
-    assert.equal(prepared.result?.goal.status, 'active')
-    assert.match(prepared.result?.goal.identity ?? '', /^[0-9a-f-]{36}$/u)
-    assert.match(prepared.result?.revision ?? '', /^[0-9a-f]{64}$/u)
+    assert.ok(isRecord(prepared.result))
+    const preparedResult = prepared.result
+    assert.ok(isRecord(preparedResult.goal))
+    const preparedGoal = preparedResult.goal
+    assert.equal(preparedGoal.status, 'active')
+    assert.ok(typeof preparedGoal.identity === 'string')
+    assert.ok(typeof preparedResult.revision === 'string')
+    assert.match(preparedGoal.identity, /^[0-9a-f-]{36}$/u)
+    assert.match(preparedResult.revision, /^[0-9a-f]{64}$/u)
 
     const malformedRetire = await requestFrame(socketPath, {
       version: 1,
@@ -65,7 +74,7 @@ test('frontend Bridge exposes identity-fenced Goal retirement and purge through 
       op: 'loop.goal.delete.retire',
       key: 'goal-delete',
       identity: 'not-an-identity',
-      revision: prepared.result!.revision,
+      revision: preparedResult.revision,
       requiredCapability: capability,
     })
     assert.deepEqual(malformedRetire, {
@@ -76,51 +85,63 @@ test('frontend Bridge exposes identity-fenced Goal retirement and purge through 
     })
     assert.equal((await readLoopState(dataDir)).goals[0]?.status, 'active')
 
-    const retired = (await requestFrame(socketPath, {
+    const retired = await requestFrame(socketPath, {
       version: 1,
       id: 'goal-retire',
       op: 'loop.goal.delete.retire',
       key: 'goal-delete',
-      identity: prepared.result!.goal.identity,
-      revision: prepared.result!.revision,
+      identity: preparedGoal.identity,
+      revision: preparedResult.revision,
       requiredCapability: capability,
-    })) as { ok: boolean; result?: { goalRetiredPersisted: boolean } }
+    })
+    assert.ok(isRecord(retired))
     assert.equal(retired.ok, true)
-    assert.equal(retired.result?.goalRetiredPersisted, true)
+    assert.ok(isRecord(retired.result))
+    assert.equal(retired.result.goalRetiredPersisted, true)
     assert.equal((await readLoopState(dataDir)).goals[0]?.status, 'retired')
 
-    const stalePurge = (await requestFrame(socketPath, {
+    const stalePurge = await requestFrame(socketPath, {
       version: 1,
       id: 'goal-stale-purge',
       op: 'loop.goal.delete.purge',
       key: 'goal-delete',
-      identity: prepared.result!.goal.identity,
-      revision: prepared.result!.revision,
+      identity: preparedGoal.identity,
+      revision: preparedResult.revision,
       requiredCapability: capability,
-    })) as { ok: boolean }
+    })
+    assert.ok(isRecord(stalePurge))
     assert.equal(stalePurge.ok, false)
     assert.equal((await readLoopState(dataDir)).goals.length, 1)
 
-    const current = (await requestFrame(socketPath, {
+    const current = await requestFrame(socketPath, {
       version: 1,
       id: 'goal-prepare-retired',
       op: 'loop.goal.delete.prepare',
       key: 'goal-delete',
       requiredCapability: capability,
-    })) as { ok: boolean; result?: { goal: { identity: string; status: string }; revision: string } }
-    assert.equal(current.result?.goal.status, 'retired')
+    })
+    assert.ok(isRecord(current))
+    assert.ok(isRecord(current.result))
+    const currentResult = current.result
+    assert.ok(isRecord(currentResult.goal))
+    const currentGoal = currentResult.goal
+    assert.equal(currentGoal.status, 'retired')
+    assert.ok(typeof currentGoal.identity === 'string')
+    assert.ok(typeof currentResult.revision === 'string')
 
-    const purged = (await requestFrame(socketPath, {
+    const purged = await requestFrame(socketPath, {
       version: 1,
       id: 'goal-purge',
       op: 'loop.goal.delete.purge',
       key: 'goal-delete',
-      identity: current.result!.goal.identity,
-      revision: current.result!.revision,
+      identity: currentGoal.identity,
+      revision: currentResult.revision,
       requiredCapability: capability,
-    })) as { ok: boolean; result?: { goalPurgedPersisted: boolean } }
+    })
+    assert.ok(isRecord(purged))
     assert.equal(purged.ok, true)
-    assert.equal(purged.result?.goalPurgedPersisted, true)
+    assert.ok(isRecord(purged.result))
+    assert.equal(purged.result.goalPurgedPersisted, true)
     assert.equal((await readLoopState(dataDir)).goals.length, 0)
 
     const invalidCapability = await requestFrame(socketPath, {

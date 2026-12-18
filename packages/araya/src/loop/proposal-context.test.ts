@@ -11,7 +11,7 @@ import {
 
 const observedAt = "2026-12-15T09:00:00.000Z";
 const updatedAt = "2026-12-14T10:30:00.000Z";
-const identityRedact = (text: string) => text;
+const identityRedact = (text: string) => {return text};
 const contextInput: LoopProposalContextInput = {
   questions: [
     {
@@ -91,15 +91,15 @@ test("captureProposalContext: model 由来の判断文脈を永続化前に reda
       {
         ...baseQuestion,
         question: `question ${marker}`,
-        items: baseQuestion.items.map((item) => ({
+        items: baseQuestion.items.map((item) => {return {
           ...item,
           label: `label ${marker}`,
           currentState: `observed ${marker}`,
-        })),
-        choices: baseQuestion.choices.map((choice) => ({
+        }}),
+        choices: baseQuestion.choices.map((choice) => {return {
           ...choice,
           meaning: `choice ${marker}`,
-        })),
+        }}),
         ask: `ask ${marker}`,
         recommendation: { choiceId: "a", reason: `recommendation ${marker}` },
       },
@@ -112,7 +112,7 @@ test("captureProposalContext: model 由来の判断文脈を永続化前に reda
       runCommand: async () => {
         throw new Error("offline");
       },
-      redact: (text) => text.replaceAll(marker, "[REDACTED]"),
+      redact: (text) => {return text.replaceAll(marker, "[REDACTED]")},
     },
     Date.parse(observedAt),
   );

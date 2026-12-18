@@ -4,14 +4,14 @@ import { test } from 'vite-plus/test'
 import { runCli } from './main.ts'
 
 test('araya paseo run starts main in Paseo-only mode', async () => {
-  let received: Record<string, unknown> | undefined
+  let received: { dataDir: unknown; discord: unknown } | undefined
   const exitCode = await runCli(
     ['paseo', 'run'],
     undefined,
     { ARAYA_DATA_DIR: '/tmp/araya-paseo-cli-test' },
     {},
     async (options) => {
-      received = options as unknown as Record<string, unknown>
+      received = { dataDir: options['dataDir'], discord: options['discord'] }
       return 7
     },
   )

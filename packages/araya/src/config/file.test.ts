@@ -672,6 +672,9 @@ test('saveAgentModel: 不正な model・thinkingLevel、壊れた既存 file、6
   const root = await makeTempDir()
   const configPath = path.join(root, 'config.json')
   const original = JSON.stringify({ agent: { model: 'openai/gpt-5.5' } })
+  const invalidThinkingLevelModel: ConfigModel = JSON.parse(
+    JSON.stringify({ provider: 'openai', id: 'gpt-5.5', thinkingLevel: 'extreme' }),
+  )
   const cases = [
     {
       name: 'provider の無い model',
@@ -685,11 +688,7 @@ test('saveAgentModel: 不正な model・thinkingLevel、壊れた既存 file、6
     },
     {
       name: '不正な thinkingLevel',
-      model: {
-        provider: 'openai',
-        id: 'gpt-5.5',
-        thinkingLevel: 'extreme' as ConfigModel['thinkingLevel'],
-      },
+      model: invalidThinkingLevelModel,
       reason: /agent\.thinkingLevel must be/u,
     },
   ]

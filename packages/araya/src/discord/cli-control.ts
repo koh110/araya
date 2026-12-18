@@ -36,9 +36,7 @@ export type CliControlLoop = {
 
 export function createCliControlLoop(deps: CliControlLoopDependencies): CliControlLoop {
   const pollMs = deps.pollMs ?? CLI_CONTROL_POLL_MS
-  const redact = deps.redact ?? ((text: string) => {
-    return text
-  })
+  const redact = deps.redact ?? ((text: string) => {return text})
   let timer: ReturnType<typeof setInterval> | undefined
   let ticking = false
 
@@ -71,7 +69,11 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
             output: redact(output).slice(0, 20_000),
             finishedAt: new Date(deps.nowMs()).toISOString(),
           })
-          deps.log({ type: 'discord_control_cli', command: claimed.command, ms: deps.nowMs() - startedAtMs })
+          deps.log({
+            type: 'discord_control_cli',
+            command: claimed.command,
+            ms: deps.nowMs() - startedAtMs,
+          })
         } catch (error) {
           await finishControlRequest(deps.dataDir, claimed.id, {
             command: claimed.command,
@@ -80,7 +82,11 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
             finishedAt: new Date(deps.nowMs()).toISOString(),
             error: redact(errorMessage(error)).slice(0, 500),
           })
-          deps.log({ type: 'discord_control_cli_failed', command: claimed.command, message: errorMessage(error).slice(0, 500) })
+          deps.log({
+            type: 'discord_control_cli_failed',
+            command: claimed.command,
+            message: errorMessage(error).slice(0, 500),
+          })
         }
 
         handled += 1

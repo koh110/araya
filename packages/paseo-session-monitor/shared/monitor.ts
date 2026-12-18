@@ -61,7 +61,7 @@ export type DecisionInboxSnapshot = z.infer<typeof decisionInboxSnapshotSchema>;
 
 export const decisionInboxArchiveEntrySchema = z.object({
   item: decisionInboxItemSchema.refine(
-    (item) => item.status === "stale" && item.source !== "goal-review",
+    (item) => {return item.status === "stale" && item.source !== "goal-review"},
   ),
   archivedAt: z.string(),
 });
@@ -284,7 +284,7 @@ export const decisionInboxArchiveItemRpc = defineRpc({
       .string()
       .min(1)
       .max(512)
-      .refine((value) => new TextEncoder().encode(value).byteLength <= 512),
+      .refine((value) => {return new TextEncoder().encode(value).byteLength <= 512}),
   }),
   output: z.object({ archived: z.literal(true) }),
 });
@@ -320,7 +320,7 @@ const loopGoalUpdateInputSchema = z
       .string()
       .min(1)
       .max(1_500)
-      .refine((value) => value.trim() !== "")
+      .refine((value) => {return value.trim() !== ""})
       .optional(),
     scope: z
       .array(
@@ -328,7 +328,7 @@ const loopGoalUpdateInputSchema = z
           .string()
           .min(1)
           .max(200)
-          .refine((value) => value.trim() !== ""),
+          .refine((value) => {return value.trim() !== ""}),
       )
       .max(12)
       .optional(),
@@ -338,14 +338,14 @@ const loopGoalUpdateInputSchema = z
           .string()
           .min(1)
           .max(300)
-          .refine((value) => value.trim() !== ""),
+          .refine((value) => {return value.trim() !== ""}),
       )
       .max(12)
       .optional(),
     reviewAt: z
       .string()
       .refine(
-        (value) => new TextEncoder().encode(value).byteLength <= MAX_LOOP_REVIEW_AT_INPUT_BYTES,
+        (value) => {return new TextEncoder().encode(value).byteLength <= MAX_LOOP_REVIEW_AT_INPUT_BYTES},
       )
       .refine((value) => {
         const trimmed = value.trim();
@@ -354,7 +354,7 @@ const loopGoalUpdateInputSchema = z
       .nullable()
       .optional(),
   })
-  .refine((value) => Object.keys(value).some((key) => key !== "key"), {
+  .refine((value) => {return Object.keys(value).some((key) => {return key !== "key"})}, {
     message: "変更するGoal項目がありません。",
   })
   .refine(isLoopGoalUpdateWithinTransportLimits, {
@@ -507,7 +507,7 @@ export function parseLoopGoalEditorInput(
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(entry.value) as unknown;
+      parsed = JSON.parse(entry.value);
     } catch {
       return {
         success: false,
@@ -518,7 +518,7 @@ export function parseLoopGoalEditorInput(
 
     if (
       !Array.isArray(parsed) ||
-      !parsed.every((value: unknown): value is string => typeof value === "string")
+      !parsed.every((value: unknown): value is string => {return typeof value === "string"})
     ) {
       return {
         success: false,
@@ -527,14 +527,14 @@ export function parseLoopGoalEditorInput(
       };
     }
 
-    if (parsed.some((value) => value.trim() === "")) {
+    if (parsed.some((value) => {return value.trim() === ""})) {
       return {
         success: false,
         field: entry.field,
         message: `${entry.field} は空白だけの値を含めず、最大12件で入力してください。`,
       };
     }
-    if (parsed.length > 12 || parsed.some((value) => value.length > entry.maxChars)) {
+    if (parsed.length > 12 || parsed.some((value) => {return value.length > entry.maxChars})) {
       return {
         success: false,
         field: entry.field,
@@ -585,8 +585,13 @@ export function parseLoopGoalEditorInput(
   const transportError = loopGoalUpdateTransportError({
     key,
     ...(typeof input.objective === "string" ? { objective: input.objective } : {}),
-    ...(Array.isArray(input.scope) ? { scope: input.scope as string[] } : {}),
-    ...(Array.isArray(input.constraints) ? { constraints: input.constraints as string[] } : {}),
+    ...(Array.isArray(input.scope) && input.scope.every((value) => {return typeof value === "string"})
+      ? { scope: input.scope }
+      : {}),
+    ...(Array.isArray(input.constraints) &&
+    input.constraints.every((value) => {return typeof value === "string"})
+      ? { constraints: input.constraints }
+      : {}),
     ...(typeof input.reviewAt === "string" || input.reviewAt === null
       ? { reviewAt: input.reviewAt }
       : {}),

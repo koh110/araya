@@ -71,12 +71,8 @@ function makeDeps(command: (args: readonly string[]) => BoundedProcessResult) {
   return {
     cwd: process.cwd(),
     env: {},
-    nowMs: () => {
-      return Date.parse('2026-11-19T09:00:00.000Z')
-    },
-    runCommand: async (_command: string, args: readonly string[]) => {
-      return command(args)
-    },
+    nowMs: () => {return Date.parse('2026-11-19T09:00:00.000Z')},
+    runCommand: async (_command: string, args: readonly string[]) => {return command(args)},
   }
 }
 
@@ -97,7 +93,7 @@ test('loop observe: open list の number list を保持し、snapshot には tit
       return ghResult([
         { number: 33, title: 'draft evidence', isDraft: true, updatedAt: '2026-11-19T00:00:00Z' },
       ])
-    })
+    }),
   )
   const repo = observation.repos[0]
   assert.notEqual(repo, undefined)
@@ -138,25 +134,26 @@ test('loop observe: number list は bound で打ち切り、fingerprint は titl
 
   const withTitlesA = await collectGitHubObservations(
     ['koh110/araya'],
-    makeDeps((args) => {
-      return args.includes('issue')
+    makeDeps((args) =>
+      {return args.includes('issue')
         ? ghResult(issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10))
-        : ghResult(prNumbersPayload(2))
-    })
+        : ghResult(prNumbersPayload(2))},
+    ),
   )
   const withTitlesB = await collectGitHubObservations(
     ['koh110/araya'],
     makeDeps((args) => {
       if (args.includes('issue')) {
         return ghResult(
-          issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10).map((entry, index) => {
-            return { ...entry, title: `人間が書き直した title ${index}` }
-          })
+          issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10).map((entry, index) => {return {
+            ...entry,
+            title: `人間が書き直した title ${index}`,
+          }}),
         )
       }
 
       return ghResult(prNumbersPayload(2))
-    })
+    }),
   )
 
   // list の保持は bound まで（gh が返す long list を state に溜めない）
@@ -169,9 +166,11 @@ test('loop observe: number list は bound で打ち切り、fingerprint は titl
 test('loop observe: 観測に gap がある repo は number list が空で fingerprint null（snapshot でも比較できない）', async () => {
   const observation = await collectGitHubObservations(
     ['koh110/araya'],
-    makeDeps((args) => {
-      return args.includes('issue') ? ghFailure('gh: API rate limit exceeded') : ghResult(prNumbersPayload(1))
-    })
+    makeDeps((args) =>
+      {return args.includes('issue')
+        ? ghFailure('gh: API rate limit exceeded')
+        : ghResult(prNumbersPayload(1))},
+    ),
   )
   const repo = observation.repos[0]
   assert.notEqual(repo, undefined)
@@ -189,18 +188,22 @@ test('loop observe: 観測に gap がある repo は number list が空で finge
 })
 
 test('loop observe: snapshot の repo 数と保持 occurrence 数に bound がある', async () => {
-  const repos = Array.from({ length: OBSERVATION_REPOS_MAX + 3 }, (_entry, index) => {
-    return `koh110/repo-${index}`
-  })
+  const repos = Array.from(
+    { length: OBSERVATION_REPOS_MAX + 3 },
+    (_entry, index) => {return `koh110/repo-${index}`},
+  )
   const observation = await collectGitHubObservations(
     repos,
-    makeDeps((args) => {
-      return args.includes('issue') ? ghResult(issueNumbersPayload(1)) : ghResult(prNumbersPayload(1))
-    })
+    makeDeps((args) =>
+      {return args.includes('issue') ? ghResult(issueNumbersPayload(1)) : ghResult(prNumbersPayload(1))},
+    ),
   )
 
   assert.equal(observation.repos.length, OBSERVATION_REPOS_MAX)
-  assert.equal(observationSnapshotOf('loop:2026-11-19T09:00:00.000Z', observation).repos.length, OBSERVATION_SNAPSHOT_REPOS_MAX)
+  assert.equal(
+    observationSnapshotOf('loop:2026-11-19T09:00:00.000Z', observation).repos.length,
+    OBSERVATION_SNAPSHOT_REPOS_MAX,
+  )
   // state に保持する snapshot の数も bound がある（evidence の比較材料は直近 occurrence だけ）
   assert.ok(OBSERVATION_SNAPSHOTS_KEPT >= 1)
 })

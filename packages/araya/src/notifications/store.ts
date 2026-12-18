@@ -3,7 +3,11 @@ import path from 'node:path'
 import { countRedactionMarkers } from '../infrastructure/redaction.ts'
 import { MAX_NOTIFICATION_BODY_BYTES, NotificationPersistenceError } from './delivery.ts'
 
-import type { NotificationEvent, NotificationKind, NotificationSinkDeliveryState } from './delivery.ts'
+import type {
+  NotificationEvent,
+  NotificationKind,
+  NotificationSinkDeliveryState,
+} from './delivery.ts'
 
 export type StoredNotification = NotificationEvent & {
   sequence: number
@@ -28,7 +32,12 @@ type NotificationState = {
   events: StoredNotification[]
 }
 
-const NOTIFICATION_KINDS = new Set<NotificationKind>(['task-report', 'task-abort', 'progress', 'loop'])
+const NOTIFICATION_KINDS = new Set<NotificationKind>([
+  'task-report',
+  'task-abort',
+  'progress',
+  'loop',
+])
 const PROGRESS_RETENTION_MS = 24 * 60 * 60 * 1000
 const MAX_RETAINED_PROGRESS = 500
 const NOTIFICATION_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
@@ -46,7 +55,9 @@ function isSourceItemIds(value: unknown): value is string[] {
     Array.isArray(value) &&
     value.length > 0 &&
     value.length <= 8 &&
-    value.every((itemId) => typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)) &&
+    value.every(
+      (itemId) => {return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)},
+    ) &&
     new Set(value).size === value.length
   )
 }
@@ -63,20 +74,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return isNonNegativeSafeInteger(value) && value > 0
+}
+
+function isNotificationKind(value: unknown): value is NotificationKind {
+  return typeof value === 'string' && [...NOTIFICATION_KINDS].some((kind) => {return kind === value})
+}
+
 function isDeliveryState(value: unknown): value is NotificationSinkDeliveryState {
   return (
     isRecord(value) &&
     (value.status === 'pending' || value.status === 'delivered' || value.status === 'queued') &&
-    Number.isSafeInteger(value.attempts) &&
-    (value.attempts as number) >= 0 &&
-    Number.isSafeInteger(value.retryAtMs) &&
-    (value.retryAtMs as number) >= 0 &&
-    (value.completedUnits === undefined ||
-      (Number.isSafeInteger(value.completedUnits) && (value.completedUnits as number) >= 0)) &&
+    isNonNegativeSafeInteger(value.attempts) &&
+    isNonNegativeSafeInteger(value.retryAtMs) &&
+    (value.completedUnits === undefined || isNonNegativeSafeInteger(value.completedUnits)) &&
     (value.completedUnitIndexes === undefined ||
       (Array.isArray(value.completedUnitIndexes) &&
         value.completedUnitIndexes.every(
-          (index) => typeof index === 'number' && Number.isSafeInteger(index) && index >= 0,
+          (index) => {return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0},
         ) &&
         new Set(value.completedUnitIndexes).size === value.completedUnitIndexes.length)) &&
     (value.unitPlanHash === undefined ||
@@ -88,27 +108,24 @@ function isStoredNotification(value: unknown): value is StoredNotification {
   const deliveries = isRecord(value) ? value.deliveries : null
   return (
     isRecord(value) &&
-    Number.isSafeInteger(value.sequence) &&
-    (value.sequence as number) > 0 &&
-    Number.isSafeInteger(value.storedAtMs) &&
-    (value.storedAtMs as number) >= 0 &&
+    isPositiveSafeInteger(value.sequence) &&
+    isNonNegativeSafeInteger(value.storedAtMs) &&
     (value.retainForRetry === undefined || typeof value.retainForRetry === 'boolean') &&
     (value.historyVisible === undefined || typeof value.historyVisible === 'boolean') &&
     typeof value.id === 'string' &&
     NOTIFICATION_ID_PATTERN.test(value.id) &&
     typeof value.kind === 'string' &&
-    NOTIFICATION_KINDS.has(value.kind as NotificationKind) &&
-    Number.isSafeInteger(value.createdAtMs) &&
-    (value.createdAtMs as number) >= 0 &&
+    isNotificationKind(value.kind) &&
+    isNonNegativeSafeInteger(value.createdAtMs) &&
     (value.title === null || typeof value.title === 'string') &&
     (value.title === null || Buffer.byteLength(value.title, 'utf8') <= 1024) &&
     typeof value.body === 'string' &&
     Buffer.byteLength(value.body, 'utf8') <= MAX_NOTIFICATION_BODY_BYTES &&
     (value.sourceItemIds === undefined || isSourceItemIds(value.sourceItemIds)) &&
     isRecord(deliveries) &&
-    Object.entries(deliveries).every(([sinkId, state]) => {
-      return /^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId) && isDeliveryState(state)
-    })
+    Object.entries(deliveries).every(
+      ([sinkId, state]) => {return /^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId) && isDeliveryState(state)},
+    )
   )
 }
 
@@ -116,11 +133,11 @@ function migrateV1Event(value: unknown, nowMs: () => number): StoredNotification
   if (
     !isRecord(value) ||
     typeof value.id !== 'string' ||
-    typeof value.kind !== 'string' ||
+    !isNotificationKind(value.kind) ||
     typeof value.body !== 'string' ||
     typeof value.discordDelivered !== 'boolean' ||
-    !Number.isSafeInteger(value.discordAttempts) ||
-    !Number.isSafeInteger(value.discordRetryAtMs)
+    !isNonNegativeSafeInteger(value.discordAttempts) ||
+    !isNonNegativeSafeInteger(value.discordRetryAtMs)
   ) {
     throw new Error('notification_store_invalid')
   }
@@ -128,25 +145,25 @@ function migrateV1Event(value: unknown, nowMs: () => number): StoredNotification
   const createdAtMs = value.createdAtMs
   const title = value.title
   if (
-    !Number.isSafeInteger(sequence) ||
-    !Number.isSafeInteger(createdAtMs) ||
+    !isPositiveSafeInteger(sequence) ||
+    !isNonNegativeSafeInteger(createdAtMs) ||
     (title !== null && typeof title !== 'string')
   ) {
     throw new Error('notification_store_invalid')
   }
   return {
     id: value.id,
-    kind: value.kind as NotificationKind,
-    createdAtMs: createdAtMs as number,
-    title: title as string | null,
+    kind: isNotificationKind(value.kind) ? value.kind : 'progress',
+    createdAtMs,
+    title,
     body: value.body,
-    sequence: sequence as number,
-    storedAtMs: (createdAtMs as number) || nowMs(),
+    sequence,
+    storedAtMs: createdAtMs || nowMs(),
     deliveries: {
       discord: {
         status: value.discordDelivered ? 'delivered' : 'pending',
-        attempts: value.discordAttempts as number,
-        retryAtMs: value.discordRetryAtMs as number,
+        attempts: value.discordAttempts,
+        retryAtMs: value.discordRetryAtMs,
         completedUnits: 0,
       },
       paseo: { status: 'queued', attempts: 0, retryAtMs: 0, completedUnits: 0 },
@@ -158,18 +175,19 @@ function parseState(value: unknown, nowMs: () => number): NotificationState {
   if (
     !isRecord(value) ||
     (value.version !== 1 && value.version !== 2) ||
-    !Number.isSafeInteger(value.nextSequence) ||
-    (value.nextSequence as number) < 1 ||
-    !Number.isSafeInteger(value.droppedThrough) ||
-    (value.droppedThrough as number) < 0 ||
+    !isPositiveSafeInteger(value.nextSequence) ||
+    !isNonNegativeSafeInteger(value.droppedThrough) ||
     !Array.isArray(value.events)
   ) {
     throw new Error('notification_store_invalid')
   }
 
-  const events = value.version === 1 ? value.events.map((event) => migrateV1Event(event, nowMs)) : value.events
-  if (!events.every(isStoredNotification)) throw new Error('notification_store_invalid')
-  const storedEvents = events as StoredNotification[]
+  const events =
+    value.version === 1 ? value.events.map((event) => {return migrateV1Event(event, nowMs)}) : value.events
+  const storedEvents = events.map((event) => {
+    if (!isStoredNotification(event)) throw new Error('notification_store_invalid')
+    return event
+  })
   let previousSequence = 0
   const ids = new Set<string>()
 
@@ -181,17 +199,17 @@ function parseState(value: unknown, nowMs: () => number): NotificationState {
     ids.add(event.id)
   }
 
-  if (previousSequence >= (value.nextSequence as number)) {
+  if (previousSequence >= value.nextSequence) {
     throw new Error('notification_store_invalid')
   }
-  if ((value.droppedThrough as number) >= (value.nextSequence as number)) {
+  if (value.droppedThrough >= value.nextSequence) {
     throw new Error('notification_store_invalid')
   }
 
   return {
     version: 2,
-    nextSequence: value.nextSequence as number,
-    droppedThrough: value.droppedThrough as number,
+    nextSequence: value.nextSequence,
+    droppedThrough: value.droppedThrough,
     events: storedEvents,
   }
 }
@@ -242,42 +260,63 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
 
   // 期限内の pin だけを保持対象にする
   function isPinned(event: StoredNotification) {
-    return event.retainForRetry === true && nowMs() - event.storedAtMs <= RETAINED_REPORT_PIN_MAX_AGE_MS
+    return (
+      event.retainForRetry === true && nowMs() - event.storedAtMs <= RETAINED_REPORT_PIN_MAX_AGE_MS
+    )
   }
 
   function prune(state: NotificationState) {
-    const progress = state.events.filter((event) => event.kind === 'progress')
-    const pendingProgress = progress.filter((event) => {
-      return Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-    })
+    const progress = state.events.filter((event) => {return event.kind === 'progress'})
+    const pendingProgress = progress.filter((event) =>
+      {return Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
+    )
     const retainedDeliveredProgress = progress
-      .filter((event) => !pendingProgress.includes(event) && nowMs() - event.storedAtMs <= PROGRESS_RETENTION_MS)
+      .filter(
+        (event) =>
+          {return !pendingProgress.includes(event) && nowMs() - event.storedAtMs <= PROGRESS_RETENTION_MS},
+      )
       .slice(-MAX_RETAINED_PROGRESS)
-    const retainProgress = new Set([...pendingProgress, ...retainedDeliveredProgress].map((event) => event.sequence))
-    let retained = state.events.filter((event) => {
-      return event.kind !== 'progress' || retainProgress.has(event.sequence)
-    })
+    const retainProgress = new Set(
+      [...pendingProgress, ...retainedDeliveredProgress].map((event) => {return event.sequence}),
+    )
+    let retained = state.events.filter(
+      (event) => {return event.kind !== 'progress' || retainProgress.has(event.sequence)},
+    )
     retained = retained.filter((event) => {
-      const hasPendingDelivery = Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-      return isPinned(event) || nowMs() - event.storedAtMs <= NOTIFICATION_RETENTION_MS || hasPendingDelivery
+      const hasPendingDelivery = Object.values(event.deliveries).some(
+        (delivery) => {return delivery.status === 'pending'},
+      )
+      return (
+        isPinned(event) ||
+        nowMs() - event.storedAtMs <= NOTIFICATION_RETENTION_MS ||
+        hasPendingDelivery
+      )
     })
-    const pending = retained.filter((event) => {
-      return Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-    })
-    const pinned = retained.filter((event) => {
-      return isPinned(event) && !Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-    })
+    const pending = retained.filter((event) =>
+      {return Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
+    )
+    const pinned = retained.filter(
+      (event) =>
+        {return isPinned(event) &&
+        !Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
+    )
     const completed = retained
-      .filter((event) => {
-        return !isPinned(event) && !Object.values(event.deliveries).some((delivery) => delivery.status === 'pending')
-      })
+      .filter(
+        (event) =>
+          {return !isPinned(event) &&
+          !Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
+      )
       .slice(-MAX_RETAINED_NOTIFICATIONS)
-    retained = [...pending, ...pinned, ...completed].sort((left, right) => left.sequence - right.sequence)
+    retained = [...pending, ...pinned, ...completed].sort(
+      (left, right) => {return left.sequence - right.sequence},
+    )
     if (retained.length !== state.events.length) {
-      const retainedSequences = new Set(retained.map((event) => event.sequence))
+      const retainedSequences = new Set(retained.map((event) => {return event.sequence}))
       state.droppedThrough = Math.max(
         state.droppedThrough,
-        ...state.events.filter((event) => !retainedSequences.has(event.sequence)).map((event) => event.sequence),
+        ...state.events
+          .filter((event) => {return !retainedSequences.has(event.sequence)})
+          .map((event) => {return event.sequence}),
       )
       state.events = retained
       return true
@@ -289,20 +328,21 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     const now = nowMs()
     const retainedProgress = new Set(
       state.events
-        .filter((event) => event.kind === 'progress' && now - event.storedAtMs <= PROGRESS_RETENTION_MS)
+        .filter(
+          (event) => {return event.kind === 'progress' && now - event.storedAtMs <= PROGRESS_RETENTION_MS},
+        )
         .slice(-MAX_RETAINED_PROGRESS)
-        .map((event) => event.sequence),
+        .map((event) => {return event.sequence}),
     )
     const candidates = state.events
-      .filter((event) => {
-        return (
-          event.historyVisible !== false &&
+      .filter(
+        (event) =>
+          {return event.historyVisible !== false &&
           now - event.storedAtMs <= NOTIFICATION_RETENTION_MS &&
-          (event.kind !== 'progress' || retainedProgress.has(event.sequence))
-        )
-      })
+          (event.kind !== 'progress' || retainedProgress.has(event.sequence))},
+      )
       .slice(-MAX_RETAINED_NOTIFICATIONS)
-    const retainedSequences = new Set(candidates.map((event) => event.sequence))
+    const retainedSequences = new Set(candidates.map((event) => {return event.sequence}))
     let visibilityChanged = false
     for (const event of state.events) {
       if (event.historyVisible !== false && !retainedSequences.has(event.sequence)) {
@@ -331,7 +371,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         throw new Error('notification_invalid')
       }
       if (
-        sinkIds.some((sinkId) => !/^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId)) ||
+        sinkIds.some((sinkId) => {return !/^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId)}) ||
         new Set(sinkIds).size !== sinkIds.length
       ) {
         throw new Error('notification_sink_id_invalid')
@@ -345,7 +385,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
           if (isFileSystemError(error)) throw new NotificationPersistenceError()
           throw error
         }
-        const existing = state.events.find((candidate) => candidate.id === event.id)
+        const existing = state.events.find((candidate) => {return candidate.id === event.id})
 
         if (existing !== undefined) {
           if (
@@ -386,7 +426,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
           storedAtMs: nowMs(),
           ...(options.retainForRetry === true ? { retainForRetry: true } : {}),
           deliveries: Object.fromEntries(
-            sinkIds.map((sinkId) => [
+            sinkIds.map((sinkId) => {return [
               sinkId,
               {
                 status: 'pending' as const,
@@ -394,7 +434,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
                 retryAtMs: event.createdAtMs,
                 completedUnits: 0,
               },
-            ]),
+            ]}),
           ),
         }
         state.nextSequence += 1
@@ -430,7 +470,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         } catch {
           return undefined
         }
-        const existing = state.events.find((candidate) => candidate.id === event.id)
+        const existing = state.events.find((candidate) => {return candidate.id === event.id})
         if (existing?.retainForRetry !== true) return undefined
         if (existing.kind !== event.kind) throw new Error('notification_id_conflict')
 
@@ -438,9 +478,13 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         // 保存済み redaction をより弱い内容（秘密設定削除後の再 redaction 等）で上書きしない。
         // 各 field で redaction マーカーが多い側を残す。通常の retry では両者同一で挙動は不変
         const title =
-          countRedactionMarkers(existing.title) > countRedactionMarkers(event.title) ? existing.title : event.title
+          countRedactionMarkers(existing.title) > countRedactionMarkers(event.title)
+            ? existing.title
+            : event.title
         const body =
-          countRedactionMarkers(existing.body) > countRedactionMarkers(event.body) ? existing.body : event.body
+          countRedactionMarkers(existing.body) > countRedactionMarkers(event.body)
+            ? existing.body
+            : event.body
         const changed =
           existing.title !== title ||
           existing.body !== body ||
@@ -484,16 +528,20 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         } catch {
           return undefined
         }
-        const existing = state.events.find((candidate) => candidate.id === event.id)
+        const existing = state.events.find((candidate) => {return candidate.id === event.id})
         if (existing === undefined) return undefined
         if (existing.kind !== event.kind) throw new Error('notification_id_conflict')
 
         const sourceItemIds = event.sourceItemIds ?? existing.sourceItemIds
         // 保存済み redaction をより弱い内容で上書きしない（reconcilePinnedReport と同じ照合）
         const title =
-          countRedactionMarkers(existing.title) > countRedactionMarkers(event.title) ? existing.title : event.title
+          countRedactionMarkers(existing.title) > countRedactionMarkers(event.title)
+            ? existing.title
+            : event.title
         const body =
-          countRedactionMarkers(existing.body) > countRedactionMarkers(event.body) ? existing.body : event.body
+          countRedactionMarkers(existing.body) > countRedactionMarkers(event.body)
+            ? existing.body
+            : event.body
         const changed =
           existing.title !== title ||
           existing.body !== body ||
@@ -536,31 +584,34 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         if (visibilityChanged) {
           await save(state)
         }
-        const retainedSequences = new Set(retainedEvents.map((event) => event.sequence))
+        const retainedSequences = new Set(retainedEvents.map((event) => {return event.sequence}))
         const droppedThrough = Math.max(
           state.droppedThrough,
-          ...state.events.filter((event) => !retainedSequences.has(event.sequence)).map((event) => event.sequence),
+          ...state.events
+            .filter((event) => {return !retainedSequences.has(event.sequence)})
+            .map((event) => {return event.sequence}),
         )
         const oldestSequence = retainedEvents[0]?.sequence ?? state.nextSequence
         const effectiveCursor = cursor ?? 0
         const reset = effectiveCursor < droppedThrough
         const startCursor = reset ? Math.max(effectiveCursor, oldestSequence - 1) : effectiveCursor
-        const storedEvents = retainedEvents.filter((event) => event.sequence > startCursor).slice(0, limit)
+        const storedEvents = retainedEvents
+          .filter((event) => {return event.sequence > startCursor})
+          .slice(0, limit)
         const events: NotificationHistoryEvent[] = storedEvents.map(
-          ({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) => {
-            return {
-              sequence,
-              id,
-              kind,
-              createdAtMs,
-              title,
-              body,
-              ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
-            }
-          },
+          ({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) => {return {
+            sequence,
+            id,
+            kind,
+            createdAtMs,
+            title,
+            body,
+            ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
+          }},
         )
         const lastSequence = events.at(-1)?.sequence ?? startCursor
-        const nextCursor = events.length < limit ? Math.max(lastSequence, state.nextSequence - 1) : lastSequence
+        const nextCursor =
+          events.length < limit ? Math.max(lastSequence, state.nextSequence - 1) : lastSequence
         return {
           events,
           nextCursor,
@@ -574,15 +625,19 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     async deliveryState(eventId: string, sinkId: string) {
       return await serialize(async () => {
         const state = await load()
-        return state.events.find((event) => event.id === eventId)?.deliveries[sinkId]
+        return state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
       })
     },
 
     async markDelivered(eventId: string, sinkId: string, status: 'delivered' | 'queued') {
       await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => event.id === eventId)?.deliveries[sinkId]
-        if (delivery === undefined || delivery.status === 'delivered' || delivery.status === 'queued') {
+        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
+        if (
+          delivery === undefined ||
+          delivery.status === 'delivered' ||
+          delivery.status === 'queued'
+        ) {
           return
         }
         delivery.status = status
@@ -597,7 +652,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
       }
       return await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => event.id === eventId)?.deliveries[sinkId]
+        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
         if (delivery === undefined || delivery.status !== 'pending') {
           return delivery?.completedUnits ?? 0
         }
@@ -608,7 +663,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         let nextCompletedUnits = completedUnits
         while (completedUnitIndexes.delete(nextCompletedUnits)) nextCompletedUnits += 1
         delivery.completedUnits = nextCompletedUnits
-        delivery.completedUnitIndexes = [...completedUnitIndexes].sort((left, right) => left - right)
+        delivery.completedUnitIndexes = [...completedUnitIndexes].sort(
+          (left, right) => {return left - right},
+        )
         await save(state)
         return delivery.completedUnits
       })
@@ -620,7 +677,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
       }
       return await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => event.id === eventId)?.deliveries[sinkId]
+        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
         if (delivery === undefined || delivery.status !== 'pending') {
           return delivery?.completedUnits ?? 0
         }
@@ -638,7 +695,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     async releaseForRetry(eventId: string) {
       await serialize(async () => {
         const state = await load()
-        const event = state.events.find((candidate) => candidate.id === eventId)
+        const event = state.events.find((candidate) => {return candidate.id === eventId})
         if (event?.retainForRetry !== true) return
         event.retainForRetry = false
         prune(state)
@@ -649,10 +706,13 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     async markFailed(eventId: string, sinkId: string) {
       await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => event.id === eventId)?.deliveries[sinkId]
+        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
         if (delivery === undefined || delivery.status !== 'pending') return
         delivery.attempts += 1
-        const retryDelayMs = Math.min(60 * 60 * 1000, 15_000 * 2 ** Math.min(delivery.attempts - 1, 8))
+        const retryDelayMs = Math.min(
+          60 * 60 * 1000,
+          15_000 * 2 ** Math.min(delivery.attempts - 1, 8),
+        )
         delivery.retryAtMs = nowMs() + retryDelayMs
         await save(state)
       })
@@ -669,13 +729,17 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         return state.events
           .filter((event) => {
             const delivery = event.deliveries[sinkId]
-            return !excludedEventIds?.has(event.id) && delivery?.status === 'pending' && delivery.retryAtMs <= now
+            return (
+              !excludedEventIds?.has(event.id) &&
+              delivery?.status === 'pending' &&
+              delivery.retryAtMs <= now
+            )
           })
           .slice(0, limit)
-          .map(({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) => {
+          .map(({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) =>
             // sourceItemIds は transcript dedup key であり retry 後に同一イベントとして復元するために必須。
             // 未定義のときだけ key を省き、内部状態（storedAtMs/deliveries/retainForRetry）は流さない
-            return {
+            {return {
               sequence,
               id,
               kind,
@@ -683,8 +747,8 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
               title,
               body,
               ...(sourceItemIds === undefined ? {} : { sourceItemIds: [...sourceItemIds] }),
-            }
-          })
+            }},
+          )
       })
     },
   }

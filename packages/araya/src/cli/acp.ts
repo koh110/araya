@@ -22,6 +22,25 @@ type BridgeResponse = {
 
 type BridgeRequest = Record<string, unknown> & { op: string }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isBridgeResponse(value: unknown): value is BridgeResponse {
+  return (
+    isRecord(value) &&
+    typeof value.version === 'number' &&
+    (typeof value.id === 'string' || value.id === null) &&
+    typeof value.ok === 'boolean' &&
+    (value.result === undefined || isRecord(value.result)) &&
+    (value.error === undefined || isRecord(value.error))
+  )
+}
+
+function isStringOrNull(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
 class AcpBridgeError extends Error {
   readonly code: string
 
@@ -48,8 +67,12 @@ async function requestBridge(
     const socket = createConnection(socketPath)
     let response = Buffer.alloc(0)
     let settled = false
-    const timer = setTimeout(() => fail(new AcpBridgeError('bridge_timeout')), timeoutMs)
-    const onAbort = () => fail(new AcpBridgeError('bridge_request_cancelled'))
+    const timer = setTimeout(() => {
+      return fail(new AcpBridgeError('bridge_timeout'))
+    }, timeoutMs)
+    const onAbort = () => {
+      return fail(new AcpBridgeError('bridge_request_cancelled'))
+    }
 
     function cleanup() {
       clearTimeout(timer)
@@ -69,7 +92,9 @@ async function requestBridge(
     }
     signal?.addEventListener('abort', onAbort, { once: true })
 
-    socket.once('connect', () => socket.write(frame))
+    socket.once('connect', () => {
+      return socket.write(frame)
+    })
     socket.on('data', (chunk: Buffer) => {
       response = Buffer.concat([response, chunk])
       if (response.byteLength > MAX_RESPONSE_FRAME_BYTES) {
@@ -85,16 +110,11 @@ async function requestBridge(
         fail(new AcpBridgeError('bridge_response_invalid'))
         return
       }
-      if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        (parsed as BridgeResponse).id !== id ||
-        typeof (parsed as BridgeResponse).ok !== 'boolean'
-      ) {
+      if (!isBridgeResponse(parsed) || parsed.id !== id) {
         fail(new AcpBridgeError('bridge_response_invalid'))
         return
       }
-      const result = parsed as BridgeResponse
+      const result = parsed
       if (!result.ok) {
         const code =
           typeof result.error?.code === 'string' ? result.error.code : 'bridge_request_failed'
@@ -105,8 +125,12 @@ async function requestBridge(
       cleanup()
       resolve(result)
     })
-    socket.once('end', () => fail(new AcpBridgeError('bridge_connection_closed')))
-    socket.once('error', () => fail(new AcpBridgeError('bridge_unavailable')))
+    socket.once('end', () => {
+      return fail(new AcpBridgeError('bridge_connection_closed'))
+    })
+    socket.once('error', () => {
+      return fail(new AcpBridgeError('bridge_unavailable'))
+    })
   })
 }
 
@@ -138,8 +162,12 @@ function openHistoryWatch(
     let terminalError: Error | undefined
     let handshakeTimer: ReturnType<typeof setTimeout> | undefined
 
-    const removeSignal = () => signal?.removeEventListener('abort', onAbort)
-    const onAbort = () => finish(new AcpBridgeError('bridge_request_cancelled'))
+    const removeSignal = () => {
+      return signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      return finish(new AcpBridgeError('bridge_request_cancelled'))
+    }
 
     function finish(error: Error) {
       if (closed) return
@@ -226,7 +254,9 @@ function openHistoryWatch(
         signal?.addEventListener('abort', onAbort, { once: true })
         resolve({
           nextChange,
-          close: () => finish(new AcpBridgeError('bridge_request_cancelled')),
+          close: () => {
+            return finish(new AcpBridgeError('bridge_request_cancelled'))
+          },
         })
         return
       }
@@ -237,9 +267,13 @@ function openHistoryWatch(
       wake()
     }
 
-    handshakeTimer = setTimeout(() => finish(new AcpBridgeError('bridge_timeout')), 15_000)
+    handshakeTimer = setTimeout(() => {
+      return finish(new AcpBridgeError('bridge_timeout'))
+    }, 15_000)
     handshakeTimer.unref?.()
-    socket.once('connect', () => socket.write(frame))
+    socket.once('connect', () => {
+      return socket.write(frame)
+    })
     socket.on('data', (chunk: Buffer) => {
       response = Buffer.concat([response, chunk])
       for (;;) {
@@ -258,9 +292,15 @@ function openHistoryWatch(
         finish(new AcpBridgeError('bridge_response_too_large'))
       }
     })
-    socket.once('end', () => finish(new AcpBridgeError('bridge_connection_closed')))
-    socket.once('close', () => finish(new AcpBridgeError('bridge_connection_closed')))
-    socket.once('error', () => finish(new AcpBridgeError('bridge_unavailable')))
+    socket.once('end', () => {
+      return finish(new AcpBridgeError('bridge_connection_closed'))
+    })
+    socket.once('close', () => {
+      return finish(new AcpBridgeError('bridge_connection_closed'))
+    })
+    socket.once('error', () => {
+      return finish(new AcpBridgeError('bridge_unavailable'))
+    })
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort, { once: true })
   })
@@ -292,7 +332,9 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
       cleanup()
       reject(new AcpBridgeError('bridge_request_cancelled'))
     }
-    const cleanup = () => signal.removeEventListener('abort', onAbort)
+    const cleanup = () => {
+      return signal.removeEventListener('abort', onAbort)
+    }
     signal.addEventListener('abort', onAbort, { once: true })
     void promise.then(
       (value) => {
@@ -382,7 +424,12 @@ function tokenizeControlArguments(value: string) {
   }
   if (escaped || quote !== null) throw new AcpBridgeError('control_arguments_invalid')
   if (started) tokens.push(token)
-  if (tokens.length > 64 || tokens.some((part) => Buffer.byteLength(part, 'utf8') > 1_000)) {
+  if (
+    tokens.length > 64 ||
+    tokens.some((part) => {
+      return Buffer.byteLength(part, 'utf8') > 1_000
+    })
+  ) {
     throw new AcpBridgeError('control_arguments_invalid')
   }
   return tokens
@@ -454,9 +501,7 @@ function asText(value: unknown) {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
+  return isRecord(value) ? value : undefined
 }
 
 function toolKind(name: string): 'read' | 'edit' | 'execute' | 'other' {
@@ -475,7 +520,7 @@ function normalizedToolCalls(value: unknown) {
       typeof tool.id !== 'string' ||
       typeof tool.name !== 'string' ||
       typeof tool.isError !== 'boolean' ||
-      (tool.output !== null && typeof tool.output !== 'string')
+      !isStringOrNull(tool.output)
     )
       return []
     return [
@@ -483,7 +528,7 @@ function normalizedToolCalls(value: unknown) {
         id: tool.id,
         name: tool.name,
         input: asRecord(tool.input) ?? {},
-        output: tool.output as string | null,
+        output: tool.output,
         isError: tool.isError,
       },
     ]
@@ -758,7 +803,9 @@ export function createAcpAgent(socketPath: string) {
     client: { notify(method: 'session/update', params: unknown): Promise<void> },
     signal?: AbortSignal,
   ) {
-    return serializeHistory(() => performHistorySync(client, signal))
+    return serializeHistory(() => {
+      return performHistorySync(client, signal)
+    })
   }
 
   async function pauseHistoryWatching() {
@@ -904,11 +951,13 @@ export function createAcpAgent(socketPath: string) {
         { once: true },
       )
     })
-    .onRequest('initialize', () => ({
-      protocolVersion: 1,
-      agentCapabilities: { loadSession: true },
-      agentInfo: { name: 'Araya', version: '0.0.1' },
-    }))
+    .onRequest('initialize', () => {
+      return {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+        agentInfo: { name: 'Araya', version: '0.0.1' },
+      }
+    })
     .onRequest('session/new', async ({ client }) => {
       await attach()
       scheduleInitialReplay(client)
@@ -928,7 +977,9 @@ export function createAcpAgent(socketPath: string) {
       const content = textPrompt(params.prompt)
       const requestId = randomUUID()
       const cancellation = new AbortController()
-      const onRequestAbort = () => cancellation.abort()
+      const onRequestAbort = () => {
+        return cancellation.abort()
+      }
       if (signal.aborted) cancellation.abort()
       else signal.addEventListener('abort', onRequestAbort, { once: true })
       pendingTurns.set(sessionId, cancellation)
@@ -1096,9 +1147,24 @@ export function createAcpAgent(socketPath: string) {
 }
 
 export async function runAcpAgent(socketPath: string) {
-  const stream = ndJsonStream(
-    Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
-    Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
-  )
+  const inputReader = Readable.toWeb(process.stdin).getReader()
+  const input = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await inputReader.read()
+      if (done) {
+        controller.close()
+        return
+      }
+      if (!(value instanceof Uint8Array)) {
+        controller.error(new TypeError('ACP input stream emitted a non-byte chunk'))
+        return
+      }
+      controller.enqueue(value)
+    },
+    cancel(reason) {
+      return inputReader.cancel(reason)
+    },
+  })
+  const stream = ndJsonStream(Writable.toWeb(process.stdout), input)
   createAcpAgent(socketPath).connect(stream)
 }

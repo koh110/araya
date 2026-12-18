@@ -1,16 +1,16 @@
-import type { Message } from "@earendil-works/pi-ai";
-import type { Context } from "@earendil-works/chord/context";
-import type { Models } from "@earendil-works/pi-ai";
-import { CompactionTask, hook } from "@earendil-works/pi-durable";
+import type { Message } from '@earendil-works/pi-ai'
+import type { Context } from '@earendil-works/chord/context'
+import type { Models } from '@earendil-works/pi-ai'
+import { CompactionTask, hook } from '@earendil-works/pi-durable'
 
-import type { ThinkingLevel } from "../config/model.ts";
+import type { ThinkingLevel } from '../config/model.ts'
 
-const TOOL_RESULT_MAX_CHARS = 2_000;
-type CompactionThinkingLevel = Exclude<ThinkingLevel, "off">;
+const TOOL_RESULT_MAX_CHARS = 2_000
+type CompactionThinkingLevel = Exclude<ThinkingLevel, 'off'>
 
 const SUMMARIZATION_SYSTEM_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
 
-Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`;
+Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`
 
 const SUMMARIZATION_PROMPT = `The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work. If the conversation starts with an earlier summary, preserve its information and fold the newer messages into it.
 
@@ -43,109 +43,105 @@ Use this EXACT format:
 - [Any data, examples, or references needed to continue]
 - [Or "(none)" if not applicable]
 
-Keep each section concise. Preserve exact file paths, function names, and error messages.`;
+Keep each section concise. Preserve exact file paths, function names, and error messages.`
 
 type CompactionModelInput = {
-  provider: string;
-  modelId: string;
-  thinkingLevel: CompactionThinkingLevel;
-  maxTokens: number;
-  log?: (entry: Record<string, unknown>) => void;
-};
+  provider: string
+  modelId: string
+  thinkingLevel: CompactionThinkingLevel
+  maxTokens: number
+  log?: (entry: Record<string, unknown>) => void
+}
 
 type CompactionSummaryInput = CompactionModelInput & {
-  messages: readonly Message[];
-  models: Pick<Models, "getModel" | "completeSimple">;
-  context: Context;
-};
+  messages: readonly Message[]
+  models: Pick<Models, 'getModel' | 'completeSimple'>
+  context: Context
+}
 
-function contentText(content: Message["content"]) {
-  if (typeof content === "string") {
-    return content;
+function contentText(content: Message['content']) {
+  if (typeof content === 'string') {
+    return content
   }
 
-  return content
-    .flatMap((block) => {
-      return block.type === "text" ? [block.text] : [];
-    })
-    .join("\n");
+  return content.flatMap((block) => {return (block.type === 'text' ? [block.text] : [])}).join('\n')
 }
 
 function truncate(text: string, maxChars: number) {
   if (text.length <= maxChars) {
-    return text;
+    return text
   }
 
-  return `${text.slice(0, maxChars)}\n\n[... ${text.length - maxChars} more characters truncated]`;
+  return `${text.slice(0, maxChars)}\n\n[... ${text.length - maxChars} more characters truncated]`
 }
 
 export function serializeCompactionConversation(messages: readonly Message[]) {
-  const parts: string[] = [];
+  const parts: string[] = []
 
   for (const message of messages) {
-    if (message.role === "user") {
-      const text = contentText(message.content);
+    if (message.role === 'user') {
+      const text = contentText(message.content)
 
       if (text.length > 0) {
-        parts.push(`[User]: ${text}`);
+        parts.push(`[User]: ${text}`)
       }
-    } else if (message.role === "assistant") {
-      const text = message.content.flatMap((content) => {
-        return content.type === "text" ? [content.text] : [];
-      });
-      const calls = message.content.flatMap((content) => {
-        return content.type === "toolCall"
+    } else if (message.role === 'assistant') {
+      const text = message.content.flatMap((content) =>
+        {return content.type === 'text' ? [content.text] : []},
+      )
+      const calls = message.content.flatMap((content) =>
+        {return content.type === 'toolCall'
           ? [
               `${content.name}(${Object.entries(content.arguments)
-                .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-                .join(", ")})`,
+                .map(([key, value]) => {return `${key}=${JSON.stringify(value)}`})
+                .join(', ')})`,
             ]
-          : [];
-      });
+          : []},
+      )
 
       if (text.length > 0) {
-        parts.push(`[Assistant]: ${text.join("\n")}`);
+        parts.push(`[Assistant]: ${text.join('\n')}`)
       }
 
       if (calls.length > 0) {
-        parts.push(`[Assistant tool calls]: ${calls.join("; ")}`);
+        parts.push(`[Assistant tool calls]: ${calls.join('; ')}`)
       }
-    } else if (message.role === "toolResult") {
-      const text = contentText(message.content);
+    } else if (message.role === 'toolResult') {
+      const text = contentText(message.content)
 
       if (text.length > 0) {
-        parts.push(`[Tool result]: ${truncate(text, TOOL_RESULT_MAX_CHARS)}`);
+        parts.push(`[Tool result]: ${truncate(text, TOOL_RESULT_MAX_CHARS)}`)
       }
     }
   }
 
-  return parts.join("\n\n");
+  return parts.join('\n\n')
 }
 
 function summaryText(message: {
-  stopReason: string;
-  content: readonly { type: string; text?: string }[];
+  stopReason: string
+  content: readonly { type: string; text?: string }[]
 }) {
   if (
-    message.stopReason !== "stop" ||
-    message.content.some((content) => content.type === "toolCall")
+    message.stopReason !== 'stop' ||
+    message.content.some((content) => {return content.type === 'toolCall'})
   ) {
-    return undefined;
+    return undefined
   }
 
   const text = message.content
-    .flatMap((content) => {
-      return content.type === "text" && content.text !== undefined ? [content.text] : [];
-    })
-    .join("\n")
-    .trim();
+    .flatMap((content) =>
+      {return content.type === 'text' && content.text !== undefined ? [content.text] : []},
+    )
+    .join('\n')
+    .trim()
 
-  return text.length > 0 ? text : undefined;
+  return text.length > 0 ? text : undefined
 }
 
-function safeLog(log: CompactionModelInput["log"], entry: Record<string, unknown>) {
+function safeLog(log: CompactionModelInput['log'], entry: Record<string, unknown>) {
   try {
-    log?.(entry);
+    log?.(entry)
   } catch {
     // 診断ログの失敗で会話処理を止めない
   }
@@ -153,11 +149,11 @@ function safeLog(log: CompactionModelInput["log"], entry: Record<string, unknown
 
 function logFallback(input: CompactionModelInput, reason: string) {
   safeLog(input.log, {
-    type: "araya_compaction_model_fallback",
+    type: 'araya_compaction_model_fallback',
     provider: input.provider,
     modelId: input.modelId,
     reason,
-  });
+  })
 }
 
 export function createCompactionModelHook(input: CompactionModelInput) {
@@ -168,36 +164,36 @@ export function createCompactionModelHook(input: CompactionModelInput) {
         messages,
         models: api.models,
         context,
-      });
+      })
 
-      return summary === undefined ? undefined : { kind: "summary", summary };
+      return summary === undefined ? undefined : { kind: 'summary', summary }
     },
-  });
+  })
 }
 
 export async function summarizeWithCompactionModel(input: CompactionSummaryInput) {
-  const model = input.models.getModel(input.provider, input.modelId);
+  const model = input.models.getModel(input.provider, input.modelId)
 
   if (model === undefined) {
-    logFallback(input, "model_unavailable");
-    return undefined;
+    logFallback(input, 'model_unavailable')
+    return undefined
   }
 
-  const timestamp = Date.now();
-  const conversation = serializeCompactionConversation(input.messages);
-  const prompt = `<conversation>\n${conversation}\n</conversation>\n\n${SUMMARIZATION_PROMPT}`;
+  const timestamp = Date.now()
+  const conversation = serializeCompactionConversation(input.messages)
+  const prompt = `<conversation>\n${conversation}\n</conversation>\n\n${SUMMARIZATION_PROMPT}`
 
   try {
     const response = await input.models.completeSimple(
       model,
       {
         messages: [
-          { role: "system", content: SUMMARIZATION_SYSTEM_PROMPT, timestamp },
-          { role: "user", content: prompt, timestamp },
+          { role: 'system', content: SUMMARIZATION_SYSTEM_PROMPT, timestamp },
+          { role: 'user', content: prompt, timestamp },
         ],
       },
       {
-        cacheRetention: "none",
+        cacheRetention: 'none',
         maxTokens: Math.min(
           input.maxTokens,
           model.maxTokens > 0 ? model.maxTokens : input.maxTokens,
@@ -206,15 +202,15 @@ export async function summarizeWithCompactionModel(input: CompactionSummaryInput
         signal: input.context.abortSignal,
         telemetry: input.context.telemetry,
       },
-    );
-    input.context.abortSignal?.throwIfAborted();
+    )
+    input.context.abortSignal?.throwIfAborted()
 
-    const summary = summaryText(response);
+    const summary = summaryText(response)
     safeLog(input.log, {
-      type: "araya_compaction_model_result",
+      type: 'araya_compaction_model_result',
       provider: response.provider,
       modelId: response.model,
-      outcome: summary === undefined ? "fallback" : "summary",
+      outcome: summary === undefined ? 'fallback' : 'summary',
       ...(summary === undefined ? { reason: response.stopReason } : {}),
       durationMs: response.durationMs ?? null,
       usage: {
@@ -223,15 +219,15 @@ export async function summarizeWithCompactionModel(input: CompactionSummaryInput
         total: response.usage.totalTokens,
         cost: response.usage.cost.total,
       },
-    });
+    })
 
-    return summary;
+    return summary
   } catch (error) {
     if (input.context.abortSignal?.aborted) {
-      throw error;
+      throw error
     }
 
-    logFallback(input, "request_error");
-    return undefined;
+    logFallback(input, 'request_error')
+    return undefined
   }
 }

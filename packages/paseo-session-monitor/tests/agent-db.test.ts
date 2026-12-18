@@ -39,8 +39,8 @@ describe("listSessions", () => {
       const { sessions, warnings } = listSessions(fixture.path, { now: NOW });
       assert.deepEqual(warnings, []);
       assert.equal(sessions.length, 2);
-      const main = sessions.find((session) => session.conversationId === 1);
-      const child = sessions.find((session) => session.conversationId === 2);
+      const main = sessions.find((session) => {return session.conversationId === 1});
+      const child = sessions.find((session) => {return session.conversationId === 2});
       assert.ok(main && child);
       assert.equal(main.role, "main");
       assert.equal(main.name, null);
@@ -94,8 +94,8 @@ describe("listSessions", () => {
 
       const { sessions, warnings } = listSessions(fixture.path, { now: NOW });
       assert.deepEqual(warnings, []);
-      assert.equal(sessions.find((session) => session.conversationId === 2)?.name, "worker-a");
-      assert.equal(sessions.find((session) => session.conversationId === 3)?.name, "worker-b");
+      assert.equal(sessions.find((session) => {return session.conversationId === 2})?.name, "worker-a");
+      assert.equal(sessions.find((session) => {return session.conversationId === 3})?.name, "worker-b");
     } finally {
       db.close();
       fixture.close();
@@ -175,7 +175,7 @@ describe("tailSession", () => {
       assert.deepEqual(warnings, []);
       assert.equal(entries.length, 3);
       assert.deepEqual(
-        entries.map((entry) => entry.entryId),
+        entries.map((entry) => {return entry.entryId}),
         [1, 2, 3],
       );
       assert.equal(entries[0]?.kind, "user");
@@ -205,7 +205,7 @@ describe("tailSession", () => {
       }
       const page = tailSession(fixture.path, 1, { limit: 2, beforeEntryId: 4 });
       assert.deepEqual(
-        page.entries.map((entry) => entry.entryId),
+        page.entries.map((entry) => {return entry.entryId}),
         [2, 3],
       );
     } finally {
@@ -231,22 +231,13 @@ describe("tailSession", () => {
       assert.doesNotMatch(entries[0]?.summary ?? "", /ghp_abcdefghijklmnopqrstuvwx/u);
       assert.match(entries[0]?.summary ?? "", /GITHUB_TOKEN=\[REDACTED\]/);
 
-      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
-        string,
-        unknown
-      >;
+      const agentDb = await import("../server/core/agent-db.ts");
       const readTailEntryText = agentDb["readTailEntryText"];
       assert.equal(typeof readTailEntryText, "function");
       if (typeof readTailEntryText !== "function") {
         return;
       }
-      const result = (
-        readTailEntryText as (
-          dbPath: string,
-          conversationId: number,
-          entryId: number,
-        ) => { text: string | null; warnings: string[] }
-      )(fixture.path, 1, 1);
+      const result = readTailEntryText(fixture.path, 1, 1);
       assert.equal(result.text, "export GITHUB_TOKEN=[REDACTED]");
       assert.doesNotMatch(result.text ?? "", /«redacted:ghp_…»/u);
     } finally {
@@ -274,10 +265,7 @@ describe("tailSession", () => {
       const preview = tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary;
       assert.equal(preview?.endsWith("…"), true, "一覧用 preview は引き続き短く保つ");
 
-      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
-        string,
-        unknown
-      >;
+      const agentDb = await import("../server/core/agent-db.ts");
       const readTailEntryText = agentDb["readTailEntryText"];
       assert.equal(
         typeof readTailEntryText,
@@ -288,13 +276,7 @@ describe("tailSession", () => {
         return;
       }
 
-      const result = (
-        readTailEntryText as (
-          dbPath: string,
-          conversationId: number,
-          entryId: number,
-        ) => { text: string | null; warnings: string[] }
-      )(fixture.path, 1, 1);
+      const result = readTailEntryText(fixture.path, 1, 1);
       assert.deepEqual(result.warnings, []);
       assert.equal(result.text, fullText);
       assert.doesNotMatch(result.text ?? "", /表示しない内部思考/u);
@@ -319,22 +301,13 @@ describe("tailSession", () => {
 
       const preview = tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary;
       assert.equal(preview?.includes("…"), true, "一覧用 tool-call preview は短く保つ");
-      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
-        string,
-        unknown
-      >;
+      const agentDb = await import("../server/core/agent-db.ts");
       const readTailEntryText = agentDb["readTailEntryText"];
       assert.equal(typeof readTailEntryText, "function");
       if (typeof readTailEntryText !== "function") {
         return;
       }
-      const result = (
-        readTailEntryText as (
-          dbPath: string,
-          conversationId: number,
-          entryId: number,
-        ) => { text: string | null; warnings: string[] }
-      )(fixture.path, 1, 1);
+      const result = readTailEntryText(fixture.path, 1, 1);
       assert.deepEqual(result.warnings, []);
       assert.equal(result.text, `⚙ bash ${JSON.stringify(args)}`);
     } finally {
@@ -362,20 +335,13 @@ describe("tailSession", () => {
         text: toolText,
       });
 
-      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
-        string,
-        unknown
-      >;
+      const agentDb = await import("../server/core/agent-db.ts");
       const readTailEntryText = agentDb["readTailEntryText"];
       assert.equal(typeof readTailEntryText, "function");
       if (typeof readTailEntryText !== "function") {
         return;
       }
-      const read = readTailEntryText as (
-        dbPath: string,
-        conversationId: number,
-        entryId: number,
-      ) => { text: string | null; warnings: string[] };
+      const read = readTailEntryText;
 
       const userResult = read(fixture.path, 1, 1);
       assert.deepEqual(userResult.warnings, []);
@@ -398,22 +364,13 @@ describe("tailSession", () => {
       insertUserEntry(db, { id: 1, conversationId: 1, timestamp: NOW, text: "対象外の本文" });
       insertUserEntry(db, { id: 2, conversationId: 2, timestamp: NOW, text: "別の本文" });
 
-      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
-        string,
-        unknown
-      >;
+      const agentDb = await import("../server/core/agent-db.ts");
       const readTailEntryText = agentDb["readTailEntryText"];
       assert.equal(typeof readTailEntryText, "function");
       if (typeof readTailEntryText !== "function") {
         return;
       }
-      const result = (
-        readTailEntryText as (
-          dbPath: string,
-          conversationId: number,
-          entryId: number,
-        ) => { text: string | null; warnings: string[] }
-      )(fixture.path, 2, 1);
+      const result = readTailEntryText(fixture.path, 2, 1);
       assert.equal(result.text, null);
       assert.equal(result.warnings.length, 1);
     } finally {
@@ -439,22 +396,13 @@ describe("tailSession", () => {
       assert.equal(entries[0]?.kind, "user");
       assert.match(entries[0]?.summary ?? "", /判断待ちのリンク先がどれだかわからんのだが/);
 
-      const agentDb = (await import("../server/core/agent-db.ts")) as unknown as Record<
-        string,
-        unknown
-      >;
+      const agentDb = await import("../server/core/agent-db.ts");
       const readTailEntryText = agentDb["readTailEntryText"];
       assert.equal(typeof readTailEntryText, "function");
       if (typeof readTailEntryText !== "function") {
         return;
       }
-      const result = (
-        readTailEntryText as (
-          dbPath: string,
-          conversationId: number,
-          entryId: number,
-        ) => { text: string | null; warnings: string[] }
-      )(fixture.path, 1, 1);
+      const result = readTailEntryText(fixture.path, 1, 1);
       assert.deepEqual(result.warnings, []);
       assert.equal(result.text, "Paseo user said:\n判断待ちのリンク先がどれだかわからんのだが");
     } finally {
@@ -516,7 +464,7 @@ describe("latestEntryId / tailEntriesAfter", () => {
       const { entries, warnings } = tailEntriesAfter(fixture.path, 5, 2, {});
       assert.deepEqual(warnings, []);
       assert.deepEqual(
-        entries.map((entry) => entry.entryId),
+        entries.map((entry) => {return entry.entryId}),
         [3, 4, 5],
       );
       assert.equal(entries[0].kind, "user");
@@ -524,7 +472,7 @@ describe("latestEntryId / tailEntriesAfter", () => {
       assert.deepEqual(tailEntriesAfter(fixture.path, 99, 0, {}).entries, []);
       const limited = tailEntriesAfter(fixture.path, 5, 0, { limit: 2 });
       assert.deepEqual(
-        limited.entries.map((entry) => entry.entryId),
+        limited.entries.map((entry) => {return entry.entryId}),
         [1, 2],
       );
     } finally {

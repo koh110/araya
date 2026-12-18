@@ -93,7 +93,7 @@ test("compaction model helper calls the selected model with bounded output and l
       messages: fixtureMessages(),
       models: faux.runtime,
       context: BACKGROUND_CONTEXT,
-      log: (entry) => logs.push(entry),
+      log: (entry) => {return logs.push(entry)},
     });
 
     assert.equal(summary, "## Goal\nKeep this decision.");
@@ -130,7 +130,7 @@ test("compaction model helper falls back on a non-summary response without loggi
       messages: fixtureMessages(),
       models: faux.runtime,
       context: BACKGROUND_CONTEXT,
-      log: (entry) => logs.push(entry),
+      log: (entry) => {return logs.push(entry)},
     });
 
     assert.equal(summary, undefined);

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export interface FixtureDb {
+export type FixtureDb = {
   readonly path: string;
   close(): void;
 }

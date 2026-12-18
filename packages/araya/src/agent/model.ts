@@ -46,13 +46,9 @@ type AgentModel = {
 // Pi の model 一覧から 1 つ引いた model。Model<Api> の Api 束縛を名前で運ぶための別名
 type PiModel = NonNullable<ReturnType<ModelLookup['getModel']>>
 
-type UsableModelLookup =
-  | { ok: true; model: PiModel }
-  | { ok: false; message: string }
+type UsableModelLookup = { ok: true; model: PiModel } | { ok: false; message: string }
 
-export type AgentModelResolution =
-  | { ok: true; model: AgentModel }
-  | { ok: false; message: string }
+export type AgentModelResolution = { ok: true; model: AgentModel } | { ok: false; message: string }
 
 export type AgentModelChainResolution =
   | { ok: true; model: AgentModel; candidates: readonly ConfigModelReference[] }
@@ -63,17 +59,23 @@ function lookupUsableModel(models: ModelLookup, provider: string, id: string): U
   const found = models.getModel(provider, id)
 
   if (found === undefined) {
-    return { ok: false, message: `${formatModel({ provider, id })} は Pi の model 一覧にありません` }
+    return {
+      ok: false,
+      message: `${formatModel({ provider, id })} は Pi の model 一覧にありません`,
+    }
   }
 
   const usable =
     models.hasConfiguredAuth(provider) ||
-    models.getAvailableSnapshot().some((candidate) => {
-      return candidate.provider === provider && candidate.id === id
-    })
+    models
+      .getAvailableSnapshot()
+      .some((candidate) => {return candidate.provider === provider && candidate.id === id})
 
   if (!usable) {
-    return { ok: false, message: `${formatModel({ provider, id })} の認証がありません。araya pi で /login を実行してください` }
+    return {
+      ok: false,
+      message: `${formatModel({ provider, id })} の認証がありません。araya pi で /login を実行してください`,
+    }
   }
 
   return { ok: true, model: found }
@@ -98,7 +100,10 @@ export function resolveAgentModel(
   const id = configured === null ? piSettings.getDefaultModel() : configured.id
 
   if (provider === undefined || id === undefined) {
-    return { ok: false, message: 'model が設定されていません。araya pi で /login と /model を実行してください' }
+    return {
+      ok: false,
+      message: 'model が設定されていません。araya pi で /login と /model を実行してください',
+    }
   }
 
   const lookup = lookupUsableModel(models, provider, id)
@@ -190,17 +195,19 @@ export function resolveAgentModelChain(
   const remainingFallbacks =
     primaryReference.provider === undefined || primaryReference.id === undefined
       ? fallbacks
-      : fallbacks.filter((candidate) => {
-          return (
-            candidate.provider !== primaryReference.provider ||
-            candidate.id !== primaryReference.id
-          )
-        })
+      : fallbacks.filter(
+          (candidate) =>
+            {return candidate.provider !== primaryReference.provider ||
+            candidate.id !== primaryReference.id},
+        )
 
   if (primary.ok) {
     return {
       ...primary,
-      candidates: [{ provider: primary.model.provider, id: primary.model.id }, ...remainingFallbacks],
+      candidates: [
+        { provider: primary.model.provider, id: primary.model.id },
+        ...remainingFallbacks,
+      ],
     }
   }
 
@@ -264,9 +271,9 @@ export function withAgentModelFallbacks(
   candidates: readonly ConfigModelReference[],
   resolveThinkingLevel?: (candidate: ConfigModelReference) => PiThinkingLevel | undefined,
 ) {
-  const chain = candidates.filter((candidate) => {
-    return models.getModel(candidate.provider, candidate.id) !== undefined
-  })
+  const chain = candidates.filter(
+    (candidate) => {return models.getModel(candidate.provider, candidate.id) !== undefined},
+  )
   const originalStream = models.stream.bind(models)
   const originalStreamSimple = models.streamSimple.bind(models)
   const streamWith = (
@@ -276,9 +283,9 @@ export function withAgentModelFallbacks(
     startStream: ModelRuntime['stream'] = originalStream,
     applyFallbackReasoning = false,
   ) => {
-    const firstIndex = chain.findIndex((candidate) => {
-      return candidate.provider === model.provider && candidate.id === model.id
-    })
+    const firstIndex = chain.findIndex(
+      (candidate) => {return candidate.provider === model.provider && candidate.id === model.id},
+    )
 
     if (firstIndex < 0) {
       try {
@@ -318,24 +325,29 @@ export function withAgentModelFallbacks(
         if (
           index > firstIndex &&
           !models.hasConfiguredAuth(target.provider) &&
-          !models.getAvailableSnapshot().some((candidate) => {
-            return candidate.provider === target.provider && candidate.id === target.id
-          })
+          !models
+            .getAvailableSnapshot()
+            .some(
+              (candidate) => {return candidate.provider === target.provider && candidate.id === target.id},
+            )
         ) {
           continue
         }
 
         const fallbackReasoning = resolveThinkingLevel?.(target)
-        const targetOptions =
+        const targetOptions: Parameters<ModelRuntime['stream']>[2] =
           index === firstIndex || !applyFallbackReasoning || fallbackReasoning === undefined
             ? options
-            : ({ ...options, reasoning: fallbackReasoning } as Parameters<
-                ModelRuntime['stream']
-              >[2])
+            : { ...options, reasoning: fallbackReasoning }
         const evidence = createFallbackEvidence(targetOptions?.fetch ?? globalThis.fetch)
         const observedApis = new Set([
-          'openai-completions', 'openai-responses', 'openai-codex-responses',
-          'azure-openai-responses', 'anthropic-messages', 'mistral-conversations', 'pi-messages',
+          'openai-completions',
+          'openai-responses',
+          'openai-codex-responses',
+          'azure-openai-responses',
+          'anthropic-messages',
+          'mistral-conversations',
+          'pi-messages',
         ])
         const observedOptions: Parameters<ModelRuntime['stream']>[2] = {
           ...targetOptions,
@@ -355,7 +367,11 @@ export function withAgentModelFallbacks(
           const message = cause instanceof Error ? cause.message : String(cause)
           const failure = createModelFailure(targetModel, message)
           evidence.recordFailure(cause)
-          if (index < chain.length - 1 && !targetOptions?.signal?.aborted && evidence.shouldFallback()) {
+          if (
+            index < chain.length - 1 &&
+            !targetOptions?.signal?.aborted &&
+            evidence.shouldFallback()
+          ) {
             lastRetryableFailure = failure
             continue
           }
@@ -475,24 +491,27 @@ export function withAgentModelFallbacks(
           model: Parameters<ModelRuntime['stream']>[0],
           context: Parameters<ModelRuntime['stream']>[1],
           options: Parameters<ModelRuntime['stream']>[2],
-        ) => {
-          return streamWith(model, context, options, originalStream)
-        }
+        ) => {return streamWith(model, context, options, originalStream)}
       }
       if (property === 'streamSimple') {
         return (
           model: Parameters<ModelRuntime['streamSimple']>[0],
           context: Parameters<ModelRuntime['streamSimple']>[1],
           options: Parameters<ModelRuntime['streamSimple']>[2],
-        ) => {
-          return streamWith(
+        ) =>
+          {return streamWith(
             model,
             context,
-            options as Parameters<ModelRuntime['stream']>[2],
-            originalStreamSimple as unknown as ModelRuntime['stream'],
+            options,
+            (simpleModel, simpleContext, simpleOptions) => {
+              const toolChoice = simpleOptions?.toolChoice
+              return originalStreamSimple(simpleModel, simpleContext, {
+                ...simpleOptions,
+                toolChoice: toolChoice === 'auto' || toolChoice === 'none' ? toolChoice : undefined,
+              })
+            },
             true,
-          )
-        }
+          )}
       }
 
       const value: unknown = Reflect.get(target, property, target)

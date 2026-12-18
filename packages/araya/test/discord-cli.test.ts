@@ -120,9 +120,7 @@ async function writePlainDiscordEnv(installEnv: InstallEnv, mode = 0o600) {
   }
   await fs.writeFile(
     discordEnvFilePath(installEnv.dataDir),
-    `${DISCORD_CONFIG_KEYS.map((key) => {
-      return `${key}=${settings[key]}`
-    }).join('\n')}\n`,
+    `${DISCORD_CONFIG_KEYS.map((key) => {return `${key}=${settings[key]}`}).join('\n')}\n`,
     { mode },
   )
 }
@@ -150,9 +148,9 @@ async function writeDiscordEnv(installEnv: InstallEnv, mode = 0o600) {
 async function writeDiscordEnvReferences(installEnv: InstallEnv) {
   await fs.writeFile(
     discordEnvFilePath(installEnv.dataDir),
-    `${DISCORD_CONFIG_KEYS.map((key) => {
-      return `${key}=op://vault/item/${key.toLowerCase()}`
-    }).join('\n')}\n`,
+    `${DISCORD_CONFIG_KEYS.map((key) => {return `${key}=op://vault/item/${key.toLowerCase()}`}).join(
+      '\n',
+    )}\n`,
     { mode: 0o600 },
   )
 }
@@ -215,37 +213,19 @@ async function runDiscord(
     installEnv.env,
     {
       platform: 'linux',
-      stdout: (text) => {
-        return stdout.push(text)
-      },
-      stderr: (text) => {
-        return stderr.push(text)
-      },
-      nowMs: () => {
-        return clock
-      },
-      createSystemdOps: async () => {
-        return fake.ops
-      },
+      stdout: (text) => {return stdout.push(text)},
+      stderr: (text) => {return stderr.push(text)},
+      nowMs: () => {return clock},
+      createSystemdOps: async () => {return fake.ops},
       nodePath: NODE_PATH,
-      resolveDiscordEnvRunnerEntrypoint: async () => {
-        return installEnv.envRunnerEntrypoint
-      },
-      resolveDiscordOpRunnerEntrypoint: async () => {
-        return installEnv.opRunnerEntrypoint
-      },
-      resolveOpCliPath: async () => {
-        return installEnv.opPath
-      },
-      encryptSystemdCredential: async () => {
-        return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
-      },
+      resolveDiscordEnvRunnerEntrypoint: async () => {return installEnv.envRunnerEntrypoint},
+      resolveDiscordOpRunnerEntrypoint: async () => {return installEnv.opRunnerEntrypoint},
+      resolveOpCliPath: async () => {return installEnv.opPath},
+      encryptSystemdCredential: async () => {return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL},
       homeDir: installEnv.home,
       uid: UID,
       // 停止通知の REST POST。test では常に stub（network へ行かない）
-      fetch: async () => {
-        return { ok: true }
-      },
+      fetch: async () => {return { ok: true }},
       sleep: async (ms) => {
         sleeps.push(ms)
         clock += ms
@@ -293,11 +273,13 @@ async function exists(target: string) {
 }
 
 function systemdCalls(fake: ReturnType<typeof createFakeSystemd>) {
-  return fake.records().flatMap((entry) => {
-    return entry.type === 'systemctl' || entry.type === 'loginctl'
-      ? [[entry.type, ...entry.args, String(entry.timeoutMs)]]
-      : []
-  })
+  return fake
+    .records()
+    .flatMap((entry) =>
+      {return entry.type === 'systemctl' || entry.type === 'loginctl'
+        ? [[entry.type, ...entry.args, String(entry.timeoutMs)]]
+        : []},
+    )
 }
 
 test('discord CLI: 知らない subcommand は invalid_arguments', async () => {
@@ -414,9 +396,9 @@ test('discord install: OP_SERVICE_ACCOUNT_TOKEN から credential を用意し�
     const unitPath = unitPathOf(installEnv, unitOf(await fs.realpath(installEnv.dataDir)))
     await assert.rejects(fs.access(unitPath))
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -525,9 +507,9 @@ test('discord install: systemd-creds が失敗したら token を漏らさず pe
     assert.equal(await exists(installEnv.opTokenFile), false)
     assert.equal(await exists(unitPathOf(installEnv, unitOf(installEnv.dataDir))), false)
     assert.equal(
-      systemdCalls(fake).some((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).some((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       false,
     )
   } finally {
@@ -546,9 +528,7 @@ test('discord install: encryptor が誤って平文を返したら保存せず u
   try {
     await assert.rejects(
       runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake, {
-        encryptSystemdCredential: async () => {
-          return SERVICE_ACCOUNT_TOKEN
-        },
+        encryptSystemdCredential: async () => {return SERVICE_ACCOUNT_TOKEN},
       }),
       errorWithCode('op_service_account_credential_encryption_failed'),
     )
@@ -682,9 +662,9 @@ test('discord install: ~/.araya の置換可能な ancestor を拒否して unit
       fs.access(unitPathOf(installEnv, unitOf(await fs.realpath(installEnv.dataDir)))),
     )
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -731,9 +711,9 @@ test('discord install: 所有者が service user 以外の mode 0755 ~/.araya an
       fs.access(unitPathOf(installEnv, unitOf(await fs.realpath(installEnv.dataDir)))),
     )
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -751,9 +731,7 @@ test('discord install: 暗号化 credential と LoadCredentialEncrypted を使�
   await fs.writeFile(installEnv.legacyOpTokenFile, 'legacy-plaintext-token', { mode: 0o600 })
   const fake = createFakeSystemd({
     systemctl: defaultSystemctl(installEnv),
-    loginctl: async () => {
-      return commandResult('yes\n')
-    },
+    loginctl: async () => {return commandResult('yes\n')},
   })
 
   try {
@@ -949,9 +927,9 @@ test('discord install: OP_SERVICE_ACCOUNT_TOKEN なしで既存 credential の p
     const unitPath = unitPathOf(installEnv, unitOf(installEnv.dataDir))
     await assert.rejects(fs.access(unitPath))
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -1072,9 +1050,7 @@ test('discord install: 撤去した runner 機構の残存 unit を止めて消�
   try {
     const fake = createFakeSystemd({
       systemctl: defaultSystemctl(installEnv, {
-        'list-unit-files': () => {
-          return commandResult(`${legacyUnit}\tenabled\n`)
-        },
+        'list-unit-files': () => {return commandResult(`${legacyUnit}\tenabled\n`)},
       }),
     })
     const { output } = await runDiscord(installEnv, ['install'], fake)
@@ -1085,9 +1061,9 @@ test('discord install: 撤去した runner 機構の残存 unit を止めて消�
     assert.ok(unitText.includes(installEnv.envRunnerEntrypoint), unitText)
     assert.equal(await exists(legacyUnitPath), false)
     assert.ok(
-      systemdCalls(fake).some((call) => {
-        return call[2] === 'disable' && call[3] === '--now' && call[4] === legacyUnit
-      }),
+      systemdCalls(fake).some(
+        (call) => {return call[2] === 'disable' && call[3] === '--now' && call[4] === legacyUnit},
+      ),
       JSON.stringify(systemdCalls(fake)),
     )
   } finally {
@@ -1117,9 +1093,9 @@ test('discord install: 1password mode は option で選び、.env の値から�
     )
     assert.equal(await exists(unitPathOf(installEnv, unitOf(installEnv.dataDir))), false)
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -1153,9 +1129,9 @@ test('discord install: .env を1password modeで使う場合も op run の解決
     )
     assert.equal(await exists(unitPathOf(installEnv, unitOf(installEnv.dataDir))), false)
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -1188,9 +1164,9 @@ test('discord install: resolved environment cannot fill a missing saved setting'
     )
     assert.equal(await exists(unitPathOf(installEnv, unitOf(installEnv.dataDir))), false)
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -1228,9 +1204,9 @@ test('discord install: environment override cannot mask an invalid saved setting
     })
     assert.equal(await exists(unitPathOf(installEnv, unitOf(installEnv.dataDir))), false)
     assert.deepEqual(
-      systemdCalls(fake).filter((call) => {
-        return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-      }),
+      systemdCalls(fake).filter((call) =>
+        {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')},
+      ),
       [],
     )
   } finally {
@@ -1291,12 +1267,8 @@ test('discord install: 平文 .env は1Passwordなしで systemd LoadCredential 
     assert.ok(!stderr.includes(BOT_TOKEN), stderr)
     assert.deepEqual(
       systemdCalls(fake)
-        .filter((call) => {
-          return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-        })
-        .map((call) => {
-          return call[2]
-        }),
+        .filter((call) => {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')})
+        .map((call) => {return call[2]}),
       ['daemon-reload', 'enable', 'restart'],
     )
     // 0664 の既存 launcher log を 0600 に整え、本文はそのまま（warning も出ない）
@@ -1332,24 +1304,14 @@ test('discord install: launcher log を 0600 に整えられなくても warning
 
     assert.equal(readField(output, 'authMode'), 'env-file')
     assert.equal(readField(output, 'ready'), true)
-    assert.ok(
-      stderr.includes('warning: launcher log を mode 0600 にできませんでした'),
-      stderr,
-    )
-    assert.ok(
-      await exists(unitPathOf(installEnv, unitOf(dataDirReal))),
-      'unit file は残る',
-    )
+    assert.ok(stderr.includes('warning: launcher log を mode 0600 にできませんでした'), stderr)
+    assert.ok(await exists(unitPathOf(installEnv, unitOf(dataDirReal))), 'unit file は残る')
     // directory の mode を log file の約束（0600）で潰さない
     assert.equal((await fs.stat(launcherLogPath)).mode & 0o777, 0o700)
     assert.deepEqual(
       systemdCalls(fake)
-        .filter((call) => {
-          return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
-        })
-        .map((call) => {
-          return call[2]
-        }),
+        .filter((call) => {return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')})
+        .map((call) => {return call[2]}),
       ['daemon-reload', 'enable', 'restart'],
     )
   } finally {
@@ -1370,9 +1332,7 @@ test('discord install: restart 前の readyId を今回の ready として扱わ
   })
   const fake = createFakeSystemd({
     systemctl: defaultSystemctl(installEnv, {
-      restart: () => {
-        return commandResult()
-      },
+      restart: () => {return commandResult()},
     }),
   })
 
@@ -1392,13 +1352,9 @@ test('discord install: ready にならなければ warning を出して、その
   await writePlainDiscordEnv(installEnv)
   const fake = createFakeSystemd({
     systemctl: defaultSystemctl(installEnv, {
-      restart: () => {
-        return commandResult()
-      },
+      restart: () => {return commandResult()},
     }),
-    loginctl: async () => {
-      return commandResult('no\n')
-    },
+    loginctl: async () => {return commandResult('no\n')},
   })
 
   try {
@@ -1421,9 +1377,7 @@ test('discord install: user manager に接続できなければ systemd_unavaila
 
   await writePlainDiscordEnv(installEnv)
   const fake = createFakeSystemd({
-    systemctl: async () => {
-      return commandResult('offline\n')
-    },
+    systemctl: async () => {return commandResult('offline\n')},
   })
 
   try {
@@ -1479,9 +1433,7 @@ test('discord run: foreground では unit 稼働を確かめずに bot を動か
 
     await assert.rejects(
       runDiscord(installEnv, ['run'], fake, {
-        runBot: async () => {
-          return 1
-        },
+        runBot: async () => {return 1},
       }),
       errorWithCode('discord_run_failed'),
     )
@@ -1491,9 +1443,7 @@ test('discord run: foreground では unit 稼働を確かめずに bot を動か
     }
     await assert.rejects(
       runDiscord(installEnv, ['run'], fake, {
-        runBot: async () => {
-          return 0
-        },
+        runBot: async () => {return 0},
       }),
       errorWithCode('discord_not_configured'),
     )
@@ -1531,14 +1481,14 @@ test('discord uninstall: unit file を消して daemon-reload。state.json は�
       '2026-10-31T00:00:00.000Z',
     )
     assert.ok(
-      systemdCalls(fake).some((entry) => {
-        return entry[0] === 'systemctl' && entry[1] === '--user' && entry[2] === 'disable'
-      }),
+      systemdCalls(fake).some(
+        (entry) => {return entry[0] === 'systemctl' && entry[1] === '--user' && entry[2] === 'disable'},
+      ),
     )
     assert.ok(
-      systemdCalls(fake).some((entry) => {
-        return entry[0] === 'systemctl' && entry.includes('daemon-reload')
-      }),
+      systemdCalls(fake).some(
+        (entry) => {return entry[0] === 'systemctl' && entry.includes('daemon-reload')},
+      ),
     )
 
     // unit file が無いときも removed: false で通す
@@ -1571,9 +1521,7 @@ test('discord uninstall: unit が無いことの systemctl の失敗だけ無視
 
     assert.equal(readField(output, 'removed'), false)
     assert.ok(
-      systemdCalls(fake).some((entry) => {
-        return entry[1] === '--user' && entry[2] === 'stop'
-      }),
+      systemdCalls(fake).some((entry) => {return entry[1] === '--user' && entry[2] === 'stop'}),
       'disable 失敗の後 stop。not loaded は無視',
     )
   } finally {
@@ -1615,7 +1563,7 @@ test('discord install: 常駐を再起動する前に停止通知を channel へ
     const { output } = await runDiscord(installEnv, ['install'], fake, {
       fetch: async (url, init) => {
         sequence.push('notice')
-        notices.push({ url, init: init as Record<string, unknown> })
+        notices.push({ url, init: { ...init } })
 
         return { ok: true }
       },
@@ -1670,9 +1618,7 @@ test('discord install: 停止通知の投稿に失敗しても restart を続行
 
   try {
     const { output, stderr } = await runDiscord(installEnv, ['install'], fake, {
-      fetch: async () => {
-        return { ok: false }
-      },
+      fetch: async () => {return { ok: false }},
     })
 
     assert.ok(stderr.includes('warning: 再起動通知の投稿に失敗しました'), stderr)

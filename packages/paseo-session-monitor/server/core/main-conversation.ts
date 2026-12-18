@@ -50,8 +50,8 @@ async function requestBridge(
       socket.destroy();
       reject(new Error(message));
     };
-    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => fail("Araya Bridge の応答がタイムアウトしました"));
-    socket.once("connect", () => socket.write(frame));
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {return fail("Araya Bridge の応答がタイムアウトしました")});
+    socket.once("connect", () => {return socket.write(frame)});
     socket.on("data", (chunk: Buffer) => {
       bytes += chunk.byteLength;
       if (bytes > MAX_BRIDGE_RESPONSE_BYTES) return fail("Araya Bridge の応答上限を超えています");
@@ -61,7 +61,7 @@ async function requestBridge(
       if (settled) return;
       let response: unknown;
       try {
-        response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+        response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         return fail("Araya Bridge の応答を読み取れませんでした");
       }
@@ -83,8 +83,8 @@ async function requestBridge(
       settled = true;
       resolve(response.result);
     });
-    socket.once("error", () => fail("Araya Bridge に接続できませんでした"));
-    socket.once("close", () => fail("Araya Bridge が応答前に接続を閉じました"));
+    socket.once("error", () => {return fail("Araya Bridge に接続できませんでした")});
+    socket.once("close", () => {return fail("Araya Bridge が応答前に接続を閉じました")});
   });
 }
 
@@ -95,16 +95,17 @@ async function attachMainConversation(
   if (
     !isRecord(result) ||
     result.sessionId !== "araya:main" ||
+    typeof result.conversationId !== "number" ||
     !Number.isSafeInteger(result.conversationId) ||
     typeof result.instanceId !== "string" ||
     result.instanceId === ""
   ) {
     throw new Error("Araya Bridge が有効な main conversation identity を返しませんでした");
   }
-  return { conversationId: result.conversationId as number, instanceId: result.instanceId };
+  return { conversationId: result.conversationId, instanceId: result.instanceId };
 }
 
-interface ConversationWatchHandlers {
+type ConversationWatchHandlers = {
   /** ready フレーム受信直後 (購読確定)。 */
   onReady(): void;
   /** entry 追記シグナル。changed フレームごとに呼ばれる。 */
@@ -152,7 +153,7 @@ function connectConversationWatch(
     if (line.trim() === "") return;
     let response: unknown;
     try {
-      response = JSON.parse(line) as unknown;
+      response = JSON.parse(line);
     } catch {
       return finishFatal("Araya Bridge の応答を読み取れませんでした");
     }
@@ -214,8 +215,8 @@ function connectConversationWatch(
     }
     chunks = buffered.length > 0 ? [buffered] : [];
   });
-  socket.on("error", () => finishClosed());
-  socket.on("close", () => finishClosed());
+  socket.on("error", () => {return finishClosed()});
+  socket.on("close", () => {return finishClosed()});
 
   return {
     close() {
@@ -239,7 +240,7 @@ function describeWatchErrorCode(code: string): string {
   }
 }
 
-export interface MainConversationHandlerOptions {
+export type MainConversationHandlerOptions = {
   /** Bridge watch 切断時の再接続待機時間。テストでは短縮する。 */
   readonly watchReconnectDelayMs?: number;
 }
@@ -308,7 +309,7 @@ export function registerMainConversationHandlers(
     let flushQueued = false;
 
     const failFlush = (error: unknown): Error =>
-      error instanceof Error ? error : new Error(String(error));
+      {return error instanceof Error ? error : new Error(String(error))};
 
     const pushNewEntries = async (): Promise<void> => {
       if (flushing) {
@@ -356,7 +357,7 @@ export function registerMainConversationHandlers(
         if (error === undefined) resolve();
         else reject(error);
       };
-      const onAbort = () => finishWatch();
+      const onAbort = () => {return finishWatch()};
       const scheduleReconnect = () => {
         if (finished || context.signal.aborted) return;
         reconnectTimer = setTimeout(() => {
@@ -373,12 +374,12 @@ export function registerMainConversationHandlers(
               delay = options.watchReconnectDelayMs ?? WATCH_RECONNECT_DELAY_MS;
               // watch は新規変更のみ通知し過去のものは再生しないため、
               // 切断前・切断中に commit された entry を ready 時点で DB からキャッチアップする。
-              pushNewEntries().catch((error: unknown) => finishWatch(failFlush(error)));
+              pushNewEntries().catch((error: unknown) => {return finishWatch(failFlush(error))});
             },
             onChanged: () => {
-              pushNewEntries().catch((error: unknown) => finishWatch(failFlush(error)));
+              pushNewEntries().catch((error: unknown) => {return finishWatch(failFlush(error))});
             },
-            onFatal: (message) => finishWatch(new Error(message)),
+            onFatal: (message) => {return finishWatch(new Error(message))},
             onClosed: scheduleReconnect,
           });
         } catch (error: unknown) {

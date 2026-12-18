@@ -29,7 +29,7 @@ function eventCollector(connection) {
               `Timed out waiting for provider event; observed events: ${events
                 .map(
                   (event) =>
-                    `${event.type}${event.error?.code ? `:${event.error.code}` : ''}${event.error?.message ? `:${event.error.message}` : ''}`,
+                    {return `${event.type}${event.error?.code ? `:${event.error.code}` : ''}${event.error?.message ? `:${event.error.message}` : ''}`},
                 )
                 .join(', ')}`,
             ),
@@ -51,7 +51,7 @@ function requestUnixSocket(socketPath, request) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)
     let response = ''
-    socket.on('connect', () => socket.write(`${JSON.stringify(request)}\n`))
+    socket.on('connect', () => {return socket.write(`${JSON.stringify(request)}\n`)})
     socket.on('data', (chunk) => {
       response += chunk.toString('utf8')
       const newline = response.indexOf('\n')
@@ -107,7 +107,7 @@ test('Paseo Provider replays notification events as timeline items and persists 
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
     })
   })
-  await new Promise((resolve) => server.listen(socketPath, resolve))
+  await new Promise((resolve) => {return server.listen(socketPath, resolve)})
   const connection = await createProvider().connect({
     versions: [1],
     capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
@@ -129,10 +129,10 @@ test('Paseo Provider replays notification events as timeline items and persists 
       },
       history: 'skip',
     })
-    await stream.waitFor((event) => event.type === 'session.ready')
-    const notification = await stream.waitFor((event) => {
-      return event.type === 'timeline.item' && event.item.kind === 'notification'
-    })
+    await stream.waitFor((event) => {return event.type === 'session.ready'})
+    const notification = await stream.waitFor(
+      (event) => {return event.type === 'timeline.item' && event.item.kind === 'notification'},
+    )
 
     assert.equal(notification.item.type, 'plugin')
     assert.equal(notification.item.id, 'notification:report-1')
@@ -144,14 +144,16 @@ test('Paseo Provider replays notification events as timeline items and persists 
       title: 'task[build] の報告',
       body: '完了',
     })
-    const persistence = await stream.waitFor((event) => {
-      return event.type === 'session.persistence' && event.persistence.version === 3
-    })
+    const persistence = await stream.waitFor(
+      (event) => {return event.type === 'session.persistence' && event.persistence.version === 3},
+    )
     assert.equal(persistence.persistence.data.notificationCursor, 1)
-    assert.equal(requests.find((request) => request.op === 'notifications.history')?.cursor, 0)
+    assert.equal(requests.find((request) => {return request.op === 'notifications.history'})?.cursor, 0)
   } finally {
     await connection.close()
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await new Promise((resolve, reject) =>
+      {return server.close((error) => {return (error ? reject(error) : resolve())})},
+    )
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
@@ -213,7 +215,7 @@ test('Paseo Provider omits a notification already represented by its source tran
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
     })
   })
-  await new Promise((resolve) => server.listen(socketPath, resolve))
+  await new Promise((resolve) => {return server.listen(socketPath, resolve)})
   const connection = await createProvider().connect({
     versions: [1],
     capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
@@ -235,20 +237,21 @@ test('Paseo Provider omits a notification already represented by its source tran
       },
       history: 'replay',
     })
-    await stream.waitFor((event) => event.type === 'session.ready')
+    await stream.waitFor((event) => {return event.type === 'session.ready'})
     const transcriptItem = await stream.waitFor(
-      (event) => event.type === 'timeline.item' && event.item.id === sourceItemId,
+      (event) => {return event.type === 'timeline.item' && event.item.id === sourceItemId},
     )
     assert.equal(transcriptItem.item.type, 'assistant_message')
     await stream.waitFor(
-      (event) => event.type === 'session.persistence' && event.persistence.data.notificationCursor === 1,
+      (event) =>
+        {return event.type === 'session.persistence' && event.persistence.data.notificationCursor === 1},
     )
     assert.equal(
       stream.events.some(
         (event) =>
-          event.type === 'timeline.item' &&
+          {return event.type === 'timeline.item' &&
           event.sessionId === 'paseo-notification-source-session' &&
-          event.item.id === 'notification:report-duplicate',
+          event.item.id === 'notification:report-duplicate'},
       ),
       false,
       'the same durable source must be projected only once',
@@ -269,51 +272,57 @@ test('Paseo Provider omits a notification already represented by its source tran
       history: 'skip',
     })
     await stream.waitFor(
-      (event) => event.type === 'session.ready' && event.requestId === 'open-notification-source-lookup-session',
+      (event) =>
+        {return event.type === 'session.ready' &&
+        event.requestId === 'open-notification-source-lookup-session'},
     )
     const lookedUpTranscriptItem = await stream.waitFor(
       (event) =>
-        event.type === 'timeline.item' &&
+        {return event.type === 'timeline.item' &&
         event.sessionId === 'paseo-notification-source-lookup-session' &&
-        event.item.id === sourceItemId,
+        event.item.id === sourceItemId},
     )
     assert.equal(lookedUpTranscriptItem.item.type, 'assistant_message')
     await stream.waitFor(
       (event) =>
-        event.type === 'session.persistence' &&
+        {return event.type === 'session.persistence' &&
         event.sessionId === 'paseo-notification-source-lookup-session' &&
-        event.persistence.data.notificationCursor === 1,
+        event.persistence.data.notificationCursor === 1},
     )
     assert.equal(
       stream.events.some(
         (event) =>
-          event.type === 'timeline.item' &&
+          {return event.type === 'timeline.item' &&
           event.sessionId === 'paseo-notification-source-lookup-session' &&
-          event.item.id === 'notification:report-duplicate',
+          event.item.id === 'notification:report-duplicate'},
       ),
       false,
       'a source found during notification sync must replace the duplicate notification card',
     )
   } finally {
     await connection.close()
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await new Promise((resolve, reject) =>
+      {return server.close((error) => {return (error ? reject(error) : resolve())})},
+    )
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
 
 test('Paseo Provider omits notification cards for sources replayed beyond the retained transcript window', async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-notification-long-replay-'))
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'araya-paseo-notification-long-replay-'),
+  )
   const socketPath = path.join(directory, 'bridge.sock')
   // 最新 256 件に絞る transcriptItemIds を超える長さの履歴（先頭の 44 件が window の外になる）
-  const transcript = Array.from({ length: 300 }, (_, index) => ({
+  const transcript = Array.from({ length: 300 }, (_, index) => {return {
     id: `${index + 1}:1`,
     entryId: index + 1,
     role: index % 2 === 0 ? 'user' : 'assistant',
     text: `message ${index + 1}`,
-  }))
+  }})
   const oldSourceItemId = '2:1'
   const recentSourceItemId = '300:1'
-  const event = (sequence, id, sourceItemIds) => ({
+  const event = (sequence, id, sourceItemIds) => {return {
     sequence,
     id,
     kind: 'task-report',
@@ -321,13 +330,14 @@ test('Paseo Provider omits notification cards for sources replayed beyond the re
     title: 'task report',
     body: `body ${id}`,
     ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
-  })
+  }}
   const transcriptPage = (request) => {
     if (request.cursor === 'latest') {
       const items = transcript.slice(-request.limit)
       return { items, cursor: items.at(-1)?.id ?? null, hasMore: false }
     }
-    const start = request.cursor === null ? 0 : transcript.findIndex((item) => item.id === request.cursor) + 1
+    const start =
+      request.cursor === null ? 0 : transcript.findIndex((item) => {return item.id === request.cursor}) + 1
     const items = transcript.slice(start, start + request.limit)
     return {
       items,
@@ -372,7 +382,7 @@ test('Paseo Provider omits notification cards for sources replayed beyond the re
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
     })
   })
-  await new Promise((resolve) => server.listen(socketPath, resolve))
+  await new Promise((resolve) => {return server.listen(socketPath, resolve)})
   const connection = await createProvider().connect({
     versions: [1],
     capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
@@ -394,14 +404,17 @@ test('Paseo Provider omits notification cards for sources replayed beyond the re
       },
       history: 'replay',
     })
-    await stream.waitFor((event) => event.type === 'session.ready')
+    await stream.waitFor((event) => {return event.type === 'session.ready'})
     await stream.waitFor(
-      (event) => event.type === 'session.persistence' && event.persistence.data.notificationCursor === 4,
+      (event) =>
+        {return event.type === 'session.persistence' && event.persistence.data.notificationCursor === 4},
     )
-    const timelineIds = stream.events.filter((event) => event.type === 'timeline.item').map((event) => event.item.id)
+    const timelineIds = stream.events
+      .filter((event) => {return event.type === 'timeline.item'})
+      .map((event) => {return event.item.id})
 
     assert.equal(
-      timelineIds.filter((id) => id === oldSourceItemId).length,
+      timelineIds.filter((id) => {return id === oldSourceItemId}).length,
       1,
       'the old source transcript item is replayed exactly once',
     )
@@ -416,7 +429,9 @@ test('Paseo Provider omits notification cards for sources replayed beyond the re
     assert.equal(timelineIds.includes('notification:report-plain'), true)
   } finally {
     await connection.close()
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await new Promise((resolve, reject) =>
+      {return server.close((error) => {return (error ? reject(error) : resolve())})},
+    )
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
@@ -466,7 +481,7 @@ test('Paseo Provider does not import notification history from a different Araya
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
     })
   })
-  await new Promise((resolve) => server.listen(socketPath, resolve))
+  await new Promise((resolve) => {return server.listen(socketPath, resolve)})
   const connection = await createProvider().connect({
     versions: [1],
     capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
@@ -488,32 +503,37 @@ test('Paseo Provider does not import notification history from a different Araya
       },
       history: 'skip',
     })
-    await stream.waitFor((event) => event.type === 'session.ready')
+    await stream.waitFor((event) => {return event.type === 'session.ready'})
     for (
       let attempt = 0;
-      attempt < 200 && !requests.some((request) => request.op === 'notifications.history');
+      attempt < 200 && !requests.some((request) => {return request.op === 'notifications.history'});
       attempt += 1
     ) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => {return setTimeout(resolve, 10)})
     }
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await new Promise((resolve) => {return setTimeout(resolve, 100)})
 
-    assert.ok(requests.some((request) => request.op === 'notifications.history'))
+    assert.ok(requests.some((request) => {return request.op === 'notifications.history'}))
     assert.equal(
-      stream.events.some((event) => event.type === 'timeline.item' && event.item.kind === 'notification'),
+      stream.events.some(
+        (event) => {return event.type === 'timeline.item' && event.item.kind === 'notification'},
+      ),
       false,
       '別の instance の通知を旧 session へ取り込まない',
     )
     assert.equal(
       stream.events.some(
-        (event) => event.type === 'session.persistence' && event.persistence.data?.notificationCursor === 1,
+        (event) =>
+          {return event.type === 'session.persistence' && event.persistence.data?.notificationCursor === 1},
       ),
       false,
       '別の instance の cursor を保存しない',
     )
   } finally {
     await connection.close()
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await new Promise((resolve, reject) =>
+      {return server.close((error) => {return (error ? reject(error) : resolve())})},
+    )
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
@@ -576,7 +596,7 @@ test('Paseo Provider projects a source transcript item with the redacted notific
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
     })
   })
-  await new Promise((resolve) => server.listen(socketPath, resolve))
+  await new Promise((resolve) => {return server.listen(socketPath, resolve)})
   const connection = await createProvider().connect({
     versions: [1],
     capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
@@ -598,21 +618,26 @@ test('Paseo Provider projects a source transcript item with the redacted notific
       },
       history: 'skip',
     })
-    await stream.waitFor((event) => event.type === 'session.ready')
-    const projected = await stream.waitFor((event) => event.type === 'timeline.item' && event.item.id === sourceItemId)
+    await stream.waitFor((event) => {return event.type === 'session.ready'})
+    const projected = await stream.waitFor(
+      (event) => {return event.type === 'timeline.item' && event.item.id === sourceItemId},
+    )
 
     // 投影される item の本文は、全 transport が共通に受け取る伏せ字処理後の通知本文
     assert.equal(projected.item.type, 'assistant_message')
     assert.equal(projected.item.text, '通知の本文 [REDACTED]')
     assert.equal(
       stream.events.some(
-        (event) => event.type === 'timeline.item' && event.item.id === 'notification:report-projection',
+        (event) =>
+          {return event.type === 'timeline.item' && event.item.id === 'notification:report-projection'},
       ),
       false,
     )
   } finally {
     await connection.close()
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await new Promise((resolve, reject) =>
+      {return server.close((error) => {return (error ? reject(error) : resolve())})},
+    )
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
@@ -654,7 +679,9 @@ test('Paseo Provider emits nothing from a session closed during the supplementar
             }
           : request.op === 'conversation.history'
             ? {
-                items: [{ id: sourceItemId, entryId: 17, role: 'assistant', text: 'task completed' }],
+                items: [
+                  { id: sourceItemId, entryId: 17, role: 'assistant', text: 'task completed' },
+                ],
                 cursor: sourceItemId,
                 hasMore: false,
               }
@@ -684,7 +711,7 @@ test('Paseo Provider emits nothing from a session closed during the supplementar
       }
     })
   })
-  await new Promise((resolve) => server.listen(socketPath, resolve))
+  await new Promise((resolve) => {return server.listen(socketPath, resolve)})
   const connection = await createProvider().connect({
     versions: [1],
     capabilities: ['prompt.message', 'session.list', 'session.persistence', 'timeline.plugin'],
@@ -706,7 +733,7 @@ test('Paseo Provider emits nothing from a session closed during the supplementar
       },
       history: 'skip',
     })
-    await stream.waitFor((event) => event.type === 'session.ready')
+    await stream.waitFor((event) => {return event.type === 'session.ready'})
     await transcriptRequestSeen
     const eventsBeforeClose = stream.events.length
     await connection.send({
@@ -714,18 +741,20 @@ test('Paseo Provider emits nothing from a session closed during the supplementar
       requestId: 'close-closed-session',
       sessionId: 'paseo-closed-session',
     })
-    await stream.waitFor((event) => event.type === 'session.closed')
+    await stream.waitFor((event) => {return event.type === 'session.closed'})
     releaseTranscript()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await new Promise((resolve) => {return setTimeout(resolve, 150)})
 
     const afterClose = stream.events
       .slice(eventsBeforeClose)
-      .filter((event) => event.type === 'timeline.item' || event.type === 'session.persistence')
+      .filter((event) => {return event.type === 'timeline.item' || event.type === 'session.persistence'})
     assert.deepEqual(afterClose, [], '閉じた session から通知・transcript・persistence を出さない')
   } finally {
     releaseTranscript()
     await connection.close()
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await new Promise((resolve, reject) =>
+      {return server.close((error) => {return (error ? reject(error) : resolve())})},
+    )
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
@@ -766,10 +795,11 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
             }
           : request.op === 'notifications.history'
             ? {
-                events: historyEvents.filter((event) => event.sequence > cursor).slice(0, 100),
+                events: historyEvents.filter((event) => {return event.sequence > cursor}).slice(0, 100),
                 nextCursor:
-                  historyEvents.filter((event) => event.sequence > cursor).length > 100
-                    ? (historyEvents.filter((event) => event.sequence > cursor)[99]?.sequence ?? cursor)
+                  historyEvents.filter((event) => {return event.sequence > cursor}).length > 100
+                    ? (historyEvents.filter((event) => {return event.sequence > cursor})[99]?.sequence ??
+                      cursor)
                     : Math.max(cursor, historyEvents.at(-1)?.sequence ?? cursor),
                 oldestCursor: historyEvents[0]?.sequence ?? cursor,
                 droppedThrough,
@@ -781,7 +811,7 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
     })
   })
-  await new Promise((resolve) => server.listen(socketPath, resolve))
+  await new Promise((resolve) => {return server.listen(socketPath, resolve)})
 
   async function connect() {
     return await createProvider().connect({
@@ -807,16 +837,18 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
       ...(persistence === undefined ? {} : { persistence }),
       history: 'skip',
     })
-    await stream.waitFor((event) => event.type === 'session.ready')
+    await stream.waitFor((event) => {return event.type === 'session.ready'})
     return stream
   }
 
   try {
     connection = await connect()
     const firstStream = await open(connection)
-    await firstStream.waitFor((event) => event.type === 'timeline.item' && event.item.id === 'notification:report-1')
+    await firstStream.waitFor(
+      (event) => {return event.type === 'timeline.item' && event.item.id === 'notification:report-1'},
+    )
     const firstPersistence = await firstStream.waitFor(
-      (event) => event.type === 'session.persistence' && event.persistence.version === 3,
+      (event) => {return event.type === 'session.persistence' && event.persistence.version === 3},
     )
     assert.equal(firstPersistence.persistence.data.notificationCursor, 1)
     await connection.close()
@@ -832,16 +864,19 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
     connection = await connect()
     const secondStream = await open(connection, firstPersistence.persistence)
     const secondNotification = await secondStream.waitFor(
-      (event) => event.type === 'timeline.item' && event.item.id === 'notification:report-2',
+      (event) => {return event.type === 'timeline.item' && event.item.id === 'notification:report-2'},
     )
     assert.equal(secondNotification.item.data.body, 'caught up')
     assert.equal(
-      secondStream.events.some((event) => event.type === 'timeline.item' && event.item.id === 'notification:report-1'),
+      secondStream.events.some(
+        (event) => {return event.type === 'timeline.item' && event.item.id === 'notification:report-1'},
+      ),
       false,
       'reconnect must not replay a notification at or before the persisted cursor',
     )
     const secondPersistence = await secondStream.waitFor(
-      (event) => event.type === 'session.persistence' && event.persistence.data.notificationCursor === 2,
+      (event) =>
+        {return event.type === 'session.persistence' && event.persistence.data.notificationCursor === 2},
     )
     await connection.close()
 
@@ -857,17 +892,19 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
     connection = await connect()
     const thirdStream = await open(connection, secondPersistence.persistence)
     const gap = await thirdStream.waitFor(
-      (event) => event.type === 'timeline.item' && event.item.kind === 'notification-gap',
+      (event) => {return event.type === 'timeline.item' && event.item.kind === 'notification-gap'},
     )
     assert.deepEqual(gap.item.data, {
       fromSequence: 3,
       throughSequence: 3,
       reason: 'notification_history_retention',
     })
-    await thirdStream.waitFor((event) => event.type === 'timeline.item' && event.item.id === 'notification:report-4')
+    await thirdStream.waitFor(
+      (event) => {return event.type === 'timeline.item' && event.item.id === 'notification:report-4'},
+    )
     const historyCursors = requests
-      .filter((request) => request.op === 'notifications.history')
-      .map((request) => request.cursor)
+      .filter((request) => {return request.op === 'notifications.history'})
+      .map((request) => {return request.cursor})
     assert.ok(historyCursors.includes(0))
     assert.ok(historyCursors.includes(1))
     assert.ok(historyCursors.includes(2))
@@ -891,12 +928,14 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
     droppedThrough = 101
     connection = await connect()
     const sparseStream = await open(connection)
-    await sparseStream.waitFor((event) => event.type === 'timeline.item' && event.item.id === 'notification:sparse-102')
+    await sparseStream.waitFor(
+      (event) => {return event.type === 'timeline.item' && event.item.id === 'notification:sparse-102'},
+    )
     const sparseGaps = sparseStream.events.filter(
-      (event) => event.type === 'timeline.item' && event.item.kind === 'notification-gap',
+      (event) => {return event.type === 'timeline.item' && event.item.kind === 'notification-gap'},
     )
     assert.deepEqual(
-      sparseGaps.map((event) => event.item.data),
+      sparseGaps.map((event) => {return event.item.data}),
       [
         {
           fromSequence: 101,
@@ -908,7 +947,9 @@ test('Paseo Provider catches up after reconnect and signals a retention gap', as
     )
   } finally {
     await connection?.close()
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+    await new Promise((resolve, reject) =>
+      {return server.close((error) => {return (error ? reject(error) : resolve())})},
+    )
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
@@ -940,24 +981,24 @@ test('Paseo-only main conversation accepts a prompt through the real Provider an
       env: {},
       stopSignal: controller.signal,
       discord: { paseoOnly: true, verifyUnit: false },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(content, requestId, onAccepted) {
           submitted.push(content)
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'Paseo response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     const deadline = Date.now() + 5_000
-    while (!entries.some((entry) => entry.type === 'paseo_only_ready') && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+    while (!entries.some((entry) => {return entry.type === 'paseo_only_ready'}) && Date.now() < deadline) {
+      await new Promise((resolve) => {return setTimeout(resolve, 20)})
     }
-    assert.ok(entries.some((entry) => entry.type === 'paseo_only_ready'))
+    assert.ok(entries.some((entry) => {return entry.type === 'paseo_only_ready'}))
     await fs.access(socketPath)
     const attached = await requestUnixSocket(socketPath, {
       version: 1,
@@ -985,7 +1026,7 @@ test('Paseo-only main conversation accepts a prompt through the real Provider an
       },
       history: 'skip',
     })
-    const ready = await stream.waitFor((event) => event.type === 'session.ready')
+    const ready = await stream.waitFor((event) => {return event.type === 'session.ready'})
     assert.equal(ready.sessionId, 'paseo-main-session')
 
     await connection.send({
@@ -1001,7 +1042,8 @@ test('Paseo-only main conversation accepts a prompt through the real Provider an
       },
     })
     const promptResult = await stream.waitFor(
-      (event) => event.type === 'session.prompt_result' && event.clientMessageId === 'paseo-main-message-1',
+      (event) =>
+        {return event.type === 'session.prompt_result' && event.clientMessageId === 'paseo-main-message-1'},
     )
     assert.equal(promptResult.result.type, 'turn')
     assert.deepEqual(submitted, ['Paseo user said:\ncontinue the main conversation'])

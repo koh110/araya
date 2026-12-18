@@ -24,7 +24,12 @@ type FloorState = {
   floors: Record<string, FloorEntry>
 }
 
-const NOTIFICATION_KINDS = new Set<NotificationKind>(['task-report', 'task-abort', 'progress', 'loop'])
+const NOTIFICATION_KINDS: ReadonlySet<string> = new Set<NotificationKind>([
+  'task-report',
+  'task-abort',
+  'progress',
+  'loop',
+])
 const NOTIFICATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
 // releaseReport が失敗しても残り続けないよう、最後の更新からこの期間で回収する。
 // history の pin の上限（RETAINED_REPORT_PIN_MAX_AGE_MS）と同じ 180 日にそろえる
@@ -36,15 +41,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 function isFloorEntry(value: unknown): value is FloorEntry {
   return (
     isRecord(value) &&
     typeof value.kind === 'string' &&
-    NOTIFICATION_KINDS.has(value.kind as NotificationKind) &&
-    Number.isSafeInteger(value.createdAtMs) &&
-    (value.createdAtMs as number) >= 0 &&
-    Number.isSafeInteger(value.updatedAtMs) &&
-    (value.updatedAtMs as number) >= 0 &&
+    NOTIFICATION_KINDS.has(value.kind) &&
+    isNonNegativeSafeInteger(value.createdAtMs) &&
+    isNonNegativeSafeInteger(value.updatedAtMs) &&
     (value.title === null || (typeof value.title === 'string' && Buffer.byteLength(value.title, 'utf8') <= 1024)) &&
     typeof value.body === 'string' &&
     Buffer.byteLength(value.body, 'utf8') <= MAX_NOTIFICATION_BODY_BYTES
@@ -56,7 +63,7 @@ function validateState(value: unknown): value is FloorState {
   const entries = Object.entries(value.floors)
   return (
     entries.length <= MAX_FLOOR_RECORDS &&
-    entries.every(([eventId, entry]) => NOTIFICATION_ID_PATTERN.test(eventId) && isFloorEntry(entry))
+    entries.every(([eventId, entry]) => {return NOTIFICATION_ID_PATTERN.test(eventId) && isFloorEntry(entry)})
   )
 }
 

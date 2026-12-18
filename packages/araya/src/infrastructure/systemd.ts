@@ -117,7 +117,7 @@ export function selectUnitEnvironment(
   selected.set('ARAYA_CODING_AGENT_DIR', resolved.piAgentDir)
 
   const environment: UnitEnvironment = [...selected.entries()].sort(([left], [right]) =>
-    left < right ? -1 : left > right ? 1 : 0,
+    {return left < right ? -1 : left > right ? 1 : 0},
   )
 
   return environment

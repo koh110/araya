@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../client/araya-home.tsx", import.meta.url)
 // GitHub参照などのURLをリンクとして開けるようにする。source testは表示配線の確認に限り、実hostでのリンク押下検証とは別。
 describe("判断カードのGitHub参照リンク", () => {
   it("判断待ち一覧のquestionとcontextをMarkdownで描画する", () => {
-    const cardsStart = source.indexOf("{items.map((item) => (");
+    const cardsStart = source.indexOf("items.map((item) =>");
     const cardsEnd = source.indexOf("{hasNextPage ? (", cardsStart);
     assert.notEqual(cardsStart, -1, "decision cards exist");
     assert.notEqual(cardsEnd, -1, "decision cards end before pagination");
@@ -19,7 +19,7 @@ describe("判断カードのGitHub参照リンク", () => {
   });
 
   it("アーカイブ一覧のquestionとcontextをMarkdownで描画する", () => {
-    const archiveStart = source.indexOf("{archivedItems.map((entry) => {");
+    const archiveStart = source.indexOf("archivedItems.map((entry) =>");
     const archiveEnd = source.indexOf("{archiveQuery.hasNextPage ? (", archiveStart);
     assert.notEqual(archiveStart, -1, "archived decision cards exist");
     assert.notEqual(archiveEnd, -1, "archived cards end before pagination");

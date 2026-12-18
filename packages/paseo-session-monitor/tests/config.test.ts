@@ -15,7 +15,7 @@ const ENV_KEYS = [
 ] as const;
 
 test("default Araya paths share the configured data directory", () => {
-  const previous = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+  const previous = Object.fromEntries(ENV_KEYS.map((key) => {return [key, process.env[key]]}));
   try {
     for (const key of ENV_KEYS) {
       delete process.env[key];
@@ -38,7 +38,7 @@ test("default Araya paths share the configured data directory", () => {
 });
 
 test("relative Araya data directories resolve consistently for reads and Bridge writes", () => {
-  const previous = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+  const previous = Object.fromEntries(ENV_KEYS.map((key) => {return [key, process.env[key]]}));
   try {
     for (const key of ENV_KEYS) {
       delete process.env[key];

@@ -64,7 +64,10 @@ function isStateShape(value: unknown): value is DiscordBotState {
   }
 
   // id 集合は有ってよい形（message id の array）だけ。中身の形が壊れているものは読まない
-  if (!(isDiscordMessageIdList(state.unfinishedMessageIds) && isDiscordMessageIdList(state.answeredMessageIds))) {
+  if (!(
+    isDiscordMessageIdList(state.unfinishedMessageIds) &&
+    isDiscordMessageIdList(state.answeredMessageIds)
+  )) {
     return false
   }
 
@@ -72,13 +75,11 @@ function isStateShape(value: unknown): value is DiscordBotState {
     return false
   }
 
-  if (
-    !(
-      state.lastSeenMessageId === undefined ||
-      state.lastSeenMessageId === null ||
-      (typeof state.lastSeenMessageId === 'string' && isDiscordMessageId(state.lastSeenMessageId))
-    )
-  ) {
+  if (!(
+    state.lastSeenMessageId === undefined ||
+    state.lastSeenMessageId === null ||
+    (typeof state.lastSeenMessageId === 'string' && isDiscordMessageId(state.lastSeenMessageId))
+  )) {
     return false
   }
 
@@ -86,9 +87,11 @@ function isStateShape(value: unknown): value is DiscordBotState {
     return false
   }
 
-  if (
-    !(state.readyId === undefined || state.readyId === null || typeof state.readyId === 'string')
-  ) {
+  if (!(
+    state.readyId === undefined ||
+    state.readyId === null ||
+    typeof state.readyId === 'string'
+  )) {
     return false
   }
 
@@ -105,9 +108,7 @@ function isDiscordMessageIdList(value: unknown) {
     return false
   }
 
-  return value.every((entry) => {
-    return typeof entry === 'string' && isDiscordMessageId(entry)
-  })
+  return value.every((entry) => {return typeof entry === 'string' && isDiscordMessageId(entry)})
 }
 
 // state file に在ってよい key。#29（task 機構撤去）で無くなった通知配送 retry 用の `cursor`（number）と
@@ -173,9 +174,7 @@ export function readDiscordBotState(dataDir: string, onExtraKeys?: (keys: string
     )
   }
 
-  const extraKeys = Object.keys(value).filter((key) => {
-    return !DISCORD_STATE_KEYS.has(key)
-  })
+  const extraKeys = Object.keys(value).filter((key) => {return !DISCORD_STATE_KEYS.has(key)})
 
   if (extraKeys.length > 0) {
     onExtraKeys?.(extraKeys)
@@ -207,7 +206,10 @@ function isDiscordMessageId(value: string) {
 }
 
 // a が b より新しい id かどうか。数字として比較できないものは新しくない扱いにする
-export function isDiscordMessageIdNewer(a: string | null | undefined, b: string | null | undefined) {
+export function isDiscordMessageIdNewer(
+  a: string | null | undefined,
+  b: string | null | undefined,
+) {
   if (a === null || a === undefined || !isDiscordMessageId(a)) {
     return false
   }
@@ -224,7 +226,10 @@ export function isDiscordMessageIdNewer(a: string | null | undefined, b: string 
 }
 
 // gateway から見た message id を記録する。現在より古い id は無視して state を返す（同じ object なら changes なし）
-export function noteDiscordSeenMessageId(state: DiscordBotState, messageId: string): DiscordBotState {
+export function noteDiscordSeenMessageId(
+  state: DiscordBotState,
+  messageId: string,
+): DiscordBotState {
   if (!isDiscordMessageIdNewer(messageId, state.lastSeenMessageId ?? null)) {
     return state
   }

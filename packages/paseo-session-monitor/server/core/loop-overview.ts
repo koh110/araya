@@ -31,7 +31,7 @@ function stringList(value: unknown): string[] {
   }
 
   const result: string[] = [];
-  for (const entry of value as unknown[]) {
+  for (const entry of value) {
     if (typeof entry === "string") {
       result.push(entry);
     }
@@ -41,6 +41,10 @@ function stringList(value: unknown): string[] {
 
 function nullableString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function goalSummary(goal: Record<string, unknown>): LoopGoalSummary {
@@ -77,9 +81,13 @@ export function loopOverview(
       warnings: [`loop state.json が見つかりません: ${statePath}`],
     };
   }
-  let raw: Record<string, any>;
+  let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(readFileSync(statePath, "utf8")) as Record<string, any>;
+    const parsed: unknown = JSON.parse(readFileSync(statePath, "utf8"));
+    if (!isRecord(parsed)) {
+      throw new Error("loop state.json must contain an object");
+    }
+    raw = parsed;
   } catch (error) {
     emptyWarnings.push(`loop state.json を読めません: ${error instanceof Error ? error.message : String(error)}`);
     return {
@@ -96,14 +104,14 @@ export function loopOverview(
     };
   }
 
-  const settings = (raw.settings ?? {}) as Record<string, unknown>;
-  const loop = (raw.loop ?? {}) as Record<string, unknown>;
-  const goals = Array.isArray(raw.goals) ? (raw.goals as Array<Record<string, unknown>>) : [];
-  const proposals = Array.isArray(raw.proposals) ? (raw.proposals as Array<Record<string, unknown>>) : [];
-  const runs = Array.isArray(raw.runs) ? (raw.runs as Array<Record<string, unknown>>) : [];
-  const injects = Array.isArray(raw.injectRequests) ? (raw.injectRequests as Array<Record<string, unknown>>) : [];
-  const goalsByKey = new Map(goals.map((goal) => [String(goal.key ?? ""), goal]));
-  const proposalsByKey = new Map(proposals.map((proposal) => [String(proposal.key ?? ""), proposal]));
+  const settings = isRecord(raw.settings) ? raw.settings : {};
+  const loop = isRecord(raw.loop) ? raw.loop : {};
+  const goals = Array.isArray(raw.goals) ? raw.goals.filter(isRecord) : [];
+  const proposals = Array.isArray(raw.proposals) ? raw.proposals.filter(isRecord) : [];
+  const runs = Array.isArray(raw.runs) ? raw.runs.filter(isRecord) : [];
+  const injects = Array.isArray(raw.injectRequests) ? raw.injectRequests.filter(isRecord) : [];
+  const goalsByKey = new Map(goals.map((goal) => {return [String(goal.key ?? ""), goal]}));
+  const proposalsByKey = new Map(proposals.map((proposal) => {return [String(proposal.key ?? ""), proposal]}));
 
   // proposal の永続 status は open / resolved。期限切れは expiresAt から算出する。
   // 「承認待ち」は期限内の open。"pending" は inject の語彙で proposal には存在しない
@@ -120,10 +128,10 @@ export function loopOverview(
           : [];
       const hasActiveQuestion = questions.some(
         (question) =>
-          typeof question === "object" &&
+          {return typeof question === "object" &&
           question !== null &&
           "status" in question &&
-          question.status === "active",
+          question.status === "active"},
       );
       return (
         proposal.status === "open" &&
@@ -159,7 +167,7 @@ export function loopOverview(
   // inject の status 語彙は pending / injected / failed（araya 側 LOOP_INJECT_STATUSES）。
   // 未解決 = まだ main 会話へ届いていない（pending か failed）。"resolved" は proposal の語彙
   const injectSummaries: LoopInjectSummary[] = injects
-    .filter((inject) => inject.status === "pending" || inject.status === "failed")
+    .filter((inject) => {return inject.status === "pending" || inject.status === "failed"})
     .slice(-10)
     .map((inject) => {
       const proposalKey = nullableString(inject.proposalKey);
@@ -218,7 +226,7 @@ export function loopOverview(
           : null,
       observationCount: Array.isArray(loop.observations) ? loop.observations.length : 0,
     },
-    goals: goals.map((goal) => goalSummary(goal)),
+    goals: goals.map((goal) => {return goalSummary(goal)}),
     pendingProposals,
     recentRuns: {
       count: runs.length,

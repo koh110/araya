@@ -5,12 +5,13 @@
 // option type: 1 = SUB_COMMAND / 2 = SUB_COMMAND_GROUP / 3 = STRING / 4 = INTEGER / 5 = BOOLEAN
 
 import { THINKING_LEVELS } from '../config/model.ts'
+import type { APIApplicationCommandOption, ApplicationCommandOptionType } from 'discord.js'
 
-const SLASH_SUB_COMMAND_TYPE = 1 as const
-export const SLASH_SUB_COMMAND_GROUP_TYPE = 2 as const
-const SLASH_STRING_TYPE = 3 as const
-const SLASH_INTEGER_TYPE = 4 as const
-const SLASH_BOOLEAN_TYPE = 5 as const
+const SLASH_SUB_COMMAND_TYPE: ApplicationCommandOptionType.Subcommand = 1
+export const SLASH_SUB_COMMAND_GROUP_TYPE: ApplicationCommandOptionType.SubcommandGroup = 2
+const SLASH_STRING_TYPE: ApplicationCommandOptionType.String = 3
+const SLASH_INTEGER_TYPE: ApplicationCommandOptionType.Integer = 4
+const SLASH_BOOLEAN_TYPE: ApplicationCommandOptionType.Boolean = 5
 
 // 会話 session を操作する command と、loop を操作する command の 2 本。
 // Discord の subcommand は「group -> subcommand」の 2 段までなので `loop goal add` は /loop の group にした
@@ -18,13 +19,10 @@ const ARAYA_COMMAND_NAMES = ['araya', 'loop'] as const
 export const SESSION_COMMAND_NAME = 'araya'
 export const LOOP_COMMAND_NAME = 'loop'
 
-type SlashOption = {
-  name: string
-  description: string
-  type: number
-  required?: boolean
-  choices?: { name: string; value: string }[]
-}
+type SlashStringOption = Extract<APIApplicationCommandOption, { type: ApplicationCommandOptionType.String }>
+type SlashIntegerOption = Extract<APIApplicationCommandOption, { type: ApplicationCommandOptionType.Integer }>
+type SlashBooleanOption = Extract<APIApplicationCommandOption, { type: ApplicationCommandOptionType.Boolean }>
+type SlashOption = SlashStringOption | SlashIntegerOption | SlashBooleanOption
 
 export type SlashSubCommand = {
   type: typeof SLASH_SUB_COMMAND_TYPE
@@ -46,15 +44,15 @@ export type SlashCommand = {
   options: (SlashSubCommand | SlashSubCommandGroup)[]
 }
 
-function stringOption(name: string, description: string, required = false): SlashOption {
+function stringOption(name: string, description: string, required = false): SlashStringOption {
   return { name, description, type: SLASH_STRING_TYPE, required }
 }
 
-function booleanOption(name: string, description: string): SlashOption {
+function booleanOption(name: string, description: string): SlashBooleanOption {
   return { name, description, type: SLASH_BOOLEAN_TYPE, required: false }
 }
 
-function integerOption(name: string, description: string): SlashOption {
+function integerOption(name: string, description: string): SlashIntegerOption {
   return { name, description, type: SLASH_INTEGER_TYPE, required: false }
 }
 
@@ -121,7 +119,7 @@ const SESSION_COMMAND: SlashCommand = {
         description: 'thinking level（省略時は設定ファイルの値を保つ）',
         type: SLASH_STRING_TYPE,
         required: false,
-        choices: THINKING_LEVELS.map((level) => ({ name: level, value: level })),
+        choices: THINKING_LEVELS.map((level) => {return { name: level, value: level }}),
       },
     ]),
     subcommand('help', 'command 一覧と loop の使い方を返す'),
@@ -190,7 +188,7 @@ export const REMOVED_TASK_SUBCOMMANDS = ['task', 'spawn', 'watch', 'submit', 'ca
 
 // 登録済み command 名かどうか（未知の name の interaction は無視する）
 export function isArayaCommandName(name: string) {
-  return (ARAYA_COMMAND_NAMES as readonly string[]).includes(name.toLowerCase())
+  return ARAYA_COMMAND_NAMES.some((commandName) => {return commandName === name.toLowerCase()})
 }
 
 // Discord の subcommand name は `[a-z0-9_-]{1,32}`。定義が壊れていない startup 時に確かめる
@@ -247,6 +245,8 @@ function validateOptions(where: string, options: readonly SlashOption[], problem
   }
 
   for (const option of options) {
+    const optionType: number = option.type
+
     if (!namePattern.test(option.name)) {
       problems.push(`option name が不正: ${where} ${option.name}`)
     }
@@ -255,7 +255,7 @@ function validateOptions(where: string, options: readonly SlashOption[], problem
       problems.push(`option description が不正: ${where} ${option.name}`)
     }
 
-    if (option.type !== SLASH_STRING_TYPE && option.type !== SLASH_INTEGER_TYPE && option.type !== SLASH_BOOLEAN_TYPE) {
+    if (optionType !== SLASH_STRING_TYPE && optionType !== SLASH_INTEGER_TYPE && optionType !== SLASH_BOOLEAN_TYPE) {
       problems.push(`option type が不正: ${where} ${option.name}`)
     }
   }

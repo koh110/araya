@@ -259,6 +259,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isControlOptions(
+  value: unknown,
+): value is Record<string, string | number | boolean> {
+  return (
+    isRecord(value) &&
+    Object.values(value).every(
+      (option) =>
+        {return typeof option === 'string' ||
+        typeof option === 'boolean' ||
+        (typeof option === 'number' && Number.isFinite(option))},
+    )
+  )
+}
+
 function safeProgressActivity(activity: ProgressActivity): ProgressView {
   return {
     operation: activity.operation,
@@ -313,24 +327,22 @@ function clipText(value: string, maxBytes: number) {
 
 function loopHistoryResult(runs: readonly LoopRun[], cursor: string | null, limit: number) {
   const cursorIndex =
-    cursor === null ? runs.length : runs.findIndex((run) => run.occurrenceKey === cursor)
+    cursor === null ? runs.length : runs.findIndex((run) => {return run.occurrenceKey === cursor})
   const cursorReset = cursor !== null && cursorIndex < 0
   const end = cursor === null || cursorReset ? runs.length : cursorIndex
   const start = Math.max(0, end - limit)
-  const projectedRuns: LoopHistoryRun[] = runs.slice(start, end).map((run) => {
-    return {
-      occurrenceKey: run.occurrenceKey,
-      plannedAt: run.plannedAt,
-      decidedAt: run.decidedAt,
-      source: run.source,
-      decision: run.decision,
-      reason: clipText(run.reason, MAX_LOOP_HISTORY_REASON_BYTES),
-      summary: clipText(run.summary, MAX_LOOP_HISTORY_SUMMARY_BYTES),
-      goalKeys: [...run.goalKeys],
-      missedOccurrences: run.missedOccurrences,
-      dispatched: run.dispatched,
-    }
-  })
+  const projectedRuns: LoopHistoryRun[] = runs.slice(start, end).map((run) => {return {
+    occurrenceKey: run.occurrenceKey,
+    plannedAt: run.plannedAt,
+    decidedAt: run.decidedAt,
+    source: run.source,
+    decision: run.decision,
+    reason: clipText(run.reason, MAX_LOOP_HISTORY_REASON_BYTES),
+    summary: clipText(run.summary, MAX_LOOP_HISTORY_SUMMARY_BYTES),
+    goalKeys: [...run.goalKeys],
+    missedOccurrences: run.missedOccurrences,
+    dispatched: run.dispatched,
+  }})
 
   return {
     runs: projectedRuns,
@@ -358,11 +370,7 @@ function validateRequest(
   }
 
   if (value.op === 'bridge.status') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op'].includes(key)
-      })
-    ) {
+    if (Object.keys(value).some((key) => {return !['version', 'id', 'op'].includes(key)})) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
@@ -370,11 +378,7 @@ function validateRequest(
   }
 
   if (value.op === 'conversation.attach') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op'].includes(key)
-      })
-    ) {
+    if (Object.keys(value).some((key) => {return !['version', 'id', 'op'].includes(key)})) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
@@ -383,9 +387,7 @@ function validateRequest(
 
   if (value.op === 'conversation.watch') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'conversationId'].includes(key)
-      }) ||
+      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'conversationId'].includes(key)}) ||
       (value.conversationId !== undefined &&
         (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
     ) {
@@ -410,20 +412,21 @@ function validateRequest(
       value.subcommand === 'update'
 
     if (
-      Object.keys(value).some((key) => {
-        return ![
-          'version',
-          'id',
-          'op',
-          'requestId',
-          'commandName',
-          'conversationId',
-          'subcommandGroup',
-          'subcommand',
-          'requiredCapability',
-          'options',
-        ].includes(key)
-      }) ||
+      Object.keys(value).some(
+        (key) =>
+          {return ![
+            'version',
+            'id',
+            'op',
+            'requestId',
+            'commandName',
+            'conversationId',
+            'subcommandGroup',
+            'subcommand',
+            'requiredCapability',
+            'options',
+          ].includes(key)},
+      ) ||
       (value.requiredCapability !== undefined &&
         (!isLoopGoalUpdate || value.requiredCapability !== LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY)) ||
       typeof value.requestId !== 'string' ||
@@ -437,7 +440,7 @@ function validateRequest(
           !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommandGroup))) ||
       typeof value.subcommand !== 'string' ||
       !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommand) ||
-      !isRecord(value.options) ||
+      !isControlOptions(value.options) ||
       Object.keys(value.options).length > 20 ||
       Object.entries(value.options).some(([key, option]) => {
         const maxOptionBytes =
@@ -449,11 +452,7 @@ function validateRequest(
 
         return (
           !/^[a-z][a-z0-9_-]{0,31}$/u.test(key) ||
-          (typeof option !== 'string' &&
-            typeof option !== 'number' &&
-            typeof option !== 'boolean') ||
-          (typeof option === 'string' && Buffer.byteLength(option, 'utf8') > maxOptionBytes) ||
-          (typeof option === 'number' && !Number.isFinite(option))
+          (typeof option === 'string' && Buffer.byteLength(option, 'utf8') > maxOptionBytes)
         )
       })
     ) {
@@ -471,16 +470,16 @@ function validateRequest(
         ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
         subcommandGroup: value.subcommandGroup,
         subcommand: value.subcommand,
-        options: value.options as Record<string, string | number | boolean>,
+        options: value.options,
       },
     }
   }
 
   if (value.op === 'loop.goal.delete.prepare') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'key', 'requiredCapability'].includes(key)
-      }) ||
+      Object.keys(value).some(
+        (key) => {return !['version', 'id', 'op', 'key', 'requiredCapability'].includes(key)},
+      ) ||
       typeof value.key !== 'string' ||
       !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
       value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
@@ -501,9 +500,12 @@ function validateRequest(
 
   if (value.op === 'loop.goal.delete.retire' || value.op === 'loop.goal.delete.purge') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'key', 'identity', 'revision', 'requiredCapability'].includes(key)
-      }) ||
+      Object.keys(value).some(
+        (key) =>
+          {return !['version', 'id', 'op', 'key', 'identity', 'revision', 'requiredCapability'].includes(
+            key,
+          )},
+      ) ||
       typeof value.key !== 'string' ||
       !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
       typeof value.identity !== 'string' ||
@@ -530,9 +532,7 @@ function validateRequest(
 
   if (value.op === 'loop.state-json.read') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'statePath'].includes(key)
-      }) ||
+      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'statePath'].includes(key)}) ||
       typeof value.statePath !== 'string' ||
       !path.isAbsolute(value.statePath) ||
       Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024
@@ -547,9 +547,9 @@ function validateRequest(
 
   if (value.op === 'loop.state-json.write') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'statePath', 'json', 'expectedRevision'].includes(key)
-      }) ||
+      Object.keys(value).some(
+        (key) => {return !['version', 'id', 'op', 'statePath', 'json', 'expectedRevision'].includes(key)},
+      ) ||
       typeof value.statePath !== 'string' ||
       !path.isAbsolute(value.statePath) ||
       Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024 ||
@@ -575,9 +575,7 @@ function validateRequest(
 
   if (value.op === 'loop.history') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
+      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -601,9 +599,7 @@ function validateRequest(
 
   if (value.op === 'decision.inbox') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
+      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -625,9 +621,7 @@ function validateRequest(
 
   if (value.op === 'decision.inbox.archive.list') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
+      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -652,9 +646,7 @@ function validateRequest(
 
   if (value.op === 'decision.inbox.archive') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'itemId'].includes(key)
-      }) ||
+      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'itemId'].includes(key)}) ||
       typeof value.itemId !== 'string' ||
       value.itemId.length < 1 ||
       Buffer.byteLength(value.itemId, 'utf8') > 512
@@ -669,9 +661,7 @@ function validateRequest(
 
   if (value.op === 'notifications.history') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
+      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -695,17 +685,12 @@ function validateRequest(
 
   if (value.op === 'conversation.history') {
     if (
-      Object.keys(value).some((key) => {
-        return ![
-          'version',
-          'id',
-          'op',
-          'cursor',
-          'limit',
-          'includeTools',
-          'chunkLargeItems',
-        ].includes(key)
-      })
+      Object.keys(value).some(
+        (key) =>
+          {return !['version', 'id', 'op', 'cursor', 'limit', 'includeTools', 'chunkLargeItems'].includes(
+            key,
+          )},
+      )
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -746,9 +731,9 @@ function validateRequest(
 
   if (value.op === 'conversation.submit') {
     if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'requestId', 'content', 'conversationId'].includes(key)
-      })
+      Object.keys(value).some(
+        (key) => {return !['version', 'id', 'op', 'requestId', 'content', 'conversationId'].includes(key)},
+      )
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -780,17 +765,18 @@ function validateRequest(
 
   if (value.op === 'conversation.wait') {
     if (
-      Object.keys(value).some((key) => {
-        return ![
-          'version',
-          'id',
-          'op',
-          'requestId',
-          'waitMs',
-          'conversationId',
-          'includeResult',
-        ].includes(key)
-      })
+      Object.keys(value).some(
+        (key) =>
+          {return ![
+            'version',
+            'id',
+            'op',
+            'requestId',
+            'waitMs',
+            'conversationId',
+            'includeResult',
+          ].includes(key)},
+      )
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -1116,9 +1102,9 @@ export function createFrontendBridge(deps: {
 
   function reserveSubmission(requestId: string, contentDigest: string) {
     pruneSubmissions()
-    const activeCount = [...submissions.values()].filter((submission) => {
-      return submission.status === 'queued' || submission.status === 'accepted'
-    }).length
+    const activeCount = [...submissions.values()].filter(
+      (submission) => {return submission.status === 'queued' || submission.status === 'accepted'},
+    ).length
 
     if (activeCount >= MAX_ACTIVE_SUBMISSIONS || submissions.size >= MAX_RETAINED_SUBMISSIONS) {
       return undefined
@@ -1721,7 +1707,8 @@ export function createFrontendBridge(deps: {
     let value: unknown
 
     try {
-      value = JSON.parse(frame.subarray(0, newline).toString('utf8')) as unknown
+      const parsed: unknown = JSON.parse(frame.subarray(0, newline).toString('utf8'))
+      value = parsed
     } catch {
       respond(socket, errorResponse(null, 'invalid_json'))
       return

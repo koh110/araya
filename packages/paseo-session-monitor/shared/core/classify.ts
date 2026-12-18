@@ -10,7 +10,7 @@
 
 export type SessionState = "running" | "waiting" | "idle" | "finished";
 
-export interface StateThresholds {
+export type StateThresholds = {
   /** この時間内に活動があれば task が無くても running とみなす。 */
   readonly activeWindowMs: number;
   /** 全 task が terminal で、この時間を超えて無活動なら finished とみなす。 */
@@ -25,7 +25,7 @@ export const DEFAULT_THRESHOLDS: StateThresholds = {
 const RUNNING_STATUSES: readonly string[] = ["pending", "running", "completing"];
 const WAITING_STATUSES: readonly string[] = ["waiting", "sleeping"];
 
-export interface ClassifyInput {
+export type ClassifyInput = {
   readonly taskStatuses: readonly string[];
   readonly lastActivityAt: number | null;
   readonly now: number;
@@ -35,10 +35,10 @@ export interface ClassifyInput {
 export function classifySessionState(input: ClassifyInput): SessionState {
   const thresholds = input.thresholds ?? DEFAULT_THRESHOLDS;
   const { taskStatuses } = input;
-  if (taskStatuses.some((status) => RUNNING_STATUSES.includes(status))) {
+  if (taskStatuses.some((status) => {return RUNNING_STATUSES.includes(status)})) {
     return "running";
   }
-  if (taskStatuses.some((status) => WAITING_STATUSES.includes(status))) {
+  if (taskStatuses.some((status) => {return WAITING_STATUSES.includes(status)})) {
     return "waiting";
   }
   const recent =

@@ -6,10 +6,10 @@ import { createFallbackEvidence } from "./fallback-evidence.ts";
 test("HTTP の status と構造化 error code だけで fallback を判断する", async () => {
   const evidence = createFallbackEvidence(
     async () =>
-      new Response(JSON.stringify({ error: { code: "model_not_found", message: "ignored" } }), {
+      {return new Response(JSON.stringify({ error: { code: "model_not_found", message: "ignored" } }), {
         status: 404,
         headers: { "content-type": "application/json" },
-      }),
+      })},
   );
   const response = await evidence.fetch("https://example.invalid");
   assert.equal(response.status, 404);
@@ -20,10 +20,10 @@ test("HTTP の status と構造化 error code だけで fallback を判断する
 test("400 の本文や通信例外の message は判断に使わない", async () => {
   const evidence = createFallbackEvidence(
     async () =>
-      new Response(
+      {return new Response(
         JSON.stringify({ error: { code: "invalid_request_error", message: "rate limit 429" } }),
         { status: 400, headers: { "content-type": "application/json" } },
-      ),
+      )},
   );
   await evidence.fetch("https://example.invalid");
   assert.equal(evidence.shouldFallback(), false);
@@ -40,7 +40,7 @@ test("ネットワークの構造化 code と HTTP 429 を判断に使う", asyn
   });
   await assert.rejects(network.fetch("https://example.invalid"));
   assert.equal(network.shouldFallback(), true);
-  const rateLimit = createFallbackEvidence(async () => new Response("", { status: 429 }));
+  const rateLimit = createFallbackEvidence(async () => {return new Response("", { status: 429 })});
   await rateLimit.fetch("https://example.invalid");
   assert.equal(rateLimit.shouldFallback(), true);
 });

@@ -9,11 +9,15 @@ const sessionsView = source.slice(sessionsViewStart, homeScreenStart);
 const expandableTextStart = source.indexOf("function ExpandableText(");
 const metadataRowStart = source.indexOf("function MetadataRow(", expandableTextStart);
 const expandableText = source.slice(expandableTextStart, metadataRowStart);
-const normalizedExpandableText = expandableText.replace(/\s+/g, " ");
+function normalize(text: string): string {
+  return text.replace(/\s+/g, " ").replace(/=> \{return ([^{}]+)\}/g, "=> $1");
+}
+
+const normalizedExpandableText = normalize(expandableText);
 const summaryElementStart = sessionsView.indexOf("<ExpandableText");
 const summaryElementEnd = sessionsView.indexOf("/>", summaryElementStart);
 const summaryElement = sessionsView.slice(summaryElementStart, summaryElementEnd + 2);
-const normalizedSummaryElement = summaryElement.replace(/\s+/g, " ");
+const normalizedSummaryElement = normalize(summaryElement);
 
 // React Native renderer は未導入のため、既存の展開UIへの接続をsourceで確認する。
 describe("セッションの直近アクション", () => {
@@ -27,7 +31,7 @@ describe("セッションの直近アクション", () => {
     assert.ok(normalizedSummaryElement.includes("lines={3}"));
     assert.ok(
       normalizedSummaryElement.includes(
-        "color={ entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground }",
+        "color={entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground}",
       ),
       "error summaries retain their danger color",
     );
@@ -37,7 +41,7 @@ describe("セッションの直近アクション", () => {
     );
     assert.ok(
       normalizedExpandableText.includes(
-        'accessibilityHint={ loadFailed ? "全文の取得を再試行する" : expanded ? "全文を閉じる" : "全文を開く" }',
+        'accessibilityHint={loadFailed ? "全文の取得を再試行する" : expanded ? "全文を閉じる" : "全文を開く"}',
       ),
       "screen readers receive the retry, expand, or collapse action as a hint",
     );

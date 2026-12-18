@@ -13,6 +13,11 @@ function hasForbiddenControlCharacters(value: string): boolean {
   });
 }
 
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
 export const upsertInboxResultInputSchema = z.object({
   source: z.object({
     system: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/u),
@@ -21,14 +26,14 @@ export const upsertInboxResultInputSchema = z.object({
       .string()
       .min(1)
       .max(256)
-      .refine((value) => !hasForbiddenControlCharacters(value)),
+      .refine((value) => {return !hasForbiddenControlCharacters(value)}),
   }),
   execution: z.object({
     id: z
       .string()
       .min(1)
       .max(256)
-      .refine((value) => !hasForbiddenControlCharacters(value)),
+      .refine((value) => {return !hasForbiddenControlCharacters(value)}),
     startedAt: z.string().datetime({ offset: true }),
   }),
   result: z.object({
@@ -77,7 +82,7 @@ async function ensureLockFile(): Promise<void> {
     const handle = await open(lockPath(), "wx", 0o600);
     await handle.close();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if (errorCode(error) !== "EEXIST") throw error;
     await chmod(lockPath(), 0o600);
   }
 }
@@ -89,7 +94,7 @@ async function readState(): Promise<PublishedResultRecord[]> {
     if (!parsed.success) throw new Error("確認センターの外部結果データ形式が不正です");
     return parsed.data;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (errorCode(error) === "ENOENT") return [];
     throw error;
   }
 }
@@ -105,7 +110,7 @@ async function writeState(records: PublishedResultRecord[]): Promise<void> {
     });
     await rename(temporary, path);
   } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined);
+    await rm(temporary, { force: true }).catch(() => {return undefined});
     throw error;
   }
 }
@@ -135,7 +140,7 @@ export async function upsertPublishedResult(input: PublishInput): Promise<Upsert
   const parsed = upsertInboxResultInputSchema.parse(input);
   const id = resultId(parsed.source);
   return withLockedState(async (records) => {
-    const existing = records.find((record) => record.id === id);
+    const existing = records.find((record) => {return record.id === id});
     if (!existing) {
       const record = publishedResultRecordSchema.parse({
         id,
@@ -196,12 +201,12 @@ export async function upsertPublishedResult(input: PublishInput): Promise<Upsert
 }
 
 export async function listPublishedResults(): Promise<PublishedResultRecord[]> {
-  return withLockedState((records) => records);
+  return withLockedState((records) => {return records});
 }
 
 export async function dismissPublishedResult(id: string, expectedRevision: number): Promise<void> {
   await withLockedState(async (records) => {
-    const record = records.find((candidate) => candidate.id === id);
+    const record = records.find((candidate) => {return candidate.id === id});
     if (!record) throw new Error("外部結果が見つかりません。");
     if (record.revision !== expectedRevision) {
       throw new Error("外部結果が更新されています。最新の内容を確認してから操作してください。");

@@ -21,6 +21,10 @@ import {
 const MAX_WAIT_MS = 6 * 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 1000;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 // 追跡不能なGitHub参照を含む依頼でも登録はブロックしない（非ブロック）。
 // 回答がagentへ返るタイミングで、フルURLへの変換を促す注記を添える。
 function referenceWarningNote(findings: readonly UntraceableGitHubReference[]): string {
@@ -62,13 +66,8 @@ async function resolveCurrentAgent(): Promise<{ id: string; name: string } | und
   for (const recordPath of recordPaths) {
     try {
       const agent: unknown = JSON.parse(await readFile(recordPath, "utf8"));
-      if (typeof agent !== "object" || agent === null) continue;
-      const record = agent as {
-        id?: unknown;
-        cwd?: unknown;
-        lastStatus?: unknown;
-        title?: unknown;
-      };
+      if (!isRecord(agent)) continue;
+      const record = agent;
       if (record.cwd === cwd && record.lastStatus === "running" && typeof record.id === "string") {
         candidates.push({
           id: record.id,
@@ -84,7 +83,7 @@ async function resolveCurrentAgent(): Promise<{ id: string; name: string } | und
   }
   const requestedId = process.env.PASEO_AGENT_ID;
   if (requestedId) {
-    const matching = candidates.filter((candidate) => candidate.id === requestedId);
+    const matching = candidates.filter((candidate) => {return candidate.id === requestedId});
     return matching.length === 1 ? matching[0] : undefined;
   }
   return candidates.length === 1 ? candidates[0] : undefined;
@@ -157,7 +156,7 @@ server.registerTool(
           ],
         };
       }
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, POLL_INTERVAL_MS));
+      await new Promise((resolveDelay) => {return setTimeout(resolveDelay, POLL_INTERVAL_MS)});
     }
     await expireAgentDecisionRequest(request.id);
     const final = await readAgentDecisionRequest(request.id);

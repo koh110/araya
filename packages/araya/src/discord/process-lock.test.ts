@@ -44,7 +44,9 @@ test('process lock: 取得中の holder は alive で、lock はそのまま残�
 
     const lockPath = await createLockDir(dataDir, Date.now() - 20_000)
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => Date.now(),
+      nowMs: (): number => {
+        return Date.now()
+      },
       minLockAgeMs: MIN_LOCK_AGE_MS,
     })
 
@@ -71,7 +73,9 @@ test('process lock: 死んだ holder の残留は stale（30 s）を待たずに
     })
 
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => Date.now(),
+      nowMs: (): number => {
+        return Date.now()
+      },
       minLockAgeMs: MIN_LOCK_AGE_MS,
     })
 
@@ -100,7 +104,9 @@ test('process lock: mtime が新しい（refresh 中）なら holder が死ん�
     })
 
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => Date.now(),
+      nowMs: (): number => {
+        return Date.now()
+      },
       minLockAgeMs: MIN_LOCK_AGE_MS,
     })
 
@@ -130,7 +136,9 @@ test('process lock: owner record が無い残留（古い build）は stale 判�
   try {
     const lockPath = await createLockDir(dataDir, Date.now() - 20_000)
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => Date.now(),
+      nowMs: (): number => {
+        return Date.now()
+      },
       minLockAgeMs: MIN_LOCK_AGE_MS,
     })
 

@@ -17,12 +17,12 @@ import { loopStateFilePath, writeLoopState } from './store.ts'
 
 function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSession {
   return {
-    submit: async () => '',
+    submit: async () => {return ''},
     reset: async () => {},
     close: async () => {},
-    describe: () => ({ conversationId: null }),
+    describe: () => {return { conversationId: null }},
     ...overrides,
-  } as ArayaAgentSession
+  }
 }
 
 function hostDependencies(overrides: Partial<Parameters<typeof createLoopHost>[0]> = {}) {
@@ -34,14 +34,14 @@ function hostDependencies(overrides: Partial<Parameters<typeof createLoopHost>[0
       dataDir: '',
       env: {},
       session: null,
-      inject: async () => ({ answer: '' }),
+      inject: async () => {return { answer: '' }},
       pushToViewer: async () => {},
       publishNotice: async () => {},
       redactor: createRedactor([]),
       log: (entry: Record<string, unknown>) => {
         logs.push(entry)
       },
-      nowMs: () => Date.now(),
+      nowMs: () => {return Date.now()},
       ...overrides,
     } satisfies Parameters<typeof createLoopHost>[0],
   }
@@ -56,18 +56,14 @@ test('loop host: session が無ければ loop_disabled で loop を起動しな�
   await host.stop()
 
   assert.equal(await host.settle(50), 'settled')
-  const stateEntry = logs.find((entry) => {
-    return entry.type === 'loop_state'
-  })
+  const stateEntry = logs.find((entry) => {return entry.type === 'loop_state'})
 
   assert.ok(stateEntry)
   assert.equal(stateEntry?.enabled, false)
   assert.equal(stateEntry?.mode, 'dry_run')
   assert.equal(stateEntry?.activeGoals, 0)
   assert.ok(
-    logs.some((entry) => {
-      return entry.type === 'loop_disabled' && entry.reason === 'no_agent_session'
-    }),
+    logs.some((entry) => {return entry.type === 'loop_disabled' && entry.reason === 'no_agent_session'}),
   )
 })
 
@@ -91,16 +87,8 @@ test('loop host: session があれば loop_disabled を出さず loop を組む'
 
   await host.stop()
   assert.equal(await host.settle(1_000), 'settled')
-  assert.ok(
-    logs.some((entry) => {
-      return entry.type === 'loop_state'
-    }),
-  )
-  assert.ok(
-    !logs.some((entry) => {
-      return entry.type === 'loop_disabled'
-    }),
-  )
+  assert.ok(logs.some((entry) => {return entry.type === 'loop_state'}))
+  assert.ok(!logs.some((entry) => {return entry.type === 'loop_disabled'}))
 })
 
 test('loop host: state 読み込みが失敗しても throw せず loop_state_failed を log する', async () => {
@@ -116,11 +104,7 @@ test('loop host: state 読み込みが失敗しても throw せず loop_state_fa
 
     await host.start()
     assert.equal(await host.settle(20), 'settled')
-    assert.ok(
-      logs.some((entry) => {
-        return entry.type === 'loop_state_failed'
-      }),
-    )
+    assert.ok(logs.some((entry) => {return entry.type === 'loop_state_failed'}))
   } finally {
     await fs.rm(deps.dataDir, { force: true })
   }
@@ -142,17 +126,11 @@ test('loop host: enabled state で start すると loop_state に enabled:true �
   await host.stop()
   await host.settle(1_000)
 
-  const stateEntry = logs.find((entry) => {
-    return entry.type === 'loop_state'
-  })
+  const stateEntry = logs.find((entry) => {return entry.type === 'loop_state'})
 
   assert.ok(stateEntry)
   assert.equal(stateEntry?.enabled, true)
-  assert.ok(
-    !logs.some((entry) => {
-      return entry.type === 'loop_disabled'
-    }),
-  )
+  assert.ok(!logs.some((entry) => {return entry.type === 'loop_disabled'}))
 })
 
 test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注入する', async () => {
@@ -192,7 +170,7 @@ test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注�
   let noticeDeliveryCompleted = false
   let injectedBeforeNoticeDelivery = false
   const dispatcher = createNotificationDispatcher({
-    sinks: Object.keys(delivered).map((id) => ({
+    sinks: Object.keys(delivered).map((id) => {return {
       id,
       delivery: id === 'paseo' ? ('durable-queue' as const) : ('immediate' as const),
       deliver: async (event) => {
@@ -203,7 +181,7 @@ test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注�
         })
         if (id === 'discord') throw new Error('discord unavailable')
       },
-    })),
+    }}),
   })
   const { deps } = hostDependencies({
     dataDir,
@@ -249,12 +227,12 @@ test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注�
   try {
     await host.start()
     for (let attempt = 0; attempt < 100 && notices.length === 0; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => {return setTimeout(resolve, 10)})
     }
     assert.equal(notices.length, 1)
     releaseNoticeDelivery()
     for (let attempt = 0; attempt < 100 && injections.length === 0; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => {return setTimeout(resolve, 10)})
     }
   } finally {
     releaseNoticeDelivery()
@@ -264,7 +242,11 @@ test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注�
   }
 
   assert.equal(notices.length, 1)
-  assert.equal(injectedBeforeNoticeDelivery, true, 'main session FIFO must be enqueued before sink delivery')
+  assert.equal(
+    injectedBeforeNoticeDelivery,
+    true,
+    'main session FIFO must be enqueued before sink delivery',
+  )
   assert.deepEqual(injections, [{ content: notices[0]?.text, requestId: notices[0]?.eventId }])
   assert.deepEqual(replies, [
     { text: 'main-session answer', eventId: 'main-answer-event', sourceItemIds: ['42:2'] },
@@ -315,7 +297,11 @@ test('loop host: viewer 通知を永続受付できなかった notice は失敗
     inject: async (input, reply) => {
       injections.push({ requestId: input.requestId })
       await reply('main-session answer', 'main-answer-event', ['42:2'])
-      return { answer: 'main-session answer', noticeSourceItemId: '42:1', answerSourceItemId: '42:2' }
+      return {
+        answer: 'main-session answer',
+        noticeSourceItemId: '42:1',
+        answerSourceItemId: '42:2',
+      }
     },
     pushToViewer: async (_text, eventId) => {
       pushed.push(eventId)
@@ -327,10 +313,10 @@ test('loop host: viewer 通知を永続受付できなかった notice は失敗
     await host.start()
     for (
       let attempt = 0;
-      attempt < 200 && !logs.some((entry) => entry.type === 'loop_notice_failed');
+      attempt < 200 && !logs.some((entry) => {return entry.type === 'loop_notice_failed'});
       attempt += 1
     ) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => {return setTimeout(resolve, 10)})
     }
   } finally {
     host.stop()
@@ -342,11 +328,11 @@ test('loop host: viewer 通知を永続受付できなかった notice は失敗
   // 同じ requestId の再試行は main 会話の記録済みの回答を返すので、answer の配送は受付後に行う
   assert.ok(publishAttempts.length >= 1)
   assert.deepEqual(
-    injections.map(({ requestId }) => requestId),
+    injections.map(({ requestId }) => {return requestId}),
     publishAttempts,
   )
   assert.deepEqual(pushed, [])
-  assert.ok(logs.some((entry) => entry.type === 'loop_notice_publish_failed'))
-  assert.ok(logs.some((entry) => entry.type === 'loop_notice_failed'))
+  assert.ok(logs.some((entry) => {return entry.type === 'loop_notice_publish_failed'}))
+  assert.ok(logs.some((entry) => {return entry.type === 'loop_notice_failed'}))
   assert.equal(isNotificationDeliveryIncomplete(new NotificationPersistenceError()), false)
 })

@@ -7,6 +7,67 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMainConversationHandlers } from "../server/core/main-conversation.ts";
 import { insertUserEntry, insertConversation, createFixtureDb } from "./fixture.ts";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isHistoryPage(value: unknown): value is {
+  conversationId: number;
+  instanceId: string;
+  hasMore: boolean;
+  entries: Array<{ entryId: number }>;
+} {
+  return (
+    isRecord(value) &&
+    typeof value.conversationId === "number" &&
+    typeof value.instanceId === "string" &&
+    typeof value.hasMore === "boolean" &&
+    Array.isArray(value.entries) &&
+    value.entries.every((entry) => {return isRecord(entry) && typeof entry.entryId === "number"})
+  );
+}
+
+type TestServerHandler = (input: unknown, context?: unknown) => unknown;
+
+function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+  return {
+    addHook: () => {
+      return () => {};
+    },
+    on: () => {
+      return () => {};
+    },
+    before: () => {
+      return () => {};
+    },
+    registerSettings: () => {
+      throw new Error("Settings are not used by this test harness");
+    },
+    handle(contract: { name: string }, registeredHandler: unknown) {
+      if (typeof registeredHandler !== "function") {
+        throw new TypeError(`Handler for ${contract.name} must be a function`);
+      }
+      handlers.set(contract.name, (input, context) => {
+        const args = context === undefined ? [input] : [input, context];
+        return Reflect.apply(registeredHandler, undefined, args);
+      });
+    },
+    registerProvider: () => {},
+    registerUsageSource: () => {},
+    registerWorktreeManager: () => {
+      return () => {};
+    },
+    registerTunnelProvider: () => {
+      return () => {};
+    },
+    notifications: {
+      send: async () => {
+        throw new Error("Notifications are not used by this test harness");
+      },
+    },
+  } satisfies PluginServerContext;
+}
+
 const identity = { conversationId: 7, instanceId: "instance-main" };
 
 async function withBridge(
@@ -21,7 +82,11 @@ async function withBridge(
     socket.on("data", (chunk) => {
       frame += chunk.toString("utf8");
       if (!frame.includes("\n")) return;
-      const request = JSON.parse(frame) as Record<string, unknown>;
+      const request: unknown = JSON.parse(frame);
+      if (!isRecord(request) || typeof request.id !== "string") {
+        socket.destroy(new Error("invalid test request"));
+        return;
+      }
       requests.push(request);
       socket.end(
         `${JSON.stringify({
@@ -40,18 +105,14 @@ async function withBridge(
   try {
     await run(socketPath, requests);
   } finally {
-    await new Promise<void>((resolve) => bridge.close(() => resolve()));
+    await new Promise<void>((resolve) => {return bridge.close(() => {return resolve()})});
     fixture.close();
   }
 }
 
 function registeredHandlers(socketPath: string, dbPath: string) {
-  const handlers = new Map<string, (input: any) => Promise<any>>();
-  const server = {
-    handle: (rpc: { name: string }, callback: (input: any) => Promise<any>) => {
-      handlers.set(rpc.name, callback);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
   registerMainConversationHandlers(server, socketPath, dbPath);
   return handlers;
 }
@@ -83,12 +144,13 @@ test("main conversation history is paged from the attached Araya conversation", 
       const history = handlers.get("session-monitor.main-conversation-history");
       assert.ok(history);
       const first = await history({});
+      assert.ok(isHistoryPage(first));
       assert.equal(first.conversationId, identity.conversationId);
       assert.equal(first.instanceId, identity.instanceId);
       assert.equal(first.hasMore, true);
       assert.deepEqual(
-        first.entries.map((entry: { entryId: number }) => entry.entryId),
-        Array.from({ length: 40 }, (_, i) => i + 3),
+        first.entries.map((entry: { entryId: number }) => {return entry.entryId}),
+        Array.from({ length: 40 }, (_, i) => {return i + 3}),
       );
 
       const older = await history({
@@ -96,9 +158,10 @@ test("main conversation history is paged from the attached Araya conversation", 
         instanceId: identity.instanceId,
         beforeEntryId: first.entries[0].entryId,
       });
+      assert.ok(isHistoryPage(older));
       assert.equal(older.hasMore, false);
       assert.deepEqual(
-        older.entries.map((entry: { entryId: number }) => entry.entryId),
+        older.entries.map((entry: { entryId: number }) => {return entry.entryId}),
         [1, 2],
       );
     },
@@ -118,23 +181,23 @@ test("main conversation submit is fenced by the attached conversation identity",
       const submit = handlers.get("session-monitor.main-conversation-submit");
       assert.ok(submit);
       await assert.rejects(
-        () =>
-          submit({
+        async () =>
+          {return submit({
             ...identity,
             conversationId: identity.conversationId + 1,
             requestId: "request-1",
             content: "hello",
-          }),
+          })},
         /conversation が切り替わりました/u,
       );
       assert.equal(
-        requests.some((request) => request.op === "conversation.submit"),
+        requests.some((request) => {return request.op === "conversation.submit"}),
         false,
       );
 
       const result = await submit({ ...identity, requestId: "request-2", content: "続けて" });
       assert.deepEqual(result, { accepted: true });
-      const sent = requests.find((request) => request.op === "conversation.submit");
+      const sent = requests.find((request) => {return request.op === "conversation.submit"});
       assert.equal(sent?.content, "続けて");
       assert.equal(sent?.conversationId, identity.conversationId);
     },

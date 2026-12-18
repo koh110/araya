@@ -170,23 +170,21 @@ function evidenceBlock(evidence: readonly LoopGoalEvidence[], activeGoalKeys: Re
   }
 
   const selectedGoals = evidence
-    .map((goal, index) => {
-      return {
-        goal,
-        index,
-        active: activeGoalKeys.has(goal.goalKey),
-        latestDeliveryAt: goal.deliveries.reduce((latest, delivery) => {
-          return Math.max(latest, evidenceTimestamp(delivery.injectedAt))
-        }, 0),
-      }
-    })
-    .sort((left, right) => {
-      return (
-        Number(right.active) - Number(left.active) ||
+    .map((goal, index) => {return {
+      goal,
+      index,
+      active: activeGoalKeys.has(goal.goalKey),
+      latestDeliveryAt: goal.deliveries.reduce(
+        (latest, delivery) => {return Math.max(latest, evidenceTimestamp(delivery.injectedAt))},
+        0,
+      ),
+    }})
+    .sort(
+      (left, right) =>
+        {return Number(right.active) - Number(left.active) ||
         right.latestDeliveryAt - left.latestDeliveryAt ||
-        left.index - right.index
-      )
-    })
+        left.index - right.index},
+    )
     .slice(0, PROMPT_EVIDENCE_GOALS)
 
   const lines = [
@@ -197,9 +195,9 @@ function evidenceBlock(evidence: readonly LoopGoalEvidence[], activeGoalKeys: Re
     lines.push(`- goal ${goal.goalKey}`)
 
     const deliveries = [...goal.deliveries]
-      .sort((left, right) => {
-        return evidenceTimestamp(right.injectedAt) - evidenceTimestamp(left.injectedAt)
-      })
+      .sort(
+        (left, right) => {return evidenceTimestamp(right.injectedAt) - evidenceTimestamp(left.injectedAt)},
+      )
       .slice(0, MAX_GOAL_EVIDENCE_DELIVERIES)
 
     for (const delivery of deliveries) {
@@ -265,11 +263,7 @@ ${
 
 ${proposalsBlock(openProposals)}${injectedBlock(recentInjects)}${evidenceBlock(
     goalEvidence,
-    new Set(
-      input.goals.map((goal) => {
-        return goal.key
-      }),
-    ),
+    new Set(input.goals.map((goal) => {return goal.key})),
   )}# 判断
 1. goal に対して、新しく着手すべき課題がありますか
 2. 既に走っている work の完了待ち・情報不足がありますか
@@ -292,7 +286,6 @@ REQUEST_CONTEXT の後の最後の 2 行は必ずこの形で出してくださ�
 DECISION: noop | wait | investigate | dispatch | request_human
 REASON: ${'1 行の理由'}（最大 ${MAX_REASON_CHARS} 文字）`
 }
-
 
 // ---- メイン会話への inject（Issue #31）----
 // loop 判断 run には tool が無い。dispatch を実行するのは main 会話なので、承認の範囲と
@@ -329,9 +322,7 @@ ${proposal.reason}
 ${
   proposal.evidenceOccurrenceKeys
     .slice(0, 6)
-    .map((entry) => {
-      return `- occurrence ${entry}`
-    })
+    .map((entry) => {return `- occurrence ${entry}`})
     .join('\n') || '-（記録なし）'
 }
 - proposal key: ${proposal.key}（\`araya loop proposal list\` で見られます）
@@ -357,9 +348,10 @@ export type GoalPatrolPromptInput = {
   request: LoopInjectRequest
 }
 
-export function buildGoalPatrolPrompt(
-  input: GoalPatrolPromptInput,
-): { content: string; notice: string } {
+export function buildGoalPatrolPrompt(input: GoalPatrolPromptInput): {
+  content: string
+  notice: string
+} {
   const { goal, request } = input
 
   const content = `loop goal 定期巡査（inject request: ${request.key}）

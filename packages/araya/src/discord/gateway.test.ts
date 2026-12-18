@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vite-plus/test'
 
-import { MessageFlags } from 'discord.js'
+import { MessageFlags, type Interaction } from 'discord.js'
 
 import {
   createDiscordTypingIndicator,
@@ -10,12 +10,18 @@ import {
   flattenDiscordCommandOptions,
   handleDiscordMessageCreate,
   OBSOLETE_COMMAND_REPLY,
+  routeSlashCommandInteraction,
   wireSlashCommandInteractions,
+  type DiscordChatInputCommandRouteInput,
   type DiscordGatewayHandlers,
   type DiscordMessageCreateEvent,
   type DiscordTypingChannel,
 } from './gateway.ts'
-import { discordChatReplyNonce, type DiscordChatMessage, type DiscordChatMessageMetadata } from './chat.ts'
+import {
+  discordChatReplyNonce,
+  type DiscordChatMessage,
+  type DiscordChatMessageMetadata,
+} from './chat.ts'
 import type { DiscordConfig } from './config.ts'
 
 afterEach(() => {
@@ -178,9 +184,7 @@ test('discord gateway: typing failure does not fail the chat response', async ()
           throw new Error('missing permission')
         },
       },
-      async () => {
-        return 'chat response'
-      },
+      async () => {return 'chat response'},
     ),
     'chat response',
   )
@@ -263,10 +267,6 @@ function makeFakeSlashCommandInteraction(options: {
   leafOptions: { name: string; value: string | number }[]
 }) {
   const replies: FakeCommandReply[] = []
-  let resolveReply: () => void
-  const replied = new Promise<void>((resolve) => {
-    resolveReply = resolve
-  })
 
   function capture(payload: FakeCommandPayload) {
     replies.push({
@@ -274,63 +274,59 @@ function makeFakeSlashCommandInteraction(options: {
       flags: payload.flags,
       ...(payload.embeds === undefined
         ? {}
-        : { embeds: payload.embeds.map((embed) => embed.toJSON()) }),
+        : {
+            embeds: payload.embeds.map((embed) => {return embed.toJSON()}),
+          }),
     })
-    resolveReply()
   }
 
-  return {
-    replies,
-    replied,
-    interaction: {
-      isChatInputCommand: () => true,
-      commandName: options.commandName,
-      id: 'interaction-1',
-      user: { id: 'user-1' },
-      guildId: 'guild-1',
-      channelId: 'channel-1',
-      options: {
-        data: options.leafOptions.map((entry) => ({ type: 3, ...entry })),
-        getSubcommandGroup: (required = true) => {
-          if (required) {
-            throw new Error('subcommand group が無い interaction')
-          }
+  const interaction: DiscordChatInputCommandRouteInput = {
+    commandName: options.commandName,
+    id: 'interaction-1',
+    user: { id: 'user-1' },
+    guildId: 'guild-1',
+    channelId: 'channel-1',
+    options: {
+      data: options.leafOptions.map((entry) => {return { type: 3, ...entry }}),
+      getSubcommandGroup: (required = true) => {
+        if (required) {
+          throw new Error('subcommand group が無い interaction')
+        }
 
-          return null
-        },
-        getSubcommand: () => options.subcommand,
+        return null
       },
-      reply: async (payload: FakeCommandPayload) => {
-        capture(payload)
-      },
-      followUp: async (payload: FakeCommandPayload) => {
-        capture(payload)
-      },
+      getSubcommand: () => {return options.subcommand},
+    },
+    reply: async (payload: FakeCommandPayload) => {
+      capture(payload)
+    },
+    followUp: async (payload: FakeCommandPayload) => {
+      capture(payload)
     },
   }
+
+  return { replies, interaction }
 }
 
 test('discord gateway: interactionCreate 配線は撤去済み command に ephemeral の撤去案内を返し option 値を混ぜない', async () => {
-  let interactionListener: ((interaction: never) => void) | undefined
+  let interactionListener: ((interaction: Interaction) => void) | undefined
 
   const client = {
-    on(event: 'interactionCreate', listener: (interaction: never) => void) {
+    on(event: 'interactionCreate', listener: (interaction: Interaction) => void) {
       assert.equal(event, 'interactionCreate')
       interactionListener = listener
     },
   }
   const errors: string[] = []
-
-  wireSlashCommandInteractions(
-    client as unknown as Parameters<typeof wireSlashCommandInteractions>[0],
-    {
-      onReady: () => {},
-      onMessage: () => {},
-      onError: (message: string) => {
-        errors.push(message)
-      },
+  const handlers: DiscordGatewayHandlers = {
+    onReady: () => {},
+    onMessage: () => {},
+    onError: (message: string) => {
+      errors.push(message)
     },
-  )
+  }
+
+  wireSlashCommandInteractions(client, handlers)
   assert.ok(
     interactionListener !== undefined,
     'wireSlashCommandInteractions は client.on("interactionCreate") を配線する',
@@ -347,12 +343,8 @@ test('discord gateway: interactionCreate 配線は撤去済み command に ephem
     leafOptions: [],
   })
 
-  interactionListener?.(removed.interaction as never)
-  await removed.replied
-  interactionListener?.(otherCommand.interaction as never)
-  await new Promise((resolve) => {
-    setTimeout(resolve, 20)
-  })
+  await routeSlashCommandInteraction(removed.interaction, handlers)
+  await routeSlashCommandInteraction(otherCommand.interaction, handlers)
 
   assert.deepEqual(removed.replies, [
     { content: OBSOLETE_COMMAND_REPLY, flags: MessageFlags.Ephemeral },
@@ -363,18 +355,16 @@ test('discord gateway: interactionCreate 配線は撤去済み command に ephem
 })
 
 test('discord gateway: onInteraction の reply は embeds を渡されると ephemeral embed を 1 回で送り、text は followUp する', async () => {
-  let interactionListener: ((interaction: never) => void) | undefined
+  let interactionListener: ((interaction: Interaction) => void) | undefined
 
   const client = {
-    on(event: 'interactionCreate', listener: (interaction: never) => void) {
+    on(event: 'interactionCreate', listener: (interaction: Interaction) => void) {
       assert.equal(event, 'interactionCreate')
       interactionListener = listener
     },
   }
 
-  wireSlashCommandInteractions(
-    client as unknown as Parameters<typeof wireSlashCommandInteractions>[0],
-    {
+  const handlers: DiscordGatewayHandlers = {
       onReady: () => {},
       onMessage: () => {},
       onError: () => {},
@@ -382,8 +372,8 @@ test('discord gateway: onInteraction の reply は embeds を渡されると eph
         await reply('', [{ title: '一覧', description: '```\nbody\n```' }])
         await reply('2 回目')
       },
-    },
-  )
+  }
+  wireSlashCommandInteractions(client, handlers)
 
   const command = makeFakeSlashCommandInteraction({
     commandName: 'araya',
@@ -391,11 +381,8 @@ test('discord gateway: onInteraction の reply は embeds を渡されると eph
     leafOptions: [],
   })
 
-  interactionListener?.(command.interaction as never)
-  await command.replied
-  await new Promise((resolve) => {
-    setTimeout(resolve, 20)
-  })
+  assert.ok(interactionListener !== undefined)
+  await routeSlashCommandInteraction(command.interaction, handlers)
 
   assert.deepEqual(command.replies, [
     {
@@ -429,21 +416,24 @@ function makeFakeMessageCreate(options: {
     author: { id: options.userId ?? '42345678901234567', bot: options.isBot ?? false },
     webhookId: null,
     system: options.isSystem ?? false,
-    mentions: { users: { has: () => false } },
+    mentions: {
+      users: {
+        has: () => {return false},
+      },
+    },
     content: options.content ?? 'hello',
-    inGuild: () => true,
+    inGuild: () => {return true},
     channel: {
-      isTextBased: () => true,
+      isTextBased: () => {return true},
       sendTyping: async () => {},
     },
-    reply: async () => ({}),
+    reply: async () => {return {}},
   }
 }
 
 const fakeTypingIndicator = {
-  run: async <T>(_target: DiscordTypingChannel, operation: () => Promise<T> | T): Promise<T> => {
-    return await operation()
-  },
+  run: async <T>(_target: DiscordTypingChannel, operation: () => Promise<T> | T): Promise<T> =>
+    {return await operation()},
   close: () => {},
 }
 
@@ -635,23 +625,28 @@ function modelDiscordNonceDedupe(sends: NonceSend[], windowMs: number) {
 
 function makeCapturingFakeMessageCreate(options: { id: string; content?: string }) {
   const payloads: { content: string; nonce?: string; enforceNonce?: boolean }[] = []
-  const event = {
+  const event: DiscordMessageCreateEvent = {
     ...makeFakeMessageCreate(options),
-    reply: async (payload: string | { content?: string; nonce?: string; enforceNonce?: boolean }) => {
-      const body = typeof payload === 'string' ? { content: payload } : payload
-
-      payloads.push({ content: body.content ?? '', nonce: body.nonce, enforceNonce: body.enforceNonce })
+    reply: async (payload) => {
+      payloads.push({
+        content: payload.content,
+        nonce: payload.nonce,
+        enforceNonce: payload.enforceNonce,
+      })
 
       return {}
     },
-  } as unknown as DiscordMessageCreateEvent
+  }
 
   return { event, payloads }
 }
 
 test('discord gateway: 同じ message の同じ chunk index は同じ nonce で 1 通にまとまり、chunk が違えば別の message になる', async () => {
   const messageId = '1574711804037308467'
-  const { event, payloads } = makeCapturingFakeMessageCreate({ id: messageId, content: '取り直しの対象' })
+  const { event, payloads } = makeCapturingFakeMessageCreate({
+    id: messageId,
+    content: '取り直しの対象',
+  })
   const handlers: DiscordGatewayHandlers = {
     onReady: () => {},
     onError: () => {},
@@ -666,7 +661,13 @@ test('discord gateway: 同じ message の同じ chunk index は同じ nonce で 
     },
   }
 
-  handleDiscordMessageCreate(event, gatewayConfig, handlers, fakeTypingIndicator, '12345678901234567')
+  handleDiscordMessageCreate(
+    event,
+    gatewayConfig,
+    handlers,
+    fakeTypingIndicator,
+    '12345678901234567',
+  )
   await new Promise((resolve) => {
     setTimeout(resolve, 20)
   })

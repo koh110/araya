@@ -60,9 +60,7 @@ function invalidConfig(configPath: string, reason: string) {
 }
 
 function findUnknownKeys(value: Record<string, unknown>, allowed: readonly string[]) {
-  return Object.keys(value).filter((key) => {
-    return !allowed.includes(key)
-  })
+  return Object.keys(value).filter((key) => {return !allowed.includes(key)})
 }
 
 // policy field は 0 以上の整数。backgroundTokens: 0 は background 圧縮の無効化（pi-durable の挙動）。
@@ -81,10 +79,7 @@ function parseCompactionPolicy(
     }
 
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-      throw invalidConfig(
-        configPath,
-        `agent.compaction.${key} must be an integer of 0 or more`,
-      )
+      throw invalidConfig(configPath, `agent.compaction.${key} must be an integer of 0 or more`)
     }
 
     policy[key] = value
@@ -353,11 +348,7 @@ export async function saveAgentModel(configPath: string, model: ConfigModel) {
   const composed = formatModel(model)
   const reparsed = parseModelReference(composed)
 
-  if (
-    reparsed === undefined ||
-    reparsed.provider !== model.provider ||
-    reparsed.id !== model.id
-  ) {
+  if (reparsed === undefined || reparsed.provider !== model.provider || reparsed.id !== model.id) {
     throw invalidConfig(configPath, `agent.model must be ${MODEL_REFERENCE_RULE}`)
   }
 
@@ -431,7 +422,7 @@ export async function saveAgentModel(configPath: string, model: ConfigModel) {
     await fs.writeFile(tempPath, nextText, { mode: 0o600 })
     await fs.rename(tempPath, writePath)
   } catch (error) {
-    await fs.rm(tempPath, { force: true }).catch(() => undefined)
+    await fs.rm(tempPath, { force: true }).catch(() => {return undefined})
 
     throw invalidConfig(configPath, `could not be written (${describeErrno(error)})`)
   }

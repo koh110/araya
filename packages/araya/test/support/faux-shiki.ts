@@ -79,7 +79,9 @@ export async function createFauxModels(
   input: { agentDir: string; dataDir: string },
   options: { reasoning?: boolean; modelIds?: string[] } = {},
 ) {
-  const modelDefinitions = options.modelIds?.map((id) => ({ id }))
+  const modelDefinitions = options.modelIds?.map((id) => {
+    return { id }
+  })
   const faux = fauxProvider(
     options.reasoning === true
       ? { models: [{ id: 'faux-reasoning-1', reasoning: true }] }

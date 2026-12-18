@@ -9,9 +9,7 @@ import type { LoopRun } from "../loop/model.ts";
 import { createFrontendBridge, frontendBridgeSocketPath } from "./bridge.ts";
 
 const session = {
-  describe: () => {
-    return { conversationId: 741 };
-  },
+  describe: () => {return { conversationId: 741 }},
 };
 
 async function makeDataDir() {
@@ -76,7 +74,7 @@ test("frontend bridge: loop history は新しい順でページ分割し公開�
   const bridgeDeps = {
     dataDir,
     session,
-    loopHistory: async () => [older, newer],
+    loopHistory: async () => {return [older, newer]},
   };
   const bridge = createFrontendBridge(bridgeDeps);
 
@@ -169,7 +167,7 @@ test("frontend bridge: loop history は UTF-8 byte 上限内で bounded response
       decision: "noop",
       reason: "漢".repeat(300),
       summary: "漢".repeat(700),
-      goalKeys: Array.from({ length: 20 }, (_, goalIndex) => `goal-${goalIndex}`),
+      goalKeys: Array.from({ length: 20 }, (_, goalIndex) => {return `goal-${goalIndex}`}),
       missedOccurrences: 0,
       dispatched: false,
       observedRepos: ["PRIVATE_REPO_SENTINEL"],
@@ -177,7 +175,7 @@ test("frontend bridge: loop history は UTF-8 byte 上限内で bounded response
       conversationReads: { calls: 0, entries: 0, chars: 0 },
     };
   });
-  const bridgeDeps = { dataDir, session, loopHistory: async () => runs };
+  const bridgeDeps = { dataDir, session, loopHistory: async () => {return runs} };
   const bridge = createFrontendBridge(bridgeDeps);
 
   try {
@@ -186,8 +184,7 @@ test("frontend bridge: loop history は UTF-8 byte 上限内で bounded response
       socketPath,
       `${JSON.stringify({ version: 1, id: "loop-bounded", op: "loop.history", limit: 5 })}\n`,
     );
-    const expectedRuns = runs.map((run) => {
-      return {
+    const expectedRuns = runs.map((run) => {return {
         occurrenceKey: run.occurrenceKey,
         plannedAt: run.plannedAt,
         decidedAt: run.decidedAt,
@@ -198,8 +195,7 @@ test("frontend bridge: loop history は UTF-8 byte 上限内で bounded response
         goalKeys: run.goalKeys,
         missedOccurrences: run.missedOccurrences,
         dispatched: run.dispatched,
-      };
-    });
+      }});
 
     assert.deepEqual(response, {
       version: 1,

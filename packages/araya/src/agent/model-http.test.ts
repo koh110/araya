@@ -1,41 +1,103 @@
 import assert from "node:assert/strict";
-import { test } from "vite-plus/test";
-import { fauxProvider, type Model, type Api } from "@earendil-works/pi-ai";
+import { test, vi } from "vite-plus/test";
+import { fauxProvider, normalizeContext, type Model, type Api } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { streamSimple as codexStream } from "@earendil-works/pi-ai/api/openai-codex-responses";
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { withAgentModelFallbacks } from "./model.ts";
 
-function setup() {
+function modelFromRequest(init: RequestInit | undefined) {
+  const body: unknown = JSON.parse(String(init?.body));
+
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("model" in body) ||
+    typeof body.model !== "string"
+  ) {
+    throw new TypeError("Request body must contain a model string");
+  }
+
+  return body.model;
+}
+
+async function createModelRuntime(
+  models: readonly Model<Api>[],
+  streamSimple: ModelRuntime["streamSimple"],
+) {
+  const runtime = await ModelRuntime.create({
+    allowModelNetwork: false,
+    modelsPath: null,
+    refreshOnCreate: false,
+  });
+  vi.spyOn(runtime, "getModel").mockImplementation((_provider, id) => {
+    return models.find((model) => {return model.id === id});
+  });
+  vi.spyOn(runtime, "hasConfiguredAuth").mockReturnValue(true);
+  vi.spyOn(runtime, "getAvailableSnapshot").mockReturnValue(models);
+  vi.spyOn(runtime, "stream").mockImplementation(() => {
+    throw new Error("The test only exercises streamSimple");
+  });
+  vi.spyOn(runtime, "streamSimple").mockImplementation(streamSimple);
+
+  return runtime;
+}
+
+function isCompletionsModel(
+  model: Model<Api>,
+): model is Model<"openai-completions"> {
+  return model.api === "openai-completions";
+}
+
+function isCodexModel(model: Model<Api>): model is Model<"openai-codex-responses"> {
+  return model.api === "openai-codex-responses";
+}
+
+async function setup() {
   const faux = fauxProvider({ models: [{ id: "primary" }, { id: "fallback" }] });
-  const models = faux.models.map((model) => ({
+  const models = faux.models.map((model) => {return {
     ...model,
     api: "openai-completions" as const,
     provider: "test",
     baseUrl: "https://example.invalid/v1",
-  }));
-  const runtime = {
-    getModel: (_provider: string, id: string) => models.find((model) => model.id === id),
-    hasConfiguredAuth: () => true,
-    getAvailableSnapshot: () => models,
-    streamSimple,
-    stream: streamSimple,
-  } as unknown as ModelRuntime;
+  }});
+  const runtime = await createModelRuntime(
+    models,
+    (
+      model,
+      context,
+      options?: Parameters<ModelRuntime["streamSimple"]>[2],
+    ) => {
+      if (!isCompletionsModel(model)) {
+        throw new Error("Unexpected model API for OpenAI completions test");
+      }
+
+      return streamSimple(model, normalizeContext(context), options);
+    },
+  );
   const wrapped = withAgentModelFallbacks(
     runtime,
-    models.map(({ provider, id }) => ({ provider, id })),
+    models.map(({ provider, id }) => {return { provider, id }}),
   );
-  return { wrapped, primary: models[0] as Model<Api> };
+  const primary = models.find((model) => {
+    return model.id === "primary";
+  });
+
+  if (primary === undefined) {
+    throw new Error("Faux provider did not return the primary model");
+  }
+
+  return { wrapped, primary };
 }
 
 test("Pi OpenAI HTTP 429 は構造化 status で次候補に切り替える", async () => {
-  const { wrapped, primary } = setup();
+  const { wrapped, primary } = await setup();
   const calls: string[] = [];
   const fetchStub: typeof fetch = async (_input, init) => {
-    const body = JSON.parse(String(init?.body)) as { model: string };
-    calls.push(body.model);
-    if (body.model === "primary")
+    const model = modelFromRequest(init);
+    calls.push(model);
+    if (model === "primary")
       return new Response(
         JSON.stringify({ error: { code: "rate_limit_exceeded", message: "x" } }),
         { status: 429, headers: { "content-type": "application/json" } },
@@ -66,20 +128,20 @@ test("Pi OpenAI HTTP 429 は構造化 status で次候補に切り替える", as
 });
 
 test("Pi OpenAI HTTP 404 の構造化 model_not_found を認識する", async () => {
-  const { wrapped, primary } = setup();
+  const { wrapped, primary } = await setup();
   const calls: string[] = [];
   const fetchStub: typeof fetch = async (_input, init) => {
-    const body = JSON.parse(String(init?.body)) as { model: string };
-    calls.push(body.model);
+    const model = modelFromRequest(init);
+    calls.push(model);
     return new Response(
       JSON.stringify({
         error: {
-          code: body.model === "primary" ? "model_not_found" : "invalid_request_error",
+          code: model === "primary" ? "model_not_found" : "invalid_request_error",
           message: "x",
         },
       }),
       {
-        status: body.model === "primary" ? 404 : 400,
+        status: model === "primary" ? 404 : 400,
         headers: { "content-type": "application/json" },
       },
     );
@@ -95,7 +157,7 @@ test("Pi OpenAI HTTP 404 の構造化 model_not_found を認識する", async ()
 });
 
 test("キャンセルされた場合は保存済み429でも次候補を実行しない", async () => {
-  const { wrapped, primary } = setup();
+  const { wrapped, primary } = await setup();
   const controller = new AbortController();
   let calls = 0;
   const fetchStub: typeof fetch = async () => {
@@ -118,23 +180,38 @@ test("キャンセルされた場合は保存済み429でも次候補を実行�
 
 test("Pi Codex は既定のSSEでHTTP 429を捕捉して次候補を試す", async () => {
   const faux = fauxProvider({ models: [{ id: "primary" }, { id: "fallback" }] });
-  const models = faux.models.map((model) => ({
+  const models = faux.models.map((model) => {return {
     ...model,
     api: "openai-codex-responses" as const,
     provider: "test",
     baseUrl: "https://example.invalid",
-  }));
-  const runtime = {
-    getModel: (_provider: string, id: string) => models.find((model) => model.id === id),
-    hasConfiguredAuth: () => true,
-    getAvailableSnapshot: () => models,
-    streamSimple: codexStream,
-    stream: codexStream,
-  } as unknown as ModelRuntime;
+  }});
+  const runtime = await createModelRuntime(
+    models,
+    (
+      model,
+      context,
+      options?: Parameters<ModelRuntime["streamSimple"]>[2],
+    ) => {
+      if (!isCodexModel(model)) {
+        throw new Error("Unexpected model API for Codex responses test");
+      }
+
+      return codexStream(model, normalizeContext(context), options);
+    },
+  );
   const wrapped = withAgentModelFallbacks(
     runtime,
-    models.map(({ provider, id }) => ({ provider, id })),
+    models.map(({ provider, id }) => {return { provider, id }}),
   );
+  const primary = models.find((model) => {
+    return model.id === "primary";
+  });
+
+  if (primary === undefined) {
+    throw new Error("Faux provider did not return the primary model");
+  }
+
   let calls = 0;
   const fetchStub: typeof fetch = async () => {
     calls += 1;
@@ -150,7 +227,7 @@ test("Pi Codex は既定のSSEでHTTP 429を捕捉して次候補を試す", asy
   ).toString("base64url");
   await wrapped
     .streamSimple(
-      models[0] as Model<Api>,
+      primary,
       { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
       { apiKey: `fixture.${payload}.fixture`, fetch: fetchStub, maxRetries: 0 },
     )
@@ -159,7 +236,7 @@ test("Pi Codex は既定のSSEでHTTP 429を捕捉して次候補を試す", asy
 });
 
 test("Pi OpenAI HTTP 400 は message が rate limit でも切り替えない", async () => {
-  const { wrapped, primary } = setup();
+  const { wrapped, primary } = await setup();
   let calls = 0;
   const fetchStub: typeof fetch = async () => {
     calls += 1;

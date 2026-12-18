@@ -37,7 +37,7 @@ test('Araya npm package includes confirmation center sources and lockfile withou
     })
     const [packed] = JSON.parse(output)
     assert.ok(packed)
-    const paths = new Set(packed.files.map((file) => file.path))
+    const paths = new Set(packed.files.map((file) => {return file.path}))
     const expected = [
       'packages/paseo-confirmation-center/paseo-plugin.json',
       'packages/paseo-confirmation-center/package.json',
@@ -53,8 +53,8 @@ test('Araya npm package includes confirmation center sources and lockfile withou
       'packages/paseo-confirmation-center/README.md',
     ]
     for (const path of expected) assert.ok(paths.has(path), `package is missing ${path}`)
-    assert.equal([...paths].some((path) => path.includes('/node_modules/')), false)
-    assert.equal([...paths].some((path) => path.startsWith('packages/paseo-confirmation-center/tests/')), false)
+    assert.equal([...paths].some((path) => {return path.includes('/node_modules/')}), false)
+    assert.equal([...paths].some((path) => {return path.startsWith('packages/paseo-confirmation-center/tests/')}), false)
   } finally {
     await rm(destination, { recursive: true, force: true })
   }

@@ -11,6 +11,47 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+type TestServerHandler = (input: unknown, context?: unknown) => unknown;
+
+function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+  return {
+    addHook: () => {
+      return () => {};
+    },
+    on: () => {
+      return () => {};
+    },
+    before: () => {
+      return () => {};
+    },
+    registerSettings: () => {
+      throw new Error("Settings are not used by this test harness");
+    },
+    handle(contract: { name: string }, registeredHandler: unknown) {
+      if (typeof registeredHandler !== "function") {
+        throw new TypeError(`Handler for ${contract.name} must be a function`);
+      }
+      handlers.set(contract.name, (input, context) => {
+        const args = context === undefined ? [input] : [input, context];
+        return Reflect.apply(registeredHandler, undefined, args);
+      });
+    },
+    registerProvider: () => {},
+    registerUsageSource: () => {},
+    registerWorktreeManager: () => {
+      return () => {};
+    },
+    registerTunnelProvider: () => {
+      return () => {};
+    },
+    notifications: {
+      send: async () => {
+        throw new Error("Notifications are not used by this test harness");
+      },
+    },
+  } satisfies PluginServerContext;
+}
+
 test("session monitor exposes archive RPCs and routes them through the Araya Bridge", async () => {
   const directory = await mkdtemp(join(tmpdir(), "dirm-"));
   const socketPath = join(directory, "frontend", "bridge.sock");
@@ -51,12 +92,8 @@ test("session monitor exposes archive RPCs and routes them through the Araya Bri
       );
     });
   });
-  const handlers = new Map<string, (input: unknown) => unknown>();
-  const server = {
-    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
-      handlers.set(rpc.name, handler);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
 
   try {
     await mkdir(join(directory, "frontend"), { recursive: true });

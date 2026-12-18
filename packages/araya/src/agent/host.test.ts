@@ -26,6 +26,21 @@ import {
   type TempRemovalResult,
 } from '../../test/support/temp-fixture-removal.ts'
 
+type ReporterSendTestSeam = {
+  definition: {
+    phases: {
+      send(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
+    abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+  }
+}
+
+type ReporterAbortTestSeam = {
+  definition: {
+    abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+  }
+}
+
 async function makeAgentFixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-agent-host-test-')))
   const dataDir = path.join(root, 'data')
@@ -64,8 +79,8 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
   const models = await createFauxModels(fixture)
   const reports: { name: string; text: string }[] = []
 
-  const openHost = async () => {
-    return await openArayaAgentHost({
+  const openHost = async () =>
+    {return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
       models: models.runtime,
@@ -75,8 +90,7 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
         reports.push({ name, text })
       },
       context: BACKGROUND_CONTEXT,
-    })
-  }
+    })}
 
   try {
     // main: spawn を呼んで tool 結果を受けたら要約。child: 依頼を受けて答えだけ返す
@@ -103,12 +117,7 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
       assert.match(answerText, /main まとめ/)
       assert.doesNotMatch(answerText, /secret-value/u)
 
-      assert.ok(
-        await waitUntil(() => {
-          return reports.length > 0
-        }, 20_000),
-        'deliverReport が呼ばれなかった',
-      )
+      assert.ok(await waitUntil(() => {return reports.length > 0}, 20_000), 'deliverReport が呼ばれなかった')
       assert.equal(reports[0]?.name, 'worker-1')
       assert.match(reports[0]?.text ?? '', /main まとめ/u)
     } finally {
@@ -162,7 +171,7 @@ test('agent host: abort で送信待ちの task report retention も解除する
   const attemptedEvents: string[] = []
   const releasedEvents: string[] = []
   let reportEventId = ''
-  const reporter = createReporterTask({
+  const reporter: ReporterSendTestSeam = createReporterTask({
     deliveryRetryMs: 100,
     deliverReport: async (_name, _text, eventId, kind) => {
       attemptedEvents.push(eventId)
@@ -174,16 +183,11 @@ test('agent host: abort で送信待ちの task report retention も解除する
     releaseReport: async (eventId) => {
       releasedEvents.push(eventId)
     },
-  }) as unknown as {
-    definition: {
-      phases: { send(task: unknown, runtime: unknown, context: unknown): Promise<void> }
-      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
-    }
-  }
+  })
   const runtime = {
     taskId: 'test-reporter-task',
-    now: () => 1_700_000_000_000,
-    commit: async (update: () => unknown) => update(),
+    now: () => {return 1_700_000_000_000},
+    commit: async (update: () => unknown) => {return update()},
   }
   const task = {
     input: { name: 'worker' },
@@ -204,7 +208,7 @@ test('agent host: abort 通知の永続受付に失敗しても handler の中�
   const attemptedEvents: string[] = []
   const releasedEvents: string[] = []
   const committedStates: Array<{ status: string }> = []
-  const reporter = createReporterTask({
+  const reporter: ReporterAbortTestSeam = createReporterTask({
     deliveryRetryMs: 1,
     deliverReport: async (_name, _text, eventId, kind) => {
       attemptedEvents.push(eventId)
@@ -216,17 +220,13 @@ test('agent host: abort 通知の永続受付に失敗しても handler の中�
     releaseReport: async (eventId) => {
       releasedEvents.push(eventId)
     },
-  }) as unknown as {
-    definition: {
-      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
-    }
-  }
+  })
   const runtime = {
     taskId: 'test-reporter-task',
-    now: () => 1_700_000_000_000,
+    now: () => {return 1_700_000_000_000},
     signal: new AbortController().signal,
-    commit: async (update: () => unknown) => {
-      const next = update() as { status: string }
+    commit: async (update: () => { status: string }) => {
+      const next = update()
       committedStates.push(next)
       return next
     },
@@ -243,7 +243,7 @@ test('agent host: abort 通知の永続受付に失敗しても handler の中�
   assert.equal(attemptedEvents.length, 3)
   assert.equal(new Set(attemptedEvents).size, 1)
   assert.deepEqual(
-    committedStates.map((state) => state.status),
+    committedStates.map((state) => {return state.status}),
     ['terminal'],
   )
   assert.ok(releasedEvents.length > 0)
@@ -254,7 +254,7 @@ test('agent host: abort 通知の受付待ち中に signal が止まったら te
   const releasedEvents: string[] = []
   const committedStates: Array<{ status: string }> = []
   const controller = new AbortController()
-  const reporter = createReporterTask({
+  const reporter: ReporterAbortTestSeam = createReporterTask({
     // 待ち時間より先に signal が止まる（Harness の close）ことを確かめるため、長い待ち時間にする
     deliveryRetryMs: 60_000,
     deliverReport: async (_name, _text, eventId) => {
@@ -264,17 +264,13 @@ test('agent host: abort 通知の受付待ち中に signal が止まったら te
     releaseReport: async (eventId) => {
       releasedEvents.push(eventId)
     },
-  }) as unknown as {
-    definition: {
-      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
-    }
-  }
+  })
   const runtime = {
     taskId: 'test-reporter-task',
-    now: () => 1_700_000_000_000,
+    now: () => {return 1_700_000_000_000},
     signal: controller.signal,
-    commit: async (update: () => unknown) => {
-      const next = update() as { status: string }
+    commit: async (update: () => { status: string }) => {
+      const next = update()
       committedStates.push(next)
       return next
     },
@@ -286,9 +282,7 @@ test('agent host: abort 通知の受付待ち中に signal が止まったら te
 
   const running = reporter.definition.abort(task, runtime, {})
   assert.ok(
-    await waitUntil(() => {
-      return attemptedEvents.length >= 1
-    }, 5_000),
+    await waitUntil(() => {return attemptedEvents.length >= 1}, 5_000),
     'abort 通知の最初の受付が試されなかった',
   )
   controller.abort()
@@ -304,24 +298,20 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
   const attemptedEvents: string[] = []
   const committedStates: Array<{ status: string }> = []
   const logs: Record<string, unknown>[] = []
-  const reporter = createReporterTask({
+  const reporter: ReporterAbortTestSeam = createReporterTask({
     deliveryRetryMs: 0,
     deliverReport: async (_name, _text, eventId) => {
       attemptedEvents.push(eventId)
       throw new Error('persistence rejected: secret-detail')
     },
-    log: (entry) => logs.push(entry),
-  }) as unknown as {
-    definition: {
-      abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
-    }
-  }
+    log: (entry) => {return logs.push(entry)},
+  })
   const runtime = {
     taskId: 'test-reporter-task',
-    now: () => 1_700_000_000_000,
+    now: () => {return 1_700_000_000_000},
     signal: new AbortController().signal,
-    commit: async (update: () => unknown) => {
-      const next = update() as { status: string }
+    commit: async (update: () => { status: string }) => {
+      const next = update()
       committedStates.push(next)
       return next
     },
@@ -335,12 +325,16 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
 
   assert.equal(attemptedEvents.length, ABORT_NOTICE_MAX_ATTEMPTS)
   assert.deepEqual(
-    committedStates.map((state) => state.status),
+    committedStates.map((state) => {return state.status}),
     ['terminal'],
   )
   // 通知を失ったことは log に残すが、通知本文・例外本文は残さない
   assert.deepEqual(logs, [
-    { type: 'task_abort_notice_dropped', eventId: attemptedEvents[0], attempts: ABORT_NOTICE_MAX_ATTEMPTS },
+    {
+      type: 'task_abort_notice_dropped',
+      eventId: attemptedEvents[0],
+      attempts: ABORT_NOTICE_MAX_ATTEMPTS,
+    },
   ])
   assert.doesNotMatch(JSON.stringify(logs), /partial report|main answer|secret-detail/u)
 })
@@ -399,11 +393,10 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
     try {
       assert.equal(await host.submit('child 進捗テスト', 'child-progress-1'), 'main 作業完了')
       assert.ok(
-        await waitUntil(() => {
-          return progress.some((message) => {
-            return message.includes('background task: コマンドを実行中')
-          })
-        }, 5_000),
+        await waitUntil(
+          () => {return progress.some((message) => {return message.includes('background task: コマンドを実行中')})},
+          5_000,
+        ),
         `child の進捗通知が届かなかった: ${progress.join(' | ')} / ${JSON.stringify(host.describe().progress)}`,
       )
 
@@ -414,14 +407,13 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
           : null
       assert.ok(typeof state === 'object' && state !== null && 'children' in state)
       assert.ok(Array.isArray(state.children))
-      const child = state.children.find((candidate) => {
-        return (
-          typeof candidate === 'object' &&
+      const child = state.children.find(
+        (candidate) =>
+          {return typeof candidate === 'object' &&
           candidate !== null &&
           'name' in candidate &&
-          candidate.name === 'progress-worker'
-        )
-      })
+          candidate.name === 'progress-worker'},
+      )
       assert.ok(
         typeof child === 'object' &&
           child !== null &&
@@ -436,20 +428,18 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
       // child の command も fenced code block に全文出す（連結より後も command の一部なので伏せない）。
       // tool 出力と secret は出さない
       assert.ok(
-        progress.some((message) => {
-          return message.includes(
+        progress.some((message) =>
+          {return message.includes(
             'background task: コマンドを実行中\n```bash\nwhile [ ! -f .child-progress-release ]; do sleep 0.02; done; printf [REDACTED]\n```',
-          )
-        }),
+          )},
+        ),
         `child の command 要約が届かなかった: ${progress.join(' | ')}`,
       )
       assert.doesNotMatch(progress.join('\n'), /CHILD-WORK|child-secret/u)
     } finally {
       await fs.writeFile(path.join(fixture.devRoot, '.child-progress-release'), 'release')
       assert.ok(
-        await waitUntil(() => {
-          return reports.length > 0
-        }, 5_000),
+        await waitUntil(() => {return reports.length > 0}, 5_000),
         'child の report が完了しなかった',
       )
       await host.close()
@@ -473,9 +463,7 @@ test('agent host: 選択中モデルの要約出力枠を使う compaction reser
   let host: Awaited<ReturnType<typeof openArayaAgentHost>> | undefined
 
   try {
-    models.script(() => {
-      return answer('設定確認')
-    })
+    models.script(() => {return answer('設定確認')})
     host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -515,9 +503,7 @@ test('agent host: agent.compaction の policy が指定されていれば harnes
   let host: Awaited<ReturnType<typeof openArayaAgentHost>> | undefined
 
   try {
-    models.script(() => {
-      return answer('policy 確認')
-    })
+    models.script(() => {return answer('policy 確認')})
     host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -589,10 +575,7 @@ test('agent host: compaction policy validation は contextWindow 解決不能・
     compactionPolicyFailure('faux/model', 131_072, 16_384, 131_072) ?? '',
     /keepRecentTokens/u,
   )
-  assert.match(
-    compactionPolicyFailure('faux/model', 128_000, 16_384, 200_000) ?? '',
-    /overflow/u,
-  )
+  assert.match(compactionPolicyFailure('faux/model', 128_000, 16_384, 200_000) ?? '', /overflow/u)
   // 正常な組み合わせは undefined
   assert.equal(compactionPolicyFailure('faux/model', 131_072, 16_384, 20_000), undefined)
   assert.equal(compactionPolicyFailure('faux/model', 128_000, 81_920, 20_000), undefined)
@@ -662,11 +645,11 @@ test('agent host: run が model_error で失敗しても後ろに queued の inp
 
       const settled = await Promise.race([
         queuedBehind.then(
-          (text) => `resolved:${text}` as string,
-          () => 'rejected' as string,
+          (text) => {return `resolved:${text}`},
+          () => {return 'rejected'},
         ),
         new Promise<string>((resolve) => {
-          const timer = setTimeout(() => resolve('pending'), 20_000)
+          const timer = setTimeout(() => {return resolve('pending')}, 20_000)
           timer.unref()
         }),
       ])
@@ -697,9 +680,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
   let host: Awaited<ReturnType<typeof openArayaAgentHost>> | undefined
 
   try {
-    models.script(() => {
-      return answer('進捗監視失敗後も通常応答')
-    })
+    models.script(() => {return answer('進捗監視失敗後も通常応答')})
     host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -717,11 +698,7 @@ test('agent host: progress monitor の初期化失敗があっても会話を続
       await host.submit('通常の依頼', 'progress-init-failure-1'),
       '進捗監視失敗後も通常応答',
     )
-    assert.ok(
-      logs.some((entry) => {
-        return entry.type === 'discord_progress_monitor_initialization_failed'
-      }),
-    )
+    assert.ok(logs.some((entry) => {return entry.type === 'discord_progress_monitor_initialization_failed'}))
     assert.doesNotMatch(JSON.stringify(logs), /progress-watch-init-secret/u)
   } finally {
     await host?.close()
@@ -790,52 +767,35 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
     try {
       assert.equal(await host.submit('進捗通知テスト', 'progress-notification-1'), '完了')
       assert.ok(
-        await waitUntil(() => {
-          return progress.some((message) => {
-            return message.text.includes('コマンドを実行中')
-          })
-        }, 3_000),
+        await waitUntil(
+          () => {return progress.some((message) => {return message.text.includes('コマンドを実行中')})},
+          3_000,
+        ),
         'コマンド実行の progress message が届かなかった',
       )
 
       // 同じ種の tool でも call ごとに新しい工程として送る
       assert.deepEqual(
         progress
-          .filter((message) => {
-            return message.text.includes('ファイルを読み取り中')
-          })
-          .map((message) => {
-            return message.text
-          }),
+          .filter((message) => {return message.text.includes('ファイルを読み取り中')})
+          .map((message) => {return message.text}),
         ['ファイルを読み取り中: `progress-a.txt`', 'ファイルを読み取り中: `progress-b.txt`'],
       )
       // bash は command 全文を fenced code block に出す。secret は host の redactor で伏せる
       assert.deepEqual(
         progress
-          .filter((message) => {
-            return message.text.includes('コマンドを実行中')
-          })
-          .map((message) => {
-            return message.text
-          }),
+          .filter((message) => {return message.text.includes('コマンドを実行中')})
+          .map((message) => {return message.text}),
         [
           'コマンドを実行中\n```bash\ngit log 3ef6fb746e396fbba822dcf59e9955544efdaa28 --format=%H -n 1\n```',
           'コマンドを実行中\n```bash\ngrep [REDACTED] progress-a.txt | head\n```',
         ],
       )
       // 進捗通知の log entry は field 仕様を変えない（command 本文・object id を log に残さない）
-      const deliveredLogs = logs.filter((entry) => {
-        return entry['type'] === 'progress_delivered'
-      })
+      const deliveredLogs = logs.filter((entry) => {return entry['type'] === 'progress_delivered'})
       assert.equal(deliveredLogs.length, 4)
       assert.deepEqual(
-        [
-          ...new Set(
-            deliveredLogs.map((entry) => {
-              return Object.keys(entry).sort().join(',')
-            }),
-          ),
-        ],
+        [...new Set(deliveredLogs.map((entry) => {return Object.keys(entry).sort().join(',')}))],
         ['hasDetail,kind,operation,type'],
       )
       assert.doesNotMatch(
@@ -844,44 +804,21 @@ test('agent host: progress 通知に実行中の command 全文と path を載�
       )
       // bash 完了の tool 結果抜粋 notice は出さない（完了 / 失敗 label と ```text fence を持つ message が 0 件）
       assert.deepEqual(
-        progress.filter((message) => {
-          return (
-            message.text.includes('コマンド完了') ||
+        progress.filter(
+          (message) =>
+            {return message.text.includes('コマンド完了') ||
             message.text.includes('コマンドが失敗') ||
-            message.text.includes('```text')
-          )
-        }),
+            message.text.includes('```text')},
+        ),
         [],
       )
       assert.doesNotMatch(
-        progress
-          .map((message) => {
-            return message.text
-          })
-          .join('\n'),
+        progress.map((message) => {return message.text}).join('\n'),
         /secret-output|other-output|private-command|TOOL-RESULT-BODY/u,
       )
-      assert.doesNotMatch(
-        progress
-          .map((message) => {
-            return message.text
-          })
-          .join('\n'),
-        /モデル応答を生成中/u,
-      )
-      assert.equal(
-        new Set(
-          progress.map((message) => {
-            return message.eventId
-          }),
-        ).size,
-        progress.length,
-      )
-      assert.ok(
-        progress.every(({ eventId }) => {
-          return /^araya-progress-[a-f0-9]{32}$/u.test(eventId)
-        }),
-      )
+      assert.doesNotMatch(progress.map((message) => {return message.text}).join('\n'), /モデル応答を生成中/u)
+      assert.equal(new Set(progress.map((message) => {return message.eventId})).size, progress.length)
+      assert.ok(progress.every(({ eventId }) => {return /^araya-progress-[a-f0-9]{32}$/u.test(eventId)}))
     } finally {
       await host.close()
     }
@@ -927,11 +864,10 @@ test('agent host: progress 通知の配送失敗は main の実行を止めず�
     try {
       assert.equal(await host.submit('通知失敗テスト', 'progress-failure-1'), '配送失敗後も完了')
       assert.ok(
-        await waitUntil(() => {
-          return logs.some((entry) => {
-            return entry.type === 'progress_delivery_failed'
-          })
-        }, 5_000),
+        await waitUntil(
+          () => {return logs.some((entry) => {return entry.type === 'progress_delivery_failed'})},
+          5_000,
+        ),
         '進捗通知の失敗記録がない',
       )
       assert.doesNotMatch(JSON.stringify(logs), /delivery-failure-secret/u)
@@ -953,8 +889,8 @@ test('agent host: deliverReport 失敗後は durable state から同じ event ID
     sourceItemIds?: readonly string[]
   }[] = []
 
-  const openHost = async () => {
-    return await openArayaAgentHost({
+  const openHost = async () =>
+    {return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
       models: models.runtime,
@@ -969,8 +905,7 @@ test('agent host: deliverReport 失敗後は durable state から同じ event ID
         }
       },
       context: BACKGROUND_CONTEXT,
-    })
-  }
+    })}
 
   try {
     models.script((view) => {
@@ -995,9 +930,7 @@ test('agent host: deliverReport 失敗後は durable state から同じ event ID
       await host.submit('再送テスト', 'message-1')
 
       assert.ok(
-        await waitUntil(() => {
-          return deliveries.length >= 2
-        }, 20_000),
+        await waitUntil(() => {return deliveries.length >= 2}, 20_000),
         'deliverReport 再送が観測されなかった',
       )
       assert.equal(deliveries[1]?.eventId, deliveries[0]?.eventId)
@@ -1025,14 +958,20 @@ async function openAbortScenario(input: {
   input.models.script((view) => {
     if (view.prompt.includes('CHILD-WORK')) {
       if (view.toolResults.length === 0) {
-        return toolCall('bash', { command: 'while [ ! -f .abort-child-release ]; do sleep 0.02; done' })
+        return toolCall('bash', {
+          command: 'while [ ! -f .abort-child-release ]; do sleep 0.02; done',
+        })
       }
 
       return answer('child 作業完了')
     }
 
     if (view.toolResults.length === 0) {
-      return toolCall('task', { action: 'spawn', name: 'abort-worker', message: 'CHILD-WORK を実施' })
+      return toolCall('task', {
+        action: 'spawn',
+        name: 'abort-worker',
+        message: 'CHILD-WORK を実施',
+      })
     }
 
     return answer('main 作業完了')
@@ -1080,9 +1019,10 @@ test('agent host: 実 Harness の abort handler で、通知の永続受付が�
     try {
       assert.equal(await host.submit('abort 通知の再試行', 'abort-retry-1'), 'main 作業完了')
       assert.ok(
-        await waitUntil(() => {
-          return progress.some((message) => message.includes('コマンドを実行中'))
-        }, 20_000),
+        await waitUntil(
+          () => {return progress.some((message) => {return message.includes('コマンドを実行中')})},
+          20_000,
+        ),
         `child の実行開始が観測されなかった: ${progress.join(' | ')}`,
       )
 
@@ -1090,12 +1030,10 @@ test('agent host: 実 Harness の abort handler で、通知の永続受付が�
       await host.stop()
 
       assert.ok(
-        await waitUntil(() => {
-          return abortAttempts.length >= 3
-        }, 20_000),
+        await waitUntil(() => {return abortAttempts.length >= 3}, 20_000),
         `abort 通知が再試行されなかった（受付試行 ${abortAttempts.length} 回）`,
       )
-      assert.equal(new Set(abortAttempts.map((attempt) => attempt.eventId)).size, 1)
+      assert.equal(new Set(abortAttempts.map((attempt) => {return attempt.eventId})).size, 1)
       assert.match(abortAttempts[0]?.eventId ?? '', /^araya-report-[a-f0-9]{32}$/u)
       assert.match(abortAttempts[2]?.text ?? '', /task\[abort-worker\] が中止されました/u)
     } finally {
@@ -1132,9 +1070,10 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
     try {
       assert.equal(await first.submit('abort 通知の再起動', 'abort-restart-1'), 'main 作業完了')
       assert.ok(
-        await waitUntil(() => {
-          return progress.some((message) => message.includes('コマンドを実行中'))
-        }, 20_000),
+        await waitUntil(
+          () => {return progress.some((message) => {return message.includes('コマンドを実行中')})},
+          20_000,
+        ),
         `child の実行開始が観測されなかった: ${progress.join(' | ')}`,
       )
 
@@ -1142,9 +1081,7 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
       // stop() は abort handler が終わるまで戻らない。handler が通知の受付を待っている間に close したいので待たない
       first.stop().catch(() => {})
       assert.ok(
-        await waitUntil(() => {
-          return firstAttempts.length >= 1
-        }, 20_000),
+        await waitUntil(() => {return firstAttempts.length >= 1}, 20_000),
         'abort 通知の受付が試されなかった',
       )
     } finally {
@@ -1167,9 +1104,7 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
     try {
       // 再起動後に abort handler が再実行され、受け付けられなかった通知が同じ event ID で再送される
       assert.ok(
-        await waitUntil(() => {
-          return secondAttempts.length >= 1
-        }, 20_000),
+        await waitUntil(() => {return secondAttempts.length >= 1}, 20_000),
         '再起動後に abort 通知が再送されなかった（abort handler が fault などで終わった可能性）',
       )
       assert.equal(secondAttempts[0], firstAttempts[0])
@@ -1330,7 +1265,7 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   // teardown 中に起きた失敗は transient として retry 対象になっている (transient でない error は throw される)
   assert.ok(
     failures.every(
-      (failure) => failure.code === undefined || TRANSIENT_REMOVAL_ERROR_CODES.has(failure.code),
+      (failure) => {return failure.code === undefined || TRANSIENT_REMOVAL_ERROR_CODES.has(failure.code)},
     ),
   )
   assert.equal(await fixtureRootExists(fixture.root), false)
@@ -1342,8 +1277,8 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
   let modelCalls = 0
   let firstHistoryJson = ''
 
-  const openHost = async () => {
-    return await openArayaAgentHost({
+  const openHost = async () =>
+    {return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
       models: models.runtime,
@@ -1351,8 +1286,7 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
       redactor: createRedactor(['secret-value']),
       deliverReport: async () => {},
       context: BACKGROUND_CONTEXT,
-    })
-  }
+    })}
 
   try {
     models.script(() => {
@@ -1376,8 +1310,8 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
         await first.submit(
           'Paseo input secret-value',
           requestId,
-          (receipt) => receipts.push(receipt),
-          (projection) => projections.push(projection),
+          (receipt) => {return receipts.push(receipt)},
+          (projection) => {return projections.push(projection)},
         ),
         'Araya answer [REDACTED]',
       )
@@ -1388,14 +1322,14 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
       const history = await readFirstHistory({ cursor: null, limit: 10 })
 
       assert.deepEqual(
-        history.items.map((item) => item.role),
+        history.items.map((item) => {return item.role}),
         ['user', 'assistant'],
       )
       assert.deepEqual(
-        history.items.map((item) => item.text),
+        history.items.map((item) => {return item.text}),
         ['Paseo input [REDACTED]', 'Araya answer [REDACTED]'],
       )
-      assert.ok(history.items.every((item) => item.id !== ''))
+      assert.ok(history.items.every((item) => {return item.id !== ''}))
       assert.equal(JSON.stringify(history).includes('secret-value'), false)
       assert.equal(receipts.length, 1)
       assert.equal(receipts[0]?.requestId, requestId)
@@ -1415,7 +1349,7 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
 
       assert.equal(
         await first.submit('Paseo input secret-value', requestId, (receipt) =>
-          duplicateReceipts.push(receipt),
+          {return duplicateReceipts.push(receipt)},
         ),
         'Araya answer [REDACTED]',
       )
@@ -1426,11 +1360,11 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
       const latestHistory = await readFirstHistory({ cursor: 'latest', limit: 2 })
 
       assert.deepEqual(
-        latestHistory.items.map((item) => item.role),
+        latestHistory.items.map((item) => {return item.role}),
         ['user', 'assistant'],
       )
       assert.deepEqual(
-        latestHistory.items.map((item) => item.text),
+        latestHistory.items.map((item) => {return item.text}),
         ['Later input [REDACTED]', 'Araya answer [REDACTED]'],
       )
       assert.equal(latestHistory.cursor, latestHistory.items[1]?.id)
@@ -1469,7 +1403,7 @@ test('agent host: history にredacted tool callと結果を含める', async () 
           command: `printf 'secret"quoted'; printf 'a%.0s' {1..3984}; printf 'secret-crossing'`,
           timeout: 42,
         })
-        const call = message.content.find((block) => block.type === 'toolCall')
+        const call = message.content.find((block) => {return block.type === 'toolCall'})
         assert.ok(call)
         Object.assign(call, { id: 'call_42' })
         return message
@@ -1490,9 +1424,9 @@ test('agent host: history にredacted tool callと結果を含める', async () 
     try {
       await host.submit('tool 履歴を記録', 'tool-history-redaction-1')
       const textHistory = await host.history?.({ cursor: 'latest', limit: 10 })
-      assert.ok(textHistory?.items.every((item) => item.toolCalls === undefined))
+      assert.ok(textHistory?.items.every((item) => {return item.toolCalls === undefined}))
       const history = await host.history?.({ cursor: null, limit: 20, includeTools: true })
-      const toolItem = history?.items.find((item) => item.toolCalls?.length)
+      const toolItem = history?.items.find((item) => {return item.toolCalls?.length})
       const tool = toolItem?.toolCalls?.[0]
 
       assert.equal(tool?.name, 'bash')
@@ -1531,7 +1465,7 @@ test('agent host: 別turnで同じtool call IDを再利用しても結果を混�
       if (called) return answer('command completed')
       called = true
       const message = toolCall('bash', { command })
-      const call = message.content.find((block) => block.type === 'toolCall')
+      const call = message.content.find((block) => {return block.type === 'toolCall'})
       assert.ok(call)
       Object.assign(call, { id: 'reused-tool-call-id' })
       return message
@@ -1554,7 +1488,7 @@ test('agent host: 別turnで同じtool call IDを再利用しても結果を混�
       await host.submit('second turn', 'reused-tool-call-id-2')
 
       const history = await host.history?.({ cursor: null, limit: 20, includeTools: true })
-      const calls = history?.items.flatMap((item) => item.toolCalls ?? []) ?? []
+      const calls = history?.items.flatMap((item) => {return item.toolCalls ?? []}) ?? []
 
       assert.equal(calls.length, 2)
       assert.equal(calls[0]?.output, 'first-result')
@@ -1589,7 +1523,7 @@ test('agent host: Paseo keeps a long answer intact in projection and history', a
     try {
       const readHistory = host.history
       assert.ok(readHistory)
-      models.script(() => answer(longAnswer))
+      models.script(() => {return answer(longAnswer)})
       assert.equal(
         await host.submit('長い回答', 'paseo-long-answer-1', undefined, (projection) => {
           projections.push(projection)
@@ -1604,8 +1538,8 @@ test('agent host: Paseo keeps a long answer intact in projection and history', a
 
       const history = await readHistory({ cursor: 'latest', limit: 10 })
       const assistantTexts = history.items
-        .filter((item) => item.role === 'assistant')
-        .map((item) => item.text)
+        .filter((item) => {return item.role === 'assistant'})
+        .map((item) => {return item.text})
       assert.deepEqual(assistantTexts, [longAnswer])
     } finally {
       await host.close()
@@ -1620,7 +1554,7 @@ test('agent host: setModel で model を切り替え、次の submit から新�
   const models = await createFauxModels(fixture)
 
   try {
-    models.script(() => answer('initial model response'))
+    models.script(() => {return answer('initial model response')})
 
     // 切り替え先の 2 つ目の provider/model。次の submit がこれ使ったときだけ callCount が増える
     const second = fauxProvider({
@@ -1629,7 +1563,7 @@ test('agent host: setModel で model を切り替え、次の submit から新�
     })
     models.runtime.registerNativeProvider(second.provider)
     await models.runtime.refresh({ allowNetwork: false })
-    second.setResponses(Array.from({ length: 50 }, () => answer('second model response')))
+    second.setResponses(Array.from({ length: 50 }, () => {return answer('second model response')}))
 
     const host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
@@ -1723,9 +1657,7 @@ test('agent host: listModels は選択できる model の一覧を provider/mode
       }
 
       const listed = await listModels()
-      const labels = listed.map((model) => {
-        return `${model.provider}/${model.id}`
-      })
+      const labels = listed.map((model) => {return `${model.provider}/${model.id}`})
 
       // 登録済み両 provider の model が一覧に出る
       assert.ok(labels.includes(`${models.model.provider}/${models.model.id}`))
@@ -1733,9 +1665,7 @@ test('agent host: listModels は選択できる model の一覧を provider/mode
       // 表示が安定するよう label 順にソートされている
       assert.deepEqual(
         labels,
-        [...labels].sort((a, b) => {
-          return a.localeCompare(b)
-        }),
+        [...labels].sort((a, b) => {return a.localeCompare(b)}),
       )
       // 呼び直しても同じ結果（ローカル snapshot を読み、ネットワークには行かない）
       assert.deepEqual(await listModels(), listed)

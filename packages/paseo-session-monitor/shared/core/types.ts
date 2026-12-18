@@ -8,7 +8,7 @@
  */
 import type { SessionState } from "./classify.ts";
 
-export interface SessionSummary {
+export type SessionSummary = {
   readonly conversationId: number;
   readonly role: "main" | "child";
   /** child session の名前 (reporter task の input.name)。main は null。 */
@@ -32,7 +32,7 @@ export type TailEntryKind =
   | "system"
   | "unknown";
 
-export interface TailEntry {
+export type TailEntry = {
   readonly entryId: number;
   readonly conversationId: number;
   readonly timestamp: number | null;
@@ -43,7 +43,7 @@ export interface TailEntry {
   readonly isError: boolean | null;
 }
 
-export interface LoopGoalSummary {
+export type LoopGoalSummary = {
   readonly key: string;
   readonly status: string;
   readonly objective: string;
@@ -55,7 +55,7 @@ export interface LoopGoalSummary {
   readonly lastPatrolAt: string | null;
 }
 
-export interface LoopProposalSummary {
+export type LoopProposalSummary = {
   readonly key: string;
   readonly decision: string;
   readonly reason: string;
@@ -70,7 +70,7 @@ export interface LoopProposalSummary {
   readonly evidenceOccurrenceKeys: string[];
 }
 
-export interface LoopInjectSummary {
+export type LoopInjectSummary = {
   readonly key: string;
   readonly status: string;
   readonly decision: string;
@@ -93,7 +93,7 @@ export interface LoopInjectSummary {
   readonly patrolGoal: LoopGoalSummary | null;
 }
 
-export interface LoopOverview {
+export type LoopOverview = {
   readonly statePath: string;
   readonly available: boolean;
   readonly goalEditingEnabled: boolean;

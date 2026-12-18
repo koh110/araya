@@ -160,7 +160,7 @@ test('decision inbox: open / expired proposal と期限到来 goal review を so
     assert.equal(result.complete, true)
     assert.equal(result.totalUnresolved, 3)
     assert.deepEqual(
-      result.items.map((item) => [item.source, item.status]),
+      result.items.map((item) => {return [item.source, item.status]}),
       [
         ['goal-review', 'pending'],
         ['loop-proposal', 'pending'],
@@ -184,7 +184,7 @@ test('decision inbox: loop proposal に対象 URL・実測状態・選択肢・�
     })
 
     const result = await listInbox(f)
-    const item = result.items.find((entry) => entry.source === 'loop-proposal')
+    const item = result.items.find((entry) => {return entry.source === 'loop-proposal'})
     assert.ok(item)
     assert.equal(item.status, 'pending')
     assert.match(item.context, /https:\/\/github\.com\/koh110\/araya\/pull\/187/u)
@@ -208,23 +208,23 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
     const staleQuestion = {
       ...baseQuestion,
       question: '古い PR conflict の判断',
-      items: baseQuestion.items.map((item) => ({
+      items: baseQuestion.items.map((item) => {return {
         ...item,
         currentState: 'CLOSED・updatedAt 2026-12-13T11:58:00.000Z',
         status: 'stale' as const,
-      })),
+      }}),
       status: 'stale' as const,
       statusReason: '対象 PR が更新されました',
     }
     const activeQuestion = {
       ...baseQuestion,
       question: 'issue #199 の flaky test を再調査しますか？',
-      items: baseQuestion.items.map((item) => ({
+      items: baseQuestion.items.map((item) => {return {
         ...item,
         label: 'Issue #199',
         url: 'https://github.com/koh110/araya/issues/199',
         currentState: 'OPEN・updatedAt 2026-12-13T11:55:00.000Z',
-      })),
+      }}),
       choices: [
         { id: 'a' as const, meaning: 'CI を再実行し flaky test の原因を調べる' },
         { id: 'b' as const, meaning: '今回は追加調査をせず次回の失敗を待つ' },
@@ -238,7 +238,7 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
     const resolvedQuestion = {
       ...baseQuestion,
       question: '別セッションで解決済みの質問',
-      items: baseQuestion.items.map((item) => ({ ...item, status: 'resolved' as const })),
+      items: baseQuestion.items.map((item) => {return { ...item, status: 'resolved' as const }}),
       status: 'resolved' as const,
     }
     await writeLoopState(f.dataDir, {
@@ -254,7 +254,7 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
     })
 
     const result = await listInbox(f)
-    const item = result.items.find((entry) => entry.source === 'loop-proposal')
+    const item = result.items.find((entry) => {return entry.source === 'loop-proposal'})
     assert.ok(item)
     assert.equal(item.status, 'pending')
     assert.match(item.context, /質問 Q1 \[stale\]/u)
@@ -263,7 +263,7 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
     assert.doesNotMatch(item.context, /別セッションで解決済み/u)
     assert.equal(item.choices.length, 2)
     assert.match(item.choices[0]?.id ?? '', /^q2-a$/u)
-    assert.doesNotMatch(item.choices.map((choice) => choice.label).join('\n'), /rebase/u)
+    assert.doesNotMatch(item.choices.map((choice) => {return choice.label}).join('\n'), /rebase/u)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }
@@ -307,7 +307,7 @@ test('decision inbox: agent の pending / timeout request を列挙し answered 
     assert.equal(result.complete, true)
     assert.equal(result.totalUnresolved, 2)
     assert.deepEqual(
-      result.items.map((item) => item.status),
+      result.items.map((item) => {return item.status}),
       ['stale', 'pending'],
     )
     assert.equal(result.items[0]?.source, 'agent-decision')
@@ -350,7 +350,7 @@ test('decision inbox: legacy pending / expired / answered records を残した�
     assert.equal(result.complete, true)
     assert.equal(result.totalUnresolved, 2)
     assert.deepEqual(
-      result.items.map((item) => item.status),
+      result.items.map((item) => {return item.status}),
       ['stale', 'pending'],
     )
     assert.equal(result.items[1]?.owner, 'Hermes agent')
@@ -381,11 +381,11 @@ test('decision inbox: malformed source record produces partial/unknown instead o
     const result = await listInbox(f)
     assert.equal(result.complete, false)
     assert.equal(
-      result.sources.find((source) => source.source === 'agent-decision')?.available,
+      result.sources.find((source) => {return source.source === 'agent-decision'})?.available,
       false,
     )
     assert.match(
-      result.sources.find((source) => source.source === 'agent-decision')?.warnings[0] ?? '',
+      result.sources.find((source) => {return source.source === 'agent-decision'})?.warnings[0] ?? '',
       /読み込めません/u,
     )
   } finally {
@@ -437,9 +437,9 @@ test('decision inbox: pagination includes every goal with tied timestamps exactl
     assert.equal(second.items.length, 1)
     assert.equal(second.nextCursor, null)
 
-    const pagedIds = [...first.items, ...second.items].map((item) => item.id)
+    const pagedIds = [...first.items, ...second.items].map((item) => {return item.id})
     assert.equal(new Set(pagedIds).size, 2)
-    assert.deepEqual(pagedIds, unpaged.items.map((item) => item.id))
+    assert.deepEqual(pagedIds, unpaged.items.map((item) => {return item.id}))
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }
@@ -481,7 +481,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
       legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
     })
     assert.deepEqual(
-      inbox.items.map((item) => item.sourceKey),
+      inbox.items.map((item) => {return item.sourceKey}),
       ['open'],
     )
     assert.equal(inbox.totalUnresolved, 1)
@@ -489,7 +489,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
     const archive = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS })
     assert.equal(archive.totalArchived, 2)
     assert.deepEqual(
-      new Set(archive.items.map((entry) => entry.item.id)),
+      new Set(archive.items.map((entry) => {return entry.item.id})),
       new Set([loopItemId, agentItemId]),
     )
     assert.equal(archive.items[0]?.archivedAt, new Date(NOW_MS).toISOString())
@@ -501,7 +501,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
     )
     const archiveFiles = await fs.readdir(archiveDirectory)
     assert.equal(archiveFiles.length, 2)
-    assert.ok(archiveFiles.every((file) => /^[0-9a-f]{64}\.json$/u.test(file)))
+    assert.ok(archiveFiles.every((file) => {return /^[0-9a-f]{64}\.json$/u.test(file)}))
     assert.equal((await fs.stat(archiveDirectory)).mode & 0o777, 0o700)
     assert.equal((await fs.stat(path.join(archiveDirectory, archiveFiles[0]!))).mode & 0o777, 0o600)
 
@@ -509,7 +509,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
       await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'),
     )
     assert.equal(
-      savedLoopState.proposals.find((item: { key: string }) => item.key === 'expired').status,
+      savedLoopState.proposals.find((item: { key: string }) => {return item.key === 'expired'}).status,
       'open',
     )
     assert.equal(
@@ -539,7 +539,7 @@ test('decision inbox: archive moves only expired items and preserves source reco
     const repeated = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS + 1 })
     assert.equal(repeated.totalArchived, 2)
     assert.equal(
-      repeated.items.find((entry) => entry.item.id === loopItemId)?.archivedAt,
+      repeated.items.find((entry) => {return entry.item.id === loopItemId})?.archivedAt,
       new Date(NOW_MS).toISOString(),
     )
 
@@ -656,7 +656,7 @@ test('decision inbox: concurrent archive operations retain every item and pagina
     })
     assert.equal(second.items.length, 1)
     assert.equal(second.nextCursor, null)
-    assert.equal(new Set([...first.items, ...second.items].map((entry) => entry.item.id)).size, 2)
+    assert.equal(new Set([...first.items, ...second.items].map((entry) => {return entry.item.id})).size, 2)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }

@@ -10,12 +10,16 @@ import { createAppHost } from './host.ts'
 
 function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSession {
   return {
-    submit: async () => '',
+    submit: async () => {
+      return ''
+    },
     reset: async () => {},
     close: async () => {},
-    describe: () => ({ conversationId: null }),
+    describe: () => {
+      return { conversationId: null }
+    },
     ...overrides,
-  } as ArayaAgentSession
+  }
 }
 
 function appHostDependencies(overrides: Record<string, unknown> = {}) {
@@ -30,7 +34,9 @@ function appHostDependencies(overrides: Record<string, unknown> = {}) {
       log: (event: Record<string, unknown>) => {
         logs.push(event)
       },
-      nowMs: () => 0,
+      nowMs: () => {
+        return 0
+      },
       transport: {
         deliverReport: async () => {},
         deliverProgress: async () => {},
@@ -124,7 +130,9 @@ test('session  absent の startLoop は loop host を起動して無効を log �
 
   try {
     const { deps, logs } = appHostDependencies({
-      createSession: async () => null,
+      createSession: async () => {
+        return null
+      },
     })
     const host = createAppHost({ ...deps, dataDir })
 
@@ -175,7 +183,9 @@ test('session が無い shutdown は閉じる対象なしとして closed を返
 
   try {
     const { deps } = appHostDependencies({
-      createSession: async () => null,
+      createSession: async () => {
+        return null
+      },
     })
     const host = createAppHost({ ...deps, dataDir })
 
@@ -246,7 +256,9 @@ test('loop 実行後の shutdown は stop して settled を返す', async () =>
 
   try {
     const { deps } = appHostDependencies({
-      createSession: async () => fakeSession(),
+      createSession: async () => {
+        return fakeSession()
+      },
     })
     const host = createAppHost({
       ...deps,
@@ -272,9 +284,13 @@ test('transportReady が true なら start が loop を自動起動し、shutdow
 
   try {
     const { deps, logs } = appHostDependencies({
-      createSession: async () => fakeSession(),
+      createSession: async () => {
+        return fakeSession()
+      },
       // gateway 確立済みを表す gate。startLoop の明示呼び出しなしで core が発火する
-      transportReady: async () => true,
+      transportReady: async () => {
+        return true
+      },
     })
     const host = createAppHost({ ...deps, dataDir })
 
@@ -306,8 +322,12 @@ test('transportReady が false なら start は loop を起動しない（gatewa
 
   try {
     const { deps, logs } = appHostDependencies({
-      createSession: async () => fakeSession(),
-      transportReady: async () => false,
+      createSession: async () => {
+        return fakeSession()
+      },
+      transportReady: async () => {
+        return false
+      },
     })
     const host = createAppHost({ ...deps, dataDir })
 

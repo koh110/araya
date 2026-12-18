@@ -28,7 +28,7 @@ async function withBridgeStub(
       buffer += chunk.toString("utf8");
       const newline = buffer.indexOf("\n");
       if (newline < 0) return;
-      const request: unknown = JSON.parse(buffer.slice(0, newline)) as unknown;
+      const request: unknown = JSON.parse(buffer.slice(0, newline));
       if (!isRecord(request) || typeof request.id !== "string") {
         socket.destroy(new Error("invalid test request"));
         return;
@@ -53,7 +53,7 @@ async function withBridgeStub(
     await run(socketPath, requests);
   } finally {
     await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
+      server.close((error) => {return (error ? reject(error) : resolve())});
     });
     await rm(directory, { recursive: true, force: true });
   }
@@ -105,7 +105,7 @@ test("Goal deletion Bridge client validates preview and persisted retire/purge r
         references,
       });
       assert.deepEqual(
-        requests.map(({ op, requiredCapability }) => ({ op, requiredCapability })),
+        requests.map(({ op, requiredCapability }) => {return { op, requiredCapability }}),
         [
           { op: "loop.goal.delete.prepare", requiredCapability: "loop.goal.delete.receipt.v1" },
           { op: "loop.goal.delete.retire", requiredCapability: "loop.goal.delete.receipt.v1" },
@@ -125,10 +125,10 @@ test("Goal deletion Bridge client validates preview and persisted retire/purge r
 
 test("Goal deletion Bridge client rejects a legacy success without the persisted receipt", async () => {
   await withBridgeStub(
-    () => ({ text: "ok" }),
+    () => {return { text: "ok" }},
     async (socketPath) => {
       await assert.rejects(
-        () => retireLoopGoalThroughBridge(socketPath, expectation),
+        () => {return retireLoopGoalThroughBridge(socketPath, expectation)},
         /退役確認に対応していません/u,
       );
     },
@@ -137,15 +137,15 @@ test("Goal deletion Bridge client rejects a legacy success without the persisted
 
 test("Goal deletion Bridge client rejects a purge receipt for another identity", async () => {
   await withBridgeStub(
-    () => ({
+    () => {return {
       goalPurgedPersisted: true,
       key: goal.key,
       identity: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       purge: { references },
-    }),
+    }},
     async (socketPath) => {
       await assert.rejects(
-        () => purgeLoopGoalThroughBridge(socketPath, expectation),
+        () => {return purgeLoopGoalThroughBridge(socketPath, expectation)},
         /削除確認に対応していません/u,
       );
     },

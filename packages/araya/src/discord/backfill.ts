@@ -59,9 +59,7 @@ export function discordMessageTimestampMs(messageId: string): number | null {
 }
 
 // 受信できていなかった期間の長さを測るための、history の中で最新の id 時刻。id 単調増加なので比較だけで決まる
-function latestDiscordHistoryTimestampMs(
-  history: readonly DiscordHistoryMessage[],
-): number | null {
+function latestDiscordHistoryTimestampMs(history: readonly DiscordHistoryMessage[]): number | null {
   let newest: number | null = null
 
   for (const message of history) {
@@ -77,19 +75,17 @@ function latestDiscordHistoryTimestampMs(
 
 // cursor より新しい message だけを対象に、live と同じ admission gate を通して古い順に並べ直す。
 // cursor が無い instance は live で何も拾えていないので history を処理しない（seed 側で埋める）
-export function selectBackfillMessages(
-  input: {
-    history: readonly DiscordHistoryMessage[]
-    cursor: string | null
-    config: DiscordConfig
-    botUserId: string
-    nowMs: () => number
-    maxAgeMs?: number
-    limit?: number
-    // restart 前に受理して turn が終わっていない ids。含まれる id は age 上限を無視して取り直す
-    unfinishedMessageIds?: ReadonlySet<string>
-  },
-): BackfillSelection {
+export function selectBackfillMessages(input: {
+  history: readonly DiscordHistoryMessage[]
+  cursor: string | null
+  config: DiscordConfig
+  botUserId: string
+  nowMs: () => number
+  maxAgeMs?: number
+  limit?: number
+  // restart 前に受理して turn が終わっていない ids。含まれる id は age 上限を無視して取り直す
+  unfinishedMessageIds?: ReadonlySet<string>
+}): BackfillSelection {
   const maxAgeMs = input.maxAgeMs ?? BACKFILL_MAX_AGE_MS
   const limit = input.limit ?? BACKFILL_MAX_MESSAGES
   const unfinishedMessageIds = input.unfinishedMessageIds ?? new Set<string>()
@@ -104,7 +100,10 @@ export function selectBackfillMessages(
   for (const message of input.history) {
     // cursor gate 以前に書かれた state file など、cursor の invariant が壊れた state 上の unfinished もここで
     // 取り直す（上の selectBackfillMessages の unfinished gate）
-    if (!isDiscordMessageIdNewer(message.messageId, input.cursor) && !unfinishedMessageIds.has(message.messageId)) {
+    if (
+      !isDiscordMessageIdNewer(message.messageId, input.cursor) &&
+      !unfinishedMessageIds.has(message.messageId)
+    ) {
       continue
     }
 
@@ -145,9 +144,7 @@ export function selectBackfillMessages(
   }
 
   // fetch は新しい順。会話は古い順に続けるので並べ替え、上限を超えるときは新しい側を残す
-  candidates.sort((a, b) => {
-    return isDiscordMessageIdNewer(a.messageId, b.messageId) ? 1 : -1
-  })
+  candidates.sort((a, b) => {return (isDiscordMessageIdNewer(a.messageId, b.messageId) ? 1 : -1)})
 
   if (candidates.length > limit) {
     const overflow = candidates.length - limit
@@ -276,7 +273,12 @@ export async function runDiscordRestartBackfill(
   deps: DiscordBackfillDependencies,
 ): Promise<DiscordBackfillOutcome> {
   const nowMs = deps.nowMs
-  const noop: DiscordBackfillOutcome = { handled: [], skipped: [], seeded: false, historyFetched: false }
+  const noop: DiscordBackfillOutcome = {
+    handled: [],
+    skipped: [],
+    seeded: false,
+    historyFetched: false,
+  }
 
   if (deps.gateway.fetchRecentMessages === undefined) {
     deps.log({ type: 'discord_backfill_skipped', reason: 'history_api_unavailable' })
@@ -400,12 +402,20 @@ export async function runDiscordRestartBackfill(
     for (const messageId of deps.unfinishedMessageIds) {
       // live で受理して実行中の id は history の fetch より後に届いただけなので「fetch 結果に無い」だけで
       // 対象から出せない（案 1 では受理の事実を liveMessageIds に書かないので、isHandled にも入っていない）
-      if (fetchedMessageIds.has(messageId) || deps.liveProcessingMessageIds.has(messageId) || deps.isHandled(messageId)) {
+      if (
+        fetchedMessageIds.has(messageId) ||
+        deps.liveProcessingMessageIds.has(messageId) ||
+        deps.isHandled(messageId)
+      ) {
         continue
       }
 
       deps.unfinishedMessageIds.delete(messageId)
-      deps.log({ type: 'discord_backfill_unfinished_unreachable', messageId, historyCount: history.length })
+      deps.log({
+        type: 'discord_backfill_unfinished_unreachable',
+        messageId,
+        historyCount: history.length,
+      })
     }
   }
 
@@ -414,7 +424,11 @@ export async function runDiscordRestartBackfill(
 
     // 会話にならない id（bot 自身・許可外 user・空本文）は live の discard と同じ扱い。unfinished に
     // 残したままにすると cursor がその id で止まり続けて、後ろの message も取り直せなくなる
-    if (skip.reason === 'self_message' || skip.reason === 'not_allowed' || skip.reason === 'empty') {
+    if (
+      skip.reason === 'self_message' ||
+      skip.reason === 'not_allowed' ||
+      skip.reason === 'empty'
+    ) {
       deps.unfinishedMessageIds.delete(skip.messageId)
     }
   }
@@ -426,7 +440,9 @@ export async function runDiscordRestartBackfill(
     if (deps.isHandled(message.messageId)) {
       // live gate で飛ばすのは「処理中」か「処理を終えた」id だけ。受理した事実は gate ではないので、
       // unfinished の id はここで飛ばされない（live が処理中の id は live 側が終わるまで待つ）
-      const reason = deps.liveProcessingMessageIds.has(message.messageId) ? 'live_processing' : 'already_handled'
+      const reason = deps.liveProcessingMessageIds.has(message.messageId)
+        ? 'live_processing'
+        : 'already_handled'
 
       deps.log({ type: 'discord_backfill_ignored', messageId: message.messageId, reason })
 
@@ -497,7 +513,10 @@ export async function runDiscordRestartBackfill(
     // 二度と取り直せなくなる（2026-11-24 の incident の形）
     const advanced = noteDiscordSeenMessageId(current, message.messageId)
 
-    if (advanced !== current && canAdvanceCursorPast(deps.unfinishedMessageIds, message.messageId)) {
+    if (
+      advanced !== current &&
+      canAdvanceCursorPast(deps.unfinishedMessageIds, message.messageId)
+    ) {
       current = advanced
     }
 

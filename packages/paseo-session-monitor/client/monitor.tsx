@@ -7,7 +7,9 @@ function ArayaSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps)
     <SidebarRow
       icon="Bot"
       active={currentScreen?.screenId === "monitor"}
-      onPress={() => openScreen({ screenId: "monitor" })}
+      onPress={() => {
+        return openScreen({ screenId: "monitor" });
+      }}
     />
   );
 }

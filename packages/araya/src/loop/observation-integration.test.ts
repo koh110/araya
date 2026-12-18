@@ -48,10 +48,17 @@ function ghResult(stdout: string, exitCode: number | null = 0): BoundedProcessRe
   }
 }
 
-function fakeRunCommand(result: BoundedProcessResult | ((command: string, args: readonly string[]) => BoundedProcessResult)) {
-  return async (_command: string, _args: readonly string[], _options: BoundedCommandOptions): Promise<BoundedProcessResult> => {
-    return typeof result === 'function' ? result(_command, _args) : result
-  }
+function fakeRunCommand(
+  result:
+    | BoundedProcessResult
+    | ((command: string, args: readonly string[]) => BoundedProcessResult),
+) {
+  return async (
+    _command: string,
+    _args: readonly string[],
+    _options: BoundedCommandOptions,
+  ): Promise<BoundedProcessResult> =>
+    {return typeof result === 'function' ? result(_command, _args) : result}
 }
 
 async function makeTmpDir(prefix: string): Promise<string> {
@@ -106,7 +113,7 @@ async function makeLoopFixture(input: {
       return { text: 'DECISION: noop\nREASON: 観測から次作業は無し', conversationId: 12 }
     },
     log: () => {},
-    nowMs: () => currentMs,
+    nowMs: () => {return currentMs},
     env: input.env,
     plugins: input.plugins,
     runCommand: input.runCommand,
@@ -126,7 +133,7 @@ test('loop 統合: board 集計が prompt の観測 section に出る。fingerpr
   const fixture = await makeLoopFixture({
     scope: ['ghproject:koh110/1'],
     plugins: [ghProjectDiscoveryPlugin()],
-    runCommand: fakeRunCommand(() => ghResult(boardJson)),
+    runCommand: fakeRunCommand(() => {return ghResult(boardJson)}),
   })
 
   const first = await fixture.loop.tickOnce()

@@ -38,9 +38,6 @@ export type ProcessLockReclaim = {
   lockAgeMs: number
 }
 
-// 互換のために残す alias（transport 非依存の型へ改名。discord の file 名は従来と同一）
-type DiscordLockOwner = ProcessLockOwner
-
 export function processLockFilePath(dataDir: string, name: string): string {
   return path.join(dataDir, `.${name}-bot.lock`)
 }
@@ -108,20 +105,24 @@ export async function removeProcessLockOwner(dataDir: string, name: string): Pro
 }
 
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 async function readProcessLockOwner(dataDir: string, name: string): Promise<ProcessLockOwner | null> {
   let parsed: unknown
 
   try {
-    parsed = JSON.parse(await fs.promises.readFile(processLockOwnerFilePath(dataDir, name), 'utf8')) as unknown
+    parsed = JSON.parse(await fs.promises.readFile(processLockOwnerFilePath(dataDir, name), 'utf8'))
   } catch {
     return null
   }
 
-  if (typeof parsed !== 'object' || parsed === null) {
+  if (!isRecord(parsed)) {
     return null
   }
 
-  const record = parsed as Partial<DiscordLockOwner>
+  const record = parsed
 
   if (typeof record.pid !== 'number' || !Number.isInteger(record.pid) || record.pid <= 0) {
     return null
@@ -140,7 +141,9 @@ function processLockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus
     process.kill(owner.pid, 0)
   } catch (error) {
     const code =
-      error instanceof Error && 'code' in error ? (error as NodeJS.ErrnoException).code : undefined
+      error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : undefined
 
     // EPERM は「実在するが自分以外の user の process」。存在自体は確か
     return code === 'EPERM' ? 'alive' : 'dead'
