@@ -157,6 +157,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - 期限内の open 提案が応答できなくなっていても（有効な質問が無い）、再確認の判断文脈にも有効な質問が無く全質問が resolved でもなければ（質問がすべて stale、stale と resolved の混在、質問なし）、その提案を更新先にする。人間が応答できない提案を再確認のたびに別 record にして積み上げないため。同じ key に複数あるときは `createdAt` が最新の提案を更新する。有効な質問を持つ再確認は、応答できない提案を書き換えず新しい提案（新しい `createdAt` / `expiresAt`）として作る。期限切れの提案は更新せず、未回答の記録として残す。resolved の提案は reopen しない。
 - `evidenceOccurrenceKeys` は根拠になった occurrence key そのもの（`loop:<ISO UTC>`）。JSON のまま occurrenceKey が **public evidence ID** で、`araya loop runs` の記録と突き合わせられる。
 - `expiresAt`（`createdAt + proposalTtlHours`）を過ぎても status は `open` のまま。期限超過は `expiresAt <= now` から導出し、再通知・承認・一覧では期限切れとして扱う。旧 state の `expired` は read 時に `open` へ正規化する。
+- 参照先の読取失敗・確認済み変更・回答期限を独立して扱う設計、legacy record migration、回答後の実行gateは [Loop提案の参照先確認と回答期限](loop-proposal-reference-verification.md) を参照する。
 - open な proposal が `MAX_OPEN_PROPOSALS`（10）以上のとき、新しい提案は作らない（`loop_proposal_limit` に log する）。
 - **再提醒**: open に対して基準時刻 `lastReminderAt ?? createdAt`・間隔 `tickMinutes * 2 ** reminders` の backoff で `maxProposalReminders` 回まで、1 tick に 1 件だけ送る（1 件目はその次の occurrence）。`maxProposalReminders=0` で送らない。期限切れで止まる。**同じ proposal に pending inject が入っている間は送らない**（main 会話へ渡す列に入っている案件を人間に重ねて押さないため。inject が `failed` で pending が無くなれば提醒は戻る）。
 - 人間の応答は `araya loop proposal resolve --key <key>`（期限内の open を `resolved` にする）。永続 status は `open` / `resolved`。
