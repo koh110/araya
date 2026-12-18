@@ -48,14 +48,3 @@ commits = ["f545aa5de4d7df3ce88d491e111192398427e6be"]
 paths = ['''^packages/paseo-session-monitor/tests/redact\.test\.ts$''']
 regexTarget = "line"
 regexes = ['''^\s*const\s+jwt\s*=''']
-
-[[rules]]
-id = "discord-client-id"
-
-[[rules.allowlists]]
-description = "既存のDiscordテスト用ID fixture（特定コミット・ファイル・変数宣言のみ）"
-condition = "AND"
-commits = ["c7be0082872dfe57706be2b5464f9d1a90bc1c48"]
-paths = ['''^packages/araya/test/discord\.test\.ts$''']
-regexTarget = "line"
-regexes = ['''^\s*const\s+(?:opportunityId|submittedId)\s*=''']
