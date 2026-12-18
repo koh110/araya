@@ -8,7 +8,8 @@ import { createHash, randomUUID } from 'node:crypto'
 export const LOOP_STATE_VERSION = 10
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
-export const LOOP_GOAL_IDENTITY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+export const LOOP_GOAL_IDENTITY_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 export const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
 // 具体 repo のみ（`github:<owner>/*` wildcard は here には載せない）。wildcard は plugin が実 repo に
 // 展開し、展開後の repo が snapshot・evidence の比較対象になる（github plugin 側）
@@ -307,10 +308,11 @@ export function isLoopProposalPending(proposal: LoopProposal, nowMs: number) {
   return (
     proposal.status === 'open' &&
     !isLoopProposalExpired(proposal, nowMs) &&
-    proposal.context.questions.some((question) => question.status === 'active')
+    proposal.context.questions.some((question) => {
+      return question.status === 'active'
+    })
   )
 }
-
 
 export type LoopSettings = {
   enabled: boolean
@@ -545,7 +547,6 @@ export type LoopState = {
   injectRequests: LoopInjectRequest[]
 }
 
-
 export type LoopGoalInput = {
   key: string
   objective: string
@@ -560,11 +561,7 @@ export function parseReviewAt(
   nowMs: number,
   defaultDays: number,
 ) {
-  if (
-    value !== undefined &&
-    value !== null &&
-    new TextEncoder().encode(value).byteLength > 64
-  ) {
+  if (value !== undefined && value !== null && new TextEncoder().encode(value).byteLength > 64) {
     throw loopError(
       'loop_goal_invalid',
       'reviewAt は前後の空白を含めて UTF-8 の64 byte以内にしてください',
@@ -617,6 +614,12 @@ function isValidReviewAt(value: string) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isValueFrom<T>(values: readonly T[], value: unknown): value is T {
+  return values.some((candidate) => {
+    return candidate === value
+  })
 }
 
 // snapshot には生成側が書く field だけ許可する（未知の field 経由で external text が state file から
@@ -931,7 +934,13 @@ function scopeEntriesOfGoal(goal: LoopGoal) {
 
 // fingerprint 計算対象の target（表示・呼び出し向け。scope 間の同一 target は一度だけ返す）
 export function scopeTargetsOfGoal(goal: LoopGoal) {
-  return [...new Set(scopeEntriesOfGoal(goal).map(({ target }) => target))].sort()
+  return [
+    ...new Set(
+      scopeEntriesOfGoal(goal).map(({ target }) => {
+        return target
+      }),
+    ),
+  ].sort()
 }
 
 // plugin が target 単位で決める fingerprint（github class は observe.ts の値。title は noise になるので入れない）。
@@ -963,14 +972,15 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
     return pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))
   })
   const partsText = legacyGitHubParts
-    ? parts.map(({ target, fingerprint }) => `${target}:${fingerprint ?? 'unknown'}`).join(';')
+    ? parts
+        .map(({ target, fingerprint }) => {
+          return `${target}:${fingerprint ?? 'unknown'}`
+        })
+        .join(';')
     : JSON.stringify(
-        parts.map(({ pluginId, target, fingerprint, observed }) => [
-          pluginId,
-          target,
-          fingerprint,
-          observed,
-        ]),
+        parts.map(({ pluginId, target, fingerprint, observed }) => {
+          return [pluginId, target, fingerprint, observed]
+        }),
       )
   const goalText = createHash('sha256')
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
@@ -1123,7 +1133,7 @@ function isBoundedInt(value: unknown, min: number, max: number) {
 }
 
 // 現行 settings の共通項目
-function isSettingsShapeBase(value: unknown) {
+function isSettingsShapeBase(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) {
     return false
   }
@@ -1146,7 +1156,7 @@ function isSettingsShapeBase(value: unknown) {
     Array.isArray(value.notifyDecisions) &&
     value.notifyDecisions.length <= LOOP_DECISIONS.length &&
     value.notifyDecisions.every((entry) => {
-      return LOOP_DECISIONS.includes(entry as LoopDecision)
+      return isValueFrom(LOOP_DECISIONS, entry)
     }) &&
     typeof value.precheckObservation === 'boolean' &&
     isBoundedInt(value.watchdogHours, WATCHDOG_HOURS_MIN, WATCHDOG_HOURS_MAX) &&
@@ -1178,7 +1188,7 @@ export function isSettingsShape(value: unknown): value is LoopSettings {
     return false
   }
 
-  const candidate = value as Record<string, unknown>
+  const candidate = value
 
   return (
     typeof candidate.autoDispatch === 'boolean' &&
@@ -1202,7 +1212,10 @@ function isInjectShapeBase(value: unknown) {
   const patrolGoalKey = value.patrolGoalKey
   if (
     !(evidenceKey === null || isOccurrenceKey(evidenceKey)) ||
-    !(patrolGoalKey === null || (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)))
+    !(
+      patrolGoalKey === null ||
+      (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey))
+    )
   ) {
     return false
   }
@@ -1212,10 +1225,10 @@ function isInjectShapeBase(value: unknown) {
     value.key !== '' &&
     typeof value.proposalKey === 'string' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
-    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
-    LOOP_INJECT_AUTHORIZERS.includes(value.authorizedBy as LoopInjectAuthorizer) &&
+    isValueFrom(LOOP_DECISIONS, value.decision) &&
+    isValueFrom(LOOP_INJECT_AUTHORIZERS, value.authorizedBy) &&
     typeof value.authorizedAt === 'string' &&
-    LOOP_INJECT_STATUSES.includes(value.status as LoopInjectStatus) &&
+    isValueFrom(LOOP_INJECT_STATUSES, value.status) &&
     typeof value.requestId === 'string' &&
     value.requestId !== '' &&
     typeof value.createdAt === 'string' &&
@@ -1238,7 +1251,10 @@ function isInjectShape(value: unknown): value is LoopInjectRequest {
 
   if (
     patrolGoalKey !== undefined &&
-    !(patrolGoalKey === null || (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)))
+    !(
+      patrolGoalKey === null ||
+      (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey))
+    )
   ) {
     return false
   }
@@ -1256,7 +1272,7 @@ function isInjectShape(value: unknown): value is LoopInjectRequest {
   return isInjectShapeBase(value)
 }
 
-function isRunShapeBase(value: unknown): value is LoopRun {
+function isRunShapeBase(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) {
     return false
   }
@@ -1266,7 +1282,7 @@ function isRunShapeBase(value: unknown): value is LoopRun {
     value.occurrenceKey !== '' &&
     typeof value.plannedAt === 'string' &&
     typeof value.decidedAt === 'string' &&
-    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
+    isValueFrom(LOOP_DECISIONS, value.decision) &&
     typeof value.reason === 'string' &&
     typeof value.summary === 'string' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
@@ -1286,7 +1302,7 @@ function isRunShape(value: unknown): value is LoopRun {
 
   return (
     (value.source === 'model' || value.source === 'precheck') &&
-    isConversationReads((value as Record<string, unknown>).conversationReads)
+    isConversationReads(value.conversationReads)
   )
 }
 
@@ -1295,15 +1311,16 @@ function isConversationReads(value: unknown): value is LoopConversationReads {
     return false
   }
 
-  const reads = value as Record<string, unknown>
-
   return (
-    Number.isInteger(reads.calls) &&
-    (reads.calls as number) >= 0 &&
-    Number.isInteger(reads.entries) &&
-    (reads.entries as number) >= 0 &&
-    Number.isInteger(reads.chars) &&
-    (reads.chars as number) >= 0
+    typeof value.calls === 'number' &&
+    Number.isInteger(value.calls) &&
+    value.calls >= 0 &&
+    typeof value.entries === 'number' &&
+    Number.isInteger(value.entries) &&
+    value.entries >= 0 &&
+    typeof value.chars === 'number' &&
+    Number.isInteger(value.chars) &&
+    value.chars >= 0
   )
 }
 
@@ -1334,7 +1351,7 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
       ]) ||
       !Array.isArray(question.items) ||
       !Object.prototype.hasOwnProperty.call(question, 'recommendation') ||
-      !['active', 'stale', 'resolved'].includes(question.status as string) ||
+      !isValueFrom(['active', 'stale', 'resolved'], question.status) ||
       (question.statusReason !== null && !isBoundedText(question.statusReason, 300))
     ) {
       return false
@@ -1386,7 +1403,7 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
         isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
         (item.baselineKey === null || isBoundedText(item.baselineKey, 200)) &&
         (item.checkedAt === null || isCanonicalIsoUtc(item.checkedAt)) &&
-        ['active', 'stale', 'resolved'].includes(item.status as string)
+        isValueFrom(['active', 'stale', 'resolved'], item.status)
       )
     })
   })
@@ -1396,7 +1413,7 @@ function isProposalFields(value: Record<string, unknown>) {
   return (
     typeof value.key === 'string' &&
     value.key !== '' &&
-    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
+    isValueFrom(LOOP_DECISIONS, value.decision) &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
     typeof value.reason === 'string' &&
     typeof value.createdAt === 'string' &&
@@ -1406,7 +1423,7 @@ function isProposalFields(value: Record<string, unknown>) {
     Number.isInteger(value.reminders) &&
     value.reminders >= 0 &&
     typeof value.expiresAt === 'string' &&
-    LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) &&
+    isValueFrom(LOOP_PROPOSAL_STATUSES, value.status) &&
     isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64)
   )
 }
@@ -1589,7 +1606,7 @@ export function isLoopStateShape(value: unknown): value is LoopState {
     return false
   }
 
-  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+  if (!isRecord(value.loop) || !isObservationsShape(value.loop.observations)) {
     return false
   }
 
@@ -1673,9 +1690,7 @@ export function parseDecision(text: string): DecisionParse {
     }
   }
 
-  const decision = (LOOP_DECISIONS as readonly string[]).includes(token)
-    ? (token as LoopDecision)
-    : undefined
+  const decision = isValueFrom(LOOP_DECISIONS, token) ? token : undefined
 
   if (decision === undefined) {
     return {

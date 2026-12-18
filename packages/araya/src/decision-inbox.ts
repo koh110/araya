@@ -554,22 +554,23 @@ function loopDecisionItems(
   for (const proposal of proposals) {
     const isArchived = proposal.status === 'archived'
     if (proposal.status !== 'open' && !isArchived) continue
-    const context = isArchived || isLoopProposalExpired(proposal, nowMs)
-      ? {
-          ...proposal.context,
-          questions: proposal.context.questions.map((question) => {
-            if (question.status !== 'active') return question
-            return {
-              ...question,
-              items: question.items.map((item) => {
-                return item.status === 'active' ? { ...item, status: 'stale' as const } : item
-              }),
-              status: 'stale' as const,
-              statusReason: question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
-            }
-          }),
-        }
-      : proposal.context
+    const context =
+      isArchived || isLoopProposalExpired(proposal, nowMs)
+        ? {
+            ...proposal.context,
+            questions: proposal.context.questions.map((question) => {
+              if (question.status !== 'active') return question
+              return {
+                ...question,
+                items: question.items.map((item) => {
+                  return item.status === 'active' ? { ...item, status: 'stale' as const } : item
+                }),
+                status: 'stale' as const,
+                statusReason: question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
+              }
+            }),
+          }
+        : proposal.context
     const activeQuestions =
       proposal.status === 'open'
         ? context.questions.flatMap((question, index) => {
@@ -800,7 +801,11 @@ export async function archiveDecisionInboxItem(
   if (expectedSource === null) {
     throw new Error('期限切れの判断待ちだけをアーカイブできます。')
   }
-  if ((await readPaseoDecisionInboxArchive(dataDir)).some((entry) => entry.item.id === itemId)) {
+  if (
+    (await readPaseoDecisionInboxArchive(dataDir)).some((entry) => {
+      return entry.item.id === itemId
+    })
+  ) {
     return
   }
 
@@ -828,10 +833,9 @@ export async function archiveDecisionInboxItem(
       }
       if (item.source === 'loop-proposal') {
         await updateLoopState(dataDir, (state) => {
-          const proposal = state.proposals.find(
-            (candidate) =>
-              candidate.key === item.sourceKey && candidate.createdAt === item.createdAt,
-          )
+          const proposal = state.proposals.find((candidate) => {
+            return candidate.key === item.sourceKey && candidate.createdAt === item.createdAt
+          })
           if (proposal === undefined) {
             throw new Error('判断元のproposalが更新済み、または存在しません。')
           }
