@@ -10,7 +10,7 @@ Loop提案の回答期限、判断質問の有効性、参照先の確認状況�
 
 - 入力: 永続proposal、質問ごとの参照URLと最後に確認できた状態、proposal期限、明示的な人間の回答。
 - 出力: 参照先ごとの確認結果と理由コード、質問の有効性、期限から導出したinbox表示、必要に応じて人間承認を記録したinject request。
-- `decision.inbox` read modelは `verificationStatus`、`lastAttemptAt`、`lastVerifiedAt`、安全な `failureCode` を返す。UIはこれらを描画するだけで、参照確認や状態遷移を行わない。
+- `decision.inbox` read modelは `verificationStatus`、`lastAttemptAt`、`lastVerifiedAt`、安全な `failureCode` と、回答後の `executionStatus` を返す。UIはこれらを描画するだけで、参照確認や状態遷移を行わない。
 - `--ack-unverified` は人間が参照先未確認を承知でdispatchする操作に限る。legacy staleを回答可能に戻す操作は `araya loop proposal review --key <key> --continue-unverified` と対応するDiscord操作とし、回答・inject作成とは分ける。
 - 参照確認は既存Loop tick内のbounded処理と、dispatch実行境界の1回の再確認で行う。新しい常駐worker、外部queue、依存packageを追加しない。proposal単位の既存排他・重複排除を維持する。
 - 最初の実装対象は既存 `proposal-context` が対応している参照種別に限る。新しいproviderや公開Workerのwrite API追加はこの設計の範囲外。
@@ -75,6 +75,7 @@ question:
   manuallyReviewedAt: ISO timestamp | null
 
 injectRequest:
+  status: pending | awaiting_verification | blocked | injected | failed
   verificationAcknowledgedAt: ISO timestamp | null
 ```
 
@@ -92,12 +93,13 @@ Decision inboxの `status` は引き続き `pending | stale` とし、期限超�
 
 1. 参照先の初回確認に成功した場合、`baselineKey` と `lastVerifiedAt` を保存し、質問を `active` / `verified` にする。
 2. 初回確認が失敗した場合、質問を期限前の未解決・回答待ちとして保持し、参照先を `unavailable` または `unsupported` として表示する。利用者には未確認の注意を明示し、未確認状態での回答には明示的な確認を求める。
-3. 初回確認に失敗したまま回答が承認された場合も、人の回答を失わない。`autoDispatch` は未確認状態では進めない。人が参照先未確認を認識して明示承認した場合は、その承認時刻をinject requestに記録する。
+3. 初回確認に失敗したまま回答が承認された場合も、人の回答を失わない。人間のdispatchは回答を耐久保存したrequestとして記録し、参照確認に失敗していれば `awaiting_verification` にする。`autoDispatch` は未確認状態ではrequestを作らない。
 
 ### 既存提案の再確認
 
 - 読み取り失敗時は質問の有効性、`baselineKey`、`expiresAt` を変えず、確認状況と試行時刻だけを更新する。
-- 再確認に成功し、判断に関係する状態が基準値と同じなら `active` / `verified` のままにする。
+- 既存のactive questionを再確認し、判断に関係する状態が基準値と同じなら `active` / `verified` のままにする。確定済み `stale` は同じ値を再取得しても自動復活させず、`review_required` も明示的な人間reviewを保つ。実行可能な保留requestだけを `pending` に戻し、既存のidempotency keyで一度だけ実行する。
+- baselineがない場合、正常な現在状態を読めても過去状態との同一性は証明できない。人間の `--ack-unverified` が記録されたrequestに限り、この成功した現在状態を新baselineとして保存して続行できる。acknowledgementが無ければ `awaiting_verification` を保ち、reviewを求める。
 - 再確認に成功し、判断に関係する状態の変化または解決を確認した場合だけ `stale` / `resolved` に遷移する。画面とCLIには確定できた理由を示す。
 - 一度 `stale` と確定した質問を、後の取得成功だけで自動的に `active` へ戻さない。再提案または利用者の明示的な再確認を使う。
 - 参照先が複数ある質問では、成功した参照の確定的な変更は保持し、別参照の取得失敗は別々に表示する。一部取得失敗を「変更なし」とみなさない。
@@ -106,16 +108,18 @@ Decision inboxの `status` は引き続き `pending | stale` とし、期限超�
 
 ## 回答と実行の境界
 
-- `pending` は、回答期間内で、確定的に無効化されていない人間の判断義務を表す。確認状況が `unavailable` であることだけでは回答期間を閉じない。
-- 参照先未確認のまま判断する場合は、`araya loop dispatch --key <key> --ack-unverified` または対応するDiscord `/loop dispatch` の明示optionで、人が未確認状態を認識したことを記録する。acknowledgementはinject requestに結び付け、`autoDispatch` は人の確認を代替しない。
-- 人の回答はdurableに保持する。回答後の実行直前に参照先を再確認し、正常取得できれば基準値と照合する。判断に関係する変更が確認された場合は、acknowledgementの有無にかかわらず実行せず、新しい判断を求める。取得できない場合は、対象requestに明示的な人のacknowledgementがあればその人の承認の範囲で続行できるが、acknowledgementが無い場合はrequestを保留する。自動承認requestは取得失敗時に必ず保留する。
-- 実行保留は回答を削除・取り消し・再質問することを意味しない。再試行で同じ副作用を二重実行しないよう、既存request IDによる重複排除を維持する。
+- `pending` は実行可能request、`awaiting_verification` は人の回答を保持したまま外部確認を待つrequest、`blocked` は判断根拠の変更が確認され実行できないrequestを表す。`pending` と `awaiting_verification` は未完了requestとして重複dispatch・提醒抑制に数える。`awaiting_verification` はdispatch attemptを消費しない。
+- 参照先の確認が不十分なときも、人間の回答はrequestに耐久保存する。`araya loop dispatch --key <key> --ack-unverified` または対応するDiscord `/loop dispatch` の明示optionは、比較baselineが無い不確実性を人が引き受ける記録であり、読取失敗を無視する権限ではない。acknowledgementを後から追加する場合は同じproposalの `awaiting_verification` requestを更新し、request IDを変えたり重複作成したりしない。`autoDispatch` は人の確認を代替しない。
+- 実行直前には必ず参照先を再確認する。正常取得できれば既存baselineと照合し、判断に関係する変更が確認された場合はacknowledgementの有無にかかわらずrequestを `blocked` にし、新しい判断を求める。取得に失敗または未対応の場合はacknowledgementの有無にかかわらずrequestを `awaiting_verification` に保ち、確認成功まで実行しない。
+- baselineがない場合、または `review_required` の場合は、確認成功だけでは実行しない。人間の `--ack-unverified` が記録済みなら、今回取得できた状態を新baselineとして保存した後に実行可能とする。acknowledgementが無ければ `awaiting_verification` のまま明示的な人間確認を求める。読取成功後に `pending` へ進める処理と実行は、request IDによる重複排除の下で一度だけ行う。
+- 実行保留は回答を削除・取り消し・再質問することを意味しない。確認済み変更により `blocked` となったrequestも監査用に保持し、自動再開しない。
 - archiveは確認失敗だけを理由に許可しない。期限超過または確定的に `stale` となった項目について、既存の明示的なarchive操作を使う。
 
 ## UIとCLIの表示
 
 - 期限内・確認済み: `判断待ち`
-- 期限内・参照先未確認: `判断待ち・参照先未確認`。未確認理由と最終確認時刻を表示する。CLI/Discordの手動dispatchはacknowledgementを明示し、自動dispatchは進めない。
+- 期限内・参照先未確認: `判断待ち・参照先未確認`。未確認理由と最終確認時刻を表示する。CLI/Discordの手動回答はrequestとして保持するが、未確認理由を解消するまでは実行せず、自動dispatchも進めない。
+- 回答記録済み・実行保留: `回答記録済み・参照先確認待ち`。同じ問いへの再回答を促さず、確認失敗の理由と次の再確認状態を示す。
 - legacyの理由不明なstale: `期限内・要確認` として表示し、期限前に限る明示的な人間レビューを可能にする。単なるread成功やmigrationで自動復活させない。
 - 期限内・参照先の変更を確認済み: `回答できない・未解決`。確認できた変更理由を付記する。
 - 回答期限超過: `期限超過・未解決`。期限超過は期限値からのみ判定する。
@@ -130,6 +134,7 @@ Decision inboxの `status` は引き続き `pending | stale` とし、期限超�
 - `baselineKey` がない旧 `stale` 記録は、旧判断と現在状態の同一性を証明できない。現在状態を新しい基準として自動設定して `active` に戻さず、利用者が参照先を確認してから再有効化する。
 - legacy `stale` のうち理由または比較baselineが曖昧なものだけを `review_required` とする。期限内に限り `araya loop proposal review --key <key> --continue-unverified` と対応するDiscord操作を提供する。proposal keyで指定したproposal内の全 `review_required` question/referenceを対象にし、内容を確認した人間の操作を各questionへ記録する。該当question/referenceを `active` に戻すが、`verification=review_required` と未知のbaselineを保持し、`expiresAt` を延長しない。確認済み変更 (`decision-relevant-change`) または解決済み (`reference-resolved`) の質問はこの操作で再有効化しない。以降のdispatchには別途 `--ack-unverified` が必要で、review操作だけで副作用を実行しない。
 - migrationはproposal、回答期限、既存の回答・実行記録を削除・再作成しない。失敗時は元stateを保持し、部分migrationを成功扱いにしない。
+- migration時点ですでにある `pending` inject requestは `requestId`、回答内容、認可者、作成時刻、attemptsを保持する。機械的に確認できる確定変更・解決に結び付くrequestは `blocked` にし、それ以外で参照baselineが無い、質問が理由不明の `stale`、または確認理由が不明なrequestは `awaiting_verification` に移し、`verificationAcknowledgedAt=null` として自動実行しない。自由文の旧 `statusReason` だけで確定理由を推測しない。baselineがあるrequestも実行境界で再確認する。`mode_active` の既存requestも例外にしない。
 
 ## ログと障害情報
 
@@ -142,13 +147,16 @@ Decision inboxの `status` は引き続き `pending | stale` とし、期限超�
 3. 読取失敗時、前回の `baselineKey` と `lastVerifiedAt` を保持し、回答期限・提醒回数を変えない。
 4. 後の正常取得で基準値一致なら回答待ちを維持し、判断に関係する値の差または解決確認なら `stale` / `resolved` にする。
 5. 参照先未確認はUI、CLI、Discordの回答経路で明示し、人の明示承認なしに `autoDispatch` が進まない。
-6. 回答後、参照再確認に失敗して明示的な人間acknowledgementが無いrequestは保留し、人の回答を保持する。acknowledgementがある場合も、確認済み変更は実行を止める。回復後も同じrequestを二重実行しない。
+6. 回答後、参照再確認に失敗したrequestはacknowledgementの有無にかかわらず `awaiting_verification` に保留し、人の回答を保持する。acknowledgementは読取失敗を迂回しない。確認済み変更は `blocked` にし、回復後も同じrequestを二重実行しない。
 7. `expiresAt <= now` の境界でのみ期限超過を導出し、statusと期限が矛盾するlegacy fixtureでも同じclockに基づく表示・回答可否になる。
 8. legacy `stale` recordは、理由とbaselineの有無に応じて保守的に移行し、読取成功だけで自動復活させない。
 9. ログにtoken、raw stderr、private URL、質問本文を出さない。
 10. Araya state/CLI/Discord/BridgeとPaseo表示、archive、reminder、action実行の各経路が同じ状態契約を使う。
 11. Loop state migration、全workspace typecheck/test/build、および対象UIのformat/lintが成功する。
 12. legacy `review_required` の期限内人間reviewでのみ質問を再有効化し、confirmed change・resolved・期限超過はreview操作で再有効化できない。
+13. 未確認の人間回答は `awaiting_verification` として耐久保存し、重複dispatch・提醒を抑制する。後からackを追加しても同じrequest IDを維持する。
+14. 実行境界で読取失敗・未対応なら、acknowledgementがあっても副作用を実行しない。known baseline一致、またはbaselineなしで人のackがある正常取得後だけ実行可能になり、確定的変更は `blocked` のまま新しい判断を求める。
+15. version 10からのmigrationで保留中inject requestの回答・ID・認可情報・attemptsを保持し、未知のbaseline/理由を `awaiting_verification`、確定変更を `blocked` に分け、初回tickで誤実行しない。
 
 ## 対象外
 
