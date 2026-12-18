@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { test } from 'vite-plus/test'
 
 import {
@@ -11,7 +14,6 @@ import {
   goalEvidenceOf,
   loopStateFilePath,
   mergeSettings,
-  migrateLoopState,
   pauseExpiredGoals,
   prepareGoalDeletion,
   purgeGoal,
@@ -77,6 +79,10 @@ import {
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
+const execFileAsync = promisify(execFile)
+const LOOP_STATE_MIGRATION_SCRIPT = fileURLToPath(
+  new URL('../../../../scripts/migrate-loop-state-v10.mjs', import.meta.url),
+)
 
 async function makeLoopFixture() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-store-test-')))
@@ -2420,7 +2426,9 @@ test('loop store: deploy migration が直前の state を現行形式へ変換�
     await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
 
     await assert.rejects(readLoopState(fixture.dataDir), /loop_state_invalid/u)
-    assert.equal(await migrateLoopState(fixture.dataDir), true)
+    await execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, fixture.dataDir], {
+      timeout: 60_000,
+    })
     const migrated = await readLoopState(fixture.dataDir)
     assert.equal(migrated.version, LOOP_STATE_VERSION)
     assert.equal(migrated.proposals[0]?.status, 'open')
@@ -2429,7 +2437,9 @@ test('loop store: deploy migration が直前の state を現行形式へ変換�
       version: number
     }
     assert.equal(persisted.version, LOOP_STATE_VERSION)
-    assert.equal(await migrateLoopState(fixture.dataDir), false)
+    await execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, fixture.dataDir], {
+      timeout: 60_000,
+    })
     await resetSchedule(fixture.dataDir)
     const afterWrite = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
       version: number

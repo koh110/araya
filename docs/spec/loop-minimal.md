@@ -18,8 +18,8 @@ model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流
 <ARAYA_DATA_DIR>/hoot/state.json   # 廃止済み。runtime は参照せず、旧pathからの自動移行もしない
 ```
 
-- 現行 state の `version` は **10**（`LOOP_STATE_VERSION`）。通常runtimeは現行形式だけを受け付け、旧形式を読み込み時に変換しない。deployの停止工程で直前のversion 9から現行形式へ一度だけ移行し、移行後の通常runtimeは現行schemaだけを扱う。version 1〜8向けの互換処理・段階移行は残さない。
-- version 9から10への単発移行では、現行形式へversionを進め、proposalの旧 `expired` statusを `open` に戻す。migration後に通知・期限判定を現行runtimeが処理する。migrationはunit停止後に行い、移行不能または不正なstateならdeployを失敗させる。
+- 現行 state の `version` は **10**（`LOOP_STATE_VERSION`）。通常runtimeは現行形式だけを受け付け、旧形式を読み込み時に変換しない。deployでは停止後に使い捨ての `scripts/migrate-loop-state-v10.mjs` を一度実行し、version 9だけを現行形式へ移す。version 1〜8向けの互換処理・段階移行は残さない。
+- version 9から10への単発移行では、現行形式へversionを進め、proposalの旧 `expired` statusを `open` に戻す。移行後の通常runtimeは通知・期限判定を現行schemaで処理する。移行不能または不正なstateならdeployを失敗させる。
 - state は JSON 1 件。壊れた file は **復旧せず** `loop_state_invalid` の誤りとして表面化する（黙って初期化しない）。restore は unit stop → file 差し替え → unit start。
 - 判断 run の記録（`runs`）は直近 200 件だけ保つ（`MAX_RUNS_KEPT`）。proposals は直近 50 件（`MAX_PROPOSALS_KEPT`。closed を古い順に落として open を残す）。open な proposal は最大 10 件（`MAX_OPEN_PROPOSALS`）。inject request（`injectRequests`）は直近 20 件（`MAX_INJECTS_KEPT`。terminal（`injected` / `failed`）を古い順に落とし、terminal が無いときだけ oldest pending を落とす）。
 - `isLoopStateShape` は現行schemaだけを検証する。stateの各field・上限・statusの定義はこの文書の各節と現行validatorを基準とする。旧versionの形はruntime readで受け付けず、deploy migrationが対象にできるのは直前versionだけ。

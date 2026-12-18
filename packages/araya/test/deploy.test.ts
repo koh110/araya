@@ -954,6 +954,7 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
       'packages/araya-main-paseo-provider/package-lock.json',
       'packages/araya-main-paseo-provider/tsconfig.json',
       'packages/araya-main-paseo-provider/server/provider.ts',
+      'scripts/migrate-loop-state-v10.mjs',
     ]) {
       assert.ok(
         packedPaths.includes(requiredPath),
