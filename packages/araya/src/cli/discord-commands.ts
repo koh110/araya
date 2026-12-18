@@ -6,11 +6,13 @@
 // status: unit の稼働状態を読むだけ（ActiveState・SubState・restart 回数・last ready）。token は読まない。
 // unit の file 作成・enable・restart は人間の実行（discord install が restart まで行う）
 
+import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
-import { parseArgs } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { parseArgs, promisify } from 'node:util'
 import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from '../infrastructure/private-file-mode.ts'
 import {
@@ -39,7 +41,6 @@ import {
   type DiscordAuthMode,
 } from '../discord/config.ts'
 import { discordStateFilePath, readDiscordBotState } from '../discord/state.ts'
-import { migrateLoopState } from '../loop/store.ts'
 import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-status.ts'
 import {
   RESTART_STOPPING_TEXT,
@@ -61,6 +62,15 @@ import {
 
 const SYSTEMCTL_TIMEOUT_MS = 30_000
 const SYSTEMCTL_RESTART_TIMEOUT_MS = 90_000
+const LOOP_STATE_MIGRATION_SCRIPT = fileURLToPath(
+  new URL(
+    import.meta.url.endsWith('.ts')
+      ? '../../../../scripts/migrate-loop-state-v10.mjs'
+      : '../../../../../scripts/migrate-loop-state-v10.mjs',
+    import.meta.url,
+  ),
+)
+const execFileAsync = promisify(execFile)
 const SYSTEMD_CONNECT_TIMEOUT_MS = 10_000
 const UNIT_START_WAIT_MS = 10_000
 const UNIT_START_POLL_MS = 200
@@ -107,6 +117,28 @@ async function loadConfiguredOrThrow(config: CliCommandConfig, deps: DiscordComm
   }
 
   return source
+}
+
+async function runLoopStateMigrationScript(dataDir: string, redactor: Redactor) {
+  try {
+    await execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, dataDir], {
+      timeout: SYSTEMCTL_RESTART_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+    })
+  } catch (error) {
+    const stderr =
+      typeof error === 'object' &&
+      error !== null &&
+      'stderr' in error &&
+      typeof error.stderr === 'string'
+        ? error.stderr.trim()
+        : ''
+    const message = error instanceof Error ? error.message : String(error)
+    throw commandError(
+      'loop_state_migration_failed',
+      redactor.redact(stderr || message).slice(0, 500),
+    )
+  }
 }
 
 async function initDiscord(config: CliCommandConfig) {
@@ -743,7 +775,7 @@ async function installDiscord(
   }
 
   await runSystemctl(ops, ['--user', 'stop', unit], SYSTEMCTL_TIMEOUT_MS, redactor)
-  await migrateLoopState(dataDirReal)
+  await runLoopStateMigrationScript(dataDirReal, redactor)
 
   await runSystemctl(ops, ['--user', 'restart', unit], SYSTEMCTL_RESTART_TIMEOUT_MS, redactor)
 

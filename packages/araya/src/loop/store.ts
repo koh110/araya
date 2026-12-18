@@ -16,7 +16,6 @@ import {
   GOAL_REVIEW_DAYS_MAX,
   GOAL_REVIEW_DAYS_MIN,
   LOOP_DECISIONS,
-  LOOP_STATE_VERSION,
   GITHUB_SCOPE_PATTERN,
   INJECTABLE_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
@@ -201,38 +200,6 @@ export async function replaceLoopStateJson(
   })
 }
 
-// deploy で停止した旧 process の state を直前の schema から現行 schema へ一度だけ変換する。
-function migratePreviousLoopState(value: unknown, filePath: string): LoopState {
-  if (
-    typeof value !== 'object' ||
-    value === null ||
-    Array.isArray(value) ||
-    !('version' in value) ||
-    value.version !== LOOP_STATE_VERSION - 1 ||
-    !('proposals' in value) ||
-    !Array.isArray(value.proposals)
-  ) {
-    throw loopError('loop_state_invalid', `${filePath} は直前の loop state 形式ではありません`)
-  }
-
-  const migrated = {
-    ...value,
-    version: LOOP_STATE_VERSION,
-    proposals: value.proposals.map((proposal) => {
-      if (typeof proposal !== 'object' || proposal === null || Array.isArray(proposal)) {
-        return proposal
-      }
-      return proposal.status === 'expired' ? { ...proposal, status: 'open' } : proposal
-    }),
-  }
-
-  if (!isLoopStateShape(migrated)) {
-    throw loopError('loop_state_invalid', `${filePath} は直前の loop state 形式として不正です`)
-  }
-
-  return migrated
-}
-
 function synchronizeProposalStatuses(state: LoopState): void {
   // 人間が state JSON の編集で全質問を stale にした場合、親 proposal も open のまま残さない。
   // 通常の Loop read では再導出せず、upsert が明示的な再提案を作れる余地を保つ。
@@ -297,41 +264,6 @@ export async function updateLoopState<T>(
     await writeLoopState(dataDir, state)
 
     return result
-  } finally {
-    await release()
-  }
-}
-
-// deploy が旧 process を停止した後に呼ぶ。通常の read / write では旧 schema を受け入れない。
-export async function migrateLoopState(dataDir: string) {
-  const directory = loopDirectory(dataDir)
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  const release = await properLockfile.lock(directory, {
-    lockfilePath: path.join(directory, '.state.lock'),
-    stale: LOOP_LOCK_STALE_MS,
-    retries: { retries: 20, factor: 1.6, minTimeout: 40, maxTimeout: 1000 },
-  })
-
-  try {
-    const filePath = loopStateFilePath(dataDir)
-    let text: string
-    try {
-      text = await fs.readFile(filePath, 'utf8')
-    } catch (error) {
-      if (isEnoent(error)) return false
-      throw error
-    }
-
-    let value: unknown
-    try {
-      value = JSON.parse(text) as unknown
-    } catch {
-      throw loopError('loop_state_invalid', `${filePath} は有効な JSON ではありません`)
-    }
-
-    if (isLoopStateShape(value)) return false
-    await writeLoopState(dataDir, migratePreviousLoopState(value, filePath))
-    return true
   } finally {
     await release()
   }
