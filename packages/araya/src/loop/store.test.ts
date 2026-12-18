@@ -11,7 +11,7 @@ import {
   goalEvidenceOf,
   loopStateFilePath,
   mergeSettings,
-  migrateLegacyLoopState,
+  migrateLoopState,
   pauseExpiredGoals,
   prepareGoalDeletion,
   purgeGoal,
@@ -40,12 +40,6 @@ import {
   OBSERVATION_SNAPSHOTS_KEPT,
   OBSERVATION_SNAPSHOTS_MAX,
   LOOP_STATE_VERSION,
-  LOOP_STATE_VERSION_INJECT,
-  LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
-  LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
-  LOOP_STATE_VERSION_PRE_GOAL_PATROL,
-  LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
-  LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
   MAX_GOALS,
   GOAL_PATROL_MINUTES_MAX,
   GOAL_PATROL_MINUTES_MIN,
@@ -65,11 +59,9 @@ import {
   goalPatrolDue,
   goalPatrolIntervalMs,
   goalPatrolKeyOf,
-  injectKeyOf,
   isoUtc,
   pinnedEvidenceKeysOf,
   proposalKeyOf,
-  reviewPassed,
   utcDayKey,
   type LoopGoal,
   type LoopGoalInput,
@@ -77,7 +69,6 @@ import {
   type LoopObservationSnapshot,
   type LoopProposal,
   type LoopProposalContext,
-  type LoopProposalV8,
   type LoopRun,
   type LoopSettings,
   type LoopState,
@@ -130,20 +121,16 @@ function staleProposalContextFixture(): LoopProposalContext {
 
   return {
     ...context,
-    questions: context.questions.map((question) => {
-      return {
-        ...question,
-        items: question.items.map((item) => {
-          return {
-            ...item,
-            baselineKey: null,
-            status: 'stale' as const,
-          }
-        }),
+    questions: context.questions.map((question) => ({
+      ...question,
+      items: question.items.map((item) => ({
+        ...item,
+        baselineKey: null,
         status: 'stale' as const,
-        statusReason: '対象の現在状態を確認できません',
-      }
-    }),
+      })),
+      status: 'stale' as const,
+      statusReason: '対象の現在状態を確認できません',
+    })),
   }
 }
 
@@ -215,122 +202,13 @@ function proposalFixture(key: string, overrides: Partial<LoopProposal> = {}): Lo
   }
 }
 
-function legacyProposalFixture(key: string, overrides: Partial<LoopProposal> = {}): LoopProposalV8 {
-  const proposal = proposalFixture(key, overrides)
-  return {
-    key: proposal.key,
-    decision: proposal.decision,
-    goalKeys: proposal.goalKeys,
-    reason: proposal.reason,
-    createdAt: proposal.createdAt,
-    updatedAt: proposal.updatedAt,
-    lastReminderAt: proposal.lastReminderAt,
-    reminders: proposal.reminders,
-    expiresAt: proposal.expiresAt,
-    status: proposal.status,
-    evidenceOccurrenceKeys: proposal.evidenceOccurrenceKeys,
-  }
-}
-
-// version 1（goal review・precheck・proposal のない state file）の形。settings に notifyNoop がある
-function v1StateFixture(
-  overrides: {
-    settings?: Record<string, unknown>
-    goals?: Record<string, unknown>[]
-    loop?: Record<string, unknown>
-    runs?: Record<string, unknown>[]
-  } = {},
-) {
-  return {
-    version: 1,
-    settings: {
-      enabled: true,
-      mode: 'dry_run',
-      tickMinutes: 30,
-      maxRunsPerDay: 5,
-      notifyNoop: true,
-      ...overrides.settings,
-    },
-    goals: overrides.goals ?? [
-      {
-        key: 'legacy-goal',
-        objective: 'legacy objective',
-        scope: ['github:koh110/araya'],
-        constraints: ['merge は人間の承認後だけ'],
-        status: 'active',
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-02T00:00:00.000Z',
-      },
-    ],
-    loop: overrides.loop ?? {
-      lastOccurrenceAt: '2026-01-03T00:00:00.000Z',
-      lastRunAt: '2026-01-03T00:00:05.000Z',
-      conversationId: 11,
-      consecutiveFailures: 2,
-      failureCooldownUntil: null,
-    },
-    runs: overrides.runs ?? [
-      {
-        occurrenceKey: 'loop:2026-01-03T00:00:00.000Z',
-        plannedAt: '2026-01-03T00:00:00.000Z',
-        decidedAt: '2026-01-03T00:00:05.000Z',
-        decision: 'noop',
-        reason: '変化なし',
-        summary: '',
-        goalKeys: ['legacy-goal'],
-        missedOccurrences: 0,
-        dispatched: false,
-        observedRepos: [],
-        observationGaps: [],
-      },
-    ],
-  }
-}
-
-async function writeV1File(dataDir: string, value: unknown) {
-  await fs.mkdir(path.join(dataDir, 'loop'), { recursive: true, mode: 0o700 })
-  await fs.writeFile(loopStateFilePath(dataDir), `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function requireRecord(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new Error('test fixture: expected an object')
-  return value
-}
-
-function requireRecordArray(value: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(value)) throw new Error('test fixture: expected an array')
-  return value.map((entry) => {
-    return requireRecord(entry)
-  })
-}
-
-function parseRecordJson(value: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(value)
-  return requireRecord(parsed)
-}
-
-function invalidSettingsPatch(patch: Record<string, unknown>): Partial<LoopSettings> {
-  const result: Partial<LoopSettings> = {}
-  for (const [key, value] of Object.entries(patch)) Reflect.set(result, key, value)
-  return result
-}
-
-async function readStateFile(dataDir: string) {
-  return parseRecordJson(await fs.readFile(loopStateFilePath(dataDir), 'utf8'))
-}
 
 // 形が壊れていることを test したい state は型を通さず渡す（writeLoopState / readLoopState の検査を通す）
 function brokenState(patch: Record<string, unknown>): LoopState {
-  const state = defaultState()
-  Object.assign(state, patch)
-  return state
+  return { ...defaultState(), ...patch } as unknown as LoopState
 }
 
-test('loop store: 初期 state は version 2 で enabled=false・mode=dry_run・新しい settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
+test('loop store: 初期 state は現行形式で enabled=false・mode=dry_run・新しい settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
   const fixture = await makeLoopFixture()
 
   try {
@@ -500,7 +378,7 @@ test('loop store: settings の検証（mode=active は inject gate として受�
     ]
 
     for (const patch of invalidPatches) {
-      const settingsPatch = invalidSettingsPatch(patch)
+      const settingsPatch = patch as unknown as Partial<LoopSettings>
 
       assert.throws(() => {
         return mergeSettings(current, settingsPatch)
@@ -667,15 +545,11 @@ test('loop store evidence: 同じ occurrence の run と observation を同じ�
 
     const persisted = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      persisted.runs.map((entry) => {
-        return entry.occurrenceKey
-      }),
+      persisted.runs.map((entry) => entry.occurrenceKey),
       [run.occurrenceKey],
     )
     assert.deepEqual(
-      persisted.loop.observations.map((entry) => {
-        return entry.occurrenceKey
-      }),
+      persisted.loop.observations.map((entry) => entry.occurrenceKey),
       [snapshot.occurrenceKey],
     )
 
@@ -726,18 +600,13 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
     // version 2 でも field が欠けていれば loop_state_invalid（黙って既定値で作り直さない）
     await writeLoopState(fixture.dataDir, defaultState())
 
-    const currentStateWithoutContext = parseRecordJson(
+    const currentStateWithoutContext = JSON.parse(
       JSON.stringify({
         ...defaultState(),
         proposals: [proposalFixture('missing-required-context')],
       }),
-    )
-    const malformedProposals = requireRecordArray(currentStateWithoutContext.proposals)
-    const proposalWithoutContext = malformedProposals[0]
-    if (proposalWithoutContext === undefined) {
-      throw new Error('test fixture: proposal missing')
-    }
-    delete proposalWithoutContext.context
+    ) as { proposals: Array<Record<string, unknown>> }
+    delete currentStateWithoutContext.proposals[0]?.context
     await fs.writeFile(
       loopStateFilePath(fixture.dataDir),
       JSON.stringify(currentStateWithoutContext),
@@ -758,8 +627,7 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
     }, /loop_state_invalid/)
 
     // 旧 notifyNoop だけの settings（notifyDecisions が無い）は v2 の形ではない
-    const legacySettings: Partial<LoopSettings> = defaultSettings()
-    Reflect.set(legacySettings, 'notifyNoop', true)
+    const legacySettings = { ...defaultSettings(), notifyNoop: true } as Partial<LoopSettings>
     delete legacySettings.notifyDecisions
     await assert.rejects(() => {
       return writeLoopState(fixture.dataDir, brokenState({ settings: legacySettings }))
@@ -805,143 +673,6 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
     // proposals が配列でない（migration で埋める前提が崩れている）
     await assert.rejects(() => {
       return writeLoopState(fixture.dataDir, brokenState({ proposals: undefined }))
-    }, /loop_state_invalid/)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: version 1 の state.json は読み取り時に v2 へ migration する（読み取りでは file を書き換えない）', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    await writeV1File(fixture.dataDir, v1StateFixture())
-
-    const beforeMs = Date.now()
-    const migrated = await readLoopState(fixture.dataDir)
-
-    assert.equal(migrated.version, LOOP_STATE_VERSION)
-    // settings は v1 の値を写して新項目は既定。notifyNoop は notifyDecisions の noop 1 本に寄せる
-    assert.equal(migrated.settings.enabled, true)
-    assert.equal(migrated.settings.mode, 'dry_run')
-    assert.equal(migrated.settings.tickMinutes, 30)
-    assert.equal(migrated.settings.maxRunsPerDay, 5)
-    assert.deepEqual(migrated.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS, 'noop'])
-    assert.equal('notifyNoop' in migrated.settings, false)
-    assert.equal(migrated.settings.precheckObservation, defaultSettings().precheckObservation)
-    assert.equal(migrated.settings.watchdogHours, defaultSettings().watchdogHours)
-    assert.equal(migrated.settings.digestHourUtc, defaultSettings().digestHourUtc)
-    assert.equal(
-      migrated.settings.resetConversationAfterRuns,
-      defaultSettings().resetConversationAfterRuns,
-    )
-    assert.equal(migrated.settings.goalReviewDays, DEFAULT_GOAL_REVIEW_DAYS)
-    assert.equal(migrated.settings.proposalTtlHours, defaultSettings().proposalTtlHours)
-    assert.equal(migrated.settings.maxProposalReminders, defaultSettings().maxProposalReminders)
-
-    // goal の review 期限は file 内容から決める（v1 の loop.lastRunAt と goal.updatedAt の新しい方 + goalReviewDays）。
-    // read のたびに期限が前進しない。最後に走ったのが 2026-01-03 なので期限は 2026-02-02 で、read 時点では過ぎている
-    // （tick が自動 paused にして人間に resume / retire を問う形になる）
-    assert.equal(migrated.goals[0]?.reviewAt, '2026-02-02T00:00:05.000Z')
-    assert.ok(reviewPassed(migrated.goals[0] ?? { reviewAt: null }, beforeMs))
-    assert.equal(migrated.goals[0]?.objective, 'legacy objective')
-    assert.deepEqual(migrated.goals[0]?.scope, ['github:koh110/araya'])
-    assert.equal(migrated.goals[0]?.createdAt, '2026-01-01T00:00:00.000Z')
-    assert.equal(migrated.goals[0]?.updatedAt, '2026-01-02T00:00:00.000Z')
-
-    // loop は v1 の値を保ち、新しい field だけ埋める
-    assert.equal(migrated.loop.lastOccurrenceAt, '2026-01-03T00:00:00.000Z')
-    assert.equal(migrated.loop.lastRunAt, '2026-01-03T00:00:05.000Z')
-    assert.equal(migrated.loop.lastModelRunAt, '2026-01-03T00:00:05.000Z')
-    assert.equal(migrated.loop.lastDigestAt, null)
-    assert.equal(migrated.loop.conversationRuns, 0)
-    assert.deepEqual(migrated.loop.goalFingerprints, {})
-    assert.equal(migrated.loop.conversationId, 11)
-    assert.equal(migrated.loop.consecutiveFailures, 2)
-    assert.equal(migrated.loop.failureCooldownUntil, null)
-
-    // 既存 run は source 'model'
-    assert.equal(migrated.runs[0]?.source, 'model')
-    assert.equal(migrated.runs[0]?.occurrenceKey, 'loop:2026-01-03T00:00:00.000Z')
-    assert.equal(migrated.runs[0]?.decidedAt, '2026-01-03T00:00:05.000Z')
-    assert.deepEqual(migrated.proposals, [])
-
-    // 読み取りでは file を書き換えない（v1 のまま）
-    const fileAfterRead = await readStateFile(fixture.dataDir)
-    assert.equal(fileAfterRead.version, 1)
-    const settingsAfterRead = requireRecord(fileAfterRead.settings)
-    assert.ok('notifyNoop' in settingsAfterRead)
-    assert.equal('notifyDecisions' in settingsAfterRead, false)
-    const firstRunInFile = requireRecordArray(fileAfterRead.runs)[0] ?? {}
-    assert.equal('source' in firstRunInFile, false)
-
-    // 次の updateLoopState で v2 で保存される
-    await updateSettings(fixture.dataDir, { tickMinutes: 45 })
-    const fileAfterWrite = await readStateFile(fixture.dataDir)
-    assert.equal(fileAfterWrite.version, LOOP_STATE_VERSION)
-    const persisted = requireRecord(fileAfterWrite.settings)
-    assert.equal(persisted.tickMinutes, 45)
-    assert.deepEqual(persisted.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS, 'noop'])
-    assert.equal('notifyNoop' in persisted, false)
-    const persistedGoal = requireRecordArray(fileAfterWrite.goals)[0] ?? {}
-    // migration は file 内容基準（read ごとに期限が動かない）。v2 に保存した値とも一致する
-    assert.equal(String(persistedGoal.reviewAt), migrated.goals[0]?.reviewAt)
-    assert.equal(requireRecordArray(fileAfterWrite.runs)[0]?.source, 'model')
-
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.settings.tickMinutes, 45)
-    assert.equal(state.goals[0]?.reviewAt, migrated.goals[0]?.reviewAt)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: version 1 migration の notifyNoop=false / 壊れた version 1 の扱い', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    await writeV1File(fixture.dataDir, v1StateFixture({ settings: { notifyNoop: false } }))
-    const migrated = await readLoopState(fixture.dataDir)
-    assert.deepEqual(migrated.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS])
-
-    // v1 settings に notifyNoop が無い file（手で直した / 古い v1）も読める。notifyDecisions は既定
-    await writeV1File(fixture.dataDir, {
-      ...v1StateFixture(),
-      settings: { enabled: false, mode: 'dry_run', tickMinutes: 60, maxRunsPerDay: 8 },
-    })
-    const withoutFlag = await readLoopState(fixture.dataDir)
-    assert.equal(withoutFlag.settings.enabled, false)
-    assert.deepEqual(withoutFlag.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS])
-
-    // 型が違う notifyNoop は v1 の形として受け付けない
-    await writeV1File(fixture.dataDir, v1StateFixture({ settings: { notifyNoop: 'yes' } }))
-    await assert.rejects(() => {
-      return readLoopState(fixture.dataDir)
-    }, /loop_state_invalid/)
-
-    // loop の durable field が壊れた version 1 も誤り
-    await writeV1File(
-      fixture.dataDir,
-      v1StateFixture({
-        loop: {
-          lastRunAt: null,
-          conversationId: 0,
-          consecutiveFailures: 0,
-          failureCooldownUntil: null,
-        },
-      }),
-    )
-    await assert.rejects(() => {
-      return readLoopState(fixture.dataDir)
-    }, /loop_state_invalid/)
-
-    // proposal の形が壊れた version 2 も誤り（migration で救わない）。file に直接書いて read だけの状態で見る
-    await writeV1File(fixture.dataDir, {
-      ...defaultState(),
-      proposals: [{ ...proposalFixture('broken-proposal'), reminders: -1 }],
-    })
-    await assert.rejects(() => {
-      return readLoopState(fixture.dataDir)
     }, /loop_state_invalid/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -1002,52 +733,6 @@ test('loop store: setGoalStatus active は review 期限を過ぎた goal の期
   }
 })
 
-test('loop store: 最近使った version 1 の migration は goal を即 pause しない期限で v2 化する（read ごとに動かない）', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const recentRunAt = isoUtc(Date.now() - 60_000)
-
-    await writeV1File(
-      fixture.dataDir,
-      v1StateFixture({
-        loop: {
-          lastOccurrenceAt: recentRunAt,
-          lastRunAt: recentRunAt,
-          conversationId: null,
-          consecutiveFailures: 0,
-          failureCooldownUntil: null,
-        },
-        goals: [
-          {
-            key: 'legacy-goal',
-            objective: 'legacy objective',
-            scope: [],
-            constraints: [],
-            status: 'active',
-            createdAt: recentRunAt,
-            updatedAt: recentRunAt,
-          },
-        ],
-      }),
-    )
-
-    const migrated = await readLoopState(fixture.dataDir)
-    const reviewAtMs = Date.parse(migrated.goals[0]?.reviewAt ?? '')
-    // 基準は file 内の lastRunAt / goal.updatedAt。最近使った file なら期限は過ぎていない
-    assert.equal(reviewAtMs, Date.parse(recentRunAt) + DEFAULT_GOAL_REVIEW_DAYS * DAY_MS)
-    assert.ok(reviewAtMs > Date.now())
-
-    const paused = await pauseExpiredGoals(fixture.dataDir, Date.now())
-    assert.equal(paused.length, 0)
-
-    const again = await readLoopState(fixture.dataDir)
-    assert.equal(again.goals[0]?.reviewAt, migrated.goals[0]?.reviewAt)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
 test('loop store: goal key / objective / scope / constraint の検証', async () => {
   const fixture = await makeLoopFixture()
 
@@ -1060,11 +745,7 @@ test('loop store: goal key / objective / scope / constraint の検証', async ()
     })
     assert.equal(created.goal.key, 'araya-quality')
     // scope / constraint の文字列はtrim・重複除去せず保持する
-    assert.deepEqual(created.goal.scope, [
-      ' github:koh110/araya ',
-      'github:koh110/araya',
-      'local:notes',
-    ])
+    assert.deepEqual(created.goal.scope, [' github:koh110/araya ', 'github:koh110/araya', 'local:notes'])
     assert.deepEqual(created.goal.constraints, [
       'merge は人間の承認後だけ',
       'merge は人間の承認後だけ',
@@ -1081,19 +762,11 @@ test('loop store: goal key / objective / scope / constraint の検証', async ()
       {
         key: 'ok-key',
         objective: 'o',
-        scope: Array.from({ length: 13 }, (unused, index) => {
-          return `github:a${index}/b`
-        }),
+        scope: Array.from({ length: 13 }, (unused, index) => `github:a${index}/b`),
       },
       { key: 'ok-key', objective: 'o', scope: ['x'.repeat(201)] },
       { key: 'ok-key', objective: 'o', scope: ['\n'] },
-      {
-        key: 'ok-key',
-        objective: 'o',
-        constraints: Array.from({ length: 13 }, () => {
-          return 'c'
-        }),
-      },
+      { key: 'ok-key', objective: 'o', constraints: Array.from({ length: 13 }, () => 'c') },
       { key: 'ok-key', objective: 'o', constraints: ['c'.repeat(301)] },
       { key: 'ok-key', objective: 'o', constraints: ['\n'] },
     ]
@@ -1188,9 +861,7 @@ test('loop store: setGoal は settings.goalReviewDays で reviewAt を入れ、�
     // 不正な reviewAt の更新では既存 goal の期限がそのまま残る
     const state = await readLoopState(fixture.dataDir)
     assert.equal(
-      state.goals.find((goal) => {
-        return goal.key === 'review-default'
-      })?.reviewAt,
+      state.goals.find((goal) => goal.key === 'review-default')?.reviewAt,
       added.goal.reviewAt,
     )
     assert.equal(
@@ -1436,17 +1107,15 @@ test('loop store: 質問が無効になった同じ key の proposal は、期�
   try {
     const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
     const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
-    const input = (hour: number, context: LoopProposalContext) => {
-      return {
-        key,
-        decision: 'investigate' as const,
-        goalKeys: ['araya-quality'],
-        reason: `${hour} 時の理由`,
-        occurrenceKey: `loop:${hour}`,
-        nowMs: baseMs + hour * HOUR_MS,
-        context,
-      }
-    }
+    const input = (hour: number, context: LoopProposalContext) => ({
+      key,
+      decision: 'investigate' as const,
+      goalKeys: ['araya-quality'],
+      reason: `${hour} 時の理由`,
+      occurrenceKey: `loop:${hour}`,
+      nowMs: baseMs + hour * HOUR_MS,
+      context,
+    })
 
     // 有効な質問がある間の更新と、質問が無効になった後の再提案を、同じ key で繰り返す
     const results = [
@@ -1457,9 +1126,7 @@ test('loop store: 質問が無効になった同じ key の proposal は、期�
     ]
 
     assert.deepEqual(
-      results.map((result) => {
-        return result.created
-      }),
+      results.map((result) => result.created),
       [true, false, false, false],
     )
 
@@ -1511,9 +1178,7 @@ test('loop store: 期限が切れた stale proposal は更新せず保持し、�
 
     const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      state.proposals.map((proposal) => {
-        return [proposal.reason, proposal.updatedAt]
-      }),
+      state.proposals.map((proposal) => [proposal.reason, proposal.updatedAt]),
       [
         ['期限内の提案', '2026-11-19T00:00:00.000Z'],
         ['期限後の提案', '2026-11-22T01:00:00.000Z'],
@@ -1556,9 +1221,11 @@ test('loop store: 有効な質問を持つ再提案は、stale の proposal を�
 
     const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      state.proposals.map((proposal) => {
-        return [proposal.reason, proposal.createdAt, proposal.context.questions[0]?.status]
-      }),
+      state.proposals.map((proposal) => [
+        proposal.reason,
+        proposal.createdAt,
+        proposal.context.questions[0]?.status,
+      ]),
       [
         ['状態を確認できなかった提案', '2026-11-19T00:00:00.000Z', 'stale'],
         ['状態を確認できた提案', '2026-11-19T01:00:00.000Z', 'active'],
@@ -1594,14 +1261,7 @@ test('loop store: key が違う stale proposal は、同じ goal を対象にし
     }
 
     const state = await readLoopState(fixture.dataDir)
-    assert.equal(
-      new Set(
-        state.proposals.map((proposal) => {
-          return proposal.key
-        }),
-      ).size,
-      3,
-    )
+    assert.equal(new Set(state.proposals.map((proposal) => proposal.key)).size, 3)
     assert.equal(state.proposals.length, 3)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -1639,9 +1299,7 @@ test('loop store: resolved になった proposal は、stale の再提案でも 
 
     const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      state.proposals.map((proposal) => {
-        return [proposal.reason, proposal.status]
-      }),
+      state.proposals.map((proposal) => [proposal.reason, proposal.status]),
       [
         ['回答済みの提案', 'resolved'],
         ['回答後の再提案', 'open'],
@@ -1660,17 +1318,15 @@ test('loop store: 積み上がった同じ key の stale proposal がある場�
     try {
       const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
       const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
-      const input = (hour: number) => {
-        return {
-          key,
-          decision: 'investigate' as const,
-          goalKeys: ['araya-quality'],
-          reason: `${hour} 時の理由`,
-          occurrenceKey: `loop:${hour}`,
-          nowMs: baseMs + hour * HOUR_MS,
-          context: staleProposalContextFixture(),
-        }
-      }
+      const input = (hour: number) => ({
+        key,
+        decision: 'investigate' as const,
+        goalKeys: ['araya-quality'],
+        reason: `${hour} 時の理由`,
+        occurrenceKey: `loop:${hour}`,
+        nowMs: baseMs + hour * HOUR_MS,
+        context: staleProposalContextFixture(),
+      })
 
       // 重複が積み上がる旧実装の状態を再現する: 期限内の stale な open 提案が同じ key で 2 件ある
       await upsertProposalWithContext(fixture.dataDir, input(0))
@@ -1694,11 +1350,7 @@ test('loop store: 積み上がった同じ key の stale proposal がある場�
 
       const state = await readLoopState(fixture.dataDir)
       assert.deepEqual(
-        Object.fromEntries(
-          state.proposals.map((proposal) => {
-            return [proposal.createdAt, proposal.reason]
-          }),
-        ),
+        Object.fromEntries(state.proposals.map((proposal) => [proposal.createdAt, proposal.reason])),
         {
           '2026-11-19T00:00:00.000Z': '0 時の理由',
           '2026-11-19T01:00:00.000Z': '2 時の理由',
@@ -1769,7 +1421,10 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
   try {
     const proposals = Array.from({ length: MAX_PROPOSALS_KEPT }, (unused, index) => {
       return proposalFixture(`k${String(index).padStart(3, '0')}`, {
-        status: index < MAX_PROPOSALS_KEPT - 6 ? 'resolved' : 'open',
+        status:
+          index < MAX_PROPOSALS_KEPT - 6
+            ? 'resolved'
+            : 'open',
       })
     })
     await writeLoopState(fixture.dataDir, {
@@ -1813,12 +1468,7 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
         }),
       expectedOpen,
     )
-    assert.equal(
-      state.proposals.filter((proposal) => {
-        return proposal.status === 'open'
-      }).length,
-      7,
-    )
+    assert.equal(state.proposals.filter((proposal) => proposal.status === 'open').length, 7)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1847,9 +1497,7 @@ test('loop store: 期限切れopen proposal は上限を超えても state か�
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, MAX_PROPOSALS_KEPT + 1)
     assert.equal(
-      state.proposals.filter((proposal) => {
-        return proposal.status === 'open'
-      }).length,
+      state.proposals.filter((proposal) => proposal.status === 'open').length,
       MAX_PROPOSALS_KEPT + 1,
     )
     assert.equal(state.proposals.at(-1)?.key, 'new-proposal')
@@ -1906,9 +1554,7 @@ test('loop store: takeProposalReminder は期限切れを state 変更せず、b
     )
     let state = await readLoopState(fixture.dataDir)
     assert.equal(
-      state.proposals.find((proposal) => {
-        return proposal.key === 'p-expired'
-      })?.status,
+      state.proposals.find((proposal) => proposal.key === 'p-expired')?.status,
       'open',
     )
 
@@ -1982,35 +1628,6 @@ test('loop store: takeProposalReminder は maxProposalReminders=0 で送らず�
   }
 })
 
-test('loop store: 旧stateのexpired statusは期限に従いopenへ正規化される', async () => {
-  const fixture = await makeLoopFixture()
-  try {
-    await writeLoopState(fixture.dataDir, {
-      ...defaultState(),
-      proposals: [proposalFixture('legacy-expired', { expiresAt: '2026-11-19T08:59:00.000Z' })],
-    })
-    const statePath = path.join(fixture.dataDir, 'loop', 'state.json')
-    const raw = parseRecordJson(await fs.readFile(statePath, 'utf8'))
-    const rawProposals = requireRecordArray(raw.proposals)
-    const rawProposal = rawProposals[0]
-    if (rawProposal === undefined) throw new Error('test fixture: proposal missing')
-    rawProposal.status = 'expired'
-    await fs.writeFile(statePath, JSON.stringify(raw))
-
-    const migrated = await readLoopState(fixture.dataDir)
-    assert.equal(migrated.proposals[0]?.status, 'open')
-    assert.equal(migrated.proposals[0]?.expiresAt, '2026-11-19T08:59:00.000Z')
-    await takeProposalReminder(fixture.dataDir, {
-      nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
-      everyMs: HOUR_MS,
-    })
-    const persisted = parseRecordJson(await fs.readFile(statePath, 'utf8'))
-    assert.equal(requireRecordArray(persisted.proposals)[0]?.status, 'open')
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
 test('loop store: resolveProposal は open を resolved にし、open が無い key は loop_proposal_not_found', async () => {
   const fixture = await makeLoopFixture()
 
@@ -2033,12 +1650,7 @@ test('loop store: resolveProposal は open を resolved にし、open が無い 
     assert.equal(resolved.reason, '優先順位を決めてください')
 
     const state = await readLoopState(fixture.dataDir)
-    assert.equal(
-      state.proposals.find((proposal) => {
-        return proposal.key === 'p-open'
-      })?.status,
-      'resolved',
-    )
+    assert.equal(state.proposals.find((proposal) => proposal.key === 'p-open')?.status, 'resolved')
 
     // 同じ key をもう resolve できない（open だけでは探す）
     await assert.rejects(() => {
@@ -2443,169 +2055,6 @@ test('loop store: inject request は直近保持で prune しても pending を�
   }
 })
 
-test('loop store: version 2 の state file は読み取り時に v3 へ寄す（read ごとに reviewAt などの値を動かさない）', async () => {
-  const fixture = await makeLoopFixture()
-  const v2State = {
-    version: LOOP_STATE_VERSION_INJECT,
-    settings: {
-      enabled: true,
-      mode: 'dry_run',
-      tickMinutes: 30,
-      maxRunsPerDay: 5,
-      notifyDecisions: ['request_human', 'invalid'],
-      precheckObservation: true,
-      watchdogHours: 24,
-      digestHourUtc: 21,
-      resetConversationAfterRuns: 40,
-      goalReviewDays: 30,
-      proposalTtlHours: 72,
-      maxProposalReminders: 3,
-    },
-    goals: [
-      {
-        key: 'legacy-two',
-        objective: 'legacy two objective',
-        scope: ['github:koh110/araya'],
-        constraints: ['production deploy は人間だけ'],
-        status: 'active',
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-02T00:00:00.000Z',
-        reviewAt: '2026-12-01T00:00:00.000Z',
-      },
-    ],
-    loop: {
-      lastOccurrenceAt: '2026-11-19T00:00:00.000Z',
-      lastRunAt: '2026-11-19T00:00:05.000Z',
-      conversationId: 21,
-      consecutiveFailures: 0,
-      failureCooldownUntil: null,
-      lastModelRunAt: '2026-11-19T00:00:05.000Z',
-      lastDigestAt: null,
-      conversationRuns: 3,
-      goalFingerprints: { 'legacy-two': 'fingerprint-1' },
-    },
-    runs: [],
-    proposals: [],
-  }
-
-  try {
-    await fs.mkdir(path.join(fixture.dataDir, 'loop'), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v2State), 'utf8')
-
-    const first = await readLoopState(fixture.dataDir)
-    assert.equal(first.version, LOOP_STATE_VERSION)
-    assert.deepEqual(first.injectRequests, [])
-    assert.equal(first.settings.autoDispatch, false)
-    assert.equal(first.settings.maxInjectsPerDay, DEFAULT_MAX_INJECTS_PER_DAY)
-    assert.equal(first.settings.injectCooldownMinutes, DEFAULT_INJECT_COOLDOWN_MINUTES)
-    assert.equal(first.goals[0]?.reviewAt, '2026-12-01T00:00:00.000Z')
-    assert.equal(first.loop.conversationRuns, 3)
-
-    // 読み取りでは file を書き換えない（version を上げた file を作り直さない）
-    const raw = parseRecordJson(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(raw.version, LOOP_STATE_VERSION_INJECT)
-
-    // 再読込みでも値が動かない（read ごとに deadline を作り直さない）
-    const second = await readLoopState(fixture.dataDir)
-    assert.deepEqual(second, first)
-
-    // 次の update で v3 として保存される
-    await resetSchedule(fixture.dataDir)
-    const saved = parseRecordJson(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(saved.version, LOOP_STATE_VERSION)
-    assert.equal(requireRecord(saved.settings).autoDispatch, false)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: version 3 の state file は migration で conversationRead と conversationReads を得る', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    // 旧 process が書いた version 3（conversationRead も conversationReads も無い）をそのまま置く
-    const legacyRun = {
-      occurrenceKey: 'loop:2026-11-19T08:00:00.000Z',
-      plannedAt: '2026-11-19T08:00:00.000Z',
-      decidedAt: '2026-11-19T08:00:01.000Z',
-      source: 'model',
-      decision: 'noop',
-      reason: '変化なし',
-      summary: '',
-      goalKeys: [],
-      missedOccurrences: 0,
-      dispatched: false,
-      observedRepos: [],
-      observationGaps: [],
-    }
-    const legacyState = {
-      version: 3,
-      settings: {
-        enabled: true,
-        mode: 'active',
-        tickMinutes: 15,
-        maxRunsPerDay: 4,
-        notifyDecisions: ['dispatch', 'request_human'],
-        precheckObservation: true,
-        watchdogHours: 6,
-        digestHourUtc: null,
-        resetConversationAfterRuns: 20,
-        goalReviewDays: 14,
-        proposalTtlHours: 72,
-        maxProposalReminders: 2,
-        autoDispatch: true,
-        maxInjectsPerDay: 3,
-        injectCooldownMinutes: 30,
-      },
-      goals: [],
-      runs: [legacyRun],
-      proposals: [],
-      injectRequests: [],
-      loop: {
-        lastOccurrenceAt: null,
-        lastRunAt: null,
-        conversationId: 9,
-        conversationRuns: 1,
-        consecutiveFailures: 0,
-        failureCooldownUntil: null,
-        goalFingerprints: {},
-        lastModelRunAt: null,
-        lastDigestAt: null,
-      },
-    }
-    await fs.mkdir(path.join(fixture.dataDir, 'loop'), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
-
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.version, LOOP_STATE_VERSION)
-    // 新しい permission は既定で off。旧 file の enabled / mode はそのまま保つ
-    assert.equal(state.settings.conversationRead, false)
-    assert.equal(state.settings.enabled, true)
-    assert.equal(state.settings.mode, 'active')
-    assert.equal(state.settings.autoDispatch, true)
-    assert.deepEqual(state.runs[0]?.conversationReads, { calls: 0, entries: 0, chars: 0 })
-    assert.equal(state.loop.conversationId, 9)
-
-    // 読み取りだけでは file を書き換えない（古い process と混ぜても壊さない）
-    const before = parseRecordJson(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(before.version, 3)
-
-    // 人間が tool を有効化する update で version 4 として保存される
-    const updated = await updateSettings(fixture.dataDir, { conversationRead: true })
-    assert.equal(updated.conversationRead, true)
-    const after = parseRecordJson(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(after.version, LOOP_STATE_VERSION)
-    assert.equal(requireRecord(requireRecordArray(after.runs)[0]?.conversationReads).calls, 0)
-    assert.equal((await readLoopState(fixture.dataDir)).settings.conversationRead, true)
-
-    // 無効化も元に戻せる
-    const disabled = await updateSettings(fixture.dataDir, { conversationRead: false })
-    assert.equal(disabled.conversationRead, false)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
 test('loop store: conversationRead settings の validation と per-run の read 記録', async () => {
   const fixture = await makeLoopFixture()
 
@@ -2613,9 +2062,10 @@ test('loop store: conversationRead settings の validation と per-run の read 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.settings.conversationRead, false)
 
-    const invalidConversationRead = invalidSettingsPatch({ conversationRead: 'yes' })
     await assert.rejects(async () => {
-      return await updateSettings(fixture.dataDir, invalidConversationRead)
+      return await updateSettings(fixture.dataDir, {
+        conversationRead: 'yes' as unknown as boolean,
+      })
     }, /loop_settings_invalid: conversationRead/u)
 
     // 判断 run の tool 使用実績は run ごとに記録し、次の run に引き継がない
@@ -2953,550 +2403,38 @@ async function writeEvidenceState(
   })
 }
 
-test('loop store evidence migration: version 4 の file は observations と deliveredEvidenceKey を埋めて現在の version まで寄せる', async () => {
+test('loop store: deploy migration が直前の state を現行形式へ変換し、通常 read は旧形式を拒否する', async () => {
   const fixture = await makeLoopFixture()
 
   try {
-    assert.ok(LOOP_STATE_VERSION > LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
-
-    // v4 の file（observation snapshot も evidence key も無い）を raw で書く
-    const v4 = JSON.parse(
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
-        goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
-        injectRequests: [
-          evidenceInjectFixture(1, { status: 'injected', injectedAt: '2026-11-20T09:30:00.000Z' }),
-        ],
-      }),
-    )
-    delete v4.loop.observations
-
-    // v4 の形の goal（lastPatrolAt は v6 で入る field）と request（patrolGoalKey は同じく）を削る
-    for (const goal of v4.goals) {
-      delete goal.lastPatrolAt
+    const legacyProposal = JSON.parse(JSON.stringify(proposalFixture('expired-before-v10'))) as {
+      status: string
     }
-    for (const request of v4.injectRequests) {
-      delete request.deliveredEvidenceKey
-      delete request.patrolGoalKey
-    }
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v4, null, 2), 'utf8')
-
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.version, LOOP_STATE_VERSION)
-    // 無い field だけ empty / null で埋める。壊れた値を migration で勝手に直さない
-    assert.deepEqual(state.loop.observations, [])
-    assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, null)
-    assert.equal(state.injectRequests[0]?.patrolGoalKey, null)
-    assert.equal(state.injectRequests[0]?.status, 'injected')
-
-    // 読み取りだけでは file を書き換えない。次の update で現在の version で保存される
-    const beforeUpdate = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(beforeUpdate.version, LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE)
-
-    await resetSchedule(fixture.dataDir)
-    const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(saved.version, LOOP_STATE_VERSION)
-    // 読み取り時に埋めた observations が保存でも残る（無い file へ戻さない）
-    assert.deepEqual(saved.loop.observations, [])
-
-    // v3 は v4 を経由して v5（conversationRead と conversationReads が無い file でも読める）
-    const v3 = JSON.parse(
-      JSON.stringify({ ...v4, version: LOOP_STATE_VERSION_PRE_CONVERSATION_READ }),
-    )
-    delete v3.settings.conversationRead
-
-    for (const run of v3.runs) {
-      delete run.conversationReads
-    }
-
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v3, null, 2), 'utf8')
-    const migratedV3 = await readLoopState(fixture.dataDir)
-    assert.equal(migratedV3.version, LOOP_STATE_VERSION)
-    assert.deepEqual(migratedV3.loop.observations, [])
-    assert.equal(migratedV3.settings.conversationRead, defaultSettings().conversationRead)
-    assert.equal(migratedV3.injectRequests[0]?.deliveredEvidenceKey, null)
-    assert.equal(state.goals[0]?.lastPatrolAt, null)
-
-    // v2 は inject を持たない version（injectRequests は empty のまま現在 version へ寄る）
-    const v2 = JSON.parse(JSON.stringify({ ...v4, version: LOOP_STATE_VERSION_INJECT }))
-    delete v2.settings.conversationRead
-    v2.injectRequests = []
-    delete v2.settings.autoDispatch
-    delete v2.settings.maxInjectsPerDay
-    delete v2.settings.injectCooldownMinutes
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v2, null, 2), 'utf8')
-    const migratedV2 = await readLoopState(fixture.dataDir)
-    assert.equal(migratedV2.version, LOOP_STATE_VERSION)
-    assert.deepEqual(migratedV2.loop.observations, [])
-    assert.deepEqual(migratedV2.injectRequests, [])
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: version 8 の旧 proposal を stale context へ移行し、次の write で最新 version を保存する', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const legacyProposal = legacyProposalFixture('legacy-proposal', {
-      reason: '古い proposal の理由',
-      status: 'open',
-    })
+    legacyProposal.status = 'expired'
     const legacyState = {
       ...defaultState(),
-      version: 8,
+      version: 9,
       proposals: [legacyProposal],
     }
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(
-      loopStateFilePath(fixture.dataDir),
-      JSON.stringify(legacyState, null, 2),
-      'utf8',
-    )
-
-    const migrated = await readLoopState(fixture.dataDir)
-    const proposal = migrated.proposals[0]
-
-    assert.equal(migrated.version, LOOP_STATE_VERSION)
-    assert.equal(proposal?.status, 'open')
-    assert.ok(proposal)
-    assert.equal(proposal.context.questions[0]?.status, 'stale')
-    assert.deepEqual(proposal.context.questions[0]?.items, [])
-    assert.deepEqual(proposal.context.questions[0]?.choices, [])
-    assert.match(proposal.context.questions[0]?.statusReason ?? '', /旧形式/u)
-
-    const beforeWrite = parseRecordJson(
-      await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'),
-    )
-    assert.equal(beforeWrite.version, 8)
-    assert.equal(requireRecordArray(beforeWrite.proposals)[0]?.context, undefined)
-
-    await resetSchedule(fixture.dataDir)
-    const afterWrite = parseRecordJson(
-      await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'),
-    )
-    assert.equal(afterWrite.version, LOOP_STATE_VERSION)
-    const persistedProposal = requireRecordArray(afterWrite.proposals)[0]
-    assert.ok(persistedProposal)
-    const persistedContext = requireRecord(persistedProposal.context)
-    const persistedQuestion = requireRecordArray(persistedContext.questions)[0]
-    assert.ok(persistedQuestion)
-    assert.equal(persistedQuestion.status, 'stale')
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: version 8 に保存済みの proposal context は migration で保持する', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const proposal = proposalFixture('contextual-legacy-proposal')
-    const legacyState = {
-      ...defaultState(),
-      version: 8,
-      proposals: [proposal],
-    }
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(
-      loopStateFilePath(fixture.dataDir),
-      JSON.stringify(legacyState, null, 2),
-      'utf8',
-    )
-
-    const migrated = await readLoopState(fixture.dataDir)
-    assert.equal(migrated.version, LOOP_STATE_VERSION)
-    assert.equal(migrated.proposals[0]?.status, 'open')
-    assert.deepEqual(migrated.proposals[0]?.context, proposal.context)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: version 9 は archived status 導入後の version へ読み替える', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const legacyState = { ...defaultState(), version: 9 }
     await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
     await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
 
+    await assert.rejects(readLoopState(fixture.dataDir), /loop_state_invalid/u)
+    assert.equal(await migrateLoopState(fixture.dataDir), true)
     const migrated = await readLoopState(fixture.dataDir)
     assert.equal(migrated.version, LOOP_STATE_VERSION)
+    assert.equal(migrated.proposals[0]?.status, 'open')
 
     const persisted = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
       version: number
     }
-    assert.equal(persisted.version, 9)
+    assert.equal(persisted.version, LOOP_STATE_VERSION)
+    assert.equal(await migrateLoopState(fixture.dataDir), false)
     await resetSchedule(fixture.dataDir)
     const afterWrite = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
       version: number
     }
     assert.equal(afterWrite.version, LOOP_STATE_VERSION)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: version 7 の state file は occurrence key の hoot: prefix を loop: に寄せる（inject request の dedupe key は変えない）', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const hootOccurrence = 'hoot:2026-11-19T00:00:00.000Z'
-    const legacyInjectKey = 'hoot-inject:evidence-proposal:1'
-    // v7（HOOT 時代）の file。occurrence key / inject key が古く、proposal context も未導入
-    const v7 = JSON.parse(
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
-        goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
-        runs: [
-          runFixture(hootOccurrence, '2026-11-19T00:00:05.000Z', {
-            plannedAt: '2026-11-19T00:00:00.000Z',
-          }),
-        ],
-        proposals: [
-          legacyProposalFixture('evidence-proposal', {
-            decision: 'dispatch',
-            goalKeys: [EVIDENCE_GOAL_KEY],
-            evidenceOccurrenceKeys: [hootOccurrence],
-          }),
-        ],
-        injectRequests: [
-          evidenceInjectFixture(1, {
-            key: legacyInjectKey,
-            requestId: legacyInjectKey,
-            status: 'injected',
-            injectedAt: '2026-11-20T09:30:00.000Z',
-            deliveredEvidenceKey: hootOccurrence,
-          }),
-        ],
-      }),
-    )
-    v7.loop.observations = [
-      {
-        occurrenceKey: hootOccurrence,
-        observedAt: '2026-11-19T00:00:00.000Z',
-        repos: [],
-      },
-    ]
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v7, null, 2), 'utf8')
-
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.version, LOOP_STATE_VERSION)
-    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
-    assert.deepEqual(state.proposals[0]?.evidenceOccurrenceKeys, ['loop:2026-11-19T00:00:00.000Z'])
-    assert.equal(state.proposals[0]?.status, 'open')
-    assert.equal(state.proposals[0]?.context.questions[0]?.status, 'stale')
-    assert.equal(state.loop.observations[0]?.occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
-    assert.equal(state.injectRequests[0]?.deliveredEvidenceKey, 'loop:2026-11-19T00:00:00.000Z')
-    // inject request の dedupe key（hoot-inject:）は restart をまたぐ連続性のため書き換えない
-    assert.equal(state.injectRequests[0]?.key, legacyInjectKey)
-    assert.equal(state.injectRequests[0]?.requestId, legacyInjectKey)
-
-    // read では file を書き換えない。次の update で v9 として保存される
-    const beforeUpdate = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(beforeUpdate.version, LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX)
-
-    await resetSchedule(fixture.dataDir)
-    const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(saved.version, LOOP_STATE_VERSION)
-    assert.equal(saved.runs[0].occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
-    assert.equal(saved.injectRequests[0].key, legacyInjectKey)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: 旧 hoot/ directory の state は loop/ へ一度だけ移行され、旧 file は残る（新 path が有れば何もしない）', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const hootOccurrence = 'hoot:2026-11-19T00:00:00.000Z'
-    // 旧 `hoot/` path に v7 の state を書く（loop/ はまだ無い）
-    await fs.mkdir(path.join(fixture.dataDir, 'hoot'), { recursive: true })
-    await fs.writeFile(
-      path.join(fixture.dataDir, 'hoot', 'state.json'),
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
-        runs: [
-          runFixture(hootOccurrence, '2026-11-19T00:00:05.000Z', {
-            plannedAt: '2026-11-19T00:00:00.000Z',
-          }),
-        ],
-      }),
-      'utf8',
-    )
-
-    const migrated = await migrateLegacyLoopState(fixture.dataDir)
-    assert.equal(migrated, true)
-
-    // 新 path は v9 として書かれ、occurrence key は loop: に正規化される
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.version, LOOP_STATE_VERSION)
-    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
-    const savedRaw = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
-    assert.equal(savedRaw.version, LOOP_STATE_VERSION)
-    assert.equal(savedRaw.runs[0].occurrenceKey, 'loop:2026-11-19T00:00:00.000Z')
-
-    // 旧 file は rollback 用にそのまま残る
-    const legacyRaw = JSON.parse(
-      await fs.readFile(path.join(fixture.dataDir, 'hoot', 'state.json'), 'utf8'),
-    )
-    assert.equal(legacyRaw.version, LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX)
-    assert.equal(legacyRaw.runs[0].occurrenceKey, hootOccurrence)
-
-    // 冪等: 新 path が既に有れば何もしない
-    const second = await migrateLegacyLoopState(fixture.dataDir)
-    assert.equal(second, false)
-
-    // 旧 file も新 file も無い場合は何もしない
-    const emptyFixture = await makeLoopFixture()
-    try {
-      assert.equal(await migrateLegacyLoopState(emptyFixture.dataDir), false)
-      assert.equal(
-        await fs.stat(path.join(emptyFixture.dataDir, 'loop', 'state.json')).then(
-          () => {
-            return true
-          },
-          () => {
-            return false
-          },
-        ),
-        false,
-      )
-    } finally {
-      await fs.rm(emptyFixture.root, { recursive: true, force: true })
-    }
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store evidence migration: v4 file に observations が入っている case はそのまま v5 で読む（入っている値を捨てない）', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const v4 = JSON.parse(
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
-        goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
-      }),
-    )
-    // v4 の形の file に snapshot が入っている（手工編集・rollback など）。そのまま残す
-    v4.loop.observations = [
-      evidenceSnapshotFixture('2026-11-20T08:00:00.000Z', { issueNumbers: ['10'] }),
-    ]
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v4, null, 2), 'utf8')
-
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.version, LOOP_STATE_VERSION)
-    assert.deepEqual(state.loop.observations, v4.loop.observations)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store evidence migration: loop.observations が壊れている file は migration せず loop_state_invalid', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    const broken = JSON.parse(
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
-        goals: [goalFixture(EVIDENCE_GOAL_KEY)],
-      }),
-    )
-    // snapshot の形が合わない（repo が owner/repo でない・number list が string でない）
-    broken.loop.observations = [
-      {
-        occurrenceKey: 'loop:2026-11-20T09:00:00.000Z',
-        observedAt: '2026-11-20T09:00:00.000Z',
-        repos: [
-          {
-            repo: 'araya',
-            openIssues: 1,
-            openPrs: 0,
-            draftPrs: 0,
-            issueNumbers: [10],
-            prNumbers: [],
-            fingerprint: 'fp',
-          },
-        ],
-      },
-    ]
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(broken, null, 2), 'utf8')
-
-    await assert.rejects(async () => {
-      await readLoopState(fixture.dataDir)
-    }, /loop_state_invalid/)
-
-    // v5 の file で observations が array でない場合も同じ（壊れた state を黙って直さない）
-    const brokenV5 = JSON.parse(JSON.stringify(broken))
-    brokenV5.version = LOOP_STATE_VERSION
-    brokenV5.loop.observations = 'oops'
-    await fs.writeFile(
-      loopStateFilePath(fixture.dataDir),
-      JSON.stringify(brokenV5, null, 2),
-      'utf8',
-    )
-
-    await assert.rejects(async () => {
-      await readLoopState(fixture.dataDir)
-    }, /loop_state_invalid/)
-
-    // deliveredEvidenceKey が string か null 以外（number など）も同じ
-    const brokenKey = JSON.parse(
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
-        injectRequests: [evidenceInjectFixture(1)],
-      }),
-    )
-    delete brokenKey.loop.observations
-    brokenKey.injectRequests[0].deliveredEvidenceKey = 123
-    await fs.writeFile(
-      loopStateFilePath(fixture.dataDir),
-      JSON.stringify(brokenKey, null, 2),
-      'utf8',
-    )
-
-    await assert.rejects(async () => {
-      await readLoopState(fixture.dataDir)
-    }, /loop_state_invalid/)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store evidence validation rejects malformed bounded snapshot fields on v4 migration and v5 reads', async () => {
-  const fixture = await makeLoopFixture()
-  const invalidSnapshotCases: {
-    name: string
-    mutate: (snapshot: LoopObservationSnapshot) => void
-  }[] = [
-    {
-      name: 'calendar-invalid occurrence key',
-      mutate: (snapshot) => {
-        snapshot.occurrenceKey = 'loop:2026-99-20T09:00:00.000Z'
-      },
-    },
-    {
-      name: 'occurrence key does not permit trailing newline',
-      mutate: (snapshot) => {
-        snapshot.occurrenceKey += '\n'
-      },
-    },
-    {
-      name: 'calendar-invalid observation timestamp',
-      mutate: (snapshot) => {
-        snapshot.observedAt = '2026-02-30T09:00:00.000Z'
-      },
-    },
-    {
-      name: 'observation timestamp must be canonical UTC',
-      mutate: (snapshot) => {
-        snapshot.observedAt = '2026-11-20T18:00:00.000+09:00'
-      },
-    },
-    {
-      name: 'repo name exceeds the scope bound',
-      mutate: (snapshot) => {
-        snapshot.repos[0]!.repo = `${'a'.repeat(194)}/b`
-      },
-    },
-    {
-      name: 'fingerprint is not a fixed-size digest',
-      mutate: (snapshot) => {
-        snapshot.repos[0]!.fingerprint = 'g'.repeat(16)
-      },
-    },
-    {
-      name: 'fingerprint is present while issue count is missing',
-      mutate: (snapshot) => {
-        snapshot.repos[0]!.openIssues = null
-      },
-    },
-    {
-      name: 'fingerprint is present while count and list disagree',
-      mutate: (snapshot) => {
-        snapshot.repos[0]!.openIssues = 1
-      },
-    },
-  ]
-
-  try {
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-
-    for (const version of [LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE, LOOP_STATE_VERSION]) {
-      for (const invalidCase of invalidSnapshotCases) {
-        const rawState = JSON.parse(
-          JSON.stringify({
-            ...defaultState(),
-            version,
-            goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
-            loop: {
-              ...defaultState().loop,
-              observations: [evidenceSnapshotFixture('2026-11-20T09:00:00.000Z')],
-            },
-            injectRequests: [evidenceInjectFixture(1)],
-          }),
-        )
-        invalidCase.mutate(rawState.loop.observations[0])
-
-        if (version === LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE) {
-          delete rawState.injectRequests[0].deliveredEvidenceKey
-        }
-
-        await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(rawState), 'utf8')
-        await assert.rejects(
-          () => {
-            return readLoopState(fixture.dataDir)
-          },
-          /loop_state_invalid/u,
-          `${version}: ${invalidCase.name}`,
-        )
-      }
-
-      await fs.writeFile(
-        loopStateFilePath(fixture.dataDir),
-        JSON.stringify({
-          ...defaultState(),
-          version,
-          goals: [goalFixture(EVIDENCE_GOAL_KEY, { scope: [`github:${EVIDENCE_REPO}`] })],
-          loop: { ...defaultState().loop, observations: [] },
-          injectRequests: [
-            evidenceInjectFixture(1, {
-              status: 'injected',
-              injectedAt: '2026-11-20T09:30:00.000Z',
-              deliveredEvidenceKey: 'loop:2026-99-20T09:00:00.000Z',
-            }),
-          ],
-        }),
-        'utf8',
-      )
-      await assert.rejects(
-        () => {
-          return readLoopState(fixture.dataDir)
-        },
-        /loop_state_invalid/u,
-        `${version}: calendar-invalid deliveredEvidenceKey`,
-      )
-    }
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -4235,12 +3173,7 @@ test('loop store purgeGoal: retired goal だけを state.goals から除き、go
     // state file は mode 0600・同じ version を保つ（purge で schema も goalKeys の bound も変えない）
     const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
     assert.equal(saved.version, LOOP_STATE_VERSION)
-    assert.deepEqual(
-      saved.goals.map((goal: { key: string }) => {
-        return goal.key
-      }),
-      [EVIDENCE_GOAL_KEY],
-    )
+    assert.deepEqual(saved.goals.map((goal: { key: string }) => goal.key), [EVIDENCE_GOAL_KEY])
     assert.equal((await fs.stat(loopStateFilePath(fixture.dataDir))).mode & 0o777, 0o600)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -4270,12 +3203,13 @@ test('loop store goal deletion: preview pins a persisted identity and stale conf
     })
     await setGoalStatus(fixture.dataDir, 'retired-goal', 'retired')
 
-    await assert.rejects(() => {
-      return purgeGoal(fixture.dataDir, 'retired-goal', {
+    await assert.rejects(
+      () => purgeGoal(fixture.dataDir, 'retired-goal', {
         identity: first.goal.identity ?? '',
         revision: first.revision,
-      })
-    }, /loop_goal_changed/u)
+      }),
+      /loop_goal_changed/u,
+    )
     assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.objective, '同じ key の別 Goal')
 
     const current = await prepareGoalDeletion(fixture.dataDir, 'retired-goal')
@@ -4302,19 +3236,31 @@ test('loop store purgeGoal: active / paused は loop_goal_not_retired、無い k
       ]
     })
 
-    await assert.rejects(() => {
-      return purgeGoal(fixture.dataDir, 'active-goal')
-    }, /loop_goal_not_retired: goal active-goal は status active です。purge は retired だけ除きます/u)
-    await assert.rejects(() => {
-      return purgeGoal(fixture.dataDir, 'paused-goal')
-    }, /loop_goal_not_retired: goal paused-goal は status paused です/u)
-    await assert.rejects(() => {
-      return purgeGoal(fixture.dataDir, 'missing-goal')
-    }, /loop_goal_not_found: goal key missing-goal がありません/u)
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, 'active-goal')
+      },
+      /loop_goal_not_retired: goal active-goal は status active です。purge は retired だけ除きます/u,
+    )
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, 'paused-goal')
+      },
+      /loop_goal_not_retired: goal paused-goal は status paused です/u,
+    )
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, 'missing-goal')
+      },
+      /loop_goal_not_found: goal key missing-goal がありません/u,
+    )
     // 空 key（trim 後 empty）も goal として存在しないので not_found
-    await assert.rejects(() => {
-      return purgeGoal(fixture.dataDir, '   ')
-    }, /loop_goal_not_found/u)
+    await assert.rejects(
+      () => {
+        return purgeGoal(fixture.dataDir, '   ')
+      },
+      /loop_goal_not_found/u,
+    )
 
     const unchanged = await readLoopState(fixture.dataDir)
     assert.equal(unchanged.goals.length, 3)
@@ -4366,13 +3312,16 @@ test('loop store purgeGoal: goal が MAX_GOALS 件で追加できない state �
       })
     })
 
-    await assert.rejects(() => {
-      return setGoal(
-        fixture.dataDir,
-        { key: 'goal-new', objective: 'goal を追加したい', scope: [], constraints: [] },
-        { replace: true },
-      )
-    }, /loop_goal_limit/u)
+    await assert.rejects(
+      () => {
+        return setGoal(
+          fixture.dataDir,
+          { key: 'goal-new', objective: 'goal を追加したい', scope: [], constraints: [] },
+          { replace: true },
+        )
+      },
+      /loop_goal_limit/u,
+    )
 
     await setGoalStatus(fixture.dataDir, 'goal-0', 'retired')
     const purged = await purgeGoal(fixture.dataDir, 'goal-0')
@@ -4404,14 +3353,20 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
 
   try {
     assert.equal(defaultSettings().goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
-    assert.equal(goalPatrolIntervalMs(defaultSettings()), DEFAULT_GOAL_PATROL_MINUTES * MINUTE_MS)
+    assert.equal(
+      goalPatrolIntervalMs(defaultSettings()),
+      DEFAULT_GOAL_PATROL_MINUTES * MINUTE_MS,
+    )
     // goalPatrolMinutes=0 では goalPatrolDue が never を返す（間隔 helper 自体は下限に丸まる）
     assert.equal(
       goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 0 }),
       GOAL_PATROL_MIN_INTERVAL_MS,
     )
     // 60 分は GOAL_PATROL_MIN_INTERVAL_MS（30 分）より大きいのでそのまま
-    assert.equal(goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 60 }), HOUR_MS)
+    assert.equal(
+      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 60 }),
+      HOUR_MS,
+    )
     // 30 分は GOAL_PATROL_MIN_INTERVAL_MS と一致
     assert.equal(
       goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 30 }),
@@ -4423,13 +3378,15 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
       GOAL_PATROL_MIN_INTERVAL_MS,
     )
 
-    const zero = await updateSettings(fixture.dataDir, {
-      goalPatrolMinutes: GOAL_PATROL_MINUTES_MIN,
-    })
+    const zero = await updateSettings(
+      fixture.dataDir,
+      { goalPatrolMinutes: GOAL_PATROL_MINUTES_MIN },
+    )
     assert.equal(zero.goalPatrolMinutes, GOAL_PATROL_MINUTES_MIN)
-    const max = await updateSettings(fixture.dataDir, {
-      goalPatrolMinutes: GOAL_PATROL_MINUTES_MAX,
-    })
+    const max = await updateSettings(
+      fixture.dataDir,
+      { goalPatrolMinutes: GOAL_PATROL_MINUTES_MAX },
+    )
     assert.equal(max.goalPatrolMinutes, GOAL_PATROL_MINUTES_MAX)
     const half = await updateSettings(fixture.dataDir, { goalPatrolMinutes: 30 })
     assert.equal(half.goalPatrolMinutes, 30)
@@ -4442,7 +3399,10 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
       0.5,
     ]) {
       await assert.rejects(() => {
-        return updateSettings(fixture.dataDir, invalidSettingsPatch({ goalPatrolMinutes: invalid }))
+        return updateSettings(
+          fixture.dataDir,
+          { goalPatrolMinutes: invalid } as unknown as Partial<LoopSettings>,
+        )
       }, /loop_settings_invalid/)
     }
 
@@ -4552,21 +3512,13 @@ test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
 
     // maxInjectsPerDay=0 は無制限（same UTC 日で count が多くても skip しない）
     await updateSettings(fixture.dataDir, { maxInjectsPerDay: 0 })
-    const unlimited1 = await enqueueGoalPatrolInject(
-      fixture.dataDir,
-      'quality',
-      nowMs + 4 * HOUR_MS,
-    )
+    const unlimited1 = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 4 * HOUR_MS)
     assert.equal(unlimited1.skipped, null)
     await finishLoopInject(fixture.dataDir, unlimited1.request?.key ?? '', {
       ok: true,
       nowMs: nowMs + 4 * HOUR_MS,
     })
-    const unlimited2 = await enqueueGoalPatrolInject(
-      fixture.dataDir,
-      'quality',
-      nowMs + 5 * HOUR_MS,
-    )
+    const unlimited2 = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 5 * HOUR_MS)
     assert.equal(unlimited2.skipped, null)
     assert.notEqual(unlimited2.request, null)
 
@@ -4613,9 +3565,7 @@ test('loop store: patrol request の finish は delivery 成功只在り goal.la
 
     // delivery 成功只在り lastPatrolAt が進む（markGoalPatrolDelivered は goal 不在でも失敗しない）
     await updateLoopState(fixture.dataDir, (state) => {
-      const target = state.injectRequests.find((entry) => {
-        return entry.key === key
-      })
+      const target = state.injectRequests.find((entry) => entry.key === key)
       if (target === undefined) {
         throw new Error('test setup: request missing')
       }
@@ -4623,22 +3573,14 @@ test('loop store: patrol request の finish は delivery 成功只在り goal.la
       target.attempts = 1
       target.lastError = null
     })
-    const ok = await finishLoopInject(fixture.dataDir, key, {
-      ok: true,
-      nowMs: nowMs + 2 * HOUR_MS,
-    })
+    const ok = await finishLoopInject(fixture.dataDir, key, { ok: true, nowMs: nowMs + 2 * HOUR_MS })
     assert.equal(ok.request.status, 'injected')
-    assert.equal(
-      (await readLoopState(fixture.dataDir)).goals[0]?.lastPatrolAt,
-      isoUtc(nowMs + 2 * HOUR_MS),
-    )
+    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.lastPatrolAt, isoUtc(nowMs + 2 * HOUR_MS))
 
     // goal が消えていても finishLoopInject は失敗しない（no-op）
     await updateLoopState(fixture.dataDir, (state) => {
-      const existingRequest = state.injectRequests[0]
-      if (existingRequest === undefined) throw new Error('test setup: request missing')
       state.injectRequests.push({
-        ...existingRequest,
+        ...(state.injectRequests[0] as LoopInjectRequest),
         key: goalPatrolKeyOf('gone-goal', 1),
         patrolGoalKey: 'gone-goal',
         status: 'pending',
@@ -4656,141 +3598,13 @@ test('loop store: patrol request の finish は delivery 成功只在り goal.la
   }
 })
 
-test('loop store: v5 file は v6・v7 migration で lastPatrolAt / patrolGoalKey / goalPatrolMinutes を得る（読み取りでは file を書換えない）', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    // v5 の形の file を raw で書く（goal に lastPatrolAt が無く、request に patrolGoalKey が無く、
-    // settings に goalPatrolHours が無い）
-    const v5 = JSON.parse(
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_PRE_GOAL_PATROL,
-        goals: [goalFixture('quality', { scope: ['github:koh110/araya'] })],
-        injectRequests: [],
-      }),
-    )
-    delete v5.settings.goalPatrolMinutes
-    for (const goal of v5.goals) {
-      delete goal.lastPatrolAt
-    }
-
-    // proposal 経由の inject request（v5 では patrolGoalKey を持たない）
-    const proposalKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'dispatch' })
-    v5.injectRequests = [
-      {
-        key: injectKeyOf(proposalKey, 1),
-        proposalKey,
-        goalKeys: ['quality'],
-        decision: 'dispatch',
-        authorizedBy: 'human',
-        authorizedAt: '2026-11-19T08:00:00.000Z',
-        status: 'injected',
-        requestId: injectKeyOf(proposalKey, 1),
-        createdAt: '2026-11-19T08:00:00.000Z',
-        updatedAt: '2026-11-19T08:30:00.000Z',
-        attempts: 1,
-        injectedAt: '2026-11-19T08:30:00.000Z',
-        lastError: null,
-        deliveredEvidenceKey: null,
-      },
-    ]
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v5, null, 2), 'utf8')
-
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.version, LOOP_STATE_VERSION)
-    assert.equal(state.settings.goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
-    // 一度も巡査していない goal の lastPatrolAt は null のまま（migration で時刻を埋めない）
-    assert.equal(state.goals[0]?.lastPatrolAt, null)
-    assert.equal(state.injectRequests[0]?.patrolGoalKey, null)
-    assert.equal(state.injectRequests[0]?.status, 'injected')
-
-    // 読み取りだけでは file を書き換えない
-    const before = await readStateFile(fixture.dataDir)
-    assert.equal(before.version, LOOP_STATE_VERSION_PRE_GOAL_PATROL)
-    assert.equal(requireRecord(before.settings).goalPatrolMinutes, undefined)
-
-    // 次の update で現在の version で保存される
-    await resetSchedule(fixture.dataDir)
-    const saved = await readStateFile(fixture.dataDir)
-    assert.equal(saved.version, LOOP_STATE_VERSION)
-    assert.equal(requireRecord(saved.settings).goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
-    assert.equal(requireRecordArray(saved.goals)[0]?.lastPatrolAt, null)
-    assert.equal(requireRecordArray(saved.injectRequests)[0]?.patrolGoalKey, null)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
-test('loop store: v6 file（goalPatrolHours）は読み取り時に goalPatrolMinutes へ移行する（値の数は同じ）', async () => {
-  const fixture = await makeLoopFixture()
-
-  try {
-    // v6 の形の file を raw で書く（goalPatrolHours: 1 = 60 分）
-    const v6 = JSON.parse(
-      JSON.stringify({
-        ...defaultState(),
-        version: LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
-        goals: [goalFixture('quality', { scope: ['github:koh110/araya'] })],
-      }),
-    )
-    delete v6.settings.goalPatrolMinutes
-    v6.settings.goalPatrolHours = 1
-
-    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
-    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(v6, null, 2), 'utf8')
-
-    const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.version, LOOP_STATE_VERSION)
-    assert.equal(state.settings.goalPatrolMinutes, 60)
-
-    // 読み取りだけでは file を書き換えない
-    const before = await readStateFile(fixture.dataDir)
-    assert.equal(before.version, LOOP_STATE_VERSION_GOAL_PATROL_HOURS)
-    assert.equal(requireRecord(before.settings).goalPatrolHours, 1)
-
-    // 次の update で v7 として保存される
-    await resetSchedule(fixture.dataDir)
-    const saved = await readStateFile(fixture.dataDir)
-    assert.equal(saved.version, LOOP_STATE_VERSION)
-    assert.equal(requireRecord(saved.settings).goalPatrolMinutes, 60)
-    assert.equal(requireRecord(saved.settings).goalPatrolHours, undefined)
-
-    // goalPatrolHours=0（巡査なし）は goalPatrolMinutes=0 になる
-    await fs.writeFile(
-      loopStateFilePath(fixture.dataDir),
-      JSON.stringify(
-        {
-          ...v6,
-          version: LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
-          settings: { ...v6.settings, goalPatrolHours: 0 },
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    )
-    const disabled = await readLoopState(fixture.dataDir)
-    assert.equal(disabled.settings.goalPatrolMinutes, 0)
-  } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
-  }
-})
-
 test('loop store: setGoal の更新は createdAt / lastPatrolAt を保持する（patrol 基準を goal 編集でリセットしない）', async () => {
   const fixture = await makeLoopFixture()
 
   try {
-    const added = await setGoal(fixture.dataDir, {
-      key: 'quality',
-      objective: 'quality の objective',
-    })
+    const added = await setGoal(fixture.dataDir, { key: 'quality', objective: 'quality の objective' })
     await updateLoopState(fixture.dataDir, (state) => {
-      const goal = state.goals.find((entry) => {
-        return entry.key === 'quality'
-      })
+      const goal = state.goals.find((entry) => entry.key === 'quality')
       if (goal === undefined) {
         throw new Error('test setup: goal missing')
       }
@@ -4814,39 +3628,37 @@ test('loop store: upsertProposal は判断文脈を保存し、stale / resolved 
   const fixture = await makeLoopFixture()
 
   try {
-    const contextFor = (status: 'active' | 'stale' | 'resolved'): LoopProposalContext => {
-      return {
-        observedAt: '2026-11-19T08:00:00.000Z',
-        checkedAt: '2026-11-19T08:30:00.000Z',
-        questions: [
-          {
-            question: 'PR #187 の処置を決めますか？',
-            items: [
-              {
-                label: 'PR #187',
-                url: 'https://github.com/koh110/araya/pull/187',
-                observedState: 'OPEN・mergeStateStatus CONFLICTING',
-                currentState:
-                  status === 'active'
-                    ? 'OPEN・mergeStateStatus CONFLICTING'
-                    : 'CLOSED・updatedAt 2026-11-19T08:20:00.000Z',
-                baselineKey: status === 'active' ? 'baseline-187' : null,
-                checkedAt: '2026-11-19T08:30:00.000Z',
-                status,
-              },
-            ],
-            choices: [
-              { id: 'a', meaning: 'rebase して conflict を解消する' },
-              { id: 'b', meaning: '変更せず author の対応を待つ' },
-            ],
-            ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
-            recommendation: null,
-            status,
-            statusReason: status === 'active' ? null : '対象 PR の状態が変わりました',
-          },
-        ],
-      }
-    }
+    const contextFor = (status: 'active' | 'stale' | 'resolved'): LoopProposalContext => ({
+      observedAt: '2026-11-19T08:00:00.000Z',
+      checkedAt: '2026-11-19T08:30:00.000Z',
+      questions: [
+        {
+          question: 'PR #187 の処置を決めますか？',
+          items: [
+            {
+              label: 'PR #187',
+              url: 'https://github.com/koh110/araya/pull/187',
+              observedState: 'OPEN・mergeStateStatus CONFLICTING',
+              currentState:
+                status === 'active'
+                  ? 'OPEN・mergeStateStatus CONFLICTING'
+                  : 'CLOSED・updatedAt 2026-11-19T08:20:00.000Z',
+              baselineKey: status === 'active' ? 'baseline-187' : null,
+              checkedAt: '2026-11-19T08:30:00.000Z',
+              status,
+            },
+          ],
+          choices: [
+            { id: 'a', meaning: 'rebase して conflict を解消する' },
+            { id: 'b', meaning: '変更せず author の対応を待つ' },
+          ],
+          ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+          recommendation: null,
+          status,
+          statusReason: status === 'active' ? null : '対象 PR の状態が変わりました',
+        },
+      ],
+    })
     const inputs = [
       ['context-active', 'active'],
       ['context-stale', 'stale'],

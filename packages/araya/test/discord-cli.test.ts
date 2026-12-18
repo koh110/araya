@@ -8,6 +8,8 @@ import { runCli } from '../src/cli/main.ts'
 import { dataDirHash, discordUnitName, type CommandResult } from '../src/infrastructure/systemd.ts'
 import type { DiscordCommandDependencies } from '../src/cli/discord-commands.ts'
 import { RESTART_STOPPING_TEXT } from '../src/discord/restart-notice.ts'
+import { LOOP_STATE_VERSION, defaultState } from '../src/loop/model.ts'
+import { loopStateFilePath, readLoopState } from '../src/loop/store.ts'
 import {
   DISCORD_CONFIG_KEYS,
   OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME,
@@ -838,9 +840,36 @@ test('discord install: 暗号化 credential と LoadCredentialEncrypted を使�
       ['systemctl', '--user', 'daemon-reload', '30000'],
       ['systemctl', '--user', 'show', '--property=FragmentPath', '--value', unit, '30000'],
       ['systemctl', '--user', 'enable', unit, '30000'],
+      ['systemctl', '--user', 'stop', unit, '30000'],
       ['systemctl', '--user', 'restart', unit, '90000'],
       ['loginctl', 'show-user', String(UID), '--property=Linger', '--value', '30000'],
     ])
+  } finally {
+    await fs.rm(installEnv.root, { recursive: true, force: true })
+  }
+})
+
+test('discord install: unit 停止後に直前の loop state を現行形式へ移行してから起動する', async () => {
+  const installEnv = await makeInstallEnv()
+  await writePlainDiscordEnv(installEnv)
+  const stateFile = loopStateFilePath(installEnv.dataDir)
+  await fs.mkdir(path.dirname(stateFile), { recursive: true })
+  await fs.writeFile(
+    stateFile,
+    JSON.stringify({ ...defaultState(), version: LOOP_STATE_VERSION - 1 }),
+    'utf8',
+  )
+  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
+
+  try {
+    await runDiscord(installEnv, ['install'], fake)
+
+    assert.equal((await readLoopState(installEnv.dataDir)).version, LOOP_STATE_VERSION)
+    const calls = systemdCalls(fake)
+    const stopIndex = calls.findIndex((call) => call[2] === 'stop')
+    const restartIndex = calls.findIndex((call) => call[2] === 'restart')
+    assert.ok(stopIndex >= 0)
+    assert.ok(restartIndex > stopIndex)
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }

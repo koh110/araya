@@ -127,7 +127,7 @@ function printHelp() {
     config file）で <ARAYA_DATA_DIR>/loop/state.json を見る。明示指定したときだけ別の file を指す（state
     復旧作業で unit を stop した file を確かめる用途など）。
 
-  loop は <ARAYA_DATA_DIR>/loop/state.json（version 5。version 1〜4 は読み取り時に migration します）を使い、Discord bot process の loop が
+  loop は <ARAYA_DATA_DIR>/loop/state.json（version 10。deploy時に直前形式から一度だけ移行し、通常起動は現行形式のみ受け付けます）を使い、Discord bot process の loop が
   interval ごとに tick します。enabled=false または active goal が無ければ model も gh も呼びません。判断 run は tool を持たない専用の
   会話で走り、観測は Araya の code が gh の read-only command で集めます。観測 fingerprint が前回と同じ occurrence では model を呼ばず
   noop を記録し、観測に gap が 1 件でもある occurrence では precheck せず model を呼びます。watchdogHours 以内に 1 回は model で全体を
