@@ -23,7 +23,7 @@ jobs:
         run: >-
           docker run --rm -v "$PWD:/repo:ro" --workdir /repo
           docker.io/rhysd/actionlint:latest -no-color
-          -ignore 'label "ubuntu-26.04" is unknown' .github/workflows
+          -ignore 'label "ubuntu-26.04" is unknown' .github/workflows/*.yml
 
   zizmor:
     name: zizmor (warn)
@@ -66,18 +66,22 @@ jobs:
           fetch-depth: 0
       - name: gitleaks
         run: |
-          output="$(docker run --rm \
+          if output="$(docker run --rm \
             -e GIT_CONFIG_COUNT=1 \
             -e GIT_CONFIG_KEY_0=safe.directory \
             -e 'GIT_CONFIG_VALUE_0=*' \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             ghcr.io/gitleaks/gitleaks:latest \
-            detect --source /repo --no-banner --redact=100 -v 2>&1)"
+            detect --source /repo --no-banner --redact=100 -v 2>&1)"; then
+            scan_status=0
+          else
+            scan_status=$?
+          fi
           printf '%s\n' "$output"
           if ! printf '%s' "$output" | grep -qE '[1-9][0-9]* commits scanned'; then
             echo '::error::gitleaks did not scan at least one commit'
             exit 1
           fi
-          if printf '%s' "$output" | grep -qE '[1-9][0-9]* leaks found'; then
+          if [ "$scan_status" -ne 0 ] || printf '%s' "$output" | grep -qE '[1-9][0-9]* leaks found'; then
             exit 1
           fi
