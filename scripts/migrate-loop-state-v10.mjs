@@ -11,12 +11,14 @@ import {
   loopError,
 } from '../packages/araya/dist/src/loop/model.js'
 import {
-  LOOP_LOCK_STALE_MS,
-  MAX_LOOP_STATE_JSON_BYTES,
   loopDirectory,
   loopStateFilePath,
   writeLoopState,
 } from '../packages/araya/dist/src/loop/store.js'
+import {
+  LOOP_LOCK_STALE_MS,
+  MAX_LOOP_STATE_JSON_BYTES,
+} from '../packages/araya/dist/src/loop/limits.js'
 
 const PREVIOUS_STATE_VERSION = 9
 const properLockfile = createRequire(import.meta.url)('proper-lockfile')

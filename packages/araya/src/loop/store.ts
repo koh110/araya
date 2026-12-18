@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { LOOP_LOCK_STALE_MS, MAX_LOOP_STATE_JSON_BYTES } from './limits.ts'
 
 import {
   DIGEST_HOUR_UTC_MAX,
@@ -76,8 +77,6 @@ type Lockfile = {
 
 const properLockfile: Lockfile = createRequire(import.meta.url)('proper-lockfile')
 
-export const LOOP_LOCK_STALE_MS = 30_000
-
 export function loopDirectory(dataDir: string) {
   return path.join(dataDir, 'loop')
 }
@@ -122,8 +121,6 @@ async function readLoopStateFromDisk(dataDir: string): Promise<LoopState> {
 export async function readLoopState(dataDir: string): Promise<LoopState> {
   return await readLoopStateFromDisk(dataDir)
 }
-
-export const MAX_LOOP_STATE_JSON_BYTES = 5 * 1024 * 1024
 
 export type LoopStateJsonSnapshot = { json: string; revision: string }
 
@@ -680,7 +677,7 @@ export async function setGoalStatus(
 // 同じ key を goal add したとき、古い fingerprint と比較して「変化なし」の precheck に使われる。
 // 観測 snapshot と inject request の deliveredEvidenceKey は goal 単位ではないので保つ（他の goal の
 // evidence が失われない）。purge した goal 自身の evidence は goal が無いため以後出ない
-export type LoopGoalPurgeReferences = {
+type LoopGoalPurgeReferences = {
   runs: number
   proposals: number
   injectRequests: number
@@ -979,7 +976,7 @@ export async function upsertProposal(
   })
 }
 
-export type ProposalReminder = {
+type ProposalReminder = {
   proposal: LoopProposal
   reminderIndex: number
 }
