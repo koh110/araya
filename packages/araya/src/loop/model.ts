@@ -6,28 +6,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 export const LOOP_STATE_VERSION = 10
-export const LOOP_STATE_VERSION_PRE_PROPOSAL_ARCHIVE = 9
-// v1（goal review・precheck・proposal 以前）の file を読み替えるための migration 用 version
-const LOOP_STATE_VERSION_PRECHECK = 1
-// v2（inject request 以前）の file を読み替えるための migration 用 version
-export const LOOP_STATE_VERSION_INJECT = 2
-// v3（main 会話を読む tool の settings と run の参照記録以前）の file を読み替えるための migration 用 version
-export const LOOP_STATE_VERSION_PRE_CONVERSATION_READ = 3
-// v4（delivery 後の effect を確かめる observation snapshot・inject の evidence key 以前）の migration 用 version
-export const LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE = 4
-// v5（goal の定期巡査 goal.lastPatrolAt と inject request の patrolGoalKey 以前）の migration 用 version
-export const LOOP_STATE_VERSION_PRE_GOAL_PATROL = 5
-// v6（goalPatrolHours・分単位化以前）の file を読み替えるための migration 用 version
-export const LOOP_STATE_VERSION_GOAL_PATROL_HOURS = 6
-// v7（occurrence key prefix が `hoot:` の時代）の file を読み替えるための migration 用 version
-export const LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX = 7
-// v8（proposal の判断文脈導入以前）の state file を読み替えるための migration 用 version
-export const LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT = 8
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
-export const LOOP_GOAL_IDENTITY_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
-const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
+export const LOOP_GOAL_IDENTITY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+export const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
 // 具体 repo のみ（`github:<owner>/*` wildcard は here には載せない）。wildcard は plugin が実 repo に
 // 展開し、展開後の repo が snapshot・evidence の比較対象になる（github plugin 側）
 export const GITHUB_SCOPE_PATTERN = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/u
@@ -35,10 +17,8 @@ export const GITHUB_SCOPE_PATTERN = /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$
 const GITHUB_SCOPE_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u
 const SNAPSHOT_NUMBER_PATTERN = /^\d{1,12}$/u
 // occurrence snapshot の key は生成側（tick の occurrenceKeyOf = `loop:${isoUtc(...)}`）の形式だけ受理する。
-// version 7 以前の file は旧 prefix `hoot:` を保持する（両 prefix はともに 5 文字）ため双方を受理し、
-// version 8 migration で `loop:` に正規化する。
 // 識別子ではない text（改行入りの external text など）を state file 経由で evidence の表示・prompt に入れないため
-const OCCURRENCE_KEY_PATTERN = /^(?:hoot|loop):\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
+export const OCCURRENCE_KEY_PATTERN = /^loop:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
 
 function isCanonicalIsoUtc(value: unknown): value is string {
   if (
@@ -55,7 +35,6 @@ function isCanonicalIsoUtc(value: unknown): value is string {
 }
 
 export function isOccurrenceKey(value: unknown) {
-  // 新旧 prefix（`hoot:` / `loop:`）はともに 5 文字なので length 判定と slice は prefix 依存しない
   return (
     typeof value === 'string' &&
     value.length === 'loop:'.length + 24 &&
@@ -66,17 +45,17 @@ export function isOccurrenceKey(value: unknown) {
 
 export const MAX_GOALS = 20
 export const MAX_RUNS_KEPT = 200
-const MAX_OBJECTIVE_CHARS = 1500
+export const MAX_OBJECTIVE_CHARS = 1500
 export const MAX_SCOPE_ENTRIES = 12
 export const MAX_SCOPE_CHARS = 200
-const MAX_GITHUB_SCOPE_REPO_CHARS = MAX_SCOPE_CHARS - 'github:'.length
+export const MAX_GITHUB_SCOPE_REPO_CHARS = MAX_SCOPE_CHARS - 'github:'.length
 
 // Goal scope grammar `<pluginId>:<target>`（docs/spec/discovery-plugin-boundary.md）。pluginId は
 // class 識別子（github・market など）。target の受付 shape は class 中立にし、class 固有の厳密検査
 // （github の owner/repo 形・`owner/*` wildcard など）はその class を観測する plugin 側で持つ。
 // `*` は wildcard 用の 1 文字而已付（受け入れ判断は plugin.acceptsTarget が行う）
 export const DISCOVERY_PLUGIN_ID_PATTERN = /^[a-z][a-z0-9_]{0,31}$/u
-const MAX_DISCOVERY_SCOPE_TARGET_CHARS = MAX_SCOPE_CHARS - 2
+export const MAX_DISCOVERY_SCOPE_TARGET_CHARS = MAX_SCOPE_CHARS - 2
 export const DISCOVERY_SCOPE_TARGET_PATTERN = new RegExp(
   `^[A-Za-z0-9_.:/~+\\[\\]*-]{1,${MAX_DISCOVERY_SCOPE_TARGET_CHARS}}$`,
   'u',
@@ -98,8 +77,8 @@ export function parseDiscoveryScope(scope: string): { pluginId: string; target: 
 
   return { pluginId, target }
 }
-const MAX_CONSTRAINT_ENTRIES = 12
-const MAX_CONSTRAINT_CHARS = 300
+export const MAX_CONSTRAINT_ENTRIES = 12
+export const MAX_CONSTRAINT_CHARS = 300
 export const MAX_REASON_CHARS = 300
 export const MAX_SUMMARY_CHARS = 700
 export const TICK_MINUTES_MIN = 5
@@ -112,8 +91,8 @@ export const DEFAULT_MAX_RUNS_PER_DAY = 8
 
 export const WATCHDOG_HOURS_MIN = 1
 export const WATCHDOG_HOURS_MAX = 168
-const DEFAULT_WATCHDOG_HOURS = 24
-const DEFAULT_RESET_CONVERSATION_AFTER_RUNS = 24
+export const DEFAULT_WATCHDOG_HOURS = 24
+export const DEFAULT_RESET_CONVERSATION_AFTER_RUNS = 24
 export const GOAL_REVIEW_DAYS_MIN = 0
 export const GOAL_REVIEW_DAYS_MAX = 365
 export const DEFAULT_GOAL_REVIEW_DAYS = 30
@@ -128,22 +107,22 @@ export const DEFAULT_GOAL_PATROL_MINUTES = 60
 export const GOAL_PATROL_MIN_INTERVAL_MS = 30 * 60_000
 export const PROPOSAL_TTL_HOURS_MIN = 1
 export const PROPOSAL_TTL_HOURS_MAX = 720
-const DEFAULT_PROPOSAL_TTL_HOURS = 72
+export const DEFAULT_PROPOSAL_TTL_HOURS = 72
 export const MAX_PROPOSAL_REMINDERS_MIN = 0
 export const MAX_PROPOSAL_REMINDERS_MAX = 10
-const DEFAULT_MAX_PROPOSAL_REMINDERS = 3
+export const DEFAULT_MAX_PROPOSAL_REMINDERS = 3
 export const MAX_OPEN_PROPOSALS = 10
 export const MAX_PROPOSALS_KEPT = 50
 export const MAX_PROPOSAL_EVIDENCE_KEYS = 10
 export const MAX_PROPOSAL_CONTEXT_QUESTIONS = 6
-const MAX_PROPOSAL_CONTEXT_ITEMS = 8
+export const MAX_PROPOSAL_CONTEXT_ITEMS = 8
 export const MAX_PROPOSAL_CONTEXT_CHOICES = 3
 export const MAX_PROPOSAL_CONTEXT_TEXT_CHARS = 500
-const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
-const MAX_PROPOSAL_CONTEXT_CHARS = 16_000
+export const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
+export const MAX_PROPOSAL_CONTEXT_CHARS = 16_000
 export const DIGEST_HOUR_UTC_MIN = 0
 export const DIGEST_HOUR_UTC_MAX = 23
-const DEFAULT_DIGEST_HOUR_UTC = 21
+export const DEFAULT_DIGEST_HOUR_UTC = 21
 // inject request（main 会話へ流す承認済みの案件）。pending を溜め続けられないための保持上限
 export const MAX_INJECTS_KEPT = 20
 // delivery 後の effect を open list の変化で確かめる observation snapshot の bound。
@@ -168,9 +147,9 @@ export const DEFAULT_INJECT_COOLDOWN_MINUTES = 60
 export const MAX_INJECT_ERROR_CHARS = 300
 
 // 判断 run がメイン会話の transcript を読む tool（read_conversation）の settings gate
-const DEFAULT_CONVERSATION_READ = false
+export const DEFAULT_CONVERSATION_READ = false
 
-type LoopMode = 'dry_run' | 'active'
+export type LoopMode = 'dry_run' | 'active'
 export type LoopGoalStatus = 'active' | 'paused' | 'retired'
 
 // `invalid` は model が決められない形式で答えたことを表す Araya 側の値。Issue #21 の decision には含まれない
@@ -201,8 +180,8 @@ export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human
 // main 会話への inject を認める decision。loop の判断 run には tool が無いので、調査も dispatch も
 // 実行するのは main 会話。investigate は承認（人間の dispatch か autoDispatch）で read-only 調査案件になる
 export const INJECTABLE_DECISIONS: readonly LoopDecision[] = ['investigate', 'dispatch']
-const LOOP_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
-const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
+export const LOOP_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
+export const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
 export type LoopGoal = {
   // 削除確認を同じ key の再作成と区別する永続 identity。既存 state は操作前に遅延移行する。
@@ -220,21 +199,21 @@ export type LoopGoal = {
   lastPatrolAt: string | null
 }
 
-type LoopProposalStatus = (typeof LOOP_PROPOSAL_STATUSES)[number]
-type LoopInjectStatus = (typeof LOOP_INJECT_STATUSES)[number]
+export type LoopProposalStatus = (typeof LOOP_PROPOSAL_STATUSES)[number]
+export type LoopInjectStatus = (typeof LOOP_INJECT_STATUSES)[number]
 export type LoopInjectAuthorizer = (typeof LOOP_INJECT_AUTHORIZERS)[number]
 
-type LoopProposalChoice = {
+export type LoopProposalChoice = {
   id: 'a' | 'b' | 'c'
   meaning: string
 }
 
-type LoopProposalRecommendation = {
+export type LoopProposalRecommendation = {
   choiceId: LoopProposalChoice['id']
   reason: string
 }
 
-type LoopProposalQuestionInput = {
+export type LoopProposalQuestionInput = {
   question: string
   items: Array<{ label: string; url: string; currentState: string }>
   choices: LoopProposalChoice[]
@@ -246,7 +225,7 @@ export type LoopProposalContextInput = {
   questions: LoopProposalQuestionInput[]
 }
 
-type LoopProposalReferenceStatus = 'active' | 'stale' | 'resolved'
+export type LoopProposalReferenceStatus = 'active' | 'stale' | 'resolved'
 
 export type LoopProposalReference = {
   label: string
@@ -328,12 +307,10 @@ export function isLoopProposalPending(proposal: LoopProposal, nowMs: number) {
   return (
     proposal.status === 'open' &&
     !isLoopProposalExpired(proposal, nowMs) &&
-    proposal.context.questions.some((question) => {return question.status === 'active'})
+    proposal.context.questions.some((question) => question.status === 'active')
   )
 }
 
-// version 8 の proposal。context は当時 optional だったため、migration 入力でだけ許容する。
-export type LoopProposalV8 = Omit<LoopProposal, 'context'> & { context?: LoopProposalContext }
 
 export type LoopSettings = {
   enabled: boolean
@@ -411,7 +388,7 @@ export function conversationReadsOf(
 
 // ---- delivery 後の effect を確かめる observation snapshot（Issue #10 acceptance 5）----
 // title など external text は入れない。open 件数・number list・fingerprint・時刻だけ保持する
-type LoopRepoSnapshot = {
+export type LoopRepoSnapshot = {
   repo: string
   openIssues: number | null
   openPrs: number | null
@@ -466,7 +443,11 @@ export const MAX_EVIDENCE_NUMBERS_SHOWN = 8
 function evidenceNumbersText(label: string, kind: string, numbers: readonly string[]) {
   const shown = numbers.slice(0, MAX_EVIDENCE_NUMBERS_SHOWN)
   const rest = numbers.length - shown.length
-  const listed = shown.map((entry) => {return `#${entry}`}).join(' ')
+  const listed = shown
+    .map((entry) => {
+      return `#${entry}`
+    })
+    .join(' ')
 
   return `${label} ${kind} ${listed}${rest > 0 ? ` (+${rest})` : ''}`
 }
@@ -519,19 +500,21 @@ export function appendObservationSnapshot(
   snapshot: LoopObservationSnapshot,
   pinnedKeys: ReadonlySet<string> = new Set(),
 ): LoopObservationSnapshot[] {
-  const kept = observations.filter((entry) => {return entry.occurrenceKey !== snapshot.occurrenceKey})
+  const kept = observations.filter((entry) => {
+    return entry.occurrenceKey !== snapshot.occurrenceKey
+  })
   kept.push(snapshot)
 
   const windowStart = Math.max(0, kept.length - OBSERVATION_SNAPSHOTS_KEPT)
-  const pruned = kept.filter(
-    (entry, index) => {return index >= windowStart || pinnedKeys.has(entry.occurrenceKey)},
-  )
+  const pruned = kept.filter((entry, index) => {
+    return index >= windowStart || pinnedKeys.has(entry.occurrenceKey)
+  })
 
   // pinned になれる数は inject request の数以下なので、ここでは pinned は落ちない
   return pruned.slice(-OBSERVATION_SNAPSHOTS_MAX)
 }
 
-type LoopRunnerState = {
+export type LoopRunnerState = {
   lastOccurrenceAt: string | null
   lastRunAt: string | null
   // 実際に model を呼んだ最後の時刻（watchdog の基準）
@@ -562,8 +545,6 @@ export type LoopState = {
   injectRequests: LoopInjectRequest[]
 }
 
-// version 8 の state。proposal context migration の入力にだけ使う。
-export type LoopStateV8 = Omit<LoopState, 'proposals'> & { proposals: LoopProposalV8[] }
 
 export type LoopGoalInput = {
   key: string
@@ -574,8 +555,16 @@ export type LoopGoalInput = {
   reviewAt?: string | null
 }
 
-function parseReviewAt(value: string | undefined | null, nowMs: number, defaultDays: number) {
-  if (value !== undefined && value !== null && new TextEncoder().encode(value).byteLength > 64) {
+export function parseReviewAt(
+  value: string | undefined | null,
+  nowMs: number,
+  defaultDays: number,
+) {
+  if (
+    value !== undefined &&
+    value !== null &&
+    new TextEncoder().encode(value).byteLength > 64
+  ) {
     throw loopError(
       'loop_goal_invalid',
       'reviewAt は前後の空白を含めて UTF-8 の64 byte以内にしてください',
@@ -633,16 +622,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // snapshot には生成側が書く field だけ許可する（未知の field 経由で external text が state file から
 // evidence 表示・判断 prompt へ入る経路を作らない）
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]) {
-  return Object.keys(value).every((key) => {return allowed.includes(key)})
+  return Object.keys(value).every((key) => {
+    return allowed.includes(key)
+  })
 }
 
 function isStringArray(value: unknown, limit: number, maxChars: number) {
   return (
     Array.isArray(value) &&
     value.length <= limit &&
-    value.every(
-      (entry) => {return typeof entry === 'string' && entry.trim() !== '' && entry.length <= maxChars},
-    )
+    value.every((entry) => {
+      return typeof entry === 'string' && entry.trim() !== '' && entry.length <= maxChars
+    })
   )
 }
 
@@ -687,22 +678,26 @@ function isProposalQuestionInput(value: unknown): value is LoopProposalQuestionI
     return false
   }
 
-  const itemsValid = value.items.every(
-    (item) =>
-      {return isRecord(item) &&
+  const itemsValid = value.items.every((item) => {
+    return (
+      isRecord(item) &&
       hasOnlyKeys(item, ['label', 'url', 'currentState']) &&
       isBoundedText(item.label, 120) &&
       isProposalReferenceUrl(item.url) &&
-      isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)},
-  )
-  const choicesValid = value.choices.every(
-    (choice) =>
-      {return isRecord(choice) &&
+      isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+    )
+  })
+  const choicesValid = value.choices.every((choice) => {
+    return (
+      isRecord(choice) &&
       hasOnlyKeys(choice, ['id', 'meaning']) &&
       (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
-      isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)},
-  )
-  const choiceIds = value.choices.map((choice) => {return (isRecord(choice) ? choice.id : undefined)})
+      isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+    )
+  })
+  const choiceIds = value.choices.map((choice) => {
+    return isRecord(choice) ? choice.id : undefined
+  })
 
   if (!itemsValid || !choicesValid || new Set(choiceIds).size !== choiceIds.length) {
     return false
@@ -867,6 +862,37 @@ function normalizeEntries(values: readonly string[], limit: number, maxChars: nu
   return [...values]
 }
 
+// goal の scope から観測対象の GitHub repository を決める（github:<owner>/<repo>）
+export function githubReposOf(goals: readonly LoopGoal[]) {
+  const repos = new Set<string>()
+
+  for (const goal of goals) {
+    for (const scope of goal.scope) {
+      const matched = GITHUB_SCOPE_PATTERN.exec(scope)
+
+      if (matched?.[1] !== undefined) {
+        repos.add(matched[1])
+      }
+    }
+  }
+
+  return [...repos].sort()
+}
+
+export function githubReposOfGoal(goal: LoopGoal) {
+  const repos = new Set<string>()
+
+  for (const scope of goal.scope) {
+    const matched = GITHUB_SCOPE_PATTERN.exec(scope)
+
+    if (matched?.[1] !== undefined) {
+      repos.add(matched[1])
+    }
+  }
+
+  return [...repos].sort()
+}
+
 // plugin の scope prefix から観測 target を決める（githubReposOf の class 中立版。unique・sorted）
 export function pluginTargetsOf(goals: readonly LoopGoal[], pluginId: string) {
   const targets = new Set<string>()
@@ -905,7 +931,7 @@ function scopeEntriesOfGoal(goal: LoopGoal) {
 
 // fingerprint 計算対象の target（表示・呼び出し向け。scope 間の同一 target は一度だけ返す）
 export function scopeTargetsOfGoal(goal: LoopGoal) {
-  return [...new Set(scopeEntriesOfGoal(goal).map(({ target }) => {return target}))].sort()
+  return [...new Set(scopeEntriesOfGoal(goal).map(({ target }) => target))].sort()
 }
 
 // plugin が target 単位で決める fingerprint（github class は observe.ts の値。title は noise になるので入れない）。
@@ -923,9 +949,9 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
   // class 間で同じ target 文字列を使っても fingerprint を混ぜない。
   // github-only goal は旧 hash 形式を保ち、既存 state の precheck を無効化しない。
   const parts = scopeEntriesOfGoal(goal).flatMap(({ pluginId, target }) => {
-    const found = repos.find(
-      (entry) => {return (entry.pluginId ?? 'github') === pluginId && entry.repo === target},
-    )
+    const found = repos.find((entry) => {
+      return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
+    })
 
     return found === undefined
       ? []
@@ -933,19 +959,18 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
   })
   // 既存 GitHub adapter の 16 桁 hex と未観測/失敗 sentinel は旧 byte 列を保つ。
   // それ以外の string は GitHub ID の plugin でも tuple 化し、literal unknown 等との衝突を避ける。
-  const legacyGitHubParts = parts.every(
-    ({ pluginId, fingerprint }) =>
-      {return pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))},
-  )
+  const legacyGitHubParts = parts.every(({ pluginId, fingerprint }) => {
+    return pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))
+  })
   const partsText = legacyGitHubParts
-    ? parts.map(({ target, fingerprint }) => {return `${target}:${fingerprint ?? 'unknown'}`}).join(';')
+    ? parts.map(({ target, fingerprint }) => `${target}:${fingerprint ?? 'unknown'}`).join(';')
     : JSON.stringify(
-        parts.map(({ pluginId, target, fingerprint, observed }) => {return [
+        parts.map(({ pluginId, target, fingerprint, observed }) => [
           pluginId,
           target,
           fingerprint,
           observed,
-        ]}),
+        ]),
       )
   const goalText = createHash('sha256')
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
@@ -960,9 +985,9 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
 
 export function goalHasUnknownFingerprint(goal: LoopGoal, repos: readonly RepoFingerprint[]) {
   return scopeEntriesOfGoal(goal).some(({ pluginId, target }) => {
-    const found = repos.find(
-      (entry) => {return (entry.pluginId ?? 'github') === pluginId && entry.repo === target},
-    )
+    const found = repos.find((entry) => {
+      return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
+    })
 
     return found !== undefined && found.observed !== false && found.fingerprint === null
   })
@@ -1015,6 +1040,11 @@ export function goalPatrolKeyOf(goalKey: string, index: number) {
 // 同じ attempt を繰り返さないための requestId。attempt を含まない（上の key そのまま）。
 // 同じ key で 2 回 submit しても Pi durable は 1 回だけ実行し、記録済みの answer を返す。失敗 retry
 // の回数は attempts 側で数える
+export function pendingInjectsOf(state: LoopState) {
+  return state.injectRequests.filter((request) => {
+    return request.status === 'pending' && request.attempts < MAX_INJECT_ATTEMPTS
+  })
+}
 
 export function reviewPassed(goal: LoopGoal, nowMs: number) {
   const reviewAt = parseIso(goal.reviewAt)
@@ -1048,7 +1078,9 @@ export function utcHour(epochMs: number) {
 }
 
 export function activeGoalsOf(state: LoopState) {
-  return state.goals.filter((goal) => {return goal.status === 'active'})
+  return state.goals.filter((goal) => {
+    return goal.status === 'active'
+  })
 }
 
 export function tickMinutesOf(settings: LoopSettings) {
@@ -1075,47 +1107,23 @@ function isGoalShapeFields(value: unknown): boolean {
   )
 }
 
-// version 2〜5 の goal の形（lastPatrolAt を要求しない）。migration 入力に使う
-type LoopGoalV5 = Omit<LoopGoal, 'lastPatrolAt'> & { lastPatrolAt?: unknown }
-
-function isGoalShapeV5(value: unknown): value is LoopGoalV5 {
+function isGoalShape(value: unknown): value is LoopGoal {
   if (!isRecord(value) || !isGoalShapeFields(value)) {
     return false
   }
 
-  return value.reviewAt === null || typeof value.reviewAt === 'string'
-}
-
-// version 6 以降の goal の形（lastPatrolAt は null か ISO 時刻。無い file は migration で埋めるが、
-// 壊れた値は黙って直さない）
-function isGoalShape(value: unknown): value is LoopGoal {
-  if (!isGoalShapeV5(value)) {
-    return false
-  }
-
-  const lastPatrolAt = value.lastPatrolAt
-
-  return lastPatrolAt === null || typeof lastPatrolAt === 'string'
+  return (
+    (value.reviewAt === null || typeof value.reviewAt === 'string') &&
+    (value.lastPatrolAt === null || typeof value.lastPatrolAt === 'string')
+  )
 }
 
 function isBoundedInt(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
-function isOneOf<T extends string>(value: unknown, values: readonly T[]): value is T {
-  return typeof value === 'string' && values.some((candidate) => {return candidate === value})
-}
-
-function isNonNegativeInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
-}
-
-function recordField(value: unknown, key: string): unknown {
-  return isRecord(value) ? value[key] : undefined
-}
-
-// v2 までの settings 形（inject 用の 3 field は任意）。無いものは migration で既定を埋める
-function isSettingsShapeBase(value: unknown): value is Record<string, unknown> {
+// 現行 settings の共通項目
+function isSettingsShapeBase(value: unknown) {
   if (!isRecord(value)) {
     return false
   }
@@ -1137,7 +1145,9 @@ function isSettingsShapeBase(value: unknown): value is Record<string, unknown> {
     maxRunsPerDay <= MAX_RUNS_PER_DAY_MAX &&
     Array.isArray(value.notifyDecisions) &&
     value.notifyDecisions.length <= LOOP_DECISIONS.length &&
-    value.notifyDecisions.every((entry) => {return isOneOf(entry, LOOP_DECISIONS)}) &&
+    value.notifyDecisions.every((entry) => {
+      return LOOP_DECISIONS.includes(entry as LoopDecision)
+    }) &&
     typeof value.precheckObservation === 'boolean' &&
     isBoundedInt(value.watchdogHours, WATCHDOG_HOURS_MIN, WATCHDOG_HOURS_MAX) &&
     (digestHourUtc === null ||
@@ -1163,69 +1173,36 @@ function isSettingsShapeBase(value: unknown): value is Record<string, unknown> {
   )
 }
 
-function isSettingsShapeV2(value: unknown): value is LoopSettingsV2 {
-  return isSettingsShapeBase(value)
-}
-
-// version 3 の settings（inject 用 field は必須、conversationRead は無い）
-function isSettingsShapeV3(value: unknown): value is LoopSettingsV3 {
+export function isSettingsShape(value: unknown): value is LoopSettings {
   if (!isSettingsShapeBase(value)) {
     return false
   }
 
-  const candidate = value
+  const candidate = value as Record<string, unknown>
 
   return (
     typeof candidate.autoDispatch === 'boolean' &&
+    typeof candidate.conversationRead === 'boolean' &&
     isBoundedInt(candidate.maxInjectsPerDay, MAX_INJECTS_PER_DAY_MIN, MAX_INJECTS_PER_DAY_MAX) &&
     isBoundedInt(
       candidate.injectCooldownMinutes,
       INJECT_COOLDOWN_MINUTES_MIN,
       INJECT_COOLDOWN_MINUTES_MAX,
-    )
+    ) &&
+    isBoundedInt(candidate.goalPatrolMinutes, GOAL_PATROL_MINUTES_MIN, GOAL_PATROL_MINUTES_MAX)
   )
 }
 
-// version 5 の settings（conversationRead は必須、goalPatrolHours は無い）。migration 入力に使う
-function isSettingsShapeV5(value: unknown): value is LoopSettingsV5 {
-  if (!isSettingsShapeV3(value)) {
-    return false
-  }
-
-  return typeof recordField(value, 'conversationRead') === 'boolean'
-}
-
-// version 6 の settings（goalPatrolHours あり、goalPatrolMinutes は無い）。migration 入力に使う
-function isSettingsShapeV6(value: unknown): value is LoopSettingsV6 {
-  if (!isSettingsShapeV5(value)) {
-    return false
-  }
-
-  return isBoundedInt(recordField(value, 'goalPatrolHours'), 0, 720)
-}
-
-function isSettingsShape(value: unknown): value is LoopSettings {
-  if (!isSettingsShapeV5(value)) {
-    return false
-  }
-
-  return isBoundedInt(
-    recordField(value, 'goalPatrolMinutes'),
-    GOAL_PATROL_MINUTES_MIN,
-    GOAL_PATROL_MINUTES_MAX,
-  )
-}
-
-// version 3・4 の inject request の形（deliveredEvidenceKey を要求しない）。migration 入力に使う
-function isInjectShapeBase(value: unknown): value is Record<string, unknown> {
+function isInjectShapeBase(value: unknown) {
   if (!isRecord(value)) {
     return false
   }
 
-  // version 4 の file に deliveredEvidenceKey が混んでいる case もここで弾く。正規の occurrence key か null だけ受理する
+  const evidenceKey = value.deliveredEvidenceKey
+  const patrolGoalKey = value.patrolGoalKey
   if (
-    'deliveredEvidenceKey' in value &&
-    !(value.deliveredEvidenceKey === null || isOccurrenceKey(value.deliveredEvidenceKey))
+    !(evidenceKey === null || isOccurrenceKey(evidenceKey)) ||
+    !(patrolGoalKey === null || (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)))
   ) {
     return false
   }
@@ -1234,12 +1211,11 @@ function isInjectShapeBase(value: unknown): value is Record<string, unknown> {
     typeof value.key === 'string' &&
     value.key !== '' &&
     typeof value.proposalKey === 'string' &&
-    value.proposalKey !== '' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
-    isOneOf(value.decision, LOOP_DECISIONS) &&
-    isOneOf(value.authorizedBy, LOOP_INJECT_AUTHORIZERS) &&
+    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
+    LOOP_INJECT_AUTHORIZERS.includes(value.authorizedBy as LoopInjectAuthorizer) &&
     typeof value.authorizedAt === 'string' &&
-    isOneOf(value.status, LOOP_INJECT_STATUSES) &&
+    LOOP_INJECT_STATUSES.includes(value.status as LoopInjectStatus) &&
     typeof value.requestId === 'string' &&
     value.requestId !== '' &&
     typeof value.createdAt === 'string' &&
@@ -1253,21 +1229,7 @@ function isInjectShapeBase(value: unknown): value is Record<string, unknown> {
   )
 }
 
-// version 5 の inject request。deliveredEvidenceKey を要求するが patrolGoalKey は要求しない
-// （無い file は migration で埋めるが、値が壊れているものは黙って直さない）
-function isInjectShapeV5(value: unknown): value is LoopInjectRequestV5 {
-  if (!isInjectShapeBase(value)) {
-    return false
-  }
-
-  const evidenceKey = value.deliveredEvidenceKey
-
-  return evidenceKey === null || isOccurrenceKey(evidenceKey)
-}
-
-// version 6 の inject request。goal patrol request は proposal を持たないので patrolGoalKey が
-// 立っているときだけ proposalKey が empty でも受理する。deliveredEvidenceKey は必須
-function isInjectShapeV6(value: unknown): value is LoopInjectRequest {
+function isInjectShape(value: unknown): value is LoopInjectRequest {
   if (!isRecord(value)) {
     return false
   }
@@ -1276,10 +1238,7 @@ function isInjectShapeV6(value: unknown): value is LoopInjectRequest {
 
   if (
     patrolGoalKey !== undefined &&
-    !(
-      patrolGoalKey === null ||
-      (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey))
-    )
+    !(patrolGoalKey === null || (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)))
   ) {
     return false
   }
@@ -1307,7 +1266,7 @@ function isRunShapeBase(value: unknown): value is LoopRun {
     value.occurrenceKey !== '' &&
     typeof value.plannedAt === 'string' &&
     typeof value.decidedAt === 'string' &&
-    isOneOf(value.decision, LOOP_DECISIONS) &&
+    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
     typeof value.reason === 'string' &&
     typeof value.summary === 'string' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
@@ -1321,20 +1280,14 @@ function isRunShapeBase(value: unknown): value is LoopRun {
 }
 
 function isRunShape(value: unknown): value is LoopRun {
-  if (!isRunShapeV3(value)) {
-    return false
-  }
-
-  return isConversationReads(recordField(value, 'conversationReads'))
-}
-
-// version 2・3 の run（conversationReads が無い）
-function isRunShapeV3(value: unknown): value is Omit<LoopRun, 'conversationReads'> {
   if (!isRunShapeBase(value)) {
     return false
   }
 
-  return value.source === 'model' || value.source === 'precheck'
+  return (
+    (value.source === 'model' || value.source === 'precheck') &&
+    isConversationReads((value as Record<string, unknown>).conversationReads)
+  )
 }
 
 function isConversationReads(value: unknown): value is LoopConversationReads {
@@ -1342,12 +1295,15 @@ function isConversationReads(value: unknown): value is LoopConversationReads {
     return false
   }
 
-  const reads = value
+  const reads = value as Record<string, unknown>
 
   return (
-    isNonNegativeInteger(reads.calls) &&
-    isNonNegativeInteger(reads.entries) &&
-    isNonNegativeInteger(reads.chars)
+    Number.isInteger(reads.calls) &&
+    (reads.calls as number) >= 0 &&
+    Number.isInteger(reads.entries) &&
+    (reads.entries as number) >= 0 &&
+    Number.isInteger(reads.chars) &&
+    (reads.chars as number) >= 0
   )
 }
 
@@ -1378,7 +1334,7 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
       ]) ||
       !Array.isArray(question.items) ||
       !Object.prototype.hasOwnProperty.call(question, 'recommendation') ||
-      !isOneOf(question.status, ['active', 'stale', 'resolved']) ||
+      !['active', 'stale', 'resolved'].includes(question.status as string) ||
       (question.statusReason !== null && !isBoundedText(question.statusReason, 300))
     ) {
       return false
@@ -1412,9 +1368,9 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
       return false
     }
 
-    return question.items.every(
-      (item) =>
-        {return isRecord(item) &&
+    return question.items.every((item) => {
+      return (
+        isRecord(item) &&
         hasOnlyKeys(item, [
           'label',
           'url',
@@ -1430,8 +1386,9 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
         isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
         (item.baselineKey === null || isBoundedText(item.baselineKey, 200)) &&
         (item.checkedAt === null || isCanonicalIsoUtc(item.checkedAt)) &&
-        isOneOf(item.status, ['active', 'stale', 'resolved'])},
-    )
+        ['active', 'stale', 'resolved'].includes(item.status as string)
+      )
+    })
   })
 }
 
@@ -1439,7 +1396,7 @@ function isProposalFields(value: Record<string, unknown>) {
   return (
     typeof value.key === 'string' &&
     value.key !== '' &&
-    isOneOf(value.decision, LOOP_DECISIONS) &&
+    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
     typeof value.reason === 'string' &&
     typeof value.createdAt === 'string' &&
@@ -1449,16 +1406,8 @@ function isProposalFields(value: Record<string, unknown>) {
     Number.isInteger(value.reminders) &&
     value.reminders >= 0 &&
     typeof value.expiresAt === 'string' &&
-    (isOneOf(value.status, LOOP_PROPOSAL_STATUSES) || value.status === 'expired') &&
+    LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) &&
     isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64)
-  )
-}
-
-function isProposalShapeV8(value: unknown): value is LoopProposalV8 {
-  return (
-    isRecord(value) &&
-    isProposalFields(value) &&
-    (value.context === undefined || isProposalContextShape(value.context))
   )
 }
 
@@ -1471,15 +1420,14 @@ function isGoalFingerprints(value: unknown) {
     return false
   }
 
-  return Object.entries(value).every(
-    ([key, fingerprint]) =>
-      {return LOOP_GOAL_KEY_PATTERN.test(key) &&
-      typeof fingerprint === 'string' &&
-      fingerprint.length <= 64},
-  )
+  return Object.entries(value).every(([key, fingerprint]) => {
+    return (
+      LOOP_GOAL_KEY_PATTERN.test(key) && typeof fingerprint === 'string' && fingerprint.length <= 64
+    )
+  })
 }
 
-// loop の共通形（version 1 / 2 で追加フィールドが違う）
+// loop の現在の形を検証する
 function isLoopBase(loop: Record<string, unknown>) {
   return (
     (loop.lastOccurrenceAt === null || typeof loop.lastOccurrenceAt === 'string') &&
@@ -1495,122 +1443,13 @@ function isLoopBase(loop: Record<string, unknown>) {
   )
 }
 
-// version 1（precheck・proposal・goal review のない state file）
-export type LoopSettingsV1 = {
-  enabled: boolean
-  mode: LoopMode
-  tickMinutes: number
-  maxRunsPerDay: number
-  // version 1 の flag。手で直した file などでは無いこともあり、無い場合は notifyDecisions の既定を使う
-  notifyNoop?: boolean
-}
-
-export type LoopStateV1 = {
-  version: number
-  settings: LoopSettingsV1
-  goals: Omit<LoopGoal, 'reviewAt' | 'lastPatrolAt'>[]
-  loop: Omit<
-    LoopRunnerStateV4,
-    'lastModelRunAt' | 'lastDigestAt' | 'conversationRuns' | 'goalFingerprints'
-  >
-  runs: Omit<LoopRun, 'source'>[]
-}
-
-// version 2（precheck・proposal・goal review あり、inject request なし）。v6 への migration 入力
-type LoopSettingsV2 = Omit<
-  LoopSettings,
-  | 'autoDispatch'
-  | 'maxInjectsPerDay'
-  | 'injectCooldownMinutes'
-  | 'conversationRead'
-  | 'goalPatrolMinutes'
->
-
-export type LoopStateV2 = {
-  version: number
-  settings: LoopSettingsV2
-  goals: LoopGoalV5[]
-  loop: LoopRunnerStateV4
-  runs: LoopRun[]
-  proposals: LoopProposalV8[]
-}
-
-// version 3（inject request あり、conversationRead と run の conversationReads が無い）
-type LoopSettingsV3 = Omit<LoopSettings, 'conversationRead' | 'goalPatrolMinutes'>
-
-export type LoopStateV3 = {
-  version: number
-  settings: LoopSettingsV3
-  goals: LoopGoalV5[]
-  loop: LoopRunnerStateV4
-  runs: Omit<LoopRun, 'conversationReads'>[]
-  proposals: LoopProposalV8[]
-  injectRequests: LoopInjectRequestV4[]
-}
-
-// version 4（observation snapshot・deliveredEvidenceKey のない形）。v6 migration の入力
-type LoopRunnerStateV4 = Omit<LoopRunnerState, 'observations'>
-type LoopInjectRequestV4 = Omit<LoopInjectRequest, 'deliveredEvidenceKey' | 'patrolGoalKey'>
-
-export type LoopStateV4 = {
-  version: number
-  settings: Omit<LoopSettings, 'goalPatrolMinutes'>
-  goals: LoopGoalV5[]
-  loop: LoopRunnerStateV4
-  runs: LoopRun[]
-  proposals: LoopProposalV8[]
-  injectRequests: LoopInjectRequestV4[]
-}
-
-// version 5（goal patrol 以前）。v6 migration の入力
-type LoopInjectRequestV5 = Omit<LoopInjectRequest, 'patrolGoalKey'>
-type LoopSettingsV5 = Omit<LoopSettings, 'goalPatrolMinutes'>
-
-export type LoopStateV5 = {
-  version: number
-  settings: LoopSettingsV5
-  goals: LoopGoalV5[]
-  loop: LoopRunnerState
-  runs: LoopRun[]
-  proposals: LoopProposalV8[]
-  injectRequests: LoopInjectRequestV5[]
-}
-
-// version 6（goalPatrolHours の時代。分単位化以前）。v7 migration の入力
-type LoopSettingsV6 = Omit<LoopSettings, 'goalPatrolMinutes'> & {
-  goalPatrolHours: number
-}
-
-export type LoopStateV6 = Omit<LoopStateV8, 'settings'> & { settings: LoopSettingsV6 }
-
-// version 7（occurrence key prefix が `hoot:` の時代）。v8 migration で key を `loop:` に正規化する。
-export type LoopStateV7 = LoopStateV8
-
-export function isLoopStateShapeV1(value: unknown): value is LoopStateV1 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRECHECK) {
-    return false
-  }
-
-  const loop = value.loop
-
-  return (
-    isRecord(loop) &&
-    isLoopBase(loop) &&
-    Array.isArray(value.goals) &&
-    value.goals.length <= MAX_GOALS &&
-    value.goals.every(isGoalShapeFields) &&
-    Array.isArray(value.runs) &&
-    value.runs.every(isRunShapeBase)
-  )
-}
-
-// goals・loop・runs・proposals の形は version ごとに異なるので settings と runs の検査を受け取る
+// state の body を検証する
 function isStateBodyShape(
   value: Record<string, unknown>,
   settingsOk: (candidate: unknown) => boolean,
   runsOk: (candidate: unknown) => boolean,
   goalOk: (candidate: unknown) => boolean,
-  proposalOk: (candidate: unknown) => boolean = isProposalShapeV8,
+  proposalOk: (candidate: unknown) => boolean = isProposalShape,
 ) {
   const loop = value.loop
 
@@ -1669,7 +1508,9 @@ function isNumberStrings(value: unknown) {
   return (
     Array.isArray(value) &&
     value.length <= OBSERVATION_SNAPSHOT_ITEMS_MAX &&
-    value.every((entry) => {return typeof entry === 'string' && SNAPSHOT_NUMBER_PATTERN.test(entry)})
+    value.every((entry) => {
+      return typeof entry === 'string' && SNAPSHOT_NUMBER_PATTERN.test(entry)
+    })
   )
 }
 
@@ -1734,111 +1575,9 @@ export function isObservationsShape(value: unknown): value is LoopObservationSna
   })
 }
 
-// inject request の list 検査。version で required field が違うので entry の検査を受け取る
+// inject request の list 検査
 function isInjectRequestsShape(value: unknown, entryOk: (candidate: unknown) => boolean) {
   return Array.isArray(value) && value.length <= MAX_INJECTS_KEPT && value.every(entryOk)
-}
-
-// version 2（inject request のない state file）。migration 入力に使う
-export function isLoopStateShapeV2(value: unknown): value is LoopStateV2 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_INJECT) {
-    return false
-  }
-
-  return isStateBodyShape(value, isSettingsShapeV2, isRunShapeV3, isGoalShapeV5)
-}
-
-// version 3（inject request あり、conversationRead 以前）
-export function isLoopStateShapeV3(value: unknown): value is LoopStateV3 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_CONVERSATION_READ) {
-    return false
-  }
-
-  if (!isStateBodyShape(value, isSettingsShapeV3, isRunShapeV3, isGoalShapeV5)) {
-    return false
-  }
-
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeBase)
-}
-
-// version 4（observation snapshot・deliveredEvidenceKey のない state file）。migration 入力に使う
-export function isLoopStateShapeV4(value: unknown): value is LoopStateV4 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE) {
-    return false
-  }
-
-  if (!isStateBodyShape(value, isSettingsShapeV5, isRunShape, isGoalShapeV5)) {
-    return false
-  }
-
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeBase)
-}
-
-// version 5（goal patrol 以前）の state file。migration 入力に使う
-export function isLoopStateShapeV5(value: unknown): value is LoopStateV5 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_GOAL_PATROL) {
-    return false
-  }
-
-  if (!isStateBodyShape(value, isSettingsShapeV5, isRunShape, isGoalShapeV5)) {
-    return false
-  }
-
-  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
-    return false
-  }
-
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeV5)
-}
-
-// version 6 の file（version 6 + goalPatrolHours settings）。migration 入力に使う
-export function isLoopStateShapeV6(value: unknown): value is LoopStateV6 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_GOAL_PATROL_HOURS) {
-    return false
-  }
-
-  if (!isStateBodyShape(value, isSettingsShapeV6, isRunShape, isGoalShape)) {
-    return false
-  }
-
-  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
-    return false
-  }
-
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
-}
-
-export function isLoopStateShapeV7(value: unknown): value is LoopStateV7 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX) {
-    return false
-  }
-
-  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape)) {
-    return false
-  }
-
-  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
-    return false
-  }
-
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
-}
-
-// version 8（proposal の構造化 context 導入前）。migration 入力に使う
-export function isLoopStateShapeV8(value: unknown): value is LoopStateV8 {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT) {
-    return false
-  }
-
-  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape, isProposalShapeV8)) {
-    return false
-  }
-
-  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
-    return false
-  }
-
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
 }
 
 export function isLoopStateShape(value: unknown): value is LoopState {
@@ -1850,27 +1589,11 @@ export function isLoopStateShape(value: unknown): value is LoopState {
     return false
   }
 
-  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
-    return false
-  }
-
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
-}
-
-export function isLoopStateShapeV9(value: unknown): value is LoopState {
-  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_PROPOSAL_ARCHIVE) {
-    return false
-  }
-
-  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape, isProposalShape)) {
-    return false
-  }
-
   if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
     return false
   }
 
-  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
+  return isInjectRequestsShape(value.injectRequests, isInjectShape)
 }
 
 export type DecisionParse = {
@@ -1886,28 +1609,14 @@ const REASON_LINE_PATTERN = /^REASON:\s*(.*)$/u
 const REQUEST_CONTEXT_LINE_PATTERN = /^REQUEST_CONTEXT:\s*(.*)$/u
 
 // model の answer から DECISION / REASON を読む。形式が無ければ decision = 'invalid'
-// v1 settings（notifyNoop のみ）を読むための検査。値は migration で v2 に寄せる
-export function isSettingsShapeV1(value: unknown): value is LoopSettingsV1 {
-  if (!isRecord(value)) {
-    return false
-  }
-
-  return (
-    typeof value.enabled === 'boolean' &&
-    (value.mode === 'dry_run' || value.mode === 'active') &&
-    isBoundedInt(value.tickMinutes, TICK_MINUTES_MIN, TICK_MINUTES_MAX) &&
-    isBoundedInt(value.maxRunsPerDay, MAX_RUNS_PER_DAY_MIN, MAX_RUNS_PER_DAY_MAX) &&
-    (value.notifyNoop === undefined || typeof value.notifyNoop === 'boolean')
-  )
-}
 
 export function parseDecision(text: string): DecisionParse {
   const lines = text.split(/\r?\n/u)
   let decisionIndex = -1
   let token = ''
-  const requestContextIndexes = lines.flatMap((line, index) =>
-    {return line.startsWith('REQUEST_CONTEXT:') ? [index] : []},
-  )
+  const requestContextIndexes = lines.flatMap((line, index) => {
+    return line.startsWith('REQUEST_CONTEXT:') ? [index] : []
+  })
   let proposalContext: LoopProposalContextInput | null = null
 
   if (requestContextIndexes.length === 1) {
@@ -1939,14 +1648,19 @@ export function parseDecision(text: string): DecisionParse {
   }
 
   const summaryLines = lines
-    .filter(
-      (line, index) =>
-        {return index !== decisionIndex &&
+    .filter((line, index) => {
+      return (
+        index !== decisionIndex &&
         !REASON_LINE_PATTERN.test(line) &&
-        !line.startsWith('REQUEST_CONTEXT:')},
-    )
-    .map((line) => {return line.trim()})
-    .filter((line) => {return line !== ''})
+        !line.startsWith('REQUEST_CONTEXT:')
+      )
+    })
+    .map((line) => {
+      return line.trim()
+    })
+    .filter((line) => {
+      return line !== ''
+    })
   const summary = summaryLines.join('\n').slice(0, MAX_SUMMARY_CHARS)
 
   if (decisionIndex < 0) {
@@ -1959,7 +1673,9 @@ export function parseDecision(text: string): DecisionParse {
     }
   }
 
-  const decision = isOneOf(token, LOOP_DECISIONS) ? token : undefined
+  const decision = (LOOP_DECISIONS as readonly string[]).includes(token)
+    ? (token as LoopDecision)
+    : undefined
 
   if (decision === undefined) {
     return {
@@ -1984,7 +1700,9 @@ export function parseDecision(text: string): DecisionParse {
     }
   }
 
-  const reasonLine = lines.slice(decisionIndex + 1).find((line) => {return REASON_LINE_PATTERN.test(line)})
+  const reasonLine = lines.slice(decisionIndex + 1).find((line) => {
+    return REASON_LINE_PATTERN.test(line)
+  })
   const reason = (
     reasonLine === undefined ? '' : (REASON_LINE_PATTERN.exec(reasonLine)?.[1] ?? '')
   ).trim()

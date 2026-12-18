@@ -1,6 +1,5 @@
 // loop の durable な state（<dataDir>/loop/state.json）の read / write。
-// 旧 `hoot/` directory の state file（version 7 以前）は新 path が無い時に読み、
-// loop host 起動時の migrateLegacyLoopState が新 path へ永続化する。
+// 旧 schema の変換は deploy の停止工程だけで行い、通常の read / write は現行形式に限定する。
 // 書くのは Discord bot process と `araya loop` CLI。両者が同時に動くので proper-lockfile で
 // read-modify-write を直列化する。壊れた JSON は復旧せず誤り（人間が直す）。
 
@@ -10,7 +9,6 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import {
-  DEFAULT_NOTIFY_DECISIONS,
   DIGEST_HOUR_UTC_MAX,
   DIGEST_HOUR_UTC_MIN,
   GOAL_PATROL_MINUTES_MAX,
@@ -19,14 +17,7 @@ import {
   GOAL_REVIEW_DAYS_MIN,
   LOOP_DECISIONS,
   LOOP_STATE_VERSION,
-  LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
-  LOOP_STATE_VERSION_INJECT,
-  LOOP_STATE_VERSION_PRE_GOAL_PATROL,
-  LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
-  LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT,
   GITHUB_SCOPE_PATTERN,
-  LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
-  LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
   INJECTABLE_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
   INJECT_COOLDOWN_MINUTES_MIN,
@@ -40,7 +31,6 @@ import {
   MAX_OPEN_PROPOSALS,
   MAX_PROPOSALS_KEPT,
   MAX_PROPOSAL_EVIDENCE_KEYS,
-  MAX_PROPOSAL_CONTEXT_TEXT_CHARS,
   MAX_PROPOSAL_REMINDERS_MAX,
   MAX_REASON_CHARS,
   MAX_PROPOSAL_REMINDERS_MIN,
@@ -57,23 +47,10 @@ import {
   loopError,
   injectKeyOf,
   isLoopStateShape,
-  isLoopStateShapeV1,
-  isLoopStateShapeV2,
-  isLoopStateShapeV3,
-  isLoopStateShapeV4,
-  isLoopStateShapeV5,
-  isLoopStateShapeV6,
-  isLoopStateShapeV7,
-  isLoopStateShapeV8,
-  isLoopStateShapeV9,
   isLoopProposalExpired,
   isLoopProposalPending,
-  isObservationsShape,
-  isOccurrenceKey,
-  isSettingsShapeV1,
   reviewPassed,
   utcDayKey,
-  EMPTY_CONVERSATION_READS,
   type LoopDecision,
   type LoopGoal,
   type LoopGoalEvidence,
@@ -85,19 +62,9 @@ import {
   type LoopInjectRequest,
   type LoopProposal,
   type LoopProposalContext,
-  type LoopProposalV8,
   type LoopRun,
   type LoopSettings,
   type LoopState,
-  type LoopStateV1,
-  type LoopStateV2,
-  type LoopStateV3,
-  type LoopStateV4,
-  type LoopStateV5,
-  type LoopStateV6,
-  type LoopStateV7,
-  type LoopStateV8,
-  defaultSettings,
   defaultState,
   isoUtc,
   normalizeGoalInput,
@@ -108,9 +75,9 @@ type Lockfile = {
   lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
 }
 
-const properLockfile: Lockfile = createRequire(import.meta.url)('proper-lockfile')
+const properLockfile = createRequire(import.meta.url)('proper-lockfile') as Lockfile
 
-const LOOP_LOCK_STALE_MS = 30_000
+export const LOOP_LOCK_STALE_MS = 30_000
 
 export function loopDirectory(dataDir: string) {
   return path.join(dataDir, 'loop')
@@ -120,37 +87,22 @@ export function loopStateFilePath(dataDir: string) {
   return path.join(loopDirectory(dataDir), 'state.json')
 }
 
-// 旧 `hoot/` directory の state file（version 7 以前）。新 path が無い時に readLoopState が
-// 読み、loop host 起動時の migrateLegacyLoopState が新 path へ永続化する
-function legacyLoopStateFilePath(dataDir: string) {
-  return path.join(dataDir, 'hoot', 'state.json')
-}
-
 function isEnoent(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
-export async function readLoopState(dataDir: string): Promise<LoopState> {
+async function readLoopStateFromDisk(dataDir: string): Promise<LoopState> {
   const filePath = loopStateFilePath(dataDir)
   let text: string
 
   try {
     text = await fs.readFile(filePath, 'utf8')
   } catch (error) {
-    if (!isEnoent(error)) {
-      throw error
+    if (isEnoent(error)) {
+      return defaultState()
     }
 
-    // 新 path に file が無い時だけ旧 `hoot/` path を読む。どちらも無ければ defaultState()
-    try {
-      text = await fs.readFile(legacyLoopStateFilePath(dataDir), 'utf8')
-    } catch (legacyError) {
-      if (isEnoent(legacyError)) {
-        return defaultState()
-      }
-
-      throw legacyError
-    }
+    throw error
   }
 
   let value: unknown
@@ -161,10 +113,18 @@ export async function readLoopState(dataDir: string): Promise<LoopState> {
     throw loopError('loop_state_invalid', `${filePath} は有効な JSON ではありません`)
   }
 
-  return migrateStateValue(value, filePath)
+  if (!isLoopStateShape(value)) {
+    throw loopError('loop_state_invalid', `${filePath} が現在の loop state 形式ではありません`)
+  }
+
+  return value
 }
 
-const MAX_LOOP_STATE_JSON_BYTES = 5 * 1024 * 1024
+export async function readLoopState(dataDir: string): Promise<LoopState> {
+  return await readLoopStateFromDisk(dataDir)
+}
+
+export const MAX_LOOP_STATE_JSON_BYTES = 5 * 1024 * 1024
 
 export type LoopStateJsonSnapshot = { json: string; revision: string }
 
@@ -194,7 +154,7 @@ export async function replaceLoopStateJson(
   }
   let replacement: unknown
   try {
-    replacement = JSON.parse(json)
+    replacement = JSON.parse(json) as unknown
   } catch {
     throw loopError('loop_state_invalid', '有効なJSONではありません。保存せず修正してください')
   }
@@ -210,25 +170,15 @@ export async function replaceLoopStateJson(
         'Loop state が他の操作で更新されています。最新JSONを読み直してください',
       )
     }
-    const replacementGoalKeys = new Set(
-      replacement.goals.map((goal) => {
-        return goal.key
-      }),
-    )
-    if (
-      state.goals.some((goal) => {
-        return !replacementGoalKeys.has(goal.key)
-      })
-    ) {
+    const replacementGoalKeys = new Set(replacement.goals.map((goal) => goal.key))
+    if (state.goals.some((goal) => !replacementGoalKeys.has(goal.key))) {
       throw loopError(
         'loop_goal_delete_requires_purge',
         'Goal の削除は退役状態を確認してから専用の削除操作を使ってください',
       )
     }
     for (const goal of replacement.goals) {
-      const existing = state.goals.find((current) => {
-        return current.key === goal.key
-      })
+      const existing = state.goals.find((current) => current.key === goal.key)
       if (existing?.identity !== undefined) {
         if (goal.identity !== existing.identity) {
           throw loopError('loop_goal_identity_immutable', 'Goal identity は変更できません')
@@ -240,81 +190,47 @@ export async function replaceLoopStateJson(
       }
       goal.identity = randomUUID()
     }
-    for (const key of Object.keys(state)) {
-      Reflect.deleteProperty(state, key)
+    const mutableState = state as unknown as Record<string, unknown>
+    for (const key of Object.keys(mutableState)) {
+      delete mutableState[key]
     }
-    Object.assign(state, replacement)
+    Object.assign(mutableState, replacement)
     synchronizeProposalStatuses(state)
     const savedJson = serializeLoopStateJson(state)
     return { json: savedJson, revision: loopStateJsonRevision(savedJson) }
   })
 }
 
-// 読み上げた state を現行 version 10 へ寄せる（書かない）。次の updateLoopState で v10 で保存される。
-// 旧 `hoot/` path からの読みも同じ chain を通る（v7 の `hoot:` prefix key を `loop:` へ正規化する）
-function migrateStateValue(value: unknown, filePath: string): LoopState {
-  if (isLoopStateShape(value)) {
-    return normalizeExpiredProposalStatuses(value)
+// deploy で停止した旧 process の state を直前の schema から現行 schema へ一度だけ変換する。
+function migratePreviousLoopState(value: unknown, filePath: string): LoopState {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    !('version' in value) ||
+    value.version !== LOOP_STATE_VERSION - 1 ||
+    !('proposals' in value) ||
+    !Array.isArray(value.proposals)
+  ) {
+    throw loopError('loop_state_invalid', `${filePath} は直前の loop state 形式ではありません`)
   }
 
-  if (isLoopStateShapeV9(value)) {
-    return normalizeExpiredProposalStatuses({ ...value, version: LOOP_STATE_VERSION })
+  const migrated = {
+    ...value,
+    version: LOOP_STATE_VERSION,
+    proposals: value.proposals.map((proposal) => {
+      if (typeof proposal !== 'object' || proposal === null || Array.isArray(proposal)) {
+        return proposal
+      }
+      return proposal.status === 'expired' ? { ...proposal, status: 'open' } : proposal
+    }),
   }
 
-  if (isLoopStateShapeV8(value)) {
-    return migrateStateV8(value)
+  if (!isLoopStateShape(migrated)) {
+    throw loopError('loop_state_invalid', `${filePath} は直前の loop state 形式として不正です`)
   }
 
-  // version 7 の file は v8・v9・v10 へ寄せる（書かない）。次の updateLoopState で v10 で保存される
-  if (isLoopStateShapeV7(value)) {
-    return migrateStateV8(migrateStateV7(value))
-  }
-
-  // version 6 の file は v7・v8・v9・v10 へ寄せる（書かない）。
-  if (isLoopStateShapeV6(value)) {
-    return migrateStateV8(migrateStateV7(migrateStateV6(value)))
-  }
-
-  // version 5 の file は v6・v7・v8・v9・v10 へ寄せる（書かない）。
-  if (isLoopStateShapeV5(value)) {
-    return migrateStateV8(migrateStateV7(migrateStateV6(migrateStateV5(value))))
-  }
-
-  // version 4 の file は v5・v6・v7・v8・v9・v10 へ寄せる（書かない）。
-  if (isLoopStateShapeV4(value)) {
-    return migrateStateV8(migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(value)))))
-  }
-
-  // version 3 の file は v4・v5・v6・v7・v8・v9・v10 に寄せる（書かない）。
-  if (isLoopStateShapeV3(value)) {
-    return migrateStateV8(
-      migrateStateV7(migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(value))))),
-    )
-  }
-
-  // version 2 の file は v3・v4・v5・v6・v7・v8・v9・v10 に寄せる
-  if (isLoopStateShapeV2(value)) {
-    return migrateStateV8(
-      migrateStateV7(
-        migrateStateV6(migrateStateV5(migrateStateV4(migrateStateV3(migrateStateV2(value))))),
-      ),
-    )
-  }
-
-  // version 1 は v2・v3・v4・v5・v6・v7・v8・v9・v10 に寄せる
-  if (isLoopStateShapeV1(value) && isSettingsShapeV1(value.settings)) {
-    return migrateStateV8(
-      migrateStateV7(
-        migrateStateV6(
-          migrateStateV5(
-            migrateStateV4(migrateStateV3(migrateStateV2(migrateStateV1(value, Date.now())))),
-          ),
-        ),
-      ),
-    )
-  }
-
-  throw loopError('loop_state_invalid', `${filePath} が loop state の形ではありません`)
+  return migrated
 }
 
 function synchronizeProposalStatuses(state: LoopState): void {
@@ -336,290 +252,6 @@ function synchronizeProposalStatuses(state: LoopState): void {
   }
 }
 
-// version 3 -> 4。conversationRead の settings と run の参照記録が無くても読めるようにする
-// loop.observations と inject の deliveredEvidenceKey は migrateStateV4 で埋める
-function normalizeExpiredProposalStatuses(state: LoopState): LoopState {
-  let changed = false
-  const proposals = state.proposals.map((proposal) => {
-    const status: unknown = proposal.status
-    if (status !== 'expired') return proposal
-    changed = true
-    return { ...proposal, status: 'open' as const }
-  })
-  return changed ? { ...state, proposals } : state
-}
-
-function migrateStateV3(state: LoopStateV3): LoopStateV4 {
-  const conversationRead: unknown = Reflect.get(state.settings, 'conversationRead')
-
-  return {
-    version: LOOP_STATE_VERSION_PRE_OBSERVATION_EVIDENCE,
-    settings: {
-      ...state.settings,
-      conversationRead:
-        typeof conversationRead === 'boolean'
-          ? conversationRead
-          : defaultSettings().conversationRead,
-    },
-    goals: state.goals,
-    loop: state.loop,
-    runs: state.runs.map((run) => {
-      return { ...run, conversationReads: { ...EMPTY_CONVERSATION_READS } }
-    }),
-    proposals: state.proposals,
-    injectRequests: state.injectRequests,
-  }
-}
-
-// version 4 -> 5。observation snapshot の list と inject の evidence key を埋める。
-// 無い field は empty / null で埋めるが、値が壊れている field（observations に array 以外や
-// 形が合わない snapshot が入っている file など）は migration で直さず loop_state_invalid にする
-function migrateStateV4(state: LoopStateV4): LoopStateV5 {
-  const rawObservations: unknown = Reflect.get(state.loop, 'observations')
-  // まだ無い file は empty。入っている file は形の検査を通るものだけ使う
-  const observations = rawObservations === undefined ? [] : rawObservations
-
-  if (!isObservationsShape(observations)) {
-    throw loopError(
-      'loop_state_invalid',
-      'loop.observations が observation snapshot の形ではありません（state file を直してください）',
-    )
-  }
-
-  return {
-    ...state,
-    version: LOOP_STATE_VERSION_PRE_GOAL_PATROL,
-    loop: {
-      ...state.loop,
-      observations,
-    },
-    injectRequests: state.injectRequests.map((request) => {
-      const evidenceKey: unknown = Reflect.get(request, 'deliveredEvidenceKey')
-
-      if (evidenceKey !== undefined && evidenceKey !== null && !isOccurrenceKey(evidenceKey)) {
-        throw loopError(
-          'loop_state_invalid',
-          `inject request ${request.key} の deliveredEvidenceKey が壊れています`,
-        )
-      }
-
-      return {
-        ...request,
-        deliveredEvidenceKey: typeof evidenceKey === 'string' ? evidenceKey : null,
-      }
-    }),
-  } satisfies LoopStateV5
-}
-
-// version 5 -> 6。goal の定期巡査（goal.lastPatrolAt）と inject request の patrolGoalKey を追加する。
-// 既存の request は proposal 経由なので patrolGoalKey は null。一度も巡査していない goal の
-// lastPatrolAt は null のまま（巡査の基準は updatedAt から数えるため、migration 時点で時刻を埋めない）
-function migrateStateV5(state: LoopStateV5): LoopStateV6 {
-  return {
-    ...state,
-    version: LOOP_STATE_VERSION_GOAL_PATROL_HOURS,
-    settings: {
-      ...state.settings,
-      goalPatrolHours: DEFAULT_GOAL_PATROL_HOURS_V6,
-    },
-    goals: state.goals.map((goal) => {
-      return { ...goal, lastPatrolAt: null }
-    }),
-    injectRequests: state.injectRequests.map((request) => {
-      return { ...request, patrolGoalKey: null }
-    }),
-  }
-}
-
-// version 7 -> 8。occurrence key の prefix を旧 `hoot:` から `loop:` へ正規化する。
-// inject request の key（`hoot-inject:` / `hoot-patrol:`）は書き換えない——restart をまたぐ
-// dedupe の連続性を壊さないため。旧 file は migration 後も旧 path に残る（rollback 用の backup）
-function loopOccurrenceKeyOf(key: string) {
-  return key.startsWith('hoot:') ? `loop:${key.slice('hoot:'.length)}` : key
-}
-
-function migrateProposalV8(proposal: LoopProposalV8): LoopProposal {
-  if (proposal.context !== undefined) {
-    return { ...proposal, context: proposal.context }
-  }
-
-  const createdAtMs = parseIso(proposal.createdAt)
-  if (createdAtMs === null) {
-    throw loopError(
-      'loop_state_invalid',
-      `proposal ${proposal.key} の createdAt が migration に使える時刻ではありません`,
-    )
-  }
-
-  const observedAt = isoUtc(createdAtMs)
-  const question =
-    proposal.reason.trim().slice(0, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) || '旧形式の proposal'
-
-  return {
-    ...proposal,
-    status: proposal.status === 'resolved' ? 'resolved' : 'open',
-    context: {
-      observedAt,
-      checkedAt: observedAt,
-      questions: [
-        {
-          question,
-          items: [],
-          choices: [],
-          ask: '旧形式の proposal に判断情報がありません。現在の状態を確認した新しい proposal を作成してください。',
-          recommendation: null,
-          status: 'stale',
-          statusReason: '旧形式の state に構造化された判断文脈がないため stale としました',
-        },
-      ],
-    },
-  }
-}
-
-// version 8 -> 10。旧 proposal を stale な判断文脈へ移し、open のまま再提醒しない。
-function migrateStateV8(state: LoopStateV8): LoopState {
-  return {
-    ...state,
-    version: LOOP_STATE_VERSION,
-    proposals: state.proposals.map(migrateProposalV8),
-  }
-}
-
-function migrateStateV7(state: LoopStateV7): LoopStateV8 {
-  return {
-    ...state,
-    version: LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT,
-    runs: state.runs.map((run) => {
-      return {
-        ...run,
-        occurrenceKey: loopOccurrenceKeyOf(run.occurrenceKey),
-      }
-    }),
-    proposals: state.proposals.map((proposal) => {
-      return {
-        ...proposal,
-        evidenceOccurrenceKeys: proposal.evidenceOccurrenceKeys.map(loopOccurrenceKeyOf),
-      }
-    }),
-    loop: {
-      ...state.loop,
-      observations: state.loop.observations.map((entry) => {
-        return {
-          ...entry,
-          occurrenceKey: loopOccurrenceKeyOf(entry.occurrenceKey),
-        }
-      }),
-    },
-    injectRequests: state.injectRequests.map((request) => {
-      return {
-        ...request,
-        deliveredEvidenceKey:
-          request.deliveredEvidenceKey === null
-            ? null
-            : loopOccurrenceKeyOf(request.deliveredEvidenceKey),
-      }
-    }),
-  }
-}
-
-// version 6 -> 7。goalPatrolHours（整数時間）を goalPatrolMinutes（整数分）に分単位へ寄せる。
-// 巡査間隔の単位を tickMinutes と揃えるため。値の数は同じ（1h = 60 分）なので意味は変わらない
-function migrateStateV6(state: LoopStateV6): LoopStateV7 {
-  const { goalPatrolHours, ...settings } = state.settings
-  return {
-    ...state,
-    version: LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX,
-    settings: {
-      ...settings,
-      goalPatrolMinutes: goalPatrolHours * 60,
-    },
-  }
-}
-
-// version 2 -> 3。inject 用の settings が無ければ既定を埋める。時刻から値を作らないので read ごとに動かない
-// 返す型は v3 の形（conversationRead と conversationReads は migrateStateV3 で埋める）
-function migrateStateV2(state: LoopStateV2): LoopStateV3 {
-  const defaults = defaultSettings()
-  const autoDispatch: unknown = Reflect.get(state.settings, 'autoDispatch')
-  const maxInjectsPerDay: unknown = Reflect.get(state.settings, 'maxInjectsPerDay')
-  const injectCooldownMinutes: unknown = Reflect.get(state.settings, 'injectCooldownMinutes')
-
-  return {
-    version: LOOP_STATE_VERSION_PRE_CONVERSATION_READ,
-    settings: {
-      ...defaults,
-      ...state.settings,
-      autoDispatch: typeof autoDispatch === 'boolean' ? autoDispatch : defaults.autoDispatch,
-      maxInjectsPerDay:
-        typeof maxInjectsPerDay === 'number' && Number.isInteger(maxInjectsPerDay)
-          ? maxInjectsPerDay
-          : defaults.maxInjectsPerDay,
-      injectCooldownMinutes:
-        typeof injectCooldownMinutes === 'number' && Number.isInteger(injectCooldownMinutes)
-          ? injectCooldownMinutes
-          : defaults.injectCooldownMinutes,
-    },
-    goals: state.goals,
-    loop: state.loop,
-    runs: state.runs,
-    proposals: state.proposals,
-    injectRequests: [],
-  }
-}
-
-function migrateStateV1(state: LoopStateV1, nowMs: number): LoopStateV2 {
-  // v1 の run には conversationReads が無い。isRunShapeV3 で通る（v4 への埋めは migrateStateV3）
-  const settings = defaultSettings()
-  settings.enabled = state.settings.enabled
-  settings.mode = state.settings.mode
-  settings.tickMinutes = state.settings.tickMinutes
-  settings.maxRunsPerDay = state.settings.maxRunsPerDay
-
-  // v1 の notifyNoop は notifyDecisions の noop 1 本として引き継ぐ（無い場合は既定のまま）
-  settings.notifyDecisions =
-    state.settings.notifyNoop === true
-      ? [...DEFAULT_NOTIFY_DECISIONS, 'noop' satisfies LoopDecision]
-      : [...DEFAULT_NOTIFY_DECISIONS]
-
-  return {
-    version: LOOP_STATE_VERSION_INJECT,
-    settings,
-    goals: state.goals.map((goal) => {
-      return { ...goal, reviewAt: migratedReviewAt(state, goal, settings.goalReviewDays, nowMs) }
-    }),
-    loop: {
-      ...state.loop,
-      lastModelRunAt: state.loop.lastRunAt,
-      lastDigestAt: null,
-      conversationRuns: 0,
-      goalFingerprints: {},
-    },
-    runs: state.runs.map((run) => {
-      return { ...run, source: 'model' as const }
-    }),
-    proposals: [],
-  }
-}
-
-// review 期限の無い version からの migration。基準は file 内容から決める（read のたびに期限が前進しないため）
-// v1 の loop.lastRunAt と goal.updatedAt の新しい方 + goalReviewDays。どちらも読めなければ read 時点の now
-function migratedReviewAt(
-  state: LoopStateV1,
-  goal: Omit<LoopGoal, 'reviewAt' | 'lastPatrolAt'>,
-  defaultDays: number,
-  nowMs: number,
-) {
-  if (defaultDays === 0) {
-    return null
-  }
-
-  const anchors = [parseIso(state.loop.lastRunAt), parseIso(goal.updatedAt)].filter((entry) => {
-    return entry !== null
-  })
-  const anchorMs = anchors.length === 0 ? nowMs : Math.max(...anchors)
-
-  return isoUtc(anchorMs + defaultDays * 86_400_000)
-}
 
 // 同じ directory の一時 file（mode 0600）に書いてから rename する
 export async function writeLoopState(dataDir: string, state: LoopState) {
@@ -660,7 +292,7 @@ export async function updateLoopState<T>(
   })
 
   try {
-    const state = await readLoopState(dataDir)
+    const state = await readLoopStateFromDisk(dataDir)
     const result = await mutate(state)
     await writeLoopState(dataDir, state)
 
@@ -670,10 +302,8 @@ export async function updateLoopState<T>(
   }
 }
 
-// 旧 `hoot/` directory の state file を新 `loop/` path へ一度だけ移行する。loop host 起動時
-// （bot startup）に呼ぶ。新 path が既に有れば何もしない（冪等）。旧 file は残す（rollback 用）。
-// session monitor は新 path を直接読むため、migration 後にだけ新 path の state が見える
-export async function migrateLegacyLoopState(dataDir: string) {
+// deploy が旧 process を停止した後に呼ぶ。通常の read / write では旧 schema を受け入れない。
+export async function migrateLoopState(dataDir: string) {
   const directory = loopDirectory(dataDir)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   const release = await properLockfile.lock(directory, {
@@ -684,41 +314,23 @@ export async function migrateLegacyLoopState(dataDir: string) {
 
   try {
     const filePath = loopStateFilePath(dataDir)
-
-    try {
-      await fs.readFile(filePath, 'utf8')
-      // 新 path が既に有る（migration 済みか別の process が先に書いた）
-      return false
-    } catch (error) {
-      if (!isEnoent(error)) {
-        throw error
-      }
-    }
-
     let text: string
-
     try {
-      text = await fs.readFile(legacyLoopStateFilePath(dataDir), 'utf8')
+      text = await fs.readFile(filePath, 'utf8')
     } catch (error) {
-      if (isEnoent(error)) {
-        return false
-      }
-
+      if (isEnoent(error)) return false
       throw error
     }
 
     let value: unknown
-
     try {
-      value = JSON.parse(text)
+      value = JSON.parse(text) as unknown
     } catch {
-      // 旧 file が壊れていても新 path を作って妨げない。readLoopState が legacy 読みで
-      // 同じ error を投げる（single error path に揃える）
-      return false
+      throw loopError('loop_state_invalid', `${filePath} は有効な JSON ではありません`)
     }
 
-    await writeLoopState(dataDir, migrateStateValue(value, legacyLoopStateFilePath(dataDir)))
-
+    if (isLoopStateShape(value)) return false
+    await writeLoopState(dataDir, migratePreviousLoopState(value, filePath))
     return true
   } finally {
     await release()
@@ -908,9 +520,6 @@ function assertBoundedInt(value: unknown, min: number, max: number, name: string
   }
 }
 
-// v6 migration が埋める goalPatrolHours の既定（1 時間）。v7 で goalPatrolMinutes になる前の値
-const DEFAULT_GOAL_PATROL_HOURS_V6 = 1
-
 export async function setGoal(
   dataDir: string,
   input: LoopGoalInput,
@@ -960,11 +569,7 @@ export async function setGoal(
         lastPatrolAt: previous?.lastPatrolAt ?? goal.lastPatrolAt,
       }
 
-      const updatedGoal = state.goals[existingIndex]
-      if (updatedGoal === undefined) {
-        throw loopError('loop_goal_not_found', `goal key ${input.key} がありません`)
-      }
-      return { goal: updatedGoal, created: false }
+      return { goal: state.goals[existingIndex] as LoopGoal, created: false }
     }
 
     state.goals.push(goal)
@@ -980,7 +585,11 @@ export type LoopGoalUpdatePatch = {
   reviewAt?: string | null
 }
 
-export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUpdatePatch) {
+export async function updateGoal(
+  dataDir: string,
+  key: string,
+  patch: LoopGoalUpdatePatch,
+) {
   if (
     patch.objective === undefined &&
     patch.scope === undefined &&
@@ -997,10 +606,7 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
     const previous = state.goals[index]
 
     if (previous === undefined) {
-      throw loopError(
-        'loop_goal_not_found',
-        `goal key ${key} がありません（update を使ってください）`,
-      )
+      throw loopError('loop_goal_not_found', `goal key ${key} がありません（update を使ってください）`)
     }
 
     const nowMs = Date.now()
@@ -1053,14 +659,9 @@ function loopGoalDeletionRevision(goal: LoopGoal): string {
     .digest('hex')
 }
 
-export async function prepareGoalDeletion(
-  dataDir: string,
-  key: string,
-): Promise<LoopGoalDeletionPreview> {
+export async function prepareGoalDeletion(dataDir: string, key: string): Promise<LoopGoalDeletionPreview> {
   const wanted = key.trim()
-  const current = (await readLoopState(dataDir)).goals.find((goal) => {
-    return goal.key === wanted
-  })
+  const current = (await readLoopState(dataDir)).goals.find((goal) => goal.key === wanted)
   if (current === undefined) {
     throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
   }
@@ -1069,9 +670,7 @@ export async function prepareGoalDeletion(
   }
 
   return await updateLoopState(dataDir, (state) => {
-    const goal = state.goals.find((entry) => {
-      return entry.key === wanted
-    })
+    const goal = state.goals.find((entry) => entry.key === wanted)
     if (goal === undefined) {
       throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
     }
@@ -1098,10 +697,7 @@ export async function setGoalStatus(
       expected !== undefined &&
       (goal.identity !== expected.identity || loopGoalDeletionRevision(goal) !== expected.revision)
     ) {
-      throw loopError(
-        'loop_goal_changed',
-        `goal ${key.trim()} は確認後に変更されています。再読込してください`,
-      )
+      throw loopError('loop_goal_changed', `goal ${key.trim()} は確認後に変更されています。再読込してください`)
     }
 
     const nowMs = Date.now()
@@ -1127,7 +723,7 @@ export async function setGoalStatus(
 // 同じ key を goal add したとき、古い fingerprint と比較して「変化なし」の precheck に使われる。
 // 観測 snapshot と inject request の deliveredEvidenceKey は goal 単位ではないので保つ（他の goal の
 // evidence が失われない）。purge した goal 自身の evidence は goal が無いため以後出ない
-type LoopGoalPurgeReferences = {
+export type LoopGoalPurgeReferences = {
   runs: number
   proposals: number
   injectRequests: number
@@ -1169,10 +765,7 @@ export async function purgeGoal(
         goal.identity !== expected.identity ||
         loopGoalDeletionRevision(goal) !== expected.revision)
     ) {
-      throw loopError(
-        'loop_goal_changed',
-        `goal ${wanted} は確認後に変更されています。再読込してください`,
-      )
+      throw loopError('loop_goal_changed', `goal ${wanted} は確認後に変更されています。再読込してください`)
     }
 
     if (goal === undefined || goal.status !== 'retired') {
@@ -1350,9 +943,7 @@ export async function upsertProposal(
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
     const statusFromContext = (context: LoopProposalContext): LoopProposal['status'] => {
       return context.questions.length > 0 &&
-        context.questions.every((question) => {
-          return question.status === 'resolved'
-        })
+        context.questions.every((question) => question.status === 'resolved')
         ? 'resolved'
         : 'open'
     }
@@ -1363,9 +954,7 @@ export async function upsertProposal(
       // 人間が応答できない再提案（open で有効な質問が無い）だけが、無効になった open 提案の更新先を探す
       reuseWithoutActiveQuestion:
         proposalStatus === 'open' &&
-        !input.context.questions.some((question) => {
-          return question.status === 'active'
-        }),
+        !input.context.questions.some((question) => question.status === 'active'),
     })
 
     if (existing !== undefined) {
@@ -1394,7 +983,7 @@ export async function upsertProposal(
     }).length
 
     if (proposalStatus === 'open' && openCount >= MAX_OPEN_PROPOSALS) {
-      return { proposal: null, created: false }
+      return { proposal: null as LoopProposal | null, created: false }
     }
 
     const proposal: LoopProposal = {
@@ -1426,7 +1015,7 @@ export async function upsertProposal(
   })
 }
 
-type ProposalReminder = {
+export type ProposalReminder = {
   proposal: LoopProposal
   reminderIndex: number
 }
@@ -1440,7 +1029,7 @@ export async function takeProposalReminder(
     const nowIso = isoUtc(input.nowMs)
 
     if (state.settings.maxProposalReminders === 0) {
-      return null
+      return null as ProposalReminder | null
     }
 
     // main 会話へ渡す列に入っている案件（pending inject）を人間に再提醒しない。delivery は bot process
@@ -1475,7 +1064,7 @@ export async function takeProposalReminder(
     })
 
     if (due === undefined) {
-      return null
+      return null as ProposalReminder | null
     }
 
     due.reminders += 1
@@ -1488,7 +1077,9 @@ export async function takeProposalReminder(
 export async function resolveProposal(dataDir: string, key: string, nowMs = Date.now()) {
   return await updateLoopState(dataDir, (state) => {
     const proposal = state.proposals.find((entry) => {
-      return entry.key === key.trim() && isLoopProposalPending(entry, nowMs)
+      return (
+        entry.key === key.trim() && isLoopProposalPending(entry, nowMs)
+      )
     })
 
     if (proposal === undefined) {
@@ -1536,7 +1127,9 @@ export async function enqueueLoopInject(
     // 人間が承認するのは open の方なので open を先に選ぶ。inject された proposal を人間がもう一度
     // 承認したときは inject の delivery で resolved になっているので、新しい open を作り直す
     const openProposal = state.proposals.find((entry) => {
-      return entry.key === key && isLoopProposalPending(entry, input.nowMs)
+      return (
+        entry.key === key && isLoopProposalPending(entry, input.nowMs)
+      )
     })
     const closedProposal = state.proposals.find((entry) => {
       return entry.key === key && entry.status === 'resolved'
@@ -1625,7 +1218,10 @@ export async function enqueueLoopInject(
     }).length
 
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
+    if (
+      state.settings.maxInjectsPerDay > 0 &&
+      todayCount >= state.settings.maxInjectsPerDay
+    ) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1734,7 +1330,10 @@ export async function enqueueGoalPatrolInject(
     }).length
 
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
+    if (
+      state.settings.maxInjectsPerDay > 0 &&
+      todayCount >= state.settings.maxInjectsPerDay
+    ) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1803,7 +1402,7 @@ export async function takePendingInject(dataDir: string, nowMs: number) {
     const candidate = candidates[0]
 
     if (candidate === undefined) {
-      return null
+      return null as LoopInjectRequest | null
     }
 
     candidate.attempts += 1

@@ -39,6 +39,7 @@ import {
   type DiscordAuthMode,
 } from '../discord/config.ts'
 import { discordStateFilePath, readDiscordBotState } from '../discord/state.ts'
+import { migrateLoopState } from '../loop/store.ts'
 import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-status.ts'
 import {
   RESTART_STOPPING_TEXT,
@@ -740,6 +741,9 @@ async function installDiscord(
       deps.stderr('warning: 再起動通知の投稿に失敗しました。service の restart は続行します')
     }
   }
+
+  await runSystemctl(ops, ['--user', 'stop', unit], SYSTEMCTL_TIMEOUT_MS, redactor)
+  await migrateLoopState(dataDirReal)
 
   await runSystemctl(ops, ['--user', 'restart', unit], SYSTEMCTL_RESTART_TIMEOUT_MS, redactor)
 

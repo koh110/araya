@@ -17,7 +17,7 @@ import { githubDiscoveryPlugin } from './plugins/github.ts'
 import { ghProjectDiscoveryPlugin } from './plugins/ghproject.ts'
 import { paseoDiscoveryPlugin } from './plugins/paseo.ts'
 import type { ObservationDependencies } from './observe.ts'
-import { migrateLegacyLoopState, readLoopState } from './store.ts'
+import { readLoopState } from './store.ts'
 import { createLoop, type LoopInjectInput } from './tick.ts'
 
 export type LoopHostDependencies = {
@@ -78,27 +78,27 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
 
   // loop の log entry は gh・model 由来の text を含む。書く前に秘密を置き換える
   function logRedacted(entry: Record<string, unknown>) {
-    deps.log(deps.redactor.redactRecord(entry))
+    const redacted = deps.redactor.redactDeep(entry)
+
+    deps.log(
+      typeof redacted === 'object' && redacted !== null
+        ? (redacted as Record<string, unknown>)
+        : { message: String(redacted) },
+    )
   }
 
   return {
     async start() {
       try {
-        // 旧 `hoot/` directory の state file（version 7 以前）を起動時に一度だけ新 `loop/`
-        // path へ移行する。session monitor 等は新 path を直接読むため、ここで新 path を作る
-        const migrated = await migrateLegacyLoopState(deps.dataDir)
-
-        if (migrated) {
-          deps.log({ type: 'loop_state_migrated', from: 'hoot/state.json', to: 'loop/state.json' })
-        }
-
         const loopState = await readLoopState(deps.dataDir)
 
         deps.log({
           type: 'loop_state',
           enabled: loopState.settings.enabled,
           mode: loopState.settings.mode,
-          activeGoals: loopState.goals.filter((goal) => {return goal.status === 'active'}).length,
+          activeGoals: loopState.goals.filter((goal) => {
+            return goal.status === 'active'
+          }).length,
           lastRunAt: loopState.loop.lastRunAt,
         })
 
