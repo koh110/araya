@@ -5,7 +5,8 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 
-export const LOOP_STATE_VERSION = 9
+export const LOOP_STATE_VERSION = 10
+export const LOOP_STATE_VERSION_PRE_PROPOSAL_ARCHIVE = 9
 // v1（goal review・precheck・proposal 以前）の file を読み替えるための migration 用 version
 const LOOP_STATE_VERSION_PRECHECK = 1
 // v2（inject request 以前）の file を読み替えるための migration 用 version
@@ -191,8 +192,8 @@ export const PROPOSAL_DECISIONS: readonly LoopDecision[] = [
   'dispatch',
   'request_human',
 ]
-// 人間が CLI で resolve できる永続 status。期限超過は expiresAt から導出する。
-const LOOP_PROPOSAL_STATUSES = ['open', 'resolved'] as const
+// 期限超過は expiresAt から導出し、明示的にアーカイブした proposal は archived として再利用しない。
+export const LOOP_PROPOSAL_STATUSES = ['open', 'resolved', 'archived'] as const
 
 // 即時に Discord へ送る decision の既定。noop / wait 等は digest で返す
 export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human', 'invalid']
@@ -1850,6 +1851,22 @@ export function isLoopStateShape(value: unknown): value is LoopState {
   }
 
   if (!isObservationsShape(recordField(value.loop, 'observations'))) {
+    return false
+  }
+
+  return isInjectRequestsShape(value.injectRequests, isInjectShapeV6)
+}
+
+export function isLoopStateShapeV9(value: unknown): value is LoopState {
+  if (!isRecord(value) || value.version !== LOOP_STATE_VERSION_PRE_PROPOSAL_ARCHIVE) {
+    return false
+  }
+
+  if (!isStateBodyShape(value, isSettingsShape, isRunShape, isGoalShape, isProposalShape)) {
+    return false
+  }
+
+  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
     return false
   }
 
