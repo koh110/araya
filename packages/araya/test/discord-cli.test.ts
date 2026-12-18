@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,8 +9,8 @@ import { runCli } from '../src/cli/main.ts'
 import { dataDirHash, discordUnitName, type CommandResult } from '../src/infrastructure/systemd.ts'
 import type { DiscordCommandDependencies } from '../src/cli/discord-commands.ts'
 import { RESTART_STOPPING_TEXT } from '../src/discord/restart-notice.ts'
-import { LOOP_STATE_VERSION, defaultState } from '../src/loop/model.ts'
-import { loopStateFilePath, readLoopState } from '../src/loop/store.ts'
+import { LOOP_STATE_VERSION, defaultState, type LoopProposal } from '../src/loop/model.ts'
+import { loopStateFilePath, readLoopState, writeLoopState } from '../src/loop/store.ts'
 import {
   DISCORD_CONFIG_KEYS,
   OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME,
@@ -1408,6 +1409,145 @@ test('discord install: restart 前の readyId を今回の ready として扱わ
 
     assert.equal(readField(output, 'ready'), false)
     assert.ok(stderr.includes('起動が確認できませんでした'), stderr)
+  } finally {
+    await fs.rm(installEnv.root, { recursive: true, force: true })
+  }
+})
+
+test('discord install: 旧形式で残ったarchive sourceをrestart前に終端化する', async () => {
+  const installEnv = await makeInstallEnv()
+  await writePlainDiscordEnv(installEnv)
+  const createdAt = '2026-10-30T08:00:00.000Z'
+  const archivedAt = '2026-10-30T09:00:00.000Z'
+  const key = 'legacy-archived-proposal'
+  const proposal = {
+    key,
+    decision: 'request_human' as const,
+    goalKeys: [],
+    reason: '以前の判断項目',
+    createdAt,
+    updatedAt: createdAt,
+    lastReminderAt: null,
+    reminders: 0,
+    expiresAt: '2026-11-02T08:00:00.000Z',
+    status: 'open' as const,
+    evidenceOccurrenceKeys: ['loop:2026-10-30T08:00:00.000Z'],
+    context: {
+      observedAt: createdAt,
+      checkedAt: createdAt,
+      questions: [
+        {
+          question: '以前の判断項目',
+          items: [
+            {
+              label: '対象',
+              url: 'https://github.com/koh110/araya/issues/1',
+              observedState: 'OPEN',
+              currentState: 'OPEN',
+              baselineKey: null,
+              checkedAt: createdAt,
+              status: 'stale' as const,
+            },
+          ],
+          choices: [
+            { id: 'a', meaning: '進める' },
+            { id: 'b', meaning: '見送る' },
+          ],
+          ask: '以前の判断項目',
+          recommendation: null,
+          status: 'stale' as const,
+          statusReason: '以前の判断は無効です',
+        },
+      ],
+    },
+  } satisfies LoopProposal
+  await writeLoopState(installEnv.dataDir, {
+    ...defaultState(),
+    proposals: [proposal],
+  })
+
+  const itemId = `loop-proposal:${key}:${createdAt}`
+  const archiveDirectory = path.join(
+    installEnv.dataDir,
+    'plugin-data',
+    'session-monitor',
+    'decision-inbox-archive',
+  )
+  const archiveFileName = `${createHash('sha256').update(itemId, 'utf8').digest('hex')}.json`
+  await fs.mkdir(archiveDirectory, { recursive: true })
+  await fs.writeFile(
+    path.join(archiveDirectory, archiveFileName),
+    JSON.stringify({
+      version: 1,
+      archivedAt,
+      item: {
+        id: itemId,
+        source: 'loop-proposal',
+        sourceKey: key,
+        owner: null,
+        status: 'stale',
+        title: 'Loop proposal: request_human',
+        question: '以前の判断項目',
+        context: '',
+        choices: [],
+        createdAt,
+        updatedAt: createdAt,
+        dueAt: proposal.expiresAt,
+        goalKeys: proposal.goalKeys,
+        evidenceOccurrenceKeys: proposal.evidenceOccurrenceKeys,
+      },
+    }),
+  )
+
+  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
+  try {
+    await runDiscord(installEnv, ['install'], fake)
+
+    const migrated = await readLoopState(installEnv.dataDir)
+    assert.equal(migrated.proposals[0]?.status, 'archived')
+    assert.deepEqual(
+      systemdCalls(fake)
+        .filter((call) => {
+          return ['stop', 'restart'].includes(call[2] ?? '')
+        })
+        .map((call) => {
+          return call[2]
+        }),
+      ['stop', 'restart'],
+    )
+  } finally {
+    await fs.rm(installEnv.root, { recursive: true, force: true })
+  }
+})
+
+test('discord install: archive migrationを検証できない場合はserviceをrestartしない', async () => {
+  const installEnv = await makeInstallEnv()
+  await writePlainDiscordEnv(installEnv)
+  const archiveDirectory = path.join(
+    installEnv.dataDir,
+    'plugin-data',
+    'session-monitor',
+    'decision-inbox-archive',
+  )
+  await fs.mkdir(archiveDirectory, { recursive: true })
+  await fs.writeFile(path.join(archiveDirectory, 'corrupt.json'), '{broken')
+
+  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
+  try {
+    await assert.rejects(
+      runDiscord(installEnv, ['install'], fake),
+      errorWithCode('decision_inbox_archive_migration_failed'),
+    )
+    assert.deepEqual(
+      systemdCalls(fake)
+        .filter((call) => {
+          return ['stop', 'restart'].includes(call[2] ?? '')
+        })
+        .map((call) => {
+          return call[2]
+        }),
+      ['stop'],
+    )
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }

@@ -70,6 +70,14 @@ const LOOP_STATE_MIGRATION_SCRIPT = fileURLToPath(
     import.meta.url,
   ),
 )
+const ARCHIVED_PROPOSAL_MIGRATION_SCRIPT = fileURLToPath(
+  new URL(
+    import.meta.url.endsWith('.ts')
+      ? '../../../../scripts/migrate-archived-loop-proposals.mjs'
+      : '../../../../../scripts/migrate-archived-loop-proposals.mjs',
+    import.meta.url,
+  ),
+)
 const execFileAsync = promisify(execFile)
 const SYSTEMD_CONNECT_TIMEOUT_MS = 10_000
 const UNIT_START_WAIT_MS = 10_000
@@ -136,6 +144,28 @@ async function runLoopStateMigrationScript(dataDir: string, redactor: Redactor) 
     const message = error instanceof Error ? error.message : String(error)
     throw commandError(
       'loop_state_migration_failed',
+      redactor.redact(stderr || message).slice(0, 500),
+    )
+  }
+}
+
+async function runArchivedProposalMigrationScript(dataDir: string, redactor: Redactor) {
+  try {
+    await execFileAsync(process.execPath, [ARCHIVED_PROPOSAL_MIGRATION_SCRIPT, dataDir], {
+      timeout: SYSTEMCTL_RESTART_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+    })
+  } catch (error) {
+    const stderr =
+      typeof error === 'object' &&
+      error !== null &&
+      'stderr' in error &&
+      typeof error.stderr === 'string'
+        ? error.stderr.trim()
+        : ''
+    const message = error instanceof Error ? error.message : String(error)
+    throw commandError(
+      'decision_inbox_archive_migration_failed',
       redactor.redact(stderr || message).slice(0, 500),
     )
   }
@@ -776,6 +806,7 @@ async function installDiscord(
 
   await runSystemctl(ops, ['--user', 'stop', unit], SYSTEMCTL_TIMEOUT_MS, redactor)
   await runLoopStateMigrationScript(dataDirReal, redactor)
+  await runArchivedProposalMigrationScript(dataDirReal, redactor)
 
   await runSystemctl(ops, ['--user', 'restart', unit], SYSTEMCTL_RESTART_TIMEOUT_MS, redactor)
 
