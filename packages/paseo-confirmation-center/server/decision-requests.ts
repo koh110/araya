@@ -22,6 +22,11 @@ const agentDecisionOutcomeSchema = z.discriminatedUnion("status", [
 
 export type AgentDecisionRequest = z.output<typeof agentDecisionRequestSchema>;
 
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
 function requestDirectory(): string {
   return join(
     resolve(process.env.ARAYA_DATA_DIR?.trim() || join(homedir(), ".araya")),
@@ -78,11 +83,11 @@ export async function readAgentDecisionRequest(id: string): Promise<AgentDecisio
       );
       return agentDecisionRequestSchema.parse({ ...request, ...outcome });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return request;
+      if (errorCode(error) === "ENOENT") return request;
       throw error;
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (errorCode(error) === "ENOENT") return null;
     throw error;
   }
 }
@@ -107,7 +112,7 @@ export async function listAgentDecisionRequests(): Promise<AgentDecisionRequest[
       // Ignore malformed, non-actionable records; the agent tool validates its own record on read.
     }
   }
-  return requests.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return requests.sort((left, right) => {return left.createdAt.localeCompare(right.createdAt)});
 }
 
 export async function answerAgentDecisionRequest(
@@ -125,7 +130,7 @@ export async function answerAgentDecisionRequest(
       flag: "wx",
     });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+    if (errorCode(error) === "EEXIST")
       throw new Error("この判断依頼はすでに解決済みです。");
     throw error;
   }

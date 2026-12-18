@@ -144,7 +144,8 @@ const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
 // parser が拒否したとき code ではなく使い方を示す message を添える（host は message を表出する）。
 // subcommand の一覧は Discord 側（packages/araya/src/discord/commands.ts）が基準。plugin は
 // forwarded する subcommand を検証しないため、一覧の同期は control.execute 応答の message が担う
-const ARAYA_COMMAND_USAGE = 'araya の使い方: status / stop / reset / model [<provider>/<model id>] / help'
+const ARAYA_COMMAND_USAGE =
+  'araya の使い方: status / stop / reset / model [<provider>/<model id>] / help'
 const LOOP_COMMAND_USAGE =
   'loop の使い方: status / runs / evidence / reset-schedule / dispatch --key <key> / ' +
   'goal list / add / update / pause / resume / retire / purge / ' +
@@ -216,7 +217,7 @@ function tokenizeControlArguments(value: string) {
     throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   if (started) tokens.push(token)
-  if (tokens.length > 64 || tokens.some((part) => Buffer.byteLength(part, 'utf8') > 1_000)) {
+  if (tokens.length > 64 || tokens.some((part) => {return Buffer.byteLength(part, 'utf8') > 1_000})) {
     throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   return tokens
@@ -320,7 +321,10 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
   }
 
   if (name !== 'loop') {
-    throw new BridgeError('control_command_invalid', 'コマンドが不正です。/araya か /loop を使ってください')
+    throw new BridgeError(
+      'control_command_invalid',
+      'コマンドが不正です。/araya か /loop を使ってください',
+    )
   }
   if (first === undefined) {
     throw new BridgeError('control_command_invalid', LOOP_COMMAND_USAGE)
@@ -353,6 +357,19 @@ function isLoopOccurrenceKey(value: string) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value)
+}
+
+function isNotificationKind(value: unknown): value is 'task-report' | 'task-abort' | 'progress' | 'loop' {
+  return (
+    value === 'task-report' ||
+    value === 'task-abort' ||
+    value === 'progress' ||
+    value === 'loop'
+  )
 }
 
 function isBridgeResponse(value: unknown, id: string): value is BridgeResponse {
@@ -566,7 +583,7 @@ async function requestBridge(
       let parsed: unknown
 
       try {
-        parsed = JSON.parse(responseFrame.subarray(0, newlineIndex).toString('utf8')) as unknown
+        parsed = JSON.parse(responseFrame.subarray(0, newlineIndex).toString('utf8'))
       } catch {
         fail(new BridgeError('bridge_response_invalid'))
         return
@@ -645,36 +662,37 @@ function readPersistedBinding(
 
   if (
     !isRecord(value) ||
-    Object.keys(value).some((key) => !['version', 'data'].includes(key)) ||
+    Object.keys(value).some((key) => {return !['version', 'data'].includes(key)}) ||
     (value.version !== 2 && value.version !== 3) ||
     !isRecord(value.data) ||
     Object.keys(value.data).some(
       (key) =>
-        ![
+        {return ![
           'sessionId',
           'conversationId',
           'instanceId',
           'pendingTurns',
           'userMessages',
           ...(value.version === 3 ? ['notificationCursor'] : []),
-        ].includes(key),
+        ].includes(key)},
     ) ||
     value.data.sessionId !== 'araya:main' ||
-    !Number.isSafeInteger(value.data.conversationId) ||
+    !isSafeInteger(value.data.conversationId) ||
     typeof value.data.instanceId !== 'string' ||
     !INSTANCE_ID_PATTERN.test(value.data.instanceId) ||
     !Array.isArray(value.data.pendingTurns) ||
     value.data.pendingTurns.length > MAX_RETAINED_TURNS ||
     !Array.isArray(value.data.userMessages) ||
-    value.data.userMessages.length > MAX_RETAINED_TURNS ||
-    (value.version === 3 &&
-      (!Number.isSafeInteger(value.data.notificationCursor) ||
-        (value.data.notificationCursor as number) < 0))
+    value.data.userMessages.length > MAX_RETAINED_TURNS
   ) {
     throw new BridgeError('session_persistence_invalid')
   }
 
-  const conversationId = value.data.conversationId as number
+  const conversationId = value.data.conversationId
+  const notificationCursor = value.version === 2 ? 0 : value.data.notificationCursor
+  if (!isSafeInteger(notificationCursor) || notificationCursor < 0) {
+    throw new BridgeError('session_persistence_invalid')
+  }
   const seenClientMessageIds = new Set<string>()
   const pendingTurns: PersistedTurn[] = []
 
@@ -682,7 +700,7 @@ function readPersistedBinding(
     if (
       !isRecord(candidate) ||
       Object.keys(candidate).some(
-        (key) => !['clientMessageId', 'requestId', 'contentDigest', 'turnId'].includes(key),
+        (key) => {return !['clientMessageId', 'requestId', 'contentDigest', 'turnId'].includes(key)},
       ) ||
       typeof candidate.clientMessageId !== 'string' ||
       candidate.clientMessageId.length === 0 ||
@@ -722,7 +740,7 @@ function readPersistedBinding(
   for (const candidate of value.data.userMessages) {
     if (
       !isRecord(candidate) ||
-      Object.keys(candidate).some((key) => !['itemId', 'clientMessageId'].includes(key)) ||
+      Object.keys(candidate).some((key) => {return !['itemId', 'clientMessageId'].includes(key)}) ||
       typeof candidate.itemId !== 'string' ||
       !TRANSCRIPT_ITEM_ID_PATTERN.test(candidate.itemId) ||
       seenUserItemIds.has(candidate.itemId) ||
@@ -743,7 +761,7 @@ function readPersistedBinding(
     instanceId: value.data.instanceId,
     pendingTurns,
     userMessages,
-    notificationCursor: value.version === 2 ? 0 : (value.data.notificationCursor as number),
+    notificationCursor,
   }
 }
 
@@ -752,7 +770,7 @@ function validatedSubmissionReceipt(value: unknown, requestId: string, conversat
   if (
     !isRecord(candidate) ||
     candidate.requestId !== requestId ||
-    !Number.isSafeInteger(candidate.submissionId) ||
+    !isSafeInteger(candidate.submissionId) ||
     candidate.conversationId !== conversationId
   ) {
     throw new BridgeError('bridge_receipt_invalid')
@@ -760,7 +778,7 @@ function validatedSubmissionReceipt(value: unknown, requestId: string, conversat
 
   return {
     requestId,
-    submissionId: candidate.submissionId as number,
+    submissionId: candidate.submissionId,
     conversationId,
   }
 }
@@ -797,9 +815,9 @@ export function createProvider() {
         throw new Error('araya_provider_protocol_unsupported')
       }
 
-      const capabilities = SUPPORTED_CAPABILITIES.filter((capability) => {
-        return request.capabilities.includes(capability)
-      })
+      const capabilities = SUPPORTED_CAPABILITIES.filter((capability) =>
+        {return request.capabilities.includes(capability)},
+      )
       const sessions = new Map<string, ProviderSession>()
       const openingSessions = new Map<string, AbortController>()
       const listeners = new Set<(event: ProviderEvent) => void>()
@@ -822,14 +840,14 @@ export function createProvider() {
       }
 
       function activeTurnCount() {
-        return [...sessions.values()].reduce((count, session) => {
-          return (
-            count +
+        return [...sessions.values()].reduce(
+          (count, session) =>
+            {return count +
             [...session.turns.values()].filter(
-              (turn) => turn.status === 'submitting' || turn.status === 'accepted',
-            ).length
-          )
-        }, 0)
+              (turn) => {return turn.status === 'submitting' || turn.status === 'accepted'},
+            ).length},
+          0,
+        )
       }
 
       function persistenceFor(session: ProviderSession) {
@@ -840,17 +858,17 @@ export function createProvider() {
             conversationId: session.conversationId,
             instanceId: session.instanceId,
             pendingTurns: [...session.turns.values()]
-              .filter((turn) => turn.status === 'accepted')
-              .map((turn) => ({
+              .filter((turn) => {return turn.status === 'accepted'})
+              .map((turn) => {return {
                 clientMessageId: turn.clientMessageId,
                 requestId: turn.requestId,
                 contentDigest: turn.contentDigest,
                 turnId: turn.turnId,
-              })),
-            userMessages: [...session.recentUserMessages].map(([itemId, clientMessageId]) => ({
+              }}),
+            userMessages: [...session.recentUserMessages].map(([itemId, clientMessageId]) => {return {
               itemId,
               clientMessageId,
-            })),
+            }}),
             notificationCursor: session.notificationCursor,
           },
         }
@@ -912,7 +930,9 @@ export function createProvider() {
       // この session で transcript item として流した ID か。最新の item は transcriptItemIds、history replay
       // で流した item は replayedTranscriptItemIds が覚えている
       function hasTranscriptItem(session: ProviderSession, itemId: string) {
-        return session.transcriptItemIds.has(itemId) || session.replayedTranscriptItemIds.has(itemId)
+        return (
+          session.transcriptItemIds.has(itemId) || session.replayedTranscriptItemIds.has(itemId)
+        )
       }
 
       function emitTranscriptItem(
@@ -945,7 +965,8 @@ export function createProvider() {
             continue
           }
           emitTranscriptItem(session, { id: item.id, role: item.role, text: item.text })
-          if (TRANSCRIPT_ITEM_ID_PATTERN.test(item.id)) session.replayedTranscriptItemIds.add(item.id)
+          if (TRANSCRIPT_ITEM_ID_PATTERN.test(item.id))
+            session.replayedTranscriptItemIds.add(item.id)
         }
       }
 
@@ -1084,7 +1105,7 @@ export function createProvider() {
             typeof summary !== 'string' ||
             !Array.isArray(goalKeys) ||
             goalKeys.length > 20 ||
-            !goalKeys.every((key) => typeof key === 'string' && key.length <= 64) ||
+            !goalKeys.every((key) => {return typeof key === 'string' && key.length <= 64}) ||
             typeof missedOccurrences !== 'number' ||
             !Number.isSafeInteger(missedOccurrences) ||
             missedOccurrences < 0 ||
@@ -1167,10 +1188,10 @@ export function createProvider() {
         if (
           !Array.isArray(history.events) ||
           history.events.length > 100 ||
-          !Number.isSafeInteger(history.nextCursor) ||
-          (history.nextCursor as number) < session.notificationCursor ||
-          !Number.isSafeInteger(history.oldestCursor) ||
-          !Number.isSafeInteger(history.droppedThrough) ||
+          !isSafeInteger(history.nextCursor) ||
+          history.nextCursor < session.notificationCursor ||
+          !isSafeInteger(history.oldestCursor) ||
+          !isSafeInteger(history.droppedThrough) ||
           typeof history.reset !== 'boolean'
         ) {
           throw new BridgeError('notification_history_invalid')
@@ -1185,7 +1206,7 @@ export function createProvider() {
             candidate.sourceItemIds.length < 1 ||
             candidate.sourceItemIds.length > MAX_NOTIFICATION_SOURCE_ITEM_IDS ||
             !candidate.sourceItemIds.every(
-              (itemId) => typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId),
+              (itemId) => {return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)},
             ) ||
             new Set(candidate.sourceItemIds).size !== candidate.sourceItemIds.length
           ) {
@@ -1194,7 +1215,9 @@ export function createProvider() {
           for (const itemId of candidate.sourceItemIds) sourceItemIds.add(itemId)
         }
 
-        const missingSourceItemIds = new Set([...sourceItemIds].filter((itemId) => !hasTranscriptItem(session, itemId)))
+        const missingSourceItemIds = new Set(
+          [...sourceItemIds].filter((itemId) => {return !hasTranscriptItem(session, itemId)}),
+        )
         // source transcript の投影候補。lookup で収集し、sequence scan で参照元 card の位置に
         // 実 emit する。scan 前に即投影すると全 notification card より先に映り順序が壊れる
         const pendingProjectionItems = new Map<
@@ -1217,7 +1240,11 @@ export function createProvider() {
               throw new BridgeError('conversation_history_invalid')
             }
             for (const item of transcript.items) {
-              if (!isRecord(item) || typeof item.id !== 'string' || !missingSourceItemIds.has(item.id)) {
+              if (
+                !isRecord(item) ||
+                typeof item.id !== 'string' ||
+                !missingSourceItemIds.has(item.id)
+              ) {
                 continue
               }
               if (
@@ -1246,6 +1273,8 @@ export function createProvider() {
           return
         }
 
+        const nextCursor = history.nextCursor
+        const droppedThrough = history.droppedThrough
         let previousSequence = 0
         let sequenceCursor = session.notificationCursor
         const emitGap = (fromSequence: number, throughSequence: number) => {
@@ -1264,31 +1293,37 @@ export function createProvider() {
           })
         }
         for (const candidate of history.events) {
+          if (!isRecord(candidate)) {
+            throw new BridgeError('notification_history_invalid')
+          }
+          const sequence = candidate.sequence
+          const id = candidate.id
+          const kind = candidate.kind
+          const createdAtMs = candidate.createdAtMs
+          const title = candidate.title
+          const body = candidate.body
           if (
-            !isRecord(candidate) ||
-            !Number.isSafeInteger(candidate.sequence) ||
-            (candidate.sequence as number) <= previousSequence ||
-            (candidate.sequence as number) > (history.nextCursor as number) ||
-            typeof candidate.id !== 'string' ||
-            !/^[A-Za-z0-9._:-]{1,128}$/u.test(candidate.id) ||
-            !['task-report', 'task-abort', 'progress', 'loop'].includes(String(candidate.kind)) ||
-            !Number.isSafeInteger(candidate.createdAtMs) ||
-            (candidate.createdAtMs as number) < 0 ||
-            (candidate.title !== null && typeof candidate.title !== 'string') ||
-            (typeof candidate.title === 'string' &&
-              Buffer.byteLength(candidate.title, 'utf8') > 1024) ||
-            typeof candidate.body !== 'string' ||
-            Buffer.byteLength(candidate.body, 'utf8') > 64 * 1024
+            !isSafeInteger(sequence) ||
+            sequence <= previousSequence ||
+            sequence > nextCursor ||
+            typeof id !== 'string' ||
+            !/^[A-Za-z0-9._:-]{1,128}$/u.test(id) ||
+            !isNotificationKind(kind) ||
+            !isSafeInteger(createdAtMs) ||
+            createdAtMs < 0 ||
+            (title !== null && typeof title !== 'string') ||
+            (typeof title === 'string' && Buffer.byteLength(title, 'utf8') > 1024) ||
+            typeof body !== 'string' ||
+            Buffer.byteLength(body, 'utf8') > 64 * 1024
           ) {
             throw new BridgeError('notification_history_invalid')
           }
-          previousSequence = candidate.sequence as number
-          if ((candidate.sequence as number) <= session.notificationCursor) continue
-          const sequence = candidate.sequence as number
-          const missingThrough = Math.min(sequence - 1, history.droppedThrough as number)
+          previousSequence = sequence
+          if (sequence <= session.notificationCursor) continue
+          const missingThrough = Math.min(sequence - 1, droppedThrough)
           emitGap(sequenceCursor + 1, missingThrough)
           sequenceCursor = sequence
-          if (session.deliveredNotificationIds.has(candidate.id)) continue
+          if (session.deliveredNotificationIds.has(id)) continue
           // この card が参照する source transcript item を、card の位置で sequence scan 中に
           // emit する。scan 前に即投影すると全 notification card より先に映り順序が壊れる
           if (Array.isArray(candidate.sourceItemIds)) {
@@ -1300,45 +1335,48 @@ export function createProvider() {
               // 受け取る redaction 済みの内容なので、投影する item の本文にはそれを使う。1 つの通知が複数の
               // item を指す場合は本文を割り当てられないので投影せず、通知の card を表示する
               if (candidate.sourceItemIds.length !== 1) continue
-              emitTranscriptItem(session, { ...pending, text: candidate.body })
+              emitTranscriptItem(session, { ...pending, text: body })
               pendingProjectionItems.delete(sourceItemId)
             }
           }
           if (
             Array.isArray(candidate.sourceItemIds) &&
-            candidate.sourceItemIds.some((itemId) => hasTranscriptItem(session, itemId as string))
+            candidate.sourceItemIds.some(
+              (itemId: unknown) =>
+                {return typeof itemId === 'string' && hasTranscriptItem(session, itemId)},
+            )
           ) {
-            rememberDeliveredNotificationId(session, candidate.id)
+            rememberDeliveredNotificationId(session, id)
             continue
           }
 
           emitTimelineItem(session, {
             type: 'plugin',
-            id: `notification:${candidate.id}`,
+            id: `notification:${id}`,
             pluginId: 'araya-main',
             kind: 'notification',
             version: 1,
             data: {
-              notificationId: candidate.id,
-              sequence: candidate.sequence as number,
-              kind: candidate.kind as 'task-report' | 'task-abort' | 'progress' | 'loop',
-              createdAtMs: candidate.createdAtMs as number,
-              title: candidate.title as string | null,
-              body: candidate.body,
+              notificationId: id,
+              sequence,
+              kind,
+              createdAtMs,
+              title,
+              body,
             },
           })
-          rememberDeliveredNotificationId(session, candidate.id)
+          rememberDeliveredNotificationId(session, id)
         }
 
         if (history.events.length < 100) {
           emitGap(
             sequenceCursor + 1,
-            Math.min(history.nextCursor as number, history.droppedThrough as number),
+            Math.min(nextCursor, droppedThrough),
           )
         }
 
-        const cursorChanged = history.nextCursor !== session.notificationCursor
-        session.notificationCursor = history.nextCursor as number
+        const cursorChanged = nextCursor !== session.notificationCursor
+        session.notificationCursor = nextCursor
         if (cursorChanged) persistSession(session)
       }
 
@@ -1411,17 +1449,17 @@ export function createProvider() {
               connectionController.signal,
             ),
           )
+          const conversationId = attached.conversationId
 
           if (
             attached.sessionId !== 'araya:main' ||
-            !Number.isSafeInteger(attached.conversationId) ||
+            !isSafeInteger(conversationId) ||
             typeof attached.instanceId !== 'string' ||
             !INSTANCE_ID_PATTERN.test(attached.instanceId)
           ) {
             throw new BridgeError('bridge_session_invalid')
           }
 
-          const conversationId = attached.conversationId as number
           const title = MODEL_LABEL
           const description = `Existing Araya main conversation (Pi Durable conversation ${conversationId})`
           const query =
@@ -1506,10 +1544,11 @@ export function createProvider() {
           const attached = readBridgeResult(
             await requestBridge(socketPath, { op: 'conversation.attach' }, controller.signal),
           )
+          const conversationId = attached.conversationId
 
           if (
             attached.sessionId !== 'araya:main' ||
-            !Number.isSafeInteger(attached.conversationId) ||
+            !isSafeInteger(conversationId) ||
             typeof attached.instanceId !== 'string' ||
             !INSTANCE_ID_PATTERN.test(attached.instanceId)
           ) {
@@ -1536,14 +1575,14 @@ export function createProvider() {
           const providerSession: ProviderSession = {
             sessionId: input.sessionId,
             socketPath,
-            conversationId: attached.conversationId as number,
+            conversationId,
             instanceId: attached.instanceId,
             cwd: input.config.cwd,
             cursor: replay !== null ? replay.cursor : null,
             closed: false,
             controller: new AbortController(),
             turns: new Map(
-              (persistedBinding?.pendingTurns ?? []).map((turn) => [
+              (persistedBinding?.pendingTurns ?? []).map((turn) => {return [
                 turn.clientMessageId,
                 {
                   ...turn,
@@ -1551,7 +1590,7 @@ export function createProvider() {
                   status: 'accepted' as const,
                   controller: new AbortController(),
                 },
-              ]),
+              ]}),
             ),
             deliveredItemIds: new Set(),
             deliveredLoopRunKeys: new Set(),
@@ -1560,10 +1599,10 @@ export function createProvider() {
             transcriptItemIds: new Set(),
             replayedTranscriptItemIds: new Set(),
             recentUserMessages: new Map(
-              (persistedBinding?.userMessages ?? []).map(({ itemId, clientMessageId }) => [
+              (persistedBinding?.userMessages ?? []).map(({ itemId, clientMessageId }) => {return [
                 itemId,
                 clientMessageId,
-              ]),
+              ]}),
             ),
           }
 
@@ -1610,7 +1649,7 @@ export function createProvider() {
             emit({
               type: 'session.commands',
               sessionId: input.sessionId,
-              commands: PASEO_COMMANDS.map((command) => ({ ...command, kind: 'command' })),
+              commands: PASEO_COMMANDS.map((command) => {return { ...command, kind: 'command' }}),
             })
           }
           void loopHistoryLoop(providerSession)
@@ -1777,7 +1816,7 @@ export function createProvider() {
           return
         }
 
-        if (!prompt.input.content.every((part) => part.type === 'text')) {
+        if (!prompt.input.content.every((part) => {return part.type === 'text'})) {
           emit(
             promptFailed(
               session.sessionId,
@@ -1790,7 +1829,7 @@ export function createProvider() {
         }
 
         const content = prompt.input.content
-          .map((part) => part.text)
+          .map((part) => {return part.text})
           .join('\n')
           .trim()
 
@@ -1838,9 +1877,10 @@ export function createProvider() {
 
         const requestId = stableRequestId(session.sessionId, prompt.clientMessageId)
         if (session.turns.size >= MAX_RETAINED_TURNS) {
-          const oldestFinished = [...session.turns].find(([, existingTurn]) => {
-            return existingTurn.status === 'done' || existingTurn.status === 'failed'
-          })
+          const oldestFinished = [...session.turns].find(
+            ([, existingTurn]) =>
+              {return existingTurn.status === 'done' || existingTurn.status === 'failed'},
+          )
           if (oldestFinished !== undefined) {
             session.turns.delete(oldestFinished[0])
           }

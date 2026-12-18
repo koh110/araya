@@ -4,7 +4,7 @@
  * 追加し、entryId で重複を除く。ページ構造・hasNextPage などの other fields は維持する。
  * 過去ページは新しい方から読めないためマージ対象外。
  */
-export interface MainHistoryEntryLike {
+export type MainHistoryEntryLike = {
   readonly entryId: number;
 }
 
@@ -21,7 +21,7 @@ export function appendMainConversationEntries<
       knownEntryIds.add(entry.entryId);
     }
   }
-  const fresh = incoming.filter((entry) => !knownEntryIds.has(entry.entryId));
+  const fresh = incoming.filter((entry) => {return !knownEntryIds.has(entry.entryId)});
   if (fresh.length === 0) {
     return { pages: [...pages], appended: false };
   }

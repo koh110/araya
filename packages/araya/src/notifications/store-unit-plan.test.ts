@@ -8,7 +8,11 @@ import { createNotificationStore } from './store.ts'
 
 test('notification store confirms chunk indexes idempotently and resets progress when a plan changes', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-unit-plan-'))
-  const store = createNotificationStore(dataDir, { nowMs: () => 1_700_000_000_000 })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return 1_700_000_000_000
+    },
+  })
   const event = {
     id: 'chunk-progress-idempotency',
     kind: 'task-report' as const,

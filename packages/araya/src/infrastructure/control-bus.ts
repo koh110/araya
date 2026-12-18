@@ -35,7 +35,7 @@ const CONTROL_RESULT_TTL_MS = 10 * 60 * 1000
 const CONTROL_MAX_FILES = 40
 
 export function isControlCommandName(value: string): value is ControlCommandName {
-  return (CONTROL_COMMANDS as readonly string[]).includes(value)
+  return CONTROL_COMMANDS.some((command) => {return command === value})
 }
 
 function controlRoot(dataDir: string) {
@@ -75,18 +75,25 @@ async function ensureDirectory(directory: string) {
 }
 
 async function writeJson(filePath: string, value: unknown) {
-  await fs.writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  await fs.writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  })
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function parseControlJson(text: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(text)
 
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
       return null
     }
 
-    return parsed as Record<string, unknown>
+    return parsed
   } catch {
     return null
   }
@@ -115,7 +122,10 @@ export async function writeControlRequest(dataDir: string, request: ControlReque
   await writeJson(requestPath(dataDir, request.id), request)
 }
 
-export async function readControlRequest(dataDir: string, id: string): Promise<ControlRequest | null> {
+export async function readControlRequest(
+  dataDir: string,
+  id: string,
+): Promise<ControlRequest | null> {
   try {
     const parsed = parseControlJson(await fs.readFile(requestPath(dataDir, id), 'utf8'))
 
@@ -126,7 +136,10 @@ export async function readControlRequest(dataDir: string, id: string): Promise<C
 }
 
 // claim は rename を使う（単発の bot process 向けの実質 lock。同じ request を 2 回実行しない）
-export async function claimControlRequest(dataDir: string, id: string): Promise<ControlRequest | null> {
+export async function claimControlRequest(
+  dataDir: string,
+  id: string,
+): Promise<ControlRequest | null> {
   const from = requestPath(dataDir, id)
   const to = claimPath(dataDir, id)
 
@@ -180,7 +193,9 @@ export async function readPendingControlRequests(dataDir: string): Promise<Contr
     }
 
     try {
-      const parsed = parseControlJson(await fs.readFile(path.join(controlRequestsDir(dataDir), name), 'utf8'))
+      const parsed = parseControlJson(
+        await fs.readFile(path.join(controlRequestsDir(dataDir), name), 'utf8'),
+      )
       const request = parsed === null ? null : toControlRequest(parsed)
 
       if (request !== null) {
@@ -191,7 +206,7 @@ export async function readPendingControlRequests(dataDir: string): Promise<Contr
     }
   }
 
-  return requests.sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+  return requests.sort((left, right) => {return left.createdAt.localeCompare(right.createdAt)})
 }
 
 export async function finishControlRequest(
@@ -208,7 +223,10 @@ export async function finishControlRequest(
   return full
 }
 
-export async function readControlResult(dataDir: string, id: string): Promise<ControlResult | null> {
+export async function readControlResult(
+  dataDir: string,
+  id: string,
+): Promise<ControlResult | null> {
   try {
     const parsed = parseControlJson(await fs.readFile(resultPath(dataDir, id), 'utf8'))
 
@@ -222,7 +240,10 @@ export async function readControlResult(dataDir: string, id: string): Promise<Co
     return {
       version: 1,
       id: parsed.id,
-      command: isControlCommandName(String(parsed.command ?? '')) ? (parsed.command as ControlCommandName) : 'status',
+      command:
+        typeof parsed.command === 'string' && isControlCommandName(parsed.command)
+          ? parsed.command
+        : 'status',
       ok: parsed.ok === true,
       output,
       finishedAt: typeof parsed.finishedAt === 'string' ? parsed.finishedAt : '',
@@ -273,7 +294,8 @@ export async function pruneControlFiles(dataDir: string, nowMs: number): Promise
           ok: false,
           output: '',
           finishedAt: new Date(nowMs).toISOString(),
-          error: 'araya_control_stale: bot が要求を取り出す前に期限を超えました（araya discord status で稼働を確かめてください）',
+          error:
+            'araya_control_stale: bot が要求を取り出す前に期限を超えました（araya discord status で稼働を確かめてください）',
         })
       }
 
@@ -297,17 +319,13 @@ export async function pruneControlFiles(dataDir: string, nowMs: number): Promise
       results.push({ name: name, mtimeMs: (await fs.stat(filePath)).mtimeMs })
     }
 
-    results.sort((left, right) => left.mtimeMs - right.mtimeMs)
+    results.sort((left, right) => {return left.mtimeMs - right.mtimeMs})
 
-    const expired = results.filter((entry) => {
-      return entry.mtimeMs < resultCutoffMs
-    })
+    const expired = results.filter((entry) => {return entry.mtimeMs < resultCutoffMs})
     // 期限切れ以外も、max を超える分は古い順に捨てる
     const overflowCount = Math.max(0, results.length - expired.length - CONTROL_MAX_FILES)
     const overflow = results
-      .filter((entry) => {
-        return entry.mtimeMs >= resultCutoffMs
-      })
+      .filter((entry) => {return entry.mtimeMs >= resultCutoffMs})
       .slice(0, overflowCount)
 
     for (const entry of [...expired, ...overflow]) {

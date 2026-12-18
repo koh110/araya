@@ -5,16 +5,62 @@ import { dirname, join } from "node:path";
 import { test } from "vite-plus/test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMainConversationHandlers } from "../server/core/main-conversation.ts";
+import { mainConversationWatchRpc } from "../shared/monitor.ts";
 import { createFixtureDb, insertConversation, insertUserEntry } from "./fixture.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 const identity = { conversationId: 7, instanceId: "instance-main" };
 
-interface FakeBridge {
+type FakeBridge = {
   readonly socketPath: string;
   close(): Promise<void>;
   emitChanged(): void;
   dropWatchConnections(): void;
   watchConnectionCount(): number;
+}
+
+type TestServerHandler = (input: unknown, context?: unknown) => unknown;
+
+function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+  return {
+    addHook: () => {
+      return () => {};
+    },
+    on: () => {
+      return () => {};
+    },
+    before: () => {
+      return () => {};
+    },
+    registerSettings: () => {
+      throw new Error("Settings are not used by this test harness");
+    },
+    handle(contract: { name: string }, registeredHandler: unknown) {
+      if (typeof registeredHandler !== "function") {
+        throw new TypeError(`Handler for ${contract.name} must be a function`);
+      }
+      handlers.set(contract.name, (input, context) => {
+        const args = context === undefined ? [input] : [input, context];
+        return Reflect.apply(registeredHandler, undefined, args);
+      });
+    },
+    registerProvider: () => {},
+    registerUsageSource: () => {},
+    registerWorktreeManager: () => {
+      return () => {};
+    },
+    registerTunnelProvider: () => {
+      return () => {};
+    },
+    notifications: {
+      send: async () => {
+        throw new Error("Notifications are not used by this test harness");
+      },
+    },
+  } satisfies PluginServerContext;
 }
 
 /**
@@ -33,7 +79,11 @@ async function startWatchBridge(options: {
     socket.on("data", (chunk) => {
       frame += chunk.toString("utf8");
       if (!frame.includes("\n")) return;
-      const request = JSON.parse(frame) as Record<string, unknown>;
+      const request: unknown = JSON.parse(frame);
+      if (!isRecord(request) || typeof request.id !== "string") {
+        socket.destroy(new Error("invalid test request"));
+        return;
+      }
       if (request.op === "conversation.attach") {
         socket.end(
           `${JSON.stringify({
@@ -73,7 +123,7 @@ async function startWatchBridge(options: {
           return;
         }
         watches.set(socket, String(request.id));
-        socket.on("close", () => watches.delete(socket));
+        socket.on("close", () => {return watches.delete(socket)});
         socket.write(
           `${JSON.stringify({
             version: 1,
@@ -95,7 +145,7 @@ async function startWatchBridge(options: {
     socketPath,
     async close() {
       for (const socket of watches.keys()) socket.destroy();
-      await new Promise<void>((resolve) => bridge.close(() => resolve()));
+      await new Promise<void>((resolve) => {return bridge.close(() => {return resolve()})});
       fixture.close();
     },
     emitChanged() {
@@ -119,7 +169,7 @@ async function startWatchBridge(options: {
   };
 }
 
-interface WatchHarness {
+type WatchHarness = {
   readonly events: Array<Record<string, unknown>>;
   readonly controller: AbortController;
   readonly done: Promise<void>;
@@ -130,18 +180,14 @@ function registeredHandlers(
   dbPath: string,
   options?: { readonly watchReconnectDelayMs?: number },
 ) {
-  const handlers = new Map<string, (input: any, context: any) => Promise<any>>();
-  const server = {
-    handle: (rpc: { name: string }, callback: (input: any, context: any) => Promise<any>) => {
-      handlers.set(rpc.name, callback);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
   registerMainConversationHandlers(server, socketPath, dbPath, options);
   return handlers;
 }
 
 function startWatch(
-  handlers: Map<string, (input: any, context: any) => Promise<any>>,
+  handlers: Map<string, TestServerHandler>,
   input: Record<string, unknown>,
   pushGate?: Promise<void>,
 ): WatchHarness {
@@ -156,7 +202,7 @@ function startWatch(
     },
     signal: controller.signal,
   };
-  const done = callback(input, context);
+  const done = Promise.resolve(callback(input, context)).then(() => {return undefined});
   return { events, controller, done };
 }
 
@@ -170,7 +216,7 @@ async function waitFor(
     if (Date.now() - start > timeoutMs) {
       throw new Error(`timeout: ${message}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => {return setTimeout(resolve, 10)});
   }
 }
 
@@ -180,12 +226,6 @@ function seedEntries(db: DatabaseSync, conversationId: number, from: number, to:
   }
 }
 
-interface WatchEvent {
-  readonly conversationId: number;
-  readonly instanceId: string;
-  readonly entries: ReadonlyArray<{ readonly entryId: number }>;
-  readonly warnings: string[];
-}
 
 test("watch は changed 通知後、cursor より新しい entry を push する", async () => {
   const fixture = createFixtureDb();
@@ -205,7 +245,7 @@ test("watch は changed 通知後、cursor より新しい entry を push する
       instanceId: identity.instanceId,
       sinceEntryId: 3,
     });
-    await waitFor(() => bridge.watchConnectionCount() === 1, "watch 接続");
+    await waitFor(() => {return bridge.watchConnectionCount() === 1}, "watch 接続");
     // ready 時点では cursor 超の entry がない → push しない
     assert.equal(harness.events.length, 0);
 
@@ -216,19 +256,19 @@ test("watch は changed 通知後、cursor より新しい entry を push する
       db2.close();
     }
     bridge.emitChanged();
-    await waitFor(() => harness !== null && harness.events.length === 1, "changed 後の push");
-    const event = harness.events[0] as unknown as WatchEvent;
+    await waitFor(() => {return harness !== null && harness.events.length === 1}, "changed 後の push");
+    const event = mainConversationWatchRpc.event.parse(harness.events[0]);
     assert.equal(event.conversationId, identity.conversationId);
     assert.equal(event.instanceId, identity.instanceId);
     assert.deepEqual(
-      event.entries.map((entry) => entry.entryId),
+      event.entries.map((entry) => {return entry.entryId}),
       [4, 5],
     );
     assert.deepEqual(event.warnings, []);
 
     harness.controller.abort();
     await harness.done;
-    await waitFor(() => bridge.watchConnectionCount() === 0, "abort 後の切断");
+    await waitFor(() => {return bridge.watchConnectionCount() === 0}, "abort 後の切断");
   } finally {
     harness?.controller.abort();
     await bridge.close();
@@ -257,12 +297,12 @@ test("watch は ready 時点で cursor との差をキャッチアップする",
     });
     // changed フレームなしでも ready 時の flush で entry 4 が届く
     await waitFor(
-      () => harness !== null && harness.events.length === 1,
+      () => {return harness !== null && harness.events.length === 1},
       "ready キャッチアップ push",
     );
-    const event = harness.events[0] as unknown as WatchEvent;
+    const event = mainConversationWatchRpc.event.parse(harness.events[0]);
     assert.deepEqual(
-      event.entries.map((entry) => entry.entryId),
+      event.entries.map((entry) => {return entry.entryId}),
       [4],
     );
     harness.controller.abort();
@@ -294,9 +334,9 @@ test("watch は切断中に commit された entry を再接続後にキャッ�
       instanceId: identity.instanceId,
       sinceEntryId: 3,
     });
-    await waitFor(() => bridge.watchConnectionCount() === 1, "初回 watch 接続");
+    await waitFor(() => {return bridge.watchConnectionCount() === 1}, "初回 watch 接続");
     bridge.dropWatchConnections();
-    await waitFor(() => bridge.watchConnectionCount() === 0, "watch 切断");
+    await waitFor(() => {return bridge.watchConnectionCount() === 0}, "watch 切断");
 
     const db2 = new DatabaseSync(fixture.path);
     try {
@@ -305,14 +345,14 @@ test("watch は切断中に commit された entry を再接続後にキャッ�
       db2.close();
     }
     // 再接続後の ready flush で切断中の entry が届く
-    await waitFor(() => bridge.watchConnectionCount() === 1, "再接続", 5_000);
+    await waitFor(() => {return bridge.watchConnectionCount() === 1}, "再接続", 5_000);
     await waitFor(
-      () => harness !== null && harness.events.length === 1,
+      () => {return harness !== null && harness.events.length === 1},
       "再接続後キャッチアップ push",
     );
-    const event = harness.events[0] as unknown as WatchEvent;
+    const event = mainConversationWatchRpc.event.parse(harness.events[0]);
     assert.deepEqual(
-      event.entries.map((entry) => entry.entryId),
+      event.entries.map((entry) => {return entry.entryId}),
       [4, 5],
     );
     harness.controller.abort();
@@ -351,12 +391,12 @@ test("watch は flush 中の changed 通知をまとめて一度だけ再 push �
       },
       gate,
     );
-    await waitFor(() => bridge.watchConnectionCount() === 1, "watch 接続");
+    await waitFor(() => {return bridge.watchConnectionCount() === 1}, "watch 接続");
 
     seedEntries(db2, identity.conversationId, 4, 4);
     bridge.emitChanged();
     await waitFor(
-      () => harness !== null && harness.events.length === 1,
+      () => {return harness !== null && harness.events.length === 1},
       "1回目の push (gate 付き)",
     );
 
@@ -366,10 +406,10 @@ test("watch は flush 中の changed 通知をまとめて一度だけ再 push �
     bridge.emitChanged();
     releaseGate();
     // queued flush が一度だけ走って entry 5 を push する
-    await waitFor(() => harness !== null && harness.events.length === 2, "2回目の push (queue 後)");
-    const second = harness.events[1] as unknown as WatchEvent;
+    await waitFor(() => {return harness !== null && harness.events.length === 2}, "2回目の push (queue 後)");
+    const second = mainConversationWatchRpc.event.parse(harness.events[1]);
     assert.deepEqual(
-      second.entries.map((entry) => entry.entryId),
+      second.entries.map((entry) => {return entry.entryId}),
       [5],
     );
     harness.controller.abort();

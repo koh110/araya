@@ -19,14 +19,64 @@ import { classifySessionState } from "../../shared/core/classify.ts";
 import type { SessionSummary, TailEntry, TailEntryKind } from "../../shared/core/types.ts";
 import { redactSecrets, truncate } from "./redact.ts";
 
-export type { SessionSummary, TailEntry, TailEntryKind };
+export type { SessionSummary, TailEntry };
 
 const MAX_SUMMARY_CHARS = 240;
 
-interface RawEntry {
+type RawEntry = {
   readonly id: number;
   readonly conversation_id: number;
   readonly record: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseRows<T>(rows: readonly unknown[], isRow: (value: unknown) => value is T): T[] {
+  return rows.map((row) => {
+    if (!isRow(row)) throw new Error("agent DB row has an invalid shape");
+    return row;
+  });
+}
+
+function isConversationRow(value: unknown): value is { id: number; owner_conversation_id: number | null } {
+  return (
+    isRecord(value) &&
+    typeof value.id === "number" &&
+    Number.isSafeInteger(value.id) &&
+    (value.owner_conversation_id === null ||
+      (typeof value.owner_conversation_id === "number" && Number.isSafeInteger(value.owner_conversation_id)))
+  );
+}
+
+function isTaskRow(value: unknown): value is { conversation_id: number; status: string } {
+  return (
+    isRecord(value) &&
+    typeof value.conversation_id === "number" &&
+    Number.isSafeInteger(value.conversation_id) &&
+    typeof value.status === "string"
+  );
+}
+
+function isActivityRow(value: unknown): value is { conversation_id: number; last_activity_at: number | null } {
+  return (
+    isRecord(value) &&
+    typeof value.conversation_id === "number" &&
+    Number.isSafeInteger(value.conversation_id) &&
+    (value.last_activity_at === null || typeof value.last_activity_at === "number")
+  );
+}
+
+function isRawEntry(value: unknown): value is RawEntry {
+  return (
+    isRecord(value) &&
+    typeof value.id === "number" &&
+    Number.isSafeInteger(value.id) &&
+    typeof value.conversation_id === "number" &&
+    Number.isSafeInteger(value.conversation_id) &&
+    typeof value.record === "string"
+  );
 }
 
 function openReadOnly(dbPath: string): DatabaseSync {
@@ -36,14 +86,22 @@ function openReadOnly(dbPath: string): DatabaseSync {
 function childNamesByConversation(db: DatabaseSync): Map<number, { name: string; main: number }> {
   const rows = db
     .prepare(`select record from tasks where kind = 'araya-task-report'`)
-    .all() as Array<{ record: string }>;
+    .all();
   const result = new Map<number, { name: string; main: number }>();
   for (const row of rows) {
     try {
-      const input = JSON.parse(row.record).input as
-        | { name?: string; childConversationId?: number; mainConversationId?: number }
-        | undefined;
-      if (input?.name !== undefined && input.childConversationId !== undefined) {
+      const record = row.record;
+      if (typeof record !== "string") continue;
+      const parsed: unknown = JSON.parse(record);
+      const input = isRecord(parsed) && isRecord(parsed.input) ? parsed.input : undefined;
+      if (
+        input !== undefined &&
+        typeof input.name === "string" &&
+        typeof input.childConversationId === "number" &&
+        Number.isSafeInteger(input.childConversationId) &&
+        (input.mainConversationId === undefined ||
+          (typeof input.mainConversationId === "number" && Number.isSafeInteger(input.mainConversationId)))
+      ) {
         result.set(input.childConversationId, {
           name: input.name,
           main: input.mainConversationId ?? 0,
@@ -69,18 +127,20 @@ export function listSessions(
     return { sessions: [], warnings };
   }
   try {
-    const conversations = db
-      .prepare(`select id, owner_conversation_id from conversations order by id`)
-      .all() as Array<{ id: number; owner_conversation_id: number | null }>;
-    const taskRows = db
-      .prepare(`select conversation_id, status from tasks`)
-      .all() as Array<{ conversation_id: number; status: string }>;
-    const activityRows = db
-      .prepare(
+    const conversations = parseRows(
+      db.prepare(`select id, owner_conversation_id from conversations order by id`).all(),
+      isConversationRow,
+    );
+    const taskRows = parseRows(db.prepare(`select conversation_id, status from tasks`).all(), isTaskRow);
+    const activityRows = parseRows(
+      db
+        .prepare(
         `select conversation_id, max(cast(json_extract(record, '$.model[0].timestamp') as integer)) as last_activity_at
          from entries group by conversation_id`,
-      )
-      .all() as Array<{ conversation_id: number; last_activity_at: number | null }>;
+        )
+        .all(),
+      isActivityRow,
+    );
     const childNames = childNamesByConversation(db);
 
     const tasksByConversation = new Map<number, string[]>();
@@ -108,9 +168,9 @@ export function listSessions(
         parentConversationId: isChild ? conversation.owner_conversation_id : null,
         state: classifySessionState({ taskStatuses, lastActivityAt, now: options.now, thresholds: options.thresholds }),
         lastActivityAt,
-        activeTaskCount: taskStatuses.filter((status) => !["terminal"].includes(status)).length,
-        waitingTaskCount: taskStatuses.filter((status) => status === "waiting" || status === "sleeping").length,
-        terminalTaskCount: taskStatuses.filter((status) => status === "terminal").length,
+        activeTaskCount: taskStatuses.filter((status) => {return !["terminal"].includes(status)}).length,
+        waitingTaskCount: taskStatuses.filter((status) => {return status === "waiting" || status === "sleeping"}).length,
+        terminalTaskCount: taskStatuses.filter((status) => {return status === "terminal"}).length,
       };
     });
     // 名前が見つからない child は warning として表面化させる (reporter task 消失時)
@@ -119,7 +179,7 @@ export function listSessions(
         warnings.push(`child conversation ${conversation.id} の名前を reporter task から解決できませんでした`);
       }
     }
-    sessions.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+    sessions.sort((a, b) => {return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)});
     return { sessions, warnings };
   } catch (error) {
     warnings.push(`agent DB の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`);
@@ -136,7 +196,8 @@ function parseEntry(
   let kindRaw: string;
   let model: unknown;
   try {
-    const record = JSON.parse(entry.record) as { kind?: string; model?: unknown };
+    const record: unknown = JSON.parse(entry.record);
+    if (!isRecord(record)) throw new Error("entry record must be an object");
     kindRaw = typeof record.kind === "string" ? record.kind : "unknown";
     model = record.model;
   } catch {
@@ -150,8 +211,8 @@ function parseEntry(
       isError: null,
     };
   }
-  const first = Array.isArray(model) && model.length > 0 && typeof model[0] === "object"
-    ? (model[0] as Record<string, unknown>)
+  const first = Array.isArray(model) && model.length > 0 && isRecord(model[0])
+    ? model[0]
     : null;
   const timestamp =
     first !== null && typeof first.timestamp === "number" ? first.timestamp : null;
@@ -162,7 +223,7 @@ function parseEntry(
     typeof firstContent === "string"
       ? [{ type: "text" as const, text: firstContent }]
       : Array.isArray(firstContent)
-        ? (firstContent as Array<Record<string, unknown>>)
+        ? firstContent.filter(isRecord)
         : [];
 
   const kindMap: Record<string, TailEntryKind> = {
@@ -205,16 +266,16 @@ function parseEntry(
     toolName = first && typeof first.toolName === "string" ? first.toolName : null;
     isError = first && typeof first.isError === "boolean" ? first.isError : null;
     const text = content
-      .map((block) => (typeof block.text === "string" ? block.text : ""))
-      .filter((part) => part !== "")
+      .map((block) => {return (typeof block.text === "string" ? block.text : "")})
+      .filter((part) => {return part !== ""})
       .join(" ")
       .trim();
     const safeText = redactSecrets(options.includeFullText ? text : text.replace(/\s+/g, " "));
     summary = options.includeFullText ? safeText : truncate(safeText, MAX_SUMMARY_CHARS);
   } else if (kind === "user") {
     const text = content
-      .map((block) => (typeof block.text === "string" ? block.text : ""))
-      .filter((part) => part !== "")
+      .map((block) => {return (typeof block.text === "string" ? block.text : "")})
+      .filter((part) => {return part !== ""})
       .join(" ")
       .trim();
     const safeText = redactSecrets(options.includeFullText ? text : text.replace(/\s+/g, " "));
@@ -250,10 +311,13 @@ export function tailSession(
       ? `where conversation_id = ?`
       : `where conversation_id = ? and id < ?`;
     const params = options.beforeEntryId === undefined ? [conversationId] : [conversationId, options.beforeEntryId];
-    const rows = db
-      .prepare(`select id, conversation_id, record from entries ${where} order by id desc limit ?`)
-      .all(...params, limit) as unknown as RawEntry[];
-    const entries = rows.map((entry) => parseEntry(entry)).reverse();
+    const rows = parseRows(
+      db
+        .prepare(`select id, conversation_id, record from entries ${where} order by id desc limit ?`)
+        .all(...params, limit),
+      isRawEntry,
+    );
+    const entries = rows.map((entry) => {return parseEntry(entry)}).reverse();
     return { entries, warnings };
   } catch (error) {
     warnings.push(`entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`);
@@ -279,15 +343,16 @@ export function readTailEntryText(
     return { text: null, warnings };
   }
   try {
-    const entry = db
+    const entry: unknown = db
       .prepare(
         `select id, conversation_id, record from entries where conversation_id = ? and id = ?`,
       )
-      .get(conversationId, entryId) as RawEntry | undefined;
+      .get(conversationId, entryId);
     if (entry === undefined) {
       warnings.push(`conversation ${conversationId} の entry ${entryId} が見つかりません`);
       return { text: null, warnings };
     }
+    if (!isRawEntry(entry)) throw new Error("agent DB row has an invalid shape");
     return { text: parseEntry(entry, { includeFullText: true }).summary, warnings };
   } catch (error) {
     warnings.push(
@@ -308,10 +373,10 @@ export function latestEntryId(dbPath: string, conversationId: number): number | 
     return null;
   }
   try {
-    const row = db
+    const row: unknown = db
       .prepare(`select max(id) as max_id from entries where conversation_id = ?`)
-      .get(conversationId) as { max_id: number | null } | undefined;
-    const maxId = row?.max_id;
+      .get(conversationId);
+    const maxId = isRecord(row) ? row.max_id : undefined;
     return typeof maxId === "number" && Number.isSafeInteger(maxId) ? maxId : null;
   } catch {
     return null;
@@ -342,12 +407,15 @@ export function tailEntriesAfter(
     return { entries: [], warnings };
   }
   try {
-    const rows = db
-      .prepare(
+    const rows = parseRows(
+      db
+        .prepare(
         `select id, conversation_id, record from entries where conversation_id = ? and id > ? order by id asc limit ?`,
-      )
-      .all(conversationId, afterEntryId, limit) as unknown as RawEntry[];
-    return { entries: rows.map((entry) => parseEntry(entry)), warnings };
+        )
+        .all(conversationId, afterEntryId, limit),
+      isRawEntry,
+    );
+    return { entries: rows.map((entry) => {return parseEntry(entry)}), warnings };
   } catch (error) {
     warnings.push(
       `entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`,

@@ -11,15 +11,32 @@ type Pkg = { dependencies?: Record<string, string> }
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isPackageManifest(value: unknown): value is Pkg {
+  if (!isRecord(value)) return false
+  const dependencies = value.dependencies
+  return (
+    dependencies === undefined ||
+    (isRecord(dependencies) && Object.values(dependencies).every((version) => {return typeof version === 'string'}))
+  )
+}
+
+async function readPackageManifest(filePath: string): Promise<Pkg> {
+  const parsed: unknown = JSON.parse(await fs.readFile(filePath, 'utf8'))
+  if (!isPackageManifest(parsed)) throw new Error(`Invalid package manifest: ${filePath}`)
+  return parsed
+}
+
 test('root manifest declares all runtime dependencies of packages/araya', async () => {
-  const root = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8')) as Pkg
-  const ws = JSON.parse(
-    await fs.readFile(path.join(REPO_ROOT, 'packages/araya/package.json'), 'utf8'),
-  ) as Pkg
+  const root = await readPackageManifest(path.join(REPO_ROOT, 'package.json'))
+  const ws = await readPackageManifest(path.join(REPO_ROOT, 'packages/araya/package.json'))
   const rootDeps = root.dependencies ?? {}
   const mismatches = Object.entries(ws.dependencies ?? {})
-    .filter(([name, version]) => rootDeps[name] !== version)
-    .map(([name, version]) => `${name}: workspace=${version} root=${rootDeps[name] ?? '(missing)'}`)
+    .filter(([name, version]) => {return rootDeps[name] !== version})
+    .map(([name, version]) => {return `${name}: workspace=${version} root=${rootDeps[name] ?? '(missing)'}`})
   assert.deepEqual(
     mismatches,
     [],

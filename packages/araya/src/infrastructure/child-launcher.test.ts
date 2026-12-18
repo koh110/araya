@@ -21,7 +21,12 @@ test('child launcher: stderrLineWriter は 1 件を 1 行として書き、改�
 
   assert.deepEqual(chunks, ['discord-env-runner: bot line 1\n', 'discord-env-runner: bot line 2\n'])
   // `${line}\\n` のようにリテラルの \n を混ぜると log が 1 行に連結する
-  assert.ok(!chunks.some((chunk) => chunk.includes('\\n')), JSON.stringify(chunks))
+  assert.ok(
+    !chunks.some((chunk) => {
+      return chunk.includes('\\n')
+    }),
+    JSON.stringify(chunks),
+  )
 })
 
 test('child launcher: bot の stderr は行ごとに redact して writeError へ渡す', async () => {

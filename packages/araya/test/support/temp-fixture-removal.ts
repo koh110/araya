@@ -17,14 +17,19 @@ const FIXTURE_REMOVAL_TIMEOUT_MS = 10_000
 const FIXTURE_REMOVAL_RETRY_DELAY_MS = 100
 export const TRANSIENT_REMOVAL_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EAGAIN', 'EPERM'])
 
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
+}
+
 /** 削除を試行して transient error で失敗した 1 試行の記録 (1 始まり)。 */
-export interface TempRemovalFailure {
+export type TempRemovalFailure = {
   attempt: number
   code: string | undefined
   message: string
 }
 
-export interface RemoveTempFixtureOptions {
+export type RemoveTempFixtureOptions = {
   timeoutMs?: number
   retryDelayMs?: number
   /** retry になった各試行を順に受け取る callback。test 側で retry 回数を assert できるようにする。 */
@@ -33,7 +38,7 @@ export interface RemoveTempFixtureOptions {
   removeImpl?: (root: string, retryDelayMs: number) => Promise<void>
 }
 
-export interface TempRemovalResult {
+export type TempRemovalResult = {
   /** 帰ってきた時点で fixture root が無いか (有りのまま end することはない: その場合は throw)。 */
   removed: boolean
   /** 削除を試行した回数。 */
@@ -59,7 +64,7 @@ export async function fixtureRootExists(root: string) {
 
     return true
   } catch (error) {
-    return (error as { code?: string }).code !== 'ENOENT'
+    return errorCode(error) !== 'ENOENT'
   }
 }
 
@@ -87,7 +92,7 @@ export async function removeTempFixture(
     try {
       await removeImpl(fixture.root, retryDelayMs)
     } catch (error) {
-      const code = (error as { code?: string }).code
+      const code = errorCode(error)
 
       if (code !== undefined && !TRANSIENT_REMOVAL_ERROR_CODES.has(code)) {
         throw error
@@ -119,7 +124,9 @@ export async function removeTempFixture(
   }
 
   if (await fixtureRootExists(fixture.root)) {
-    const remaining = await fs.readdir(fixture.root).catch(() => ['<unreadable>'])
+    const remaining = await fs.readdir(fixture.root).catch(() => {
+      return ['<unreadable>']
+    })
 
     if (lastError !== undefined) {
       throw lastError

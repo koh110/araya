@@ -106,7 +106,15 @@ export const DISCORD_CONTROL_USAGE = [
 
 // loop command の option を CLI の引数配列へ変換する対応表。Discord 側は option 名だけを渡す
 const LOOP_TOP_SUBCOMMANDS = new Set(['status', 'dispatch', 'runs', 'evidence', 'reset-schedule'])
-const LOOP_GOAL_SUBCOMMANDS = new Set(['list', 'add', 'update', 'pause', 'resume', 'retire', 'purge'])
+const LOOP_GOAL_SUBCOMMANDS = new Set([
+  'list',
+  'add',
+  'update',
+  'pause',
+  'resume',
+  'retire',
+  'purge',
+])
 const LOOP_SETTINGS_SUBCOMMANDS = new Set(['show', 'set'])
 const LOOP_PROPOSAL_SUBCOMMANDS = new Set(['list', 'history', 'resolve'])
 const LOOP_INJECT_SUBCOMMANDS = new Set(['list'])
@@ -172,7 +180,12 @@ function elapsedLabel(nowMs: number, startedAtMs: number | null, isEstimated: bo
 
 function durationLabel(elapsedMs: number | null | undefined) {
   // 開始直後（< 1 秒）の「うち 0秒」は情報にならないので出さない。停滞を見たいときの表示
-  if (elapsedMs === null || elapsedMs === undefined || !Number.isFinite(elapsedMs) || elapsedMs < 1_000) {
+  if (
+    elapsedMs === null ||
+    elapsedMs === undefined ||
+    !Number.isFinite(elapsedMs) ||
+    elapsedMs < 1_000
+  ) {
     return ''
   }
 
@@ -394,7 +407,10 @@ export function createDiscordControlCommands(
     const group = request.subcommandGroup ?? ''
     const subcommand = request.subcommand ?? ''
 
-    return `${request.commandName} ${group} ${subcommand}`.replace(/\s+/gu, ' ').trim().slice(0, 200)
+    return `${request.commandName} ${group} ${subcommand}`
+      .replace(/\s+/gu, ' ')
+      .trim()
+      .slice(0, 200)
   }
 
   // /araya model（引数なし）の一覧の上限。超えたら残件数を示す
@@ -437,7 +453,10 @@ export function createDiscordControlCommands(
     current: { provider: string; id: string } | null,
   ): { groups: { provider: string; models: { id: string; current: boolean }[] }[]; shown: number } {
     const groups: { provider: string; models: { id: string; current: boolean }[] }[] = []
-    const index = new Map<string, { provider: string; models: { id: string; current: boolean }[] }>()
+    const index = new Map<
+      string,
+      { provider: string; models: { id: string; current: boolean }[] }
+    >()
     let shown = 0
 
     for (const model of models) {
@@ -489,9 +508,9 @@ export function createDiscordControlCommands(
     const { groups, shown } = modelListGroupings(models, current)
 
     const sections = groups.map((group) => {
-      const lines = group.models.map((model) => {
-        return model.current ? `- ${model.id}（current）` : `- ${model.id}`
-      })
+      const lines = group.models.map((model) =>
+        {return model.current ? `- ${model.id}（current）` : `- ${model.id}`},
+      )
 
       return `### ${group.provider}（${String(group.models.length)} 件）\n\`\`\`\n${lines.join('\n')}\n\`\`\``
     })
@@ -515,7 +534,9 @@ export function createDiscordControlCommands(
 
     try {
       if (!context.sessionAvailable) {
-        throw new Error('切り替え先の agent session がありません（/araya status で状態を見られます）')
+        throw new Error(
+          '切り替え先の agent session がありません（/araya status で状態を見られます）',
+        )
       }
 
       if (context.setModel === undefined) {
@@ -534,7 +555,7 @@ export function createDiscordControlCommands(
 
         const models = await context.listModels()
         // （current） mark は best-effort: 設定ファイルが壊れていても一覧だけは成功させる
-        const currentConfig = await loadConfigFile(configPath).catch(() => null)
+        const currentConfig = await loadConfigFile(configPath).catch(() => {return null})
         const current = currentConfig?.agentModel ?? null
 
         deps.log({
@@ -544,7 +565,9 @@ export function createDiscordControlCommands(
         })
 
         if (models.length === 0) {
-          await context.send('選択できる model がありません（認証済みの provider が設定されていません）')
+          await context.send(
+            '選択できる model がありません（認証済みの provider が設定されていません）',
+          )
 
           return
         }
@@ -653,7 +676,10 @@ export function createDiscordControlCommands(
 
     if (commandName === SESSION_COMMAND_NAME) {
       // guild に古い /araya task ... の定義が残っている人へは、打った subcommand を示す撤去案内を返す
-      if ((request.subcommandGroup ?? '').toLowerCase() === 'task' || (REMOVED_TASK_SUBCOMMANDS as readonly string[]).includes(subcommand)) {
+      if (
+        (request.subcommandGroup ?? '').toLowerCase() === 'task' ||
+        REMOVED_TASK_SUBCOMMANDS.some((removed) => {return removed === subcommand})
+      ) {
         deps.log({ type: 'discord_control_command', command: `araya (removed) ${subcommand}` })
         await context.send(REMOVED_COMMAND_REPLY)
 

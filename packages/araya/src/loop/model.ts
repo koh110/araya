@@ -24,7 +24,8 @@ export const LOOP_STATE_VERSION_PRE_LOOP_KEY_PREFIX = 7
 export const LOOP_STATE_VERSION_PRE_PROPOSAL_CONTEXT = 8
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
-export const LOOP_GOAL_IDENTITY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+export const LOOP_GOAL_IDENTITY_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const LOOP_GOAL_KEY_RULE = 'lowercase alphanumeric with `-` separators, 1-64 characters'
 // 具体 repo のみ（`github:<owner>/*` wildcard は here には載せない）。wildcard は plugin が実 repo に
 // 展開し、展開後の repo が snapshot・evidence の比較対象になる（github plugin 側）
@@ -326,7 +327,7 @@ export function isLoopProposalPending(proposal: LoopProposal, nowMs: number) {
   return (
     proposal.status === 'open' &&
     !isLoopProposalExpired(proposal, nowMs) &&
-    proposal.context.questions.some((question) => question.status === 'active')
+    proposal.context.questions.some((question) => {return question.status === 'active'})
   )
 }
 
@@ -464,11 +465,7 @@ export const MAX_EVIDENCE_NUMBERS_SHOWN = 8
 function evidenceNumbersText(label: string, kind: string, numbers: readonly string[]) {
   const shown = numbers.slice(0, MAX_EVIDENCE_NUMBERS_SHOWN)
   const rest = numbers.length - shown.length
-  const listed = shown
-    .map((entry) => {
-      return `#${entry}`
-    })
-    .join(' ')
+  const listed = shown.map((entry) => {return `#${entry}`}).join(' ')
 
   return `${label} ${kind} ${listed}${rest > 0 ? ` (+${rest})` : ''}`
 }
@@ -521,15 +518,13 @@ export function appendObservationSnapshot(
   snapshot: LoopObservationSnapshot,
   pinnedKeys: ReadonlySet<string> = new Set(),
 ): LoopObservationSnapshot[] {
-  const kept = observations.filter((entry) => {
-    return entry.occurrenceKey !== snapshot.occurrenceKey
-  })
+  const kept = observations.filter((entry) => {return entry.occurrenceKey !== snapshot.occurrenceKey})
   kept.push(snapshot)
 
   const windowStart = Math.max(0, kept.length - OBSERVATION_SNAPSHOTS_KEPT)
-  const pruned = kept.filter((entry, index) => {
-    return index >= windowStart || pinnedKeys.has(entry.occurrenceKey)
-  })
+  const pruned = kept.filter(
+    (entry, index) => {return index >= windowStart || pinnedKeys.has(entry.occurrenceKey)},
+  )
 
   // pinned になれる数は inject request の数以下なので、ここでは pinned は落ちない
   return pruned.slice(-OBSERVATION_SNAPSHOTS_MAX)
@@ -578,16 +573,8 @@ export type LoopGoalInput = {
   reviewAt?: string | null
 }
 
-function parseReviewAt(
-  value: string | undefined | null,
-  nowMs: number,
-  defaultDays: number,
-) {
-  if (
-    value !== undefined &&
-    value !== null &&
-    new TextEncoder().encode(value).byteLength > 64
-  ) {
+function parseReviewAt(value: string | undefined | null, nowMs: number, defaultDays: number) {
+  if (value !== undefined && value !== null && new TextEncoder().encode(value).byteLength > 64) {
     throw loopError(
       'loop_goal_invalid',
       'reviewAt は前後の空白を含めて UTF-8 の64 byte以内にしてください',
@@ -645,18 +632,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // snapshot には生成側が書く field だけ許可する（未知の field 経由で external text が state file から
 // evidence 表示・判断 prompt へ入る経路を作らない）
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]) {
-  return Object.keys(value).every((key) => {
-    return allowed.includes(key)
-  })
+  return Object.keys(value).every((key) => {return allowed.includes(key)})
 }
 
 function isStringArray(value: unknown, limit: number, maxChars: number) {
   return (
     Array.isArray(value) &&
     value.length <= limit &&
-    value.every((entry) => {
-      return typeof entry === 'string' && entry.trim() !== '' && entry.length <= maxChars
-    })
+    value.every(
+      (entry) => {return typeof entry === 'string' && entry.trim() !== '' && entry.length <= maxChars},
+    )
   )
 }
 
@@ -701,26 +686,22 @@ function isProposalQuestionInput(value: unknown): value is LoopProposalQuestionI
     return false
   }
 
-  const itemsValid = value.items.every((item) => {
-    return (
-      isRecord(item) &&
+  const itemsValid = value.items.every(
+    (item) =>
+      {return isRecord(item) &&
       hasOnlyKeys(item, ['label', 'url', 'currentState']) &&
       isBoundedText(item.label, 120) &&
       isProposalReferenceUrl(item.url) &&
-      isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
-    )
-  })
-  const choicesValid = value.choices.every((choice) => {
-    return (
-      isRecord(choice) &&
+      isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)},
+  )
+  const choicesValid = value.choices.every(
+    (choice) =>
+      {return isRecord(choice) &&
       hasOnlyKeys(choice, ['id', 'meaning']) &&
       (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
-      isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
-    )
-  })
-  const choiceIds = value.choices.map((choice) => {
-    return isRecord(choice) ? choice.id : undefined
-  })
+      isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)},
+  )
+  const choiceIds = value.choices.map((choice) => {return (isRecord(choice) ? choice.id : undefined)})
 
   if (!itemsValid || !choicesValid || new Set(choiceIds).size !== choiceIds.length) {
     return false
@@ -885,7 +866,6 @@ function normalizeEntries(values: readonly string[], limit: number, maxChars: nu
   return [...values]
 }
 
-
 // plugin の scope prefix から観測 target を決める（githubReposOf の class 中立版。unique・sorted）
 export function pluginTargetsOf(goals: readonly LoopGoal[], pluginId: string) {
   const targets = new Set<string>()
@@ -924,7 +904,7 @@ function scopeEntriesOfGoal(goal: LoopGoal) {
 
 // fingerprint 計算対象の target（表示・呼び出し向け。scope 間の同一 target は一度だけ返す）
 export function scopeTargetsOfGoal(goal: LoopGoal) {
-  return [...new Set(scopeEntriesOfGoal(goal).map(({ target }) => target))].sort()
+  return [...new Set(scopeEntriesOfGoal(goal).map(({ target }) => {return target}))].sort()
 }
 
 // plugin が target 単位で決める fingerprint（github class は observe.ts の値。title は noise になるので入れない）。
@@ -942,9 +922,9 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
   // class 間で同じ target 文字列を使っても fingerprint を混ぜない。
   // github-only goal は旧 hash 形式を保ち、既存 state の precheck を無効化しない。
   const parts = scopeEntriesOfGoal(goal).flatMap(({ pluginId, target }) => {
-    const found = repos.find((entry) => {
-      return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
-    })
+    const found = repos.find(
+      (entry) => {return (entry.pluginId ?? 'github') === pluginId && entry.repo === target},
+    )
 
     return found === undefined
       ? []
@@ -952,18 +932,19 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
   })
   // 既存 GitHub adapter の 16 桁 hex と未観測/失敗 sentinel は旧 byte 列を保つ。
   // それ以外の string は GitHub ID の plugin でも tuple 化し、literal unknown 等との衝突を避ける。
-  const legacyGitHubParts = parts.every(({ pluginId, fingerprint }) => {
-    return pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))
-  })
+  const legacyGitHubParts = parts.every(
+    ({ pluginId, fingerprint }) =>
+      {return pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))},
+  )
   const partsText = legacyGitHubParts
-    ? parts.map(({ target, fingerprint }) => `${target}:${fingerprint ?? 'unknown'}`).join(';')
+    ? parts.map(({ target, fingerprint }) => {return `${target}:${fingerprint ?? 'unknown'}`}).join(';')
     : JSON.stringify(
-        parts.map(({ pluginId, target, fingerprint, observed }) => [
+        parts.map(({ pluginId, target, fingerprint, observed }) => {return [
           pluginId,
           target,
           fingerprint,
           observed,
-        ]),
+        ]}),
       )
   const goalText = createHash('sha256')
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
@@ -978,9 +959,9 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
 
 export function goalHasUnknownFingerprint(goal: LoopGoal, repos: readonly RepoFingerprint[]) {
   return scopeEntriesOfGoal(goal).some(({ pluginId, target }) => {
-    const found = repos.find((entry) => {
-      return (entry.pluginId ?? 'github') === pluginId && entry.repo === target
-    })
+    const found = repos.find(
+      (entry) => {return (entry.pluginId ?? 'github') === pluginId && entry.repo === target},
+    )
 
     return found !== undefined && found.observed !== false && found.fingerprint === null
   })
@@ -1066,9 +1047,7 @@ export function utcHour(epochMs: number) {
 }
 
 export function activeGoalsOf(state: LoopState) {
-  return state.goals.filter((goal) => {
-    return goal.status === 'active'
-  })
+  return state.goals.filter((goal) => {return goal.status === 'active'})
 }
 
 export function tickMinutesOf(settings: LoopSettings) {
@@ -1096,7 +1075,7 @@ function isGoalShapeFields(value: unknown): boolean {
 }
 
 // version 2〜5 の goal の形（lastPatrolAt を要求しない）。migration 入力に使う
-type LoopGoalV5 = Omit<LoopGoal, 'lastPatrolAt'>
+type LoopGoalV5 = Omit<LoopGoal, 'lastPatrolAt'> & { lastPatrolAt?: unknown }
 
 function isGoalShapeV5(value: unknown): value is LoopGoalV5 {
   if (!isRecord(value) || !isGoalShapeFields(value)) {
@@ -1113,7 +1092,7 @@ function isGoalShape(value: unknown): value is LoopGoal {
     return false
   }
 
-  const lastPatrolAt = (value as Record<string, unknown>).lastPatrolAt
+  const lastPatrolAt = value.lastPatrolAt
 
   return lastPatrolAt === null || typeof lastPatrolAt === 'string'
 }
@@ -1122,8 +1101,20 @@ function isBoundedInt(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
+function isOneOf<T extends string>(value: unknown, values: readonly T[]): value is T {
+  return typeof value === 'string' && values.some((candidate) => {return candidate === value})
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function recordField(value: unknown, key: string): unknown {
+  return isRecord(value) ? value[key] : undefined
+}
+
 // v2 までの settings 形（inject 用の 3 field は任意）。無いものは migration で既定を埋める
-function isSettingsShapeBase(value: unknown) {
+function isSettingsShapeBase(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) {
     return false
   }
@@ -1145,9 +1136,7 @@ function isSettingsShapeBase(value: unknown) {
     maxRunsPerDay <= MAX_RUNS_PER_DAY_MAX &&
     Array.isArray(value.notifyDecisions) &&
     value.notifyDecisions.length <= LOOP_DECISIONS.length &&
-    value.notifyDecisions.every((entry) => {
-      return LOOP_DECISIONS.includes(entry as LoopDecision)
-    }) &&
+    value.notifyDecisions.every((entry) => {return isOneOf(entry, LOOP_DECISIONS)}) &&
     typeof value.precheckObservation === 'boolean' &&
     isBoundedInt(value.watchdogHours, WATCHDOG_HOURS_MIN, WATCHDOG_HOURS_MAX) &&
     (digestHourUtc === null ||
@@ -1183,7 +1172,7 @@ function isSettingsShapeV3(value: unknown): value is LoopSettingsV3 {
     return false
   }
 
-  const candidate = value as Record<string, unknown>
+  const candidate = value
 
   return (
     typeof candidate.autoDispatch === 'boolean' &&
@@ -1202,7 +1191,7 @@ function isSettingsShapeV5(value: unknown): value is LoopSettingsV5 {
     return false
   }
 
-  return typeof (value as Record<string, unknown>).conversationRead === 'boolean'
+  return typeof recordField(value, 'conversationRead') === 'boolean'
 }
 
 // version 6 の settings（goalPatrolHours あり、goalPatrolMinutes は無い）。migration 入力に使う
@@ -1211,11 +1200,7 @@ function isSettingsShapeV6(value: unknown): value is LoopSettingsV6 {
     return false
   }
 
-  return isBoundedInt(
-    (value as Record<string, unknown>).goalPatrolHours,
-    0,
-    720,
-  )
+  return isBoundedInt(recordField(value, 'goalPatrolHours'), 0, 720)
 }
 
 function isSettingsShape(value: unknown): value is LoopSettings {
@@ -1224,14 +1209,14 @@ function isSettingsShape(value: unknown): value is LoopSettings {
   }
 
   return isBoundedInt(
-    (value as Record<string, unknown>).goalPatrolMinutes,
+    recordField(value, 'goalPatrolMinutes'),
     GOAL_PATROL_MINUTES_MIN,
     GOAL_PATROL_MINUTES_MAX,
   )
 }
 
 // version 3・4 の inject request の形（deliveredEvidenceKey を要求しない）。migration 入力に使う
-function isInjectShapeBase(value: unknown) {
+function isInjectShapeBase(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) {
     return false
   }
@@ -1250,10 +1235,10 @@ function isInjectShapeBase(value: unknown) {
     typeof value.proposalKey === 'string' &&
     value.proposalKey !== '' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
-    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
-    LOOP_INJECT_AUTHORIZERS.includes(value.authorizedBy as LoopInjectAuthorizer) &&
+    isOneOf(value.decision, LOOP_DECISIONS) &&
+    isOneOf(value.authorizedBy, LOOP_INJECT_AUTHORIZERS) &&
     typeof value.authorizedAt === 'string' &&
-    LOOP_INJECT_STATUSES.includes(value.status as LoopInjectStatus) &&
+    isOneOf(value.status, LOOP_INJECT_STATUSES) &&
     typeof value.requestId === 'string' &&
     value.requestId !== '' &&
     typeof value.createdAt === 'string' &&
@@ -1274,7 +1259,7 @@ function isInjectShapeV5(value: unknown): value is LoopInjectRequestV5 {
     return false
   }
 
-  const evidenceKey = (value as Record<string, unknown>).deliveredEvidenceKey
+  const evidenceKey = value.deliveredEvidenceKey
 
   return evidenceKey === null || isOccurrenceKey(evidenceKey)
 }
@@ -1290,7 +1275,10 @@ function isInjectShapeV6(value: unknown): value is LoopInjectRequest {
 
   if (
     patrolGoalKey !== undefined &&
-    !(patrolGoalKey === null || (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)))
+    !(
+      patrolGoalKey === null ||
+      (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey))
+    )
   ) {
     return false
   }
@@ -1318,7 +1306,7 @@ function isRunShapeBase(value: unknown): value is LoopRun {
     value.occurrenceKey !== '' &&
     typeof value.plannedAt === 'string' &&
     typeof value.decidedAt === 'string' &&
-    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
+    isOneOf(value.decision, LOOP_DECISIONS) &&
     typeof value.reason === 'string' &&
     typeof value.summary === 'string' &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
@@ -1336,7 +1324,7 @@ function isRunShape(value: unknown): value is LoopRun {
     return false
   }
 
-  return isConversationReads((value as Record<string, unknown>).conversationReads)
+  return isConversationReads(recordField(value, 'conversationReads'))
 }
 
 // version 2・3 の run（conversationReads が無い）
@@ -1353,15 +1341,12 @@ function isConversationReads(value: unknown): value is LoopConversationReads {
     return false
   }
 
-  const reads = value as Record<string, unknown>
+  const reads = value
 
   return (
-    Number.isInteger(reads.calls) &&
-    (reads.calls as number) >= 0 &&
-    Number.isInteger(reads.entries) &&
-    (reads.entries as number) >= 0 &&
-    Number.isInteger(reads.chars) &&
-    (reads.chars as number) >= 0
+    isNonNegativeInteger(reads.calls) &&
+    isNonNegativeInteger(reads.entries) &&
+    isNonNegativeInteger(reads.chars)
   )
 }
 
@@ -1392,7 +1377,7 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
       ]) ||
       !Array.isArray(question.items) ||
       !Object.prototype.hasOwnProperty.call(question, 'recommendation') ||
-      !['active', 'stale', 'resolved'].includes(question.status as string) ||
+      !isOneOf(question.status, ['active', 'stale', 'resolved']) ||
       (question.statusReason !== null && !isBoundedText(question.statusReason, 300))
     ) {
       return false
@@ -1426,9 +1411,9 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
       return false
     }
 
-    return question.items.every((item) => {
-      return (
-        isRecord(item) &&
+    return question.items.every(
+      (item) =>
+        {return isRecord(item) &&
         hasOnlyKeys(item, [
           'label',
           'url',
@@ -1444,9 +1429,8 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
         isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
         (item.baselineKey === null || isBoundedText(item.baselineKey, 200)) &&
         (item.checkedAt === null || isCanonicalIsoUtc(item.checkedAt)) &&
-        ['active', 'stale', 'resolved'].includes(item.status as string)
-      )
-    })
+        isOneOf(item.status, ['active', 'stale', 'resolved'])},
+    )
   })
 }
 
@@ -1454,7 +1438,7 @@ function isProposalFields(value: Record<string, unknown>) {
   return (
     typeof value.key === 'string' &&
     value.key !== '' &&
-    LOOP_DECISIONS.includes(value.decision as LoopDecision) &&
+    isOneOf(value.decision, LOOP_DECISIONS) &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
     typeof value.reason === 'string' &&
     typeof value.createdAt === 'string' &&
@@ -1464,8 +1448,7 @@ function isProposalFields(value: Record<string, unknown>) {
     Number.isInteger(value.reminders) &&
     value.reminders >= 0 &&
     typeof value.expiresAt === 'string' &&
-    (LOOP_PROPOSAL_STATUSES.includes(value.status as LoopProposalStatus) ||
-      value.status === 'expired') &&
+    (isOneOf(value.status, LOOP_PROPOSAL_STATUSES) || value.status === 'expired') &&
     isStringArray(value.evidenceOccurrenceKeys, MAX_PROPOSAL_EVIDENCE_KEYS, 64)
   )
 }
@@ -1487,11 +1470,12 @@ function isGoalFingerprints(value: unknown) {
     return false
   }
 
-  return Object.entries(value).every(([key, fingerprint]) => {
-    return (
-      LOOP_GOAL_KEY_PATTERN.test(key) && typeof fingerprint === 'string' && fingerprint.length <= 64
-    )
-  })
+  return Object.entries(value).every(
+    ([key, fingerprint]) =>
+      {return LOOP_GOAL_KEY_PATTERN.test(key) &&
+      typeof fingerprint === 'string' &&
+      fingerprint.length <= 64},
+  )
 }
 
 // loop の共通形（version 1 / 2 で追加フィールドが違う）
@@ -1684,9 +1668,7 @@ function isNumberStrings(value: unknown) {
   return (
     Array.isArray(value) &&
     value.length <= OBSERVATION_SNAPSHOT_ITEMS_MAX &&
-    value.every((entry) => {
-      return typeof entry === 'string' && SNAPSHOT_NUMBER_PATTERN.test(entry)
-    })
+    value.every((entry) => {return typeof entry === 'string' && SNAPSHOT_NUMBER_PATTERN.test(entry)})
   )
 }
 
@@ -1801,7 +1783,7 @@ export function isLoopStateShapeV5(value: unknown): value is LoopStateV5 {
     return false
   }
 
-  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
     return false
   }
 
@@ -1818,7 +1800,7 @@ export function isLoopStateShapeV6(value: unknown): value is LoopStateV6 {
     return false
   }
 
-  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
     return false
   }
 
@@ -1834,7 +1816,7 @@ export function isLoopStateShapeV7(value: unknown): value is LoopStateV7 {
     return false
   }
 
-  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
     return false
   }
 
@@ -1851,7 +1833,7 @@ export function isLoopStateShapeV8(value: unknown): value is LoopStateV8 {
     return false
   }
 
-  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
     return false
   }
 
@@ -1867,7 +1849,7 @@ export function isLoopStateShape(value: unknown): value is LoopState {
     return false
   }
 
-  if (!isObservationsShape((value.loop as Record<string, unknown>).observations)) {
+  if (!isObservationsShape(recordField(value.loop, 'observations'))) {
     return false
   }
 
@@ -1906,9 +1888,9 @@ export function parseDecision(text: string): DecisionParse {
   const lines = text.split(/\r?\n/u)
   let decisionIndex = -1
   let token = ''
-  const requestContextIndexes = lines.flatMap((line, index) => {
-    return line.startsWith('REQUEST_CONTEXT:') ? [index] : []
-  })
+  const requestContextIndexes = lines.flatMap((line, index) =>
+    {return line.startsWith('REQUEST_CONTEXT:') ? [index] : []},
+  )
   let proposalContext: LoopProposalContextInput | null = null
 
   if (requestContextIndexes.length === 1) {
@@ -1940,19 +1922,14 @@ export function parseDecision(text: string): DecisionParse {
   }
 
   const summaryLines = lines
-    .filter((line, index) => {
-      return (
-        index !== decisionIndex &&
+    .filter(
+      (line, index) =>
+        {return index !== decisionIndex &&
         !REASON_LINE_PATTERN.test(line) &&
-        !line.startsWith('REQUEST_CONTEXT:')
-      )
-    })
-    .map((line) => {
-      return line.trim()
-    })
-    .filter((line) => {
-      return line !== ''
-    })
+        !line.startsWith('REQUEST_CONTEXT:')},
+    )
+    .map((line) => {return line.trim()})
+    .filter((line) => {return line !== ''})
   const summary = summaryLines.join('\n').slice(0, MAX_SUMMARY_CHARS)
 
   if (decisionIndex < 0) {
@@ -1965,9 +1942,7 @@ export function parseDecision(text: string): DecisionParse {
     }
   }
 
-  const decision = (LOOP_DECISIONS as readonly string[]).includes(token)
-    ? (token as LoopDecision)
-    : undefined
+  const decision = isOneOf(token, LOOP_DECISIONS) ? token : undefined
 
   if (decision === undefined) {
     return {
@@ -1992,9 +1967,7 @@ export function parseDecision(text: string): DecisionParse {
     }
   }
 
-  const reasonLine = lines.slice(decisionIndex + 1).find((line) => {
-    return REASON_LINE_PATTERN.test(line)
-  })
+  const reasonLine = lines.slice(decisionIndex + 1).find((line) => {return REASON_LINE_PATTERN.test(line)})
   const reason = (
     reasonLine === undefined ? '' : (REASON_LINE_PATTERN.exec(reasonLine)?.[1] ?? '')
   ).trim()

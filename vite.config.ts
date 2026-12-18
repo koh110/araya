@@ -6,9 +6,16 @@ export default defineConfig({
     singleQuote: true,
     semi: false,
     trailingComma: 'all',
+    overrides: [{ files: ['**/*.tsx'], options: { singleQuote: false, semi: true, printWidth: 120 } }],
   },
   lint: {
     ignorePatterns: ['**/dist/**', '**/src/generated/**'],
+    rules: {
+      'typescript/no-explicit-any': 'error',
+      'typescript/consistent-type-definitions': ['error', 'type'],
+      'typescript/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
+      'arrow-body-style': ['error', 'always'],
+    },
   },
   test: {
     include: [

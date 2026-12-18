@@ -6,6 +6,52 @@ import { join } from "node:path";
 import { test } from "vite-plus/test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMonitorHandlers } from "../server/monitor.ts";
+import { loopStateJsonReadRpc } from "../shared/monitor.ts";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type TestServerHandler = (input: unknown, context?: unknown) => unknown;
+
+function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+  return {
+    addHook: () => {
+      return () => {};
+    },
+    on: () => {
+      return () => {};
+    },
+    before: () => {
+      return () => {};
+    },
+    registerSettings: () => {
+      throw new Error("Settings are not used by this test harness");
+    },
+    handle(contract: { name: string }, registeredHandler: unknown) {
+      if (typeof registeredHandler !== "function") {
+        throw new TypeError(`Handler for ${contract.name} must be a function`);
+      }
+      handlers.set(contract.name, (input, context) => {
+        const args = context === undefined ? [input] : [input, context];
+        return Reflect.apply(registeredHandler, undefined, args);
+      });
+    },
+    registerProvider: () => {},
+    registerUsageSource: () => {},
+    registerWorktreeManager: () => {
+      return () => {};
+    },
+    registerTunnelProvider: () => {
+      return () => {};
+    },
+    notifications: {
+      send: async () => {
+        throw new Error("Notifications are not used by this test harness");
+      },
+    },
+  } satisfies PluginServerContext;
+}
 
 test("Paseo JSON RPCs use the owner Bridge for bounded state reads and writes", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "loop-state-json-"));
@@ -24,7 +70,11 @@ test("Paseo JSON RPCs use the owner Bridge for bounded state reads and writes", 
       frame += chunk;
       const newline = frame.indexOf("\n");
       if (newline < 0) return;
-      const request = JSON.parse(frame.slice(0, newline)) as Record<string, unknown>;
+      const request: unknown = JSON.parse(frame.slice(0, newline));
+      if (!isRecord(request)) {
+        socket.destroy(new Error("invalid test request"));
+        return;
+      }
       const matchesStatePath = request.statePath === expectedStatePath;
       if (!matchesStatePath) {
         socket.end(
@@ -45,12 +95,8 @@ test("Paseo JSON RPCs use the owner Bridge for bounded state reads and writes", 
       socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`);
     });
   });
-  const handlers = new Map<string, (input: unknown) => unknown>();
-  const server = {
-    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
-      handlers.set(rpc.name, handler);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -67,7 +113,7 @@ test("Paseo JSON RPCs use the owner Bridge for bounded state reads and writes", 
     assert.ok(read, "Loop state JSON read RPC is registered");
     assert.ok(write, "Loop state JSON write RPC is registered");
 
-    const snapshot = (await Promise.resolve(read({}))) as { json: string; revision: string };
+    const snapshot = loopStateJsonReadRpc.output.parse(await read({}));
     assert.equal(snapshot.json, initialJson);
     assert.equal(snapshot.revision, revision);
 
@@ -77,9 +123,9 @@ test("Paseo JSON RPCs use the owner Bridge for bounded state reads and writes", 
     assert.deepEqual(writes, [{ statePath: expectedStatePath, json: editedJson }]);
 
     process.env.ARAYA_LOOP_STATE = join(dataDir, "other-state.json");
-    await assert.rejects(() => Promise.resolve(read({})), /Loop state と Bridge/u);
+    await assert.rejects(() => {return Promise.resolve(read({}))}, /Loop state と Bridge/u);
   } finally {
-    await new Promise<void>((resolve) => bridge.close(() => resolve()));
+    await new Promise<void>((resolve) => {return bridge.close(() => {return resolve()})});
     if (previousBridgeSocket === undefined) {
       delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET;
     } else {

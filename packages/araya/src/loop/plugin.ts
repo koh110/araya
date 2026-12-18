@@ -56,7 +56,7 @@ export type DiscoveryPlugin<TData = unknown> = {
   ): PluginOccurrenceView | null
 }
 
-export type AnyDiscoveryPlugin = DiscoveryPlugin<any>
+export type AnyDiscoveryPlugin = DiscoveryPlugin<unknown>
 
 export type PluginRun = {
   readonly plugin: AnyDiscoveryPlugin
@@ -68,7 +68,7 @@ export type PluginRun = {
   readonly skipAssembly: boolean
   // この occurrence で collect した対象
   readonly targets: readonly string[]
-  readonly observations: readonly PluginObservation<any>[]
+  readonly observations: readonly PluginObservation<unknown>[]
   // plugin が受理したが maxTargets により collect しなかった対象
   readonly unobservedTargets: readonly string[]
 }

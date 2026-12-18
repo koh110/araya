@@ -30,12 +30,14 @@ type NotificationCardData = z.infer<typeof notificationSchema>;
 
 function NotificationCard({ item, theme }: PluginTimelineItemProps<NotificationCardData>) {
   const notification = item.data;
-  const title = notification.title ?? {
-    "task-report": "task の報告",
-    "task-abort": "task の中断",
-    progress: "実行中の進捗",
-    loop: "Loop 通知",
-  }[notification.kind];
+  const title =
+    notification.title ??
+    {
+      "task-report": "task の報告",
+      "task-abort": "task の中断",
+      progress: "実行中の進捗",
+      loop: "Loop 通知",
+    }[notification.kind];
 
   return (
     <View style={{ gap: 6, paddingVertical: 2 }}>
@@ -73,8 +75,7 @@ type NotificationGapCardData = z.infer<typeof notificationGapSchema>;
 function NotificationGapCard({ item, theme }: PluginTimelineItemProps<NotificationGapCardData>) {
   return (
     <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
-      通知履歴の保持上限により、一部の通知が省略されました（{item.data.fromSequence}〜
-      {item.data.throughSequence}）。
+      通知履歴の保持上限により、一部の通知が省略されました（{item.data.fromSequence}〜{item.data.throughSequence}）。
     </Text>
   );
 }
@@ -109,8 +110,12 @@ function LoopRunCard({ item, theme }: PluginTimelineItemProps<LoopRunCardData>) 
         {run.reason}
       </Text>
       <View style={{ gap: 3 }}>
-        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>情報源: {run.source}</Text>
-        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>対象 goal: {goalKeys}</Text>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          情報源: {run.source}
+        </Text>
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          対象 goal: {goalKeys}
+        </Text>
         <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           未処理 occurrence: {run.missedOccurrences}
         </Text>
@@ -159,43 +164,37 @@ function ModelListCard({ item, theme }: PluginTimelineItemProps<ModelListCardDat
           {list.shown} 件を表示{list.overflow > 0 ? `・ほか ${list.overflow} 件` : ""}
         </Text>
       </View>
-      {list.groups.map((group) => {
-        return (
-          <View key={group.provider} style={{ gap: 6 }}>
-            <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
-              {group.provider}（{group.models.length}）
-            </Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {group.models.map((model) => {
-                return (
-                  <View
-                    key={model.id}
-                    style={{
-                      backgroundColor: model.current ? theme.colors.accent : theme.colors.surface2,
-                      borderRadius: 6,
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                    }}
-                  >
-                    <Text
-                      selectable
-                      style={{
-                        color: model.current
-                          ? theme.colors.accentForeground
-                          : theme.colors.foreground,
-                        fontSize: 12,
-                      }}
-                    >
-                      {model.id}
-                      {model.current ? "（current）" : ""}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
+      {list.groups.map((group) => {return (
+        <View key={group.provider} style={{ gap: 6 }}>
+          <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+            {group.provider}（{group.models.length}）
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {group.models.map((model) => {return (
+              <View
+                key={model.id}
+                style={{
+                  backgroundColor: model.current ? theme.colors.accent : theme.colors.surface2,
+                  borderRadius: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                }}
+              >
+                <Text
+                  selectable
+                  style={{
+                    color: model.current ? theme.colors.accentForeground : theme.colors.foreground,
+                    fontSize: 12,
+                  }}
+                >
+                  {model.id}
+                  {model.current ? "（current）" : ""}
+                </Text>
+              </View>
+            )})}
           </View>
-        );
-      })}
+        </View>
+      )})}
       <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         {list.hint}
       </Text>

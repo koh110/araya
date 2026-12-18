@@ -2,10 +2,9 @@
 // gateway interface を関数にすることで transport.ts の loop を fake で test できる
 
 import type {
-  ApplicationCommandDataResolvable,
-  ChatInputCommandInteraction,
   GuildTextBasedChannel,
   Interaction,
+  MessageFlags,
 } from 'discord.js'
 import { type DiscordConfig } from './config.ts'
 import { discordChatAdmissionFailures, type DiscordChatAdmissionFailure, type DiscordChatMessage, type DiscordChatMessageMetadata } from './chat.ts'
@@ -168,7 +167,12 @@ export function discordNotificationPayload(content: string, nonce: string) {
   return { content, nonce, enforceNonce: true, allowedMentions: { parse: [] } }
 }
 
-type InteractionOption = ChatInputCommandInteraction['options']['data'][number]
+type InteractionOption = {
+  type: number
+  name: string
+  options?: readonly InteractionOption[]
+  value?: unknown
+}
 
 export function flattenDiscordCommandOptions(entries: readonly InteractionOption[]) {
   const options: Record<string, string | number | boolean | undefined> = {}
@@ -197,16 +201,45 @@ export { REMOVED_COMMAND_REPLY as OBSOLETE_COMMAND_REPLY } from './slash.ts'
 
 // slash command interaction の実処理。createDiscordGateway の client.on('interactionCreate') は
 // この function を呼ぶだけ。handler 不在時は ephemeral の撤去案内を返し、throw しない
+export type DiscordChatInputCommandRouteInput = {
+  id: string
+  commandName: string
+  user: { id: string }
+  guildId: string | null
+  channelId: string | null
+  options: {
+    data: readonly InteractionOption[]
+    getSubcommandGroup(required?: boolean): string | null
+    getSubcommand(): string
+  }
+  reply(
+    payload:
+      | { content: string; flags: MessageFlags.Ephemeral }
+      | {
+          embeds: readonly { toJSON(): { title?: string; description?: string } }[]
+          flags: MessageFlags.Ephemeral
+        },
+  ): Promise<unknown>
+  followUp(
+    payload:
+      | { content: string; flags: MessageFlags.Ephemeral }
+      | {
+          embeds: readonly { toJSON(): { title?: string; description?: string } }[]
+          flags: MessageFlags.Ephemeral
+        },
+  ): Promise<unknown>
+}
+
 export async function routeSlashCommandInteraction(
-  interaction: Interaction,
+  interaction: DiscordChatInputCommandRouteInput,
   handlers: DiscordGatewayHandlers,
 ) {
-  if (!interaction.isChatInputCommand() || !isArayaCommandName(interaction.commandName)) {
+  if (!isArayaCommandName(interaction.commandName)) {
     return
   }
 
   const discord = await import('discord.js')
-  const commandInteraction: ChatInputCommandInteraction = interaction
+  const commandInteraction = interaction
 
   let subcommandGroup: string | null
   let subcommand: string
@@ -228,7 +261,7 @@ export async function routeSlashCommandInteraction(
     // flags の enum が widened して discord.js の option 型に入らない）
     if (embeds !== undefined && embeds.length > 0) {
       const embedsPayload = embeds.map((embed) =>
-        new discord.EmbedBuilder().setTitle(embed.title).setDescription(embed.description),
+        {return new discord.EmbedBuilder().setTitle(embed.title).setDescription(embed.description)},
       )
 
       if (!replied) {
@@ -296,6 +329,10 @@ export function wireSlashCommandInteractions(
   handlers: DiscordGatewayHandlers,
 ) {
   client.on('interactionCreate', (interaction) => {
+    if (!interaction.isChatInputCommand()) {
+      return
+    }
+
     void routeSlashCommandInteraction(interaction, handlers)
   })
 }
@@ -480,7 +517,7 @@ export async function createDiscordGateway(
       }
 
       const registered = await client.application.commands.set(
-        commands as unknown as readonly ApplicationCommandDataResolvable[],
+        commands,
         config.guildId,
       )
 

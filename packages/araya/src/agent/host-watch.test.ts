@@ -29,7 +29,9 @@ async function waitUntil(condition: () => boolean, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (condition()) return true
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await new Promise((resolve) => {
+      return setTimeout(resolve, 100)
+    })
   }
   return condition()
 }
@@ -37,7 +39,9 @@ async function waitUntil(condition: () => boolean, timeoutMs: number) {
 test('agent host: Pi Durable の transcript watch は新しい history entry を通知する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  models.script(() => answer('watch response'))
+  models.script(() => {
+    return answer('watch response')
+  })
 
   try {
     const host = await openArayaAgentHost({
@@ -63,7 +67,9 @@ test('agent host: Pi Durable の transcript watch は新しい history entry を
       await host.submit('watch the transcript', 'history-watch-1')
 
       assert.ok(
-        await waitUntil(() => notifications > 0, 5_000),
+        await waitUntil(() => {
+          return notifications > 0
+        }, 5_000),
         'Pi Durable のcommitがsubscriberへ通知される',
       )
     } finally {
@@ -78,7 +84,9 @@ test('agent host: Pi Durable の transcript watch は新しい history entry を
 test('agent host: Pi Durable watch の開始失敗後に次の購読で再試行する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  models.script(() => answer('watch retry response'))
+  models.script(() => {
+    return answer('watch retry response')
+  })
   let watchStarts = 0
   let watchStops = 0
   const originalOpen = Harness.open.bind(Harness)
@@ -137,7 +145,9 @@ test('agent host: Pi Durable watch の開始失敗後に次の購読で再試行
       assert.equal(watchStops, 1, '失敗したwatch handleを破棄する')
       await host.submit('watch after retry', 'history-watch-retry-1')
       assert.ok(
-        await waitUntil(() => notifications > 0, 5_000),
+        await waitUntil(() => {
+          return notifications > 0
+        }, 5_000),
         '再試行後のPi Durable commitがsubscriberへ通知される',
       )
       unsubscribe()

@@ -30,7 +30,7 @@ async function seedFullFloorFile(dataDir: string) {
 
 test('report floor store refuses a new ID at capacity and keeps the file readable', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-report-floor-capacity-'))
-  const store = createReportFloorStore(dataDir, { nowMs: () => NOW_MS })
+  const store = createReportFloorStore(dataDir, { nowMs: () => {return NOW_MS} })
 
   try {
     await seedFullFloorFile(dataDir)
@@ -58,7 +58,7 @@ test('report floor store refuses a new ID at capacity and keeps the file readabl
 
 test('report floor store accepts a new ID again once a floor is released', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-report-floor-release-'))
-  const store = createReportFloorStore(dataDir, { nowMs: () => NOW_MS })
+  const store = createReportFloorStore(dataDir, { nowMs: () => {return NOW_MS} })
 
   try {
     await seedFullFloorFile(dataDir)

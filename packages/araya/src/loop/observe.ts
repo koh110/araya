@@ -79,9 +79,7 @@ function gapText(error: unknown) {
 }
 
 function shortErrorText(text: string) {
-  const firstLine = text.split(/\r?\n/u).find((line) => {
-    return line.trim() !== ''
-  })
+  const firstLine = text.split(/\r?\n/u).find((line) => {return line.trim() !== ''})
 
   return shortText(firstLine ?? '', OBSERVATION_ERROR_CHARS)
 }
@@ -111,9 +109,10 @@ function parseItems(stdout: string, label: string): GhItem[] {
     throw new Error(`${label}: JSON が array ではありません`)
   }
 
-  return value.filter((entry): entry is GhItem => {
-    return typeof entry === 'object' && entry !== null && !Array.isArray(entry)
-  })
+  return value.filter(
+    (entry): entry is GhItem =>
+      {return typeof entry === 'object' && entry !== null && !Array.isArray(entry)},
+  )
 }
 
 function itemLine(kind: 'issue' | 'pr', item: GhItem) {
@@ -130,7 +129,7 @@ function itemLine(kind: 'issue' | 'pr', item: GhItem) {
 async function listJson(
   deps: ObservationDependencies,
   args: readonly string[],
-  label: string
+  label: string,
 ): Promise<GhItem[]> {
   const runCommand = deps.runCommand ?? runBoundedCommand
   const result = await runCommand('gh', args, {
@@ -143,7 +142,7 @@ async function listJson(
 
   if (result.exitCode !== 0) {
     throw new Error(
-      `${label}: exit ${result.exitCode ?? 'null'}${result.terminationReason ? ` (${result.terminationReason})` : ''} ${shortErrorText(result.stderr)}`
+      `${label}: exit ${result.exitCode ?? 'null'}${result.terminationReason ? ` (${result.terminationReason})` : ''} ${shortErrorText(result.stderr)}`,
     )
   }
 
@@ -190,9 +189,7 @@ function itemNumberList(items: readonly GhItem[]) {
 
 function itemNumbers(items: readonly GhItem[]) {
   return items
-    .map((item) => {
-      return typeof item.number === 'number' ? String(item.number) : '?'
-    })
+    .map((item) => {return (typeof item.number === 'number' ? String(item.number) : '?')})
     .sort()
     .join(',')
 }
@@ -200,14 +197,15 @@ function itemNumbers(items: readonly GhItem[]) {
 // fingerprint は「open 件数・item number 集合・最新の updatedAt・draft 数」だけ。title を入れると
 // 人間が title を直しただけで毎回「変化あり」になり空振りするので入れない。
 // list は OBSERVATION_ITEM_LIMIT までしか見ないため、limit 外の変更は検出しない（limit 内の件数で飽和する）
-function repoFingerprint(issues: readonly GhItem[] | undefined, pulls: readonly GhItem[] | undefined) {
+function repoFingerprint(
+  issues: readonly GhItem[] | undefined,
+  pulls: readonly GhItem[] | undefined,
+) {
   if (issues === undefined || pulls === undefined) {
     return null
   }
 
-  const drafts = pulls.filter((entry) => {
-    return entry.isDraft === true
-  }).length
+  const drafts = pulls.filter((entry) => {return entry.isDraft === true}).length
   const raw =
     `issues=${issues.length}:${itemNumbers(issues)}:${maxUpdatedAt(issues)}` +
     `|prs=${pulls.length}:${itemNumbers(pulls)}:drafts=${drafts}:${maxUpdatedAt(pulls)}`
@@ -217,7 +215,7 @@ function repoFingerprint(issues: readonly GhItem[] | undefined, pulls: readonly 
 
 async function observeRepo(
   repo: string,
-  deps: ObservationDependencies
+  deps: ObservationDependencies,
 ): Promise<LoopRepoObservation> {
   const observation: LoopRepoObservation = {
     repo,
@@ -239,8 +237,19 @@ async function observeRepo(
 
   const issues = await listJson(
     deps,
-    ['issue', 'list', '--repo', repo, '--state', 'open', '--limit', String(OBSERVATION_ITEM_LIMIT), '--json', 'number,title,updatedAt'],
-    `gh issue list ${repo}`
+    [
+      'issue',
+      'list',
+      '--repo',
+      repo,
+      '--state',
+      'open',
+      '--limit',
+      String(OBSERVATION_ITEM_LIMIT),
+      '--json',
+      'number,title,updatedAt',
+    ],
+    `gh issue list ${repo}`,
   ).catch((error: unknown) => {
     observation.gaps.push(gapText(error))
 
@@ -254,8 +263,19 @@ async function observeRepo(
 
   const pulls = await listJson(
     deps,
-    ['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(OBSERVATION_ITEM_LIMIT), '--json', 'number,title,isDraft,updatedAt'],
-    `gh pr list ${repo}`
+    [
+      'pr',
+      'list',
+      '--repo',
+      repo,
+      '--state',
+      'open',
+      '--limit',
+      String(OBSERVATION_ITEM_LIMIT),
+      '--json',
+      'number,title,isDraft,updatedAt',
+    ],
+    `gh pr list ${repo}`,
   ).catch((error: unknown) => {
     observation.gaps.push(gapText(error))
 
@@ -265,26 +285,16 @@ async function observeRepo(
   if (pulls !== undefined) {
     observation.openPrs = pulls.length
     observation.prNumbers = itemNumberList(pulls)
-    observation.draftPrs = pulls.filter((entry) => {
-      return entry.isDraft === true
-    }).length
+    observation.draftPrs = pulls.filter((entry) => {return entry.isDraft === true}).length
   }
 
   const items = [
-    ...(issues ?? []).map((item) => {
-      return itemLine('issue', item)
-    }),
-    ...(pulls ?? []).map((item) => {
-      return itemLine('pr', item)
-    }),
+    ...(issues ?? []).map((item) => {return itemLine('issue', item)}),
+    ...(pulls ?? []).map((item) => {return itemLine('pr', item)}),
   ]
 
-  items.sort((left, right) => {
-    return right.updatedAt.localeCompare(left.updatedAt)
-  })
-  observation.items = items.slice(0, OBSERVATION_ITEMS_KEPT).map((entry) => {
-    return entry.text
-  })
+  items.sort((left, right) => {return right.updatedAt.localeCompare(left.updatedAt)})
+  observation.items = items.slice(0, OBSERVATION_ITEMS_KEPT).map((entry) => {return entry.text})
   observation.fingerprint = repoFingerprint(issues, pulls)
 
   return observation
@@ -294,28 +304,26 @@ async function observeRepo(
 // （open 件数・number list・fingerprint・観測時刻だけ）。fingerprint は observe の値をそのまま保持する
 export function observationSnapshotOf(
   occurrenceKey: string,
-  observation: LoopObservation
+  observation: LoopObservation,
 ): LoopObservationSnapshot {
   return {
     occurrenceKey,
     observedAt: observation.collectedAt,
-    repos: observation.repos.slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX).map((repo) => {
-      return {
-        repo: repo.repo,
-        openIssues: repo.openIssues,
-        openPrs: repo.openPrs,
-        draftPrs: repo.draftPrs,
-        issueNumbers: [...repo.issueNumbers],
-        prNumbers: [...repo.prNumbers],
-        fingerprint: repo.fingerprint,
-      }
-    }),
+    repos: observation.repos.slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX).map((repo) => {return {
+      repo: repo.repo,
+      openIssues: repo.openIssues,
+      openPrs: repo.openPrs,
+      draftPrs: repo.draftPrs,
+      issueNumbers: [...repo.issueNumbers],
+      prNumbers: [...repo.prNumbers],
+      fingerprint: repo.fingerprint,
+    }}),
   }
 }
 
 export async function collectGitHubObservations(
   repos: readonly string[],
-  deps: ObservationDependencies
+  deps: ObservationDependencies,
 ): Promise<LoopObservation> {
   const selected = [...new Set(repos)].slice(0, OBSERVATION_REPOS_MAX)
   const collected: LoopRepoObservation[] = []

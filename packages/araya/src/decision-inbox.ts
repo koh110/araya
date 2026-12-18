@@ -555,26 +555,28 @@ function loopDecisionItems(
             if (question.status !== 'active') return question
             return {
               ...question,
-              items: question.items.map((item) =>
-                item.status === 'active' ? { ...item, status: 'stale' as const } : item,
-              ),
+              items: question.items.map((item) => {
+                return item.status === 'active' ? { ...item, status: 'stale' as const } : item
+              }),
               status: 'stale' as const,
               statusReason: question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
             }
           }),
         }
       : proposal.context
-    const activeQuestions = context.questions.flatMap((question, index) =>
-      question.status === 'active' ? [{ question, questionNumber: index + 1 }] : [],
-    )
+    const activeQuestions = context.questions.flatMap((question, index) => {
+      return question.status === 'active' ? [{ question, questionNumber: index + 1 }] : []
+    })
     const status = activeQuestions.length > 0 ? 'pending' : 'stale'
-    const choices = activeQuestions.flatMap(({ question, questionNumber }) =>
-      question.choices.map((choice) => ({
-        id: `q${questionNumber}-${choice.id}`,
-        label: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
-        reply: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
-      })),
-    )
+    const choices = activeQuestions.flatMap(({ question, questionNumber }) => {
+      return question.choices.map((choice) => {
+        return {
+          id: `q${questionNumber}-${choice.id}`,
+          label: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+          reply: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+        }
+      })
+    })
     const isQuestion = proposal.decision === 'request_human'
     proposalItems.push({
       id: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
@@ -673,11 +675,15 @@ export async function listDecisionInbox(
   })
   if (agentDecisions.warnings.length > 0) warnings.push('agent-decision')
 
-  items = items.filter((item) => item.status !== 'stale' || !input.archivedItemIds?.has(item.id))
+  items = items.filter((item) => {
+    return item.status !== 'stale' || !input.archivedItemIds?.has(item.id)
+  })
   items.sort(compareDecisionInboxPosition)
   const totalUnresolved = items.length
   if (cursor !== null) {
-    items = items.filter((item) => compareDecisionInboxPosition(item, cursor) > 0)
+    items = items.filter((item) => {
+      return compareDecisionInboxPosition(item, cursor) > 0
+    })
   }
   const page = items.slice(0, limit)
   const hasMore = items.length > page.length
@@ -703,7 +709,11 @@ export async function listPaseoDecisionInbox(
   const archive = await readPaseoDecisionInboxArchive(dataDir)
   return await listDecisionInbox(dataDir, {
     ...input,
-    archivedItemIds: new Set(archive.map((entry) => entry.item.id)),
+    archivedItemIds: new Set(
+      archive.map((entry) => {
+        return entry.item.id
+      }),
+    ),
   })
 }
 
@@ -745,7 +755,11 @@ export async function listPaseoDecisionInboxArchive(
   const archive = await readPaseoDecisionInboxArchive(dataDir)
   archive.sort(compareArchivePosition)
   const afterCursor =
-    cursor === null ? archive : archive.filter((entry) => compareArchivePosition(entry, cursor) > 0)
+    cursor === null
+      ? archive
+      : archive.filter((entry) => {
+          return compareArchivePosition(entry, cursor) > 0
+        })
   const items = afterCursor.slice(0, limit)
   const hasMore = afterCursor.length > items.length
   const last = items.at(-1)
@@ -787,8 +801,12 @@ export async function archiveDecisionInboxItem(
       limit: DECISION_INBOX_MAX_LIMIT,
       legacyPaseoHome,
     })
-    const sourceHealth = snapshot.sources.find((source) => source.source === expectedSource)
-    const item = snapshot.items.find((candidate) => candidate.id === itemId)
+    const sourceHealth = snapshot.sources.find((source) => {
+      return source.source === expectedSource
+    })
+    const item = snapshot.items.find((candidate) => {
+      return candidate.id === itemId
+    })
     if (item !== undefined) {
       if (sourceHealth?.available !== true) {
         throw new Error('判断元を確認できないため、アーカイブできません。')

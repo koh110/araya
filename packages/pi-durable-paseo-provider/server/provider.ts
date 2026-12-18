@@ -61,8 +61,8 @@ type ReadStorage = Pick<
 
 type DurablePersistence = {
   databaseIdentity: string
-  conversationId: number
-  lastEntryId?: number
+  conversationId: ConversationId
+  lastEntryId?: EntryId
 }
 
 class PiDurableProviderError extends Error {
@@ -170,9 +170,9 @@ class PiDurableReadModel {
 
     let schemaVersion: number | undefined
     try {
-      const row = database
+      const row: { version?: unknown } | undefined = database
         .prepare('SELECT version FROM durable_schema WHERE singleton = 1')
-        .get() as { version?: unknown } | undefined
+        .get()
       schemaVersion = typeof row?.version === 'number' ? row.version : undefined
     } catch {
       throw new PiDurableProviderError(
@@ -238,7 +238,9 @@ class PiDurableReadModel {
           conversation.owner?.conversationId,
           conversation.owner?.taskId,
         ]
-          .filter((value) => value !== undefined)
+          .filter((value) => {
+            return value !== undefined
+          })
           .join(' ')
           .toLocaleLowerCase()
         if (normalizedQuery !== undefined && !searchableText.includes(normalizedQuery)) {
@@ -303,25 +305,21 @@ function persistenceFor(session: ProviderSession): ProviderPersistence {
 
 function parsePersistence(persistence: ProviderPersistence | undefined): DurablePersistence {
   const data = persistence?.data
-  if (
-    persistence?.version !== PERSISTENCE_VERSION ||
-    data === null ||
-    typeof data !== 'object' ||
-    Array.isArray(data)
-  ) {
+  if (persistence?.version !== PERSISTENCE_VERSION || !isRecord(data)) {
     throw new PiDurableProviderError(
       'persistence_invalid',
       'This is not a valid Pi Durable session reference. Re-import the conversation from the session list.',
     )
   }
 
-  const record = data as Record<string, unknown>
+  const record = data
+  const databaseIdentity = record.databaseIdentity
+  const conversationId = record.conversationId
+  const lastEntryId = record.lastEntryId
   if (
-    typeof record.databaseIdentity !== 'string' ||
-    typeof record.conversationId !== 'number' ||
-    !Number.isSafeInteger(record.conversationId) ||
-    (record.lastEntryId !== undefined &&
-      (typeof record.lastEntryId !== 'number' || !Number.isSafeInteger(record.lastEntryId)))
+    typeof databaseIdentity !== 'string' ||
+    !isDurableId<ConversationId>(conversationId) ||
+    (lastEntryId !== undefined && !isDurableId<EntryId>(lastEntryId))
   ) {
     throw new PiDurableProviderError(
       'persistence_invalid',
@@ -330,10 +328,14 @@ function parsePersistence(persistence: ProviderPersistence | undefined): Durable
   }
 
   return {
-    databaseIdentity: record.databaseIdentity,
-    conversationId: record.conversationId,
-    ...(typeof record.lastEntryId === 'number' ? { lastEntryId: record.lastEntryId } : {}),
+    databaseIdentity,
+    conversationId,
+    ...(lastEntryId === undefined ? {} : { lastEntryId }),
   }
+}
+
+function isDurableId<I extends number>(value: unknown): value is I {
+  return typeof value === 'number' && Number.isSafeInteger(value)
 }
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
@@ -341,7 +343,9 @@ type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string
 function safeJson(value: unknown): JsonValue {
   try {
     const serialized = JSON.stringify(value)
-    return serialized === undefined ? null : (JSON.parse(serialized) as JsonValue)
+    if (serialized === undefined) return null
+    const parsed: JsonValue = JSON.parse(serialized)
+    return parsed
   } catch {
     return null
   }
@@ -355,7 +359,9 @@ function textContent(message: unknown) {
     .filter((block): block is { type: 'text'; text: string } => {
       return isRecord(block) && block.type === 'text' && typeof block.text === 'string'
     })
-    .map((block) => block.text)
+    .map((block) => {
+      return block.text
+    })
     .join('')
 }
 
@@ -377,7 +383,9 @@ function projectMessage(
   const items: ProviderTimelineItem[] = []
   const blocks = messageContentBlocks(message)
   const text = textContent(message)
-  const imageCount = blocks.filter((block) => isRecord(block) && block.type === 'image').length
+  const imageCount = blocks.filter((block) => {
+    return isRecord(block) && block.type === 'image'
+  }).length
   const imageNotice =
     imageCount > 0 ? `[${imageCount} image${imageCount === 1 ? '' : 's'} omitted]` : ''
   const displayText = [text, imageNotice].filter(Boolean).join('\n\n')
@@ -443,9 +451,9 @@ function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTim
   const result: ProviderTimelineItem[] = []
 
   if (ToolResultEntry.is(entry)) {
-    messages.forEach((message, index) =>
-      result.push(...projectToolResult(session, entry, message, index)),
-    )
+    messages.forEach((message, index) => {
+      return result.push(...projectToolResult(session, entry, message, index))
+    })
     return result
   }
 
@@ -458,11 +466,10 @@ function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTim
 
   messages.forEach((message, index) => {
     if (!isRecord(message)) return
-    const messageRecord = message as unknown as Record<string, unknown>
     const role = isCompaction ? 'assistant' : isUser ? 'user' : 'assistant'
-    if (messageRecord.role === 'user' || messageRecord.role === 'assistant') {
+    if (message.role === 'user' || message.role === 'assistant') {
       result.push(...projectMessage(session, entry, message, index, role))
-    } else if (messageRecord.role === 'toolResult') {
+    } else if (message.role === 'toolResult') {
       result.push(...projectToolResult(session, entry, message, index))
     }
   })
@@ -536,9 +543,9 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
         throw new Error('pi_durable_provider_protocol_unsupported')
       }
 
-      const capabilities = SUPPORTED_CAPABILITIES.filter((capability) =>
-        request.capabilities.includes(capability),
-      )
+      const capabilities = SUPPORTED_CAPABILITIES.filter((capability) => {
+        return request.capabilities.includes(capability)
+      })
       const listeners = new Set<(event: ProviderEvent) => void>()
       const sessions = new Map<string, ProviderSession>()
       let readerPromise: Promise<PiDurableReadModel> | undefined
@@ -672,9 +679,9 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
           emit({
             type: 'sessions',
             requestId: input.requestId,
-            sessions: records.map((record) =>
-              sessionSummary(record, reader.databaseIdentity, input.cwd ?? process.cwd()),
-            ),
+            sessions: records.map((record) => {
+              return sessionSummary(record, reader.databaseIdentity, input.cwd ?? process.cwd())
+            }),
           })
         } catch (error) {
           emit({ type: 'request.failed', requestId: input.requestId, error: providerError(error) })
@@ -700,7 +707,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
             )
           }
 
-          const conversationId = persisted.conversationId as ConversationId
+          const conversationId = persisted.conversationId
           const conversation = await reader.conversation(conversationId)
           if (conversation === undefined) {
             throw new PiDurableProviderError(
@@ -712,8 +719,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
           const previous = sessions.get(input.sessionId)
           if (previous !== undefined) await closeSession(input.sessionId)
 
-          const lastEntryId =
-            input.history === 'skip' ? (persisted.lastEntryId as EntryId | undefined) : undefined
+          const lastEntryId = input.history === 'skip' ? persisted.lastEntryId : undefined
           if (
             lastEntryId !== undefined &&
             (await reader.visibleEntry(conversationId, lastEntryId)) === undefined
@@ -817,7 +823,9 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
         },
         onEvent(listener) {
           listeners.add(listener)
-          return () => listeners.delete(listener)
+          return () => {
+            return listeners.delete(listener)
+          }
         },
         async close() {
           if (closed) return

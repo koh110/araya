@@ -82,22 +82,32 @@ test('backfill: cursor より新しい message だけ、古い順に選ぶ（bot
     cursor,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     // stale 上限を 60s にして、90s 前の message が stale で落ちることを確かめる
     maxAgeMs: 60_000,
   })
 
   assert.deepEqual(
-    candidates.candidates.map((message) => message.messageId),
+    candidates.candidates.map((message) => {
+      return message.messageId
+    }),
     [messageIdAtAge(10_000), messageIdAtAge(1_000)],
     '古い順に続ける',
   )
   assert.deepEqual(
-    candidates.skipped.map((skip) => skip.reason),
+    candidates.skipped.map((skip) => {
+      return skip.reason
+    }),
     ['self_message', 'not_allowed', 'empty', 'stale'],
   )
   // cursor 以下は skip にも出さない（live で既に扱った範囲）
-  assert.ok(!candidates.skipped.some((skip) => skip.messageId === cursor))
+  assert.ok(
+    !candidates.skipped.some((skip) => {
+      return skip.messageId === cursor
+    }),
+  )
 })
 
 test('backfill: cursor が無い instance は history を処理しない', () => {
@@ -106,7 +116,9 @@ test('backfill: cursor が無い instance は history を処理しない', () =>
     cursor: null,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
   })
 
   assert.deepEqual(selection.candidates, [])
@@ -115,28 +127,41 @@ test('backfill: cursor が無い instance は history を処理しない', () =>
 
 test('backfill: 上限より多い history では新しい側を残し、古い側を over_limit で落とす', () => {
   const cursor = messageIdAtAge(300_000)
-  const ages = Array.from(
-    { length: BACKFILL_MAX_MESSAGES + 3 },
-    (_unused, index) => 5_000 + index * 100,
-  )
+  const ages = Array.from({ length: BACKFILL_MAX_MESSAGES + 3 }, (_unused, index) => {
+    return 5_000 + index * 100
+  })
 
   const selection = selectBackfillMessages({
-    history: ages.map((age) => historyMessage(messageIdAtAge(age))).reverse(),
+    history: ages
+      .map((age) => {
+        return historyMessage(messageIdAtAge(age))
+      })
+      .reverse(),
     cursor,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     maxAgeMs: 30 * 60_000,
   })
 
   assert.equal(selection.candidates.length, BACKFILL_MAX_MESSAGES)
   assert.equal(selection.skipped.length, 3)
-  assert.ok(selection.skipped.every((skip) => skip.reason === 'over_limit'))
+  assert.ok(
+    selection.skipped.every((skip) => {
+      return skip.reason === 'over_limit'
+    }),
+  )
   // unfinished ではない古い側だけで足りたので stuck は無い
   assert.deepEqual(selection.stuckUnfinishedMessageIds, [])
   // 落としたのは一番古い 3 件（age が最大の物）
   assert.deepEqual(
-    selection.skipped.map((skip) => skip.messageId).sort(),
+    selection.skipped
+      .map((skip) => {
+        return skip.messageId
+      })
+      .sort(),
     [
       messageIdAtAge(5_000 + BACKFILL_MAX_MESSAGES * 100),
       messageIdAtAge(5_000 + (BACKFILL_MAX_MESSAGES + 1) * 100),
@@ -190,7 +215,9 @@ function createBackfillHarness(
         ? async () => {
             throw new Error('history fetch failed')
           }
-        : async () => [...history],
+        : async () => {
+            return [...history]
+          },
     async registerCommands() {
       return 2
     },
@@ -252,7 +279,9 @@ function harnessDeps(harness: BackfillHarness) {
     log: (entry: Record<string, unknown>) => {
       harness.logs.push(entry)
     },
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     unfinishedMessageIds: harness.unfinishedMessageIds,
     liveProcessingMessageIds: harness.liveProcessingMessageIds,
     markAnswered: (messageId: string) => {
@@ -276,7 +305,9 @@ test('backfill: cursor が無い起動では history の newest を cursor に�
       state = next
       harness.saved.push(next.lastSeenMessageId ?? '')
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
@@ -286,9 +317,9 @@ test('backfill: cursor が無い起動では history の newest を cursor に�
   assert.deepEqual(harness.saved, [newest])
   assert.deepEqual(harness.handled, [])
   assert.ok(
-    harness.logs.some(
-      (entry) => entry.type === 'discord_backfill_seeded' && entry.messageId === newest,
-    ),
+    harness.logs.some((entry) => {
+      return entry.type === 'discord_backfill_seeded' && entry.messageId === newest
+    }),
   )
 })
 
@@ -311,26 +342,34 @@ test('backfill: 停止中に届いた message を古い順に会話へ流し、1
       state = next
       harness.saved.push(next.lastSeenMessageId ?? '')
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
   assert.equal(outcome.seeded, false)
   assert.deepEqual(outcome.handled, [first, second])
   assert.deepEqual(
-    harness.handled.map((entry) => entry.messageId),
+    harness.handled.map((entry) => {
+      return entry.messageId
+    }),
     [first, second],
     '会話は古い順に続ける',
   )
   assert.deepEqual(harness.saved, [first, second], 'kill されても同じ message を取り直さない')
   assert.equal(state.lastSeenMessageId, second)
   assert.deepEqual(
-    harness.sent.map((entry) => entry.nonce),
+    harness.sent.map((entry) => {
+      return entry.nonce
+    }),
     [discordBackfillReplyNonce(first, 0), discordBackfillReplyNonce(second, 0)],
     '取り直しは chatHandler が渡す live の answer nonce を使い回さない（shutdown notice と衝突する）',
   )
 
-  const received = harness.logs.filter((entry) => entry.type === 'discord_backfill_received')
+  const received = harness.logs.filter((entry) => {
+    return entry.type === 'discord_backfill_received'
+  })
 
   assert.equal(received.length, 2)
   assert.equal(received[0]?.messageId, first)
@@ -340,7 +379,9 @@ test('backfill: 停止中に届いた message を古い順に会話へ流し、1
   assert.ok(!JSON.stringify(harness.logs).includes('message '))
   assert.ok(!JSON.stringify(harness.logs).includes(BOT_TOKEN))
 
-  const summary = harness.logs.find((entry) => entry.type === 'discord_backfill')
+  const summary = harness.logs.find((entry) => {
+    return entry.type === 'discord_backfill'
+  })
 
   assert.ok(summary !== undefined)
   assert.equal(summary.handled, 2)
@@ -372,9 +413,9 @@ test('backfill: live で既に処理した message は取り直さない', async
   assert.deepEqual(harness.handled, [])
   assert.equal(state.lastSeenMessageId, cursor, 'live で処理済みの id で cursor を動かし直さない')
   assert.ok(
-    harness.logs.some(
-      (entry) => entry.type === 'discord_backfill_ignored' && entry.reason === 'already_handled',
-    ),
+    harness.logs.some((entry) => {
+      return entry.type === 'discord_backfill_ignored' && entry.reason === 'already_handled'
+    }),
   )
 })
 
@@ -389,17 +430,18 @@ test('backfill: history が読めなくても bot の起動を止めない（理
     saveState: (next) => {
       state = next
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
   assert.deepEqual(outcome.handled, [])
   assert.equal(state.lastSeenMessageId, cursor)
   assert.ok(
-    harness.logs.some(
-      (entry) =>
-        entry.type === 'discord_backfill_skipped' && entry.reason === 'history_fetch_failed',
-    ),
+    harness.logs.some((entry) => {
+      return entry.type === 'discord_backfill_skipped' && entry.reason === 'history_fetch_failed'
+    }),
   )
 
   // gateway が history API を持たない（harness の noHistoryApi）場合も飛ばす
@@ -408,13 +450,19 @@ test('backfill: history が読めなくても bot の起動を止めない（理
     ...harnessDeps(noApi),
     state: newState(),
     saveState: () => {},
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
   assert.equal(noApi.gateway.fetchRecentMessages, undefined)
   assert.equal(outcomeNoApi.seeded, false)
-  assert.ok(noApi.logs.some((entry) => entry.reason === 'history_api_unavailable'))
+  assert.ok(
+    noApi.logs.some((entry) => {
+      return entry.reason === 'history_api_unavailable'
+    }),
+  )
 })
 
 test('backfill: snowflake からの復元時刻が Discord REST の timestamp と一致する（#36 の epoch 実測）', () => {
@@ -492,17 +540,23 @@ test('backfill: unfinished の id は age 上限を無視して取り直し、un
     cursor,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     unfinishedMessageIds: new Set<string>([unfinishedId]),
   })
 
   assert.deepEqual(
-    selection.candidates.map((message) => message.messageId),
+    selection.candidates.map((message) => {
+      return message.messageId
+    }),
     [unfinishedId, freshId],
     'unfinished は age に関係なく古い順に残す',
   )
   assert.deepEqual(
-    selection.skipped.map((skip) => `${skip.messageId}:${skip.reason}`),
+    selection.skipped.map((skip) => {
+      return `${skip.messageId}:${skip.reason}`
+    }),
     [`${staleId}:stale`],
     'unfinished でない古い id は今まで通り stale',
   )
@@ -525,18 +579,24 @@ test('backfill: 上限を越えるとき unfinished を over_limit で落とさ�
     cursor,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     limit: 2,
     unfinishedMessageIds: new Set<string>([unfinishedId]),
   })
 
   assert.deepEqual(
-    selection.candidates.map((message) => message.messageId),
+    selection.candidates.map((message) => {
+      return message.messageId
+    }),
     [unfinishedId, others[2]!],
     'unfinished ではない古い側から落とす',
   )
   assert.deepEqual(
-    selection.skipped.map((skip) => skip.reason),
+    selection.skipped.map((skip) => {
+      return skip.reason
+    }),
     ['over_limit', 'over_limit'],
   )
 
@@ -546,13 +606,17 @@ test('backfill: 上限を越えるとき unfinished を over_limit で落とさ�
     cursor,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     limit: 2,
     unfinishedMessageIds: new Set<string>([unfinishedId, others[0]!, others[1]!, others[2]!]),
   })
 
   assert.deepEqual(
-    allUnfinished.candidates.map((message) => message.messageId),
+    allUnfinished.candidates.map((message) => {
+      return message.messageId
+    }),
     [others[1]!, others[2]!],
   )
 })
@@ -586,17 +650,23 @@ test('backfill: restart 前に受理して turn が終わっていなかった m
       state = next
       harness.saved.push(next.lastSeenMessageId ?? '')
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
   assert.deepEqual(outcome.handled, [unfinishedId, freshId], '古い順に取り直す')
   assert.deepEqual(
-    harness.handled.map((entry) => entry.messageId),
+    harness.handled.map((entry) => {
+      return entry.messageId
+    }),
     [unfinishedId, freshId],
   )
   assert.deepEqual(
-    harness.logs.filter((entry) => entry.type === 'discord_backfill_ignored'),
+    harness.logs.filter((entry) => {
+      return entry.type === 'discord_backfill_ignored'
+    }),
     [],
     'unfinished を stale で捨てない',
   )
@@ -637,7 +707,9 @@ test('backfill: history に届かない unfinished は unreachable として log
       state = next
       harness.saved.push(next.lastSeenMessageId ?? '')
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
@@ -687,7 +759,9 @@ test('backfill: history が 0 件の fetch では unfinished を unreachable に
     saveState: (next) => {
       state = next
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
@@ -779,7 +853,9 @@ test('backfill: over_limit で取り直せなかった unfinished より後ろ�
       state = next
       harness.saved.push(next.lastSeenMessageId ?? '')
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
@@ -830,7 +906,9 @@ test('backfill: over_limit で落とした unfinished は stuckUnfinishedMessage
     saveState: (next) => {
       state = next
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
@@ -863,7 +941,9 @@ test('backfill: selectBackfillMessages は unfinished ではない古い側を�
     cursor,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     unfinishedMessageIds,
   })
 
@@ -904,7 +984,9 @@ test('backfill: 会話にならない unfinished（bot 自身・許可外 user�
       state = next
       harness.saved.push(next.lastSeenMessageId ?? '')
     },
-    isHandled: () => false,
+    isHandled: () => {
+      return false
+    },
     markHandled: () => {},
   })
 
@@ -1010,7 +1092,9 @@ test('backfill: 取り直しの複数 chunk に live と違う nonce が順に�
 
   assert.deepEqual(outcome.handled, [replayId])
   assert.deepEqual(
-    harness.sent.map((entry) => entry.nonce),
+    harness.sent.map((entry) => {
+      return entry.nonce
+    }),
     [
       discordBackfillReplyNonce(replayId, 0),
       discordBackfillReplyNonce(replayId, 1),
@@ -1019,7 +1103,11 @@ test('backfill: 取り直しの複数 chunk に live と違う nonce が順に�
     'chunk 順を保ったまま取り直し専用の namespace',
   )
   assert.equal(
-    new Set(harness.sent.map((entry) => entry.nonce)).size,
+    new Set(
+      harness.sent.map((entry) => {
+        return entry.nonce
+      }),
+    ).size,
     harness.sent.length,
     'chunk ごとに違う nonce（同じ message の chunk が Discord 側で消えない）',
   )
@@ -1069,7 +1157,9 @@ test('backfill: unfinished の id は cursor より古い側・age 上限の向�
     'cursor より古い unfinished を先に、そのあと cursor より新しい取り直し（古い順）',
   )
   assert.equal(
-    harness.logs.some((entry) => entry.messageId === otherBehind),
+    harness.logs.some((entry) => {
+      return entry.messageId === otherBehind
+    }),
     false,
     'unfinished でない cursor より古い id は取り直さない（応答の重複を防ぐ）',
   )
@@ -1109,12 +1199,13 @@ test('backfill: live で処理中の id は reason:"live_processing" で飛ば�
   assert.equal(harness.handled.length, 0, 'live 処理中の message へ backfill が turn を走らせない')
   assert.deepEqual(markHandled, [], 'live 側の処理に任せる')
   assert.ok(
-    harness.logs.some(
-      (entry) =>
+    harness.logs.some((entry) => {
+      return (
         entry.type === 'discord_backfill_ignored' &&
         entry.messageId === liveId &&
-        entry.reason === 'live_processing',
-    ),
+        entry.reason === 'live_processing'
+      )
+    }),
     JSON.stringify(harness.logs),
   )
   assert.ok(
@@ -1156,17 +1247,15 @@ test('backfill: live 処理中の unfinished が history に届いていない�
     'live で受理して実行中の id は fetch 結果に無いだけなので対象から出さない',
   )
   assert.ok(
-    harness.logs.some(
-      (entry) =>
-        entry.type === 'discord_backfill_unfinished_unreachable' && entry.messageId === goneId,
-    ),
+    harness.logs.some((entry) => {
+      return entry.type === 'discord_backfill_unfinished_unreachable' && entry.messageId === goneId
+    }),
     JSON.stringify(harness.logs),
   )
   assert.equal(
-    harness.logs.some(
-      (entry) =>
-        entry.type === 'discord_backfill_unfinished_unreachable' && entry.messageId === liveId,
-    ),
+    harness.logs.some((entry) => {
+      return entry.type === 'discord_backfill_unfinished_unreachable' && entry.messageId === liveId
+    }),
     false,
     JSON.stringify(harness.logs),
   )
@@ -1180,7 +1269,9 @@ test('backfill: 案内だけ送った turn は answered に記録しない（not
   const cursor = messageIdAtAge(60_000)
   const noticeId = messageIdAtAge(20_000)
   const harness = createBackfillHarness([historyMessage(noticeId), historyMessage(cursor)], {
-    replyTextFor: () => CHAT_UNAVAILABLE_REPLY,
+    replyTextFor: () => {
+      return CHAT_UNAVAILABLE_REPLY
+    },
   })
   let state: DiscordBotState = { ...newState(), lastSeenMessageId: cursor }
 
@@ -1200,7 +1291,9 @@ test('backfill: 案内だけ送った turn は answered に記録しない（not
   assert.deepEqual(outcome.handled, [noticeId])
   assert.deepEqual(harness.answered, [], '案内だけの turn を応答済みとして記録しない')
   assert.deepEqual(
-    harness.sent.map((entry) => entry.content),
+    harness.sent.map((entry) => {
+      return entry.content
+    }),
     [CHAT_UNAVAILABLE_REPLY],
   )
   assert.equal(harness.unfinishedMessageIds.size, 0, 'turn を終えた id は unfinished から出す')
@@ -1315,7 +1408,9 @@ test('backfill: unfinished と answered が同時に limit を超えるとき st
     cursor,
     config,
     botUserId: BOT_USER_ID,
-    nowMs: () => NOW_MS,
+    nowMs: () => {
+      return NOW_MS
+    },
     maxAgeMs: 30 * 60_000,
     limit: 2,
     unfinishedMessageIds: new Set<string>([u1, u2, u3]),

@@ -11,6 +11,10 @@ import { createDiscordPlugin } from './discord/transport.ts'
 import { createNotificationFallbackJournal, type NotificationFallbackRecord } from './notifications/fallback-store.ts'
 import { createNotificationStore } from './notifications/store.ts'
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 async function requestBridge(socketPath: string, request: Record<string, unknown>) {
   return await new Promise<Record<string, unknown>>((resolve, reject) => {
     const socket = createConnection(socketPath)
@@ -18,13 +22,18 @@ async function requestBridge(socketPath: string, request: Record<string, unknown
     socket.setTimeout(5_000, () => {
       socket.destroy(new Error('bridge request timed out'))
     })
-    socket.on('connect', () => socket.write(`${JSON.stringify(request)}\n`))
+    socket.on('connect', () => {return socket.write(`${JSON.stringify(request)}\n`)})
     socket.on('data', (chunk) => {
       response += chunk.toString('utf8')
       const newline = response.indexOf('\n')
       if (newline < 0) return
       socket.end()
-      resolve(JSON.parse(response.slice(0, newline)) as Record<string, unknown>)
+      const parsed: unknown = JSON.parse(response.slice(0, newline))
+      if (!isRecord(parsed)) {
+        reject(new Error('bridge response must be a record'))
+        return
+      }
+      resolve(parsed)
     })
     socket.on('error', reject)
   })
@@ -55,7 +64,7 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
         paseoOnly: true,
         verifyUnit: false,
         // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => new Response(null, { status: 200 }),
+        fetch: async () => {return new Response(null, { status: 200 })},
         frontendBridgeFactory: (dependencies) => {
           const bridge = createFrontendBridge(dependencies)
           return {
@@ -72,17 +81,17 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
           throw new Error('Paseo-only mode must not create a Discord gateway')
         },
       },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(content, requestId, onAccepted) {
           submitted.push(content)
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'Paseo response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     const socketPath = frontendBridgeSocketPath(dataDir)
@@ -97,7 +106,7 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
         })
         if (response.ok === true) status = response
       } catch {
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await new Promise((resolve) => {return setTimeout(resolve, 20)})
       }
     }
 
@@ -112,7 +121,7 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
     assert.equal(response.ok, true)
     assert.equal(gatewayCreated, false)
     assert.deepEqual(submitted, ['Paseo user said:\ncontinue the main conversation'])
-    assert.ok(entries.some((entry) => entry.type === 'paseo_only_ready'))
+    assert.ok(entries.some((entry) => {return entry.type === 'paseo_only_ready'}))
 
     const run = mainTask
     assert.ok(run)
@@ -120,10 +129,10 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
     await bridgeCloseStarted
     const settledBeforeBridgeClose = await Promise.race([
       run.then(
-        () => true,
-        () => true,
+        () => {return true},
+        () => {return true},
       ),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 25)),
+      new Promise<boolean>((resolve) => {return setTimeout(() => {return resolve(false)}, 25)}),
     ])
     assert.equal(settledBeforeBridgeClose, false)
   } finally {
@@ -183,23 +192,23 @@ test('Paseo Bridge remains available when Discord configuration or state is inva
         discord: {
           verifyUnit: false,
           // 起動通知の REST は外部の Discord へ送らない
-          fetch: async () => new Response(null, { status: 200 }),
+          fetch: async () => {return new Response(null, { status: 200 })},
           pollMs: 10,
           createGateway: async () => {
             gatewayCreated = true
             throw new Error('Discord gateway must be disabled after prepare failure')
           },
         },
-        log: (entry) => entries.push(entry),
-        createChatSession: async () => ({
+        log: (entry) => {return entries.push(entry)},
+        createChatSession: async () => {return {
           async submit(_content, requestId, onAccepted) {
             onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
             return 'main response'
           },
-          describe: () => ({ conversationId: 1 }),
+          describe: () => {return { conversationId: 1 }},
           async reset() {},
           async close() {},
-        }),
+        }},
       })
 
       const socketPath = frontendBridgeSocketPath(dataDir)
@@ -214,13 +223,13 @@ test('Paseo Bridge remains available when Discord configuration or state is inva
           })
           if (response.ok === true) status = response
         } catch {
-          await new Promise((resolve) => setTimeout(resolve, 10))
+          await new Promise((resolve) => {return setTimeout(resolve, 10)})
         }
       }
 
       assert.equal(status?.ok, true, `Bridge was unavailable for invalid Discord ${testCase.name}`)
       assert.equal(gatewayCreated, false, 'invalid Discord transport must not create a gateway')
-      assert.ok(entries.some((entry) => entry.type === `discord_${testCase.name}_failed`))
+      assert.ok(entries.some((entry) => {return entry.type === `discord_${testCase.name}_failed`}))
 
       controller.abort('test shutdown')
       assert.equal(await mainTask, 0)
@@ -255,10 +264,10 @@ test('Discord state failure registers only the Paseo notification sink', async (
         dataDir,
         env,
         log: () => {},
-        nowMs: () => 1_700_000_000_000,
+        nowMs: () => {return 1_700_000_000_000},
         sleep: async (ms, signal) => {
           if (signal.aborted) return
-          await new Promise((resolve) => setTimeout(resolve, ms))
+          await new Promise((resolve) => {return setTimeout(resolve, ms)})
         },
         stopSignal: controller.signal,
       },
@@ -268,10 +277,10 @@ test('Discord state failure registers only the Paseo notification sink', async (
       dataDir,
       env,
       log: () => {},
-      nowMs: () => 1_700_000_000_000,
+      nowMs: () => {return 1_700_000_000_000},
       sleep: async (ms, signal) => {
         if (signal.aborted) return
-        await new Promise((resolve) => setTimeout(resolve, ms))
+        await new Promise((resolve) => {return setTimeout(resolve, ms)})
       },
       stopSignal: controller.signal,
     })
@@ -326,10 +335,10 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
       discord: {
         verifyUnit: false,
         // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => new Response(null, { status: 200 }),
+        fetch: async () => {return new Response(null, { status: 200 })},
         pollMs: 10,
         frontendBridgeStartTimeoutMs: 40,
-        frontendBridgeFactory: () => ({
+        frontendBridgeFactory: () => {return {
           socketPath: frontendBridgeSocketPath(dataDir),
           start: async (signal) => {
             notifyBridgeStart()
@@ -338,14 +347,14 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
                 reject(signal.reason)
                 return
               }
-              signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+              signal?.addEventListener('abort', () => {return reject(signal.reason)}, { once: true })
             })
           },
           stopAccepting() {},
           close: async () => {
             bridgeCloses += 1
           },
-        }),
+        }},
         createGateway: async (_config, handlers) => {
           gatewayCreations += 1
           return {
@@ -361,28 +370,28 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
           }
         },
       },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(_content, requestId, onAccepted) {
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'main response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     await bridgeStartStarted
     const started = await Promise.race([
-      gatewayReady.then(() => true),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000)),
+      gatewayReady.then(() => {return true}),
+      new Promise<boolean>((resolve) => {return setTimeout(() => {return resolve(false)}, 1_000)}),
     ])
     assert.equal(started, true, 'Discord gateway startup was blocked by Bridge.start()')
     assert.equal(gatewayCreations, 1)
     assert.ok(
       entries.some(
-        (entry) => entry.type === 'frontend_bridge_start_failed' && entry.code === 'FRONTEND_BRIDGE_START_TIMEOUT',
+        (entry) => {return entry.type === 'frontend_bridge_start_failed' && entry.code === 'FRONTEND_BRIDGE_START_TIMEOUT'},
       ),
     )
 
@@ -392,7 +401,7 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
     assert.equal(bridgeCloses, 1, 'the abandoned Bridge startup must be closed')
   } finally {
     controller.abort('test cleanup')
-    await Promise.race([mainTask, new Promise((resolve) => setTimeout(resolve, 100))])
+    await Promise.race([mainTask, new Promise((resolve) => {return setTimeout(resolve, 100)})])
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
@@ -416,9 +425,9 @@ test('stopping during a stalled Paseo-only Bridge start exits cleanly', async ()
         paseoOnly: true,
         verifyUnit: false,
         // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => new Response(null, { status: 200 }),
+        fetch: async () => {return new Response(null, { status: 200 })},
         frontendBridgeStartTimeoutMs: 5_000,
-        frontendBridgeFactory: () => ({
+        frontendBridgeFactory: () => {return {
           socketPath: frontendBridgeSocketPath(dataDir),
           start: async (signal) => {
             notifyBridgeStart()
@@ -427,38 +436,38 @@ test('stopping during a stalled Paseo-only Bridge start exits cleanly', async ()
                 reject(signal.reason)
                 return
               }
-              signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+              signal?.addEventListener('abort', () => {return reject(signal.reason)}, { once: true })
             })
           },
           stopAccepting() {},
           close: async () => {
             bridgeCloses += 1
           },
-        }),
+        }},
       },
-      createChatSession: async () => ({
+      createChatSession: async () => {return {
         async submit(_content, requestId, onAccepted) {
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'main response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     await bridgeStartStarted
     controller.abort('test shutdown')
     const settled = await Promise.race([
-      mainTask.then((exitCode) => exitCode),
-      new Promise<number>((resolve) => setTimeout(() => resolve(-1), 500)),
+      mainTask.then((exitCode) => {return exitCode}),
+      new Promise<number>((resolve) => {return setTimeout(() => {return resolve(-1)}, 500)}),
     ])
     assert.equal(settled, 0, 'shutdown was blocked by the in-flight Bridge startup')
     mainTask = undefined
     assert.equal(bridgeCloses, 1)
   } finally {
     controller.abort('test cleanup')
-    await Promise.race([mainTask, new Promise((resolve) => setTimeout(resolve, 100))])
+    await Promise.race([mainTask, new Promise((resolve) => {return setTimeout(resolve, 100)})])
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
@@ -485,9 +494,9 @@ test('Discord gateway failure before READY keeps Bridge submissions on the exist
       discord: {
         verifyUnit: false,
         // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => new Response(null, { status: 200 }),
+        fetch: async () => {return new Response(null, { status: 200 })},
         pollMs: 10,
-        createGateway: async () => ({
+        createGateway: async () => {return {
           async connect() {
             throw new Error('synthetic Discord connect failure')
           },
@@ -496,19 +505,19 @@ test('Discord gateway failure before READY keeps Bridge submissions on the exist
             return 0
           },
           async close() {},
-        }),
+        }},
       },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(content, requestId, onAccepted) {
           submitted.push(content)
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'main response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     const socketPath = frontendBridgeSocketPath(dataDir)
@@ -523,7 +532,7 @@ test('Discord gateway failure before READY keeps Bridge submissions on the exist
         })
         if (response.ok === true) status = response
       } catch {
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await new Promise((resolve) => {return setTimeout(resolve, 20)})
       }
     }
 
@@ -538,7 +547,7 @@ test('Discord gateway failure before READY keeps Bridge submissions on the exist
 
     assert.equal(response.ok, true)
     assert.deepEqual(submitted, ['Paseo user said:\ncontinue the same main conversation'])
-    assert.ok(entries.some((entry) => entry.type === 'discord_degraded' && entry.reason === 'gateway_connect'))
+    assert.ok(entries.some((entry) => {return entry.type === 'discord_degraded' && entry.reason === 'gateway_connect'}))
   } finally {
     controller.abort('test shutdown')
     await mainTask
@@ -568,7 +577,7 @@ test('Discord retries a transient gateway connect failure without restarting the
       discord: {
         verifyUnit: false,
         pollMs: 20,
-        fetch: async () => new Response(null, { status: 204 }),
+        fetch: async () => {return new Response(null, { status: 204 })},
         createGateway: async (_config, handlers) => {
           gatewayCreations += 1
           return {
@@ -586,25 +595,25 @@ test('Discord retries a transient gateway connect failure without restarting the
           }
         },
       },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(_content, requestId, onAccepted) {
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'main response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     const readyDeadline = Date.now() + 5_000
-    while (!entries.some((entry) => entry.type === 'discord_ready') && Date.now() < readyDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+    while (!entries.some((entry) => {return entry.type === 'discord_ready'}) && Date.now() < readyDeadline) {
+      await new Promise((resolve) => {return setTimeout(resolve, 10)})
     }
-    assert.ok(entries.some((entry) => entry.type === 'discord_ready'))
+    assert.ok(entries.some((entry) => {return entry.type === 'discord_ready'}))
     assert.equal(gatewayCreations, 2)
-    assert.ok(entries.some((entry) => entry.type === 'discord_degraded'))
+    assert.ok(entries.some((entry) => {return entry.type === 'discord_degraded'}))
   } finally {
     controller.abort('test shutdown')
     await mainTask
@@ -635,7 +644,7 @@ test('non-settling Discord gateway startup keeps the Bridge available and shutdo
         discord: {
           verifyUnit: false,
           // 起動通知の REST は外部の Discord へ送らない
-          fetch: async () => new Response(null, { status: 200 }),
+          fetch: async () => {return new Response(null, { status: 200 })},
           pollMs: 10,
           shutdownWaits: {
             gatewayMs: 30,
@@ -659,16 +668,16 @@ test('non-settling Discord gateway startup keeps the Bridge available and shutdo
             }
           },
         },
-        log: (entry) => entries.push(entry),
-        createChatSession: async () => ({
+        log: (entry) => {return entries.push(entry)},
+        createChatSession: async () => {return {
           async submit(_content, requestId, onAccepted) {
             onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
             return 'main response'
           },
-          describe: () => ({ conversationId: 1 }),
+          describe: () => {return { conversationId: 1 }},
           async reset() {},
           async close() {},
-        }),
+        }},
       })
 
       const socketPath = frontendBridgeSocketPath(dataDir)
@@ -683,27 +692,27 @@ test('non-settling Discord gateway startup keeps the Bridge available and shutdo
           })
           if (response.ok === true) status = response
         } catch {
-          await new Promise((resolve) => setTimeout(resolve, 10))
+          await new Promise((resolve) => {return setTimeout(resolve, 10)})
         }
       }
 
       assert.equal(status?.ok, true, `Bridge was blocked by a stuck Discord ${stuckStage}`)
       const degradedDeadline = Date.now() + 1_000
-      while (!entries.some((entry) => entry.type === 'discord_degraded') && Date.now() < degradedDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 5))
+      while (!entries.some((entry) => {return entry.type === 'discord_degraded'}) && Date.now() < degradedDeadline) {
+        await new Promise((resolve) => {return setTimeout(resolve, 5)})
       }
-      assert.ok(entries.some((entry) => entry.type === 'discord_degraded'))
+      assert.ok(entries.some((entry) => {return entry.type === 'discord_degraded'}))
 
       controller.abort('test shutdown')
       const settled = await Promise.race([
-        mainTask.then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 500)),
+        mainTask.then(() => {return true}),
+        new Promise<boolean>((resolve) => {return setTimeout(() => {return resolve(false)}, 500)}),
       ])
       assert.equal(settled, true, `shutdown was blocked by a stuck Discord ${stuckStage}`)
       mainTask = undefined
     } finally {
       controller.abort('test cleanup')
-      await Promise.race([mainTask, new Promise((resolve) => setTimeout(resolve, 100))])
+      await Promise.race([mainTask, new Promise((resolve) => {return setTimeout(resolve, 100)})])
       await fs.rm(dataDir, { recursive: true, force: true })
     }
   }
@@ -733,44 +742,44 @@ test('stopping during a non-settling Discord gateway creation without a Bridge e
       discord: {
         verifyUnit: false,
         // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => new Response(null, { status: 200 }),
+        fetch: async () => {return new Response(null, { status: 200 })},
         createGateway: async () => {
           gatewayCreationStarted()
           return await new Promise(() => {})
         },
       },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(_content, requestId, onAccepted) {
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'main response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     await Promise.race([
       creationStarted,
       new Promise<never>((_resolve, reject) =>
-        setTimeout(() => reject(new Error('gateway creation did not start')), 5_000),
+        {return setTimeout(() => {return reject(new Error('gateway creation did not start'))}, 5_000)},
       ),
     ])
     controller.abort('test shutdown')
     assert.equal(await mainTask, 0)
     assert.equal(
-      entries.some((entry) => entry.type === 'discord_gateway_failed'),
+      entries.some((entry) => {return entry.type === 'discord_gateway_failed'}),
       false,
     )
     assert.equal(
-      entries.some((entry) => entry.type === 'discord_degraded'),
+      entries.some((entry) => {return entry.type === 'discord_degraded'}),
       false,
     )
     mainTask = undefined
   } finally {
     controller.abort('test cleanup')
-    await Promise.race([mainTask, new Promise((resolve) => setTimeout(resolve, 100))])
+    await Promise.race([mainTask, new Promise((resolve) => {return setTimeout(resolve, 100)})])
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
@@ -814,7 +823,7 @@ test('Paseo-only shutdown bounds the wait for a stuck notification retry worker'
         paseoOnly: true,
         verifyUnit: false,
         // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => new Response(null, { status: 200 }),
+        fetch: async () => {return new Response(null, { status: 200 })},
         pollMs: 10,
         shutdownWaits: {
           loopMs: 20,
@@ -825,30 +834,30 @@ test('Paseo-only shutdown bounds the wait for a stuck notification retry worker'
           sessionMs: 20,
         },
       },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(_content, requestId, onAccepted) {
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'main response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     const readyDeadline = Date.now() + 5_000
-    while (!entries.some((entry) => entry.type === 'paseo_only_ready') && Date.now() < readyDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+    while (!entries.some((entry) => {return entry.type === 'paseo_only_ready'}) && Date.now() < readyDeadline) {
+      await new Promise((resolve) => {return setTimeout(resolve, 10)})
     }
-    assert.ok(entries.some((entry) => entry.type === 'paseo_only_ready'))
+    assert.ok(entries.some((entry) => {return entry.type === 'paseo_only_ready'}))
     await retrySleepStarted
 
     const shutdownStartedAt = Date.now()
     controller.abort('test shutdown')
     assert.equal(await mainTask, 0)
     assert.ok(Date.now() - shutdownStartedAt < 500)
-    assert.ok(entries.some((entry) => entry.type === 'notification_retry_shutdown_timeout' && entry.budgetMs === 40))
+    assert.ok(entries.some((entry) => {return entry.type === 'notification_retry_shutdown_timeout' && entry.budgetMs === 40}))
   } finally {
     controller.abort('test complete')
     await mainTask
@@ -860,7 +869,7 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-fallback-fairness-')))
   const lateEventId = 'fair-fallback-26'
   const failedEventAttempts = new Map<string, number>()
-  const records: NotificationFallbackRecord[] = Array.from({ length: 26 }, (_, index) => ({
+  const records: NotificationFallbackRecord[] = Array.from({ length: 26 }, (_, index) => {return {
     event: {
       id: `fair-fallback-${index + 1}`,
       kind: 'task-report',
@@ -874,7 +883,7 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
     queued: [],
     unitPlanHashes: {},
     completedUnitIndexes: {},
-  }))
+  }})
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
   let mainTask: Promise<number> | undefined
@@ -889,7 +898,7 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
         paseoOnly: true,
         verifyUnit: false,
         // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => new Response(null, { status: 200 }),
+        fetch: async () => {return new Response(null, { status: 200 })},
         notificationStoreFactory: (storeDataDir, options) => {
           const store = createNotificationStore(storeDataDir, options)
           return {
@@ -904,39 +913,39 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
           }
         },
       },
-      log: (entry) => entries.push(entry),
-      createChatSession: async () => ({
+      log: (entry) => {return entries.push(entry)},
+      createChatSession: async () => {return {
         async submit(_content, requestId, onAccepted) {
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'main response'
         },
-        describe: () => ({ conversationId: 1 }),
+        describe: () => {return { conversationId: 1 }},
         async reset() {},
         async close() {},
-      }),
+      }},
     })
 
     const store = createNotificationStore(dataDir)
     const readyDeadline = Date.now() + 1_000
-    while (!entries.some((entry) => entry.type === 'paseo_only_ready') && Date.now() < readyDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+    while (!entries.some((entry) => {return entry.type === 'paseo_only_ready'}) && Date.now() < readyDeadline) {
+      await new Promise((resolve) => {return setTimeout(resolve, 20)})
     }
     assert.ok(
-      entries.some((entry) => entry.type === 'paseo_only_ready'),
+      entries.some((entry) => {return entry.type === 'paseo_only_ready'}),
       `Paseo-only transport did not become ready: ${JSON.stringify(entries)}`,
     )
 
     const firstEventId = 'fair-fallback-1'
     const firstDeadline = Date.now() + 1_000
     while (!failedEventAttempts.has(firstEventId) && Date.now() < firstDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await new Promise((resolve) => {return setTimeout(resolve, 20)})
     }
     assert.ok(failedEventAttempts.has(firstEventId), 'the retry worker must process seeded fallback records')
 
     const deadline = Date.now() + 4_000
     let lateDeliveryState = await store.deliveryState(lateEventId, 'paseo')
     while (lateDeliveryState?.status !== 'queued' && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await new Promise((resolve) => {return setTimeout(resolve, 20)})
       lateDeliveryState = await store.deliveryState(lateEventId, 'paseo')
     }
 

@@ -94,7 +94,7 @@ describe("loopOverview", () => {
       assert.equal(overview.loop.observationCount, 2);
       assert.equal(overview.injectRequests.length, 2, "injected は除外され pending / failed が残る");
       assert.deepEqual(
-        overview.injectRequests.map((inject) => inject.key),
+        overview.injectRequests.map((inject) => {return inject.key}),
         ["i0", "i2"],
       );
     } finally {
@@ -110,7 +110,7 @@ describe("loopOverview", () => {
       const lastError = "inject の失敗理由\n詳細を省略しない";
       const proposalEvidenceKeys = Array.from(
         { length: 8 },
-        (_value, index) => `occurrence-${index + 1}`,
+        (_value, index) => {return `occurrence-${index + 1}`},
       );
       const relatedGoal = {
         key: "goal-1",

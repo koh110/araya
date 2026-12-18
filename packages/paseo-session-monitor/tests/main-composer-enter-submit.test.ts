@@ -6,7 +6,7 @@ const source = readFileSync(new URL("../client/araya-home.tsx", import.meta.url)
 const composerStart = source.indexOf("function MainMessageComposer({");
 const composerEnd = source.indexOf("function MainConversationView({", composerStart);
 const composer = source.slice(composerStart, composerEnd);
-const normalized = composer.replace(/\s+/g, " ");
+const normalized = composer.replace(/\s+/g, " ").replace(/=> \{return ([^{}]+)\}/g, "=> $1");
 
 // React Native renderer は未導入のため、Enter 送信の配線を source で確認する。
 describe("Araya Main へのメッセージ送信", () => {
@@ -24,12 +24,12 @@ describe("Araya Main へのメッセージ送信", () => {
       normalized.includes("multiline blurOnSubmit={supportsEnterToSubmit}"),
       "blurOnSubmit only enables Enter-as-submit when supportsEnterToSubmit is true",
     );
-    assert.ok(
-      normalized.includes(
-        "onSubmitEditing={ supportsEnterToSubmit && !disabled ? () => void handleSubmit(submitContent)() : undefined }",
-      ),
-      "Enter submits through the blurOnSubmit-gated submit path and stays unwired while disabled or off web",
-    );
+    const onSubmitEditingStart = normalized.indexOf("onSubmitEditing={");
+    const onSubmitEditingEnd = normalized.indexOf(": undefined", onSubmitEditingStart);
+    const onSubmitEditing = normalized.slice(onSubmitEditingStart, onSubmitEditingEnd);
+    assert.ok(onSubmitEditingStart >= 0, "TextInput has an onSubmitEditing handler");
+    assert.ok(onSubmitEditing.includes("supportsEnterToSubmit && !disabled"));
+    assert.ok(onSubmitEditing.includes("handleSubmit(submitContent)()"));
     // 日本語 IME 対策: 入力欄は uncontrolled のまま onChangeText だけへ同期する。
     assert.ok(normalized.includes("defaultValue={field.value}"), "input stays uncontrolled for IME safety");
     assert.ok(normalized.includes("onChangeText={field.onChange}"), "form state syncs only through onChangeText");

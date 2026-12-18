@@ -81,7 +81,7 @@ test("Loop goal editor identifies invalid JSON list fields", () => {
 test("Loop goal editor enforces the RPC field limits", () => {
   const fields = {
     objective: "Valid objective",
-    scope: JSON.stringify(Array.from({ length: 13 }, (_, index) => `scope-${index}`)),
+    scope: JSON.stringify(Array.from({ length: 13 }, (_, index) => {return `scope-${index}`})),
     constraints: "[]",
     reviewAt: "",
   };
@@ -198,7 +198,7 @@ test("Loop goal editor validates serialized option and full Bridge frame byte li
           "quality",
           {
             objective: "valid",
-            constraints: JSON.stringify(Array.from({ length: 12 }, () => "\u0001".repeat(300))),
+            constraints: JSON.stringify(Array.from({ length: 12 }, () => {return "\u0001".repeat(300)})),
           },
         ])
       : null;
@@ -214,8 +214,8 @@ test("Loop goal editor validates serialized option and full Bridge frame byte li
           "quality",
           {
             objective: "valid",
-            scope: JSON.stringify(Array.from({ length: 12 }, () => "\u0001".repeat(200))),
-            constraints: JSON.stringify(Array.from({ length: 12 }, () => "\u0001".repeat(200))),
+            scope: JSON.stringify(Array.from({ length: 12 }, () => {return "\u0001".repeat(200)})),
+            constraints: JSON.stringify(Array.from({ length: 12 }, () => {return "\u0001".repeat(200)})),
           },
         ])
       : null;
@@ -229,9 +229,9 @@ test("Loop goal editor validates serialized option and full Bridge frame byte li
 test("each Goal row opens its own edit dialog directly", () => {
   const clientPath = fileURLToPath(new URL("../client/araya-home.tsx", import.meta.url));
   const source = readFileSync(clientPath, "utf8");
-  const goalsStart = source.indexOf("overview.goals.map((goal) => {");
+  const goalsStart = source.indexOf("overview.goals.map((goal) =>");
   const proposalsStart = source.indexOf(
-    "overview.pendingProposals.map((proposal) => {",
+    "overview.pendingProposals.map((proposal) =>",
     goalsStart,
   );
   assert.ok(goalsStart >= 0, "Goals rows are present");
@@ -248,9 +248,9 @@ test("each Goal row opens its own edit dialog directly", () => {
 test("each Goal row exposes lifecycle-aware retirement and deletion with a confirmation target", () => {
   const clientPath = fileURLToPath(new URL("../client/araya-home.tsx", import.meta.url));
   const source = readFileSync(clientPath, "utf8");
-  const goalsStart = source.indexOf("overview.goals.map((goal) => {");
+  const goalsStart = source.indexOf("overview.goals.map((goal) =>");
   const proposalsStart = source.indexOf(
-    "overview.pendingProposals.map((proposal) => {",
+    "overview.pendingProposals.map((proposal) =>",
     goalsStart,
   );
   const goalsRows = source.slice(goalsStart, proposalsStart);

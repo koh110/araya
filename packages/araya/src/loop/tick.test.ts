@@ -179,9 +179,7 @@ async function makeLoopRunnerFixture(
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-tick-test-')))
   const dataDir = path.join(root, 'data')
   let currentMs = new Date(input.nowIso ?? '2026-11-19T09:00:00.000Z').getTime()
-  const nowMs = () => {
-    return currentMs
-  }
+  const nowMs = () => {return currentMs}
 
   const settings: LoopSettings = { ...defaultState().settings, ...input.settings }
   await writeLoopState(dataDir, {
@@ -321,9 +319,7 @@ async function makeLoopRunnerFixture(
     setNow: (iso: string) => {
       currentMs = new Date(iso).getTime()
     },
-    readState: async () => {
-      return await readLoopState(dataDir)
-    },
+    readState: async () => {return await readLoopState(dataDir)},
   }
 }
 
@@ -345,7 +341,10 @@ test('loop tick: 無効なら model も gh も呼ばない', async () => {
 })
 
 test('loop tick: active goal が無ければ model を呼ばない', async () => {
-  const fixture = await makeLoopRunnerFixture({ settings: { enabled: true }, goals: [goalFixture()] })
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true },
+    goals: [goalFixture()],
+  })
 
   try {
     // goal を retired にしてから tick する
@@ -432,7 +431,7 @@ test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
     assert.match(fixture.notices[0]?.text ?? '', /loop 提案の提示 \[investigate\]/u)
     assert.match(fixture.notices[0]?.text ?? '', /mode: dry_run/u)
     assert.match(
-      fixture.logs.map((entry) => JSON.stringify(entry)).join('\n'),
+      fixture.logs.map((entry) => {return JSON.stringify(entry)}).join('\n'),
       /"type":"loop_run"/u,
     )
   } finally {
@@ -444,9 +443,7 @@ test('loop tick: noop は state に記録だけして通知しない（notifyDec
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 11 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 11 }},
   })
 
   try {
@@ -467,12 +464,10 @@ test('loop tick: request_human は dry_run でも即時通知し、open proposal
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
-    decide: async () => {
-      return {
-        text: proposalDecisionText('request_human', '要人の判断: 優先順位を決めてください'),
-        conversationId: 12,
-      }
-    },
+    decide: async () => {return {
+      text: proposalDecisionText('request_human', '要人の判断: 優先順位を決めてください'),
+      conversationId: 12,
+    }},
   })
 
   try {
@@ -656,9 +651,7 @@ test('loop tick: 判断 text が決まり形式でなければ invalid として
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
-    decide: async () => {
-      return { text: 'たぶん noop だと思う', conversationId: 13 }
-    },
+    decide: async () => {return { text: 'たぶん noop だと思う', conversationId: 13 }},
   })
 
   try {
@@ -818,12 +811,10 @@ test('loop tick: 観測が変われば model を呼び、open proposal は同じ
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
-    decide: async () => {
-      return {
-        text: proposalDecisionText('request_human', '優先順位を決めてください'),
-        conversationId: 14,
-      }
-    },
+    decide: async () => {return {
+      text: proposalDecisionText('request_human', '優先順位を決めてください'),
+      conversationId: 14,
+    }},
     command: (args) => {
       if (args.includes('issue')) {
         return ghResult([
@@ -952,12 +943,7 @@ test('loop tick: 自動 paused になった goal は resume 後の occurrence �
 
     const state = await fixture.readState()
     assert.equal(state.goals[0]?.status, 'active')
-    assert.equal(
-      fixture.notices.filter((notice) => {
-        return /自動 paused/u.test(notice.text)
-      }).length,
-      1,
-    )
+    assert.equal(fixture.notices.filter((notice) => {return /自動 paused/u.test(notice.text)}).length, 1)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -968,9 +954,7 @@ test('loop tick: open proposal の再提醒は backoff で届き、上限を超�
     settings: { enabled: true, tickMinutes: 5, maxProposalReminders: 2 },
     goals: [goalFixture()],
     proposals: [proposalFixture()],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 15 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 15 }},
   })
 
   try {
@@ -1074,9 +1058,7 @@ test('loop tick: 再提醒は stale を区別し、解決済み質問を除外�
     settings: { enabled: true, tickMinutes: 5, maxProposalReminders: 2, digestHourUtc: null },
     goals: [goalFixture()],
     proposals: [proposalFixture({ context })],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }},
     proposalCommand: (args) => {
       const number = args[2] ?? ''
       const resolved = number === '199'
@@ -1097,8 +1079,8 @@ test('loop tick: 再提醒は stale を区別し、解決済み質問を除外�
     assert.equal(outcome.kind, 'ran')
     assert.equal(outcome.remindersSent, 1)
     assert.equal(fixture.notices.length, 2)
-    const staleNotice = fixture.notices.find((notice) => notice.text.includes('Q1'))?.text ?? ''
-    const activeNotice = fixture.notices.find((notice) => notice.text.includes('Q2'))?.text ?? ''
+    const staleNotice = fixture.notices.find((notice) => {return notice.text.includes('Q1')})?.text ?? ''
+    const activeNotice = fixture.notices.find((notice) => {return notice.text.includes('Q2')})?.text ?? ''
     assert.match(staleNotice, /質問 Q1 \[stale\]/u)
     assert.match(staleNotice, /この質問は stale で、判断対象ではありません/u)
     assert.match(staleNotice, /選択肢（この質問は stale のため無効）/u)
@@ -1106,17 +1088,17 @@ test('loop tick: 再提醒は stale を区別し、解決済み質問を除外�
     assert.match(activeNotice, /https:\/\/github\.com\/koh110\/araya\/pull\/203/u)
     assert.match(activeNotice, /この判断が欲しい: PR #203 の review を依頼してよいか/u)
     assert.equal(
-      fixture.notices.some((notice) => notice.text.includes('#199')),
+      fixture.notices.some((notice) => {return notice.text.includes('#199')}),
       false,
     )
 
     const state = await fixture.readState()
     assert.equal(state.proposals[0]?.status, 'open')
     assert.deepEqual(
-      state.proposals[0]?.context.questions.map((question) => question.status),
+      state.proposals[0]?.context.questions.map((question) => {return question.status}),
       ['stale', 'active', 'resolved'],
     )
-    assert.ok(fixture.notices.every((notice) => notice.text.length <= LOOP_NOTICE_MAX_CHARS))
+    assert.ok(fixture.notices.every((notice) => {return notice.text.length <= LOOP_NOTICE_MAX_CHARS}))
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1134,13 +1116,13 @@ test('loop tick: 長い判断文脈を分割して通知上限を守る', async 
   context.questions[0] = {
     ...baseQuestion,
     question: longText,
-    items: Array.from({ length: 8 }, (_entry, index) => ({
+    items: Array.from({ length: 8 }, (_entry, index) => {return {
       ...baseQuestion.items[0]!,
       label: `${index}:${'L'.repeat(116)}`,
       url: longUrl,
       observedState: longText,
       baselineKey: issueBaselineKey,
-    })),
+    }}),
     choices: [
       { id: 'a', meaning: longText },
       { id: 'b', meaning: longText },
@@ -1168,16 +1150,14 @@ test('loop tick: 長い判断文脈を分割して通知上限を守る', async 
         context,
       }),
     ],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }},
   })
 
   try {
     await fixture.loop.tickOnce()
     assert.ok(fixture.notices.length > 1)
-    assert.ok(fixture.notices.every((notice) => notice.text.length <= LOOP_NOTICE_MAX_CHARS))
-    const joinedNotices = fixture.notices.map((notice) => notice.text).join('\n')
+    assert.ok(fixture.notices.every((notice) => {return notice.text.length <= LOOP_NOTICE_MAX_CHARS}))
+    const joinedNotices = fixture.notices.map((notice) => {return notice.text}).join('\n')
     assert.match(joinedNotices, /この判断が欲しい/u)
     assert.match(joinedNotices, /推奨/u)
     assert.match(joinedNotices, /https:\/\/github\.com\/koh110\/araya\/issues\/187/u)
@@ -1192,9 +1172,7 @@ test('loop tick: 再提醒に応答コマンドと期限残量を載せる', asy
     settings: { enabled: true, tickMinutes: 5, maxProposalReminders: 2, digestHourUtc: null },
     goals: [goalFixture()],
     proposals: [proposal],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }},
   })
 
   try {
@@ -1204,7 +1182,10 @@ test('loop tick: 再提醒に応答コマンドと期限残量を載せる', asy
     assert.equal(fixture.notices.length, 1)
     const text = fixture.notices[0]?.text ?? ''
     // 通知だけだと人間が responder 無法。key 付きの resolve command（Discord + CLI）を載せる
-    assert.ok(text.includes(`/loop proposal resolve key:${proposal.key}`), 'Discord resolve command')
+    assert.ok(
+      text.includes(`/loop proposal resolve key:${proposal.key}`),
+      'Discord resolve command',
+    )
     assert.ok(
       text.includes(`araya loop proposal resolve --key ${proposal.key}`),
       'CLI resolve command',
@@ -1221,9 +1202,7 @@ test('loop tick: proposal の期限切れは status を変えず、digest 以外
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: null },
     goals: [goalFixture()],
     proposals: [proposalFixture({ expiresAt: '2026-11-19T08:59:00.000Z' })],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 16 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 16 }},
   })
 
   try {
@@ -1243,9 +1222,7 @@ test('loop tick: digest は UTC 1 日 1 件で、noop の内訳を返す', async
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9 },
     goals: [goalFixture()],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 17 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 17 }},
   })
 
   try {
@@ -1284,9 +1261,7 @@ test('loop tick: digest は open proposal を key 付きで返し、人間が応
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals: [proposal],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 19 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 19 }},
   })
 
   try {
@@ -1315,9 +1290,7 @@ test('loop tick: digest は open proposal の応答コマンドを載せる', as
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals: [proposal],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }},
   })
 
   try {
@@ -1337,8 +1310,8 @@ test('loop tick: digest は open proposal の応答コマンドを載せる', as
 })
 
 test('loop tick: digest の open proposal 行は上限 3 件で、超過分は araya loop proposal list 案内に寄せる', async () => {
-  const proposals = ['goal-1', 'goal-2', 'goal-3', 'goal-4'].map((key) => {
-    return proposalFixture({
+  const proposals = ['goal-1', 'goal-2', 'goal-3', 'goal-4'].map((key) =>
+    {return proposalFixture({
       key: proposalKeyOf({ goalKeys: [key], decision: 'request_human' }),
       goalKeys: [key],
       reason: `${key} の優先順位を決めてください`,
@@ -1346,15 +1319,13 @@ test('loop tick: digest の open proposal 行は上限 3 件で、超過分は a
       reminders: 1,
       lastReminderAt: '2026-11-19T08:50:00.000Z',
       expiresAt: '2026-11-19T12:00:00.000Z',
-    })
-  })
+    })},
+  )
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals,
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 20 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 20 }},
   })
 
   try {
@@ -1367,9 +1338,7 @@ test('loop tick: digest の open proposal 行は上限 3 件で、超過分は a
     const text = fixture.notices[0]?.text ?? ''
     assert.match(text, /open proposals: 4/u)
 
-    const keyLines = text.split('\n').filter((line) => {
-      return line.startsWith('  - [request_human] ')
-    })
+    const keyLines = text.split('\n').filter((line) => {return line.startsWith('  - [request_human] ')})
     // key を出せるのは 3 件まで（人間が proposal resolve --key で応答できる行）
     assert.equal(keyLines.length, 3)
     assert.match(text, /（他 1 件は araya loop proposal list）/u)
@@ -1391,9 +1360,7 @@ test('loop tick: digest の proposal 行は reason を全文で含む（120 文�
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
     proposals: [proposal],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 33 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 33 }},
   })
 
   try {
@@ -1418,12 +1385,10 @@ test('loop tick: resetConversationAfterRuns で loop 判断会話を新しくす
     },
     goals: [goalFixture()],
     loop: { conversationId: 7, conversationRuns: 1 },
-    decide: async (request) => {
-      return {
-        text: 'DECISION: wait\nREASON: 次の observation まで待つ（2026-11-19T10:00:00.000Z）',
-        conversationId: request.conversationId ?? 21,
-      }
-    },
+    decide: async (request) => {return {
+      text: 'DECISION: wait\nREASON: 次の observation まで待つ（2026-11-19T10:00:00.000Z）',
+      conversationId: request.conversationId ?? 21,
+    }},
   })
 
   try {
@@ -1456,9 +1421,10 @@ test('loop tick: 複数 goal ではどれか 1 つでも変われば model を�
       goalFixture('goal-a', { scope: ['github:koh110/araya'] }),
       goalFixture('goal-b', { scope: ['github:koh110/other'] }),
     ],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化する goal がある', conversationId: 18 }
-    },
+    decide: async () => {return {
+      text: 'DECISION: noop\nREASON: 変化する goal がある',
+      conversationId: 18,
+    }},
     command: (args) => {
       if (args.includes('issue')) {
         return ghResult([
@@ -1486,9 +1452,9 @@ test('loop tick: 複数 goal ではどれか 1 つでも変われば model を�
     const state = await fixture.readState()
     await writeLoopState(fixture.dataDir, {
       ...state,
-      goals: state.goals.map((goal) => {
-        return goal.key === 'goal-b' ? { ...goal, updatedAt: '2026-11-19T09:05:30.000Z' } : goal
-      }),
+      goals: state.goals.map((goal) =>
+        {return goal.key === 'goal-b' ? { ...goal, updatedAt: '2026-11-19T09:05:30.000Z' } : goal},
+      ),
     })
     fixture.setNow('2026-11-19T09:10:00.000Z')
     const third = await fixture.loop.tickOnce()
@@ -1555,12 +1521,10 @@ test('loop tick: mode=active + autoDispatch は investigate 判断も inject req
       notifyDecisions: ['investigate'],
     },
     goals: [goalFixture()],
-    decide: async () => {
-      return {
-        text: proposalDecisionText('investigate', 'open issue の再現条件が観測から確定しない'),
-        conversationId: 7,
-      }
-    },
+    decide: async () => {return {
+      text: proposalDecisionText('investigate', 'open issue の再現条件が観測から確定しない'),
+      conversationId: 7,
+    }},
   })
 
   try {
@@ -1572,9 +1536,9 @@ test('loop tick: mode=active + autoDispatch は investigate 判断も inject req
     assert.equal(state.injectRequests[0]?.status, 'pending')
     assert.equal(state.injectRequests[0]?.authorizedBy, 'mode_active')
     assert.ok(
-      auto.notices.some((notice) => {
-        return notice.text.includes('investigate も次の poll でメイン会話へ inject')
-      }),
+      auto.notices.some((notice) =>
+        {return notice.text.includes('investigate も次の poll でメイン会話へ inject')},
+      ),
     )
   } finally {
     await fs.rm(auto.root, { recursive: true, force: true })
@@ -1585,12 +1549,10 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
   const auto = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active', autoDispatch: true, notifyDecisions: ['dispatch'] },
     goals: [goalFixture()],
-    decide: async () => {
-      return {
-        text: proposalDecisionText('dispatch', 'open PR 1 件を main 会話で進めるべき'),
-        conversationId: 7,
-      }
-    },
+    decide: async () => {return {
+      text: proposalDecisionText('dispatch', 'open PR 1 件を main 会話で進めるべき'),
+      conversationId: 7,
+    }},
   })
 
   try {
@@ -1601,13 +1563,15 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     assert.equal(state.injectRequests[0]?.status, 'pending')
     assert.equal(state.injectRequests[0]?.authorizedBy, 'mode_active')
     assert.equal(state.injectRequests[0]?.proposalKey, DISPATCH_PROPOSAL_KEY)
-    assert.equal((outcome as { injectKey?: string | null }).injectKey, state.injectRequests[0]?.key)
+    assert.ok('injectKey' in outcome)
+    assert.equal(outcome.injectKey, state.injectRequests[0]?.key)
     // tick 自体は main 会話に submit しない（inject は次の poll の injectOnce が流す）
     assert.equal(auto.injectInputs.length, 0)
     assert.ok(
-      auto.notices.some((notice) => {
-        return notice.text.includes('autoDispatch') && notice.text.includes('メイン会話へ inject')
-      }),
+      auto.notices.some(
+        (notice) =>
+          {return notice.text.includes('autoDispatch') && notice.text.includes('メイン会話へ inject')},
+      ),
     )
   } finally {
     await fs.rm(auto.root, { recursive: true, force: true })
@@ -1617,9 +1581,10 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
   const manual = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active', notifyDecisions: ['dispatch'] },
     goals: [goalFixture()],
-    decide: async () => {
-      return { text: proposalDecisionText('dispatch', 'open PR 1 件'), conversationId: 7 }
-    },
+    decide: async () => {return {
+      text: proposalDecisionText('dispatch', 'open PR 1 件'),
+      conversationId: 7,
+    }},
   })
 
   try {
@@ -1628,12 +1593,9 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     const state = await manual.readState()
     assert.deepEqual(state.injectRequests, [])
     assert.equal(state.proposals[0]?.status, 'open')
-    assert.equal((outcome as { injectKey?: string | null }).injectKey, null)
-    assert.ok(
-      manual.notices.some((notice) => {
-        return notice.text.includes('araya loop dispatch --key')
-      }),
-    )
+    assert.ok('injectKey' in outcome)
+    assert.equal(outcome.injectKey, null)
+    assert.ok(manual.notices.some((notice) => {return notice.text.includes('araya loop dispatch --key')}))
   } finally {
     await fs.rm(manual.root, { recursive: true, force: true })
   }
@@ -1642,9 +1604,10 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
   const dry = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'dry_run', autoDispatch: true },
     goals: [goalFixture()],
-    decide: async () => {
-      return { text: proposalDecisionText('dispatch', 'open PR 1 件'), conversationId: 7 }
-    },
+    decide: async () => {return {
+      text: proposalDecisionText('dispatch', 'open PR 1 件'),
+      conversationId: 7,
+    }},
   })
 
   try {
@@ -1691,9 +1654,7 @@ test('loop tick: injectOnce は pending を 1 件 main 会話へ渡す（goal・
     assert.equal(state.injectRequests[0]?.injectedAt, '2026-11-19T09:00:00.000Z')
     // delivery が届いた proposal は resolved に寄せる（open に残さない）
     assert.deepEqual(
-      state.proposals.map((proposal) => {
-        return proposal.status
-      }),
+      state.proposals.map((proposal) => {return proposal.status}),
       ['resolved'],
     )
     // inject だけで model は呼ばない
@@ -1767,12 +1728,11 @@ test('loop tick: dispatchInject が無い process は attempts を数えて fail
     // 同じ request を 3 回目は選ばれない
     assert.equal((await fixture.loop.injectOnce()).kind, 'nothing')
     assert.ok(
-      fixture.notices.some((notice) => {
-        return (
-          notice.text.includes('inject に失敗しました') ||
-          notice.text.includes('inject をできませんでした')
-        )
-      }),
+      fixture.notices.some(
+        (notice) =>
+          {return notice.text.includes('inject に失敗しました') ||
+          notice.text.includes('inject をできませんでした')},
+      ),
     )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -1827,21 +1787,15 @@ test('loop tick: inject の失敗は retry して next poll で status を戻せ
       assert.equal(retryState.injectRequests[0]?.attempts, 2)
       assert.match(retryState.injectRequests[0]?.lastError ?? '', /429/u)
       // 失敗の知らせは 1 件（digest ではなく即時 notice）
+      assert.ok(retry.notices.some((notice) => {return notice.text.includes('inject に失敗しました')}))
       assert.ok(
-        retry.notices.some((notice) => {
-          return notice.text.includes('inject に失敗しました')
-        }),
-      )
-      assert.ok(
-        retry.notices.some((notice) => {
-          return notice.text.includes('loop dispatch --key ' + DISPATCH_PROPOSAL_KEY)
-        }),
+        retry.notices.some((notice) =>
+          {return notice.text.includes('loop dispatch --key ' + DISPATCH_PROPOSAL_KEY)},
+        ),
       )
       // 同じ dedupe key の再試行なので、人間が打ち直すまで同じ案件は自動で再実行しない旨を出す
       assert.ok(
-        retry.notices.some((notice) => {
-          return notice.text.includes('同じ案件は自動で再実行しません')
-        }),
+        retry.notices.some((notice) => {return notice.text.includes('同じ案件は自動で再実行しません')}),
       )
       retryState = await retry.readState()
       assert.equal(retryState.injectRequests[0]?.status, 'failed')
@@ -1888,13 +1842,11 @@ test('loop tick: settings.conversationRead で decide に on/off と instruction
   const onFixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, conversationRead: true },
     goals: [goalFixture()],
-    decide: async () => {
-      return {
-        text: 'loop 判断:\nDECISION: wait\nREASON: main 会話で確認した',
-        conversationId: 7,
-        conversationReads: reads,
-      }
-    },
+    decide: async () => {return {
+      text: 'loop 判断:\nDECISION: wait\nREASON: main 会話で確認した',
+      conversationId: 7,
+      conversationReads: reads,
+    }},
   })
 
   try {
@@ -2023,9 +1975,9 @@ test('loop tick: 観測 snapshot を loop.observations に保持し、precheck n
 })
 
 test('loop tick: snapshot の保持は直近 OBSERVATION_SNAPSHOTS_KEPT 件（delivery 後の evidence が無制限に伸びない）', async () => {
-  const prefilled = Array.from({ length: OBSERVATION_SNAPSHOTS_KEPT }, (_entry, index) => {
-    return tickSnapshotFixture(`2026-11-19T0${index}:30:00.000Z`, { issueNumbers: [String(index)] })
-  })
+  const prefilled = Array.from({ length: OBSERVATION_SNAPSHOTS_KEPT }, (_entry, index) =>
+    {return tickSnapshotFixture(`2026-11-19T0${index}:30:00.000Z`, { issueNumbers: [String(index)] })},
+  )
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
@@ -2041,9 +1993,7 @@ test('loop tick: snapshot の保持は直近 OBSERVATION_SNAPSHOTS_KEPT 件（de
     assert.equal(state.loop.observations.at(-1)?.occurrenceKey, outcome.occurrenceKey)
     assert.equal(state.loop.observations[0]?.occurrenceKey, prefilled[1]?.occurrenceKey)
     assert.equal(
-      state.loop.observations.some((entry) => {
-        return entry.occurrenceKey === prefilled[0]?.occurrenceKey
-      }),
+      state.loop.observations.some((entry) => {return entry.occurrenceKey === prefilled[0]?.occurrenceKey}),
       false,
     )
   } finally {
@@ -2052,11 +2002,11 @@ test('loop tick: snapshot の保持は直近 OBSERVATION_SNAPSHOTS_KEPT 件（de
 })
 
 test('loop tick: delivery が参照している snapshot は window から落ちない（delivery 数 occurrence 後の評価に before 側を残す）', async () => {
-  const prefilled = Array.from({ length: 12 }, (_entry, index) => {
-    return tickSnapshotFixture(`2026-11-18T${String(index).padStart(2, '0')}:30:00.000Z`, {
+  const prefilled = Array.from({ length: 12 }, (_entry, index) =>
+    {return tickSnapshotFixture(`2026-11-18T${String(index).padStart(2, '0')}:30:00.000Z`, {
       issueNumbers: [String(index)],
-    })
-  })
+    })},
+  )
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
@@ -2077,16 +2027,12 @@ test('loop tick: delivery が参照している snapshot は window から落ち
     // window の 8 件外加えて、evidence が指す snapshot は残っている
     assert.equal(state.loop.observations.length, OBSERVATION_SNAPSHOTS_KEPT + 1)
     assert.equal(
-      state.loop.observations.some((entry) => {
-        return entry.occurrenceKey === prefilled[0]?.occurrenceKey
-      }),
+      state.loop.observations.some((entry) => {return entry.occurrenceKey === prefilled[0]?.occurrenceKey}),
       true,
     )
     // pinned していない古い side は window の外へ出る
     assert.equal(
-      state.loop.observations.some((entry) => {
-        return entry.occurrenceKey === prefilled[1]?.occurrenceKey
-      }),
+      state.loop.observations.some((entry) => {return entry.occurrenceKey === prefilled[1]?.occurrenceKey}),
       false,
     )
     assert.equal(state.loop.observations.at(-1)?.occurrenceKey, outcome.occurrenceKey)
@@ -2103,9 +2049,7 @@ test('loop tick: gh 観測を呼ばない occurrence（github scope が無い go
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture('local-goal', { scope: [] })],
-    decide: async () => {
-      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 7 }
-    },
+    decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 7 }},
   })
 
   try {
@@ -2120,7 +2064,7 @@ test('loop tick: gh 観測を呼ばない occurrence（github scope が無い go
 })
 
 test('loop tick: invalid GitHub target は maxTargets を消費せず有効 repo を観測する', async () => {
-  const invalidScopes = Array.from({ length: 6 }, (_entry, index) => `github:a${index}/b/c`)
+  const invalidScopes = Array.from({ length: 6 }, (_entry, index) => {return `github:a${index}/b/c`})
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture('many-scopes', { scope: [...invalidScopes, 'github:koh110/araya'] })],
@@ -2129,7 +2073,7 @@ test('loop tick: invalid GitHub target は maxTargets を消費せず有効 repo
   try {
     assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(
-      fixture.commandCalls.some((args) => args.includes('koh110/araya')),
+      fixture.commandCalls.some((args) => {return args.includes('koh110/araya')}),
       true,
     )
   } finally {
@@ -2205,11 +2149,11 @@ test('loop tick: evidence key を未取得の delivery は prompt で「未取�
 })
 
 test('loop tick: decision 中に delivery が増えても before snapshot を保持し、run と snapshot を同時保存する', async () => {
-  const prefilled = Array.from({ length: OBSERVATION_SNAPSHOTS_KEPT }, (_entry, index) => {
-    return tickSnapshotFixture(`2026-11-19T08:0${index}:00.000Z`, {
+  const prefilled = Array.from({ length: OBSERVATION_SNAPSHOTS_KEPT }, (_entry, index) =>
+    {return tickSnapshotFixture(`2026-11-19T08:0${index}:00.000Z`, {
       issueNumbers: [String(index + 1)],
-    })
-  })
+    })},
+  )
   const proposal = proposalFixture()
   const requestKey = 'loop-inject:evidence-race:1'
   const request: LoopInjectRequest = {
@@ -2268,15 +2212,11 @@ test('loop tick: decision 中に delivery が増えても before snapshot を保
     }
 
     const state = await fixture.readState()
+    assert.ok(state.runs.some((run) => {return run.occurrenceKey === outcome.occurrenceKey}))
     assert.ok(
-      state.runs.some((run) => {
-        return run.occurrenceKey === outcome.occurrenceKey
-      }),
-    )
-    assert.ok(
-      state.loop.observations.some((snapshot) => {
-        return snapshot.occurrenceKey === delivery.request.deliveredEvidenceKey
-      }),
+      state.loop.observations.some(
+        (snapshot) => {return snapshot.occurrenceKey === delivery.request.deliveredEvidenceKey},
+      ),
     )
     const evidence = goalEvidenceOf(state, Date.parse('2026-11-19T09:30:00.000Z'))
     assert.equal(
@@ -2314,11 +2254,11 @@ test('loop tick: model 判断が失敗した occurrence でも観測 snapshot �
 })
 
 test('loop tick: 判断に失敗した occurrence でも delivery が参照している snapshot は window から落ちない', async () => {
-  const prefilled = Array.from({ length: 12 }, (_entry, index) => {
-    return tickSnapshotFixture(`2026-11-18T${String(index).padStart(2, '0')}:30:00.000Z`, {
+  const prefilled = Array.from({ length: 12 }, (_entry, index) =>
+    {return tickSnapshotFixture(`2026-11-18T${String(index).padStart(2, '0')}:30:00.000Z`, {
       issueNumbers: [String(index)],
-    })
-  })
+    })},
+  )
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
@@ -2343,9 +2283,7 @@ test('loop tick: 判断に失敗した occurrence でも delivery が参照し�
     // window 8 件外加えて、delivery が参照している snapshot は残っている
     assert.equal(state.loop.observations.length, OBSERVATION_SNAPSHOTS_KEPT + 1)
     assert.equal(
-      state.loop.observations.some((entry) => {
-        return entry.occurrenceKey === prefilled[0]?.occurrenceKey
-      }),
+      state.loop.observations.some((entry) => {return entry.occurrenceKey === prefilled[0]?.occurrenceKey}),
       true,
     )
     assert.equal(state.loop.observations.at(-1)?.occurrenceKey, outcome.occurrenceKey)
@@ -2573,10 +2511,7 @@ test('loop tick: nextWakeDelayMs は tick occurrence 期限までを返し、期
   state.loop.lastOccurrenceAt = '2026-11-19T08:00:00.000Z'
 
   // tickMinutes=60 → 次 occurrence は 09:00。now=08:50 なら 10 分
-  assert.equal(
-    nextWakeDelayMs(state, new Date('2026-11-19T08:50:00.000Z').getTime()),
-    10 * 60_000,
-  )
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T08:50:00.000Z').getTime()), 10 * 60_000)
   // now=09:05 は期限超過 → 0（catch-up 発火を妨げない）
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
 })
@@ -2615,10 +2550,7 @@ test('loop tick: nextWakeDelayMs は同一 goal の巡査 pending があると�
     },
   ]
 
-  assert.equal(
-    nextWakeDelayMs(state, new Date('2026-11-19T09:30:00.000Z').getTime()),
-    30 * 60_000,
-  )
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:30:00.000Z').getTime()), 30 * 60_000)
 })
 
 test('loop tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を次の期限にする', () => {
@@ -2640,10 +2572,7 @@ test('loop tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を�
     },
   ]
 
-  assert.equal(
-    nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime()),
-    20 * 60_000,
-  )
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime()), 20 * 60_000)
 })
 
 test('loop tick: nextWakeDelayMs は review 期限切れの active goal があると 0（pause を即処理）', () => {
@@ -2755,7 +2684,10 @@ test('loop tick: github:<owner>/* wildcard は gh repo list で展開され、�
       '--json',
       'name,isPrivate,archivedAt',
     ])
-    assert.equal(fixture.commandCalls.some((call) => call.includes('retired')), false)
+    assert.equal(
+      fixture.commandCalls.some((call) => {return call.includes('retired')}),
+      false,
+    )
 
     const state = await fixture.readState()
     assert.equal(state.runs.length, 1)

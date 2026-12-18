@@ -11,7 +11,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { collectSecretValues, countRedactionMarkers, createRedactor } from '../infrastructure/redaction.ts'
+import {
+  collectSecretValues,
+  countRedactionMarkers,
+  createRedactor,
+} from '../infrastructure/redaction.ts'
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
@@ -25,6 +29,7 @@ import {
   deliverWithPersistenceFallback,
   isNotificationDeliveryIncomplete,
   NotificationPersistenceError,
+  notificationDeliveryFailureResult,
   truncateNotificationBody,
   truncateNotificationTitle,
   type NotificationDeliveryResult,
@@ -95,7 +100,10 @@ function fallbackEventBytes(event: NotificationEvent) {
     Buffer.byteLength(event.id, 'utf8') +
     Buffer.byteLength(event.title ?? '', 'utf8') +
     Buffer.byteLength(event.body, 'utf8') +
-    (event.sourceItemIds ?? []).reduce((total, itemId) => total + Buffer.byteLength(itemId, 'utf8'), 0)
+    (event.sourceItemIds ?? []).reduce(
+      (total, itemId) => {return total + Buffer.byteLength(itemId, 'utf8')},
+      0,
+    )
   )
 }
 // #36: shutdown は budget 付きで進める。unit の TimeoutStopSec=30 に収まる合計にする（越えた分は SIGKILL になり、
@@ -238,12 +246,8 @@ async function verifyDiscordUnit(
   const lines = cgroup.trim().split(/\r?\n/u)
   const unitPathValue =
     lines
-      .map((line) => {
-        return line.split(':').at(-1) ?? ''
-      })
-      .filter((value) => {
-        return value !== ''
-      })
+      .map((line) => {return line.split(':').at(-1) ?? ''})
+      .filter((value) => {return value !== ''})
       .at(-1) ?? ''
   const unitName = path.posix.basename(unitPathValue)
 
@@ -264,11 +268,11 @@ const waitWithBudget = withBudget
 function withinTransportTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
-  timeoutError: () => Error = () => new Error('notification_transport_timeout'),
+  timeoutError: () => Error = () => {return new Error('notification_transport_timeout')},
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<T>((_resolve, reject) => {
-    timer = setTimeout(() => reject(timeoutError()), timeoutMs)
+    timer = setTimeout(() => {return reject(timeoutError())}, timeoutMs)
   })
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer)
@@ -370,7 +374,7 @@ export function createDiscordPlugin(
       queued: [...fallback.queued],
       unitPlanHashes: Object.fromEntries(fallback.unitPlanHashes),
       completedUnitIndexes: Object.fromEntries(
-        [...fallback.completedUnitIndexes].map(([sinkId, indexes]) => [sinkId, [...indexes]]),
+        [...fallback.completedUnitIndexes].map(([sinkId, indexes]) => {return [sinkId, [...indexes]]}),
       ),
       attempts: fallback.attempts,
       retryAtMs: fallback.retryAtMs,
@@ -387,11 +391,11 @@ export function createDiscordPlugin(
 
     const loadTask = (async () => {
       try {
-        const records = await withinTransportTimeout(
-          journal.load(),
-          NOTIFICATION_SINK_TIMEOUT_MS,
+        const records = await withinTransportTimeout(journal.load(), NOTIFICATION_SINK_TIMEOUT_MS)
+        const restoredBytes = records.reduce(
+          (total, record) => {return total + fallbackEventBytes(record.event)},
+          0,
         )
-        const restoredBytes = records.reduce((total, record) => total + fallbackEventBytes(record.event), 0)
         if (
           records.length > MAX_PENDING_FALLBACK_NOTIFICATION_COUNT ||
           restoredBytes > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES
@@ -410,10 +414,10 @@ export function createDiscordPlugin(
             queued: new Set(record.queued),
             unitPlanHashes: new Map(Object.entries(record.unitPlanHashes)),
             completedUnitIndexes: new Map(
-              Object.entries(record.completedUnitIndexes).map(([sinkId, indexes]) => [
+              Object.entries(record.completedUnitIndexes).map(([sinkId, indexes]) => {return [
                 sinkId,
                 new Set(indexes),
-              ]),
+              ]}),
             ),
             attempts: record.attempts ?? 0,
             retryAtMs: record.retryAtMs ?? 0,
@@ -504,7 +508,7 @@ export function createDiscordPlugin(
 
   function discordNotificationPlan(event: NotificationEvent) {
     const content = [event.title, event.body]
-      .filter((part) => part !== null && part !== '')
+      .filter((part) => {return part !== null && part !== ''})
       .join('\n')
     const chunks = splitDiscordChatReply(redactor.redact(content))
     return { chunks, planHash: createHash('sha256').update(JSON.stringify(chunks)).digest('hex') }
@@ -551,7 +555,8 @@ export function createDiscordPlugin(
       options.notificationRetryBackoffMs > 0
         ? options.notificationRetryBackoffMs
         : 15_000
-    fallback.retryAtMs = nowMs() + Math.min(60 * 60 * 1000, baseMs * 2 ** Math.min(fallback.attempts - 1, 8))
+    fallback.retryAtMs =
+      nowMs() + Math.min(60 * 60 * 1000, baseMs * 2 ** Math.min(fallback.attempts - 1, 8))
   }
 
   // retry 時の再 redaction や下限との照合で本文がより強く伏せられたら、journal の event も同じ内容に揃える。
@@ -565,7 +570,8 @@ export function createDiscordPlugin(
     const adopted = { ...fallback.event, title: event.title, body: event.body }
     const bytes = fallbackEventBytes(adopted)
     const updatedTotal = pendingFallbackNotificationBytes - fallback.bytes + bytes
-    if (updatedTotal > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES) throw new NotificationPersistenceError()
+    if (updatedTotal > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES)
+      throw new NotificationPersistenceError()
     const previous = { event: fallback.event, bytes: fallback.bytes }
     fallback.event = adopted
     fallback.bytes = bytes
@@ -585,7 +591,9 @@ export function createDiscordPlugin(
       throw new NotificationPersistenceError()
     }
     // 登録されている sink のうち、受付時に義務を負った sink だけが対象
-    const allowed = new Set(dispatcher.sinkIds.filter((sinkId) => fallback.requiredSinks.has(sinkId)))
+    const allowed = new Set(
+      dispatcher.sinkIds.filter((sinkId) => {return fallback.requiredSinks.has(sinkId)}),
+    )
     let changed = false
     const previousPlanHash = fallback.unitPlanHashes.get('discord')
     if (allowed.has('discord') && previousPlanHash !== undefined) {
@@ -602,18 +610,18 @@ export function createDiscordPlugin(
     try {
       await Promise.all([
         ...[...fallback.delivered]
-          .filter((sinkId) => allowed.has(sinkId))
-          .map((sinkId) => store.markDelivered(eventId, sinkId, 'delivered')),
+          .filter((sinkId) => {return allowed.has(sinkId)})
+          .map((sinkId) => {return store.markDelivered(eventId, sinkId, 'delivered')}),
         ...[...fallback.queued]
-          .filter((sinkId) => allowed.has(sinkId))
-          .map((sinkId) => store.markDelivered(eventId, sinkId, 'queued')),
+          .filter((sinkId) => {return allowed.has(sinkId)})
+          .map((sinkId) => {return store.markDelivered(eventId, sinkId, 'queued')}),
       ])
       for (const [sinkId, planHash] of fallback.unitPlanHashes) {
         if (!allowed.has(sinkId)) continue
         if (fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)) continue
         await store.prepareUnitPlan(eventId, sinkId, planHash)
         const unitIndexes = [...(fallback.completedUnitIndexes.get(sinkId) ?? [])].sort(
-          (left, right) => left - right,
+          (left, right) => {return left - right},
         )
         for (const unitIndex of unitIndexes) {
           await store.markUnitDelivered(eventId, sinkId, unitIndex)
@@ -726,7 +734,8 @@ export function createDiscordPlugin(
   function strongestRedactedField<T extends string | null>(retained: readonly T[], incoming: T): T {
     let best: T | undefined
     for (const value of retained) {
-      if (best === undefined || countRedactionMarkers(value) > countRedactionMarkers(best)) best = value
+      if (best === undefined || countRedactionMarkers(value) > countRedactionMarkers(best))
+        best = value
     }
     if (best === undefined) return incoming
     return countRedactionMarkers(incoming) > countRedactionMarkers(best) ? incoming : best
@@ -739,19 +748,19 @@ export function createDiscordPlugin(
     incoming: NotificationEvent,
     retained: readonly (Pick<NotificationEvent, 'title' | 'body'> | undefined)[],
   ): NotificationEvent {
-    const current = retained.flatMap((candidate) => {
-      return candidate === undefined
+    const current = retained.flatMap((candidate) =>
+      {return candidate === undefined
         ? []
-        : [redactStoredEvent({ ...incoming, title: candidate.title, body: candidate.body })]
-    })
+        : [redactStoredEvent({ ...incoming, title: candidate.title, body: candidate.body })]},
+    )
     return redactStoredEvent({
       ...incoming,
       title: strongestRedactedField(
-        current.map((candidate) => candidate.title),
+        current.map((candidate) => {return candidate.title}),
         incoming.title,
       ),
       body: strongestRedactedField(
-        current.map((candidate) => candidate.body),
+        current.map((candidate) => {return candidate.body}),
         incoming.body,
       ),
     })
@@ -785,13 +794,16 @@ export function createDiscordPlugin(
     // 退避が必要になった時点で、読めていない journal を空の集合で上書きせず失敗させる
     const journalReady = await ensureFallbackJournalLoaded()
     const redactedEvent = redactStoredEvent(event)
-    const existingFallback = journalReady ? pendingFallbackNotifications.get(redactedEvent.id) : undefined
+    const existingFallback = journalReady
+      ? pendingFallbackNotifications.get(redactedEvent.id)
+      : undefined
     const cachedReport = retain ? cachedReportNotifications.get(redactedEvent.id) : undefined
     if (
       existingFallback !== undefined &&
       (existingFallback.event.kind !== redactedEvent.kind ||
-        (!retain || !existingFallback.retainForRetry) &&
-          (existingFallback.event.title !== redactedEvent.title || existingFallback.event.body !== redactedEvent.body))
+        ((!retain || !existingFallback.retainForRetry) &&
+          (existingFallback.event.title !== redactedEvent.title ||
+            existingFallback.event.body !== redactedEvent.body)))
     ) {
       throw new Error('notification_id_conflict')
     }
@@ -804,11 +816,17 @@ export function createDiscordPlugin(
     const floorStore = reportFloorStore
     if (retain && floorStore === undefined) throw new NotificationPersistenceError()
     const floor =
-      retain && floorStore !== undefined ? await withReportFloor(floorStore.get(redactedEvent.id)) : undefined
+      retain && floorStore !== undefined
+        ? await withReportFloor(floorStore.get(redactedEvent.id))
+        : undefined
     if (floor !== undefined && floor.kind !== redactedEvent.kind) {
       throw new Error('notification_id_conflict')
     }
-    const floorEvent = strongestEvent(redactedEvent, [floor, existingFallback?.event, cachedReport?.event])
+    const floorEvent = strongestEvent(redactedEvent, [
+      floor,
+      existingFallback?.event,
+      cachedReport?.event,
+    ])
     // pin の照合は best-effort。history を読めない間も、下限（floor）が公開内容を弱めない。
     // timeout は照合を skip するだけで、他の error は従来どおり伝搬する
     const pinnedReport = retain
@@ -839,7 +857,9 @@ export function createDiscordPlugin(
             createdAtMs: pinnedReport.createdAtMs,
             title: pinnedReport.title,
             body: pinnedReport.body,
-            ...(pinnedReport.sourceItemIds === undefined ? {} : { sourceItemIds: pinnedReport.sourceItemIds }),
+            ...(pinnedReport.sourceItemIds === undefined
+              ? {}
+              : { sourceItemIds: pinnedReport.sourceItemIds }),
           }
         : { ...floorEvent, createdAtMs }
     if (retain && floorStore !== undefined) {
@@ -884,9 +904,9 @@ export function createDiscordPlugin(
       },
       appendTimeoutMs: NOTIFICATION_SINK_TIMEOUT_MS,
       isPersistenceFailure: (error) =>
-        error instanceof NotificationPersistenceError ||
+        {return error instanceof NotificationPersistenceError ||
         error instanceof SyntaxError ||
-        (error instanceof Error && error.message === 'notification_store_invalid'),
+        (error instanceof Error && error.message === 'notification_store_invalid')},
       deliver: async (eventToDeliver, track) => {
         const fallback = pendingFallbackNotifications.get(eventToDeliver.id)
         if (fallback === undefined) {
@@ -895,10 +915,10 @@ export function createDiscordPlugin(
             rememberReportDelivery(eventToDeliver.id, result)
             return result
           } catch (error) {
-            const partial = error as Partial<NotificationDeliveryResult>
+            const partial = notificationDeliveryFailureResult(error)
             rememberReportDelivery(eventToDeliver.id, {
-              delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
-              queued: Array.isArray(partial.queued) ? partial.queued : [],
+              delivered: partial.delivered,
+              queued: partial.queued,
             })
             throw error
           }
@@ -971,20 +991,12 @@ export function createDiscordPlugin(
           return result
         } catch (error) {
           if (track) {
-            const partial = error as Partial<NotificationDeliveryResult>
+            const partial = notificationDeliveryFailureResult(error)
             rememberReportDelivery(eventToDeliver.id, {
-              delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
-              queued: Array.isArray(partial.queued) ? partial.queued : [],
+              delivered: partial.delivered,
+              queued: partial.queued,
             })
-            await markFallbackDeliveries(
-              eventToDeliver.id,
-              {
-                delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
-                queued: Array.isArray(partial.queued) ? partial.queued : [],
-                failed: Array.isArray(partial.failed) ? partial.failed : [],
-              },
-              false,
-            )
+            await markFallbackDeliveries(eventToDeliver.id, partial, false)
             fallback.inProgress = fallback.inFlightSinks.size > 0
           }
           throw error
@@ -1050,15 +1062,18 @@ export function createDiscordPlugin(
         if (!(await persistFallbackJournal(safeEvent.id, safeEvent.kind))) {
           // journal 保存が拒否されたら、追加したばかりの record を巻き戻す。集合に残したままにすると
           // 以降の全件 replace ごとに混ざり、他の収容可能なイベントの保存まで恒久的に失敗させる
-          if (addedFallback !== undefined && pendingFallbackNotifications.get(safeEvent.id) === addedFallback) {
+          if (
+            addedFallback !== undefined &&
+            pendingFallbackNotifications.get(safeEvent.id) === addedFallback
+          ) {
             pendingFallbackNotifications.delete(safeEvent.id)
             pendingFallbackNotificationBytes -= addedFallback.bytes
           }
           throw new NotificationPersistenceError()
         }
       },
-      markFallbackDeliveries: (result) => markFallbackDeliveries(safeEvent.id, result),
-      isStopped: () => processCtx.stopSignal.aborted,
+      markFallbackDeliveries: (result) => {return markFallbackDeliveries(safeEvent.id, result)},
+      isStopped: () => {return processCtx.stopSignal.aborted},
     })
   }
 
@@ -1123,7 +1138,7 @@ export function createDiscordPlugin(
       notificationStore?.releaseForRetry(eventId),
       reportFloorStore?.release(eventId),
     ])
-    const failed = outcomes.find((outcome) => outcome.status === 'rejected')
+    const failed = outcomes.find((outcome) => {return outcome.status === 'rejected'})
     if (failed?.status === 'rejected') throw failed.reason
   }
 
@@ -1197,7 +1212,11 @@ export function createDiscordPlugin(
       if (paseoOnly) {
         config = disabledConfig
         paseoOnlyMode = true
-        logSafe({ type: 'discord_degraded', reason: 'discord_configuration_unavailable', paseoBridge: 'configured' })
+        logSafe({
+          type: 'discord_degraded',
+          reason: 'discord_configuration_unavailable',
+          paseoBridge: 'configured',
+        })
       } else if (source?.enabled === true) {
         config = source.config
       } else {
@@ -1207,14 +1226,15 @@ export function createDiscordPlugin(
 
     // .env から読んだ bot token も ledger、reply、notification の全経路で伏せる
     const secretValues = [...new Set([...collectSecretValues(ctx.env), config.botToken])].filter(
-      (value) => value !== '',
+      (value) => {return value !== ''},
     )
     redactor = createRedactor(secretValues)
     notificationStore = (options.notificationStoreFactory ?? createNotificationStore)(dataDir, {
       nowMs: ctx.nowMs,
     })
-    notificationFallbackJournal = (options.notificationFallbackJournalFactory ??
-      createNotificationFallbackJournal)(dataDir)
+    notificationFallbackJournal = (
+      options.notificationFallbackJournalFactory ?? createNotificationFallbackJournal
+    )(dataDir)
     reportFloorStore = (options.reportFloorStoreFactory ?? createReportFloorStore)(dataDir, {
       nowMs: ctx.nowMs,
     })
@@ -1261,7 +1281,11 @@ export function createDiscordPlugin(
         paseoOnly = true
         paseoOnlyMode = true
         state = newState()
-        logSafe({ type: 'discord_degraded', reason: 'discord_state_unavailable', paseoBridge: 'configured' })
+        logSafe({
+          type: 'discord_degraded',
+          reason: 'discord_state_unavailable',
+          paseoBridge: 'configured',
+        })
       }
     }
 
@@ -1284,7 +1308,9 @@ export function createDiscordPlugin(
           const fallback = pendingFallbackNotifications.get(event.id)
           await notificationStore.append(
             event,
-            fallback === undefined ? (notificationDispatcher?.sinkIds ?? []) : [...fallback.requiredSinks],
+            fallback === undefined
+              ? (notificationDispatcher?.sinkIds ?? [])
+              : [...fallback.requiredSinks],
           )
         },
       },
@@ -1306,7 +1332,7 @@ export function createDiscordPlugin(
         transport: { deliverReport, deliverProgress, releaseReport },
         // Discord接続成功、またはPaseo Bridge準備完了をtransportReadyとして伝え、coreがloopを自動起動する。
         // Discord障害時もBridgeが利用可能なら共有main sessionとloopを維持する。
-        transportReady: async () => await transportReady,
+        transportReady: async () => {return await transportReady},
         loop: {
           inject: async (input, reply) => {
             const handler = chatHandlerRef.current
@@ -1410,7 +1436,7 @@ export function createDiscordPlugin(
             if (notificationFallbackJournalDirty) await persistFallbackJournal()
             const fallbackEntries = [...pendingFallbackNotifications.entries()]
             const previousCursorIndex = fallbackEntries.findIndex(
-              ([eventId]) => eventId === fallbackRetryCursor,
+              ([eventId]) => {return eventId === fallbackRetryCursor},
             )
             const startIndex =
               fallbackEntries.length === 0 || previousCursorIndex < 0
@@ -1427,7 +1453,9 @@ export function createDiscordPlugin(
                 // 1sinkのattemptがhangしても他sinkのretryを止めない。required sinks全体が
                 // in-flightの時のみskipする
                 if (candidate.inFlightSinks.size === 0) return !candidate.inProgress
-                const idleSinks = [...candidate.requiredSinks].filter((sinkId) => !candidate.inFlightSinks.has(sinkId))
+                const idleSinks = [...candidate.requiredSinks].filter(
+                  (sinkId) => {return !candidate.inFlightSinks.has(sinkId)},
+                )
                 return !candidate.inProgress || idleSinks.length > 0
               })
               .slice(0, 25)) {
@@ -1439,10 +1467,14 @@ export function createDiscordPlugin(
               // coordination 用の generation は持たない
               try {
                 const registered = new Set(notificationDispatcher.sinkIds)
-                const isComplete = (sinkId: string) => fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)
+                const isComplete = (sinkId: string) =>
+                  {return fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)}
+
                 // 義務は受付時に決まっている。登録されている sink のうち義務を負うものだけを配送し、
                 // 登録されていない（縮退・設定削除中の）sink の義務は保持して期限まで待つ
-                const activeSinks = [...fallback.requiredSinks].filter((sinkId) => registered.has(sinkId))
+                const activeSinks = [...fallback.requiredSinks].filter((sinkId) =>
+                  {return registered.has(sinkId)},
+                )
                 if (fallback.inFlightSinks.size === 0 && activeSinks.every(isComplete)) {
                   fallback.inProgress = false
                   // 成功済み配送をhistory rowに反映してからjournalを破棄する。先に破棄すると
@@ -1457,7 +1489,8 @@ export function createDiscordPlugin(
                 // history へ書く前に、保存済みの行を現在の秘密設定と整合させる。行がすでにあり
                 // 本文の伏せ字が異なると append が ID 衝突になり、この通知が永久に回収されない
                 const redactedFallbackEvent = redactStoredEvent(fallback.event)
-                const reconciledRow = await notificationStore.reconcileStoredEvent(redactedFallbackEvent)
+                const reconciledRow =
+                  await notificationStore.reconcileStoredEvent(redactedFallbackEvent)
                 if (ctx.stopSignal.aborted) {
                   fallback.inProgress = fallback.inFlightSinks.size > 0
                   return
@@ -1465,11 +1498,19 @@ export function createDiscordPlugin(
                 const historyEvent =
                   reconciledRow === undefined
                     ? redactedFallbackEvent
-                    : { ...redactedFallbackEvent, title: reconciledRow.title, body: reconciledRow.body }
+                    : {
+                        ...redactedFallbackEvent,
+                        title: reconciledRow.title,
+                        body: reconciledRow.body,
+                      }
                 await adoptFallbackEvent(eventId, fallback, historyEvent)
-                const stored = await notificationStore.append(historyEvent, [...fallback.requiredSinks], {
-                  retainForRetry: fallback.retainForRetry,
-                })
+                const stored = await notificationStore.append(
+                  historyEvent,
+                  [...fallback.requiredSinks],
+                  {
+                    retainForRetry: fallback.retainForRetry,
+                  },
+                )
                 if (ctx.stopSignal.aborted) {
                   fallback.inProgress = fallback.inFlightSinks.size > 0
                   return
@@ -1482,15 +1523,13 @@ export function createDiscordPlugin(
                 try {
                   await markFallbackDeliveries(
                     eventId,
-                    await notificationDispatcher.deliver(stored, { sinkIds: fallback.requiredSinks }),
+                    await notificationDispatcher.deliver(stored, {
+                      sinkIds: fallback.requiredSinks,
+                    }),
                   )
                 } catch (error) {
-                  const partial = error as Partial<NotificationDeliveryResult>
-                  await markFallbackDeliveries(eventId, {
-                    delivered: Array.isArray(partial.delivered) ? partial.delivered : [],
-                    queued: Array.isArray(partial.queued) ? partial.queued : [],
-                    failed: Array.isArray(partial.failed) ? partial.failed : [],
-                  })
+                  const partial = notificationDeliveryFailureResult(error)
+                  await markFallbackDeliveries(eventId, partial)
                   throw error
                 }
                 if (![...fallback.requiredSinks].every(isComplete)) {
@@ -1574,18 +1613,18 @@ export function createDiscordPlugin(
       const bridge = (options.frontendBridgeFactory ?? createFrontendBridge)({
         dataDir,
         session: chatSession,
-        loopHistory: async () => (await readLoopState(dataDir)).runs,
+        loopHistory: async () => {return (await readLoopState(dataDir)).runs},
         loopStateJson: {
           statePath: loopStateFilePath(dataDir),
-          read: () => readLoopStateJson(dataDir),
+          read: () => {return readLoopStateJson(dataDir)},
           write: ({ json, expectedRevision }) =>
-            replaceLoopStateJson(dataDir, json, expectedRevision),
+            {return replaceLoopStateJson(dataDir, json, expectedRevision)},
         },
         decisionInbox: async ({ cursor, limit }) =>
-          await listPaseoDecisionInbox(dataDir, { nowMs: Date.now(), cursor, limit }),
-        decisionInboxArchive: async ({ itemId }) => await archiveDecisionInboxItem(dataDir, itemId),
+          {return await listPaseoDecisionInbox(dataDir, { nowMs: Date.now(), cursor, limit })},
+        decisionInboxArchive: async ({ itemId }) => {return await archiveDecisionInboxItem(dataDir, itemId)},
         decisionInboxArchiveList: async ({ cursor, limit }) =>
-          await listPaseoDecisionInboxArchive(dataDir, { nowMs: Date.now(), cursor, limit }),
+          {return await listPaseoDecisionInboxArchive(dataDir, { nowMs: Date.now(), cursor, limit })},
         notificationHistory: async (cursor, limit) => {
           if (notificationStore === undefined) {
             throw new Error('notification_store_unavailable')
@@ -1597,12 +1636,14 @@ export function createDiscordPlugin(
           // 上限を超えたまま渡すと provider が page 全体を無効とし、cursor が進まなくなる
           return {
             ...history,
-            events: history.events.map((event) => ({
+            events: history.events.map((event) => {return {
               ...event,
               title:
-                event.title === null ? null : truncateNotificationTitle(redactor.redact(event.title)),
+                event.title === null
+                  ? null
+                  : truncateNotificationTitle(redactor.redact(event.title)),
               body: truncateNotificationBody(redactor.redact(event.body)),
-            })),
+            }}),
           }
         },
         control: async (input) => {
@@ -1682,13 +1723,13 @@ export function createDiscordPlugin(
           reject(error)
         }, timeoutMs)
       })
-      const starting = Promise.resolve().then(() => bridge.start(startController.signal))
+      const starting = Promise.resolve().then(() => {return bridge.start(startController.signal)})
       let abandoned = false
       void starting.then(
         () => {
           if (abandoned) closeAbandonedBridge()
         },
-        () => undefined,
+        () => {return undefined},
       )
 
       try {
@@ -1837,9 +1878,10 @@ export function createDiscordPlugin(
       // cursor の invariant は「この id より古い message を全て処理し終えた」位置。state file 上の unfinished が
       // cursor より古い側にある = invariant が壊れた state（cursor gate の無い build が書いた・state file を
       // 手で編集した）。backfill は cursor を戻さずにこれらの id だけ history から取り直す
-      const behindCursor = sortedMessageIds(unfinishedMessageIds).filter((messageId) => {
-        return restoredCursor !== null && !isDiscordMessageIdNewer(messageId, restoredCursor)
-      })
+      const behindCursor = sortedMessageIds(unfinishedMessageIds).filter(
+        (messageId) =>
+          {return restoredCursor !== null && !isDiscordMessageIdNewer(messageId, restoredCursor)},
+      )
 
       for (const messageId of behindCursor) {
         restoredUnfinishedBehindCursor.add(messageId)
@@ -1857,9 +1899,7 @@ export function createDiscordPlugin(
 
     // id 集合は古い順に並べて state file へ書く（log・diff で読みやすい形に固定する）
     function sortedMessageIds(ids: Iterable<string>) {
-      return [...ids].sort((a, b) => {
-        return isDiscordMessageIdNewer(a, b) ? 1 : -1
-      })
+      return [...ids].sort((a, b) => {return (isDiscordMessageIdNewer(a, b) ? 1 : -1)})
     }
 
     // cursor が越えた ids を state file から落とす（集合が無制限に膨れないため）。answered は cursor が届いた
@@ -2096,19 +2136,17 @@ export function createDiscordPlugin(
 
               saveDiscordState(advanced)
             },
-            isHandled: (messageId) => {
+            isHandled: (messageId) =>
               // live gate は「受理した事実」ではない。飛ばすのは (1) この process が処理中
               // （liveProcessingMessageIds）、(2) この process が処理を終えた（liveMessageIds: turn 完走・破棄 /
               // backfill が処理を始めた）、(3) 前回の process で実応答を送った（answeredMessageIds）id だけ。
               // unfinished の id は unfinished 側を優先する（案内だけ送った id が answered に混ざった state file
               // でも取り直される）。Discord が同じ author + 同じ nonce を 1 通にまとめるのは過去数分のあいだだけ
               // なので、(3) は state.json の記録で止めている
-              return (
-                liveMessageIds.has(messageId) ||
-                liveProcessingMessageIds.has(messageId) ||
-                (answeredMessageIds.has(messageId) && !unfinishedMessageIds.has(messageId))
-              )
-            },
+
+              {return liveMessageIds.has(messageId) ||
+              liveProcessingMessageIds.has(messageId) ||
+              (answeredMessageIds.has(messageId) && !unfinishedMessageIds.has(messageId))},
             markHandled: (messageId) => {
               liveMessageIds.add(messageId)
             },
@@ -2214,7 +2252,7 @@ export function createDiscordPlugin(
         const chatHandler = chatHandlerRef.current
 
         if (shuttingDown || !discordReady || chatHandler === null) {
-          await reply(CHAT_UNAVAILABLE_REPLY).catch(() => undefined)
+          await reply(CHAT_UNAVAILABLE_REPLY).catch(() => {return undefined})
 
           return
         }
@@ -2247,7 +2285,8 @@ export function createDiscordPlugin(
     ): Promise<T> {
       let abortListener: (() => void) | undefined
       const stopped = new Promise<never>((_resolve, reject) => {
-        abortListener = () => reject(new Error('discord_gateway_stopped'))
+        abortListener = () => {return reject(new Error('discord_gateway_stopped'))}
+
         if (ctx.stopSignal.aborted) {
           abortListener()
         } else {
@@ -2265,7 +2304,8 @@ export function createDiscordPlugin(
       // closure 内での代入を TS の narrowing が追跡しないため、読み出しは明示的な
       // 戻り値型の getter 経由にする（直接読くと初期値 'pending' で narrowed され、
       // 'fulfilled' comparison が TS2367 になる）
-      const readOperationOutcome = (): OperationOutcome => operationOutcome
+      const readOperationOutcome = (): OperationOutcome => {return operationOutcome}
+
       operation.then(
         (value) => {
           operationOutcome = { status: 'fulfilled', value }
@@ -2278,7 +2318,7 @@ export function createDiscordPlugin(
         return await withinTransportTimeout(
           Promise.race([operation, stopped]),
           waits.gatewayMs,
-          () => new Error(`discord_gateway_${stage}_timeout`),
+          () => {return new Error(`discord_gateway_${stage}_timeout`)},
         )
       } catch (error) {
         if (error instanceof Error && error.message === 'discord_gateway_stopped') {
@@ -2326,7 +2366,7 @@ export function createDiscordPlugin(
 
     async function createGatewayWithinBudget(): Promise<DiscordGateway> {
       const creation = Promise.resolve().then(() =>
-        (options.createGateway ?? createDiscordGateway)(config, scopedGatewayHandlers()),
+        {return (options.createGateway ?? createDiscordGateway)(config, scopedGatewayHandlers())},
       )
       try {
         return await waitForGatewayOperation(creation, 'create')
@@ -2338,8 +2378,8 @@ export function createDiscordPlugin(
         ) {
           gatewayGeneration += 1
           void creation.then(
-            (lateGateway) => closeGatewayForRetry(lateGateway),
-            () => undefined,
+            (lateGateway) => {return closeGatewayForRetry(lateGateway)},
+            () => {return undefined},
           )
         }
         throw error
@@ -2348,7 +2388,7 @@ export function createDiscordPlugin(
 
     async function connectGatewayWithinBudget(target: DiscordGateway) {
       gatewayConnectCompleted = false
-      const connecting = Promise.resolve().then(() => target.connect())
+      const connecting = Promise.resolve().then(() => {return target.connect()})
       try {
         await waitForGatewayOperation(connecting, 'connect')
         gatewayConnectCompleted = true
@@ -2392,9 +2432,7 @@ export function createDiscordPlugin(
         nowMs,
         log: logSafe,
         pollMs: options.cliControlPollMs,
-        redact: (text) => {
-          return redactor.redact(text)
-        },
+        redact: (text) => {return redactor.redact(text)},
         run: async (command, requestId) => {
           const chatHandler = chatHandlerRef.current
 

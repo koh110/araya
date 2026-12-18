@@ -13,7 +13,7 @@ function sliceBetween(startMarker: string, endMarker: string): string {
 }
 
 function normalize(text: string): string {
-  return text.replace(/\s+/g, " ");
+  return text.replace(/\s+/g, " ").replace(/=> \{return ([^{}]+)\}/g, "=> $1");
 }
 
 // React Native renderer は未導入のため、既存 UI への配線を source で確認する。

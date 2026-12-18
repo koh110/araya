@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { test } from 'vite-plus/test'
 
+import type { DecisionInboxArchiveSnapshot } from '../decision-inbox.ts'
 import {
   createFrontendBridge,
   FRONTEND_BRIDGE_MAX_REQUEST_BYTES,
@@ -762,9 +763,7 @@ test('frontend bridge: decision inbox のアーカイブ要求を検証して ow
       calls.push(received)
     },
   }
-  const bridge = Reflect.apply(createFrontendBridge, undefined, [bridgeOptions]) as ReturnType<
-    typeof createFrontendBridge
-  >
+  const bridge = createFrontendBridge(bridgeOptions)
 
   try {
     await bridge.start()
@@ -816,7 +815,7 @@ test('frontend bridge: decision inbox archive list is paginated through the owne
     totalArchived: 1,
     nextCursor: null,
     checkedAt: '2026-12-13T12:00:00.000Z',
-  }
+  } satisfies DecisionInboxArchiveSnapshot
   const bridgeOptions = {
     dataDir,
     session,
@@ -825,9 +824,7 @@ test('frontend bridge: decision inbox archive list is paginated through the owne
       return snapshot
     },
   }
-  const bridge = Reflect.apply(createFrontendBridge, undefined, [bridgeOptions]) as ReturnType<
-    typeof createFrontendBridge
-  >
+  const bridge = createFrontendBridge(bridgeOptions)
 
   try {
     await bridge.start()

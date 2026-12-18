@@ -26,6 +26,10 @@ import type { DiscordConfig } from './config.ts'
 // loop を触らないので、存在しなくて readLoopState は default state を返すだけ）
 const chatDataDir = join(tmpdir(), 'araya-discord-chat-control-test')
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item: unknown) => {return typeof item === 'string'})
+}
+
 function proposalContextFixture(): LoopProposalContext {
   return {
     observedAt: '2026-11-19T08:30:00.000Z',
@@ -113,39 +117,31 @@ test('discord chat: bot mention を本文から除き、他の user mention は�
 test('discord chat: reply を Discord の上限より短く分割し、surrogate pair を切らない', () => {
   assert.deepEqual(splitDiscordChatReply('one two three', 7), ['one two', 'three'])
   assert.deepEqual(splitDiscordChatReply('ab🙂cd', 4), ['ab🙂', 'cd'])
-  assert.ok(
-    splitDiscordChatReply('a'.repeat(4001)).every((chunk) => {
-      return chunk.length <= 1900
-    }),
-  )
+  assert.ok(splitDiscordChatReply('a'.repeat(4001)).every((chunk) => {return chunk.length <= 1900}))
 })
 
 function fenceLineCountOf(chunk: string) {
-  return chunk.split('\n').filter((line) => {
-    return /^ {0,3}(`{3,}|~{3,})/u.test(line)
-  }).length
+  return chunk.split('\n').filter((line) => {return /^ {0,3}(`{3,}|~{3,})/u.test(line)}).length
 }
 
 function codeLinesOf(chunks: string[]) {
-  return chunks
-    .flatMap((chunk) => {
-      return chunk.split('\n')
-    })
-    .filter((line) => {
-      return line.startsWith('  line_')
-    })
+  return chunks.flatMap((chunk) => {return chunk.split('\n')}).filter((line) => {return line.startsWith('  line_')})
 }
 
 function codeBodyOf(count: number) {
-  return Array.from({ length: count }, (_unused, index) => {
-    return `  line_${index} = some_reasonably_long_identifier(${index}, "value_${index}")`
-  }).join('\n')
+  return Array.from(
+    { length: count },
+    (_unused, index) =>
+      {return `  line_${index} = some_reasonably_long_identifier(${index}, "value_${index}")`},
+  ).join('\n')
 }
 
 function codeLinesOfCount(count: number) {
-  return Array.from({ length: count }, (_unused, index) => {
-    return `  line_${index} = some_reasonably_long_identifier(${index}, "value_${index}")`
-  })
+  return Array.from(
+    { length: count },
+    (_unused, index) =>
+      {return `  line_${index} = some_reasonably_long_identifier(${index}, "value_${index}")`},
+  )
 }
 
 test('discord chat: fenced code block を chunk 境界で閉じて次 message で同じ info string で開き直す', () => {
@@ -159,24 +155,12 @@ ${'後続の説明です。 '.repeat(40)}`
 
   assert.ok(chunks.length >= 3)
   assert.ok(fenceReopens >= 1)
-  assert.ok(
-    chunks.every((chunk) => {
-      return Array.from(chunk).length <= 600
-    }),
-  )
+  assert.ok(chunks.every((chunk) => {return Array.from(chunk).length <= 600}))
   // どの message も fence を閉じた状態で終わる（開いたまま終わらない）
-  assert.ok(
-    chunks.every((chunk) => {
-      return fenceLineCountOf(chunk) % 2 === 0
-    }),
-  )
+  assert.ok(chunks.every((chunk) => {return fenceLineCountOf(chunk) % 2 === 0}))
   // code の行は順番そのまま 1 回ずつ
   assert.deepEqual(codeLinesOf(chunks), codeLinesOfCount(40))
-  assert.ok(
-    chunks.some((chunk) => {
-      return chunk.startsWith('```ts\n')
-    }),
-  )
+  assert.ok(chunks.some((chunk) => {return chunk.startsWith('```ts\n')}))
 })
 
 test('discord chat: 単一の fence が上限を超える時は閉じて開き直し、閉じ行を二重に出さない', () => {
@@ -187,21 +171,13 @@ ${codeBodyOf(60)}
 
   assert.ok(chunks.length >= 4)
   assert.ok(fenceReopens >= 3)
-  assert.ok(
-    chunks.every((chunk) => {
-      return Array.from(chunk).length <= 300
-    }),
-  )
+  assert.ok(chunks.every((chunk) => {return Array.from(chunk).length <= 300}))
   // 1 message = 開き 1 + 閉じ 1
   assert.deepEqual(
     chunks.map(fenceLineCountOf),
-    chunks.map(() => 2),
+    chunks.map(() => {return 2}),
   )
-  assert.ok(
-    chunks.every((chunk) => {
-      return chunk.startsWith('```python\n')
-    }),
-  )
+  assert.ok(chunks.every((chunk) => {return chunk.startsWith('```python\n')}))
   assert.deepEqual(codeLinesOf(chunks), codeLinesOfCount(60))
 })
 
@@ -216,16 +192,8 @@ ${'後続の説明です。 '.repeat(40)}`
   const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(text, 400)
 
   assert.equal(fenceReopens, 0)
-  assert.ok(
-    chunks.some((chunk) => {
-      return chunk.includes('```sh\nnpm ci\nnpm test\n```')
-    }),
-  )
-  assert.ok(
-    chunks.every((chunk) => {
-      return fenceLineCountOf(chunk) % 2 === 0
-    }),
-  )
+  assert.ok(chunks.some((chunk) => {return chunk.includes('```sh\nnpm ci\nnpm test\n```')}))
+  assert.ok(chunks.every((chunk) => {return fenceLineCountOf(chunk) % 2 === 0}))
 })
 
 test('discord chat: 複数 message に割れた reply は本文を出さず境界の数値だけを log に残す', async () => {
@@ -237,7 +205,7 @@ test('discord chat: 複数 message に割れた reply は本文を出さず境�
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => `\`\`\`ts\n${codeBodyOf(40)}\n\`\`\``,
+      submit: async () => {return `\`\`\`ts\n${codeBodyOf(40)}\n\`\`\``},
       reset: async () => {},
     },
     log: (entry) => {
@@ -252,9 +220,7 @@ test('discord chat: 複数 message に割れた reply は本文を出さず境�
     },
   )
 
-  const chunked = logs.find((entry) => {
-    return entry.type === 'discord_chat_reply_chunked'
-  })
+  const chunked = logs.find((entry) => {return entry.type === 'discord_chat_reply_chunked'})
   assert.ok(chunked, 'chunk 境界の log がある')
   assert.equal(chunked?.messageId, '92345678901234607')
   assert.equal(chunked?.chunks, sent.length)
@@ -262,11 +228,7 @@ test('discord chat: 複数 message に割れた reply は本文を出さず境�
   assert.ok(Number(chunked?.fenceReopens) >= 1)
   // 本文は log に載せない
   assert.equal(JSON.stringify(chunked).includes('line_0'), false)
-  assert.ok(
-    sent.every((chunk) => {
-      return fenceLineCountOf(chunk) % 2 === 0
-    }),
-  )
+  assert.ok(sent.every((chunk) => {return fenceLineCountOf(chunk) % 2 === 0}))
 })
 
 test('discord chat: ~~~ fence も info string を保って開き直す', () => {
@@ -278,9 +240,7 @@ ${codeBodyOf(20)}
   assert.ok(chunks.length >= 4)
   assert.ok(fenceReopens >= 1)
   assert.ok(
-    chunks.every((chunk) => {
-      return chunk.startsWith('~~~json\n') && chunk.trimEnd().endsWith('~~~')
-    }),
+    chunks.every((chunk) => {return chunk.startsWith('~~~json\n') && chunk.trimEnd().endsWith('~~~')}),
   )
   assert.deepEqual(codeLinesOf(chunks), codeLinesOfCount(20))
 })
@@ -333,9 +293,7 @@ test('discord chat: 許可 channel の mention なし message を redaction 後�
     },
   ])
   assert.deepEqual(
-    replies.map(({ content }) => {
-      return content
-    }),
+    replies.map(({ content }) => {return content}),
     ['回答 [REDACTED]です'],
   )
   assert.ok(replies[0]?.nonce.startsWith('araya-'))
@@ -589,9 +547,7 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
           })
         }
 
-        return requestId === '82345678901234567'
-          ? 'human answer'
-          : loopAnswer
+        return requestId === '82345678901234567' ? 'human answer' : loopAnswer
       },
       reset: async () => {},
     },
@@ -625,13 +581,11 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
   assert.ok(
     logs.some(
       (entry) =>
-        entry.type === 'main_conversation_loop_inject' && entry.requestId === 'loop-inject:abc:1',
+        {return entry.type === 'main_conversation_loop_inject' && entry.requestId === 'loop-inject:abc:1'},
     ),
   )
   assert.deepEqual(
-    submitted.map((entry) => {
-      return entry.requestId
-    }),
+    submitted.map((entry) => {return entry.requestId}),
     ['82345678901234567', 'loop-inject:abc:1'],
   )
   // main 会話に渡す content は secret を置き換えてある
@@ -641,21 +595,18 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
     noticeSourceItemId: '17:1',
     answerSourceItemId: '17:2',
   })
-  assert.deepEqual(
-    replies,
-    [
-      {
-        // 受付の案内は入力 prompt（user item）と別の内容なので、transcript item を source にしない
-        content: 'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
-        nonce: 'loop-inject:abc:1:notice',
-      },
-      {
-        content: redactedLoopAnswer,
-        nonce: 'loop-inject:abc:1:answer',
-        sourceItemIds: ['17:2'],
-      },
-    ],
-  )
+  assert.deepEqual(replies, [
+    {
+      // 受付の案内は入力 prompt（user item）と別の内容なので、transcript item を source にしない
+      content: 'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
+      nonce: 'loop-inject:abc:1:notice',
+    },
+    {
+      content: redactedLoopAnswer,
+      nonce: 'loop-inject:abc:1:answer',
+      sourceItemIds: ['17:2'],
+    },
+  ])
   // Discord用chunk nonceではなく、全sink共通のevent identityを一度ずつ渡す
   assert.equal(replies.length, 2)
   assert.notEqual(replies[0]?.nonce, replies[1]?.nonce)
@@ -670,10 +621,10 @@ test('discord chat: viewer 通知を永続受付できなかった dispatch は�
     dataDir: chatDataDir,
     redactor: createRedactor(['answer-secret']),
     session: {
-      submit: async () => 'answer-secret',
+      submit: async () => {return 'answer-secret'},
       reset: async () => {},
     },
-    log: (entry) => logs.push(entry),
+    log: (entry) => {return logs.push(entry)},
   })
 
   // 受付できなかった通知を握りつぶすと、loop が dispatch を完了扱いにして再試行元を失う。
@@ -696,11 +647,11 @@ test('discord chat: viewer 通知を永続受付できなかった dispatch は�
   )
 
   assert.deepEqual(
-    calls.map(({ eventId }) => eventId),
+    calls.map(({ eventId }) => {return eventId}),
     ['loop-inject:failure:1:notice'],
   )
   assert.deepEqual(
-    logs.filter((entry) => entry.type === 'loop_notification_delivery_failed'),
+    logs.filter((entry) => {return entry.type === 'loop_notification_delivery_failed'}),
     [{ type: 'loop_notification_delivery_failed', eventId: 'loop-inject:failure:1:notice' }],
   )
   assert.equal(JSON.stringify(logs).includes('sensitive viewer delivery details'), false)
@@ -755,7 +706,7 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
   // human turn 実行中でも inputQueue を経由せず即座に受理される
   const external = handler.submitExternal(
     { content: 'Paseo message paseo-secret', requestId: 'paseo-request-1' },
-    (receipt) => accepted.push(receipt),
+    (receipt) => {return accepted.push(receipt)},
   )
 
   // durable receipt は human turn の完了を待たずに返る
@@ -764,7 +715,7 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
   ])
   // Paseo は session.submit へ直接送られ、whenBusy=steer（ターン境界で実行中 run へ注入）
   assert.deepEqual(
-    submitted.map((item) => item.requestId),
+    submitted.map((item) => {return item.requestId}),
     ['92345678901234567', 'paseo-request-1'],
   )
   assert.equal(paseoWhenBusy, 'steer')
@@ -796,7 +747,7 @@ test('discord chat: Paseo submit は受理時に conversation identity の変化
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      describe: () => ({ conversationId }),
+      describe: () => {return { conversationId }},
       submit: async (_content, requestId) => {
         submittedRequestIds.push(requestId)
         return `answer for ${requestId}`
@@ -812,9 +763,7 @@ test('discord chat: Paseo submit は受理時に conversation identity の変化
       { content: 'Paseo turn', requestId: 'paseo-identity-changed', conversationId: 741 },
       () => {},
     ),
-    (error: unknown) => {
-      return error instanceof Error && error.message === 'conversation_identity_changed'
-    },
+    (error: unknown) => {return error instanceof Error && error.message === 'conversation_identity_changed'},
   )
   // 受理時に拒否したので session.submit は呼ばれない
   assert.deepEqual(submittedRequestIds, [])
@@ -870,7 +819,7 @@ test('discord chat: araya stop は queued な Discord message を取り消し、
   // Paseo submit は即座に受理（durable）。cancel queue には載らない
   const paseo = handler.submitExternal(
     { content: 'Paseo turn', requestId: 'accepted-paseo-request' },
-    (receipt) => accepted.push(receipt),
+    (receipt) => {return accepted.push(receipt)},
   )
   // loop inject は input queue 経由で stop の cancel 対象外（承認済みの案件は消さない）
   const loop = handler.inject(
@@ -912,12 +861,14 @@ test('discord chat: session が無い / stop 後の loop inject は loop_inject_
     log: () => {},
   })
 
-  await assert.rejects(() => {
-    return noSession.inject(
-      { content: 'loop dispatch', notice: 'notice', requestId: 'loop-inject:abc:1' },
-      replyLog,
-    )
-  }, /loop_inject_unavailable/u)
+  await assert.rejects(
+    () =>
+      {return noSession.inject(
+        { content: 'loop dispatch', notice: 'notice', requestId: 'loop-inject:abc:1' },
+        replyLog,
+      )},
+    /loop_inject_unavailable/u,
+  )
 
   let submitted = 0
   const stopped = createDiscordChatHandler({
@@ -937,12 +888,14 @@ test('discord chat: session が無い / stop 後の loop inject は loop_inject_
   })
   stopped.stopAccepting()
 
-  await assert.rejects(() => {
-    return stopped.inject(
-      { content: 'loop dispatch', notice: 'notice', requestId: 'loop-inject:abc:2' },
-      replyLog,
-    )
-  }, /loop_inject_unavailable/u)
+  await assert.rejects(
+    () =>
+      {return stopped.inject(
+        { content: 'loop dispatch', notice: 'notice', requestId: 'loop-inject:abc:2' },
+        replyLog,
+      )},
+    /loop_inject_unavailable/u,
+  )
   assert.equal(submitted, 0)
 })
 
@@ -969,14 +922,16 @@ test('discord chat: loop inject の submit が失敗しても queue は止まら
     log: () => {},
   })
 
-  await assert.rejects(() => {
-    return handler.inject(
-      { content: 'loop dispatch の案件', notice: 'notice', requestId: 'loop-inject:abc:3' },
-      async (content) => {
-        replies.push(content)
-      },
-    )
-  }, /429/u)
+  await assert.rejects(
+    () =>
+      {return handler.inject(
+        { content: 'loop dispatch の案件', notice: 'notice', requestId: 'loop-inject:abc:3' },
+        async (content) => {
+          replies.push(content)
+        },
+      )},
+    /429/u,
+  )
   // 失敗で送っていない
   assert.equal(replies.length, 0)
 
@@ -1036,9 +991,7 @@ test('discord chat: /araya status は実行中のターンを待たずに応答�
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
-    nowMs: () => {
-      return nowMs
-    },
+    nowMs: () => {return nowMs},
     redactor: createRedactor([]),
     session: {
       submit: async (content) => {
@@ -1048,9 +1001,7 @@ test('discord chat: /araya status は実行中のターンを待たずに応答�
         return '長い作業の応答'
       },
       reset: async () => {},
-      describe: () => {
-        return statusDescription
-      },
+      describe: () => {return statusDescription},
     },
     log: () => {},
   })
@@ -1250,7 +1201,7 @@ test('discord chat: 許可外の user / channel の slash command は拒否し�
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => 'unexpected',
+      submit: async () => {return 'unexpected'},
       reset: async () => {},
     },
     log: (entry) => {
@@ -1277,21 +1228,17 @@ test('discord chat: 許可外の user / channel の slash command は拒否し�
 
   assert.equal(replies.length, 2)
   assert.match(replies[0] ?? '', /使える channel/u)
-  const denied = logs.filter((entry) => {
-    return entry.type === 'discord_command_denied'
-  })
+  const denied = logs.filter((entry) => {return entry.type === 'discord_command_denied'})
   assert.equal(denied.length, 2)
   // どの許可条件を落としたか事後に特定できるように、拒否理由と境界 IDs を載せる
   assert.deepEqual(
-    denied.map((entry) => {
-      return {
-        commandName: entry.commandName,
-        guildId: entry.guildId,
-        channelId: entry.channelId,
-        userId: entry.userId,
-        failures: entry.failures,
-      }
-    }),
+    denied.map((entry) => {return {
+      commandName: entry.commandName,
+      guildId: entry.guildId,
+      channelId: entry.channelId,
+      userId: entry.userId,
+      failures: entry.failures,
+    }}),
     [
       {
         commandName: 'araya',
@@ -1323,7 +1270,7 @@ test('discord chat: 別 guild / channel 無し interaction の拒否も理由と
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => 'unexpected',
+      submit: async () => {return 'unexpected'},
       reset: async () => {},
     },
     log: (entry) => {
@@ -1343,17 +1290,13 @@ test('discord chat: 別 guild / channel 無し interaction の拒否も理由と
 
   assert.deepEqual(
     logs
-      .filter((entry) => {
-        return entry.type === 'discord_command_denied'
-      })
-      .map((entry) => {
-        return {
-          commandName: entry.commandName,
-          guildId: entry.guildId,
-          channelId: entry.channelId,
-          failures: entry.failures,
-        }
-      }),
+      .filter((entry) => {return entry.type === 'discord_command_denied'})
+      .map((entry) => {return {
+        commandName: entry.commandName,
+        guildId: entry.guildId,
+        channelId: entry.channelId,
+        failures: entry.failures,
+      }}),
     [
       {
         commandName: 'araya',
@@ -1380,9 +1323,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
     botUserId: '12345678901234567',
     dataDir,
     redactor: createRedactor([]),
-    nowMs: () => {
-      return Date.parse('2026-11-20T09:00:00.000Z')
-    },
+    nowMs: () => {return Date.parse('2026-11-20T09:00:00.000Z')},
     session: {
       submit: async (content) => {
         submitted.push(content)
@@ -1469,7 +1410,7 @@ test('discord chat: 受理した message は messageId 付きの received log �
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => 'ok',
+      submit: async () => {return 'ok'},
       reset: async () => {},
     },
     log: (entry) => {
@@ -1482,16 +1423,12 @@ test('discord chat: 受理した message は messageId 付きの received log �
     async () => {},
   )
 
-  const received = logs.find((entry) => {
-    return entry.type === 'discord_chat_received'
-  })
+  const received = logs.find((entry) => {return entry.type === 'discord_chat_received'})
   assert.ok(received, '受理した message の received log がある')
   assert.equal(received?.messageId, '92345678901234601')
   assert.equal(received?.mentionsBot, false)
   assert.ok(
-    !logs.some((entry) => {
-      return JSON.stringify(entry).includes('受信証跡の本文')
-    }),
+    !logs.some((entry) => {return JSON.stringify(entry).includes('受信証跡の本文')}),
     'log に本文を残さない',
   )
 })
@@ -1522,9 +1459,7 @@ test('discord chat: mention なし空本文の message は ignored log に messa
     async () => {},
   )
 
-  const ignored = logs.find((entry) => {
-    return entry.type === 'discord_chat_ignored'
-  })
+  const ignored = logs.find((entry) => {return entry.type === 'discord_chat_ignored'})
   assert.ok(ignored, '空本文 message の ignored log がある')
   assert.equal(ignored?.messageId, '92345678901234602')
   assert.equal(ignored?.reason, 'empty_content')
@@ -1558,9 +1493,7 @@ test('discord chat: stopAccepting 後の message は ignored log に not_accepti
     async () => {},
   )
 
-  const ignored = logs.find((entry) => {
-    return entry.type === 'discord_chat_ignored'
-  })
+  const ignored = logs.find((entry) => {return entry.type === 'discord_chat_ignored'})
   assert.ok(ignored, '停止後 message の ignored log がある')
   assert.equal(ignored?.messageId, '92345678901234603')
   assert.equal(ignored?.reason, 'not_accepting')
@@ -1598,14 +1531,14 @@ test('discord chat: 許可外 message は handle でも ignored log に failures
     async () => {},
   )
 
-  const ignored = logs.find((entry) => {
-    return entry.type === 'discord_chat_ignored'
-  })
+  const ignored = logs.find((entry) => {return entry.type === 'discord_chat_ignored'})
   assert.ok(ignored, '許可外 message の ignored log がある')
   assert.equal(ignored?.messageId, '92345678901234604')
   const failures = ignored?.failures
-  assert.ok(Array.isArray(failures), 'failures が配列')
-  assert.ok((failures as string[]).includes('user_not_allowed'))
+  if (!isStringArray(failures)) {
+    throw new TypeError('failures が文字列配列ではない')
+  }
+  assert.ok(failures.includes('user_not_allowed'))
   assert.equal(submitCount, 0)
 })
 
@@ -1635,9 +1568,7 @@ test('discord chat: 会話 turn 失敗の log に messageId を残す', async ()
     },
   )
 
-  const failed = logs.find((entry) => {
-    return entry.type === 'discord_chat_turn_failed'
-  })
+  const failed = logs.find((entry) => {return entry.type === 'discord_chat_turn_failed'})
   assert.ok(failed, 'turn 失敗の log がある')
   assert.equal(failed?.messageId, '92345678901234605')
   assert.match(replies.join('\n'), /会話の処理に失敗しました/u)
@@ -1651,7 +1582,7 @@ test('discord chat: 返信失敗の log に messageId を残す', async () => {
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => '回答本文',
+      submit: async () => {return '回答本文'},
       reset: async () => {},
     },
     log: (entry) => {
@@ -1666,9 +1597,7 @@ test('discord chat: 返信失敗の log に messageId を残す', async () => {
     },
   )
 
-  const failed = logs.find((entry) => {
-    return entry.type === 'discord_chat_reply_failed'
-  })
+  const failed = logs.find((entry) => {return entry.type === 'discord_chat_reply_failed'})
   assert.ok(failed, 'reply 失敗の log がある')
   assert.equal(failed?.messageId, '92345678901234606')
 })
@@ -1683,20 +1612,16 @@ test('discord chat: runControl は CLI の control request を slash command と
     dataDir: chatDataDir,
     redactor: createRedactor(['cli-secret']),
     session: {
-      submit: async () => 'ok',
+      submit: async () => {return 'ok'},
       reset: async (requestId?: string) => {
         resetRequestIds.push(requestId)
       },
       stop: async () => {
         stopCalls += 1
       },
-      describe: () => {
-        return { conversationId: 7 }
-      },
+      describe: () => {return { conversationId: 7 }},
     },
-    log: (entry) => {
-      return logs.push(entry)
-    },
+    log: (entry) => {return logs.push(entry)},
   })
 
   // status: 会話 session の状態と loop status が同じ kernel から出てくる（/araya status と 1:1）
@@ -1736,14 +1661,10 @@ test('discord chat: runControl は CLI の control request を slash command と
 
   // log は command 名だけ（option の値・本文を書かない）。unknown subcommand は discord_control_failed
   const commands = logs
-    .filter((entry) => {
-      return entry.type === 'discord_control_command'
-    })
-    .map((entry) => entry.command)
+    .filter((entry) => {return entry.type === 'discord_control_command'})
+    .map((entry) => {return entry.command})
   assert.deepEqual(commands, ['araya status', 'araya stop', 'araya reset'])
-  const failed = logs.find((entry) => {
-    return entry.type === 'discord_control_failed'
-  })
+  const failed = logs.find((entry) => {return entry.type === 'discord_control_failed'})
   assert.equal(failed?.command, 'araya dispatch')
 })
 
@@ -1754,11 +1675,9 @@ test('discord chat: runControl は Discord の allowlist を要求しない（CL
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => 'ok',
+      submit: async () => {return 'ok'},
       reset: async () => {},
-      describe: () => {
-        return { conversationId: 3 }
-      },
+      describe: () => {return { conversationId: 3 }},
     },
     log: () => {},
   })
@@ -1774,9 +1693,8 @@ test('discord chat: runControl は Discord の allowlist を要求しない（CL
   assert.match(replies.join(''), /使える channel/)
 
   // runControl は bot process 内の control 経路なので Discord の allowlist は通さない（境界は control dir を書ける OS user）
-  const text = (
-    await handler.runControl(commandRequest({ subcommand: 'status', userId: 'cli' }))
-  ).text
+  const text = (await handler.runControl(commandRequest({ subcommand: 'status', userId: 'cli' })))
+    .text
   assert.match(text, /main conversation #3/)
 })
 
@@ -1789,7 +1707,7 @@ test('discord chat: runControl は会話切替を検出し stale conversation �
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => 'ok',
+      submit: async () => {return 'ok'},
       reset: async () => {},
       stop: async () => {
         stopCalls += 1
@@ -1819,9 +1737,7 @@ test('メイン会話: 実行中の turn が CHAT_STALL_WARN_MS を超えたら 
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
     redactor: createRedactor([]),
-    nowMs: () => {
-      return clockMs
-    },
+    nowMs: () => {return clockMs},
     session: {
       submit: async () => {
         submitCount += 1
@@ -1858,7 +1774,7 @@ test('メイン会話: 実行中の turn が CHAT_STALL_WARN_MS を超えたら 
   // 基準未満の tick では log を出さない
   handler.tick()
   assert.deepEqual(
-    logs.filter((entry) => entry.type === 'main_conversation_turn_stalled'),
+    logs.filter((entry) => {return entry.type === 'main_conversation_turn_stalled'}),
     [],
   )
   assert.equal(handler.pendingCount().processing, 1)
@@ -1868,14 +1784,14 @@ test('メイン会話: 実行中の turn が CHAT_STALL_WARN_MS を超えたら 
   handler.tick()
   handler.tick()
 
-  const stalled = logs.filter((entry) => {
-    return entry.type === 'main_conversation_turn_stalled'
-  })
+  const stalled = logs.filter((entry) => {return entry.type === 'main_conversation_turn_stalled'})
   assert.equal(stalled.length, 1, '停滞 log は turn ごとに 1 回だけ')
   assert.equal(stalled[0]?.messageId, '92345678901234701')
-  assert.ok((stalled[0]?.elapsedMs as number) >= CHAT_STALL_WARN_MS)
+  const elapsedMs = stalled[0]?.elapsedMs
+  assert.ok(typeof elapsedMs === 'number' && elapsedMs >= CHAT_STALL_WARN_MS)
   assert.equal(stalled[0]?.queued, 1)
-  assert.ok((handler.pendingCount().elapsedMs as number) >= CHAT_STALL_WARN_MS)
+  const pendingElapsedMs = handler.pendingCount().elapsedMs
+  assert.ok(typeof pendingElapsedMs === 'number' && pendingElapsedMs >= CHAT_STALL_WARN_MS)
 
   releaseTurn?.()
   await stuck
@@ -1883,12 +1799,7 @@ test('メイン会話: 実行中の turn が CHAT_STALL_WARN_MS を超えたら 
 
   // turn が終わったら経過時間は null（次回 turn でまた 1 回だけ log に出る）
   assert.equal(handler.pendingCount().elapsedMs, null)
-  assert.equal(
-    logs.filter((entry) => {
-      return entry.type === 'main_conversation_turn_stalled'
-    }).length,
-    1,
-  )
+  assert.equal(logs.filter((entry) => {return entry.type === 'main_conversation_turn_stalled'}).length, 1)
 })
 
 test('メイン会話: loop inject の停滞も main_conversation_turn_stalled で log に出す', async () => {
@@ -1900,9 +1811,7 @@ test('メイン会話: loop inject の停滞も main_conversation_turn_stalled �
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
     redactor: createRedactor([]),
-    nowMs: () => {
-      return clockMs
-    },
+    nowMs: () => {return clockMs},
     session: {
       submit: async () => {
         await new Promise<void>((resolve) => {
@@ -1929,9 +1838,7 @@ test('メイン会話: loop inject の停滞も main_conversation_turn_stalled �
   clockMs += CHAT_STALL_WARN_MS
   handler.tick()
 
-  const stalled = logs.filter((entry) => {
-    return entry.type === 'main_conversation_turn_stalled'
-  })
+  const stalled = logs.filter((entry) => {return entry.type === 'main_conversation_turn_stalled'})
   assert.equal(stalled.length, 1)
   assert.equal(stalled[0]?.messageId, 'loop-inject:stall:1')
 
@@ -1952,9 +1859,7 @@ test('discord chat: abandon は実行中の turn を待たずに置き去りを�
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => {
-        return await turnResult
-      },
+      submit: async () => {return await turnResult},
       reset: async () => {},
     },
     log: (entry) => {
@@ -1996,16 +1901,15 @@ test('discord chat: abandon は実行中の turn を待たずに置き去りを�
   await turn
 
   assert.deepEqual(
-    replies.map((entry) => {
-      return entry.content
-    }),
+    replies.map((entry) => {return entry.content}),
     [CHAT_SHUTDOWN_ABANDONED_REPLY],
     '置き去りを伝えた message へ「内容を短くして再度お試しください」を重ねない',
   )
   assert.ok(
-    logs.some((entry) => {
-      return entry.type === 'discord_chat_turn_failed' && entry.messageId === '92345678901234630'
-    }),
+    logs.some(
+      (entry) =>
+        {return entry.type === 'discord_chat_turn_failed' && entry.messageId === '92345678901234630'},
+    ),
     JSON.stringify(logs),
   )
 })
@@ -2023,9 +1927,7 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
     dataDir: chatDataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => {
-        return await turnResult
-      },
+      submit: async () => {return await turnResult},
       reset: async () => {},
     },
     log: (entry) => {
@@ -2069,17 +1971,18 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
 
   assert.equal(replies.length, 2, 'turn が片付いても置き去りの message へ返信を重ねない')
   assert.ok(
-    logs.some((entry) => {
-      return (
-        entry.type === 'discord_chat_queued_cancelled' && entry.messageId === '92345678901234632'
-      )
-    }),
+    logs.some(
+      (entry) =>
+        {return entry.type === 'discord_chat_queued_cancelled' && entry.messageId === '92345678901234632'},
+    ),
     JSON.stringify(logs),
   )
 })
 
 test('discord chat: handleCommand の model 一覧は embed を 1 回の reply で送る', async () => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'araya-discord-chat-model-list-')))
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(join(tmpdir(), 'araya-discord-chat-model-list-')),
+  )
 
   try {
     await fs.writeFile(
@@ -2095,12 +1998,12 @@ test('discord chat: handleCommand の model 一覧は embed を 1 回の reply �
       dataDir,
       redactor: createRedactor([]),
       session: {
-        submit: async () => 'ok',
+        submit: async () => {return 'ok'},
         reset: async () => {},
-        listModels: async () => [
+        listModels: async () => {return [
           { provider: 'anthropic', id: 'claude-sonnet-5' },
           { provider: 'faux', id: 'current-model' },
-        ],
+        ]},
       },
       log: () => {},
     })

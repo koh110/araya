@@ -59,8 +59,8 @@ export async function readDecisionInboxThroughBridge(
       reject(new Error(message));
     };
 
-    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => fail("Araya Bridge の応答がタイムアウトしました"));
-    socket.once("connect", () => socket.write(frame));
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {return fail("Araya Bridge の応答がタイムアウトしました")});
+    socket.once("connect", () => {return socket.write(frame)});
     socket.on("data", (chunk: Buffer) => {
       responseBytes += chunk.byteLength;
       if (responseBytes > MAX_BRIDGE_RESPONSE_BYTES) {
@@ -73,7 +73,7 @@ export async function readDecisionInboxThroughBridge(
       if (settled) return;
       let response: unknown;
       try {
-        response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+        response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         fail("Araya Bridge の応答を読み取れませんでした");
         return;
@@ -101,8 +101,8 @@ export async function readDecisionInboxThroughBridge(
       settled = true;
       resolve(parsed.data);
     });
-    socket.once("error", () => fail("Araya Bridge に接続できませんでした"));
-    socket.once("close", () => fail("Araya Bridge が応答前に接続を閉じました"));
+    socket.once("error", () => {return fail("Araya Bridge に接続できませんでした")});
+    socket.once("close", () => {return fail("Araya Bridge が応答前に接続を閉じました")});
   });
 }
 
@@ -146,8 +146,8 @@ export async function readDecisionInboxArchiveThroughBridge(
       reject(new Error(message));
     };
 
-    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => fail("Araya Bridge の応答がタイムアウトしました"));
-    socket.once("connect", () => socket.write(frame));
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {return fail("Araya Bridge の応答がタイムアウトしました")});
+    socket.once("connect", () => {return socket.write(frame)});
     socket.on("data", (chunk: Buffer) => {
       responseBytes += chunk.byteLength;
       if (responseBytes > MAX_BRIDGE_RESPONSE_BYTES) {
@@ -160,7 +160,7 @@ export async function readDecisionInboxArchiveThroughBridge(
       if (settled) return;
       let response: unknown;
       try {
-        response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+        response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         fail("Araya Bridge の応答を読み取れませんでした");
         return;
@@ -189,8 +189,8 @@ export async function readDecisionInboxArchiveThroughBridge(
       settled = true;
       resolve(parsed.data);
     });
-    socket.once("error", () => fail("Araya Bridge に接続できませんでした"));
-    socket.once("close", () => fail("Araya Bridge が応答前に接続を閉じました"));
+    socket.once("error", () => {return fail("Araya Bridge に接続できませんでした")});
+    socket.once("close", () => {return fail("Araya Bridge が応答前に接続を閉じました")});
   });
 }
 
@@ -231,8 +231,8 @@ export async function archiveDecisionInboxThroughBridge(
       reject(new Error(message));
     };
 
-    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => fail("Araya Bridge の応答がタイムアウトしました"));
-    socket.once("connect", () => socket.write(frame));
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {return fail("Araya Bridge の応答がタイムアウトしました")});
+    socket.once("connect", () => {return socket.write(frame)});
     socket.on("data", (chunk: Buffer) => {
       responseBytes += chunk.byteLength;
       if (responseBytes > MAX_BRIDGE_RESPONSE_BYTES) {
@@ -245,7 +245,7 @@ export async function archiveDecisionInboxThroughBridge(
       if (settled) return;
       let response: unknown;
       try {
-        response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+        response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         fail("Araya Bridge の応答を読み取れませんでした");
         return;
@@ -273,7 +273,7 @@ export async function archiveDecisionInboxThroughBridge(
       settled = true;
       resolve();
     });
-    socket.once("error", () => fail("Araya Bridge に接続できませんでした"));
-    socket.once("close", () => fail("Araya Bridge が応答前に接続を閉じました"));
+    socket.once("error", () => {return fail("Araya Bridge に接続できませんでした")});
+    socket.once("close", () => {return fail("Araya Bridge が応答前に接続を閉じました")});
   });
 }

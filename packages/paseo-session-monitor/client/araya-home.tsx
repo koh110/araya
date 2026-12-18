@@ -1818,7 +1818,9 @@ function SessionsView({
               const quietLabel = quietEntryLabel(entry);
               if (quietLabel !== null) {
                 const loadFullText = isToolExecutionEntry(entry)
-                  ? () => loadEntryText(entry)
+                  ? () => {
+                      return loadEntryText(entry);
+                    }
                   : undefined;
                 return (
                   <QuietEntryRow
@@ -2479,7 +2481,9 @@ function MainConversationView({
           const quietLabel = quietEntryLabel(entry);
           if (quietLabel !== null) {
             const loadFullText = isToolExecutionEntry(entry)
-              ? () => loadEntryText(entry)
+              ? () => {
+                  return loadEntryText(entry);
+                }
               : undefined;
             return (
               <QuietEntryRow

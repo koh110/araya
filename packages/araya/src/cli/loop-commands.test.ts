@@ -37,9 +37,7 @@ async function makeLoopCliFixture() {
         stdout: (text) => {
           lines.push(text)
         },
-        nowMs: () => {
-          return Date.parse(LOOP_NOW_ISO)
-        },
+        nowMs: () => {return Date.parse(LOOP_NOW_ISO)},
       })
 
       return { ok: true, output: lines.join('\n'), message: '' }
@@ -197,13 +195,12 @@ test('loop cli: 引数の解析（positional と --key value、新しい flag）
     'inject-cooldown-minutes': '15',
   })
 
-  assert.throws(() => {
-    return parseLoopArguments(['settings', 'set', '--enabled'])
-  }, /loop_invalid_argument/)
+  assert.throws(() => {return parseLoopArguments(['settings', 'set', '--enabled'])}, /loop_invalid_argument/)
 
-  assert.throws(() => {
-    return parseLoopArguments(['goal', 'add', '--objective', '--key', 'araya-quality'])
-  }, /loop_invalid_argument/)
+  assert.throws(
+    () => {return parseLoopArguments(['goal', 'add', '--objective', '--key', 'araya-quality'])},
+    /loop_invalid_argument/,
+  )
 })
 
 test('loop cli: goal update は JSON 配列で comma・引用符・改行を含む constraint を保持する', async () => {
@@ -245,14 +242,28 @@ test('loop cli: goal update は部分更新を保ち、JSON 配列を trim せ�
 
   try {
     const added = await fixture.run([
-      'goal', 'add', '--key', 'partial-update', '--objective', 'original objective',
-      '--scope', JSON.stringify(originalScope), '--constraint', JSON.stringify(originalConstraints),
-      '--review-at', '2026-12-31',
+      'goal',
+      'add',
+      '--key',
+      'partial-update',
+      '--objective',
+      'original objective',
+      '--scope',
+      JSON.stringify(originalScope),
+      '--constraint',
+      JSON.stringify(originalConstraints),
+      '--review-at',
+      '2026-12-31',
     ])
     assert.equal(added.ok, true, added.message)
 
     const scopeUpdate = await fixture.run([
-      'goal', 'update', '--key', 'partial-update', '--scope', ` [ ${JSON.stringify(scope[0])}, ${JSON.stringify(scope[1])}, ${JSON.stringify(scope[2])} ] `,
+      'goal',
+      'update',
+      '--key',
+      'partial-update',
+      '--scope',
+      ` [ ${JSON.stringify(scope[0])}, ${JSON.stringify(scope[1])}, ${JSON.stringify(scope[2])} ] `,
     ])
     assert.equal(scopeUpdate.ok, true, scopeUpdate.message)
     let state = await readLoopState(fixture.dataDir)
@@ -262,14 +273,24 @@ test('loop cli: goal update は部分更新を保ち、JSON 配列を trim せ�
     assert.equal(state.goals[0]?.reviewAt, '2026-12-31T00:00:00.000Z')
 
     const constraintUpdate = await fixture.run([
-      'goal', 'update', '--key', 'partial-update', '--constraint', JSON.stringify(constraints),
+      'goal',
+      'update',
+      '--key',
+      'partial-update',
+      '--constraint',
+      JSON.stringify(constraints),
     ])
     assert.equal(constraintUpdate.ok, true, constraintUpdate.message)
     state = await readLoopState(fixture.dataDir)
     assert.deepEqual(state.goals[0]?.constraints, constraints)
 
     const objectiveUpdate = await fixture.run([
-      'goal', 'update', '--key', 'partial-update', '--objective', 'updated objective',
+      'goal',
+      'update',
+      '--key',
+      'partial-update',
+      '--objective',
+      'updated objective',
     ])
     assert.equal(objectiveUpdate.ok, true, objectiveUpdate.message)
     state = await readLoopState(fixture.dataDir)
@@ -278,15 +299,30 @@ test('loop cli: goal update は部分更新を保ち、JSON 配列を trim せ�
     assert.deepEqual(state.goals[0]?.constraints, constraints)
 
     const malformed = await fixture.run([
-      'goal', 'update', '--key', 'partial-update', '--scope', '[1]',
+      'goal',
+      'update',
+      '--key',
+      'partial-update',
+      '--scope',
+      '[1]',
     ])
     assert.equal(malformed.ok, false)
     const malformedJson = await fixture.run([
-      'goal', 'update', '--key', 'partial-update', '--scope', '[not-json]',
+      'goal',
+      'update',
+      '--key',
+      'partial-update',
+      '--scope',
+      '[not-json]',
     ])
     assert.equal(malformedJson.ok, false)
     const whitespaceOnly = await fixture.run([
-      'goal', 'update', '--key', 'partial-update', '--constraint', '["\\n"]',
+      'goal',
+      'update',
+      '--key',
+      'partial-update',
+      '--constraint',
+      '["\\n"]',
     ])
     assert.equal(whitespaceOnly.ok, false)
     state = await readLoopState(fixture.dataDir)
@@ -294,7 +330,12 @@ test('loop cli: goal update は部分更新を保ち、JSON 配列を trim せ�
     assert.deepEqual(state.goals[0]?.constraints, constraints)
 
     const clearScope = await fixture.run([
-      'goal', 'update', '--key', 'partial-update', '--scope', '[ ]',
+      'goal',
+      'update',
+      '--key',
+      'partial-update',
+      '--scope',
+      '[ ]',
     ])
     assert.equal(clearScope.ok, true, clearScope.message)
     assert.deepEqual((await readLoopState(fixture.dataDir)).goals[0]?.scope, [])
@@ -305,9 +346,9 @@ test('loop cli: goal update は部分更新を保ち、JSON 配列を trim せ�
 
 test('loop cli: 同時の部分更新はstore lock内で最新Goalへmergeする', async () => {
   const fixture = await makeLoopCliFixture()
-  const properLockfile = createRequire(import.meta.url)('proper-lockfile') as {
+  const properLockfile: {
     lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
-  }
+  } = createRequire(import.meta.url)('proper-lockfile')
   const originalLock = properLockfile.lock
 
   try {
@@ -330,7 +371,7 @@ test('loop cli: 同時の部分更新はstore lock内で最新Goalへmergeする
     const bothAtLock = new Promise<void>((resolve) => {
       releaseBarrier = resolve
     })
-    const barrierTimeout = setTimeout(() => releaseBarrier?.(), 1_000)
+    const barrierTimeout = setTimeout(() => {return releaseBarrier?.()}, 1_000)
     properLockfile.lock = async (target, options) => {
       arrivals += 1
       if (arrivals === 2) {
@@ -342,13 +383,13 @@ test('loop cli: 同時の部分更新はstore lock内で最新Goalへmergeする
     }
 
     try {
-      const runUpdate = (args: string[]) => {
-        return runLoopCommand(args, {
+      const runUpdate = (args: string[]) =>
+        {return runLoopCommand(args, {
           dataDir: fixture.dataDir,
-          stdout: () => undefined,
-          nowMs: () => Date.parse(LOOP_NOW_ISO),
-        })
-      }
+          stdout: () => {return undefined},
+          nowMs: () => {return Date.parse(LOOP_NOW_ISO)},
+        })}
+
       await Promise.all([
         runUpdate([
           'goal',
@@ -398,7 +439,7 @@ test('loop cli: 16 KiBを超えるserialized optionは永続化前に拒否す�
     assert.equal(added.ok, true, added.message)
 
     const oversizedConstraints = JSON.stringify(
-      Array.from({ length: 12 }, () => '\u0001'.repeat(300)),
+      Array.from({ length: 12 }, () => {return '\u0001'.repeat(300)}),
     )
     assert.ok(Buffer.byteLength(oversizedConstraints, 'utf8') > 16 * 1024)
 
@@ -433,11 +474,9 @@ test('loop cli: aggregate Bridge frameが32 KiBを超えるGoal updateを拒否�
     ])
     assert.equal(added.ok, true, added.message)
 
-    const serializedScope = JSON.stringify(
-      Array.from({ length: 12 }, () => '\u0001'.repeat(200)),
-    )
+    const serializedScope = JSON.stringify(Array.from({ length: 12 }, () => {return '\u0001'.repeat(200)}))
     const serializedConstraints = JSON.stringify(
-      Array.from({ length: 8 }, () => '\u0001'.repeat(300)),
+      Array.from({ length: 8 }, () => {return '\u0001'.repeat(300)}),
     )
     assert.ok(Buffer.byteLength(serializedScope, 'utf8') < 16 * 1024)
     assert.ok(Buffer.byteLength(serializedConstraints, 'utf8') < 16 * 1024)
@@ -830,13 +869,11 @@ test('loop cli: goal の review 期限（--review-at の YYYY-MM-DD / ISO / none
 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(
-      state.goals.find((goal) => goal.key === 'review-date')?.reviewAt,
+      state.goals.find((goal) => {return goal.key === 'review-date'})?.reviewAt,
       '2026-12-01T00:00:00.000Z',
     )
     assert.equal(
-      state.goals.some((goal) => {
-        return goal.key === 'review-bad'
-      }),
+      state.goals.some((goal) => {return goal.key === 'review-bad'}),
       false,
     )
   } finally {
@@ -861,9 +898,7 @@ test('loop cli: goal add は --review-at を省くと settings.goalReviewDays �
     assert.match(added.output, /reviewAt: 2\d{3}-\d{2}-\d{2}T/u)
 
     const state = await readLoopState(fixture.dataDir)
-    const reviewAt = state.goals.find((goal) => {
-      return goal.key === 'review-default'
-    })?.reviewAt
+    const reviewAt = state.goals.find((goal) => {return goal.key === 'review-default'})?.reviewAt
     assert.notEqual(reviewAt, null)
 
     // store が now 起点で settings.goalReviewDays 日先を入れる（CLI fixture の now とは独立なので秒程度の揺れを見る）
@@ -910,12 +945,7 @@ test('loop cli: goal add は --review-at を省くと settings.goalReviewDays �
     assert.match(keptUnlimited.output, /reviewAt: none（過ぎていれば自動 paused）/u)
 
     const stateAfter = await readLoopState(fixture.dataDir)
-    assert.equal(
-      stateAfter.goals.find((goal) => {
-        return goal.key === 'review-unlimited'
-      })?.reviewAt,
-      null,
-    )
+    assert.equal(stateAfter.goals.find((goal) => {return goal.key === 'review-unlimited'})?.reviewAt, null)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1213,12 +1243,7 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
     assert.match(resolved.output, /この判断が欲しい: Q1: PR #187 を rebase してよいか/u)
 
     const state = await readLoopState(fixture.dataDir)
-    assert.equal(
-      state.proposals.find((proposal) => {
-        return proposal.key === openKey
-      })?.status,
-      'resolved',
-    )
+    assert.equal(state.proposals.find((proposal) => {return proposal.key === openKey})?.status, 'resolved')
 
     // resolved をもう resolve できない（open だけが高い対象）
     const resolveResolved = await fixture.run(['proposal', 'resolve', '--key', openKey])
@@ -1229,7 +1254,10 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
     assert.match(listedAfter.output, /open 1 \/ closed 1/u)
     // closed の中身は list に出さない（1 件ずつは proposal history。総数はここに出る）
     assert.equal(listedAfter.output.includes(`${openKey} [resolved]`), false)
-    assert.match(listedAfter.output, /araya loop proposal history \/ Discord は \/loop proposal history/u)
+    assert.match(
+      listedAfter.output,
+      /araya loop proposal history \/ Discord は \/loop proposal history/u,
+    )
 
     const unknownSubcommand = await fixture.run(['proposal', 'nope'])
     assert.equal(unknownSubcommand.ok, false)
@@ -1243,12 +1271,30 @@ test('loop cli proposal history: closed の総数と updatedAt の新しい順�
   const fixture = await makeLoopCliFixture()
   // 挿入順を updatedAt の順とわざとずらす（history の並びは state の保持順ではない）
   const closedFixtures = [
-    proposalFixture('loop-prop-closed-old', { updatedAt: '2026-11-18T01:00:00.000Z', expiresAt: '2026-11-19T08:59:00.000Z' }),
-    proposalFixture('loop-prop-closed-2', { status: 'resolved', updatedAt: '2026-11-18T05:00:00.000Z' }),
-    proposalFixture('loop-prop-closed-4', { updatedAt: '2026-11-19T02:00:00.000Z', expiresAt: '2026-11-19T08:59:00.000Z' }),
-    proposalFixture('loop-prop-closed-6', { status: 'resolved', updatedAt: '2026-11-19T07:00:00.000Z' }),
-    proposalFixture('loop-prop-closed-3', { status: 'resolved', updatedAt: '2026-11-18T23:00:00.000Z' }),
-    proposalFixture('loop-prop-closed-5', { updatedAt: '2026-11-19T04:00:00.000Z', expiresAt: '2026-11-19T08:59:00.000Z' }),
+    proposalFixture('loop-prop-closed-old', {
+      updatedAt: '2026-11-18T01:00:00.000Z',
+      expiresAt: '2026-11-19T08:59:00.000Z',
+    }),
+    proposalFixture('loop-prop-closed-2', {
+      status: 'resolved',
+      updatedAt: '2026-11-18T05:00:00.000Z',
+    }),
+    proposalFixture('loop-prop-closed-4', {
+      updatedAt: '2026-11-19T02:00:00.000Z',
+      expiresAt: '2026-11-19T08:59:00.000Z',
+    }),
+    proposalFixture('loop-prop-closed-6', {
+      status: 'resolved',
+      updatedAt: '2026-11-19T07:00:00.000Z',
+    }),
+    proposalFixture('loop-prop-closed-3', {
+      status: 'resolved',
+      updatedAt: '2026-11-18T23:00:00.000Z',
+    }),
+    proposalFixture('loop-prop-closed-5', {
+      updatedAt: '2026-11-19T04:00:00.000Z',
+      expiresAt: '2026-11-19T08:59:00.000Z',
+    }),
   ]
 
   try {
@@ -1272,7 +1318,10 @@ test('loop cli proposal history: closed の総数と updatedAt の新しい順�
       'loop-prop-closed-2',
     ]) {
       const at = history.output.indexOf(`- ${key} [`)
-      assert.ok(at > previous, `${key} が updatedAt の新しい順に並んでいません: ${JSON.stringify(history.output)}`)
+      assert.ok(
+        at > previous,
+        `${key} が updatedAt の新しい順に並んでいません: ${JSON.stringify(history.output)}`,
+      )
       previous = at
     }
 
@@ -1362,7 +1411,10 @@ test('loop cli proposal list: closed の中身は出さず総数と案内だけ�
     const historyOpen = await fixture.run(['proposal', 'history'])
     assert.equal(historyOpen.ok, true, historyOpen.message)
     assert.match(historyOpen.output, /closed 0/u)
-    assert.match(historyOpen.output, /closed proposal はありません（proposal list は open だけを出します）/u)
+    assert.match(
+      historyOpen.output,
+      /closed proposal はありません（proposal list は open だけを出します）/u,
+    )
 
     // open が 0 件で closed があるときは open 側が空だと書いてから履歴の案内を出す
     await writeLoopState(fixture.dataDir, {
@@ -1380,7 +1432,10 @@ test('loop cli proposal list: closed の中身は出さず総数と案内だけ�
     assert.equal(listClosedOnly.ok, true, listClosedOnly.message)
     assert.match(listClosedOnly.output, /open 0 \/ closed 1/u)
     assert.match(listClosedOnly.output, /open proposal はありません/u)
-    assert.match(listClosedOnly.output, /araya loop proposal history \/ Discord は \/loop proposal history/u)
+    assert.match(
+      listClosedOnly.output,
+      /araya loop proposal history \/ Discord は \/loop proposal history/u,
+    )
     assert.equal(listClosedOnly.output.includes('loop-prop-closed-only'), false)
 
     const historyClosedOnly = await fixture.run(['proposal', 'history'])
@@ -1527,13 +1582,11 @@ test('loop cli: bot loop と同じ state file を使う（CLI で有効化する
       dataDir: fixture.dataDir,
       devRoot: fixture.root,
       redactor: createRedactor(collectSecretValues({})),
-      decide: async () => {
-        return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }
-      },
+      decide: async () => {return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 21 }},
       log: () => {},
-      nowMs: () => Date.parse(LOOP_NOW_ISO),
+      nowMs: () => {return Date.parse(LOOP_NOW_ISO)},
       env: {},
-      runCommand: async () => ({
+      runCommand: async () => {return {
         exitCode: 0,
         signal: null,
         stdout: '[]',
@@ -1542,7 +1595,7 @@ test('loop cli: bot loop と同じ state file を使う（CLI で有効化する
         stderrBytes: 0,
         terminationReason: undefined,
         terminationConfirmed: true,
-      }),
+      }},
     })
 
     const outcome = await loop.tickOnce()
@@ -1650,19 +1703,15 @@ test('loop cli: dispatch --key は investigate proposal も inject できる（m
       dataDir: fixture.dataDir,
       devRoot: fixture.root,
       redactor: createRedactor(collectSecretValues({})),
-      decide: async () => {
-        return { text: 'DECISION: noop\nREASON: inject だけ', conversationId: 5 }
-      },
+      decide: async () => {return { text: 'DECISION: noop\nREASON: inject だけ', conversationId: 5 }},
       deliver: async () => {},
       dispatchInject: async (input) => {
         injectInputs.push({ content: input.content, notice: input.notice })
       },
       log: () => {},
-      nowMs: () => {
-        return Date.parse(LOOP_NOW_ISO)
-      },
+      nowMs: () => {return Date.parse(LOOP_NOW_ISO)},
       env: {},
-      runCommand: async () => ({
+      runCommand: async () => {return {
         exitCode: 0,
         signal: null,
         stdout: '[]',
@@ -1671,7 +1720,7 @@ test('loop cli: dispatch --key は investigate proposal も inject できる（m
         stderrBytes: 0,
         terminationReason: undefined,
         terminationConfirmed: true,
-      }),
+      }},
     })
 
     const injected = await loop.injectOnce()
@@ -1793,9 +1842,7 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
       dataDir: fixture.dataDir,
       devRoot: fixture.root,
       redactor: createRedactor(collectSecretValues({})),
-      decide: async () => {
-        return { text: 'DECISION: noop\nREASON: inject だけ', conversationId: 5 }
-      },
+      decide: async () => {return { text: 'DECISION: noop\nREASON: inject だけ', conversationId: 5 }},
       deliver: async () => {},
       dispatchInject: async (input) => {
         injectInputs.push({
@@ -1805,11 +1852,9 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
         })
       },
       log: () => {},
-      nowMs: () => {
-        return Date.parse(LOOP_NOW_ISO)
-      },
+      nowMs: () => {return Date.parse(LOOP_NOW_ISO)},
       env: {},
-      runCommand: async () => ({
+      runCommand: async () => {return {
         exitCode: 0,
         signal: null,
         stdout: '[]',
@@ -1818,7 +1863,7 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
         stderrBytes: 0,
         terminationReason: undefined,
         terminationConfirmed: true,
-      }),
+      }},
     })
 
     const injected = await loop.injectOnce()
@@ -1840,7 +1885,7 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
     // delivery した proposal は resolved（open の pending として残らない）。対応は closed 側＝proposal history に出る
     state = await readLoopState(fixture.dataDir)
     assert.equal(
-      state.proposals.find((proposal) => proposal.key === dispatchKey)?.status,
+      state.proposals.find((proposal) => {return proposal.key === dispatchKey})?.status,
       'resolved',
     )
 
@@ -1852,7 +1897,10 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
     assert.equal(afterProposalList.ok, true)
     assert.match(afterProposalList.output, /open 2 \/ closed 1/u)
     // closed の中身は list に出さない。1 件ずつは history で読む
-    assert.doesNotMatch(afterProposalList.output, new RegExp(`- ${dispatchKey} \\[resolved\\]`, 'u'))
+    assert.doesNotMatch(
+      afterProposalList.output,
+      new RegExp(`- ${dispatchKey} \\[resolved\\]`, 'u'),
+    )
 
     const afterProposalHistory = await fixture.run(['proposal', 'history'])
     assert.equal(afterProposalHistory.ok, true)
@@ -2125,13 +2173,19 @@ test('loop cli goal purge: retired の goal だけを state から除ける（ac
     // active は purge できない（retire が必要）
     const activeRejected = await fixture.run(['goal', 'purge', '--key', 'araya-quality'])
     assert.equal(activeRejected.ok, false)
-    assert.match(activeRejected.message, /loop_goal_not_retired: goal araya-quality は status active です/u)
+    assert.match(
+      activeRejected.message,
+      /loop_goal_not_retired: goal araya-quality は status active です/u,
+    )
     assert.match(activeRejected.message, /araya loop goal retire --key araya-quality/u)
     // paused も拒否（retire していない goal は消せない）
     assert.equal((await fixture.run(['goal', 'pause', '--key', 'araya-quality'])).ok, true)
     const pausedRejected = await fixture.run(['goal', 'purge', '--key', 'araya-quality'])
     assert.equal(pausedRejected.ok, false)
-    assert.match(pausedRejected.message, /loop_goal_not_retired: goal araya-quality は status paused です/u)
+    assert.match(
+      pausedRejected.message,
+      /loop_goal_not_retired: goal araya-quality は status paused です/u,
+    )
     // 無い key
     const missing = await fixture.run(['goal', 'purge', '--key', 'no-such-goal'])
     assert.equal(missing.ok, false)
@@ -2139,7 +2193,10 @@ test('loop cli goal purge: retired の goal だけを state から除ける（ac
     // key は --key でだけ受け取る（positional key は使わない）
     const missingFlag = await fixture.run(['goal', 'purge'])
     assert.equal(missingFlag.ok, false)
-    assert.match(missingFlag.message, /loop_invalid_argument: --key が必要です（araya loop goal purge --key <key>/u)
+    assert.match(
+      missingFlag.message,
+      /loop_invalid_argument: --key が必要です（araya loop goal purge --key <key>/u,
+    )
     const positional = await fixture.run(['goal', 'purge', 'retired-goal'])
     assert.equal(positional.ok, false)
     assert.match(positional.message, /loop_invalid_argument: --key が必要です/u)
@@ -2156,14 +2213,18 @@ test('loop cli goal purge: retired の goal だけを state から除ける（ac
     // purge は retired だけ。out は goal key と件数（objective などの text は出さない）
     const purged = await fixture.run(['goal', 'purge', '--key', 'retired-goal'])
     assert.equal(purged.ok, true, purged.message)
-    assert.match(purged.output, /goal retired-goal を state から除去しました（status retired \/ goal 2 → 1 件）/u)
-    assert.match(purged.output, /履歴の goalKeys 参照は残しました: runs 0 \/ proposals 0 \/ inject requests 0 件/u)
+    assert.match(
+      purged.output,
+      /goal retired-goal を state から除去しました（status retired \/ goal 2 → 1 件）/u,
+    )
+    assert.match(
+      purged.output,
+      /履歴の goalKeys 参照は残しました: runs 0 \/ proposals 0 \/ inject requests 0 件/u,
+    )
     assert.match(purged.output, /取り消しはできません/u)
     assert.doesNotMatch(purged.output, /目的の text/u)
     assert.deepEqual(
-      (await readLoopState(fixture.dataDir)).goals.map((goal) => {
-        return goal.key
-      }),
+      (await readLoopState(fixture.dataDir)).goals.map((goal) => {return goal.key}),
       ['araya-quality'],
     )
 
@@ -2245,7 +2306,10 @@ test('loop cli goal purge: 履歴の goalKeys 参照は key だけ残す（一�
     // proposal list / inject list / status は purge した key を「goal 一覧に無し」付きで出す（history snapshot はそのまま）
     const proposalList = await fixture.run(['proposal', 'list'])
     assert.equal(proposalList.ok, true, proposalList.message)
-    assert.match(proposalList.output, /cli-proposal \[open\] dispatch goals=retired-goal（goal 一覧に無し）/u)
+    assert.match(
+      proposalList.output,
+      /cli-proposal \[open\] dispatch goals=retired-goal（goal 一覧に無し）/u,
+    )
     assert.match(proposalList.output, /cli-proposal-keep \[open\] investigate goals=araya-quality/u)
     assert.doesNotMatch(proposalList.output, /goals=araya-quality（goal 一覧に無し）/u)
     assert.doesNotMatch(proposalList.output, /araya-quality（goal 一覧に無し）/u)
@@ -2265,9 +2329,10 @@ test('loop cli goal purge: 履歴の goalKeys 参照は key だけ残す（一�
 
     // 一覧系は read-only（purge 後の state をそのまま保つ）
     const state = await readLoopState(fixture.dataDir)
-    assert.deepEqual(state.goals.map((goal) => {
-      return goal.key
-    }), ['araya-quality'])
+    assert.deepEqual(
+      state.goals.map((goal) => {return goal.key}),
+      ['araya-quality'],
+    )
     assert.deepEqual(state.injectRequests[0]?.goalKeys, ['retired-goal'])
     assert.deepEqual(state.proposals[0]?.goalKeys, ['retired-goal'])
   } finally {
@@ -2280,10 +2345,7 @@ test('loop cli evidence: purge 済み key を参照する delivery は案内だ�
 
   try {
     await writeCliEvidenceState(fixture.dataDir, {
-      goals: [
-        EVIDENCE_GOAL,
-        { ...EVIDENCE_GOAL, key: 'retired-goal', status: 'retired' },
-      ],
+      goals: [EVIDENCE_GOAL, { ...EVIDENCE_GOAL, key: 'retired-goal', status: 'retired' }],
       observations: [
         cliSnapshotFixture('2026-11-19T08:00:00.000Z', { issueNumbers: ['10', '12'] }),
         cliSnapshotFixture('2026-11-19T09:00:00.000Z', { issueNumbers: ['12'] }),
@@ -2314,7 +2376,7 @@ test('loop cli evidence: purge 済み key を参照する delivery は案内だ�
     const after = await fixture.run(['evidence'])
     assert.equal(after.ok, true, after.message)
     // goal 単位の evidence から purge した goal は消え、delivery 側の参照だけ出す
-    assert.doesNotMatch(after.output, /goal retired-goal$/um)
+    assert.doesNotMatch(after.output, /goal retired-goal$/mu)
     assert.match(after.output, /goal araya-quality/u)
     assert.match(after.output, /goal 一覧に無い key を参照する delivery: 1 件（retired-goal）/u)
     assert.match(after.output, /purge した goal の delivery 後 evidence は作りません/u)

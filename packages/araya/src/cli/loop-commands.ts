@@ -116,12 +116,16 @@ function listOf(value: string | undefined) {
 
   return value
     .split(',')
-    .map((entry) => {
-      return entry.trim()
-    })
-    .filter((entry) => {
-      return entry !== ''
-    })
+    .map((entry) => {return entry.trim()})
+    .filter((entry) => {return entry !== ''})
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry): entry is string => {return typeof entry === 'string'})
+}
+
+function isLoopDecision(value: string): value is LoopDecision {
+  return LOOP_DECISIONS.some((decision) => {return decision === value})
 }
 
 function goalListOf(value: string | undefined) {
@@ -130,22 +134,26 @@ function goalListOf(value: string | undefined) {
   }
 
   const trimmed = value.trim()
-  if (!trimmed.startsWith("[")) {
+  if (!trimmed.startsWith('[')) {
     return listOf(value)
   }
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(trimmed) as unknown
+    parsed = JSON.parse(trimmed)
   } catch {
-    throw new Error("loop_invalid_argument: goal の scope / constraint JSON は文字列配列にしてください")
+    throw new Error(
+      'loop_invalid_argument: goal の scope / constraint JSON は文字列配列にしてください',
+    )
   }
 
-  if (!Array.isArray(parsed) || parsed.some((entry: unknown) => typeof entry !== "string")) {
-    throw new Error("loop_invalid_argument: goal の scope / constraint JSON は文字列配列にしてください")
+  if (!isStringArray(parsed)) {
+    throw new Error(
+      'loop_invalid_argument: goal の scope / constraint JSON は文字列配列にしてください',
+    )
   }
 
-  return parsed as string[]
+  return parsed
 }
 
 function decisionsOf(value: string | undefined) {
@@ -155,9 +163,7 @@ function decisionsOf(value: string | undefined) {
     return undefined
   }
 
-  const invalid = entries.filter((entry) => {
-    return !LOOP_DECISIONS.includes(entry as LoopDecision)
-  })
+  const invalid = entries.filter((entry) => {return !isLoopDecision(entry)})
 
   if (invalid.length > 0) {
     throw new Error(
@@ -165,7 +171,7 @@ function decisionsOf(value: string | undefined) {
     )
   }
 
-  return entries as LoopDecision[]
+  return entries.filter(isLoopDecision)
 }
 
 function integerOf(name: string, value: string | undefined) {
@@ -244,7 +250,9 @@ function goalLine(goal: LoopGoal) {
   }
 
   lines.push(`  reviewAt: ${goal.reviewAt ?? 'none'}（過ぎていれば自動 paused）`)
-  lines.push(`  lastPatrolAt: ${goal.lastPatrolAt ?? '（未巡査）'}（goalPatrolMinutes 間隔の定期巡査の基準時刻）`)
+  lines.push(
+    `  lastPatrolAt: ${goal.lastPatrolAt ?? '（未巡査）'}（goalPatrolMinutes 間隔の定期巡査の基準時刻）`,
+  )
 
   return lines.join('\n')
 }
@@ -260,9 +268,7 @@ function goalKeysText(state: LoopState, goalKeys: readonly string[]) {
 
   return goalKeys
     .map((entry) => {
-      const known = state.goals.some((goal) => {
-        return goal.key === entry
-      })
+      const known = state.goals.some((goal) => {return goal.key === entry})
 
       return known ? entry : `${entry}${MISSING_GOAL_KEY_MARK}`
     })
@@ -272,11 +278,7 @@ function goalKeysText(state: LoopState, goalKeys: readonly string[]) {
 // goalEvidenceOf は goal 単位なので、purge した goal の delivery 後 evidence は作れない。delivery 側の
 // 参照だけ残っている件数・key を出す（retire 妥当性の検証を purge 前に済ませるための案内）
 function purgedDeliveryInfo(state: LoopState) {
-  const knownGoalKeys = new Set(
-    state.goals.map((goal) => {
-      return goal.key
-    }),
-  )
+  const knownGoalKeys = new Set(state.goals.map((goal) => {return goal.key}))
   const goalKeys = new Set<string>()
   let deliveries = 0
 
@@ -285,9 +287,7 @@ function purgedDeliveryInfo(state: LoopState) {
       continue
     }
 
-    const missing = request.goalKeys.filter((entry) => {
-      return !knownGoalKeys.has(entry)
-    })
+    const missing = request.goalKeys.filter((entry) => {return !knownGoalKeys.has(entry)})
 
     if (missing.length === 0) {
       continue
@@ -359,10 +359,12 @@ function proposalLine(state: LoopState, proposal: LoopProposal, nowMs = Date.now
 
 // proposal に対して inject request がどう対応しているか。delivery で proposal は resolved になるが、
 // 対応は inject request 側（proposalKey・injectedAt）に残る。pending inject 中は再提醒を抑止していることも出す
-function proposalInjectNotes(state: LoopState, proposalKey: string, options: { showPendingReminder: boolean }) {
-  const related = state.injectRequests.filter((entry) => {
-    return entry.proposalKey === proposalKey
-  })
+function proposalInjectNotes(
+  state: LoopState,
+  proposalKey: string,
+  options: { showPendingReminder: boolean },
+) {
+  const related = state.injectRequests.filter((entry) => {return entry.proposalKey === proposalKey})
 
   if (related.length === 0) {
     return []
@@ -378,12 +380,7 @@ function proposalInjectNotes(state: LoopState, proposalKey: string, options: { s
   ]
 
   // 再提醒を抑止している案内は open 側だけ（closed の履歴に載せても人間が打つ列は無い）
-  if (
-    options.showPendingReminder &&
-    related.some((entry) => {
-      return entry.status === 'pending'
-    })
-  ) {
+  if (options.showPendingReminder && related.some((entry) => {return entry.status === 'pending'})) {
     lines.push('  提醒: main 会話へ渡す列（pending inject）に入っている間は再提醒を抑止中')
   }
 
@@ -460,9 +457,7 @@ function nextOccurrenceOf(state: LoopState, nowMs: number) {
 
 function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
   const settings = state.settings
-  const active = state.goals.filter((goal) => {
-    return goal.status === 'active'
-  })
+  const active = state.goals.filter((goal) => {return goal.status === 'active'})
   const next = nextOccurrenceOf(state, nowMs)
   const lastRun = state.runs.at(-1)
   const lines = [
@@ -489,35 +484,26 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
     `lastModelRunAt: ${state.loop.lastModelRunAt ?? '（なし）'} / lastDigestAt: ${state.loop.lastDigestAt ?? '（なし）'}`,
   ]
 
-  const openProposals = state.proposals.filter((proposal) => {
-    return isLoopProposalPending(proposal, nowMs)
-  })
+  const openProposals = state.proposals.filter((proposal) => {return isLoopProposalPending(proposal, nowMs)})
 
   if (openProposals.length > 0) {
     lines.push(`open proposals: ${openProposals.length}`)
     lines.push(
-      ...openProposals.flatMap((proposal) => {
-        return [proposalLine(state, proposal, nowMs), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
-      }),
+      ...openProposals.flatMap((proposal) => {return [
+        proposalLine(state, proposal, nowMs),
+        ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true }),
+      ]}),
     )
   }
 
   if (state.injectRequests.length > 0) {
-    const pending = state.injectRequests.filter((request) => {
-      return request.status === 'pending'
-    }).length
-    const injected = state.injectRequests.filter((request) => {
-      return request.status === 'injected'
-    }).length
+    const pending = state.injectRequests.filter((request) => {return request.status === 'pending'}).length
+    const injected = state.injectRequests.filter((request) => {return request.status === 'injected'}).length
 
     lines.push(
       `inject requests: pending ${pending} / injected ${injected} / failed ${state.injectRequests.length - pending - injected}（保持 ${MAX_INJECTS_KEPT} 件）`,
     )
-    lines.push(
-      ...state.injectRequests.slice(-3).map((request) => {
-        return injectLine(state, request)
-      }),
-    )
+    lines.push(...state.injectRequests.slice(-3).map((request) => {return injectLine(state, request)}))
   }
 
   if (lastRun !== undefined) {
@@ -595,9 +581,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
 
       if (subcommand === 'add') {
         const state = await readLoopState(dataDir)
-        const exists = state.goals.some((goal) => {
-          return goal.key === key
-        })
+        const exists = state.goals.some((goal) => {return goal.key === key})
         if (exists) {
           throw new Error(
             `loop_goal_exists: goal key ${key} は既にあります（update を使ってください）`,
@@ -637,9 +621,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         ...(options.constraint !== undefined
           ? { constraints: goalListOf(options.constraint) ?? [] }
           : {}),
-        ...(options['review-at'] !== undefined
-          ? { reviewAt: options['review-at'] }
-          : {}),
+        ...(options['review-at'] !== undefined ? { reviewAt: options['review-at'] } : {}),
       }
       assertGoalUpdateTransportLimits(key, patch)
       const result = await updateGoal(dataDir, key, patch)
@@ -716,10 +698,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
           options['reset-conversation-after-runs'],
         ),
         goalReviewDays: integerOf('goal-review-days', options['goal-review-days']),
-        goalPatrolMinutes: integerOf(
-          'goal-patrol-minutes',
-          options['goal-patrol-minutes'],
-        ),
+        goalPatrolMinutes: integerOf('goal-patrol-minutes', options['goal-patrol-minutes']),
         proposalTtlHours: integerOf('proposal-ttl-hours', options['proposal-ttl-hours']),
         maxProposalReminders: integerOf(
           'max-proposal-reminders',
@@ -745,12 +724,10 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     if (subcommand === undefined || subcommand === 'list') {
       const state = await readLoopState(dataDir)
       const nowMs = deps.nowMs()
-      const open = state.proposals.filter((proposal) => {
-        return isLoopProposalPending(proposal, nowMs)
-      })
-      const closed = state.proposals.filter((proposal) => {
-        return proposal.status === 'resolved' || !isLoopProposalPending(proposal, nowMs)
-      })
+      const open = state.proposals.filter((proposal) => {return isLoopProposalPending(proposal, nowMs)})
+      const closed = state.proposals.filter(
+        (proposal) => {return proposal.status === 'resolved' || !isLoopProposalPending(proposal, nowMs)},
+      )
 
       if (open.length === 0 && closed.length === 0) {
         deps.stdout('proposal の記録はありません')
@@ -763,11 +740,14 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         [
           `open ${open.length} / closed ${closed.length}`,
           ...(open.length === 0 ? ['open proposal はありません'] : []),
-          ...open.flatMap((proposal) => {
-            return [proposalLine(state, proposal, nowMs), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true })]
-          }),
+          ...open.flatMap((proposal) => {return [
+            proposalLine(state, proposal, nowMs),
+            ...proposalInjectNotes(state, proposal.key, { showPendingReminder: true }),
+          ]}),
           ...(closed.length > 0
-            ? ['閉案件の履歴を見るには: araya loop proposal history / Discord は /loop proposal history']
+            ? [
+                '閉案件の履歴を見るには: araya loop proposal history / Discord は /loop proposal history',
+              ]
             : []),
         ].join('\n'),
       )
@@ -779,28 +759,31 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
       // 読むだけ（closed の status も proposal key も変えず、見た順を変えて出すだけ。保持 bound と life cycle は proposal list と同じ）
       const state = await readLoopState(dataDir)
       const nowMs = deps.nowMs()
-      const closed = state.proposals.filter((proposal) => {
-        return proposal.status === 'resolved' || !isLoopProposalPending(proposal, nowMs)
-      })
+      const closed = state.proposals.filter(
+        (proposal) => {return proposal.status === 'resolved' || !isLoopProposalPending(proposal, nowMs)},
+      )
 
       if (closed.length === 0) {
-        deps.stdout('closed 0\nclosed proposal はありません（proposal list は open だけを出します）')
+        deps.stdout(
+          'closed 0\nclosed proposal はありません（proposal list は open だけを出します）',
+        )
 
         return
       }
 
       // 総数は総数で出す。1 件ずつは updatedAt（resolved / expired になった時刻）の新しい順に直近 5 件
-      closed.sort((left, right) => {
-        return right.updatedAt.localeCompare(left.updatedAt)
-      })
+      closed.sort((left, right) => {return right.updatedAt.localeCompare(left.updatedAt)})
 
       deps.stdout(
         [
           `closed ${closed.length}（updatedAt の新しい順に直近 ${PROPOSAL_HISTORY_SHOWN} 件）`,
-          ...closed.slice(0, PROPOSAL_HISTORY_SHOWN).flatMap((proposal) => {
-            return [proposalLine(state, proposal, nowMs), ...proposalInjectNotes(state, proposal.key, { showPendingReminder: false })]
-          }),
-        ].join('\n')
+          ...closed
+            .slice(0, PROPOSAL_HISTORY_SHOWN)
+            .flatMap((proposal) => {return [
+              proposalLine(state, proposal, nowMs),
+              ...proposalInjectNotes(state, proposal.key, { showPendingReminder: false }),
+            ]}),
+        ].join('\n'),
       )
 
       return
@@ -885,9 +868,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
       state.injectRequests
         .slice(-20)
         .reverse()
-        .map((request) => {
-          return injectLine(state, request)
-        })
+        .map((request) => {return injectLine(state, request)})
         .join('\n'),
     )
 
@@ -928,31 +909,20 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     // 読むだけ。Goal の status も inject request も state も変更しない（docs/spec/loop-minimal.md）
     const state = await readLoopState(dataDir)
     const evidence = goalEvidenceOf(state, deps.nowMs())
-    const deliveries = evidence.reduce((total, goal) => {
-      return total + goal.deliveries.length
-    }, 0)
+    const deliveries = evidence.reduce((total, goal) => {return total + goal.deliveries.length}, 0)
 
     if (evidence.length === 0) {
       const githubScopedGoalKeys = new Set(
         state.goals
-          .filter((goal) => {
-            return goal.scope.some((scope) => {
-              return scope.startsWith('github:')
-            })
-          })
-          .map((goal) => {
-            return goal.key
-          }),
+          .filter((goal) => {return goal.scope.some((scope) => {return scope.startsWith('github:')})})
+          .map((goal) => {return goal.key}),
       )
-      const hasSuccessfulGitHubDelivery = state.injectRequests.some((request) => {
-        return (
-          request.status === 'injected' &&
+      const hasSuccessfulGitHubDelivery = state.injectRequests.some(
+        (request) =>
+          {return request.status === 'injected' &&
           request.injectedAt !== null &&
-          request.goalKeys.some((key) => {
-            return githubScopedGoalKeys.has(key)
-          })
-        )
-      })
+          request.goalKeys.some((key) => {return githubScopedGoalKeys.has(key)})},
+      )
       const guidance =
         githubScopedGoalKeys.size === 0
           ? 'GitHub scope 付き goal に比較対象となる成功 delivery がありません（goal の scope を追加してください）'

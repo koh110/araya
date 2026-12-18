@@ -12,12 +12,12 @@ const TRACEABLE_PATTERNS: readonly RegExp[] = [
 
 const UNTRACEABLE_REFERENCE_PATTERN = /(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+/gu;
 
-export interface UntraceableGitHubReference {
+export type UntraceableGitHubReference = {
   field: string;
   tokens: string[];
 }
 
-export interface DecisionReferenceContent {
+export type DecisionReferenceContent = {
   question: string;
   context: string;
   choices: ReadonlyArray<{ label: string; reply: string }>;
@@ -26,9 +26,9 @@ export interface DecisionReferenceContent {
 export function findUntraceableGitHubReferences(text: string): string[] {
   let masked = text;
   for (const pattern of TRACEABLE_PATTERNS) {
-    masked = masked.replace(pattern, (match) => " ".repeat(match.length));
+    masked = masked.replace(pattern, (match) => {return " ".repeat(match.length)});
   }
-  return [...new Set([...masked.matchAll(UNTRACEABLE_REFERENCE_PATTERN)].map((match) => match[0]))];
+  return [...new Set([...masked.matchAll(UNTRACEABLE_REFERENCE_PATTERN)].map((match) => {return match[0]}))];
 }
 
 export function lintDecisionReferences(content: DecisionReferenceContent): UntraceableGitHubReference[] {
@@ -49,7 +49,7 @@ export function lintDecisionReferences(content: DecisionReferenceContent): Untra
 }
 
 export function describeUntraceableReferences(findings: readonly UntraceableGitHubReference[]): string {
-  return findings.map((finding) => `${finding.field}: ${finding.tokens.join(", ")}`).join(" / ");
+  return findings.map((finding) => {return `${finding.field}: ${finding.tokens.join(", ")}`}).join(" / ");
 }
 
 export const FULL_URL_REFERENCE_GUIDANCE =

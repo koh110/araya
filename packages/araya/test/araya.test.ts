@@ -321,7 +321,12 @@ test('araya status: 稼働中の bot が居ないとき loop の状態と unit �
   assert.match(stdout, /enabled: false/)
   assert.match(stdout, /araya discord status/)
   // 待ち切れた要求は残さない（bot が後で実行しない）
-  assert.deepEqual(await fs.readdir(path.join(dir, 'control', 'requests')).catch(() => []), [])
+  assert.deepEqual(
+    await fs.readdir(path.join(dir, 'control', 'requests')).catch(() => {
+      return []
+    }),
+    [],
+  )
 })
 
 test('araya stop・reset: 稼働中の bot が応答しないとき araya_control_unavailable で失敗する', async () => {
@@ -333,7 +338,12 @@ test('araya stop・reset: 稼働中の bot が応答しないとき araya_contro
     )
     assert.notEqual(result.code, 0, `${command}: ${stdout}${stderr}`)
     assert.match(stderr, /araya_control_unavailable/u)
-    assert.deepEqual(await fs.readdir(path.join(dir, 'control', 'requests')).catch(() => []), [])
+    assert.deepEqual(
+      await fs.readdir(path.join(dir, 'control', 'requests')).catch(() => {
+        return []
+      }),
+      [],
+    )
   }
 })
 

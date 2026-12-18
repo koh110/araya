@@ -18,13 +18,17 @@ test('decisions CLI prints a verified zero and supports JSON output', async () =
   const output: string[] = []
   await runDecisionInboxCommand(['list', '--json'], {
     dataDir,
-    nowMs: () => Date.parse('2026-12-13T00:00:00.000Z'),
-    stdout: (text) => output.push(text),
+    nowMs: () => {
+      return Date.parse('2026-12-13T00:00:00.000Z')
+    },
+    stdout: (text) => {
+      return output.push(text)
+    },
   })
-  const snapshot = JSON.parse(output[0] ?? 'null') as {
+  const snapshot: {
     totalUnresolved: number
     complete: boolean
-  }
+  } = JSON.parse(output[0] ?? 'null')
   assert.equal(snapshot.totalUnresolved, 0)
   assert.equal(snapshot.complete, true)
   await fs.rm(dataDir, { recursive: true, force: true })
@@ -85,14 +89,18 @@ test('decisions CLI excludes archived stale items from the active inbox', async 
   const output: string[] = []
   await runDecisionInboxCommand(['list', '--json'], {
     dataDir,
-    nowMs: () => nowMs,
-    stdout: (text) => output.push(text),
+    nowMs: () => {
+      return nowMs
+    },
+    stdout: (text) => {
+      return output.push(text)
+    },
     legacyPaseoHome,
   })
-  const snapshot = JSON.parse(output[0] ?? 'null') as {
+  const snapshot: {
     totalUnresolved: number
     items: unknown[]
-  }
+  } = JSON.parse(output[0] ?? 'null')
   assert.equal(snapshot.totalUnresolved, 0)
   assert.deepEqual(snapshot.items, [])
   await fs.rm(dataDir, { recursive: true, force: true })
@@ -106,8 +114,12 @@ test('decisions CLI exits unsuccessfully while preserving known items from an in
   await assert.rejects(
     runDecisionInboxCommand(['list'], {
       dataDir,
-      nowMs: () => Date.parse('2026-12-13T00:00:00.000Z'),
-      stdout: (text) => output.push(text),
+      nowMs: () => {
+        return Date.parse('2026-12-13T00:00:00.000Z')
+      },
+      stdout: (text) => {
+        return output.push(text)
+      },
     }),
     /decision_inbox_incomplete/u,
   )
@@ -117,7 +129,13 @@ test('decisions CLI exits unsuccessfully while preserving known items from an in
 })
 
 test('decisions CLI rejects unsupported arguments and limits', async () => {
-  const deps = { dataDir: await makeDataDir(), nowMs: () => 0, stdout: () => {} }
+  const deps = {
+    dataDir: await makeDataDir(),
+    nowMs: () => {
+      return 0
+    },
+    stdout: () => {},
+  }
   await assert.rejects(runDecisionInboxCommand(['help'], deps), /araya decisions list/u)
   await assert.rejects(runDecisionInboxCommand(['list', '--limit', '101'], deps), /1〜100/u)
   await fs.rm(deps.dataDir, { recursive: true, force: true })

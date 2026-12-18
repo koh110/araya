@@ -29,7 +29,9 @@ async function expectEnoent(root: string) {
   try {
     await fs.stat(root)
   } catch (error) {
-    code = (error as { code?: string }).code
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+      code = error.code
+    }
   }
 
   assert.equal(code, 'ENOENT')
@@ -72,11 +74,11 @@ test('temp fixture removal: late recreate が出た ENOTEMPTY を retry で越�
     assert.equal(result.attempts, 2)
     assert.equal(result.retries, 1)
     assert.deepEqual(
-      result.failures.map((failure) => [failure.attempt, failure.code]),
+      result.failures.map((failure) => {return [failure.attempt, failure.code]}),
       [[1, 'ENOTEMPTY']],
     )
     assert.deepEqual(
-      failures.map((failure) => failure.code),
+      failures.map((failure) => {return failure.code}),
       ['ENOTEMPTY'],
     )
     assert.match(failures[0]?.message ?? '', /ENOTEMPTY: directory not empty, rmdir/u)
@@ -95,7 +97,7 @@ test('temp fixture removal: transient が続くと timeout 後に失敗し、ret
   try {
     await assert.rejects(
       () =>
-        removeTempFixture(fixture, {
+        {return removeTempFixture(fixture, {
           timeoutMs: 400,
           retryDelayMs: 50,
           onRetry: (failure) => {
@@ -106,14 +108,15 @@ test('temp fixture removal: transient が続くと timeout 後に失敗し、ret
             await fs.mkdir(path.join(root, 'late-recreate'), { recursive: true })
             await fs.rmdir(root)
           },
-        }),
-      (error: unknown) => {
-        const code = (error as { code?: string }).code
-        const message = (error as Error).message
+        })},
+        (error: unknown) => {
+          assert.ok(error instanceof Error && 'code' in error)
+          const code = error.code
+          const message = error.message
 
-        assert.equal(code, 'ENOTEMPTY')
-        assert.match(message, /ENOTEMPTY: directory not empty, rmdir/u)
-        assert.match(message, new RegExp(fixture.root.replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'))
+          assert.equal(code, 'ENOTEMPTY')
+          assert.match(message, /ENOTEMPTY: directory not empty, rmdir/u)
+          assert.match(message, new RegExp(fixture.root.replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'u'))
 
         return true
       },
@@ -122,12 +125,12 @@ test('temp fixture removal: transient が続くと timeout 後に失敗し、ret
     // 1 試行で諦めずに timeout まで繰り返している (最低 2 試行 = 1 回以上の retry)
     assert.ok(failures.length >= 2, `retry 記録: ${failures.length}`)
     assert.deepEqual(
-      failures.map((failure) => failure.attempt),
-      failures.map((_, index) => index + 1),
+      failures.map((failure) => {return failure.attempt}),
+      failures.map((_, index) => {return index + 1}),
     )
     assert.ok(
       failures.every(
-        (failure) => failure.code === undefined || TRANSIENT_REMOVAL_ERROR_CODES.has(failure.code),
+        (failure) => {return failure.code === undefined || TRANSIENT_REMOVAL_ERROR_CODES.has(failure.code)},
       ),
     )
   } finally {
@@ -143,19 +146,20 @@ test('temp fixture removal: 削除後に root が復活したまま timeout に�
   try {
     await assert.rejects(
       () =>
-        removeTempFixture(fixture, {
+        {return removeTempFixture(fixture, {
           timeoutMs: 0,
           removeImpl: async (root) => {
             // 削除は成功するが、直後に host 側の mkdir 相当で root と子 dir が復活する窓
             await fs.rm(root, { recursive: true, force: true })
             await fs.mkdir(path.join(root, 'late-recreate'), { recursive: true })
           },
-        }),
-      (error: unknown) => {
-        const message = (error as Error).message
+        })},
+        (error: unknown) => {
+          assert.ok(error instanceof Error)
+          const message = error.message
 
-        assert.match(message, /agent fixture の teardown が 0ms 以内に/u)
-        assert.match(message, /を削除できませんでした \(残 entry: late-recreate\)/u)
+          assert.match(message, /agent fixture の teardown が 0ms 以内に/u)
+          assert.match(message, /を削除できませんでした \(残 entry: late-recreate\)/u)
 
         return true
       },
@@ -174,18 +178,19 @@ test('temp fixture removal: transient でない error は retry せずにその�
   try {
     await assert.rejects(
       () =>
-        removeTempFixture(fixture, {
+        {return removeTempFixture(fixture, {
           onRetry: (failure) => {
             failures.push(failure)
           },
           removeImpl: async () => {
             throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
           },
-        }),
-      (error: unknown) => {
-        assert.equal((error as { code?: string }).code, 'EACCES')
+        })},
+        (error: unknown) => {
+          assert.ok(error instanceof Error && 'code' in error)
+          assert.equal(error.code, 'EACCES')
 
-        return true
+          return true
       },
     )
 

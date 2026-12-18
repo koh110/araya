@@ -3,7 +3,11 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
-import { createAssistantMessageEventStream, type FauxResponseFactory, type Message } from '@earendil-works/pi-ai'
+import {
+  createAssistantMessageEventStream,
+  type FauxResponseFactory,
+  type Message,
+} from '@earendil-works/pi-ai'
 
 import {
   resolveAgentModelChain,
@@ -30,23 +34,19 @@ async function makeTempDir() {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-agent-model-test-')))
 }
 
-function piSettings(input: {
-  defaultProvider?: string
-  defaultModel?: string
-  defaultThinkingLevel?: ThinkingLevel
-  modelThinkingLevel?: (provider: string, id: string) => ThinkingLevel | undefined
-} = {}): PiModelSettings {
+function piSettings(
+  input: {
+    defaultProvider?: string
+    defaultModel?: string
+    defaultThinkingLevel?: ThinkingLevel
+    modelThinkingLevel?: (provider: string, id: string) => ThinkingLevel | undefined
+  } = {},
+): PiModelSettings {
   return {
-    getDefaultProvider: () => {
-      return input.defaultProvider
-    },
-    getDefaultModel: () => {
-      return input.defaultModel
-    },
-    getDefaultThinkingLevel: () => {
-      return input.defaultThinkingLevel
-    },
-    getModelThinkingLevel: input.modelThinkingLevel ?? (() => undefined),
+    getDefaultProvider: () => {return input.defaultProvider},
+    getDefaultModel: () => {return input.defaultModel},
+    getDefaultThinkingLevel: () => {return input.defaultThinkingLevel},
+    getModelThinkingLevel: input.modelThinkingLevel ?? (() => {return undefined}),
   }
 }
 
@@ -132,7 +132,7 @@ test('resolveConfiguredModel: reasoning model の thinking level は保たれ、
       { ...model, thinkingLevel: null },
       piSettings({
         defaultThinkingLevel: 'high',
-        modelThinkingLevel: () => 'low',
+        modelThinkingLevel: () => {return 'low'},
       }),
     )
 
@@ -211,11 +211,9 @@ test('resolveConfiguredModel: 認証の無い model は失敗を返す', async (
     })
     // model 一覧にはあるが、認証も available snapshot にも無い runtime を模す
     const noAuth: ModelLookup = {
-      getModel: (provider, id) => {
-        return models.runtime.getModel(provider, id)
-      },
-      hasConfiguredAuth: () => false,
-      getAvailableSnapshot: () => [],
+      getModel: (provider, id) => {return models.runtime.getModel(provider, id)},
+      hasConfiguredAuth: () => {return false},
+      getAvailableSnapshot: () => {return []},
     }
     const resolution = resolveConfiguredModel(
       noAuth,
@@ -238,322 +236,322 @@ test('resolveConfiguredModel: 認証の無い model は失敗を返す', async (
   }
 })
 
-test("agent model: request error の前に応答がなければ fallback model で回答する", async () => {
+test('agent model: request error の前に応答がなければ fallback model で回答する', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
-  const models = await createFauxModels(fixture, { modelIds: ["faux-primary", "faux-fallback"] });
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
+  const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
 
   try {
     const runtime = withAgentModelFallbacks(models.runtime, [
       models.model,
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
 
     for (const status of [401, 403, 408, 425, 429, 500, 502, 503, 504]) {
       const error = String(status)
-      models.faux.setResponses([structuredModelError(status), answer("fallback response")]);
+      models.faux.setResponses([structuredModelError(status), answer('fallback response')])
       const result = await runtime
         .streamSimple(primary, {
-          messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+          messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
         })
-        .result();
+        .result()
 
-      assert.equal(result.model, "faux-fallback", error);
-      assert.equal(result.content[0]?.type, "text", error);
+      assert.equal(result.model, 'faux-fallback', error)
+      assert.equal(result.content[0]?.type, 'text', error)
       assert.equal(
-        result.content[0]?.type === "text" ? result.content[0].text : "",
-        "fallback response",
+        result.content[0]?.type === 'text' ? result.content[0].text : '',
+        'fallback response',
         error,
-      );
+      )
     }
-    assert.equal(models.faux.state.callCount, 18);
+    assert.equal(models.faux.state.callCount, 18)
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: Pi の default model を primary として fallback chain に含める", async () => {
+test('agent model: Pi の default model を primary として fallback chain に含める', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-default-fallback-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-default-fallback-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
-  const models = await createFauxModels(fixture, { modelIds: ["faux-primary", "faux-fallback"] });
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
+  const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
 
   try {
     const modelLookup: ModelLookup = {
       getModel: models.runtime.getModel.bind(models.runtime),
-      hasConfiguredAuth: () => true,
-      getAvailableSnapshot: () => [],
-    };
+      hasConfiguredAuth: () => {return true},
+      getAvailableSnapshot: () => {return []},
+    }
     const piSettings: PiModelSettings = {
-      getDefaultProvider: () => models.model.provider,
-      getDefaultModel: () => models.model.id,
-      getDefaultThinkingLevel: () => "medium",
-      getModelThinkingLevel: () => undefined,
-    };
-    const fallback = { provider: models.model.provider, id: "faux-fallback" };
+      getDefaultProvider: () => {return models.model.provider},
+      getDefaultModel: () => {return models.model.id},
+      getDefaultThinkingLevel: () => {return 'medium'},
+      getModelThinkingLevel: () => {return undefined},
+    }
+    const fallback = { provider: models.model.provider, id: 'faux-fallback' }
     const withDefault = resolveAgentModelChain(
       modelLookup,
       null,
       [{ provider: models.model.provider, id: models.model.id }, fallback],
       piSettings,
-    );
+    )
 
-    assert.ok(withDefault.ok);
-    assert.equal(withDefault.model.source, "pi-settings");
+    assert.ok(withDefault.ok)
+    assert.equal(withDefault.model.source, 'pi-settings')
     assert.deepEqual(withDefault.candidates, [
       { provider: models.model.provider, id: models.model.id },
       fallback,
-    ]);
+    ])
 
     const unavailableDefault = resolveAgentModelChain(modelLookup, null, [fallback], {
       ...piSettings,
-      getDefaultModel: () => "missing-primary",
-    });
+      getDefaultModel: () => {return 'missing-primary'},
+    })
 
-    assert.ok(unavailableDefault.ok);
-    assert.equal(unavailableDefault.model.id, "faux-fallback");
-    assert.deepEqual(unavailableDefault.candidates, [fallback]);
+    assert.ok(unavailableDefault.ok)
+    assert.equal(unavailableDefault.model.id, 'faux-fallback')
+    assert.deepEqual(unavailableDefault.candidates, [fallback])
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: 起動時fallbackはprimaryの明示thinkingLevelを引き継ぐ", async () => {
+test('agent model: 起動時fallbackはprimaryの明示thinkingLevelを引き継ぐ', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-thinking-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-thinking-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
-  const models = await createFauxModels(fixture, { reasoning: true });
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
+  const models = await createFauxModels(fixture, { reasoning: true })
 
   try {
     const modelLookup: ModelLookup = {
       getModel: models.runtime.getModel.bind(models.runtime),
-      hasConfiguredAuth: () => true,
-      getAvailableSnapshot: () => [],
-    };
+      hasConfiguredAuth: () => {return true},
+      getAvailableSnapshot: () => {return []},
+    }
     const piSettings: PiModelSettings = {
-      getDefaultProvider: () => undefined,
-      getDefaultModel: () => undefined,
-      getDefaultThinkingLevel: () => "medium",
-      getModelThinkingLevel: () => undefined,
-    };
+      getDefaultProvider: () => {return undefined},
+      getDefaultModel: () => {return undefined},
+      getDefaultThinkingLevel: () => {return 'medium'},
+      getModelThinkingLevel: () => {return undefined},
+    }
     const result = resolveAgentModelChain(
       modelLookup,
-      { provider: models.model.provider, id: "missing-primary", thinkingLevel: "high" },
+      { provider: models.model.provider, id: 'missing-primary', thinkingLevel: 'high' },
       [{ provider: models.model.provider, id: models.model.id }],
       piSettings,
-    );
+    )
 
-    assert.ok(result.ok);
-    assert.equal(result.model.id, models.model.id);
-    assert.equal(result.model.thinkingLevel, "high");
-    assert.deepEqual(result.candidates, [{ provider: models.model.provider, id: models.model.id }]);
+    assert.ok(result.ok)
+    assert.equal(result.model.id, models.model.id)
+    assert.equal(result.model.thinkingLevel, 'high')
+    assert.deepEqual(result.candidates, [{ provider: models.model.provider, id: models.model.id }])
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: request時fallbackはfallback model用のthinkingLevelを使う", async () => {
+test('agent model: request時fallbackはfallback model用のthinkingLevelを使う', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-request-thinking-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-request-thinking-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
-  const models = await createFauxModels(fixture, { modelIds: ["faux-primary", "faux-fallback"] });
-  const observed: { model: string; reasoning: string | undefined }[] = [];
-  const originalStreamSimple = models.runtime.streamSimple.bind(models.runtime);
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
+  const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
+  const observed: { model: string; reasoning: string | undefined }[] = []
+  const originalStreamSimple = models.runtime.streamSimple.bind(models.runtime)
   const instrumentedModels = new Proxy(models.runtime, {
     get(target, property) {
-      if (property === "streamSimple") {
+      if (property === 'streamSimple') {
         return (
           model: Parameters<typeof originalStreamSimple>[0],
           context: Parameters<typeof originalStreamSimple>[1],
           options: Parameters<typeof originalStreamSimple>[2],
         ) => {
-          observed.push({ model: model.id, reasoning: options?.reasoning });
-          return originalStreamSimple(model, context, options);
-        };
+          observed.push({ model: model.id, reasoning: options?.reasoning })
+          return originalStreamSimple(model, context, options)
+        }
       }
 
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
-  });
+  })
 
   try {
     const runtime = withAgentModelFallbacks(
       instrumentedModels,
-      [models.model, { provider: models.model.provider, id: "faux-fallback" }],
-      (candidate) => (candidate.id === "faux-fallback" ? "low" : undefined),
-    );
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
-    models.faux.setResponses([structuredModelError(429), answer("fallback response")]);
+      [models.model, { provider: models.model.provider, id: 'faux-fallback' }],
+      (candidate) => {return (candidate.id === 'faux-fallback' ? 'low' : undefined)},
+    )
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
+    models.faux.setResponses([structuredModelError(429), answer('fallback response')])
 
     await runtime
       .streamSimple(
         primary,
-        { messages: [{ role: "user", content: "hello", timestamp: Date.now() }] },
-        { reasoning: "high" },
+        { messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }] },
+        { reasoning: 'high' },
       )
-      .result();
+      .result()
 
     assert.deepEqual(observed, [
-      { model: "faux-primary", reasoning: "high" },
-      { model: "faux-fallback", reasoning: "low" },
-    ]);
+      { model: 'faux-primary', reasoning: 'high' },
+      { model: 'faux-fallback', reasoning: 'low' },
+    ])
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: tool実行後のgeneration errorでもfallback modelで回答する", async () => {
+test('agent model: tool実行後のgeneration errorでもfallback modelで回答する', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-after-tool-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-after-tool-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
-  const models = await createFauxModels(fixture, { modelIds: ["faux-primary", "faux-fallback"] });
-  const startedModelIds: string[] = [];
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
+  const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
+  const startedModelIds: string[] = []
   const runtimeWithStructured404 = new Proxy(models.runtime, {
     get(target, property) {
-      if (property === "streamSimple") {
+      if (property === 'streamSimple') {
         return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args;
-          startedModelIds.push(model.id);
-          if (model.id === "faux-primary") {
-            throw Object.assign(new Error("provider request failed"), {
+          const [model] = args
+          startedModelIds.push(model.id)
+          if (model.id === 'faux-primary') {
+            throw Object.assign(new Error('provider request failed'), {
               status: 404,
-              code: "model_not_found",
-            });
+              code: 'model_not_found',
+            })
           }
-          return target.streamSimple(...args);
-        };
+          return target.streamSimple(...args)
+        }
       }
 
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
-  });
+  })
 
   try {
     const runtime = withAgentModelFallbacks(runtimeWithStructured404, [
       models.model,
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
     const messages: Message[] = [
-      { role: "user", content: "run this command", timestamp: Date.now() },
-      toolCall("bash", { command: "true" }),
+      { role: 'user', content: 'run this command', timestamp: Date.now() },
+      toolCall('bash', { command: 'true' }),
       {
-        role: "toolResult",
-        toolCallId: "tool-1",
-        toolName: "bash",
-        content: [{ type: "text", text: "done" }],
+        role: 'toolResult',
+        toolCallId: 'tool-1',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'done' }],
         isError: false,
         timestamp: Date.now(),
       },
-    ];
-    models.faux.setResponses([answer("fallback response after tool")]);
+    ]
+    models.faux.setResponses([answer('fallback response after tool')])
 
-    const result = await runtime.streamSimple(primary, { messages }).result();
+    const result = await runtime.streamSimple(primary, { messages }).result()
 
-    assert.equal(result.model, "faux-fallback");
-    assert.equal(result.content[0]?.type, "text");
+    assert.equal(result.model, 'faux-fallback')
+    assert.equal(result.content[0]?.type, 'text')
     assert.equal(
-      result.content[0]?.type === "text" ? result.content[0].text : "",
-      "fallback response after tool",
-    );
-    assert.deepEqual(startedModelIds, ["faux-primary", "faux-fallback"]);
+      result.content[0]?.type === 'text' ? result.content[0].text : '',
+      'fallback response after tool',
+    )
+    assert.deepEqual(startedModelIds, ['faux-primary', 'faux-fallback'])
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: 入力検証errorの本文にある数字ではfallbackしない", async () => {
+test('agent model: 入力検証errorの本文にある数字ではfallbackしない', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-validation-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-validation-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
-  const models = await createFauxModels(fixture, { modelIds: ["faux-primary", "faux-fallback"] });
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
+  const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
 
   try {
     const runtime = withAgentModelFallbacks(models.runtime, [
       models.model,
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
     for (const error of [
-      "HTTP 429 rate limit",
-      "connect ECONNREFUSED 127.0.0.1:11434",
-      "HTTP 400: this field must be at most 500 characters",
-      "400 Invalid status code: 500",
-      "500 characters is the maximum allowed for this field",
+      'HTTP 429 rate limit',
+      'connect ECONNREFUSED 127.0.0.1:11434',
+      'HTTP 400: this field must be at most 500 characters',
+      '400 Invalid status code: 500',
+      '500 characters is the maximum allowed for this field',
       'HTTP 400: {"error":{"code":"invalid_request_error","message":"Invalid response_format: model_not_found"}}',
       "HTTP 400: Invalid response_format: unexpected literal 'No models loaded'",
       "Invalid response_format: unexpected literal 'No models loaded'",
@@ -564,13 +562,13 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       '{"error": {"message": "Invalid response_format: unexpected literal=\'rate limit\'"}}',
       '{"error":{"message":"Invalid response_format: unexpected literal=\'rate limit\'"}}',
       `HTTP 400: Invalid response_format: unexpected literal '{"error":{"code":"model_not_found"}}'`,
-      "500:17: invalid response_format schema",
-      "500: 17: invalid response_format schema",
+      '500:17: invalid response_format schema',
+      '500: 17: invalid response_format schema',
       '400: 17: invalid response_format schema: expected {"mode":"rate limit"}',
-      "500:17  error  invalid response_format schema",
+      '500:17  error  invalid response_format schema',
       '{"error":{"message":"Invalid response_format schema"}}\nexpected one of "ok"|"rate limit"',
       "Invalid response_format: expected one of \"rate limit for 'model b'\" or 'ok'",
-      "Invalid response_format: field doesn't accept \"provider's rate limit\"",
+      'Invalid response_format: field doesn\'t accept "provider\'s rate limit"',
       // round-13: 語接頭辞付き引用リテラル（b'rate limit'等）はheuristicにhitさせない
       "Invalid response_format: expected a string, got b'rate limit'",
       // round-13: HTTP statusなしのclient error codeは本文の "forbidden" 等で認証errorと誤判定しない
@@ -582,327 +580,327 @@ test("agent model: 入力検証errorの本文にある数字ではfallbackしな
       // round-16: 本文冒頭数字（行番号）由来の推定statusは構造化validation codeより優先しない
       '500: {"error":{"code":"validation_error","line":500,"column":17,"message":"Invalid response_format schema"}}',
     ]) {
-      models.faux.setResponses([modelError(error), answer("must not fallback")]);
+      models.faux.setResponses([modelError(error), answer('must not fallback')])
 
       const result = await runtime
         .streamSimple(primary, {
-          messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+          messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
         })
-        .result();
+        .result()
 
-      assert.equal(result.model, "faux-primary", error);
-      assert.equal(result.stopReason, "error", error);
+      assert.equal(result.model, 'faux-primary', error)
+      assert.equal(result.stopReason, 'error', error)
     }
-    assert.equal(models.faux.state.callCount, 28);
+    assert.equal(models.faux.state.callCount, 28)
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: 認証のないfallback候補を飛ばして次の候補を試す", async () => {
+test('agent model: 認証のないfallback候補を飛ばして次の候補を試す', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-no-auth-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-no-auth-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
   const models = await createFauxModels(fixture, {
-    modelIds: ["faux-primary", "faux-no-auth", "faux-fallback"],
-  });
+    modelIds: ['faux-primary', 'faux-no-auth', 'faux-fallback'],
+  })
   const runtimeWithoutIntermediateAuth = new Proxy(models.runtime, {
     get(target, property) {
-      if (property === "hasConfiguredAuth") {
-        return () => false;
+      if (property === 'hasConfiguredAuth') {
+        return () => {return false}
       }
-      if (property === "getAvailableSnapshot") {
+      if (property === 'getAvailableSnapshot') {
         return () =>
-          target.getAvailableSnapshot().filter((candidate) => candidate.id !== "faux-no-auth");
+          {return target.getAvailableSnapshot().filter((candidate) => {return candidate.id !== 'faux-no-auth'})}
       }
 
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
-  });
+  })
 
   try {
     const runtime = withAgentModelFallbacks(runtimeWithoutIntermediateAuth, [
       models.model,
-      { provider: models.model.provider, id: "faux-no-auth" },
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
-    models.faux.setResponses([structuredModelError(429), answer("fallback response")]);
+      { provider: models.model.provider, id: 'faux-no-auth' },
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
+    models.faux.setResponses([structuredModelError(429), answer('fallback response')])
 
     const result = await runtime
       .streamSimple(primary, {
-        messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+        messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
       })
-      .result();
+      .result()
 
-    assert.equal(result.model, "faux-fallback");
-    assert.equal(result.content[0]?.type, "text");
+    assert.equal(result.model, 'faux-fallback')
+    assert.equal(result.content[0]?.type, 'text')
     assert.equal(
-      result.content[0]?.type === "text" ? result.content[0].text : "",
-      "fallback response",
-    );
-    assert.equal(models.faux.state.callCount, 2);
+      result.content[0]?.type === 'text' ? result.content[0].text : '',
+      'fallback response',
+    )
+    assert.equal(models.faux.state.callCount, 2)
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: 認証errorのfallback候補から次のmodelへ進む", async () => {
+test('agent model: 認証errorのfallback候補から次のmodelへ進む', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-auth-error-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-auth-error-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
   const models = await createFauxModels(fixture, {
-    modelIds: ["faux-primary", "faux-invalid-auth", "faux-fallback"],
-  });
+    modelIds: ['faux-primary', 'faux-invalid-auth', 'faux-fallback'],
+  })
 
   try {
     const runtime = withAgentModelFallbacks(models.runtime, [
       models.model,
-      { provider: models.model.provider, id: "faux-invalid-auth" },
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
+      { provider: models.model.provider, id: 'faux-invalid-auth' },
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
     models.faux.setResponses([
       structuredModelError(429),
       structuredModelError(401),
-      answer("last fallback response"),
-    ]);
+      answer('last fallback response'),
+    ])
 
     const result = await runtime
       .streamSimple(primary, {
-        messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+        messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
       })
-      .result();
+      .result()
 
-    assert.equal(result.model, "faux-fallback");
+    assert.equal(result.model, 'faux-fallback')
     assert.equal(
-      result.content[0]?.type === "text" ? result.content[0].text : "",
-      "last fallback response",
-    );
-    assert.equal(models.faux.state.callCount, 3);
+      result.content[0]?.type === 'text' ? result.content[0].text : '',
+      'last fallback response',
+    )
+    assert.equal(models.faux.state.callCount, 3)
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: 応答内容を出力した後はfallbackしない", async () => {
+test('agent model: 応答内容を出力した後はfallbackしない', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-after-output-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-after-output-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
-  const models = await createFauxModels(fixture, { modelIds: ["faux-primary", "faux-fallback"] });
-  const startedModelIds: string[] = [];
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
+  const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
+  const startedModelIds: string[] = []
   const runtimeWithPartialError = new Proxy(models.runtime, {
     get(target, property) {
-      if (property === "streamSimple") {
+      if (property === 'streamSimple') {
         return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args;
-          startedModelIds.push(model.id);
-          if (model.id === "faux-primary") {
-            const failure = modelError("HTTP 429 rate limit");
-            const stream = createAssistantMessageEventStream();
+          const [model] = args
+          startedModelIds.push(model.id)
+          if (model.id === 'faux-primary') {
+            const failure = modelError('HTTP 429 rate limit')
+            const stream = createAssistantMessageEventStream()
             stream.push({
-              type: "text_delta",
+              type: 'text_delta',
               contentIndex: 0,
-              delta: "visible prefix",
+              delta: 'visible prefix',
               partial: failure,
-            });
-            stream.push({ type: "error", reason: "error", error: failure });
-            stream.end(failure);
-            return stream;
+            })
+            stream.push({ type: 'error', reason: 'error', error: failure })
+            stream.end(failure)
+            return stream
           }
-          return target.streamSimple(...args);
-        };
+          return target.streamSimple(...args)
+        }
       }
 
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
-  });
+  })
 
   try {
     const runtime = withAgentModelFallbacks(runtimeWithPartialError, [
       models.model,
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
 
     const stream = runtime.streamSimple(primary, {
-      messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
-    });
-    const events = [];
+      messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
+    })
+    const events = []
     for await (const event of stream) {
-      events.push(event);
+      events.push(event)
     }
-    const result = await stream.result();
+    const result = await stream.result()
 
     assert.ok(
-      events.some((event) => event.type === "text_delta" && event.delta.includes("visible prefix")),
-    );
-    assert.equal(result.stopReason, "error");
-    assert.deepEqual(startedModelIds, ["faux-primary"]);
+      events.some((event) => {return event.type === 'text_delta' && event.delta.includes('visible prefix')}),
+    )
+    assert.equal(result.stopReason, 'error')
+    assert.deepEqual(startedModelIds, ['faux-primary'])
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: fallback候補のstream開始が再試行可能なerrorを投げたら次へ進む", async () => {
+test('agent model: fallback候補のstream開始が再試行可能なerrorを投げたら次へ進む', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-start-error-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-start-error-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
   const models = await createFauxModels(fixture, {
-    modelIds: ["faux-primary", "faux-status-throws", "faux-throws", "faux-fallback"],
-  });
+    modelIds: ['faux-primary', 'faux-status-throws', 'faux-throws', 'faux-fallback'],
+  })
   const runtimeWithThrowingCandidate = new Proxy(models.runtime, {
     get(target, property) {
-      if (property === "streamSimple") {
+      if (property === 'streamSimple') {
         return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args;
-          if (model.id === "faux-status-throws") {
+          const [model] = args
+          if (model.id === 'faux-status-throws') {
             throw Object.assign(
               new Error('{"error":{"code":"validation_error","message":"Rate limit exceeded"}}'),
               { status: 429 },
-            );
+            )
           }
-          if (model.id === "faux-throws") {
-            throw Object.assign(new Error("provider request failed"), { status: 401 });
+          if (model.id === 'faux-throws') {
+            throw Object.assign(new Error('provider request failed'), { status: 401 })
           }
-          return target.streamSimple(...args);
-        };
+          return target.streamSimple(...args)
+        }
       }
 
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
-  });
+  })
 
   try {
     const runtime = withAgentModelFallbacks(runtimeWithThrowingCandidate, [
       models.model,
-      { provider: models.model.provider, id: "faux-status-throws" },
-      { provider: models.model.provider, id: "faux-throws" },
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
-    models.faux.setResponses([structuredModelError(429), answer("last fallback response")]);
+      { provider: models.model.provider, id: 'faux-status-throws' },
+      { provider: models.model.provider, id: 'faux-throws' },
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
+    models.faux.setResponses([structuredModelError(429), answer('last fallback response')])
 
     const result = await runtime
       .streamSimple(primary, {
-        messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
+        messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
       })
-      .result();
+      .result()
 
-    assert.equal(result.model, "faux-fallback");
+    assert.equal(result.model, 'faux-fallback')
     assert.equal(
-      result.content[0]?.type === "text" ? result.content[0].text : "",
-      "last fallback response",
-    );
-    assert.equal(models.faux.state.callCount, 2);
+      result.content[0]?.type === 'text' ? result.content[0].text : '',
+      'last fallback response',
+    )
+    assert.equal(models.faux.state.callCount, 2)
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: structured model 404の同期例外でも次の候補へ進む", async () => {
+test('agent model: structured model 404の同期例外でも次の候補へ進む', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-structured-404-throw-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-structured-404-throw-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
   const models = await createFauxModels(fixture, {
-    modelIds: ["faux-primary", "faux-fallback"],
-  });
+    modelIds: ['faux-primary', 'faux-fallback'],
+  })
   const runtimeWithStructuredThrow = new Proxy(models.runtime, {
     get(target, property) {
-      if (property === "streamSimple") {
+      if (property === 'streamSimple') {
         return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args;
-          if (model.id === "faux-primary") {
+          const [model] = args
+          if (model.id === 'faux-primary') {
             throw Object.assign(new Error('provider request failed'), {
               status: 404,
               code: 'model_not_found',
-            });
+            })
           }
-          return target.streamSimple(...args);
-        };
+          return target.streamSimple(...args)
+        }
       }
 
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
-  });
+  })
 
   try {
     const runtime = withAgentModelFallbacks(runtimeWithStructuredThrow, [
       models.model,
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
     models.faux.setResponses([
       {
-        role: "assistant",
-        content: [{ type: "text", text: "structured fallback response" }],
-        api: "openai-responses",
+        role: 'assistant',
+        content: [{ type: 'text', text: 'structured fallback response' }],
+        api: 'openai-responses',
         provider: models.model.provider,
-        model: "faux-fallback",
+        model: 'faux-fallback',
         usage: {
           input: 0,
           output: 0,
@@ -911,206 +909,206 @@ test("agent model: structured model 404の同期例外でも次の候補へ進�
           totalTokens: 0,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
-        stopReason: "stop",
+        stopReason: 'stop',
         timestamp: Date.now(),
       },
-    ]);
+    ])
 
     const stream = runtime.streamSimple(primary, {
-      messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
-    });
-    const events = [];
+      messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
+    })
+    const events = []
     for await (const event of stream) {
-      events.push(event);
+      events.push(event)
     }
-    const result = await stream.result();
+    const result = await stream.result()
 
-    assert.ok(events.every((event) => event.type !== "error"));
-    assert.equal(result.model, "faux-fallback");
+    assert.ok(events.every((event) => {return event.type !== 'error'}))
+    assert.equal(result.model, 'faux-fallback')
     assert.equal(
-      result.content[0]?.type === "text" ? result.content[0].text : "",
-      "structured fallback response",
-    );
+      result.content[0]?.type === 'text' ? result.content[0].text : '',
+      'structured fallback response',
+    )
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: fallback候補がすべて使えない場合も最後のerrorでstreamを閉じる", async () => {
+test('agent model: fallback候補がすべて使えない場合も最後のerrorでstreamを閉じる', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-exhausted-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-exhausted-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
   const models = await createFauxModels(fixture, {
-    modelIds: ["faux-primary", "faux-no-auth"],
-  });
+    modelIds: ['faux-primary', 'faux-no-auth'],
+  })
   const runtimeWithoutFallbackAuth = new Proxy(models.runtime, {
     get(target, property) {
-      if (property === "hasConfiguredAuth") {
-        return () => false;
+      if (property === 'hasConfiguredAuth') {
+        return () => {return false}
       }
-      if (property === "getAvailableSnapshot") {
+      if (property === 'getAvailableSnapshot') {
         return () =>
-          target.getAvailableSnapshot().filter((candidate) => candidate.id !== "faux-no-auth");
+          {return target.getAvailableSnapshot().filter((candidate) => {return candidate.id !== 'faux-no-auth'})}
       }
 
-      const value: unknown = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
     },
-  });
+  })
 
   try {
     const runtime = withAgentModelFallbacks(runtimeWithoutFallbackAuth, [
       models.model,
-      { provider: models.model.provider, id: "faux-no-auth" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
-    models.faux.setResponses([modelError("HTTP 429 rate limit")]);
+      { provider: models.model.provider, id: 'faux-no-auth' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
+    models.faux.setResponses([modelError('HTTP 429 rate limit')])
 
     const stream = runtime.streamSimple(primary, {
-      messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
-    });
-    const events = [];
+      messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
+    })
+    const events = []
     for await (const event of stream) {
-      events.push(event);
+      events.push(event)
     }
-    const result = await stream.result();
+    const result = await stream.result()
 
-    assert.ok(events.some((event) => event.type === "error"));
-    assert.equal(result.stopReason, "error");
-    assert.equal(result.errorMessage, "HTTP 429 rate limit");
-    assert.equal(models.faux.state.callCount, 1);
+    assert.ok(events.some((event) => {return event.type === 'error'}))
+    assert.equal(result.stopReason, 'error')
+    assert.equal(result.errorMessage, 'HTTP 429 rate limit')
+    assert.equal(models.faux.state.callCount, 1)
 
     const runtimeWithThrowingPrimary = new Proxy(models.runtime, {
       get(target, property) {
-        if (property === "streamSimple") {
+        if (property === 'streamSimple') {
           return (...args: Parameters<typeof target.streamSimple>) => {
-            const [model] = args;
-            if (model.id === "faux-primary") {
-              throw new Error("No API key found for provider");
+            const [model] = args
+            if (model.id === 'faux-primary') {
+              throw new Error('No API key found for provider')
             }
-            return target.streamSimple(...args);
-          };
+            return target.streamSimple(...args)
+          }
         }
 
-        const value: unknown = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
       },
-    });
+    })
     const runtimeWithUnregisteredFallback = withAgentModelFallbacks(runtimeWithThrowingPrimary, [
       models.model,
-      { provider: models.model.provider, id: "not-registered" },
-    ]);
+      { provider: models.model.provider, id: 'not-registered' },
+    ])
     const onlyPrimary = runtimeWithUnregisteredFallback.getModel(
       models.model.provider,
       models.model.id,
-    );
-    assert.ok(onlyPrimary);
+    )
+    assert.ok(onlyPrimary)
     let syncFailureStream:
       | ReturnType<typeof runtimeWithUnregisteredFallback.streamSimple>
-      | undefined;
+      | undefined
     assert.doesNotThrow(() => {
       syncFailureStream = runtimeWithUnregisteredFallback.streamSimple(onlyPrimary, {
-        messages: [{ role: "user", content: "hello", timestamp: Date.now() }],
-      });
-    });
-    assert.ok(syncFailureStream);
-    const syncFailureEvents = [];
+        messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
+      })
+    })
+    assert.ok(syncFailureStream)
+    const syncFailureEvents = []
     for await (const event of syncFailureStream) {
-      syncFailureEvents.push(event);
+      syncFailureEvents.push(event)
     }
-    const syncFailureResult = await syncFailureStream.result();
-    assert.ok(syncFailureEvents.some((event) => event.type === "error"));
-    assert.equal(syncFailureResult.stopReason, "error");
-    assert.equal(syncFailureResult.errorMessage, "No API key found for provider");
+    const syncFailureResult = await syncFailureStream.result()
+    assert.ok(syncFailureEvents.some((event) => {return event.type === 'error'}))
+    assert.equal(syncFailureResult.stopReason, 'error')
+    assert.equal(syncFailureResult.errorMessage, 'No API key found for provider')
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})
 
-test("agent model: tool結果のあるターンで候補が同期的に例外を投げてもerror streamとして終端する", async () => {
+test('agent model: tool結果のあるターンで候補が同期的に例外を投げてもerror streamとして終端する', async () => {
   const root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "araya-model-fallback-tool-result-throw-test-")),
-  );
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-tool-result-throw-test-')),
+  )
   const fixture = {
     root,
-    dataDir: path.join(root, "data"),
-    agentDir: path.join(root, "pi"),
-    devRoot: path.join(root, "dev"),
-  };
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
   await Promise.all(
-    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
-      return fs.mkdir(dir, { recursive: true });
-    }),
-  );
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) =>
+      {return fs.mkdir(dir, { recursive: true })},
+    ),
+  )
   const models = await createFauxModels(fixture, {
-    modelIds: ["faux-primary", "faux-fallback"],
-  });
+    modelIds: ['faux-primary', 'faux-fallback'],
+  })
 
   try {
     const runtimeWithThrowingPrimary = new Proxy(models.runtime, {
       get(target, property) {
-        if (property === "streamSimple") {
+        if (property === 'streamSimple') {
           return (...args: Parameters<typeof target.streamSimple>) => {
-            const [model] = args;
-            if (model.id === "faux-primary") {
-              throw new Error("No API key found for provider");
+            const [model] = args
+            if (model.id === 'faux-primary') {
+              throw new Error('No API key found for provider')
             }
-            return target.streamSimple(...args);
-          };
+            return target.streamSimple(...args)
+          }
         }
 
-        const value: unknown = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
       },
-    });
+    })
     const runtime = withAgentModelFallbacks(runtimeWithThrowingPrimary, [
       models.model,
-      { provider: models.model.provider, id: "faux-fallback" },
-    ]);
-    const primary = runtime.getModel(models.model.provider, models.model.id);
-    assert.ok(primary);
+      { provider: models.model.provider, id: 'faux-fallback' },
+    ])
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
     const messages: Message[] = [
-      { role: "user", content: "run this command", timestamp: Date.now() },
-      toolCall("bash", { command: "true" }),
+      { role: 'user', content: 'run this command', timestamp: Date.now() },
+      toolCall('bash', { command: 'true' }),
       {
-        role: "toolResult",
-        toolCallId: "tool-1",
-        toolName: "bash",
-        content: [{ type: "text", text: "done" }],
+        role: 'toolResult',
+        toolCallId: 'tool-1',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'done' }],
         isError: false,
         timestamp: Date.now(),
       },
-    ];
+    ]
 
-    let failureStream: ReturnType<typeof runtime.streamSimple> | undefined;
+    let failureStream: ReturnType<typeof runtime.streamSimple> | undefined
     assert.doesNotThrow(() => {
-      failureStream = runtime.streamSimple(primary, { messages });
-    });
-    assert.ok(failureStream);
-    const events = [];
+      failureStream = runtime.streamSimple(primary, { messages })
+    })
+    assert.ok(failureStream)
+    const events = []
     for await (const event of failureStream) {
-      events.push(event);
+      events.push(event)
     }
-    const result = await failureStream.result();
+    const result = await failureStream.result()
 
-    assert.ok(events.some((event) => event.type === "error"));
-    assert.equal(result.stopReason, "error");
-    assert.equal(result.errorMessage, "No API key found for provider");
-    assert.equal(result.model, "faux-primary");
-    assert.equal(models.faux.state.callCount, 0);
+    assert.ok(events.some((event) => {return event.type === 'error'}))
+    assert.equal(result.stopReason, 'error')
+    assert.equal(result.errorMessage, 'No API key found for provider')
+    assert.equal(result.model, 'faux-primary')
+    assert.equal(models.faux.state.callCount, 0)
   } finally {
-    await removeTempFixture(fixture);
+    await removeTempFixture(fixture)
   }
-});
+})

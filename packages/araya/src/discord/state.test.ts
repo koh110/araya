@@ -99,9 +99,7 @@ test('discord state: a future state version is rejected', async () => {
     })
 
     assert.throws(
-      () => {
-        return readDiscordBotState(dataDir)
-      },
+      () => {return readDiscordBotState(dataDir)},
       { code: 'discord_state_invalid' },
     )
   })
@@ -117,9 +115,7 @@ test('discord state: an invalid cursor id is rejected', async () => {
     })
 
     assert.throws(
-      () => {
-        return readDiscordBotState(dataDir)
-      },
+      () => {return readDiscordBotState(dataDir)},
       { code: 'discord_state_invalid' },
     )
   })
@@ -188,7 +184,11 @@ test('discord state: unfinished / answered ids survive a write and read round tr
 
 test('discord state: a malformed unfinished id list is rejected', async () => {
   await withTemporaryDataDir(async (dataDir) => {
-    for (const unfinishedMessageIds of [['not-an-id'], 'not-a-list', { 0: messageIdAtAge(1_000) }]) {
+    for (const unfinishedMessageIds of [
+      ['not-an-id'],
+      'not-a-list',
+      { 0: messageIdAtAge(1_000) },
+    ]) {
       await writeStateFile(dataDir, {
         version: DISCORD_STATE_VERSION,
         unit: null,
@@ -198,9 +198,7 @@ test('discord state: a malformed unfinished id list is rejected', async () => {
       })
 
       assert.throws(
-        () => {
-          return readDiscordBotState(dataDir)
-        },
+        () => {return readDiscordBotState(dataDir)},
         { code: 'discord_state_invalid' },
         `unfinishedMessageIds=${JSON.stringify(unfinishedMessageIds)}`,
       )
@@ -215,7 +213,10 @@ test('discord state: the cursor gate refuses to pass an older unfinished id', ()
 
   // unfinished に自分より古い id が残っている間は進めない
   assert.equal(canAdvanceCursorPast([unfinishedOlder], messageId), false)
-  assert.equal(canAdvanceCursorPast(new Set<string>([unfinishedNewer, unfinishedOlder]), messageId), false)
+  assert.equal(
+    canAdvanceCursorPast(new Set<string>([unfinishedNewer, unfinishedOlder]), messageId),
+    false,
+  )
   // 自分より新しい unfinished だけなら進める。集合が空なら進める
   assert.equal(canAdvanceCursorPast([unfinishedNewer], messageId), true)
   assert.equal(canAdvanceCursorPast([], messageId), true)
@@ -275,19 +276,24 @@ test('discord state: 旧 version が残した未知 key（cursor / backoff）は
       reported.push(keys)
     })
 
-    assert.ok(state !== null, '未知 key を理由に discord_state_invalid にしない（rollback・手当てを壊さない）')
+    assert.ok(
+      state !== null,
+      '未知 key を理由に discord_state_invalid にしない（rollback・手当てを壊さない）',
+    )
     assert.deepEqual(
-      [...reported[0] ?? []].sort(),
+      [...(reported[0] ?? [])].sort(),
       ['backoff', 'cursor'],
       'read が未知 key を報告する（bot 側 log 用）',
     )
     assert.equal(state.version, DISCORD_STATE_VERSION)
-    assert.equal(state.lastSeenMessageId, cursorId, 'backfill の cursor は lastSeenMessageId。旧 cursor とは無関係')
+    assert.equal(
+      state.lastSeenMessageId,
+      cursorId,
+      'backfill の cursor は lastSeenMessageId。旧 cursor とは無関係',
+    )
 
-    const asRecord = state as unknown as Record<string, unknown>
-
-    assert.equal(asRecord.cursor, undefined, '未知 key を state へ引き込まない')
-    assert.equal(asRecord.backoff, undefined)
+    assert.equal('cursor' in state, false, '未知 key を state へ引き込まない')
+    assert.equal('backoff' in state, false)
     assert.deepEqual(
       Object.keys(state).sort(),
       [...DISCORD_STATE_KEYS].sort(),
@@ -296,7 +302,9 @@ test('discord state: 旧 version が残した未知 key（cursor / backoff）は
 
     writeDiscordBotState(dataDir, state)
 
-    const raw = JSON.parse(await fs.readFile(discordStateFilePath(dataDir), 'utf8')) as Record<string, unknown>
+    const raw: Record<string, unknown> = JSON.parse(
+      await fs.readFile(discordStateFilePath(dataDir), 'utf8'),
+    )
 
     assert.equal(raw.version, DISCORD_STATE_VERSION)
     assert.equal('cursor' in raw, false, '次の state 書き込みで file から消える')
@@ -314,7 +322,7 @@ test('discord state: 旧 version が残した未知 key（cursor / backoff）は
 
     assert.ok(reread !== null)
     assert.deepEqual(
-      [...secondReport[0] ?? []].sort(),
+      [...(secondReport[0] ?? [])].sort(),
       ['backoff'],
       'v3 file の未知 key も read で落とす',
     )

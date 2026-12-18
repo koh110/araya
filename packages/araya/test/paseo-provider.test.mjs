@@ -7,7 +7,10 @@ import { createServer } from 'node:net'
 import { test } from 'vite-plus/test'
 
 import { readProcessEnvironment } from './config.ts'
-import { readBridgeSocketPath, defaultBridgeSocketPath } from '../../../packages/araya-main-paseo-provider/server/config.ts'
+import {
+  readBridgeSocketPath,
+  defaultBridgeSocketPath,
+} from '../../../packages/araya-main-paseo-provider/server/config.ts'
 import { createProvider } from '../../../packages/araya-main-paseo-provider/server/provider.ts'
 import { createFrontendBridge } from '../src/frontend/bridge.ts'
 
@@ -69,7 +72,7 @@ async function createMockBridge(handler) {
   const sockets = new Set()
   const server = createServer((socket) => {
     sockets.add(socket)
-    socket.once('close', () => sockets.delete(socket))
+    socket.once('close', () => {return sockets.delete(socket)})
     let buffer = Buffer.alloc(0)
     let handled = false
     socket.on('data', (chunk) => {
@@ -119,7 +122,7 @@ async function createMockBridge(handler) {
     socketPath,
     requests,
     waitForOperation(operation, timeoutMs = 2_000) {
-      const existing = requests.find((request) => request.op === operation)
+      const existing = requests.find((request) => {return request.op === operation})
       if (existing) return Promise.resolve(existing)
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -138,7 +141,7 @@ async function createMockBridge(handler) {
     async close() {
       for (const socket of sockets) socket.destroy()
       await new Promise((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
+        {return server.close((error) => {return (error ? reject(error) : resolve())})},
       )
       await fs.rm(directory, { recursive: true, force: true })
     },
@@ -306,9 +309,9 @@ test('Paseo Provider rejects a persisted binding to a different Araya instance b
       requestId: 'open-legacy-binding',
       persistence: { ...savedBinding, version: 1 },
     })
-    const legacyRejected = await stream.waitFor((event) => {
-      return event.type === 'request.failed' && event.requestId === 'open-legacy-binding'
-    })
+    const legacyRejected = await stream.waitFor(
+      (event) => {return event.type === 'request.failed' && event.requestId === 'open-legacy-binding'},
+    )
     assert.equal(legacyRejected.error.code, 'session_persistence_invalid')
     assert.deepEqual(
       operations,
@@ -321,9 +324,9 @@ test('Paseo Provider rejects a persisted binding to a different Araya instance b
       requestId: 'open-instance-mismatch',
       persistence: savedBinding,
     })
-    const rejected = await stream.waitFor((event) => {
-      return event.type === 'request.failed' && event.requestId === 'open-instance-mismatch'
-    })
+    const rejected = await stream.waitFor(
+      (event) => {return event.type === 'request.failed' && event.requestId === 'open-instance-mismatch'},
+    )
 
     assert.equal(rejected.error.code, 'session_persistence_mismatch')
     assert.deepEqual(operations, ['conversation.attach'])
@@ -342,9 +345,10 @@ test('Paseo Provider rejects a persisted binding to a different Araya instance b
         },
       },
     })
-    const conversationRejected = await stream.waitFor((event) => {
-      return event.type === 'request.failed' && event.requestId === 'open-conversation-mismatch'
-    })
+    const conversationRejected = await stream.waitFor(
+      (event) =>
+        {return event.type === 'request.failed' && event.requestId === 'open-conversation-mismatch'},
+    )
     assert.equal(conversationRejected.error.code, 'session_persistence_mismatch')
     assert.deepEqual(operations, ['conversation.attach', 'conversation.attach'])
 
@@ -362,9 +366,9 @@ test('Paseo Provider rejects a persisted binding to a different Araya instance b
         },
       },
     })
-    await stream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-matching-binding'
-    })
+    await stream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-matching-binding'},
+    )
     assert.deepEqual(operations, [
       'conversation.attach',
       'conversation.attach',
@@ -429,13 +433,14 @@ test('Paseo Provider persists and resumes an accepted Araya turn after reconnect
   try {
     await firstConnection.send({ ...openSession(bridge.socketPath), history: 'skip' })
     await firstConnection.send(prompt('resume-message', 'continue after reconnect'))
-    const accepted = await firstStream.waitFor((event) => {
-      return event.type === 'session.prompt_result' && event.clientMessageId === 'resume-message'
-    })
+    const accepted = await firstStream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' && event.clientMessageId === 'resume-message'},
+    )
     assert.equal(accepted.result.type, 'turn')
-    const persistenceEvent = await firstStream.waitFor((event) => {
-      return event.type === 'session.persistence' && event.sessionId === sessionId
-    })
+    const persistenceEvent = await firstStream.waitFor(
+      (event) => {return event.type === 'session.persistence' && event.sessionId === sessionId},
+    )
     await bridge.waitForOperation('conversation.wait')
     await firstConnection.close()
 
@@ -446,18 +451,17 @@ test('Paseo Provider persists and resumes an accepted Araya turn after reconnect
       requestId: 'open-resumed-session',
       persistence: persistenceEvent.persistence,
     })
-    await secondStream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-resumed-session'
-    })
+    await secondStream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-resumed-session'},
+    )
 
     releaseProcessing()
-    await secondStream.waitFor((event) => {
-      return (
-        event.type === 'session.turn' &&
+    await secondStream.waitFor(
+      (event) =>
+        {return event.type === 'session.turn' &&
         event.turnId === accepted.result.turnId &&
-        event.state === 'completed'
-      )
-    })
+        event.state === 'completed'},
+    )
 
     assert.equal(persistenceEvent.persistence.data.pendingTurns.length, 1)
     assert.equal(
@@ -465,11 +469,11 @@ test('Paseo Provider persists and resumes an accepted Araya turn after reconnect
       'resume-message',
     )
     assert.equal(
-      bridge.requests.filter((request) => request.op === 'conversation.submit').length,
+      bridge.requests.filter((request) => {return request.op === 'conversation.submit'}).length,
       1,
       'restoration must observe the original Bridge request instead of resubmitting',
     )
-    assert.equal(bridge.requests.filter((request) => request.op === 'conversation.wait').length, 2)
+    assert.equal(bridge.requests.filter((request) => {return request.op === 'conversation.wait'}).length, 2)
   } finally {
     releaseProcessing()
     await firstConnection.close()
@@ -486,11 +490,11 @@ test('Paseo Provider replays Araya history and streams a completed main-conversa
   try {
     await connection.send(openSession(bridge.socketPath))
     assert.deepEqual(
-      bridge.requests.map(({ op }) => op),
+      bridge.requests.map(({ op }) => {return op}),
       ['conversation.attach', 'conversation.history'],
     )
-    assert.ok(stream.events.some((event) => event.type === 'session.opened'))
-    const opened = stream.events.find((event) => event.type === 'session.opened')
+    assert.ok(stream.events.some((event) => {return event.type === 'session.opened'}))
+    const opened = stream.events.find((event) => {return event.type === 'session.opened'})
     assert.equal(opened.persistence.version, 3)
     assert.deepEqual(opened.persistence.data, {
       sessionId: 'araya:main',
@@ -500,42 +504,42 @@ test('Paseo Provider replays Araya history and streams a completed main-conversa
       userMessages: [],
       notificationCursor: 0,
     })
-    assert.ok(stream.events.some((event) => event.type === 'session.ready'))
+    assert.ok(stream.events.some((event) => {return event.type === 'session.ready'}))
     assert.ok(
       stream.events.some(
-        (event) => event.type === 'timeline.item' && event.item.text === 'prior Araya answer',
+        (event) => {return event.type === 'timeline.item' && event.item.text === 'prior Araya answer'},
       ),
     )
 
     const completed = stream.waitFor(
-      (event) => event.type === 'session.turn' && event.state === 'completed',
+      (event) => {return event.type === 'session.turn' && event.state === 'completed'},
     )
     await connection.send(prompt('client-message-1', 'hello from Paseo'))
     await completed
 
     assert.deepEqual(
-      bridge.requests.map(({ op }) => op),
+      bridge.requests.map(({ op }) => {return op}),
       ['conversation.attach', 'conversation.history', 'conversation.submit', 'conversation.wait'],
     )
     assert.ok(
       stream.events.some(
         (event) =>
-          event.type === 'timeline.item' &&
+          {return event.type === 'timeline.item' &&
           event.item.type === 'user_message' &&
-          event.item.text === 'Paseo user said:\nhello from Paseo',
+          event.item.text === 'Paseo user said:\nhello from Paseo'},
       ),
     )
     assert.ok(
       stream.events.some(
         (event) =>
-          event.type === 'timeline.item' &&
+          {return event.type === 'timeline.item' &&
           event.item.type === 'assistant_message' &&
-          event.item.text === 'mock Araya reply',
+          event.item.text === 'mock Araya reply'},
       ),
     )
     assert.ok(
       stream.events.some(
-        (event) => event.type === 'session.prompt_result' && event.result.type === 'turn',
+        (event) => {return event.type === 'session.prompt_result' && event.result.type === 'turn'},
       ),
     )
   } finally {
@@ -602,23 +606,22 @@ test('Paseo Provider reserves a client message ID before awaiting durable accept
     releaseSubmission()
     await firstPrompt
 
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.turn' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.turn' &&
         event.turnId === 'araya:741:8' &&
-        event.state === 'completed'
-      )
-    })
+        event.state === 'completed'},
+    )
 
     assert.equal(
-      bridge.requests.filter((request) => request.op === 'conversation.submit').length,
+      bridge.requests.filter((request) => {return request.op === 'conversation.submit'}).length,
       1,
       'the same clientMessageId must reserve one submit before either request awaits',
     )
     assert.equal(
       stream.events.filter(
         (event) =>
-          event.type === 'session.prompt_result' && event.clientMessageId === 'same-client-message',
+          {return event.type === 'session.prompt_result' && event.clientMessageId === 'same-client-message'},
       ).length,
       1,
     )
@@ -680,14 +683,14 @@ test('Paseo Provider reconciles a submit timeout through the original Bridge req
     pendingPrompt = connection.send(prompt('timeout-message', 'queued while Araya is busy'))
     await bridge.waitForOperation('conversation.submit')
     const observed = await Promise.race([
-      bridge.waitForOperation('conversation.wait', 7_000).then(() => 'wait'),
+      bridge.waitForOperation('conversation.wait', 7_000).then(() => {return 'wait'}),
       stream
         .waitFor(
           (event) =>
-            event.type === 'session.prompt_result' && event.clientMessageId === 'timeout-message',
+            {return event.type === 'session.prompt_result' && event.clientMessageId === 'timeout-message'},
           7_000,
         )
-        .then(() => 'prompt_result'),
+        .then(() => {return 'prompt_result'}),
     ])
 
     assert.equal(
@@ -698,18 +701,18 @@ test('Paseo Provider reconciles a submit timeout through the original Bridge req
     releaseSubmission()
     const result = await stream.waitFor(
       (event) =>
-        event.type === 'session.prompt_result' && event.clientMessageId === 'timeout-message',
+        {return event.type === 'session.prompt_result' && event.clientMessageId === 'timeout-message'},
     )
     await pendingPrompt
 
     assert.equal(result.result.type, 'turn')
-    const submitRequest = bridge.requests.find((request) => request.op === 'conversation.submit')
-    const waitRequest = bridge.requests.find((request) => request.op === 'conversation.wait')
+    const submitRequest = bridge.requests.find((request) => {return request.op === 'conversation.submit'})
+    const waitRequest = bridge.requests.find((request) => {return request.op === 'conversation.wait'})
     assert.ok(submitRequest)
     assert.ok(waitRequest)
     assert.equal(waitRequest.requestId, submitRequest.requestId)
     assert.equal(
-      bridge.requests.filter((request) => request.op === 'conversation.submit').length,
+      bridge.requests.filter((request) => {return request.op === 'conversation.submit'}).length,
       1,
     )
   } finally {
@@ -770,24 +773,24 @@ test('Paseo Provider emits redacted transcript items with the IDs used by histor
   try {
     await connection.send({ ...openSession(bridge.socketPath), history: 'skip' })
     await connection.send(prompt('redaction-message', 'secret-value'))
-    const promptResult = await stream.waitFor((event) => {
-      return event.type === 'session.prompt_result' && event.clientMessageId === 'redaction-message'
-    })
+    const promptResult = await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' && event.clientMessageId === 'redaction-message'},
+    )
     assert.equal(promptResult.result.type, 'turn')
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.turn' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.turn' &&
         event.turnId === promptResult.result.turnId &&
-        event.state === 'completed'
-      )
-    })
+        event.state === 'completed'},
+    )
 
-    const liveUser = stream.events.find((event) => {
-      return event.type === 'timeline.item' && event.item.type === 'user_message'
-    })
-    const liveAssistant = stream.events.find((event) => {
-      return event.type === 'timeline.item' && event.item.type === 'assistant_message'
-    })
+    const liveUser = stream.events.find(
+      (event) => {return event.type === 'timeline.item' && event.item.type === 'user_message'},
+    )
+    const liveAssistant = stream.events.find(
+      (event) => {return event.type === 'timeline.item' && event.item.type === 'assistant_message'},
+    )
     assert.equal(liveUser?.item.id, '41:0')
     assert.equal(liveUser?.item.text, 'Paseo user said:\n[REDACTED]')
     assert.equal(liveAssistant?.item.id, '42:0')
@@ -796,7 +799,7 @@ test('Paseo Provider emits redacted transcript items with the IDs used by histor
 
     const beforeReplay = stream.events.length
     const savedPersistence = stream.events
-      .filter((event) => event.type === 'session.persistence')
+      .filter((event) => {return event.type === 'session.persistence'})
       .at(-1)?.persistence
     assert.ok(savedPersistence)
     await connection.send({ type: 'session.close', requestId: 'close-redaction', sessionId })
@@ -806,18 +809,18 @@ test('Paseo Provider emits redacted transcript items with the IDs used by histor
       history: 'replay',
       persistence: savedPersistence,
     })
-    await stream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-replayed-session'
-    })
-    const replayed = stream.events.slice(beforeReplay).filter((event) => {
-      return event.type === 'timeline.item' && ['41:0', '42:0'].includes(event.item.id)
-    })
+    await stream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-replayed-session'},
+    )
+    const replayed = stream.events
+      .slice(beforeReplay)
+      .filter((event) => {return event.type === 'timeline.item' && ['41:0', '42:0'].includes(event.item.id)})
     assert.deepEqual(
-      replayed.map(({ item }) => [
+      replayed.map(({ item }) => {return [
         item.id,
         item.type === 'user_message' || item.type === 'assistant_message' ? item.text : '',
         item.type === 'user_message' ? (item.clientMessageId ?? null) : null,
-      ]),
+      ]}),
       [
         ['41:0', 'Paseo user said:\n[REDACTED]', 'redaction-message'],
         ['42:0', 'safe Araya answer', null],
@@ -839,31 +842,30 @@ test('Paseo Provider bounds retained turn receipts without bypassing Bridge idem
 
     for (let index = 0; index < 129; index += 1) {
       const clientMessageId = `bounded-message-${index}`
-      const accepted = stream.waitFor((event) => {
-        return event.type === 'session.prompt_result' && event.clientMessageId === clientMessageId
-      })
+      const accepted = stream.waitFor(
+        (event) =>
+          {return event.type === 'session.prompt_result' && event.clientMessageId === clientMessageId},
+      )
       await connection.send(prompt(clientMessageId, `message ${index}`))
       const result = await accepted
       assert.equal(result.result.type, 'turn')
-      await stream.waitFor((event) => {
-        return (
-          event.type === 'session.turn' &&
+      await stream.waitFor(
+        (event) =>
+          {return event.type === 'session.turn' &&
           event.turnId === result.result.turnId &&
-          event.state === 'completed'
-        )
-      })
+          event.state === 'completed'},
+      )
     }
 
-    const conflict = stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    const conflict = stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'bounded-message-0' &&
-        event.result.type === 'failed'
-      )
-    })
+        event.result.type === 'failed'},
+    )
     await connection.send(prompt('bounded-message-0', 'changed old message'))
     assert.equal((await conflict).result.error.code, 'request_id_conflict')
-    assert.equal(bridge.requests.filter(({ op }) => op === 'conversation.submit').length, 130)
+    assert.equal(bridge.requests.filter(({ op }) => {return op === 'conversation.submit'}).length, 130)
   } finally {
     await connection.close()
     await bridge.close()
@@ -922,7 +924,7 @@ test('Paseo session close detaches without canceling accepted Araya processing',
 
     assert.equal(processingFinished, true)
     assert.deepEqual(
-      bridge.requests.map(({ op }) => op),
+      bridge.requests.map(({ op }) => {return op}),
       ['conversation.attach', 'conversation.submit', 'conversation.wait'],
     )
   } finally {
@@ -962,9 +964,9 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
     resolveStatusRead = resolve
   })
   const session = {
-    describe: () => ({ conversationId: 741 }),
-    history: async () => {
-      return durableSubmission?.status === 'done'
+    describe: () => {return { conversationId: 741 }},
+    history: async () =>
+      {return durableSubmission?.status === 'done'
         ? {
             items: [
               { id: projection.userItemId, entryId: 101, role: 'user', text: projection.userText },
@@ -978,8 +980,7 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
             cursor: projection.assistantItemId,
             hasMore: false,
           }
-        : { items: [], cursor: null, hasMore: false }
-    },
+        : { items: [], cursor: null, hasMore: false }},
     submissionStatus: async (requestId) => {
       statusReads += 1
       resolveStatusRead()
@@ -1026,16 +1027,15 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
     const firstStream = collectEvents(firstConnection)
     await firstConnection.send({ ...openSession(firstBridge.socketPath), history: 'skip' })
     await firstConnection.send(prompt('bridge-restart-message', 'keep processing'))
-    const accepted = await firstStream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    const accepted = await firstStream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'bridge-restart-message' &&
-        event.result.type === 'turn'
-      )
-    })
-    const persistence = await firstStream.waitFor((event) => {
-      return event.type === 'session.persistence' && event.sessionId === sessionId
-    })
+        event.result.type === 'turn'},
+    )
+    const persistence = await firstStream.waitFor(
+      (event) => {return event.type === 'session.persistence' && event.sessionId === sessionId},
+    )
 
     await firstConnection.close()
     firstConnection = undefined
@@ -1051,9 +1051,9 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
       requestId: 'open-after-bridge-restart',
       persistence: persistence.persistence,
     })
-    await secondStream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-after-bridge-restart'
-    })
+    await secondStream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-after-bridge-restart'},
+    )
 
     let statusReadTimeout
     try {
@@ -1072,23 +1072,22 @@ test('Paseo Provider resumes an accepted turn across a Unix Bridge restart witho
     durableSubmission.status = 'done'
     releaseProcessing(result)
 
-    const completed = await secondStream.waitFor((event) => {
-      return (
-        event.type === 'session.turn' &&
+    const completed = await secondStream.waitFor(
+      (event) =>
+        {return event.type === 'session.turn' &&
         event.turnId === accepted.result.turnId &&
-        event.state === 'completed'
-      )
-    })
+        event.state === 'completed'},
+    )
     assert.equal(completed.turnId, accepted.result.turnId)
     assert.equal(statusReads >= 1, true)
     assert.equal(submitCalls, 1, 'Bridge restart must not create a second durable submission')
 
-    const userItem = secondStream.events.find((event) => {
-      return event.type === 'timeline.item' && event.item.id === projection.userItemId
-    })
-    const assistantItem = secondStream.events.find((event) => {
-      return event.type === 'timeline.item' && event.item.id === projection.assistantItemId
-    })
+    const userItem = secondStream.events.find(
+      (event) => {return event.type === 'timeline.item' && event.item.id === projection.userItemId},
+    )
+    const assistantItem = secondStream.events.find(
+      (event) => {return event.type === 'timeline.item' && event.item.id === projection.assistantItemId},
+    )
     assert.equal(userItem?.item.text, projection.userText)
     assert.equal(userItem?.item.clientMessageId, 'bridge-restart-message')
     assert.equal(typeof assistantItem?.item.text, 'string')
@@ -1112,9 +1111,9 @@ test('Paseo Provider lists the live Araya main conversation for Paseo import', a
 
   try {
     await connection.send({ type: 'sessions', requestId: 'list-request-1', limit: 10 })
-    const listed = await stream.waitFor((event) => {
-      return event.type === 'sessions' && event.requestId === 'list-request-1'
-    })
+    const listed = await stream.waitFor(
+      (event) => {return event.type === 'sessions' && event.requestId === 'list-request-1'},
+    )
 
     assert.equal(listed.sessions.length, 1)
     const [summary] = listed.sessions
@@ -1135,7 +1134,7 @@ test('Paseo Provider lists the live Araya main conversation for Paseo import', a
       'the import list must not expose the Bridge socket path',
     )
     assert.deepEqual(
-      bridge.requests.map(({ op }) => op),
+      bridge.requests.map(({ op }) => {return op}),
       ['conversation.attach'],
       'listing sessions must not read transcript or submit to Araya',
     )
@@ -1154,15 +1153,15 @@ test('Paseo Provider filters and bounds the Araya main session import list', asy
 
   try {
     await connection.send({ type: 'sessions', requestId: 'list-query-hit', query: 'araya main' })
-    const hit = await stream.waitFor((event) => {
-      return event.type === 'sessions' && event.requestId === 'list-query-hit'
-    })
+    const hit = await stream.waitFor(
+      (event) => {return event.type === 'sessions' && event.requestId === 'list-query-hit'},
+    )
     assert.equal(hit.sessions.length, 1)
 
     await connection.send({ type: 'sessions', requestId: 'list-query-conversation', query: '741' })
-    const conversationHit = await stream.waitFor((event) => {
-      return event.type === 'sessions' && event.requestId === 'list-query-conversation'
-    })
+    const conversationHit = await stream.waitFor(
+      (event) => {return event.type === 'sessions' && event.requestId === 'list-query-conversation'},
+    )
     assert.equal(conversationHit.sessions.length, 1)
 
     await connection.send({
@@ -1170,19 +1169,19 @@ test('Paseo Provider filters and bounds the Araya main session import list', asy
       requestId: 'list-query-miss',
       query: 'child loop conversation',
     })
-    const miss = await stream.waitFor((event) => {
-      return event.type === 'sessions' && event.requestId === 'list-query-miss'
-    })
+    const miss = await stream.waitFor(
+      (event) => {return event.type === 'sessions' && event.requestId === 'list-query-miss'},
+    )
     assert.deepEqual(miss.sessions, [])
 
     await connection.send({ type: 'sessions', requestId: 'list-limit-zero', limit: 0 })
-    const limited = await stream.waitFor((event) => {
-      return event.type === 'sessions' && event.requestId === 'list-limit-zero'
-    })
+    const limited = await stream.waitFor(
+      (event) => {return event.type === 'sessions' && event.requestId === 'list-limit-zero'},
+    )
     assert.deepEqual(limited.sessions, [])
 
     assert.deepEqual(
-      bridge.requests.map(({ op }) => op),
+      bridge.requests.map(({ op }) => {return op}),
       ['conversation.attach', 'conversation.attach', 'conversation.attach', 'conversation.attach'],
     )
   } finally {
@@ -1200,9 +1199,9 @@ test('Paseo Provider imports the listed Araya main session without a second conv
 
   try {
     await connection.send({ type: 'sessions', requestId: 'list-for-import' })
-    const listed = await stream.waitFor((event) => {
-      return event.type === 'sessions' && event.requestId === 'list-for-import'
-    })
+    const listed = await stream.waitFor(
+      (event) => {return event.type === 'sessions' && event.requestId === 'list-for-import'},
+    )
     const [summary] = listed.sessions
 
     await connection.send({
@@ -1211,39 +1210,39 @@ test('Paseo Provider imports the listed Araya main session without a second conv
       persistence: summary.persistence,
       history: 'skip',
     })
-    const opened = await stream.waitFor((event) => {
-      return event.type === 'session.opened' && event.requestId === 'open-imported-session'
-    })
+    const opened = await stream.waitFor(
+      (event) => {return event.type === 'session.opened' && event.requestId === 'open-imported-session'},
+    )
     assert.equal(opened.persistence.data.conversationId, 741)
     assert.equal(
       opened.persistence.data.instanceId,
       summary.persistence.data.instanceId,
       'the imported persistence must resolve to the same live Araya instance',
     )
-    await stream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-imported-session'
-    })
+    await stream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-imported-session'},
+    )
 
     await connection.send(prompt('imported-message', 'continue this conversation'))
-    const result = await stream.waitFor((event) => {
-      return event.type === 'session.prompt_result' && event.clientMessageId === 'imported-message'
-    })
+    const result = await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' && event.clientMessageId === 'imported-message'},
+    )
     assert.equal(result.result.type, 'turn')
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.turn' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.turn' &&
         event.turnId === result.result.turnId &&
-        event.state === 'completed'
-      )
-    })
+        event.state === 'completed'},
+    )
 
     assert.equal(
-      bridge.requests.filter((request) => request.op === 'conversation.submit').length,
+      bridge.requests.filter((request) => {return request.op === 'conversation.submit'}).length,
       1,
       'import must not create a second Araya input path',
     )
     assert.deepEqual(
-      bridge.requests.map(({ op }) => op),
+      bridge.requests.map(({ op }) => {return op}),
       ['conversation.attach', 'conversation.attach', 'conversation.submit', 'conversation.wait'],
     )
   } finally {
@@ -1263,15 +1262,16 @@ test('Paseo Provider fails closed when the import list cannot reach the Bridge',
 
   try {
     await connection.send({ type: 'sessions', requestId: 'list-no-bridge' })
-    const failed = await stream.waitFor((event) => {
-      return event.type === 'request.failed' && event.requestId === 'list-no-bridge'
-    })
+    const failed = await stream.waitFor(
+      (event) => {return event.type === 'request.failed' && event.requestId === 'list-no-bridge'},
+    )
     assert.equal(failed.error.code, 'araya_bridge_unavailable')
 
     await connection.send(prompt('no-bridge-message', 'should not reach Araya'))
-    const rejected = await stream.waitFor((event) => {
-      return event.type === 'session.prompt_result' && event.clientMessageId === 'no-bridge-message'
-    })
+    const rejected = await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' && event.clientMessageId === 'no-bridge-message'},
+    )
     assert.equal(rejected.result.type, 'failed')
     assert.equal(rejected.result.error.code, 'araya_session_not_open')
   } finally {
@@ -1281,13 +1281,11 @@ test('Paseo Provider fails closed when the import list cannot reach the Bridge',
 })
 
 test('Paseo Provider replays the Araya main history from the oldest item', async () => {
-  const transcript = Array.from({ length: 10 }, (_unused, index) => {
-    return {
-      id: `${700 + index}:0`,
-      role: index % 2 === 0 ? 'user' : 'assistant',
-      text: `replayed item ${index}`,
-    }
-  })
+  const transcript = Array.from({ length: 10 }, (_unused, index) => {return {
+    id: `${700 + index}:0`,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    text: `replayed item ${index}`,
+  }})
   const bridge = await createMockBridge((request) => {
     if (request.op === 'conversation.attach')
       return { sessionId: 'araya:main', conversationId: 741, instanceId: 'c'.repeat(64) }
@@ -1300,20 +1298,18 @@ test('Paseo Provider replays the Araya main history from the oldest item', async
 
   try {
     await connection.send(openSession(bridge.socketPath))
-    await stream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-request-1'
-    })
+    await stream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-request-1'},
+    )
 
-    const historyRequest = bridge.requests.find((request) => request.op === 'conversation.history')
+    const historyRequest = bridge.requests.find((request) => {return request.op === 'conversation.history'})
     assert.ok(historyRequest)
     assert.equal(historyRequest.limit, 10)
     assert.equal(historyRequest.cursor, null)
     assert.equal(historyRequest.includeTools, false)
     assert.equal(historyRequest.chunkLargeItems, false)
 
-    const replayed = stream.events.filter((event) => {
-      return event.type === 'timeline.item'
-    })
+    const replayed = stream.events.filter((event) => {return event.type === 'timeline.item'})
     assert.equal(replayed.length, 10)
     assert.equal(replayed[0].item.id, '700:0')
     assert.equal(replayed[9].item.id, '709:0')
@@ -1367,16 +1363,24 @@ test('Paseo Provider pages through the full Araya main history while replaying',
 
   try {
     await connection.send(openSession(bridge.socketPath))
-    await stream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-request-1'
-    })
+    await stream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-request-1'},
+    )
 
-    const historyRequests = bridge.requests.filter((request) => request.op === 'conversation.history')
-    assert.deepEqual(historyRequests.map((request) => request.cursor), [null, 'cursor-1', 'cursor-2'])
+    const historyRequests = bridge.requests.filter(
+      (request) => {return request.op === 'conversation.history'},
+    )
+    assert.deepEqual(
+      historyRequests.map((request) => {return request.cursor}),
+      [null, 'cursor-1', 'cursor-2'],
+    )
     assert.equal(historyRequests[0].limit, 10)
 
-    const replayed = stream.events.filter((event) => event.type === 'timeline.item')
-    assert.deepEqual(replayed.map(({ item }) => item.id), ['hist-a', 'hist-b', 'hist-c', 'hist-d'])
+    const replayed = stream.events.filter((event) => {return event.type === 'timeline.item'})
+    assert.deepEqual(
+      replayed.map(({ item }) => {return item.id}),
+      ['hist-a', 'hist-b', 'hist-c', 'hist-d'],
+    )
   } finally {
     await connection.close()
     await bridge.close()
@@ -1435,23 +1439,22 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
 
   try {
     await connection.send({ ...openSession(bridge.socketPath), requestId: 'open-control-session' })
-    await stream.waitFor((event) => {
-      return event.type === 'session.ready' && event.requestId === 'open-control-session'
-    })
-    const loopRun = await stream.waitFor((event) => {
-      return (
-        event.type === 'timeline.item' &&
+    await stream.waitFor(
+      (event) => {return event.type === 'session.ready' && event.requestId === 'open-control-session'},
+    )
+    const loopRun = await stream.waitFor(
+      (event) =>
+        {return event.type === 'timeline.item' &&
         event.item.type === 'plugin' &&
-        event.item.kind === 'loop-run'
-      )
-    })
+        event.item.kind === 'loop-run'},
+    )
     assert.equal(loopRun.item.type, 'plugin')
     assert.equal(loopRun.item.pluginId, 'araya-main')
     assert.equal(loopRun.item.id, 'loop:2026-12-02T03:00:00.000Z')
-    const commandList = await stream.waitFor((event) => {
-      return event.type === 'session.commands' && event.sessionId === sessionId
-    })
-    assert.ok(commandList.commands.some((command) => command.name === 'araya'))
+    const commandList = await stream.waitFor(
+      (event) => {return event.type === 'session.commands' && event.sessionId === sessionId},
+    )
+    assert.ok(commandList.commands.some((command) => {return command.name === 'araya'}))
     await connection.send({
       type: 'session.prompt',
       sessionId,
@@ -1465,22 +1468,20 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
     const executed = await bridge.waitForOperation('control.execute')
     assert.equal(executed.commandName, 'araya')
     assert.equal(executed.subcommand, 'status')
-    const result = await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    const result = await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-control-message-1' &&
-        event.result.type === 'completed'
-      )
-    })
+        event.result.type === 'completed'},
+    )
     assert.equal(result.result.type, 'completed')
     assert.ok(
-      stream.events.some((event) => {
-        return (
-          event.type === 'timeline.item' &&
+      stream.events.some(
+        (event) =>
+          {return event.type === 'timeline.item' &&
           event.item.type === 'assistant_message' &&
-          event.item.text === 'Araya is idle'
-        )
-      }),
+          event.item.text === 'Araya is idle'},
+      ),
     )
 
     await connection.send({
@@ -1496,14 +1497,13 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         },
       },
     })
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-loop-control-message-1' &&
-        event.result.type === 'completed'
-      )
-    })
-    const loopControl = bridge.requests.findLast((request) => request.op === 'control.execute')
+        event.result.type === 'completed'},
+    )
+    const loopControl = bridge.requests.findLast((request) => {return request.op === 'control.execute'})
     assert.equal(loopControl.commandName, 'loop')
     assert.equal(loopControl.subcommandGroup, 'goal')
     assert.equal(loopControl.subcommand, 'add')
@@ -1525,14 +1525,13 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         },
       },
     })
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-model-control-message-1' &&
-        event.result.type === 'completed'
-      )
-    })
-    const modelControl = bridge.requests.findLast((request) => request.op === 'control.execute')
+        event.result.type === 'completed'},
+    )
+    const modelControl = bridge.requests.findLast((request) => {return request.op === 'control.execute'})
     assert.equal(modelControl.commandName, 'araya')
     assert.equal(modelControl.subcommandGroup, null)
     assert.equal(modelControl.subcommand, 'model')
@@ -1555,15 +1554,14 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         },
       },
     })
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-model-control-positional' &&
-        event.result.type === 'completed'
-      )
-    })
+        event.result.type === 'completed'},
+    )
     const positionalModelControl = bridge.requests.findLast(
-      (request) => request.op === 'control.execute',
+      (request) => {return request.op === 'control.execute'},
     )
     assert.equal(positionalModelControl.commandName, 'araya')
     assert.equal(positionalModelControl.subcommandGroup, null)
@@ -1582,26 +1580,24 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
       },
     })
     // parser reject（引数形式不正）は [System Error] ではなく通常メッセージで使い方を案内する
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-model-control-message-2' &&
-        event.result.type === 'completed'
-      )
-    })
-    const modelArgGuidance = stream.events.find((event) => {
-      return (
-        event.type === 'timeline.item' &&
-        event.item.id === 'paseo:control:paseo-model-control-message-2:guidance'
-      )
-    })
+        event.result.type === 'completed'},
+    )
+    const modelArgGuidance = stream.events.find(
+      (event) =>
+        {return event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-model-control-message-2:guidance'},
+    )
     assert.ok(modelArgGuidance, 'parser reject renders usage as a normal assistant message')
     assert.equal(modelArgGuidance.item.type, 'assistant_message')
     assert.match(modelArgGuidance.item.text, /model の指定が不正/u)
 
     // bare id（provider 無し）は parser で拒否され、使い方の message を添える。Bridge には届かない
     const controlCallsBeforeBareId = bridge.requests.filter(
-      (request) => request.op === 'control.execute',
+      (request) => {return request.op === 'control.execute'},
     ).length
     await connection.send({
       type: 'session.prompt',
@@ -1612,28 +1608,26 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'araya', arguments: 'model bare-model' },
       },
     })
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-model-control-bare-id' &&
-        event.result.type === 'completed'
-      )
-    })
-    const bareIdGuidance = stream.events.find((event) => {
-      return (
-        event.type === 'timeline.item' &&
-        event.item.id === 'paseo:control:paseo-model-control-bare-id:guidance'
-      )
-    })
+        event.result.type === 'completed'},
+    )
+    const bareIdGuidance = stream.events.find(
+      (event) =>
+        {return event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-model-control-bare-id:guidance'},
+    )
     assert.ok(bareIdGuidance, 'bare model id renders usage as a normal assistant message')
     assert.equal(bareIdGuidance.item.type, 'assistant_message')
     assert.match(bareIdGuidance.item.text, /\/araya model <provider>\/<model id>/u)
     assert.equal(
-      bridge.requests.filter((request) => request.op === 'control.execute').length,
+      bridge.requests.filter((request) => {return request.op === 'control.execute'}).length,
       controlCallsBeforeBareId,
     )
     const controlCallsBeforeInvalid = bridge.requests.filter(
-      (request) => request.op === 'control.execute',
+      (request) => {return request.op === 'control.execute'},
     ).length
     await connection.send({
       type: 'session.prompt',
@@ -1644,32 +1638,30 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'araya', arguments: 'totally-unknown' },
       },
     })
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-invalid-control-message' &&
-        event.result.type === 'completed'
-      )
-    })
-    const invalidControlGuidance = stream.events.find((event) => {
-      return (
-        event.type === 'timeline.item' &&
-        event.item.id === 'paseo:control:paseo-invalid-control-message:guidance'
-      )
-    })
+        event.result.type === 'completed'},
+    )
+    const invalidControlGuidance = stream.events.find(
+      (event) =>
+        {return event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-invalid-control-message:guidance'},
+    )
     assert.ok(invalidControlGuidance, 'invalid command renders usage as a normal assistant message')
     assert.equal(invalidControlGuidance.item.type, 'assistant_message')
     // 使い方の message を通常メッセージとして表出する（host は [System Error] を付けない）
     assert.match(invalidControlGuidance.item.text, /araya の使い方/u)
     assert.equal(
-      bridge.requests.filter((request) => request.op === 'control.execute').length,
+      bridge.requests.filter((request) => {return request.op === 'control.execute'}).length,
       controlCallsBeforeInvalid,
     )
 
     // bare /loop と group だけの場合も [System Error] ではなく通常メッセージで使い方の
     // message を表出する。parser で reject するため bridge には届かない
     const controlCallsBeforeBareLoop = bridge.requests.filter(
-      (request) => request.op === 'control.execute',
+      (request) => {return request.op === 'control.execute'},
     ).length
     await connection.send({
       type: 'session.prompt',
@@ -1680,19 +1672,17 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'loop', arguments: '' },
       },
     })
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-bare-loop-message' &&
-        event.result.type === 'completed'
-      )
-    })
-    const bareLoopGuidance = stream.events.find((event) => {
-      return (
-        event.type === 'timeline.item' &&
-        event.item.id === 'paseo:control:paseo-bare-loop-message:guidance'
-      )
-    })
+        event.result.type === 'completed'},
+    )
+    const bareLoopGuidance = stream.events.find(
+      (event) =>
+        {return event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-bare-loop-message:guidance'},
+    )
     assert.ok(bareLoopGuidance, 'bare /loop renders usage as a normal assistant message')
     assert.equal(bareLoopGuidance.item.type, 'assistant_message')
     assert.match(bareLoopGuidance.item.text, /loop の使い方: status/u)
@@ -1706,24 +1696,22 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'loop', arguments: 'goal' },
       },
     })
-    await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-loop-group-message' &&
-        event.result.type === 'completed'
-      )
-    })
-    const loopGroupGuidance = stream.events.find((event) => {
-      return (
-        event.type === 'timeline.item' &&
-        event.item.id === 'paseo:control:paseo-loop-group-message:guidance'
-      )
-    })
+        event.result.type === 'completed'},
+    )
+    const loopGroupGuidance = stream.events.find(
+      (event) =>
+        {return event.type === 'timeline.item' &&
+        event.item.id === 'paseo:control:paseo-loop-group-message:guidance'},
+    )
     assert.ok(loopGroupGuidance, 'loop group-only renders usage as a normal assistant message')
     assert.equal(loopGroupGuidance.item.type, 'assistant_message')
     assert.match(loopGroupGuidance.item.text, /loop の使い方: status/u)
     assert.equal(
-      bridge.requests.filter((request) => request.op === 'control.execute').length,
+      bridge.requests.filter((request) => {return request.op === 'control.execute'}).length,
       controlCallsBeforeBareLoop,
       'parser rejects do not reach the bridge',
     )
@@ -1739,28 +1727,26 @@ test('Paseo Provider publishes commands and executes them outside the Araya mode
         input: { type: 'command', name: 'loop', arguments: 'list' },
       },
     })
-    const loopListFailure = await stream.waitFor((event) => {
-      return (
-        event.type === 'session.prompt_result' &&
+    const loopListFailure = await stream.waitFor(
+      (event) =>
+        {return event.type === 'session.prompt_result' &&
         event.clientMessageId === 'paseo-loop-list-message' &&
-        event.result.type === 'failed'
-      )
-    })
+        event.result.type === 'failed'},
+    )
     assert.equal(loopListFailure.result.error.code, 'control_failed')
     assert.match(
       loopListFailure.result.error.message,
       /loop_invalid_argument: \/loop list は知りません/u,
     )
 
-    await new Promise((resolve) => setTimeout(resolve, 5_200))
+    await new Promise((resolve) => {return setTimeout(resolve, 5_200)})
     assert.equal(
-      stream.events.filter((event) => {
-        return (
-          event.type === 'timeline.item' &&
+      stream.events.filter(
+        (event) =>
+          {return event.type === 'timeline.item' &&
           event.item.type === 'plugin' &&
-          event.item.kind === 'loop-run'
-        )
-      }).length,
+          event.item.kind === 'loop-run'},
+      ).length,
       1,
       'polling the same loop run must not append a duplicate card',
     )

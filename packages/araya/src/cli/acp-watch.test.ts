@@ -12,14 +12,35 @@ async function waitUntil(condition: () => boolean, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (condition()) return true
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await new Promise((resolve) => {
+      return setTimeout(resolve, 5)
+    })
   }
   return condition()
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function matchesUpdate(
+  event: unknown,
+  expected: { sessionUpdate: string; status?: string; messageId?: string },
+) {
+  if (!isRecord(event) || !isRecord(event['update'])) return false
+
+  const update = event['update']
+
+  return (
+    update['sessionUpdate'] === expected.sessionUpdate &&
+    (expected.status === undefined || update['status'] === expected.status) &&
+    (expected.messageId === undefined || update['messageId'] === expected.messageId)
+  )
+}
+
 test('ACP agent reads history on Pi Durable watch changes instead of polling', async () => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-acp-watch-')))
-  const updates: Record<string, unknown>[] = []
+  const updates: unknown[] = []
   let historyCalls = 0
   const historyCursors: (string | null)[] = []
   let toolStarted = false
@@ -31,7 +52,9 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
     resolvePendingRefresh = resolve
   })
   const watchedSession = {
-    describe: () => ({ conversationId: 741 }),
+    describe: () => {
+      return { conversationId: 741 }
+    },
     history: async ({ cursor }: { cursor: string | null }) => {
       historyCalls += 1
       historyCursors.push(cursor)
@@ -79,7 +102,9 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
     },
     subscribeHistory: async (listener: () => void) => {
       historyListeners.add(listener)
-      return () => historyListeners.delete(listener)
+      return () => {
+        return historyListeners.delete(listener)
+      }
     },
   }
   let bridge = createFrontendBridge({ dataDir, session: watchedSession })
@@ -88,7 +113,7 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
   try {
     await bridge.start()
     const clientApp = client().onNotification('session/update', ({ params }) => {
-      updates.push(params as unknown as Record<string, unknown>)
+      updates.push(params)
     })
     connection = clientApp.connect(createAcpAgent(bridge.socketPath))
     await connection.agent.request('initialize', {
@@ -98,26 +123,32 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
     })
     const session = await connection.agent.request('session/new', { cwd: dataDir, mcpServers: [] })
     assert.ok(
-      await waitUntil(() => historyListeners.size > 0, 3_000),
+      await waitUntil(() => {
+        return historyListeners.size > 0
+      }, 3_000),
       'ACP attaches a Pi Durable history watch',
     )
-    assert.ok(await waitUntil(() => historyCalls >= 2, 3_000), 'watch ready catch-up reads history')
+    assert.ok(
+      await waitUntil(() => {
+        return historyCalls >= 2
+      }, 3_000),
+      'watch ready catch-up reads history',
+    )
     const initialReadCount = historyCalls
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await new Promise((resolve) => {
+      return setTimeout(resolve, 100)
+    })
     assert.equal(historyCalls, initialReadCount, 'idle ACP session does not poll history')
 
     toolStarted = true
     toolOutput = null
     for (const listener of historyListeners) listener()
     assert.ok(
-      await waitUntil(
-        () =>
-          updates.some((event) => {
-            const update = event.update as { sessionUpdate?: string; status?: string }
-            return update.sessionUpdate === 'tool_call' && update.status === 'in_progress'
-          }),
-        3_000,
-      ),
+      await waitUntil(() => {
+        return updates.some((event) => {
+          return matchesUpdate(event, { sessionUpdate: 'tool_call', status: 'in_progress' })
+        })
+      }, 3_000),
       'watch event emits the in-progress command as an ACP tool call',
     )
     await pendingRefresh
@@ -126,44 +157,49 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
     const callsBeforeReconnect = historyCalls
     await bridge.close()
     assert.ok(
-      await waitUntil(() => historyListeners.size === 0, 3_000),
+      await waitUntil(() => {
+        return historyListeners.size === 0
+      }, 3_000),
       'disconnect removes the prior watch subscription',
     )
     disconnectedEntryAdded = true
     bridge = createFrontendBridge({ dataDir, session: watchedSession })
     await bridge.start()
     assert.ok(
-      await waitUntil(
-        () => historyListeners.size > 0 && historyCalls > callsBeforeReconnect,
-        3_000,
-      ),
+      await waitUntil(() => {
+        return historyListeners.size > 0 && historyCalls > callsBeforeReconnect
+      }, 3_000),
       'ACP reconnects and reads history without session/load or a changed notification',
     )
     assert.ok(
-      await waitUntil(
-        () =>
-          updates.some((event) => {
-            const update = event.update as { sessionUpdate?: string; status?: string }
-            return update.sessionUpdate === 'tool_call_update' && update.status === 'completed'
-          }),
-        3_000,
-      ),
+      await waitUntil(() => {
+        return updates.some((event) => {
+          return matchesUpdate(event, {
+            sessionUpdate: 'tool_call_update',
+            status: 'completed',
+          })
+        })
+      }, 3_000),
       'reconnect catch-up completes the existing ACP tool call',
     )
     assert.ok(historyCursors.includes('1:0'), 'reconnect resumes from the last delivered cursor')
-    const recoveredEntryUpdates = () =>
-      updates.filter((event) => {
-        const update = event.update as { sessionUpdate?: string; messageId?: string }
-        return update.sessionUpdate === 'agent_message_chunk' && update.messageId === '2:0'
+    const recoveredEntryUpdates = () => {
+      return updates.filter((event) => {
+        return matchesUpdate(event, { sessionUpdate: 'agent_message_chunk', messageId: '2:0' })
       })
+    }
     assert.ok(
-      await waitUntil(() => recoveredEntryUpdates().length === 1, 3_000),
+      await waitUntil(() => {
+        return recoveredEntryUpdates().length === 1
+      }, 3_000),
       'reconnect catch-up delivers an entry added while disconnected',
     )
     const callsBeforeDuplicateChange = historyCalls
     for (const listener of historyListeners) listener()
     assert.ok(
-      await waitUntil(() => historyCalls > callsBeforeDuplicateChange, 3_000),
+      await waitUntil(() => {
+        return historyCalls > callsBeforeDuplicateChange
+      }, 3_000),
       'a subsequent watch notification performs another cursor sync',
     )
     assert.equal(

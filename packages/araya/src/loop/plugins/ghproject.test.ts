@@ -14,7 +14,7 @@ function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
   return {
     cwd: '/tmp',
     env: {},
-    nowMs: () => new Date('2026-12-01T09:00:00.000Z').getTime(),
+    nowMs: () => {return new Date('2026-12-01T09:00:00.000Z').getTime()},
     timeoutMs: 5_000,
     ...overrides,
   }
@@ -33,10 +33,17 @@ function ghResult(stdout: string, exitCode: number | null = 0): BoundedProcessRe
   }
 }
 
-function fakeRunCommand(result: BoundedProcessResult | ((command: string, args: readonly string[]) => BoundedProcessResult)) {
-  return async (_command: string, _args: readonly string[], _options: BoundedCommandOptions): Promise<BoundedProcessResult> => {
-    return typeof result === 'function' ? result(_command, _args) : result
-  }
+function fakeRunCommand(
+  result:
+    | BoundedProcessResult
+    | ((command: string, args: readonly string[]) => BoundedProcessResult),
+) {
+  return async (
+    _command: string,
+    _args: readonly string[],
+    _options: BoundedCommandOptions,
+  ): Promise<BoundedProcessResult> =>
+    {return typeof result === 'function' ? result(_command, _args) : result}
 }
 
 const BOARD_JSON = JSON.stringify({
@@ -53,9 +60,12 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
   assert.equal(plugin.acceptsTarget('koh110/1'), true)
   assert.equal(plugin.acceptsTarget('koh110/not-a-number'), false)
 
-  const observations = await plugin.collect(['koh110/1'], pluginCtx({
-    runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
-  }))
+  const observations = await plugin.collect(
+    ['koh110/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
+    }),
+  )
 
   assert.equal(observations.length, 1)
   const observation = observations[0]
@@ -63,7 +73,8 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
   assert.equal(observation.target, 'koh110/1')
   assert.deepEqual(observation.gaps, [])
   assert.notEqual(observation.fingerprint, null)
-  const data = observation.data as GhProjectBoardData
+  const data = observation.data
+  assert.ok(isGhProjectBoardData(data))
   assert.equal(data.totalCount, 3)
   assert.deepEqual(data.statusCounts, [
     { name: 'Done', count: 2 },
@@ -71,9 +82,12 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
   ])
 
   // 同一 board なら fingerprint が一致する（precheckObservation の再利用条件）
-  const again = await plugin.collect(['koh110/1'], pluginCtx({
-    runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
-  }))
+  const again = await plugin.collect(
+    ['koh110/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
+    }),
+  )
   assert.equal(again[0]?.fingerprint, observation.fingerprint)
 
   const view = plugin.assemble('occ-1', observations, pluginCtx())
@@ -88,9 +102,12 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
 
 test('ghproject: title が変わっただけでは fingerprint は変わらない（集計が同じなら変化なし）', async () => {
   const plugin = ghProjectDiscoveryPlugin()
-  const before = await plugin.collect(['koh110/1'], pluginCtx({
-    runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
-  }))
+  const before = await plugin.collect(
+    ['koh110/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
+    }),
+  )
   const renamed = JSON.stringify({
     totalCount: 3,
     items: [
@@ -99,9 +116,12 @@ test('ghproject: title が変わっただけでは fingerprint は変わらな�
       { status: 'Review', title: 'renamed c' },
     ],
   })
-  const after = await plugin.collect(['koh110/1'], pluginCtx({
-    runCommand: fakeRunCommand(ghResult(renamed)),
-  }))
+  const after = await plugin.collect(
+    ['koh110/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(ghResult(renamed)),
+    }),
+  )
 
   assert.equal(after[0]?.fingerprint, before[0]?.fingerprint)
 })
@@ -109,16 +129,22 @@ test('ghproject: title が変わっただけでは fingerprint は変わらな�
 test('ghproject: gh 失敗・壊れた JSON は gap + null fingerprint（run を失敗させない）', async () => {
   const plugin = ghProjectDiscoveryPlugin()
 
-  const failed = await plugin.collect(['koh110/1'], pluginCtx({
-    runCommand: fakeRunCommand(ghResult('', 1)),
-  }))
+  const failed = await plugin.collect(
+    ['koh110/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(ghResult('', 1)),
+    }),
+  )
   assert.equal(failed[0]?.fingerprint, null)
   assert.equal(failed[0]?.gaps.length, 1)
   assert.match(failed[0]?.gaps[0] ?? '', /exit 1/u)
 
-  const corrupt = await plugin.collect(['koh110/1'], pluginCtx({
-    runCommand: fakeRunCommand(ghResult('not-json')),
-  }))
+  const corrupt = await plugin.collect(
+    ['koh110/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(ghResult('not-json')),
+    }),
+  )
   assert.equal(corrupt[0]?.fingerprint, null)
   assert.equal(corrupt[0]?.gaps.length, 1)
 
@@ -129,26 +155,46 @@ test('ghproject: gh 失敗・壊れた JSON は gap + null fingerprint（run を
 test('ghproject: status 名は制御文字除去・60 字 cut・空なら unknown（外部 text のサニタイズ）', async () => {
   const plugin = ghProjectDiscoveryPlugin()
   const board = JSON.stringify({
-    items: [
-      { status: 'To​do\nlist\t' },
-      { status: 'x'.repeat(200) },
-      { status: '   ' },
-    ],
+    items: [{ status: 'To​do\nlist\t' }, { status: 'x'.repeat(200) }, { status: '   ' }],
   })
-  const observations = await plugin.collect(['koh110/1'], pluginCtx({
-    runCommand: fakeRunCommand(ghResult(board)),
-  }))
-  const data = observations[0]?.data as GhProjectBoardData
-  const names = data.statusCounts.map((status) => {
-    return status.name
-  })
+  const observations = await plugin.collect(
+    ['koh110/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(ghResult(board)),
+    }),
+  )
+  const data = observations[0]?.data
+  assert.ok(isGhProjectBoardData(data))
+  const names = data.statusCounts.map((status) => {return status.name})
 
   assert.ok(names.includes('To​do list'))
-  assert.ok(names.some((name) => {
-    return name === 'x'.repeat(60)
-  }))
+  assert.ok(names.some((name) => {return name === 'x'.repeat(60)}))
   assert.ok(names.includes('unknown'))
   for (const name of names) {
     assert.match(name, /^[\x20-\x7e\u00a0-\uffff]{1,60}$/u)
   }
 })
+
+function isGhProjectBoardData(value: unknown): value is GhProjectBoardData {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    'project' in value &&
+    typeof value.project === 'string' &&
+    'totalCount' in value &&
+    typeof value.totalCount === 'number' &&
+    'statusCounts' in value &&
+    Array.isArray(value.statusCounts) &&
+    value.statusCounts.every(
+      (status: unknown) =>
+        {return typeof status === 'object' &&
+        status !== null &&
+        !Array.isArray(status) &&
+        'name' in status &&
+        typeof status.name === 'string' &&
+        'count' in status &&
+        typeof status.count === 'number'},
+    )
+  )
+}

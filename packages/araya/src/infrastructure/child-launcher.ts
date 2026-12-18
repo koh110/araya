@@ -33,9 +33,11 @@ export function launcherStopWaitMs(sourceEnv: Readonly<Record<string, string | u
 
 // runner の log には 1 行単位で書く。newline を決める場所を 1 箇所に寄せる（runner 側で
 // `${line}\\n` のように二重にエスケープすると log が 1 行に連結して読めなくなる）
-export function stderrLineWriter(sink: (chunk: string) => void = (chunk) => {
-  process.stderr.write(chunk)
-}) {
+export function stderrLineWriter(
+  sink: (chunk: string) => void = (chunk) => {
+    process.stderr.write(chunk)
+  },
+) {
   return (line: string): void => {
     sink(`${line}\n`)
   }
@@ -108,13 +110,14 @@ export async function launchChildAndWait(options: {
     env: NodeJS.ProcessEnv
   }) => ChildProcess
 }): Promise<ChildStopOutcome> {
-  const spawnChild = options.spawnChild ?? ((input) => {
-    return spawn(input.command, input.args, {
-      env: input.env,
-      shell: false,
-      stdio: ['ignore', 'ignore', 'pipe'],
-    })
-  })
+  const spawnChild =
+    options.spawnChild ??
+    ((input) =>
+      {return spawn(input.command, input.args, {
+        env: input.env,
+        shell: false,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })})
   let child: ChildProcess
 
   try {

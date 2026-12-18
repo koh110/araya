@@ -30,9 +30,7 @@ async function createInertChatSession(closeCount: { value: number }) {
     async submit() {
       return ''
     },
-    describe: () => {
-      return { conversationId: 1 }
-    },
+    describe: () => {return { conversationId: 1 }},
     async reset() {},
     async close() {
       closeCount.value += 1
@@ -68,9 +66,7 @@ test('main: Discord が未設定なら app host を作らずに終了 code 1 を
 
     assert.equal(exitCode, 1)
     assert.deepEqual(
-      entries.map((entry) => {
-        return entry.type
-      }),
+      entries.map((entry) => {return entry.type}),
       ['discord_disabled'],
     )
     assert.equal(
@@ -108,9 +104,7 @@ test('main: config が壊れていれば session を作らずに終了 code 1 �
 
     assert.equal(exitCode, 1)
     assert.deepEqual(
-      entries.map((entry) => {
-        return entry.type
-      }),
+      entries.map((entry) => {return entry.type}),
       ['discord_config_failed'],
     )
     assert.equal(
@@ -136,7 +130,7 @@ test('main: gateway 生成に失敗すれば session を閉じて runtime の終
       stopSignal: controller.signal,
       discord: {
         verifyUnit: false,
-        fetch: async () => ({ ok: true }) as const,
+        fetch: async () => {return { ok: true } as const},
         createGateway: async () => {
           throw new Error('synthetic gateway failure')
         },
@@ -144,23 +138,15 @@ test('main: gateway 生成に失敗すれば session を閉じて runtime の終
       log: (entry) => {
         entries.push(entry)
       },
-      createChatSession: async () => {
-        return await createInertChatSession(closeCount)
-      },
+      createChatSession: async () => {return await createInertChatSession(closeCount)},
     })
 
     assert.equal(exitCode, 1)
     assert.ok(
-      entries.some((entry) => {
-        return entry.type === 'discord_chat_ready'
-      }),
+      entries.some((entry) => {return entry.type === 'discord_chat_ready'}),
       'session が ready なのに discord_chat_ready が無いため assembly の start 結果が runtime に渡っていない',
     )
-    assert.ok(
-      entries.some((entry) => {
-        return entry.type === 'discord_gateway_failed'
-      }),
-    )
+    assert.ok(entries.some((entry) => {return entry.type === 'discord_gateway_failed'}))
     assert.equal(closeCount.value, 1, 'gateway 失敗後に session が閉じられていない')
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })

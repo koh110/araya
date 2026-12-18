@@ -163,7 +163,9 @@ async function runProcess(command: string, args: string[], env: NodeJS.ProcessEn
 }
 
 async function runProviderBuildFixture(specifier: string) {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-provider-build-test-')))
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-provider-build-test-')),
+  )
   const pluginDirectory = path.join(root, 'packages', 'pi-durable-paseo-provider')
   const scriptsDirectory = path.join(pluginDirectory, 'scripts')
   const serverDirectory = path.join(pluginDirectory, 'server')
@@ -221,9 +223,7 @@ async function readCalls(logPath: string) {
 
   return text
     .split('\n')
-    .filter((line) => {
-      return line !== ''
-    })
+    .filter((line) => {return line !== ''})
     .map((line) => {
       const [command = '', args = '', self = '', pathValue = ''] = line.split('\t')
       const call: Call = { command, args, self, path: pathValue }
@@ -233,9 +233,7 @@ async function readCalls(logPath: string) {
 }
 
 function commandsOf(calls: Call[]) {
-  return calls.map((call) => {
-    return `${call.command} ${call.args.split(' ')[0] ?? ''}`
-  })
+  return calls.map((call) => {return `${call.command} ${call.args.split(' ')[0] ?? ''}`})
 }
 
 // 全項目を 1Password の参照（op://）で書いた .env にする
@@ -272,6 +270,10 @@ async function findSystemCommand(name: string) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => {return typeof entry === 'string'})
 }
 
 function dependencyVersion(manifest: unknown, name: string) {
@@ -322,11 +324,7 @@ test('deploy: npm install の後に、入れた araya で discord install を、
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), [
-      'npm pack',
-      'npm install',
-      'araya discord',
-    ])
+    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
     const discordInstall = calls[2]
     assert.ok(discordInstall)
     assert.equal(discordInstall.args, 'discord install')
@@ -436,10 +434,7 @@ test('deploy: npm install が失敗したときは、discord install を実行�
     })
 
     assert.notEqual(result.exit.code, 0)
-    assert.deepEqual(commandsOf(await readCalls(fixture.logPath)), [
-      'npm pack',
-      'npm install',
-    ])
+    assert.deepEqual(commandsOf(await readCalls(fixture.logPath)), ['npm pack', 'npm install'])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -485,11 +480,7 @@ test.skipIf(npmCli === null)(
 
       assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
       const calls = await readCalls(fixture.logPath)
-      assert.deepEqual(commandsOf(calls), [
-        'npm pack',
-        'npm install',
-        'araya discord',
-      ])
+      assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
       // deploy.sh の中の npm は、npm run が足した entry の付いた PATH で動いた
       const pack = calls[0]
       assert.ok(pack)
@@ -670,12 +661,7 @@ test('deploy: .env に 1Password の参照（op://）があるときは、npm in
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), [
-      'npm pack',
-      'npm install',
-      'op run',
-      'araya discord',
-    ])
+    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'op run', 'araya discord'])
     const araya = path.join(fixture.prefix, 'bin', 'araya')
     const opRun = calls[2]
     assert.ok(opRun)
@@ -742,7 +728,11 @@ test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCO
 
 test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCOUNT_TOKEN が無くても既存の暗号化 credential があれば、op run を経由せずに install して credential を再利用する', async () => {
   const fixture = await makeDeployFixture()
-  const credentialFile = path.join(fixture.env.HOME ?? '', '.araya', 'op-service-account-token.cred')
+  const credentialFile = path.join(
+    fixture.env.HOME ?? '',
+    '.araya',
+    'op-service-account-token.cred',
+  )
 
   try {
     await writeOpReferenceEnvFile(fixture)
@@ -757,11 +747,7 @@ test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCO
     assert.match(result.stdout, /既存の暗号化 credential/u)
     const calls = await readCalls(fixture.logPath)
     // op run を経由しないので、op は呼ばれない
-    assert.deepEqual(commandsOf(calls), [
-      'npm pack',
-      'npm install',
-      'araya discord',
-    ])
+    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
     const discordInstall = calls[2]
     assert.ok(discordInstall)
     assert.equal(discordInstall.args, 'discord install --auth-mode 1password')
@@ -815,11 +801,7 @@ test('deploy: .env の op:// がコメント行にしか無いときは、op を
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), [
-      'npm pack',
-      'npm install',
-      'araya discord',
-    ])
+    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
     assert.equal(calls[2]?.args, 'discord install')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -839,9 +821,10 @@ test('deploy: root の npm pack 用 manifest が Discord bot の runtime depende
   assert.equal(dependencyVersion(rootManifest, 'proper-lockfile'), '4.1.2')
   assert.equal(dependencyVersion(workspaceManifest, 'proper-lockfile'), '4.1.2')
 
-  const rootFiles = (rootManifest as { files?: unknown }).files
-  assert.ok(Array.isArray(rootFiles))
-  const rootFilePaths = rootFiles as string[]
+  assert.ok(isRecord(rootManifest))
+  const rootFiles = rootManifest.files
+  assert.ok(isStringArray(rootFiles))
+  const rootFilePaths = rootFiles
   assert.ok(rootFilePaths.includes('packages/pi-durable-paseo-provider/paseo-plugin.json'))
   assert.ok(rootFilePaths.includes('packages/pi-durable-paseo-provider/server'))
   assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/paseo-plugin.json'))
@@ -858,12 +841,18 @@ test('deploy: Pi Durable Paseo provider は型依存を含まない事前bundle�
   const rootManifest: unknown = JSON.parse(
     await fs.readFile(path.join(REPO_ROOT, 'package.json'), 'utf8'),
   )
-  const rootFilePaths = (rootManifest as { files?: unknown }).files
-  assert.ok(Array.isArray(rootFilePaths))
-  const rootFilePathList = rootFilePaths as string[]
+  assert.ok(isRecord(rootManifest))
+  const rootFilePaths = rootManifest.files
+  assert.ok(isStringArray(rootFilePaths))
+  const rootFilePathList = rootFilePaths
   assert.ok(rootFilePathList.includes('packages/pi-durable-paseo-provider/server'))
-  const rootScripts = (rootManifest as { scripts?: { postbuild?: string } }).scripts
-  assert.match(rootScripts?.postbuild ?? '', /packages\/pi-durable-paseo-provider\/scripts\/build\.mjs/)
+  const rootScripts = rootManifest.scripts
+  assert.ok(isRecord(rootScripts))
+  assert.ok(typeof rootScripts.postbuild === 'string')
+  assert.match(
+    rootScripts.postbuild,
+    /packages\/pi-durable-paseo-provider\/scripts\/build\.mjs/,
+  )
 
   const bundle = await fs.readFile(
     path.join(
@@ -884,7 +873,10 @@ test('provider build: double-prefixed Node builtin を拒否する', async () =>
 
   try {
     assert.notEqual(fixture.result.exit.code, 0)
-    assert.match(fixture.result.stderr, /Provider bundle left non-Node imports external: node:node:test/u)
+    assert.match(
+      fixture.result.stderr,
+      /Provider bundle left non-Node imports external: node:node:test/u,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -895,7 +887,10 @@ test('provider build: external import 検査に失敗したらbundleを残さな
 
   try {
     assert.notEqual(fixture.result.exit.code, 0)
-    assert.match(fixture.result.stderr, /Provider bundle left non-Node imports external: node:node:test/u)
+    assert.match(
+      fixture.result.stderr,
+      /Provider bundle left non-Node imports external: node:node:test/u,
+    )
     await assert.rejects(fs.access(fixture.outputPath), { code: 'ENOENT' })
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -960,14 +955,17 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
       'packages/araya-main-paseo-provider/tsconfig.json',
       'packages/araya-main-paseo-provider/server/provider.ts',
     ]) {
-      assert.ok(packedPaths.includes(requiredPath), `${requiredPath} is missing from npm pack archive`)
+      assert.ok(
+        packedPaths.includes(requiredPath),
+        `${requiredPath} is missing from npm pack archive`,
+      )
     }
     assert.equal(
       packedPaths.some(
         (entry) =>
-          (entry.startsWith('packages/pi-durable-paseo-provider/') ||
+          {return (entry.startsWith('packages/pi-durable-paseo-provider/') ||
             entry.startsWith('packages/araya-main-paseo-provider/')) &&
-          entry.split('/').includes('node_modules'),
+          entry.split('/').includes('node_modules')},
       ),
       false,
     )

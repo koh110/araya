@@ -15,9 +15,9 @@ export const THINKING_LEVELS = [
 ] as const satisfies readonly ThinkingLevel[]
 
 // Pi に thinking level が増えて一覧から漏れると、ここが typecheck で失敗する
-const _THINKING_LEVELS_COVER_PI: [Exclude<ThinkingLevel, (typeof THINKING_LEVELS)[number]>] extends [
-  never,
-]
+const _THINKING_LEVELS_COVER_PI: [
+  Exclude<ThinkingLevel, (typeof THINKING_LEVELS)[number]>,
+] extends [never]
   ? true
   : never = true
 
@@ -51,9 +51,7 @@ export const MODEL_REFERENCE_RULE = `a "<provider>/<model id>" string of at most
 export const THINKING_LEVEL_RULE = `one of ${THINKING_LEVELS.join(', ')}`
 
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {
-  return THINKING_LEVELS.some((level) => {
-    return level === value
-  })
+  return THINKING_LEVELS.some((level) => {return level === value})
 }
 
 // provider は最初の / より前なので / を含めない。model id は / を含めてよい

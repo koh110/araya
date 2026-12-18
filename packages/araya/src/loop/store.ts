@@ -1335,7 +1335,7 @@ export async function upsertProposal(
     }).length
 
     if (proposalStatus === 'open' && openCount >= MAX_OPEN_PROPOSALS) {
-      return { proposal: null as LoopProposal | null, created: false }
+      return { proposal: null, created: false }
     }
 
     const proposal: LoopProposal = {

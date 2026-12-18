@@ -11,6 +11,14 @@ import { main } from '../main.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
 import { updateSettings } from '../loop/store.ts'
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isRecordArray(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.every(isRecord)
+}
+
 test('tool progress reaches the real Discord and Paseo adapters with one stable event identity', async () => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-progress-adapters-')))
   const stopController = new AbortController()
@@ -47,7 +55,7 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
         deliverReport = sessionInput.deliverReport
         deliverProgress = sessionInput.deliverProgress
         return {
-          describe: () => ({ conversationId: 3 }),
+          describe: () => {return { conversationId: 3 }},
           async submit() {
             return 'main response'
           },
@@ -59,8 +67,8 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
       discord: {
         verifyUnit: false,
         notificationRetryBackoffMs: 50,
-        fetch: async () => new Response(null, { status: 200 }),
-        createGateway: async (_config, handlers) => ({
+        fetch: async () => {return new Response(null, { status: 200 })},
+        createGateway: async (_config, handlers) => {return {
           async connect() {
             try {
               await handlers.onReady('998877665544332211')
@@ -85,7 +93,7 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
             return 0
           },
           async close() {},
-        }),
+        }},
       },
     })
 
@@ -93,7 +101,7 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
     const response = await new Promise<Record<string, unknown>>((resolve, reject) => {
       const socket = createConnection(frontendBridgeSocketPath(dataDir))
       let serialized = ''
-      socket.setTimeout(5_000, () => socket.destroy(new Error('frontend Bridge request timed out')))
+      socket.setTimeout(5_000, () => {return socket.destroy(new Error('frontend Bridge request timed out'))})
       socket.once('connect', () => {
         socket.write(
           `${JSON.stringify({
@@ -111,7 +119,12 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
         if (newline < 0) return
         socket.end()
         try {
-          resolve(JSON.parse(serialized.slice(0, newline)) as Record<string, unknown>)
+          const parsed: unknown = JSON.parse(serialized.slice(0, newline))
+          if (!isRecord(parsed)) {
+            reject(new Error('bridge response must be a record'))
+            return
+          }
+          resolve(parsed)
         } catch (error) {
           reject(error)
         }
@@ -120,12 +133,18 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
     })
 
     assert.equal(response.ok, true)
-    const result = response.result as { events?: { id: string; kind: string; body: string }[] } | undefined
-    const event = result?.events?.find((candidate) => candidate.id === eventId)
+    const result = response.result
+    assert.ok(isRecord(result))
+    assert.ok(isRecordArray(result.events))
+    const event = result.events.find((candidate) => {return isRecord(candidate) && candidate.id === eventId})
+    assert.ok(isRecord(event))
     assert.equal(event?.id, eventId)
     assert.equal(event?.kind, 'progress')
     assert.equal(event?.body, body)
-    const abortEvent = result?.events?.find((candidate) => candidate.id === abortEventId)
+    const abortEvent = result.events.find(
+      (candidate) => {return isRecord(candidate) && candidate.id === abortEventId},
+    )
+    assert.ok(isRecord(abortEvent))
     assert.equal(abortEvent?.id, abortEventId)
     assert.equal(abortEvent?.kind, 'task-abort')
     assert.equal(abortEvent?.body, abortBody)

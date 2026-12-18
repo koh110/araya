@@ -13,12 +13,19 @@ function requestFrame(socketPath: string, frame: string) {
   return new Promise<unknown>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
-    socket.setTimeout(5_000, () => socket.destroy(new Error('bridge response timed out')))
-    socket.on('connect', () => socket.write(frame))
-    socket.on('data', (chunk: Buffer) => chunks.push(chunk))
+    socket.setTimeout(5_000, () => {
+      return socket.destroy(new Error('bridge response timed out'))
+    })
+    socket.on('connect', () => {
+      return socket.write(frame)
+    })
+    socket.on('data', (chunk: Buffer) => {
+      return chunks.push(chunk)
+    })
     socket.once('end', () => {
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        resolve(parsed)
       } catch (error) {
         reject(error)
       }
@@ -32,7 +39,11 @@ test('frontend bridge notifications.history returns the durable cursor page', as
   const socketPath = frontendBridgeSocketPath(dataDir)
   const bridge = createFrontendBridge({
     dataDir,
-    session: { describe: () => ({ conversationId: 741 }) },
+    session: {
+      describe: () => {
+        return { conversationId: 741 }
+      },
+    },
     notificationHistory: async (cursor, limit) => {
       assert.equal(cursor, 2)
       assert.equal(limit, 10)

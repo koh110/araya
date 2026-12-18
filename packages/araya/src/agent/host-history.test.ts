@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { Harness, createRegistry, type ConversationId } from '@earendil-works/pi-durable'
+import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
@@ -29,7 +29,6 @@ async function makeAgentFixture() {
 async function appendBoundaryTranscript(
   fixture: Awaited<ReturnType<typeof makeAgentFixture>>,
   models: Awaited<ReturnType<typeof createFauxModels>>,
-  conversationId: number,
 ) {
   const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
   const harness = await Harness.open(
@@ -39,10 +38,7 @@ async function appendBoundaryTranscript(
   )
 
   try {
-    const conversation = await harness.conversation(
-      conversationId as ConversationId,
-      BACKGROUND_CONTEXT,
-    )
+    const conversation = await harness.root(BACKGROUND_CONTEXT)
     assert.ok(conversation)
     const before = await conversation.entries(
       { order: 'ascending' },
@@ -212,7 +208,6 @@ async function appendBoundaryTranscript(
 async function appendLargeTranscript(
   fixture: Awaited<ReturnType<typeof makeAgentFixture>>,
   models: Awaited<ReturnType<typeof createFauxModels>>,
-  conversationId: number,
   text: string,
 ) {
   const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
@@ -223,10 +218,7 @@ async function appendLargeTranscript(
   )
 
   try {
-    const conversation = await harness.conversation(
-      conversationId as ConversationId,
-      BACKGROUND_CONTEXT,
-    )
+    const conversation = await harness.root(BACKGROUND_CONTEXT)
     assert.ok(conversation)
     let entryId = 0
     await conversation.commit(async (tx) => {
@@ -245,7 +237,6 @@ async function appendLargeTranscript(
 async function appendManyToolCallsTranscript(
   fixture: Awaited<ReturnType<typeof makeAgentFixture>>,
   models: Awaited<ReturnType<typeof createFauxModels>>,
-  conversationId: number,
   toolCount: number,
 ) {
   const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
@@ -256,17 +247,16 @@ async function appendManyToolCallsTranscript(
   )
 
   try {
-    const conversation = await harness.conversation(
-      conversationId as ConversationId,
-      BACKGROUND_CONTEXT,
-    )
+    const conversation = await harness.root(BACKGROUND_CONTEXT)
     assert.ok(conversation)
-    const toolCalls = Array.from({ length: toolCount }, (_, index) => ({
-      type: 'toolCall' as const,
-      id: `large-tool-${index}`,
-      name: 'bash',
-      arguments: { command: `echo ${index}` },
-    }))
+    const toolCalls = Array.from({ length: toolCount }, (_, index) => {
+      return {
+        type: 'toolCall' as const,
+        id: `large-tool-${index}`,
+        name: 'bash',
+        arguments: { command: `echo ${index}` },
+      }
+    })
     await conversation.commit(async (tx) => {
       await tx.appendEntry(conversation.id, {
         kind: 'pi.assistant',
@@ -351,15 +341,12 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
       deliverReport: async () => {},
       context: BACKGROUND_CONTEXT,
     })
-    const conversationId = initialHost.describe().conversationId
-    assert.ok(typeof conversationId === 'number')
     await initialHost.close()
 
     const models = await createFauxModels(fixture)
     const { staleToolCallEntryId, toolCallEntryId } = await appendBoundaryTranscript(
       fixture,
       models,
-      conversationId,
     )
     const host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
@@ -374,9 +361,16 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
     try {
       const history = await host.history?.({ cursor: null, limit: 10, includeTools: true })
       const latestHistory = await host.history?.({ cursor: 'latest', limit: 10 })
-      const toolItems = history?.items.filter((item) => item.toolCalls?.length) ?? []
-      const staleToolItem = toolItems.find((item) => item.entryId === staleToolCallEntryId)
-      const toolItem = toolItems.find((item) => item.entryId === toolCallEntryId)
+      const toolItems =
+        history?.items.filter((item) => {
+          return item.toolCalls?.length
+        }) ?? []
+      const staleToolItem = toolItems.find((item) => {
+        return item.entryId === staleToolCallEntryId
+      })
+      const toolItem = toolItems.find((item) => {
+        return item.entryId === toolCallEntryId
+      })
       const staleTool = staleToolItem?.toolCalls?.[0]
       const tool = toolItem?.toolCalls?.[0]
 
@@ -387,7 +381,9 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
       assert.equal(tool?.output, 'boundary-result')
       assert.equal(tool?.isError, false)
       assert.ok(
-        latestHistory?.items.some((item) => item.text === 'visible answer'),
+        latestHistory?.items.some((item) => {
+          return item.text === 'visible answer'
+        }),
         'empty tool-call messages do not displace recent text-only history',
       )
 
@@ -400,10 +396,7 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
         BACKGROUND_CONTEXT,
       )
       try {
-        const conversation = await harness.conversation(
-          conversationId as ConversationId,
-          BACKGROUND_CONTEXT,
-        )
+        const conversation = await harness.root(BACKGROUND_CONTEXT)
         assert.ok(conversation)
         const entries = await conversation.entries(
           { order: 'ascending' },
@@ -411,7 +404,9 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
           undefined,
           BACKGROUND_CONTEXT,
         )
-        const callIndex = entries.items.findIndex((entry) => entry.id === toolCallEntryId)
+        const callIndex = entries.items.findIndex((entry) => {
+          return entry.id === toolCallEntryId
+        })
 
         assert.equal(callIndex, 399, 'tool call occupies raw entry 400')
         assert.equal(entries.items[900]?.model?.[0]?.role, 'toolResult')
@@ -444,13 +439,11 @@ test('agent host: history paginates large tool-call arrays without losing result
       deliverReport: async () => {},
       context: BACKGROUND_CONTEXT,
     })
-    const conversationId = initialHost.describe().conversationId
-    assert.ok(typeof conversationId === 'number')
     await initialHost.close()
 
     const models = await createFauxModels(fixture)
     const toolCount = 100
-    await appendManyToolCallsTranscript(fixture, models, conversationId, toolCount)
+    await appendManyToolCallsTranscript(fixture, models, toolCount)
     const host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -476,13 +469,19 @@ test('agent host: history paginates large tool-call arrays without losing result
           chunkLargeItems: true,
         })
         assert.ok(Buffer.byteLength(JSON.stringify(page)) < 2 * 1024 * 1024)
-        if (page.items.some((item) => item.role === 'assistant' && item.text === '   ')) {
+        if (
+          page.items.some((item) => {
+            return item.role === 'assistant' && item.text === '   '
+          })
+        ) {
           blankAssistantSeen = true
         }
         calls.push(
-          ...page.items.flatMap((item) =>
-            (item.toolCalls ?? []).map((tool) => ({ id: tool.id, output: tool.output })),
-          ),
+          ...page.items.flatMap((item) => {
+            return (item.toolCalls ?? []).map((tool) => {
+              return { id: tool.id, output: tool.output }
+            })
+          }),
         )
         cursor = page.cursor
         hasMore = page.hasMore
@@ -492,10 +491,18 @@ test('agent host: history paginates large tool-call arrays without losing result
       assert.equal(blankAssistantSeen, true)
       assert.equal(calls.length, toolCount)
       assert.deepEqual(
-        calls.map((tool) => tool.id),
-        Array.from({ length: toolCount }, (_, index) => `araya-7-0-${index}`),
+        calls.map((tool) => {
+          return tool.id
+        }),
+        Array.from({ length: toolCount }, (_, index) => {
+          return `araya-7-0-${index}`
+        }),
       )
-      assert.ok(calls.every((tool) => tool.output === '\u0001'.repeat(4_000)))
+      assert.ok(
+        calls.every((tool) => {
+          return tool.output === '\u0001'.repeat(4_000)
+        }),
+      )
     } finally {
       await host.close()
     }
@@ -522,13 +529,11 @@ test('agent host: history chunks a single item larger than the Bridge response l
       deliverReport: async () => {},
       context: BACKGROUND_CONTEXT,
     })
-    const conversationId = initialHost.describe().conversationId
-    assert.ok(typeof conversationId === 'number')
     await initialHost.close()
 
     const models = await createFauxModels(fixture)
     const text = '\u0001'.repeat(400 * 1024)
-    const entryId = await appendLargeTranscript(fixture, models, conversationId, text)
+    const entryId = await appendLargeTranscript(fixture, models, text)
     const host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -566,7 +571,9 @@ test('agent host: history chunks a single item larger than the Bridge response l
       assert.equal(hasMore, false)
       assert.equal(fragments.join(''), text)
       assert.deepEqual(completionFlags, [
-        ...Array.from({ length: completionFlags.length - 1 }, () => false),
+        ...Array.from({ length: completionFlags.length - 1 }, () => {
+          return false
+        }),
         true,
       ])
     } finally {

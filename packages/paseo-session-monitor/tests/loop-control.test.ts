@@ -8,41 +8,75 @@ import { join } from "node:path";
 import { test } from "vite-plus/test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMonitorHandlers } from "../server/monitor.ts";
+import { decisionInboxRpc } from "../shared/monitor.ts";
 import { createFixtureDb, insertAssistantEntry, insertConversation } from "./fixture.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-test("session monitor registers its read and Goal lifecycle RPCs", () => {
-  const names: string[] = [];
-  const server = {
-    handle: (rpc: { name: string }) => {
-      names.push(rpc.name);
+type TestServerHandler = (input: unknown, context?: unknown) => unknown;
+
+function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+  return {
+    addHook: () => {
+      return () => {};
     },
-  } as unknown as PluginServerContext;
+    on: () => {
+      return () => {};
+    },
+    before: () => {
+      return () => {};
+    },
+    registerSettings: () => {
+      throw new Error("Settings are not used by this test harness");
+    },
+    handle(contract: { name: string }, registeredHandler: unknown) {
+      if (typeof registeredHandler !== "function") {
+        throw new TypeError(`Handler for ${contract.name} must be a function`);
+      }
+      handlers.set(contract.name, (input, context) => {
+        const args = context === undefined ? [input] : [input, context];
+        return Reflect.apply(registeredHandler, undefined, args);
+      });
+    },
+    registerProvider: () => {},
+    registerUsageSource: () => {},
+    registerWorktreeManager: () => {
+      return () => {};
+    },
+    registerTunnelProvider: () => {
+      return () => {};
+    },
+    notifications: {
+      send: async () => {
+        throw new Error("Notifications are not used by this test harness");
+      },
+    },
+  } satisfies PluginServerContext;
+}
+
+test("session monitor registers its read and Goal lifecycle RPCs", () => {
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
 
   registerMonitorHandlers(server);
 
-  assert.ok(names.includes("session-monitor.tail-entry-text"));
-  assert.ok(names.includes("session-monitor.main-conversation-history"));
-  assert.ok(names.includes("session-monitor.main-conversation-submit"));
-  assert.ok(names.includes("session-monitor.update-loop-goal"));
-  assert.ok(names.includes("session-monitor.prepare-loop-goal-deletion"));
-  assert.ok(names.includes("session-monitor.retire-loop-goal"));
-  assert.ok(names.includes("session-monitor.purge-loop-goal"));
+  assert.ok(handlers.has("session-monitor.tail-entry-text"));
+  assert.ok(handlers.has("session-monitor.main-conversation-history"));
+  assert.ok(handlers.has("session-monitor.main-conversation-submit"));
+  assert.ok(handlers.has("session-monitor.update-loop-goal"));
+  assert.ok(handlers.has("session-monitor.prepare-loop-goal-deletion"));
+  assert.ok(handlers.has("session-monitor.retire-loop-goal"));
+  assert.ok(handlers.has("session-monitor.purge-loop-goal"));
 });
 
 test("session monitor serves the full entry text from the configured agent DB", async () => {
   const fixture = createFixtureDb();
   const db = new DatabaseSync(fixture.path);
   const previousAgentDb = process.env.ARAYA_AGENT_DB;
-  const handlers = new Map<string, (input: unknown) => unknown>();
-  const server = {
-    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
-      handlers.set(rpc.name, handler);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
   try {
     insertConversation(db, 1);
     const fullText = `${"本文".repeat(150)}終端マーカー`;
@@ -76,12 +110,8 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
     bridgePath: process.env.ARAYA_FRONTEND_BRIDGE_SOCKET,
     loopPath: process.env.ARAYA_LOOP_STATE,
   };
-  const handlers = new Map<string, (input: unknown) => unknown>();
-  const server = {
-    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
-      handlers.set(rpc.name, handler);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
   try {
     delete process.env.ARAYA_DATA_DIR;
     delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET;
@@ -91,7 +121,7 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
     assert.ok(update);
     await assert.rejects(
       () =>
-        Promise.resolve(
+        {return Promise.resolve(
           update({
             key: "goal",
             objective: "objective",
@@ -99,7 +129,7 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
             constraints: [],
             reviewAt: null,
           }),
-        ),
+        )},
       /明示的な Loop state path/u,
     );
     const expectation = {
@@ -116,9 +146,9 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
       assert.ok(handler);
       await assert.rejects(
         () =>
-          Promise.resolve(
+          {return Promise.resolve(
             handler(name.endsWith("prepare-loop-goal-deletion") ? { key: "goal" } : expectation),
-          ),
+          )},
         /Goal の編集・削除を無効/u,
       );
     }
@@ -167,12 +197,8 @@ test("session monitor rejects the legacy text-only acknowledgement from a protoc
       );
     });
   });
-  const handlers = new Map<string, (input: unknown) => unknown>();
-  const server = {
-    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
-      handlers.set(rpc.name, handler);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
 
   try {
     await mkdir(join(directory, "frontend"), { recursive: true });
@@ -191,7 +217,7 @@ test("session monitor rejects the legacy text-only acknowledgement from a protoc
     const constraints = ['comma, quote " and newline\nremain one value'];
     await assert.rejects(
       () =>
-        Promise.resolve(
+        {return Promise.resolve(
           update({
             key: "araya-quality",
             objective: "編集後の objective",
@@ -199,7 +225,7 @@ test("session monitor rejects the legacy text-only acknowledgement from a protoc
             constraints,
             reviewAt: null,
           }),
-        ),
+        )},
       /Loop goal の永続化確認に対応/u,
     );
 
@@ -281,7 +307,7 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
       }
 
       received = request;
-      if (Object.keys(request).some((key) => !legacyRequestKeys.has(key))) {
+      if (Object.keys(request).some((key) => {return !legacyRequestKeys.has(key)})) {
         socket.end(
           `${JSON.stringify({
             version: 1,
@@ -299,12 +325,8 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
       );
     });
   });
-  const handlers = new Map<string, (input: unknown) => unknown>();
-  const server = {
-    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
-      handlers.set(rpc.name, handler);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
 
   try {
     await mkdir(join(directory, "frontend"), { recursive: true });
@@ -320,7 +342,7 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
     const update = handlers.get("session-monitor.update-loop-goal");
     assert.ok(update);
     await assert.rejects(() =>
-      Promise.resolve(
+      {return Promise.resolve(
         update({
           key: "paused-goal",
           objective: "編集後の objective",
@@ -328,7 +350,7 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
           constraints: [],
           reviewAt: null,
         }),
-      ),
+      )},
     );
 
     assert.equal(dispatched, false);
@@ -415,12 +437,8 @@ test("session monitor reads the unified decision inbox through the Araya Bridge"
       );
     });
   });
-  const handlers = new Map<string, (input: unknown) => unknown>();
-  const server = {
-    handle: (rpc: { name: string }, handler: (input: unknown) => unknown) => {
-      handlers.set(rpc.name, handler);
-    },
-  } as unknown as PluginServerContext;
+  const handlers = new Map<string, TestServerHandler>();
+  const server = createTestServerContext(handlers);
 
   try {
     await mkdir(join(directory, "frontend"), { recursive: true });
@@ -434,9 +452,7 @@ test("session monitor reads the unified decision inbox through the Araya Bridge"
     registerMonitorHandlers(server);
     const handler = handlers.get("session-monitor.decision-inbox");
     assert.ok(handler);
-    const response = (await handler({ cursor: null, limit: 10 })) as {
-      snapshot: { complete: boolean; totalUnresolved: number };
-    };
+    const response = decisionInboxRpc.output.parse(await handler({ cursor: null, limit: 10 }));
     assert.equal(response.snapshot.complete, false);
     assert.equal(response.snapshot.totalUnresolved, 0);
     assert.ok(isRecord(received));
@@ -452,7 +468,7 @@ test("session monitor reads the unified decision inbox through the Araya Bridge"
       else process.env[key] = value;
     }
     await new Promise<void>((resolve, reject) => {
-      bridge.close((error) => (error === undefined ? resolve() : reject(error)));
+      bridge.close((error) => {return (error === undefined ? resolve() : reject(error))});
     });
     await rm(directory, { recursive: true, force: true });
   }

@@ -98,10 +98,7 @@ function notConfiguredMessage(envFilePath: string) {
   return `Discord の設定がありません。araya discord init で ${envFilePath}（mode 0600）を作成し、Bot token と Discord ID を設定してください。1Password の op:// 参照は任意です（README参照）`
 }
 
-async function loadConfiguredOrThrow(
-  config: CliCommandConfig,
-  deps: DiscordCommandDependencies,
-) {
+async function loadConfiguredOrThrow(config: CliCommandConfig, deps: DiscordCommandDependencies) {
   const source = await loadDiscordConfig(config.dataDir, deps.env)
 
   if (!source.enabled) {
@@ -643,7 +640,11 @@ async function installDiscord(
           OP_SERVICE_ACCOUNT_CREDENTIAL_NAME,
         )
       } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'systemd_creds_unavailable') {
+        if (
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'systemd_creds_unavailable'
+        ) {
           throw commandError(
             'systemd_creds_unavailable',
             '信頼できる system directory に systemd-creds がありません',
@@ -859,12 +860,8 @@ async function removeLegacyRunnerUnits(
 
   const units = listed.stdout
     .split('\n')
-    .map((line) => {
-      return line.trim().split(/\s+/)[0] ?? ''
-    })
-    .filter((unit) => {
-      return LEGACY_RUNNER_UNIT_NAME_PATTERN.test(unit)
-    })
+    .map((line) => {return line.trim().split(/\s+/)[0] ?? ''})
+    .filter((unit) => {return LEGACY_RUNNER_UNIT_NAME_PATTERN.test(unit)})
 
   const removed: string[] = []
 
@@ -980,18 +977,16 @@ export async function runDiscordCommand(
   config: CliCommandConfig,
   deps: DiscordCommandDependencies,
 ) {
-  const parsed = parseCommandArgs(() => {
-    return parseArgs({
+  const parsed = parseCommandArgs(() =>
+    {return parseArgs({
       args,
       options: { 'auth-mode': { type: 'string' } },
       allowPositionals: true,
       strict: true,
-    })
-  })
+    })},
+  )
   const { positionals } = parsed
-  const subcommand = DISCORD_SUBCOMMANDS.find((candidate) => {
-    return candidate === positionals[0]
-  })
+  const subcommand = DISCORD_SUBCOMMANDS.find((candidate) => {return candidate === positionals[0]})
 
   if (subcommand === undefined || positionals.length !== 1) {
     throw commandError(

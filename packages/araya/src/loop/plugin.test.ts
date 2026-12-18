@@ -16,7 +16,7 @@ import {
 } from './model.ts'
 import { githubDiscoveryPlugin } from './plugins/github.ts'
 import { isObservationRepo, type LoopRepoObservation } from './observe.ts'
-import type { PluginContext, PluginObservation } from './plugin.ts'
+import type { PluginContext } from './plugin.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
 
 function ghResult(payload: unknown): BoundedProcessResult {
@@ -53,7 +53,9 @@ function testGoal(scope: string[]): LoopGoal {
 function ctxFixture(extra: Partial<PluginContext> = {}): PluginContext {
   return {
     cwd: process.cwd(),
-    nowMs: () => Date.UTC(2026, 11, 1, 9, 0, 0),
+    nowMs: () => {
+      return Date.UTC(2026, 11, 1, 9, 0, 0)
+    },
     ...extra,
   }
 }
@@ -187,7 +189,9 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   const plugin = githubDiscoveryPlugin()
   let currentMs = Date.UTC(2026, 11, 1, 9, 0, 0)
   const pluginCtx = ctxFixture({
-    nowMs: () => currentMs,
+    nowMs: () => {
+      return currentMs
+    },
     runCommand: async (_command, args) => {
       return args[0] === 'issue'
         ? ghResult([{ number: 12, title: 'hoge', updatedAt: '2026-12-01T08:00:00Z' }])
@@ -197,13 +201,16 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   const observations = await plugin.collect(['koh110/araya'], pluginCtx)
 
   assert.equal(observations.length, 1)
-  const first = observations[0] as PluginObservation<LoopRepoObservation>
+  const first = observations[0]
+  assert.ok(first !== undefined)
   assert.equal(first.target, 'koh110/araya')
   assert.equal(typeof first.fingerprint, 'string')
-  assert.equal((first.fingerprint as string).length, 16)
+  assert.equal(first.fingerprint?.length, 16)
   assert.deepEqual(first.gaps, [])
-  assert.equal(first.data?.repo, 'koh110/araya')
-  assert.equal(first.data?.draftPrs, 1)
+  const data = first.data
+  assert.ok(isRepoObservationSummary(data))
+  assert.equal(data.repo, 'koh110/araya')
+  assert.equal(data.draftPrs, 1)
 
   currentMs += 60_000
   const view = plugin.assemble('loop:2026-12-01T09:00:00.000Z', observations, pluginCtx)
@@ -232,3 +239,17 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   assert.deepEqual(snapshotRepo.prNumbers, ['7'])
   assert.equal(snapshotRepo.fingerprint, first.fingerprint)
 })
+
+function isRepoObservationSummary(
+  value: unknown,
+): value is Pick<LoopRepoObservation, 'repo' | 'draftPrs'> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    'repo' in value &&
+    typeof value.repo === 'string' &&
+    'draftPrs' in value &&
+    (typeof value.draftPrs === 'number' || value.draftPrs === null)
+  )
+}

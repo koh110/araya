@@ -9,7 +9,6 @@ import { pathToFileURL } from 'node:url'
 import {
   buildDiscordUnitFile,
   createSystemdOps,
-
   discordOpServiceAccountTokenFilePath,
   encryptSystemdCredential,
   isUnitFileValueSafe,
@@ -375,7 +374,9 @@ test('systemd-units: 本物の SystemdOps は PATH から探した systemctl を
     assert.equal(shown.exitCode, 0)
     const recorded = await fake.calls()
     assert.deepEqual(
-      recorded.map((entry) => entry.slice(1)),
+      recorded.map((entry) => {
+        return entry.slice(1)
+      }),
       [['--user', 'show', 'unit']],
     )
     assert.equal(recorded[0]?.[0], path.join(fake.binDir, 'systemctl'))

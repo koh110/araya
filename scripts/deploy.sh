@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO_ROOT=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
+REPO_ROOT=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 if [ -n "${ARAYA_INSTALL_PREFIX:-}" ]; then
   PREFIX=$ARAYA_INSTALL_PREFIX
 else
@@ -62,7 +62,7 @@ if [ -f "$DISCORD_ENV_FILE" ] && grep -Eq '^[[:space:]]*[A-Z][A-Z0-9_]*[[:space:
   if [ -n "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
     OP_VIA_OP_RUN=1
   elif [ -n "$OP_CREDENTIAL_FILE" ] && [ -f "$OP_CREDENTIAL_FILE" ]; then
-    printf '%s\n' '既存の暗号化 credential（$HOME/.araya/op-service-account-token.cred）があるため、OP_SERVICE_ACCOUNT_TOKEN なしで 1password mode の install を実行します'
+    printf '%s\n' "既存の暗号化 credential（\$HOME/.araya/op-service-account-token.cred）があるため、OP_SERVICE_ACCOUNT_TOKEN なしで 1password mode の install を実行します"
   else
     printf '%s\n' "error: $DISCORD_ENV_FILE に 1Password の参照（op://）があります。OP_SERVICE_ACCOUNT_TOKEN を設定するか、既存の暗号化 credential（\$HOME/.araya/op-service-account-token.cred）を用意してから実行してください。araya は入れ替えていません" >&2
     exit 1

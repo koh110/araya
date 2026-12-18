@@ -9,15 +9,33 @@ import { test } from 'vite-plus/test'
 
 import { classifyBridgeClient, createFrontendBridge, frontendBridgeSocketPath } from './bridge.ts'
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseRecord(serialized: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(serialized)
+  assert.ok(isRecord(parsed))
+  return parsed
+}
+
 function nextFrame(
   socket: ReturnType<typeof createConnection>,
   lines: ReturnType<typeof createInterface>,
 ) {
   return new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error('watch frame timed out')), 5_000)
-    const onLine = (line: string) => finish(undefined, line)
-    const onError = (error: Error) => finish(error)
-    const onClose = () => finish(new Error('watch socket closed'))
+    const timer = setTimeout(() => {
+      return finish(new Error('watch frame timed out'))
+    }, 5_000)
+    const onLine = (line: string) => {
+      return finish(undefined, line)
+    }
+    const onError = (error: Error) => {
+      return finish(error)
+    }
+    const onClose = () => {
+      return finish(new Error('watch socket closed'))
+    }
 
     function finish(error?: Error, line?: string) {
       clearTimeout(timer)
@@ -40,7 +58,9 @@ test('frontend bridge: conversation watch streams change frames until the client
   let notify: (() => void) | undefined
   let unsubscribeCount = 0
   const watchedSession = {
-    describe: () => ({ conversationId: 741 }),
+    describe: () => {
+      return { conversationId: 741 }
+    },
     subscribeHistory: async (listener: () => void) => {
       notify = listener
       return () => {
@@ -85,7 +105,9 @@ test('frontend bridge: conversation watch streams change frames until the client
     await once(socket, 'close')
     const cleanupDeadline = Date.now() + 1_000
     while (unsubscribeCount === 0 && Date.now() < cleanupDeadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => {
+        return setTimeout(resolve, 10)
+      })
     }
     assert.equal(unsubscribeCount, 1)
   } finally {
@@ -103,7 +125,9 @@ test('frontend bridge: conversation watch terminates when the attached conversat
   let notify: (() => void) | undefined
   let unsubscribeCount = 0
   const watchedSession = {
-    describe: () => ({ conversationId }),
+    describe: () => {
+      return { conversationId }
+    },
     subscribeHistory: async (listener: () => void) => {
       notify = listener
       return () => {
@@ -158,8 +182,12 @@ test('frontend bridge: long-lived history watches leave capacity for ordinary RP
   )
   const socketPath = frontendBridgeSocketPath(dataDir)
   const watchedSession = {
-    describe: () => ({ conversationId: 741 }),
-    subscribeHistory: async () => () => {},
+    describe: () => {
+      return { conversationId: 741 }
+    },
+    subscribeHistory: async () => {
+      return () => {}
+    },
   }
   const bridge = createFrontendBridge({ dataDir, session: watchedSession })
   const watchClients: {
@@ -181,17 +209,23 @@ test('frontend bridge: long-lived history watches leave capacity for ordinary RP
         socket.write(
           `${JSON.stringify({ version: 1, id: `watch-capacity-${index}`, op: 'conversation.watch' })}\n`,
         )
-        return { socket, lines, response: JSON.parse(await responseFrame) as { ok: boolean } }
+        const response = parseRecord(await responseFrame)
+        assert.equal(typeof response.ok, 'boolean')
+        return { socket, lines, response: { ok: response.ok === true } }
       }),
     )
     watchClients.push(...results)
-    const accepted = results.filter(({ response }) => response.ok)
-    const rejected = results.filter(({ response }) => !response.ok)
+    const accepted = results.filter(({ response }) => {
+      return response.ok
+    })
+    const rejected = results.filter(({ response }) => {
+      return !response.ok
+    })
     assert.equal(accepted.length, 8, 'persistent history watches have a bounded connection budget')
     await Promise.all(
-      rejected.map(({ socket }) =>
-        socket.destroyed ? Promise.resolve() : once(socket, 'close').then(() => {}),
-      ),
+      rejected.map(({ socket }) => {
+        return socket.destroyed ? Promise.resolve() : once(socket, 'close').then(() => {})
+      }),
     )
 
     statusSocket = createConnection(socketPath)
@@ -201,7 +235,7 @@ test('frontend bridge: long-lived history watches leave capacity for ordinary RP
     statusSocket.write(
       `${JSON.stringify({ version: 1, id: 'status-while-watching', op: 'bridge.status' })}\n`,
     )
-    const status = JSON.parse(await statusFrame) as { ok: boolean; id: string }
+    const status = parseRecord(await statusFrame)
     assert.equal(status.ok, true)
     assert.equal(status.id, 'status-while-watching')
   } finally {
@@ -217,8 +251,12 @@ test('frontend bridge: long-lived history watches leave capacity for ordinary RP
 })
 
 test('frontend bridge: capacity-rejected clients do not consume another client pool', () => {
-  const ordinary = Array.from({ length: 31 }, () => ({}))
-  const watches = Array.from({ length: 8 }, () => ({}))
+  const ordinary = Array.from({ length: 31 }, () => {
+    return {}
+  })
+  const watches = Array.from({ length: 8 }, () => {
+    return {}
+  })
   const rejectedWatch = {}
   const nextOrdinary = {}
   const clients = new Set([...ordinary, ...watches, rejectedWatch])
@@ -249,8 +287,12 @@ test('frontend bridge: capacity-rejected clients do not consume another client p
   assert.equal(unclassifiedClients.has(rejectedWatch), true)
   assert.equal(unclassifiedClients.has(nextOrdinary), false)
 
-  const ordinaryRpcClients = Array.from({ length: 32 }, () => ({}))
-  const limitedWatches = Array.from({ length: 7 }, () => ({}))
+  const ordinaryRpcClients = Array.from({ length: 32 }, () => {
+    return {}
+  })
+  const limitedWatches = Array.from({ length: 7 }, () => {
+    return {}
+  })
   const rejectedRpc = {}
   const nextWatch = {}
   const rpcClients = new Set([...ordinaryRpcClients, ...limitedWatches, rejectedRpc])
@@ -296,14 +338,18 @@ test('frontend bridge: unclassified watches do not consume ordinary RPC capacity
   const bridge = createFrontendBridge({
     dataDir,
     session: {
-      describe: () => ({ conversationId: 741 }),
+      describe: () => {
+        return { conversationId: 741 }
+      },
       history: async () => {
         historyCalls += 1
         if (historyCalls === 31) resolveOrdinaryClientsReady()
         if (historyCalls <= 31) return heldHistory
         return { items: [], cursor: '0:-1', hasMore: false }
       },
-      subscribeHistory: async () => () => {},
+      subscribeHistory: async () => {
+        return () => {}
+      },
     },
   })
   const pendingWatches: {
@@ -340,10 +386,7 @@ test('frontend bridge: unclassified watches do not consume ordinary RPC capacity
     finalOrdinarySocket.write(
       `${JSON.stringify({ version: 1, id: 'last-in-limit-rpc', op: 'conversation.history', cursor: null, limit: 1 })}\n`,
     )
-    const ordinaryResponse = JSON.parse(await ordinaryFrame) as {
-      ok: boolean
-      id: string
-    }
+    const ordinaryResponse = parseRecord(await ordinaryFrame)
     assert.equal(ordinaryResponse.ok, true)
     assert.equal(ordinaryResponse.id, 'last-in-limit-rpc')
 
@@ -356,7 +399,9 @@ test('frontend bridge: unclassified watches do not consume ordinary RPC capacity
     })
     const watchResponses = await Promise.all(watchFrames)
     assert.ok(
-      watchResponses.every((response) => (JSON.parse(response) as { ok: boolean }).ok),
+      watchResponses.every((response) => {
+        return parseRecord(response).ok === true
+      }),
       'all pending watch connections remain eligible for the bounded watch pool',
     )
   } finally {

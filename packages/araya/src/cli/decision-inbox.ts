@@ -40,7 +40,11 @@ function renderSnapshot(snapshot: DecisionInboxSnapshot): string {
     if (item.goalKeys.length > 0) lines.push(`goal: ${item.goalKeys.join(', ')}`)
     if (item.choices.length > 0) {
       lines.push(
-        `選択肢: ${item.choices.map((choice) => `${choice.label} (${choice.id})`).join(' / ')}`,
+        `選択肢: ${item.choices
+          .map((choice) => {
+            return `${choice.label} (${choice.id})`
+          })
+          .join(' / ')}`,
       )
     }
   }

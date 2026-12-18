@@ -27,6 +27,8 @@ jobs:
         run: npm run lint -- --deny-warnings
       - name: Static analysis (Knip)
         run: npm run static-analysis:knip
+      - name: Static analysis (suppression audit)
+        run: npm run static-analysis:suppressions
       - run: npm run typecheck
       - run: npm run typecheck --prefix packages/paseo-session-monitor
       - run: npm test --prefix packages/paseo-session-monitor

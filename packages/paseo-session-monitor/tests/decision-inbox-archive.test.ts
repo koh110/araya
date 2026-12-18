@@ -62,7 +62,7 @@ test("session monitor sends decision inbox archive through the Araya Bridge", as
 
 test("only expired decision cards expose the confirmed archive action", async () => {
   const source = await readFile(new URL("../client/araya-home.tsx", import.meta.url), "utf8");
-  const cardsStart = source.indexOf("{items.map((item) => (");
+  const cardsStart = source.indexOf("items.map((item) =>");
   const cardsEnd = source.indexOf("{hasNextPage ? (", cardsStart);
   assert.notEqual(cardsStart, -1);
   assert.notEqual(cardsEnd, -1);

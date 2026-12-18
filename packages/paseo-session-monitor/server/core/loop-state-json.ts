@@ -49,8 +49,8 @@ async function requestBridge(
       reject(new Error(message));
     };
 
-    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => fail("Araya Bridge の応答がタイムアウトしました"));
-    socket.once("connect", () => socket.write(frame));
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {return fail("Araya Bridge の応答がタイムアウトしました")});
+    socket.once("connect", () => {return socket.write(frame)});
     socket.on("data", (chunk: Buffer) => {
       responseBytes += chunk.byteLength;
       if (responseBytes > MAX_BRIDGE_FRAME_BYTES) {
@@ -59,12 +59,12 @@ async function requestBridge(
       }
       chunks.push(chunk);
     });
-    socket.once("error", (error) => fail(`Araya Bridge に接続できませんでした: ${error.message}`));
+    socket.once("error", (error) => {return fail(`Araya Bridge に接続できませんでした: ${error.message}`)});
     socket.once("end", () => {
       if (settled) return;
       let response: unknown;
       try {
-        response = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+        response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         fail("Araya Bridge の応答を読み取れませんでした");
         return;
