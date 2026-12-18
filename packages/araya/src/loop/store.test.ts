@@ -127,16 +127,20 @@ function staleProposalContextFixture(): LoopProposalContext {
 
   return {
     ...context,
-    questions: context.questions.map((question) => ({
-      ...question,
-      items: question.items.map((item) => ({
-        ...item,
-        baselineKey: null,
+    questions: context.questions.map((question) => {
+      return {
+        ...question,
+        items: question.items.map((item) => {
+          return {
+            ...item,
+            baselineKey: null,
+            status: 'stale' as const,
+          }
+        }),
         status: 'stale' as const,
-      })),
-      status: 'stale' as const,
-      statusReason: '対象の現在状態を確認できません',
-    })),
+        statusReason: '対象の現在状態を確認できません',
+      }
+    }),
   }
 }
 
@@ -208,10 +212,15 @@ function proposalFixture(key: string, overrides: Partial<LoopProposal> = {}): Lo
   }
 }
 
-
 // 形が壊れていることを test したい state は型を通さず渡す（writeLoopState / readLoopState の検査を通す）
 function brokenState(patch: Record<string, unknown>): LoopState {
-  return { ...defaultState(), ...patch } as unknown as LoopState
+  return Object.assign(defaultState(), patch)
+}
+
+function invalidSettingsPatch(values: Record<string, unknown>): Partial<LoopSettings> {
+  const patch: Partial<LoopSettings> = {}
+  Object.assign(patch, values)
+  return patch
 }
 
 test('loop store: 初期 state は現行形式で enabled=false・mode=dry_run・新しい settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
@@ -384,7 +393,7 @@ test('loop store: settings の検証（mode=active は inject gate として受�
     ]
 
     for (const patch of invalidPatches) {
-      const settingsPatch = patch as unknown as Partial<LoopSettings>
+      const settingsPatch = invalidSettingsPatch(patch)
 
       assert.throws(() => {
         return mergeSettings(current, settingsPatch)
@@ -551,11 +560,15 @@ test('loop store evidence: 同じ occurrence の run と observation を同じ�
 
     const persisted = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      persisted.runs.map((entry) => entry.occurrenceKey),
+      persisted.runs.map((entry) => {
+        return entry.occurrenceKey
+      }),
       [run.occurrenceKey],
     )
     assert.deepEqual(
-      persisted.loop.observations.map((entry) => entry.occurrenceKey),
+      persisted.loop.observations.map((entry) => {
+        return entry.occurrenceKey
+      }),
       [snapshot.occurrenceKey],
     )
 
@@ -606,12 +619,12 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
     // version 2 でも field が欠けていれば loop_state_invalid（黙って既定値で作り直さない）
     await writeLoopState(fixture.dataDir, defaultState())
 
-    const currentStateWithoutContext = JSON.parse(
+    const currentStateWithoutContext: { proposals: Array<Record<string, unknown>> } = JSON.parse(
       JSON.stringify({
         ...defaultState(),
         proposals: [proposalFixture('missing-required-context')],
       }),
-    ) as { proposals: Array<Record<string, unknown>> }
+    )
     delete currentStateWithoutContext.proposals[0]?.context
     await fs.writeFile(
       loopStateFilePath(fixture.dataDir),
@@ -633,7 +646,9 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
     }, /loop_state_invalid/)
 
     // 旧 notifyNoop だけの settings（notifyDecisions が無い）は v2 の形ではない
-    const legacySettings = { ...defaultSettings(), notifyNoop: true } as Partial<LoopSettings>
+    const legacySettings: Partial<LoopSettings> = JSON.parse(
+      JSON.stringify({ ...defaultSettings(), notifyNoop: true }),
+    )
     delete legacySettings.notifyDecisions
     await assert.rejects(() => {
       return writeLoopState(fixture.dataDir, brokenState({ settings: legacySettings }))
@@ -751,7 +766,11 @@ test('loop store: goal key / objective / scope / constraint の検証', async ()
     })
     assert.equal(created.goal.key, 'araya-quality')
     // scope / constraint の文字列はtrim・重複除去せず保持する
-    assert.deepEqual(created.goal.scope, [' github:koh110/araya ', 'github:koh110/araya', 'local:notes'])
+    assert.deepEqual(created.goal.scope, [
+      ' github:koh110/araya ',
+      'github:koh110/araya',
+      'local:notes',
+    ])
     assert.deepEqual(created.goal.constraints, [
       'merge は人間の承認後だけ',
       'merge は人間の承認後だけ',
@@ -768,11 +787,19 @@ test('loop store: goal key / objective / scope / constraint の検証', async ()
       {
         key: 'ok-key',
         objective: 'o',
-        scope: Array.from({ length: 13 }, (unused, index) => `github:a${index}/b`),
+        scope: Array.from({ length: 13 }, (unused, index) => {
+          return `github:a${index}/b`
+        }),
       },
       { key: 'ok-key', objective: 'o', scope: ['x'.repeat(201)] },
       { key: 'ok-key', objective: 'o', scope: ['\n'] },
-      { key: 'ok-key', objective: 'o', constraints: Array.from({ length: 13 }, () => 'c') },
+      {
+        key: 'ok-key',
+        objective: 'o',
+        constraints: Array.from({ length: 13 }, () => {
+          return 'c'
+        }),
+      },
       { key: 'ok-key', objective: 'o', constraints: ['c'.repeat(301)] },
       { key: 'ok-key', objective: 'o', constraints: ['\n'] },
     ]
@@ -867,7 +894,9 @@ test('loop store: setGoal は settings.goalReviewDays で reviewAt を入れ、�
     // 不正な reviewAt の更新では既存 goal の期限がそのまま残る
     const state = await readLoopState(fixture.dataDir)
     assert.equal(
-      state.goals.find((goal) => goal.key === 'review-default')?.reviewAt,
+      state.goals.find((goal) => {
+        return goal.key === 'review-default'
+      })?.reviewAt,
       added.goal.reviewAt,
     )
     assert.equal(
@@ -1113,15 +1142,17 @@ test('loop store: 質問が無効になった同じ key の proposal は、期�
   try {
     const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
     const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
-    const input = (hour: number, context: LoopProposalContext) => ({
-      key,
-      decision: 'investigate' as const,
-      goalKeys: ['araya-quality'],
-      reason: `${hour} 時の理由`,
-      occurrenceKey: `loop:${hour}`,
-      nowMs: baseMs + hour * HOUR_MS,
-      context,
-    })
+    const input = (hour: number, context: LoopProposalContext) => {
+      return {
+        key,
+        decision: 'investigate' as const,
+        goalKeys: ['araya-quality'],
+        reason: `${hour} 時の理由`,
+        occurrenceKey: `loop:${hour}`,
+        nowMs: baseMs + hour * HOUR_MS,
+        context,
+      }
+    }
 
     // 有効な質問がある間の更新と、質問が無効になった後の再提案を、同じ key で繰り返す
     const results = [
@@ -1132,7 +1163,9 @@ test('loop store: 質問が無効になった同じ key の proposal は、期�
     ]
 
     assert.deepEqual(
-      results.map((result) => result.created),
+      results.map((result) => {
+        return result.created
+      }),
       [true, false, false, false],
     )
 
@@ -1184,7 +1217,9 @@ test('loop store: 期限が切れた stale proposal は更新せず保持し、�
 
     const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      state.proposals.map((proposal) => [proposal.reason, proposal.updatedAt]),
+      state.proposals.map((proposal) => {
+        return [proposal.reason, proposal.updatedAt]
+      }),
       [
         ['期限内の提案', '2026-11-19T00:00:00.000Z'],
         ['期限後の提案', '2026-11-22T01:00:00.000Z'],
@@ -1227,11 +1262,9 @@ test('loop store: 有効な質問を持つ再提案は、stale の proposal を�
 
     const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      state.proposals.map((proposal) => [
-        proposal.reason,
-        proposal.createdAt,
-        proposal.context.questions[0]?.status,
-      ]),
+      state.proposals.map((proposal) => {
+        return [proposal.reason, proposal.createdAt, proposal.context.questions[0]?.status]
+      }),
       [
         ['状態を確認できなかった提案', '2026-11-19T00:00:00.000Z', 'stale'],
         ['状態を確認できた提案', '2026-11-19T01:00:00.000Z', 'active'],
@@ -1267,7 +1300,14 @@ test('loop store: key が違う stale proposal は、同じ goal を対象にし
     }
 
     const state = await readLoopState(fixture.dataDir)
-    assert.equal(new Set(state.proposals.map((proposal) => proposal.key)).size, 3)
+    assert.equal(
+      new Set(
+        state.proposals.map((proposal) => {
+          return proposal.key
+        }),
+      ).size,
+      3,
+    )
     assert.equal(state.proposals.length, 3)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -1305,7 +1345,9 @@ test('loop store: resolved になった proposal は、stale の再提案でも 
 
     const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(
-      state.proposals.map((proposal) => [proposal.reason, proposal.status]),
+      state.proposals.map((proposal) => {
+        return [proposal.reason, proposal.status]
+      }),
       [
         ['回答済みの提案', 'resolved'],
         ['回答後の再提案', 'open'],
@@ -1324,15 +1366,17 @@ test('loop store: 積み上がった同じ key の stale proposal がある場�
     try {
       const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
       const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
-      const input = (hour: number) => ({
-        key,
-        decision: 'investigate' as const,
-        goalKeys: ['araya-quality'],
-        reason: `${hour} 時の理由`,
-        occurrenceKey: `loop:${hour}`,
-        nowMs: baseMs + hour * HOUR_MS,
-        context: staleProposalContextFixture(),
-      })
+      const input = (hour: number) => {
+        return {
+          key,
+          decision: 'investigate' as const,
+          goalKeys: ['araya-quality'],
+          reason: `${hour} 時の理由`,
+          occurrenceKey: `loop:${hour}`,
+          nowMs: baseMs + hour * HOUR_MS,
+          context: staleProposalContextFixture(),
+        }
+      }
 
       // 重複が積み上がる旧実装の状態を再現する: 期限内の stale な open 提案が同じ key で 2 件ある
       await upsertProposalWithContext(fixture.dataDir, input(0))
@@ -1356,7 +1400,11 @@ test('loop store: 積み上がった同じ key の stale proposal がある場�
 
       const state = await readLoopState(fixture.dataDir)
       assert.deepEqual(
-        Object.fromEntries(state.proposals.map((proposal) => [proposal.createdAt, proposal.reason])),
+        Object.fromEntries(
+          state.proposals.map((proposal) => {
+            return [proposal.createdAt, proposal.reason]
+          }),
+        ),
         {
           '2026-11-19T00:00:00.000Z': '0 時の理由',
           '2026-11-19T01:00:00.000Z': '2 時の理由',
@@ -1427,10 +1475,7 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
   try {
     const proposals = Array.from({ length: MAX_PROPOSALS_KEPT }, (unused, index) => {
       return proposalFixture(`k${String(index).padStart(3, '0')}`, {
-        status:
-          index < MAX_PROPOSALS_KEPT - 6
-            ? 'resolved'
-            : 'open',
+        status: index < MAX_PROPOSALS_KEPT - 6 ? 'resolved' : 'open',
       })
     })
     await writeLoopState(fixture.dataDir, {
@@ -1474,7 +1519,12 @@ test('loop store: upsertProposal は保持上限で resolved のみ古い順に�
         }),
       expectedOpen,
     )
-    assert.equal(state.proposals.filter((proposal) => proposal.status === 'open').length, 7)
+    assert.equal(
+      state.proposals.filter((proposal) => {
+        return proposal.status === 'open'
+      }).length,
+      7,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1503,7 +1553,9 @@ test('loop store: 期限切れopen proposal は上限を超えても state か�
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, MAX_PROPOSALS_KEPT + 1)
     assert.equal(
-      state.proposals.filter((proposal) => proposal.status === 'open').length,
+      state.proposals.filter((proposal) => {
+        return proposal.status === 'open'
+      }).length,
       MAX_PROPOSALS_KEPT + 1,
     )
     assert.equal(state.proposals.at(-1)?.key, 'new-proposal')
@@ -1560,7 +1612,9 @@ test('loop store: takeProposalReminder は期限切れを state 変更せず、b
     )
     let state = await readLoopState(fixture.dataDir)
     assert.equal(
-      state.proposals.find((proposal) => proposal.key === 'p-expired')?.status,
+      state.proposals.find((proposal) => {
+        return proposal.key === 'p-expired'
+      })?.status,
       'open',
     )
 
@@ -1656,7 +1710,12 @@ test('loop store: resolveProposal は open を resolved にし、open が無い 
     assert.equal(resolved.reason, '優先順位を決めてください')
 
     const state = await readLoopState(fixture.dataDir)
-    assert.equal(state.proposals.find((proposal) => proposal.key === 'p-open')?.status, 'resolved')
+    assert.equal(
+      state.proposals.find((proposal) => {
+        return proposal.key === 'p-open'
+      })?.status,
+      'resolved',
+    )
 
     // 同じ key をもう resolve できない（open だけでは探す）
     await assert.rejects(() => {
@@ -2069,9 +2128,10 @@ test('loop store: conversationRead settings の validation と per-run の read 
     assert.equal(state.settings.conversationRead, false)
 
     await assert.rejects(async () => {
-      return await updateSettings(fixture.dataDir, {
-        conversationRead: 'yes' as unknown as boolean,
-      })
+      return await updateSettings(
+        fixture.dataDir,
+        invalidSettingsPatch({ conversationRead: 'yes' }),
+      )
     }, /loop_settings_invalid: conversationRead/u)
 
     // 判断 run の tool 使用実績は run ごとに記録し、次の run に引き継がない
@@ -2413,10 +2473,10 @@ test('loop store: deploy migration が直前の state を現行形式へ変換�
   const fixture = await makeLoopFixture()
 
   try {
-    const legacyProposal = JSON.parse(JSON.stringify(proposalFixture('expired-before-v10'))) as {
-      status: string
+    const legacyProposal: { status: string } = {
+      ...proposalFixture('expired-before-v10'),
+      status: 'expired',
     }
-    legacyProposal.status = 'expired'
     const legacyState = {
       ...defaultState(),
       version: 9,
@@ -2433,17 +2493,17 @@ test('loop store: deploy migration が直前の state を現行形式へ変換�
     assert.equal(migrated.version, LOOP_STATE_VERSION)
     assert.equal(migrated.proposals[0]?.status, 'open')
 
-    const persisted = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
-      version: number
-    }
+    const persisted: { version: number } = JSON.parse(
+      await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'),
+    )
     assert.equal(persisted.version, LOOP_STATE_VERSION)
     await execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, fixture.dataDir], {
       timeout: 60_000,
     })
     await resetSchedule(fixture.dataDir)
-    const afterWrite = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')) as {
-      version: number
-    }
+    const afterWrite: { version: number } = JSON.parse(
+      await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'),
+    )
     assert.equal(afterWrite.version, LOOP_STATE_VERSION)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -3183,7 +3243,12 @@ test('loop store purgeGoal: retired goal だけを state.goals から除き、go
     // state file は mode 0600・同じ version を保つ（purge で schema も goalKeys の bound も変えない）
     const saved = JSON.parse(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'))
     assert.equal(saved.version, LOOP_STATE_VERSION)
-    assert.deepEqual(saved.goals.map((goal: { key: string }) => goal.key), [EVIDENCE_GOAL_KEY])
+    assert.deepEqual(
+      saved.goals.map((goal: { key: string }) => {
+        return goal.key
+      }),
+      [EVIDENCE_GOAL_KEY],
+    )
     assert.equal((await fs.stat(loopStateFilePath(fixture.dataDir))).mode & 0o777, 0o600)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -3213,13 +3278,12 @@ test('loop store goal deletion: preview pins a persisted identity and stale conf
     })
     await setGoalStatus(fixture.dataDir, 'retired-goal', 'retired')
 
-    await assert.rejects(
-      () => purgeGoal(fixture.dataDir, 'retired-goal', {
+    await assert.rejects(() => {
+      return purgeGoal(fixture.dataDir, 'retired-goal', {
         identity: first.goal.identity ?? '',
         revision: first.revision,
-      }),
-      /loop_goal_changed/u,
-    )
+      })
+    }, /loop_goal_changed/u)
     assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.objective, '同じ key の別 Goal')
 
     const current = await prepareGoalDeletion(fixture.dataDir, 'retired-goal')
@@ -3246,31 +3310,19 @@ test('loop store purgeGoal: active / paused は loop_goal_not_retired、無い k
       ]
     })
 
-    await assert.rejects(
-      () => {
-        return purgeGoal(fixture.dataDir, 'active-goal')
-      },
-      /loop_goal_not_retired: goal active-goal は status active です。purge は retired だけ除きます/u,
-    )
-    await assert.rejects(
-      () => {
-        return purgeGoal(fixture.dataDir, 'paused-goal')
-      },
-      /loop_goal_not_retired: goal paused-goal は status paused です/u,
-    )
-    await assert.rejects(
-      () => {
-        return purgeGoal(fixture.dataDir, 'missing-goal')
-      },
-      /loop_goal_not_found: goal key missing-goal がありません/u,
-    )
+    await assert.rejects(() => {
+      return purgeGoal(fixture.dataDir, 'active-goal')
+    }, /loop_goal_not_retired: goal active-goal は status active です。purge は retired だけ除きます/u)
+    await assert.rejects(() => {
+      return purgeGoal(fixture.dataDir, 'paused-goal')
+    }, /loop_goal_not_retired: goal paused-goal は status paused です/u)
+    await assert.rejects(() => {
+      return purgeGoal(fixture.dataDir, 'missing-goal')
+    }, /loop_goal_not_found: goal key missing-goal がありません/u)
     // 空 key（trim 後 empty）も goal として存在しないので not_found
-    await assert.rejects(
-      () => {
-        return purgeGoal(fixture.dataDir, '   ')
-      },
-      /loop_goal_not_found/u,
-    )
+    await assert.rejects(() => {
+      return purgeGoal(fixture.dataDir, '   ')
+    }, /loop_goal_not_found/u)
 
     const unchanged = await readLoopState(fixture.dataDir)
     assert.equal(unchanged.goals.length, 3)
@@ -3322,16 +3374,13 @@ test('loop store purgeGoal: goal が MAX_GOALS 件で追加できない state �
       })
     })
 
-    await assert.rejects(
-      () => {
-        return setGoal(
-          fixture.dataDir,
-          { key: 'goal-new', objective: 'goal を追加したい', scope: [], constraints: [] },
-          { replace: true },
-        )
-      },
-      /loop_goal_limit/u,
-    )
+    await assert.rejects(() => {
+      return setGoal(
+        fixture.dataDir,
+        { key: 'goal-new', objective: 'goal を追加したい', scope: [], constraints: [] },
+        { replace: true },
+      )
+    }, /loop_goal_limit/u)
 
     await setGoalStatus(fixture.dataDir, 'goal-0', 'retired')
     const purged = await purgeGoal(fixture.dataDir, 'goal-0')
@@ -3363,20 +3412,14 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
 
   try {
     assert.equal(defaultSettings().goalPatrolMinutes, DEFAULT_GOAL_PATROL_MINUTES)
-    assert.equal(
-      goalPatrolIntervalMs(defaultSettings()),
-      DEFAULT_GOAL_PATROL_MINUTES * MINUTE_MS,
-    )
+    assert.equal(goalPatrolIntervalMs(defaultSettings()), DEFAULT_GOAL_PATROL_MINUTES * MINUTE_MS)
     // goalPatrolMinutes=0 では goalPatrolDue が never を返す（間隔 helper 自体は下限に丸まる）
     assert.equal(
       goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 0 }),
       GOAL_PATROL_MIN_INTERVAL_MS,
     )
     // 60 分は GOAL_PATROL_MIN_INTERVAL_MS（30 分）より大きいのでそのまま
-    assert.equal(
-      goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 60 }),
-      HOUR_MS,
-    )
+    assert.equal(goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 60 }), HOUR_MS)
     // 30 分は GOAL_PATROL_MIN_INTERVAL_MS と一致
     assert.equal(
       goalPatrolIntervalMs({ ...defaultSettings(), goalPatrolMinutes: 30 }),
@@ -3388,15 +3431,13 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
       GOAL_PATROL_MIN_INTERVAL_MS,
     )
 
-    const zero = await updateSettings(
-      fixture.dataDir,
-      { goalPatrolMinutes: GOAL_PATROL_MINUTES_MIN },
-    )
+    const zero = await updateSettings(fixture.dataDir, {
+      goalPatrolMinutes: GOAL_PATROL_MINUTES_MIN,
+    })
     assert.equal(zero.goalPatrolMinutes, GOAL_PATROL_MINUTES_MIN)
-    const max = await updateSettings(
-      fixture.dataDir,
-      { goalPatrolMinutes: GOAL_PATROL_MINUTES_MAX },
-    )
+    const max = await updateSettings(fixture.dataDir, {
+      goalPatrolMinutes: GOAL_PATROL_MINUTES_MAX,
+    })
     assert.equal(max.goalPatrolMinutes, GOAL_PATROL_MINUTES_MAX)
     const half = await updateSettings(fixture.dataDir, { goalPatrolMinutes: 30 })
     assert.equal(half.goalPatrolMinutes, 30)
@@ -3408,11 +3449,9 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
       1.2,
       0.5,
     ]) {
+      const settingsPatch = invalidSettingsPatch({ goalPatrolMinutes: invalid })
       await assert.rejects(() => {
-        return updateSettings(
-          fixture.dataDir,
-          { goalPatrolMinutes: invalid } as unknown as Partial<LoopSettings>,
-        )
+        return updateSettings(fixture.dataDir, settingsPatch)
       }, /loop_settings_invalid/)
     }
 
@@ -3522,13 +3561,21 @@ test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
 
     // maxInjectsPerDay=0 は無制限（same UTC 日で count が多くても skip しない）
     await updateSettings(fixture.dataDir, { maxInjectsPerDay: 0 })
-    const unlimited1 = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 4 * HOUR_MS)
+    const unlimited1 = await enqueueGoalPatrolInject(
+      fixture.dataDir,
+      'quality',
+      nowMs + 4 * HOUR_MS,
+    )
     assert.equal(unlimited1.skipped, null)
     await finishLoopInject(fixture.dataDir, unlimited1.request?.key ?? '', {
       ok: true,
       nowMs: nowMs + 4 * HOUR_MS,
     })
-    const unlimited2 = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 5 * HOUR_MS)
+    const unlimited2 = await enqueueGoalPatrolInject(
+      fixture.dataDir,
+      'quality',
+      nowMs + 5 * HOUR_MS,
+    )
     assert.equal(unlimited2.skipped, null)
     assert.notEqual(unlimited2.request, null)
 
@@ -3575,7 +3622,9 @@ test('loop store: patrol request の finish は delivery 成功只在り goal.la
 
     // delivery 成功只在り lastPatrolAt が進む（markGoalPatrolDelivered は goal 不在でも失敗しない）
     await updateLoopState(fixture.dataDir, (state) => {
-      const target = state.injectRequests.find((entry) => entry.key === key)
+      const target = state.injectRequests.find((entry) => {
+        return entry.key === key
+      })
       if (target === undefined) {
         throw new Error('test setup: request missing')
       }
@@ -3583,14 +3632,24 @@ test('loop store: patrol request の finish は delivery 成功只在り goal.la
       target.attempts = 1
       target.lastError = null
     })
-    const ok = await finishLoopInject(fixture.dataDir, key, { ok: true, nowMs: nowMs + 2 * HOUR_MS })
+    const ok = await finishLoopInject(fixture.dataDir, key, {
+      ok: true,
+      nowMs: nowMs + 2 * HOUR_MS,
+    })
     assert.equal(ok.request.status, 'injected')
-    assert.equal((await readLoopState(fixture.dataDir)).goals[0]?.lastPatrolAt, isoUtc(nowMs + 2 * HOUR_MS))
+    assert.equal(
+      (await readLoopState(fixture.dataDir)).goals[0]?.lastPatrolAt,
+      isoUtc(nowMs + 2 * HOUR_MS),
+    )
 
     // goal が消えていても finishLoopInject は失敗しない（no-op）
     await updateLoopState(fixture.dataDir, (state) => {
+      const existingRequest = state.injectRequests[0]
+      if (existingRequest === undefined) {
+        throw new Error('test setup: inject request missing')
+      }
       state.injectRequests.push({
-        ...(state.injectRequests[0] as LoopInjectRequest),
+        ...existingRequest,
         key: goalPatrolKeyOf('gone-goal', 1),
         patrolGoalKey: 'gone-goal',
         status: 'pending',
@@ -3612,9 +3671,14 @@ test('loop store: setGoal の更新は createdAt / lastPatrolAt を保持する�
   const fixture = await makeLoopFixture()
 
   try {
-    const added = await setGoal(fixture.dataDir, { key: 'quality', objective: 'quality の objective' })
+    const added = await setGoal(fixture.dataDir, {
+      key: 'quality',
+      objective: 'quality の objective',
+    })
     await updateLoopState(fixture.dataDir, (state) => {
-      const goal = state.goals.find((entry) => entry.key === 'quality')
+      const goal = state.goals.find((entry) => {
+        return entry.key === 'quality'
+      })
       if (goal === undefined) {
         throw new Error('test setup: goal missing')
       }
@@ -3638,37 +3702,39 @@ test('loop store: upsertProposal は判断文脈を保存し、stale / resolved 
   const fixture = await makeLoopFixture()
 
   try {
-    const contextFor = (status: 'active' | 'stale' | 'resolved'): LoopProposalContext => ({
-      observedAt: '2026-11-19T08:00:00.000Z',
-      checkedAt: '2026-11-19T08:30:00.000Z',
-      questions: [
-        {
-          question: 'PR #187 の処置を決めますか？',
-          items: [
-            {
-              label: 'PR #187',
-              url: 'https://github.com/koh110/araya/pull/187',
-              observedState: 'OPEN・mergeStateStatus CONFLICTING',
-              currentState:
-                status === 'active'
-                  ? 'OPEN・mergeStateStatus CONFLICTING'
-                  : 'CLOSED・updatedAt 2026-11-19T08:20:00.000Z',
-              baselineKey: status === 'active' ? 'baseline-187' : null,
-              checkedAt: '2026-11-19T08:30:00.000Z',
-              status,
-            },
-          ],
-          choices: [
-            { id: 'a', meaning: 'rebase して conflict を解消する' },
-            { id: 'b', meaning: '変更せず author の対応を待つ' },
-          ],
-          ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
-          recommendation: null,
-          status,
-          statusReason: status === 'active' ? null : '対象 PR の状態が変わりました',
-        },
-      ],
-    })
+    const contextFor = (status: 'active' | 'stale' | 'resolved'): LoopProposalContext => {
+      return {
+        observedAt: '2026-11-19T08:00:00.000Z',
+        checkedAt: '2026-11-19T08:30:00.000Z',
+        questions: [
+          {
+            question: 'PR #187 の処置を決めますか？',
+            items: [
+              {
+                label: 'PR #187',
+                url: 'https://github.com/koh110/araya/pull/187',
+                observedState: 'OPEN・mergeStateStatus CONFLICTING',
+                currentState:
+                  status === 'active'
+                    ? 'OPEN・mergeStateStatus CONFLICTING'
+                    : 'CLOSED・updatedAt 2026-11-19T08:20:00.000Z',
+                baselineKey: status === 'active' ? 'baseline-187' : null,
+                checkedAt: '2026-11-19T08:30:00.000Z',
+                status,
+              },
+            ],
+            choices: [
+              { id: 'a', meaning: 'rebase して conflict を解消する' },
+              { id: 'b', meaning: '変更せず author の対応を待つ' },
+            ],
+            ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+            recommendation: null,
+            status,
+            statusReason: status === 'active' ? null : '対象 PR の状態が変わりました',
+          },
+        ],
+      }
+    }
     const inputs = [
       ['context-active', 'active'],
       ['context-stale', 'stale'],

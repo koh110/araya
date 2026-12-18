@@ -223,7 +223,9 @@ async function readCalls(logPath: string) {
 
   return text
     .split('\n')
-    .filter((line) => {return line !== ''})
+    .filter((line) => {
+      return line !== ''
+    })
     .map((line) => {
       const [command = '', args = '', self = '', pathValue = ''] = line.split('\t')
       const call: Call = { command, args, self, path: pathValue }
@@ -233,7 +235,9 @@ async function readCalls(logPath: string) {
 }
 
 function commandsOf(calls: Call[]) {
-  return calls.map((call) => {return `${call.command} ${call.args.split(' ')[0] ?? ''}`})
+  return calls.map((call) => {
+    return `${call.command} ${call.args.split(' ')[0] ?? ''}`
+  })
 }
 
 // 全項目を 1Password の参照（op://）で書いた .env にする
@@ -273,7 +277,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((entry) => {return typeof entry === 'string'})
+  return (
+    Array.isArray(value) &&
+    value.every((entry) => {
+      return typeof entry === 'string'
+    })
+  )
 }
 
 function dependencyVersion(manifest: unknown, name: string) {
@@ -849,10 +858,7 @@ test('deploy: Pi Durable Paseo provider は型依存を含まない事前bundle�
   const rootScripts = rootManifest.scripts
   assert.ok(isRecord(rootScripts))
   assert.ok(typeof rootScripts.postbuild === 'string')
-  assert.match(
-    rootScripts.postbuild,
-    /packages\/pi-durable-paseo-provider\/scripts\/build\.mjs/,
-  )
+  assert.match(rootScripts.postbuild, /packages\/pi-durable-paseo-provider\/scripts\/build\.mjs/)
 
   const bundle = await fs.readFile(
     path.join(
@@ -962,12 +968,13 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
       )
     }
     assert.equal(
-      packedPaths.some(
-        (entry) =>
-          {return (entry.startsWith('packages/pi-durable-paseo-provider/') ||
+      packedPaths.some((entry) => {
+        return (
+          (entry.startsWith('packages/pi-durable-paseo-provider/') ||
             entry.startsWith('packages/araya-main-paseo-provider/')) &&
-          entry.split('/').includes('node_modules')},
-      ),
+          entry.split('/').includes('node_modules')
+        )
+      }),
       false,
     )
   } finally {

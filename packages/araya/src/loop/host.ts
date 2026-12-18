@@ -78,13 +78,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
 
   // loop の log entry は gh・model 由来の text を含む。書く前に秘密を置き換える
   function logRedacted(entry: Record<string, unknown>) {
-    const redacted = deps.redactor.redactDeep(entry)
-
-    deps.log(
-      typeof redacted === 'object' && redacted !== null
-        ? (redacted as Record<string, unknown>)
-        : { message: String(redacted) },
-    )
+    deps.log(deps.redactor.redactRecord(entry))
   }
 
   return {

@@ -74,7 +74,7 @@ type Lockfile = {
   lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
 }
 
-const properLockfile = createRequire(import.meta.url)('proper-lockfile') as Lockfile
+const properLockfile: Lockfile = createRequire(import.meta.url)('proper-lockfile')
 
 export const LOOP_LOCK_STALE_MS = 30_000
 
@@ -153,7 +153,7 @@ export async function replaceLoopStateJson(
   }
   let replacement: unknown
   try {
-    replacement = JSON.parse(json) as unknown
+    replacement = JSON.parse(json)
   } catch {
     throw loopError('loop_state_invalid', '有効なJSONではありません。保存せず修正してください')
   }
@@ -169,15 +169,25 @@ export async function replaceLoopStateJson(
         'Loop state が他の操作で更新されています。最新JSONを読み直してください',
       )
     }
-    const replacementGoalKeys = new Set(replacement.goals.map((goal) => goal.key))
-    if (state.goals.some((goal) => !replacementGoalKeys.has(goal.key))) {
+    const replacementGoalKeys = new Set(
+      replacement.goals.map((goal) => {
+        return goal.key
+      }),
+    )
+    if (
+      state.goals.some((goal) => {
+        return !replacementGoalKeys.has(goal.key)
+      })
+    ) {
       throw loopError(
         'loop_goal_delete_requires_purge',
         'Goal の削除は退役状態を確認してから専用の削除操作を使ってください',
       )
     }
     for (const goal of replacement.goals) {
-      const existing = state.goals.find((current) => current.key === goal.key)
+      const existing = state.goals.find((current) => {
+        return current.key === goal.key
+      })
       if (existing?.identity !== undefined) {
         if (goal.identity !== existing.identity) {
           throw loopError('loop_goal_identity_immutable', 'Goal identity は変更できません')
@@ -189,11 +199,10 @@ export async function replaceLoopStateJson(
       }
       goal.identity = randomUUID()
     }
-    const mutableState = state as unknown as Record<string, unknown>
-    for (const key of Object.keys(mutableState)) {
-      delete mutableState[key]
+    for (const key of Object.keys(state)) {
+      Reflect.deleteProperty(state, key)
     }
-    Object.assign(mutableState, replacement)
+    Object.assign(state, replacement)
     synchronizeProposalStatuses(state)
     const savedJson = serializeLoopStateJson(state)
     return { json: savedJson, revision: loopStateJsonRevision(savedJson) }
@@ -208,17 +217,20 @@ function synchronizeProposalStatuses(state: LoopState): void {
     if (
       proposal.status !== 'open' ||
       questions.length === 0 ||
-      questions.some((question) => question.status === 'active')
+      questions.some((question) => {
+        return question.status === 'active'
+      })
     ) {
       continue
     }
 
-    proposal.status = questions.every((question) => question.status === 'resolved')
+    proposal.status = questions.every((question) => {
+      return question.status === 'resolved'
+    })
       ? 'resolved'
       : 'archived'
   }
 }
-
 
 // 同じ directory の一時 file（mode 0600）に書いてから rename する
 export async function writeLoopState(dataDir: string, state: LoopState) {
@@ -501,7 +513,11 @@ export async function setGoal(
         lastPatrolAt: previous?.lastPatrolAt ?? goal.lastPatrolAt,
       }
 
-      return { goal: state.goals[existingIndex] as LoopGoal, created: false }
+      const updatedGoal = state.goals[existingIndex]
+      if (updatedGoal === undefined) {
+        throw loopError('loop_goal_not_found', `goal key ${input.key} がありません`)
+      }
+      return { goal: updatedGoal, created: false }
     }
 
     state.goals.push(goal)
@@ -517,11 +533,7 @@ export type LoopGoalUpdatePatch = {
   reviewAt?: string | null
 }
 
-export async function updateGoal(
-  dataDir: string,
-  key: string,
-  patch: LoopGoalUpdatePatch,
-) {
+export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUpdatePatch) {
   if (
     patch.objective === undefined &&
     patch.scope === undefined &&
@@ -538,7 +550,10 @@ export async function updateGoal(
     const previous = state.goals[index]
 
     if (previous === undefined) {
-      throw loopError('loop_goal_not_found', `goal key ${key} がありません（update を使ってください）`)
+      throw loopError(
+        'loop_goal_not_found',
+        `goal key ${key} がありません（update を使ってください）`,
+      )
     }
 
     const nowMs = Date.now()
@@ -591,9 +606,14 @@ function loopGoalDeletionRevision(goal: LoopGoal): string {
     .digest('hex')
 }
 
-export async function prepareGoalDeletion(dataDir: string, key: string): Promise<LoopGoalDeletionPreview> {
+export async function prepareGoalDeletion(
+  dataDir: string,
+  key: string,
+): Promise<LoopGoalDeletionPreview> {
   const wanted = key.trim()
-  const current = (await readLoopState(dataDir)).goals.find((goal) => goal.key === wanted)
+  const current = (await readLoopState(dataDir)).goals.find((goal) => {
+    return goal.key === wanted
+  })
   if (current === undefined) {
     throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
   }
@@ -602,7 +622,9 @@ export async function prepareGoalDeletion(dataDir: string, key: string): Promise
   }
 
   return await updateLoopState(dataDir, (state) => {
-    const goal = state.goals.find((entry) => entry.key === wanted)
+    const goal = state.goals.find((entry) => {
+      return entry.key === wanted
+    })
     if (goal === undefined) {
       throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
     }
@@ -629,7 +651,10 @@ export async function setGoalStatus(
       expected !== undefined &&
       (goal.identity !== expected.identity || loopGoalDeletionRevision(goal) !== expected.revision)
     ) {
-      throw loopError('loop_goal_changed', `goal ${key.trim()} は確認後に変更されています。再読込してください`)
+      throw loopError(
+        'loop_goal_changed',
+        `goal ${key.trim()} は確認後に変更されています。再読込してください`,
+      )
     }
 
     const nowMs = Date.now()
@@ -697,7 +722,10 @@ export async function purgeGoal(
         goal.identity !== expected.identity ||
         loopGoalDeletionRevision(goal) !== expected.revision)
     ) {
-      throw loopError('loop_goal_changed', `goal ${wanted} は確認後に変更されています。再読込してください`)
+      throw loopError(
+        'loop_goal_changed',
+        `goal ${wanted} は確認後に変更されています。再読込してください`,
+      )
     }
 
     if (goal === undefined || goal.status !== 'retired') {
@@ -875,7 +903,9 @@ export async function upsertProposal(
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
     const statusFromContext = (context: LoopProposalContext): LoopProposal['status'] => {
       return context.questions.length > 0 &&
-        context.questions.every((question) => question.status === 'resolved')
+        context.questions.every((question) => {
+          return question.status === 'resolved'
+        })
         ? 'resolved'
         : 'open'
     }
@@ -886,7 +916,9 @@ export async function upsertProposal(
       // 人間が応答できない再提案（open で有効な質問が無い）だけが、無効になった open 提案の更新先を探す
       reuseWithoutActiveQuestion:
         proposalStatus === 'open' &&
-        !input.context.questions.some((question) => question.status === 'active'),
+        !input.context.questions.some((question) => {
+          return question.status === 'active'
+        }),
     })
 
     if (existing !== undefined) {
@@ -915,7 +947,7 @@ export async function upsertProposal(
     }).length
 
     if (proposalStatus === 'open' && openCount >= MAX_OPEN_PROPOSALS) {
-      return { proposal: null as LoopProposal | null, created: false }
+      return { proposal: null, created: false }
     }
 
     const proposal: LoopProposal = {
@@ -961,7 +993,7 @@ export async function takeProposalReminder(
     const nowIso = isoUtc(input.nowMs)
 
     if (state.settings.maxProposalReminders === 0) {
-      return null as ProposalReminder | null
+      return null
     }
 
     // main 会話へ渡す列に入っている案件（pending inject）を人間に再提醒しない。delivery は bot process
@@ -996,7 +1028,7 @@ export async function takeProposalReminder(
     })
 
     if (due === undefined) {
-      return null as ProposalReminder | null
+      return null
     }
 
     due.reminders += 1
@@ -1009,9 +1041,7 @@ export async function takeProposalReminder(
 export async function resolveProposal(dataDir: string, key: string, nowMs = Date.now()) {
   return await updateLoopState(dataDir, (state) => {
     const proposal = state.proposals.find((entry) => {
-      return (
-        entry.key === key.trim() && isLoopProposalPending(entry, nowMs)
-      )
+      return entry.key === key.trim() && isLoopProposalPending(entry, nowMs)
     })
 
     if (proposal === undefined) {
@@ -1059,9 +1089,7 @@ export async function enqueueLoopInject(
     // 人間が承認するのは open の方なので open を先に選ぶ。inject された proposal を人間がもう一度
     // 承認したときは inject の delivery で resolved になっているので、新しい open を作り直す
     const openProposal = state.proposals.find((entry) => {
-      return (
-        entry.key === key && isLoopProposalPending(entry, input.nowMs)
-      )
+      return entry.key === key && isLoopProposalPending(entry, input.nowMs)
     })
     const closedProposal = state.proposals.find((entry) => {
       return entry.key === key && entry.status === 'resolved'
@@ -1150,10 +1178,7 @@ export async function enqueueLoopInject(
     }).length
 
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (
-      state.settings.maxInjectsPerDay > 0 &&
-      todayCount >= state.settings.maxInjectsPerDay
-    ) {
+    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1262,10 +1287,7 @@ export async function enqueueGoalPatrolInject(
     }).length
 
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (
-      state.settings.maxInjectsPerDay > 0 &&
-      todayCount >= state.settings.maxInjectsPerDay
-    ) {
+    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1334,7 +1356,7 @@ export async function takePendingInject(dataDir: string, nowMs: number) {
     const candidate = candidates[0]
 
     if (candidate === undefined) {
-      return null as LoopInjectRequest | null
+      return null
     }
 
     candidate.attempts += 1
