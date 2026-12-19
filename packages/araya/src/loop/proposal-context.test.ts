@@ -82,6 +82,43 @@ test("captureProposalContext: PR の状態を GitHub から読み直し、初期
   assert.equal(context.checkedAt, observedAt);
 });
 
+test("captureProposalContext: gh の秒精度の時刻でも active として扱いミリ秒へ正規化する", async () => {
+  const runCommand = async (): Promise<BoundedProcessResult> => {
+    return {
+    exitCode: 0,
+    signal: null,
+    stdout: JSON.stringify({
+      state: "OPEN",
+      updatedAt: "2026-12-14T10:30:00Z",
+      mergeStateStatus: "CLEAN",
+      mergedAt: null,
+      isDraft: false,
+      url: "https://github.com/koh110/araya/pull/187",
+    }),
+    stderr: "",
+    stdoutBytes: 0,
+    stderrBytes: 0,
+    terminationReason: undefined,
+    terminationConfirmed: true,
+    };
+  };
+
+  const context = await captureProposalContext(
+    contextInput,
+    { cwd: "/repo", runCommand, redact: identityRedact },
+    Date.parse(observedAt),
+  );
+
+  const question = context.questions[0];
+  assert.ok(question);
+  assert.equal(question.status, "active");
+  assert.equal(
+    question.items[0]?.currentState,
+    "OPEN・mergeStateStatus CLEAN・not draft・updatedAt 2026-12-14T10:30:00.000Z",
+  );
+  assert.notEqual(question.items[0]?.baselineKey, null);
+});
+
 test("captureProposalContext: model 由来の判断文脈を永続化前に redact する", async () => {
   const marker = ["private", "marker"].join("-");
   const baseQuestion = contextInput.questions[0];
