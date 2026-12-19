@@ -414,30 +414,40 @@ test("gh の取得失敗は stale ではなく未検証として扱い、質問�
   assert.equal(initial.questions[0]?.items[0]?.baselineKey, null);
   assert.match(initial.questions[0]?.items[0]?.currentState ?? "", /未検証/u);
 
-  // 基準を取れなかった item は、最初に取得できた状態を基準にして active を保つ
+  // 基準の無い item は、取得が回復しても人間の確認前に新しい基準を採用しない
   const recovered = await refreshProposalContext(
     initial,
     { cwd: "/repo", runCommand: working, redact: identityRedact },
     Date.parse(observedAt) + 60_000,
   );
   assert.equal(recovered.questions[0]?.status, "active");
-  assert.notEqual(recovered.questions[0]?.items[0]?.baselineKey, null);
+  assert.equal(recovered.questions[0]?.items[0]?.baselineKey, null);
+  assert.equal(recovered.questions[0]?.items[0]?.verification.status, "review_required");
+
+  const acknowledged = await refreshProposalContext(
+    recovered,
+    { cwd: "/repo", runCommand: working, redact: identityRedact },
+    Date.parse(observedAt) + 90_000,
+    { acknowledgeUnverified: true },
+  );
+  assert.notEqual(acknowledged.questions[0]?.items[0]?.baselineKey, null);
+  assert.equal(acknowledged.questions[0]?.items[0]?.verification.status, "verified");
 
   // 基準を持つ active な item は、後続の取得失敗でも stale にならない
   const refreshedFailing = await refreshProposalContext(
-    recovered,
+    acknowledged,
     { cwd: "/repo", runCommand: failing, redact: identityRedact },
     Date.parse(observedAt) + 120_000,
   );
   assert.equal(refreshedFailing.questions[0]?.status, "active");
   assert.equal(
     refreshedFailing.questions[0]?.items[0]?.baselineKey,
-    recovered.questions[0]?.items[0]?.baselineKey,
+    acknowledged.questions[0]?.items[0]?.baselineKey,
   );
 
   // 取得できて状態が変わっていれば、従来どおり stale になる
   const changed = await refreshProposalContext(
-    recovered,
+    acknowledged,
     {
       cwd: "/repo",
       runCommand: async () => {
