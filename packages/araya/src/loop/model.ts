@@ -295,6 +295,24 @@ export type LoopProposal = {
   evidenceOccurrenceKeys: string[]
   // 人間が外部調査なしで判断するための、対象・選択肢・状態確認記録
   context: LoopProposalContext
+  // open 以外へ変えたときの記録。open の間と、記録を持たない過去の proposal では undefined
+  closure?: LoopProposalClosure
+}
+
+// proposal が open でなくなった理由の記録（Issue #220）。proposal key は同じ goal・decision で再利用されるため、
+// 「誰が・いつ・なぜ閉じたか」を history で追えるようにする。この記録がない古い proposal は閉じた経緯が不明
+export const LOOP_PROPOSAL_CLOSERS = [
+  'human',
+  'inject_delivered',
+  'context_resolved',
+  'context_stale',
+] as const
+type LoopProposalCloser = (typeof LOOP_PROPOSAL_CLOSERS)[number]
+
+export type LoopProposalClosure = {
+  at: string
+  by: LoopProposalCloser
+  reason: string
 }
 
 // 期限超過は保存せず、expiresAt と現在時刻から導出する。
@@ -1384,8 +1402,25 @@ function isProposalFields(value: Record<string, unknown>) {
   )
 }
 
+function isProposalClosureShape(value: unknown) {
+  return (
+    value === undefined ||
+    (isRecord(value) &&
+      hasOnlyKeys(value, ['at', 'by', 'reason']) &&
+      typeof value.at === 'string' &&
+      isValueFrom(LOOP_PROPOSAL_CLOSERS, value.by) &&
+      typeof value.reason === 'string' &&
+      value.reason.length <= MAX_REASON_CHARS)
+  )
+}
+
 function isProposalShape(value: unknown): value is LoopProposal {
-  return isRecord(value) && isProposalFields(value) && isProposalContextShape(value.context)
+  return (
+    isRecord(value) &&
+    isProposalFields(value) &&
+    isProposalContextShape(value.context) &&
+    isProposalClosureShape(value.closure)
+  )
 }
 
 function isGoalFingerprints(value: unknown) {

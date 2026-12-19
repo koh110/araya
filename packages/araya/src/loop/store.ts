@@ -221,11 +221,17 @@ function synchronizeProposalStatuses(state: LoopState): void {
       continue
     }
 
-    proposal.status = questions.every((question) => {
+    const allResolved = questions.every((question) => {
       return question.status === 'resolved'
     })
-      ? 'resolved'
-      : 'archived'
+    proposal.status = allResolved ? 'resolved' : 'archived'
+    proposal.closure = {
+      at: proposal.updatedAt,
+      by: allResolved ? 'context_resolved' : 'context_stale',
+      reason: allResolved
+        ? 'すべての質問の対象が解決済みになった'
+        : 'すべての質問が stale になり、判断対象がなくなった',
+    }
   }
 }
 
@@ -1047,6 +1053,11 @@ export async function resolveProposal(dataDir: string, key: string, nowMs = Date
 
     proposal.status = 'resolved'
     proposal.updatedAt = isoUtc(nowMs)
+    proposal.closure = {
+      at: proposal.updatedAt,
+      by: 'human',
+      reason: '人間が proposal resolve で解決済みにした',
+    }
 
     return proposal
   })
@@ -1412,6 +1423,11 @@ export async function finishLoopInject(
       if (proposal !== undefined) {
         proposal.status = 'resolved'
         proposal.updatedAt = nowIso
+        proposal.closure = {
+          at: nowIso,
+          by: 'inject_delivered',
+          reason: `inject request ${request.key} が main 会話へ届いた`,
+        }
         proposalResolved = true
       }
     } else {

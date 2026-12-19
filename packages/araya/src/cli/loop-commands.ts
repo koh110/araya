@@ -451,6 +451,11 @@ function proposalLine(state: LoopState, proposal: LoopProposal, nowMs = Date.now
     `- ${proposal.key} [${status}] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
     `  reason: ${proposal.reason}`,
     `  created: ${proposal.createdAt} / confirmed: ${proposal.updatedAt} / expires: ${proposal.expiresAt} / reminders: ${proposal.reminders}`,
+    ...(proposal.closure === undefined
+      ? proposal.status === 'open'
+        ? []
+        : ['  closed: 記録なし（closure を記録する前に閉じた proposal）']
+      : [`  closed: ${proposal.closure.at} / by: ${proposal.closure.by} / ${proposal.closure.reason}`]),
   ].join('\n')
 }
 
