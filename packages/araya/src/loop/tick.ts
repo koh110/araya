@@ -8,6 +8,7 @@ import fs from 'node:fs'
 
 import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
 import {
+  OBSERVATION_TIMEOUT_MS,
   OBSERVATION_SECTIONS_MAX,
   OBSERVATION_SECTION_LINES_MAX,
   type LoopObservation,
@@ -31,6 +32,7 @@ import {
   proposalContextSections,
   refreshProposalContext,
 } from './proposal-context.ts'
+import { maskNonexistentReferences } from './reference-guard.ts'
 import {
   EMPTY_CONVERSATION_READS,
   INJECTABLE_DECISIONS,
@@ -2152,13 +2154,29 @@ export function createLoop(deps: LoopTickDeps) {
       })
       const parsed = parseDecision(decided.text)
       const decidedAtMs = deps.nowMs()
+      // 存在しない issue・PR 番号を人間向けの理由へ出さない（Issue #220）。確認できないだけの番号は残す
+      const guardedReason = await maskNonexistentReferences(parsed.reason, observedRepos, {
+        cwd: pluginCtx.cwd,
+        env: pluginCtx.env,
+        runCommand: pluginCtx.runCommand,
+        timeoutMs: pluginCtx.timeoutMs ?? OBSERVATION_TIMEOUT_MS,
+      })
+
+      if (guardedReason.masked.length > 0) {
+        deps.log({
+          type: 'loop_reason_reference_masked',
+          occurrenceKey,
+          references: guardedReason.masked,
+        })
+      }
+
       const run: LoopRun = {
         occurrenceKey,
         plannedAt: isoUtc(plannedAt),
         decidedAt: isoUtc(decidedAtMs),
         source: 'model',
         decision: parsed.decision,
-        reason: deps.redactor.redact(parsed.reason).slice(0, MAX_REASON_CHARS),
+        reason: deps.redactor.redact(guardedReason.text).slice(0, MAX_REASON_CHARS),
         summary: deps.redactor.redact(parsed.summary).slice(0, MAX_SUMMARY_CHARS),
         goalKeys: goals.map((goal) => {return goal.key}),
         missedOccurrences: Math.min(1000, missedOccurrences),
