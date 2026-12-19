@@ -19,6 +19,7 @@ import {
   prepareGoalDeletion,
   purgeGoal,
   readLoopState,
+  reviewLoopProposal,
   recordLoopDigest,
   recordLoopRun,
   resetSchedule,
@@ -82,7 +83,7 @@ const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
 const execFileAsync = promisify(execFile)
 const LOOP_STATE_MIGRATION_SCRIPT = fileURLToPath(
-  new URL('../../../../scripts/migrate-loop-state-v10.mjs', import.meta.url),
+  new URL('../../../../scripts/migrate-loop-state-v11.mjs', import.meta.url),
 )
 const ARCHIVED_PROPOSAL_MIGRATION_SCRIPT = fileURLToPath(
   new URL('../../../../scripts/migrate-archived-loop-proposals.mjs', import.meta.url),
@@ -110,6 +111,12 @@ function proposalContextFixture(): LoopProposalContext {
             baselineKey: 'issue-206',
             checkedAt: '2026-11-19T08:00:00.000Z',
             status: 'active',
+            verification: {
+              status: 'verified',
+              lastAttemptAt: '2026-11-19T08:00:00.000Z',
+              lastVerifiedAt: '2026-11-19T08:00:00.000Z',
+              failureCode: null,
+            },
           },
         ],
         choices: [
@@ -120,6 +127,8 @@ function proposalContextFixture(): LoopProposalContext {
         recommendation: null,
         status: 'active',
         statusReason: null,
+        statusReasonCode: null,
+        manuallyReviewedAt: null,
       },
     ],
   }
@@ -139,10 +148,17 @@ function staleProposalContextFixture(): LoopProposalContext {
             ...item,
             baselineKey: null,
             status: 'stale' as const,
+            verification: {
+              status: 'review_required' as const,
+              lastAttemptAt: item.verification.lastAttemptAt,
+              lastVerifiedAt: item.verification.lastVerifiedAt,
+              failureCode: null,
+            },
           }
         }),
         status: 'stale' as const,
         statusReason: '対象の現在状態を確認できません',
+        statusReasonCode: 'manual-review' as const,
       }
     }),
   }
@@ -706,10 +722,9 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
 
 test('loop store: setGoalStatus active は review 期限を過ぎた goal の期限を goalReviewDays だけ伸ばす（次の tick で再 pause しない）', async () => {
   const fixture = await makeLoopFixture()
-  // 実時刻に依存して過去扱いにならないよう、未来の期限は現在からの相対値にする
-  const futureReviewAt = new Date(Date.now() + 365 * DAY_MS).toISOString()
-
   try {
+    const nowMs = Date.now()
+    const futureReviewAt = isoUtc(nowMs + DAY_MS)
     await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       goals: [
@@ -720,7 +735,6 @@ test('loop store: setGoalStatus active は review 期限を過ぎた goal の期
       ],
     })
 
-    const nowMs = Date.now()
     const paused = await pauseExpiredGoals(fixture.dataDir, nowMs)
     assert.deepEqual(
       paused.map((goal) => {
@@ -2066,6 +2080,89 @@ test('loop store: inject request は mode gate・cooldown・daily limit・pendin
   }
 })
 
+test('loop store: legacy stale のreviewとdispatch acknowledgementを同じrequestに保存する', async () => {
+  const fixture = await makeLoopFixture()
+  const proposalKey = 'legacy-stale-dispatch'
+  const nowMs = Date.parse('2026-11-20T01:00:00.000Z')
+
+  try {
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      settings: { ...defaultState().settings, mode: 'active' },
+      proposals: [
+        proposalFixture(proposalKey, {
+          decision: 'dispatch',
+          context: staleProposalContextFixture(),
+        }),
+      ],
+    })
+    await assert.rejects(
+      enqueueLoopInject(fixture.dataDir, {
+        proposalKey,
+        authorizedBy: 'human',
+        acknowledgeUnverified: true,
+        nowMs,
+      }),
+      (error: unknown) => {
+        return (
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'loop_proposal_review_required'
+        )
+      },
+    )
+    const awaiting = await enqueueLoopInject(fixture.dataDir, {
+      proposalKey,
+      authorizedBy: 'human',
+      nowMs,
+    })
+    assert.equal(awaiting.skipped, null)
+    assert.equal(awaiting.request?.status, 'awaiting_verification')
+    assert.equal(awaiting.request?.attempts, 0)
+    assert.equal(awaiting.request?.verificationAcknowledgedAt, null)
+    assert.equal(await takePendingInject(fixture.dataDir, nowMs), null)
+
+    await assert.rejects(
+      enqueueLoopInject(fixture.dataDir, {
+        proposalKey,
+        authorizedBy: 'human',
+        acknowledgeUnverified: true,
+        nowMs,
+      }),
+      (error: unknown) => {
+        return (
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'loop_proposal_review_required'
+        )
+      },
+    )
+    await reviewLoopProposal(fixture.dataDir, proposalKey, nowMs + 500)
+
+    const acknowledgedAt = nowMs + 1_000
+    const acknowledged = await enqueueLoopInject(fixture.dataDir, {
+      proposalKey,
+      authorizedBy: 'human',
+      acknowledgeUnverified: true,
+      nowMs: acknowledgedAt,
+    })
+    assert.equal(acknowledged.request?.key, awaiting.request?.key)
+    assert.equal(acknowledged.request?.requestId, awaiting.request?.requestId)
+    assert.equal(acknowledged.request?.authorizedAt, awaiting.request?.authorizedAt)
+    assert.equal(acknowledged.request?.attempts, 0)
+    assert.equal(
+      acknowledged.request?.verificationAcknowledgedAt,
+      new Date(acknowledgedAt).toISOString(),
+    )
+    assert.equal(acknowledged.request?.status, 'pending')
+    const ready = await takePendingInject(fixture.dataDir, acknowledgedAt)
+    assert.equal(ready?.key, awaiting.request?.key)
+    assert.equal(ready?.attempts, 1)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: inject request は直近保持で prune しても pending を落とさない', async () => {
   const fixture = await makeLoopFixture()
 
@@ -2088,7 +2185,7 @@ test('loop store: inject request は直近保持で prune しても pending を�
         goalKeys: ['quality'],
         authorizedBy: 'human',
         authorizedAt: `2026-11-19T0${index % 10}:00:00.000Z`,
-        status: 'injected',
+        status: index === 0 ? 'awaiting_verification' : 'injected',
         attempts: 1,
         createdAt: `2026-11-19T0${index % 10}:00:00.000Z`,
         updatedAt: `2026-11-19T0${index % 10}:00:05.000Z`,
@@ -2096,6 +2193,7 @@ test('loop store: inject request は直近保持で prune しても pending を�
         lastError: null,
         deliveredEvidenceKey: null,
         patrolGoalKey: null,
+        verificationAcknowledgedAt: null,
       })
     }
 
@@ -2125,8 +2223,14 @@ test('loop store: inject request は直近保持で prune しても pending を�
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.injectRequests.length, MAX_INJECTS_KEPT)
     assert.equal(state.injectRequests.at(-1)?.key, enqueued.request?.key)
-    // 古い pending はないので先頭（一番古い injected）から落とす
-    assert.equal(state.injectRequests[0]?.key, 'loop-inject:old:1')
+    // 未確認requestは保持し、次に古いterminal requestを落とす
+    assert.equal(state.injectRequests[0]?.key, 'loop-inject:old:0')
+    assert.equal(
+      state.injectRequests.some((entry) => {
+        return entry.key === 'loop-inject:old:1'
+      }),
+      false,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -2441,6 +2545,7 @@ function evidenceInjectFixture(
     deliveredEvidenceKey: null,
     patrolGoalKey: null,
     ...overrides,
+    verificationAcknowledgedAt: overrides.verificationAcknowledgedAt ?? null,
   }
 }
 
@@ -2519,6 +2624,96 @@ test('loop store: deploy migration が直前の state を現行形式へ変換�
       await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'),
     )
     assert.equal(afterWrite.version, LOOP_STATE_VERSION)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: v10 migration は legacy stale を要確認にし、保留回答のIDと認可情報を維持する', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const proposal = proposalFixture('legacy-stale-v10')
+    const question = proposal.context.questions[0]
+    const reference = question?.items[0]
+    assert.ok(question)
+    assert.ok(reference)
+    const legacyProposal = {
+      ...proposal,
+      context: {
+        observedAt: proposal.context.observedAt,
+        checkedAt: proposal.context.checkedAt,
+        questions: [
+          {
+            question: question.question,
+            items: [
+              {
+                label: reference.label,
+                url: reference.url,
+                observedState: reference.observedState,
+                currentState: reference.currentState,
+                baselineKey: null,
+                checkedAt: '2026-11-19T08:30:00.000Z',
+                status: 'stale',
+              },
+            ],
+            choices: question.choices,
+            ask: question.ask,
+            recommendation: question.recommendation,
+            status: 'stale',
+            statusReason: '参照先の現在状態を再確認できません',
+          },
+        ],
+      },
+    }
+    const legacyRequest = {
+      key: 'loop-inject:legacy-stale-v10:1',
+      requestId: 'loop-inject:legacy-stale-v10:1',
+      proposalKey: proposal.key,
+      decision: 'dispatch',
+      goalKeys: proposal.goalKeys,
+      authorizedBy: 'human',
+      authorizedAt: '2026-11-19T08:40:00.000Z',
+      status: 'pending',
+      attempts: 2,
+      createdAt: '2026-11-19T08:40:00.000Z',
+      updatedAt: '2026-11-19T08:40:00.000Z',
+      injectedAt: null,
+      lastError: null,
+      deliveredEvidenceKey: null,
+      patrolGoalKey: null,
+    }
+    const legacyState = {
+      ...defaultState(),
+      version: 10,
+      proposals: [legacyProposal],
+      injectRequests: [legacyRequest],
+    }
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
+    await assert.rejects(readLoopState(fixture.dataDir), /loop_state_invalid/u)
+
+    await execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, fixture.dataDir], {
+      timeout: 60_000,
+    })
+
+    const migrated = await readLoopState(fixture.dataDir)
+    const migratedProposal = migrated.proposals[0]
+    const migratedQuestion = migratedProposal?.context.questions[0]
+    const migratedReference = migratedQuestion?.items[0]
+    const migratedRequest = migrated.injectRequests[0]
+    assert.equal(migrated.version, LOOP_STATE_VERSION)
+    assert.equal(migratedProposal?.expiresAt, proposal.expiresAt)
+    assert.equal(migratedQuestion?.status, 'stale')
+    assert.equal(migratedQuestion?.statusReasonCode, 'manual-review')
+    assert.equal(migratedReference?.status, 'stale')
+    assert.equal(migratedReference?.baselineKey, null)
+    assert.equal(migratedReference?.verification.status, 'review_required')
+    assert.equal(migratedRequest?.requestId, legacyRequest.requestId)
+    assert.equal(migratedRequest?.authorizedBy, 'human')
+    assert.equal(migratedRequest?.attempts, 2)
+    assert.equal(migratedRequest?.status, 'awaiting_verification')
+    assert.equal(migratedRequest?.verificationAcknowledgedAt, null)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -3828,6 +4023,12 @@ test('loop store: upsertProposal は判断文脈を保存し、stale / resolved 
                 baselineKey: status === 'active' ? 'baseline-187' : null,
                 checkedAt: '2026-11-19T08:30:00.000Z',
                 status,
+                verification: {
+                  status: 'verified',
+                  lastAttemptAt: '2026-11-19T08:30:00.000Z',
+                  lastVerifiedAt: '2026-11-19T08:30:00.000Z',
+                  failureCode: null,
+                },
               },
             ],
             choices: [
@@ -3838,6 +4039,13 @@ test('loop store: upsertProposal は判断文脈を保存し、stale / resolved 
             recommendation: null,
             status,
             statusReason: status === 'active' ? null : '対象 PR の状態が変わりました',
+            statusReasonCode:
+              status === 'active'
+                ? null
+                : status === 'resolved'
+                  ? 'reference-resolved'
+                  : 'decision-relevant-change',
+            manuallyReviewedAt: null,
           },
         ],
       }

@@ -46,6 +46,12 @@ import {
 } from "../shared/monitor.ts";
 import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
+import {
+  decisionInboxItemArchiveActionLabel,
+  decisionInboxItemCanArchive,
+  decisionInboxItemStatusLabel,
+  decisionInboxItemVerificationDetails,
+} from "./decision-inbox-status.ts";
 
 const SESSION_POLL_MS = 5_000;
 const TAIL_POLL_MS = 5_000;
@@ -1677,10 +1683,32 @@ function SessionsView({
   );
 }
 
+function DecisionInboxItemDetails({
+  theme,
+  item,
+}: {
+  theme: PluginScreenProps["theme"];
+  item: DecisionInboxSnapshot["items"][number];
+}) {
+  const details = decisionInboxItemVerificationDetails(item);
+  return (
+    <View style={{ gap: 2 }}>
+      {details.map((detail, index) => {
+        return (
+          <Text key={`${item.id}-${index}`} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            {detail}
+          </Text>
+        );
+      })}
+    </View>
+  );
+}
+
 function DecisionInboxView({
   theme,
   snapshot,
   items,
+  now,
   isLoading,
   isError,
   hasNextPage,
@@ -1690,6 +1718,7 @@ function DecisionInboxView({
   theme: PluginScreenProps["theme"];
   snapshot: DecisionInboxSnapshot | null;
   items: DecisionInboxSnapshot["items"];
+  now: number;
   isLoading: boolean;
   isError: boolean;
   hasNextPage: boolean;
@@ -1728,7 +1757,7 @@ function DecisionInboxView({
         queryKey: ["session-monitor", "decision-inbox-archive"],
       });
       setItemToArchive(null);
-      toast.show("期限切れの判断待ちをアーカイブへ移しました。元の判断記録は保持されています。", {
+      toast.show("判断待ちをアーカイブへ移しました。元の判断記録は保持されています。", {
         variant: "success",
       });
     },
@@ -1806,12 +1835,12 @@ function DecisionInboxView({
                   flex: 1,
                 }}
               >
-                {item.status === "stale" ? "期限超過・未解決" : "判断待ち"} · {item.title}
+                {decisionInboxItemStatusLabel(item, now)} · {item.title}
               </Text>
-              {item.status === "stale" && item.source !== "goal-review" ? (
+              {decisionInboxItemCanArchive(item, now) ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`期限切れの判断待ち「${item.title}」をアーカイブへ移動`}
+                  accessibilityLabel={decisionInboxItemArchiveActionLabel(item, now)}
                   accessibilityHint={
                     item.source === "loop-proposal"
                       ? "通常の判断待ち一覧からアーカイブへ移動します。Loop proposal は終了状態になり、元の判断記録は保持されます。"
@@ -1854,7 +1883,8 @@ function DecisionInboxView({
               {item.source} · {item.sourceKey} · 作成 {item.createdAt}
               {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
             </Text>
-            {item.status === "stale" && item.source !== "goal-review" ? (
+            <DecisionInboxItemDetails theme={theme} item={item} />
+            {decisionInboxItemCanArchive(item, now) ? (
               <View style={{ gap: 4 }}>
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
                   通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持します。
@@ -1957,6 +1987,7 @@ function DecisionInboxView({
                   {entry.item.source} · {entry.item.sourceKey} · 作成 {entry.item.createdAt}
                   {entry.item.dueAt === null ? "" : ` · 期限 ${entry.item.dueAt}`} · アーカイブ {entry.archivedAt}
                 </Text>
+                <DecisionInboxItemDetails theme={theme} item={entry.item} />
               </View>
             );
           })}
@@ -1983,7 +2014,7 @@ function DecisionInboxView({
         </View>
       ) : null}
       <Modal
-        title="期限切れの判断待ちをアーカイブへ移動"
+        title="判断待ちをアーカイブへ移動"
         open={itemToArchive !== null}
         onOpenChange={(open) => {
           if (!open && !archiveMutation.isPending) {
@@ -1997,7 +2028,7 @@ function DecisionInboxView({
             <View style={{ gap: 12 }}>
               <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{itemToArchive.title}</Text>
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
-                通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。実行時に判断元の最新状態を再確認し、期限切れでない場合や確認できない場合は処理しません。
+                通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。実行時に判断元の最新状態を再確認し、回答可能な質問が復旧している場合や確認できない場合は処理しません。
               </Text>
               {archiveMutation.isError ? (
                 <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
@@ -2010,7 +2041,7 @@ function DecisionInboxView({
               <View style={{ flexDirection: "row", gap: 8 }}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`期限切れの判断待ち「${itemToArchive.title}」をアーカイブへ移動`}
+                  accessibilityLabel={decisionInboxItemArchiveActionLabel(itemToArchive, now)}
                   disabled={archiveMutation.isPending}
                   onPress={() => {
                     return archiveMutation.mutate({ itemId: itemToArchive.id });
@@ -2613,6 +2644,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           theme={theme}
           snapshot={decisionInboxSnapshot}
           items={decisionInboxItems}
+          now={now}
           isLoading={decisionInboxQuery.isLoading}
           isError={decisionInboxQuery.isError}
           hasNextPage={decisionInboxQuery.hasNextPage}

@@ -60,22 +60,35 @@ test('session monitor sends decision inbox archive through the Araya Bridge', as
   }
 })
 
-test('only expired decision cards expose the confirmed archive action', async () => {
+test('only stale decision cards expose the confirmed archive action', async () => {
   const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
   const cardsStart = source.indexOf('items.map((item) =>')
   const cardsEnd = source.indexOf('{hasNextPage ? (', cardsStart)
   assert.notEqual(cardsStart, -1)
   assert.notEqual(cardsEnd, -1)
   const cards = source.slice(cardsStart, cardsEnd)
-  const actionStart = cards.indexOf('{item.status === "stale" && item.source !== "goal-review" ? (')
+  const actionStart = cards.indexOf('{decisionInboxItemCanArchive(item, now) ? (')
   assert.notEqual(actionStart, -1)
   const staleAction = cards.slice(actionStart, cards.indexOf(': null}', actionStart))
-  assert.match(staleAction, /accessibilityLabel=.*アーカイブへ移動/u)
+  assert.match(
+    staleAction,
+    /accessibilityLabel=\{decisionInboxItemArchiveActionLabel\(item, now\)\}/u,
+  )
   assert.match(staleAction, /accessibilityHint=[\s\S]*アーカイブへ移動/u)
-  assert.match(staleAction, /item\.source !== "goal-review"/u)
+  assert.match(staleAction, /decisionInboxItemCanArchive\(item, now\)/u)
   assert.match(staleAction, /setItemToArchive\(item\)/u)
-  assert.match(source, /title="期限切れの判断待ちをアーカイブへ移動"/u)
+  assert.match(source, /title="判断待ちをアーカイブへ移動"/u)
   assert.match(source, /元の判断記録は保持されます/u)
   assert.match(source, /archiveMutation\.mutate\(\{ itemId: itemToArchive\.id \}\)/u)
   assert.match(source, /decisionInboxArchiveListRpc/u)
+})
+
+test('decision inbox copy distinguishes expired from unanswerable stale items', async () => {
+  const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
+  assert.match(source, /decisionInboxItemStatusLabel\(item, now\)/u)
+  assert.match(source, /decisionInboxItemArchiveActionLabel\(item, now\)/u)
+  assert.match(source, /title="判断待ちをアーカイブへ移動"/u)
+  assert.match(source, /回答可能な質問が復旧している場合/u)
+  assert.match(source, /toast\.show\("判断待ちをアーカイブへ移しました/u)
+  assert.doesNotMatch(source, /期限切れの判断待ちをアーカイブへ移動/u)
 })

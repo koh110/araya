@@ -7,6 +7,8 @@ import {
   type LoopProposalContextInput,
   type LoopProposalQuestion,
   type LoopProposalReference,
+  type LoopProposalVerificationFailureCode,
+  type LoopProposalVerificationStatus,
 } from './model.ts'
 import { OBSERVATION_TIMEOUT_MS } from './observe.ts'
 import type { PluginContext } from './plugin.ts'
@@ -46,12 +48,17 @@ type ReferenceSnapshot = {
   resolved: boolean
 }
 
+type SnapshotResult =
+  | { status: 'verified'; snapshot: ReferenceSnapshot }
+  | {
+      status: 'unavailable' | 'unsupported'
+      failureCode: LoopProposalVerificationFailureCode
+    }
+
 type ReferenceResult = {
   questionIndex: number
   itemIndex: number
-  snapshot: ReferenceSnapshot | null
-  // GitHub / Project の URL として解釈できるか（false は read-only 取得の対象外）
-  supported: boolean
+  result: SnapshotResult
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -133,7 +140,9 @@ function sameIssueReference(left: GitHubReference | null, right: GitHubIssueRefe
 async function runGhJson(
   args: readonly string[],
   ctx: ProposalContextCommandContext,
-): Promise<unknown | null> {
+): Promise<
+  { ok: true; data: unknown } | { ok: false; failureCode: LoopProposalVerificationFailureCode }
+> {
   try {
     const result = await (ctx.runCommand ?? runBoundedCommand)('gh', args, {
       cwd: ctx.cwd,
@@ -143,14 +152,26 @@ async function runGhJson(
       stderr: { mode: 'tail', limitBytes: 1024 },
     })
 
-    if (result.exitCode !== 0 || result.terminationReason !== undefined) {
-      return null
+    if (result.terminationReason === 'timeout') {
+      return { ok: false, failureCode: 'timeout' }
+    }
+
+    if (result.terminationReason !== undefined) {
+      return {
+        ok: false,
+        failureCode:
+          result.terminationReason === 'aborted' ? 'transport_error' : 'invalid_response',
+      }
+    }
+
+    if (result.exitCode !== 0) {
+      return { ok: false, failureCode: 'command_failed' }
     }
 
     const parsed: unknown = JSON.parse(result.stdout)
-    return parsed
+    return { ok: true, data: parsed }
   } catch {
-    return null
+    return { ok: false, failureCode: 'transport_error' }
   }
 }
 
@@ -161,9 +182,9 @@ function keyOfSnapshot(parts: readonly (string | boolean)[]) {
 async function issueSnapshot(
   reference: GitHubIssueReference,
   ctx: ProposalContextCommandContext,
-): Promise<ReferenceSnapshot | null> {
+): Promise<SnapshotResult> {
   const repository = `${reference.owner}/${reference.repo}`
-  const data = await runGhJson(
+  const result = await runGhJson(
     [
       reference.kind,
       'view',
@@ -178,27 +199,35 @@ async function issueSnapshot(
     ctx,
   )
 
+  if (!result.ok) {
+    return { status: 'unavailable', failureCode: result.failureCode }
+  }
+
+  const data = result.data
   if (
     !isRecord(data) ||
     !sameIssueReference(referenceOf(String(data.url ?? '')), reference) ||
     (data.state !== 'OPEN' && data.state !== 'CLOSED') ||
     typeof data.updatedAt !== 'string'
   ) {
-    return null
+    return { status: 'unavailable', failureCode: 'invalid_response' }
   }
 
   const updatedAt = normalizeIsoUtc(data.updatedAt)
 
   if (updatedAt === null) {
-    return null
+    return { status: 'unavailable', failureCode: 'invalid_response' }
   }
   const state = data.state
 
   if (reference.kind === 'issue') {
     return {
-      baselineKey: keyOfSnapshot([reference.kind, state, updatedAt]),
-      currentState: ctx.redact(`${state}・updatedAt ${updatedAt}`),
-      resolved: state === 'CLOSED',
+      status: 'verified',
+      snapshot: {
+        baselineKey: keyOfSnapshot([reference.kind, state, updatedAt]),
+        currentState: ctx.redact(`${state}・updatedAt ${updatedAt}`),
+        resolved: state === 'CLOSED',
+      },
     }
   }
 
@@ -211,7 +240,7 @@ async function issueSnapshot(
   const mergedAt = rawMergedAt === null ? null : normalizeIsoUtc(rawMergedAt)
 
   if (rawMergedAt !== null && mergedAt === null) {
-    return null
+    return { status: 'unavailable', failureCode: 'invalid_response' }
   }
 
   const resolved = state === 'CLOSED' || mergedAt !== null
@@ -222,16 +251,19 @@ async function issueSnapshot(
     : `OPEN・mergeStateStatus ${mergeStateStatus}・${isDraft ? 'draft' : 'not draft'}`
 
   return {
-    baselineKey: keyOfSnapshot([
-      reference.kind,
-      state,
-      updatedAt,
-      mergeStateStatus,
-      isDraft,
-      mergedAt ?? '',
-    ]),
-    currentState: ctx.redact(`${statusText}・updatedAt ${updatedAt}`),
-    resolved,
+    status: 'verified',
+    snapshot: {
+      baselineKey: keyOfSnapshot([
+        reference.kind,
+        state,
+        updatedAt,
+        mergeStateStatus,
+        isDraft,
+        mergedAt ?? '',
+      ]),
+      currentState: ctx.redact(`${statusText}・updatedAt ${updatedAt}`),
+      resolved,
+    },
   }
 }
 
@@ -242,10 +274,9 @@ function projectItemStatus(data: unknown, reference: GitHubProjectReference): st
     return null
   }
 
-  const item = items.find(
-    (entry) =>
-      {return isRecord(entry) && (entry.id === reference.itemId || entry.itemId === reference.itemId)},
-  )
+  const item = items.find((entry) => {
+    return isRecord(entry) && (entry.id === reference.itemId || entry.itemId === reference.itemId)
+  })
 
   if (!isRecord(item) || typeof item.status !== 'string') {
     return null
@@ -267,8 +298,8 @@ function projectItemStatus(data: unknown, reference: GitHubProjectReference): st
 async function projectSnapshot(
   reference: GitHubProjectReference,
   ctx: ProposalContextCommandContext,
-): Promise<ReferenceSnapshot | null> {
-  const data = await runGhJson(
+): Promise<SnapshotResult> {
+  const result = await runGhJson(
     [
       'project',
       'item-list',
@@ -282,37 +313,44 @@ async function projectSnapshot(
     ],
     ctx,
   )
-  const status = projectItemStatus(data, reference)
+  if (!result.ok) {
+    return { status: 'unavailable', failureCode: result.failureCode }
+  }
+
+  const status = projectItemStatus(result.data, reference)
 
   if (status === null) {
-    return null
+    return { status: 'unavailable', failureCode: 'invalid_response' }
   }
 
   const normalizedStatus = status.toLowerCase()
   const safeStatus = ctx.redact(status)
   return {
-    baselineKey: keyOfSnapshot([
-      'project',
-      reference.owner.toLowerCase(),
-      reference.projectNumber,
-      reference.itemId,
-      status,
-    ]),
-    currentState: ctx.redact(`board status: ${safeStatus}`),
-    resolved: ['done', 'closed', 'resolved', 'complete', 'completed', 'merged'].includes(
-      normalizedStatus,
-    ),
+    status: 'verified',
+    snapshot: {
+      baselineKey: keyOfSnapshot([
+        'project',
+        reference.owner.toLowerCase(),
+        reference.projectNumber,
+        reference.itemId,
+        status,
+      ]),
+      currentState: ctx.redact(`board status: ${safeStatus}`),
+      resolved: ['done', 'closed', 'resolved', 'complete', 'completed', 'merged'].includes(
+        normalizedStatus,
+      ),
+    },
   }
 }
 
 async function snapshotOf(
   url: string,
   ctx: ProposalContextCommandContext,
-): Promise<ReferenceSnapshot | null> {
+): Promise<SnapshotResult> {
   const reference = referenceOf(url)
 
   if (reference === null) {
-    return null
+    return { status: 'unsupported', failureCode: 'unsupported_reference' }
   }
 
   if (reference.kind === 'project') {
@@ -322,23 +360,43 @@ async function snapshotOf(
   return await issueSnapshot(reference, ctx)
 }
 
-function questionStatusOf(
-  question: LoopProposalQuestion,
-  items: readonly LoopProposalReference[],
-  initial: boolean,
-) {
-  if (items.every((item) => {return item.status === 'resolved'})) {
-    return { status: 'resolved' as const, reason: 'すべての対象が解決済みです' }
-  }
-
-  if ((!initial && question.status === 'stale') || items.some((item) => {return item.status === 'stale'})) {
+function questionStatusOf(question: LoopProposalQuestion, items: readonly LoopProposalReference[]) {
+  if (
+    items.every((item) => {
+      return item.status === 'resolved'
+    })
+  ) {
     return {
-      status: 'stale' as const,
-      reason: '対象の状態が変化したか、現在状態を再確認できません',
+      status: 'resolved' as const,
+      reason: 'すべての対象が解決済みです',
+      reasonCode: 'reference-resolved' as const,
     }
   }
 
-  return { status: 'active' as const, reason: null }
+  if (
+    question.status === 'stale' ||
+    items.some((item) => {
+      return item.status === 'stale'
+    })
+  ) {
+    const reasonCode =
+      question.statusReasonCode ??
+      (items.some((item) => {
+        return item.verification.status === 'review_required'
+      })
+        ? 'manual-review'
+        : 'decision-relevant-change')
+    return {
+      status: 'stale' as const,
+      reason:
+        reasonCode === 'manual-review'
+          ? '過去の確認結果を自動判定できないため、人間の確認が必要です'
+          : '参照先の判断に関係する状態変化が確認されました',
+      reasonCode,
+    }
+  }
+
+  return { status: 'active' as const, reason: null, reasonCode: null }
 }
 
 async function checkProposalContext(
@@ -346,30 +404,27 @@ async function checkProposalContext(
   ctx: ProposalContextCommandContext,
   nowMs: number,
   initial: boolean,
+  acknowledgeUnverified = false,
 ): Promise<LoopProposalContext> {
   const checkedAt = isoUtc(nowMs)
-  const references = context.questions.flatMap((question, questionIndex) =>
-    {return question.items.flatMap((item, itemIndex) =>
-      {return item.status === 'resolved' ? [] : [{ questionIndex, itemIndex, url: item.url }]},
-    )},
-  )
+  const references = context.questions.flatMap((question, questionIndex) => {
+    return question.items.flatMap((item, itemIndex) => {
+      return item.status === 'resolved' ? [] : [{ questionIndex, itemIndex, url: item.url }]
+    })
+  })
   const results: ReferenceResult[] = await Promise.all(
-    references.map(async ({ questionIndex, itemIndex, url }) => {return {
-      questionIndex,
-      itemIndex,
-      snapshot: await snapshotOf(url, ctx),
-      supported: referenceOf(url) !== null,
-    }}),
+    references.map(async ({ questionIndex, itemIndex, url }) => {
+      return {
+        questionIndex,
+        itemIndex,
+        result: await snapshotOf(url, ctx),
+      }
+    }),
   )
-  const snapshots = new Map<string, ReferenceSnapshot | null>()
-  const unsupported = new Set<string>()
+  const snapshots = new Map<string, SnapshotResult>()
 
   for (const result of results) {
-    snapshots.set(`${result.questionIndex}:${result.itemIndex}`, result.snapshot)
-
-    if (!result.supported) {
-      unsupported.add(`${result.questionIndex}:${result.itemIndex}`)
-    }
+    snapshots.set(`${result.questionIndex}:${result.itemIndex}`, result.result)
   }
 
   const questions = context.questions.map((question, questionIndex) => {
@@ -378,53 +433,80 @@ async function checkProposalContext(
         return item
       }
 
-      const snapshot = snapshots.get(`${questionIndex}:${itemIndex}`) ?? null
+      const result = snapshots.get(`${questionIndex}:${itemIndex}`)
+      if (result === undefined) return item
 
-      if (snapshot === null) {
-        if (unsupported.has(`${questionIndex}:${itemIndex}`)) {
-          return {
-            ...item,
-            currentState: '参照先の現在状態を再確認できません（read-only 取得失敗または未対応 URL）',
-            checkedAt,
-            status: 'stale',
-          }
-        }
+      const verificationStatus: LoopProposalVerificationStatus =
+        result.status === 'verified' ? 'verified' : result.status
 
-        // read-only 取得の失敗は「変化した」証拠ではない。未検証として直前の状態を保ち、質問を無効にしない
+      if (result.status !== 'verified') {
         return {
           ...item,
-          currentState: '参照先の現在状態を取得できませんでした（未検証。直前の判定を維持）',
-          checkedAt,
-          status: initial ? 'active' : item.status,
+          currentState: initial
+            ? result.status === 'unsupported'
+              ? '参照先の形式が未対応のため現在状態を確認できません（未検証）'
+              : '参照先の現在状態を取得できませんでした（未検証。直前の判定を維持）'
+            : item.currentState,
+          verification: {
+            ...item.verification,
+            status: verificationStatus,
+            lastAttemptAt: checkedAt,
+            failureCode: result.failureCode,
+          },
         }
       }
 
+      const snapshot = result.snapshot
+      const hasBaseline = item.baselineKey !== null
+      const baselineMatches = hasBaseline && snapshot.baselineKey === item.baselineKey
+      const captureAcknowledgedBaseline =
+        !initial &&
+        acknowledgeUnverified &&
+        (item.verification.status === 'review_required' || !hasBaseline)
+      const requiresReview =
+        !captureAcknowledgedBaseline &&
+        (item.verification.status === 'review_required' || (!initial && !hasBaseline))
       const status = snapshot.resolved
         ? 'resolved'
-        : initial
-          ? 'active'
-          : item.status === 'stale'
-            ? 'stale'
-            : item.baselineKey === null || snapshot.baselineKey === item.baselineKey
+        : item.status === 'stale'
+          ? 'stale'
+          : requiresReview
+            ? item.status
+            : initial || baselineMatches || captureAcknowledgedBaseline
               ? 'active'
               : 'stale'
+      const verification = requiresReview
+        ? {
+            status: 'review_required' as const,
+            lastAttemptAt: checkedAt,
+            lastVerifiedAt: item.verification.lastVerifiedAt,
+            failureCode: null,
+          }
+        : {
+            status: 'verified' as const,
+            lastAttemptAt: checkedAt,
+            lastVerifiedAt: checkedAt,
+            failureCode: null,
+          }
 
       return {
         ...item,
         currentState: snapshot.currentState,
-        // 初回の取得に失敗していた item は、最初に取得できた状態を基準にする
-        baselineKey: initial || item.baselineKey === null ? snapshot.baselineKey : item.baselineKey,
+        baselineKey:
+          initial || captureAcknowledgedBaseline ? snapshot.baselineKey : item.baselineKey,
         checkedAt,
         status,
+        verification,
       }
     })
-    const questionStatus = questionStatusOf(question, items, initial)
+    const questionStatus = questionStatusOf(question, items)
 
     return {
       ...question,
       items,
       status: questionStatus.status,
       statusReason: questionStatus.reason,
+      statusReasonCode: questionStatus.reasonCode,
     }
   })
 
@@ -441,32 +523,46 @@ export async function captureProposalContext(
   const context: LoopProposalContext = {
     observedAt: now,
     checkedAt: now,
-    questions: input.questions.map((question) => {return {
-      question: ctx.redact(question.question),
-      items: question.items.map((item) => {return {
-        label: ctx.redact(item.label),
-        url: ctx.redact(item.url),
-        observedState: ctx.redact(item.currentState),
-        currentState: ctx.redact(item.currentState),
-        baselineKey: null,
-        checkedAt: null,
-        status: 'stale',
-      }}),
-      choices: question.choices.map((choice) => {return {
-        id: choice.id,
-        meaning: ctx.redact(choice.meaning),
-      }}),
-      ask: ctx.redact(question.ask),
-      recommendation:
-        question.recommendation === null
-          ? null
-          : {
-              choiceId: question.recommendation.choiceId,
-              reason: ctx.redact(question.recommendation.reason),
+    questions: input.questions.map((question) => {
+      return {
+        question: ctx.redact(question.question),
+        items: question.items.map((item) => {
+          return {
+            label: ctx.redact(item.label),
+            url: ctx.redact(item.url),
+            observedState: ctx.redact(item.currentState),
+            currentState: ctx.redact(item.currentState),
+            baselineKey: null,
+            checkedAt: null,
+            status: 'active',
+            verification: {
+              status: 'unavailable',
+              lastAttemptAt: null,
+              lastVerifiedAt: null,
+              failureCode: null,
             },
-      status: 'stale',
-      statusReason: '状態の再確認待ち',
-    }}),
+          }
+        }),
+        choices: question.choices.map((choice) => {
+          return {
+            id: choice.id,
+            meaning: ctx.redact(choice.meaning),
+          }
+        }),
+        ask: ctx.redact(question.ask),
+        recommendation:
+          question.recommendation === null
+            ? null
+            : {
+                choiceId: question.recommendation.choiceId,
+                reason: ctx.redact(question.recommendation.reason),
+              },
+        status: 'active',
+        statusReason: null,
+        statusReasonCode: null,
+        manuallyReviewedAt: null,
+      }
+    }),
   }
 
   return await checkProposalContext(context, ctx, nowMs, true)
@@ -476,8 +572,43 @@ export async function refreshProposalContext(
   context: LoopProposalContext,
   ctx: ProposalContextCommandContext,
   nowMs: number,
+  options: { acknowledgeUnverified?: boolean } = {},
 ): Promise<LoopProposalContext> {
-  return await checkProposalContext(context, ctx, nowMs, false)
+  return await checkProposalContext(
+    context,
+    ctx,
+    nowMs,
+    false,
+    options.acknowledgeUnverified === true,
+  )
+}
+
+export function markProposalContextUnavailable(
+  context: LoopProposalContext,
+  nowMs: number,
+): LoopProposalContext {
+  const attemptedAt = isoUtc(nowMs)
+  return {
+    ...context,
+    checkedAt: attemptedAt,
+    questions: context.questions.map((question) => {
+      return {
+        ...question,
+        items: question.items.map((item) => {
+          if (item.status === 'resolved') return item
+          return {
+            ...item,
+            verification: {
+              ...item.verification,
+              status: 'unavailable',
+              lastAttemptAt: attemptedAt,
+              failureCode: 'command_failed',
+            },
+          }
+        }),
+      }
+    }),
+  }
 }
 
 export type ProposalContextSection = {
@@ -567,7 +698,9 @@ export function proposalContextSections(context: LoopProposalContext): ProposalC
 
 export function renderProposalContext(context: LoopProposalContext) {
   const sections = proposalContextSections(context)
-  const activeSections = sections.filter((section) => {return section.status === 'active'})
+  const activeSections = sections.filter((section) => {
+    return section.status === 'active'
+  })
   const lines = [`状態の最終確認: ${context.checkedAt}`]
 
   for (const section of sections) {
@@ -580,7 +713,9 @@ export function renderProposalContext(context: LoopProposalContext) {
   lines.push(
     activeSections.length > 0
       ? `この判断が欲しい: ${activeSections
-          .map((section) => {return `Q${section.questionNumber}: ${questionAsk(section.askLine)}`})
+          .map((section) => {
+            return `Q${section.questionNumber}: ${questionAsk(section.askLine)}`
+          })
           .join(' / ')}`
       : sections.length === 0
         ? 'この判断が欲しい: ありません（すべて解決済みです）'

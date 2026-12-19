@@ -5,7 +5,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 
-export const LOOP_STATE_VERSION = 10
+export const LOOP_STATE_VERSION = 11
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 export const LOOP_GOAL_IDENTITY_PATTERN =
@@ -181,7 +181,13 @@ export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human
 // main 会話への inject を認める decision。loop の判断 run には tool が無いので、調査も dispatch も
 // 実行するのは main 会話。investigate は承認（人間の dispatch か autoDispatch）で read-only 調査案件になる
 export const INJECTABLE_DECISIONS: readonly LoopDecision[] = ['investigate', 'dispatch']
-const LOOP_INJECT_STATUSES = ['pending', 'injected', 'failed'] as const
+const LOOP_INJECT_STATUSES = [
+  'pending',
+  'awaiting_verification',
+  'blocked',
+  'injected',
+  'failed',
+] as const
 const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
 export type LoopGoal = {
@@ -227,6 +233,26 @@ export type LoopProposalContextInput = {
 }
 
 type LoopProposalReferenceStatus = 'active' | 'stale' | 'resolved'
+export type LoopProposalVerificationStatus =
+  | 'verified'
+  | 'unavailable'
+  | 'unsupported'
+  | 'review_required'
+export type LoopProposalVerificationFailureCode =
+  | 'timeout'
+  | 'transport_error'
+  | 'authentication_or_permission'
+  | 'target_missing_or_inaccessible'
+  | 'command_failed'
+  | 'invalid_response'
+  | 'unsupported_reference'
+
+type LoopProposalVerification = {
+  status: LoopProposalVerificationStatus
+  lastAttemptAt: string | null
+  lastVerifiedAt: string | null
+  failureCode: LoopProposalVerificationFailureCode | null
+}
 
 export type LoopProposalReference = {
   label: string
@@ -236,12 +262,15 @@ export type LoopProposalReference = {
   baselineKey: string | null
   checkedAt: string | null
   status: LoopProposalReferenceStatus
+  verification: LoopProposalVerification
 }
 
 export type LoopProposalQuestion = Omit<LoopProposalQuestionInput, 'items'> & {
   items: LoopProposalReference[]
   status: LoopProposalReferenceStatus
   statusReason: string | null
+  statusReasonCode: 'decision-relevant-change' | 'reference-resolved' | 'manual-review' | null
+  manuallyReviewedAt: string | null
 }
 
 export type LoopProposalContext = {
@@ -275,6 +304,8 @@ export type LoopInjectRequest = {
   lastError: string | null
   // delivery（main 会話への inject）が届いた時点で届いていた観測 occurrence key。失敗した request は null
   deliveredEvidenceKey: string | null
+  // 未確認 baseline を人が引き受けた時刻。読取失敗を無視する権限ではない
+  verificationAcknowledgedAt: string | null
 }
 
 // 判断 run が出した「人間が応答すべき pending」。dry_run では作業は始めず、提案として保持する
@@ -1211,6 +1242,8 @@ function isInjectShapeBase(value: unknown) {
     Number.isInteger(value.attempts) &&
     value.attempts >= 0 &&
     (value.injectedAt === null || typeof value.injectedAt === 'string') &&
+    (value.verificationAcknowledgedAt === null ||
+      isCanonicalIsoUtc(value.verificationAcknowledgedAt)) &&
     (value.lastError === null ||
       (typeof value.lastError === 'string' && value.lastError.length <= MAX_INJECT_ERROR_CHARS))
   )
@@ -1322,11 +1355,18 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
         'recommendation',
         'status',
         'statusReason',
+        'statusReasonCode',
+        'manuallyReviewedAt',
       ]) ||
       !Array.isArray(question.items) ||
       !Object.prototype.hasOwnProperty.call(question, 'recommendation') ||
       !isValueFrom(['active', 'stale', 'resolved'], question.status) ||
-      (question.statusReason !== null && !isBoundedText(question.statusReason, 300))
+      (question.statusReason !== null && !isBoundedText(question.statusReason, 300)) ||
+      !isValueFrom(
+        ['decision-relevant-change', 'reference-resolved', 'manual-review', null],
+        question.statusReasonCode,
+      ) ||
+      (question.manuallyReviewedAt !== null && !isCanonicalIsoUtc(question.manuallyReviewedAt))
     ) {
       return false
     }
@@ -1370,6 +1410,7 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
           'baselineKey',
           'checkedAt',
           'status',
+          'verification',
         ]) &&
         isBoundedText(item.label, 120) &&
         isProposalReferenceUrl(item.url) &&
@@ -1377,10 +1418,37 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
         isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
         (item.baselineKey === null || isBoundedText(item.baselineKey, 200)) &&
         (item.checkedAt === null || isCanonicalIsoUtc(item.checkedAt)) &&
-        isValueFrom(['active', 'stale', 'resolved'], item.status)
+        isValueFrom(['active', 'stale', 'resolved'], item.status) &&
+        isProposalVerificationShape(item.verification)
       )
     })
   })
+}
+
+function isProposalVerificationShape(value: unknown): value is LoopProposalVerification {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, ['status', 'lastAttemptAt', 'lastVerifiedAt', 'failureCode']) ||
+    !isValueFrom(['verified', 'unavailable', 'unsupported', 'review_required'], value.status) ||
+    (value.lastAttemptAt !== null && !isCanonicalIsoUtc(value.lastAttemptAt)) ||
+    (value.lastVerifiedAt !== null && !isCanonicalIsoUtc(value.lastVerifiedAt))
+  ) {
+    return false
+  }
+
+  return isValueFrom(
+    [
+      'timeout',
+      'transport_error',
+      'authentication_or_permission',
+      'target_missing_or_inaccessible',
+      'command_failed',
+      'invalid_response',
+      'unsupported_reference',
+      null,
+    ],
+    value.failureCode,
+  )
 }
 
 function isProposalFields(value: Record<string, unknown>) {

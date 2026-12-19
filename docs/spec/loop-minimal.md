@@ -18,11 +18,11 @@ model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流
 <ARAYA_DATA_DIR>/hoot/state.json   # 廃止済み。runtime は参照せず、旧pathからの自動移行もしない
 ```
 
-- 現行 state の `version` は **10**（`LOOP_STATE_VERSION`）。通常runtimeは現行形式だけを受け付け、旧形式を読み込み時に変換しない。deployでは停止後に使い捨ての `scripts/migrate-loop-state-v10.mjs` を一度実行し、version 9だけを現行形式へ移す。version 1〜8向けの互換処理・段階移行は残さない。
-- version 9から10への単発移行では、現行形式へversionを進め、proposalの旧 `expired` statusを `open` に戻す。移行後の通常runtimeは通知・期限判定を現行schemaで処理する。移行不能または不正なstateならdeployを失敗させる。
+- 現行 state の `version` は **11**（`LOOP_STATE_VERSION`）。通常runtimeは現行形式だけを受け付け、旧形式を読み込み時に変換しない。deployでは停止後に使い捨ての `scripts/migrate-loop-state-v11.mjs` を一度実行し、version 9/10を現行形式へ移す。version 1〜8向けの互換処理・段階移行は残さない。
+- version 9/10から11への単発移行では、現行形式へversionを進め、旧 `expired` statusを `open` に戻す。曖昧なlegacy staleは `review_required` とし、保留回答を実行可能にしない。移行後の通常runtimeは通知・期限判定を現行schemaで処理する。移行不能または不正なstateならdeployを失敗させる。
 - state は JSON 1 件。壊れた file は **復旧せず** `loop_state_invalid` の誤りとして表面化する（黙って初期化しない）。restore は unit stop → file 差し替え → unit start。
 - 判断 run の記録（`runs`）は直近 200 件だけ保つ（`MAX_RUNS_KEPT`）。proposals は直近 50 件（`MAX_PROPOSALS_KEPT`。closed を古い順に落として open を残す）。open な proposal は最大 10 件（`MAX_OPEN_PROPOSALS`）。inject request（`injectRequests`）は直近 20 件（`MAX_INJECTS_KEPT`。terminal（`injected` / `failed`）を古い順に落とし、terminal が無いときだけ oldest pending を落とす）。
-- `isLoopStateShape` は現行schemaだけを検証する。stateの各field・上限・statusの定義はこの文書の各節と現行validatorを基準とする。旧versionの形はruntime readで受け付けず、deploy migrationが対象にできるのは直前versionだけ。
+- `isLoopStateShape` は現行schemaだけを検証する。stateの各field・上限・statusの定義はこの文書の各節と現行validatorを基準とする。旧versionの形はruntime readで受け付けず、deploy migrationが対象にできるのは明示したversion 9/10だけ。
 - 観測 snapshot（`loop.observations`）は直近 8 occurrence（`OBSERVATION_SNAPSHOTS_KEPT`）に、**delivery が参照している snapshot（`injectRequests[].deliveredEvidenceKey`）を加えて**保つ（`appendObservationSnapshot(observations, snapshot, pinnedEvidenceKeysOf(state))`。合計は `OBSERVATION_SNAPSHOTS_MAX = OBSERVATION_SNAPSHOTS_KEPT + MAX_INJECTS_KEPT` まで。pinned になれる数は inject request の数以下なので bound を越えない）。window だけで切ると delivery 数時間後に before 側が消えて goal への効果を評価できなくなるため。同じ `occurrenceKey` の書き直しは 1 件に揃えて append。**external text（title・body・gap text）は snapshot に残さない**（number・件数・fingerprint・時刻だけ）。会話 transcript を loop の JSON に増やさないという約束を evidence でも守る。
 - 書き込みは `state.json.<rand>.tmp` → rename（atomic）。directory は `0700`、file は `0600`。
 - 会話 transcript は loop の JSON には含めない。loop 専用の Pi durable conversation id（number）だけ保存し、main の Discord 会話とは別に opens する。
@@ -157,6 +157,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - 期限内の open 提案が応答できなくなっていても（有効な質問が無い）、再確認の判断文脈にも有効な質問が無く全質問が resolved でもなければ（質問がすべて stale、stale と resolved の混在、質問なし）、その提案を更新先にする。人間が応答できない提案を再確認のたびに別 record にして積み上げないため。同じ key に複数あるときは `createdAt` が最新の提案を更新する。有効な質問を持つ再確認は、応答できない提案を書き換えず新しい提案（新しい `createdAt` / `expiresAt`）として作る。期限切れの提案は更新せず、未回答の記録として残す。resolved の提案は reopen しない。
 - `evidenceOccurrenceKeys` は根拠になった occurrence key そのもの（`loop:<ISO UTC>`）。JSON のまま occurrenceKey が **public evidence ID** で、`araya loop runs` の記録と突き合わせられる。
 - `expiresAt`（`createdAt + proposalTtlHours`）を過ぎても status は `open` のまま。期限超過は `expiresAt <= now` から導出し、再通知・承認・一覧では期限切れとして扱う。旧 state の `expired` は read 時に `open` へ正規化する。
+- 参照先の読取失敗・確認済み変更・回答期限を独立して扱う設計、legacy record migration、回答後の実行gateは [Loop提案の参照先確認と回答期限](loop-proposal-reference-verification.md) を参照する。
 - open な proposal が `MAX_OPEN_PROPOSALS`（10）以上のとき、新しい提案は作らない（`loop_proposal_limit` に log する）。
 - **再提醒**: open に対して基準時刻 `lastReminderAt ?? createdAt`・間隔 `tickMinutes * 2 ** reminders` の backoff で `maxProposalReminders` 回まで、1 tick に 1 件だけ送る（1 件目はその次の occurrence）。`maxProposalReminders=0` で送らない。期限切れで止まる。**同じ proposal に pending inject が入っている間は送らない**（main 会話へ渡す列に入っている案件を人間に重ねて押さないため。inject が `failed` で pending が無くなれば提醒は戻る）。
 - 人間の応答は `araya loop proposal resolve --key <key>`（期限内の open を `resolved` にする）。永続 status は `open` / `resolved`。
@@ -303,7 +304,7 @@ channel からの操作は Discord の slash command に統一する。CLI 側�
 
 ## 実装済みの歯止め
 
-- **state version 10**: 通常runtimeは現行形式だけを検証する。deployの停止工程で直前version 9のみ一度だけ移行し、旧 `expired` proposal statusを `open` に変換する。古いversion向けの互換処理・段階移行はない。
+- **state version 11**: 通常runtimeは現行形式を検証する。deployの停止工程でversion 9/10を一度だけ移行し、曖昧なlegacy staleを `review_required` として保つ。古いversion向けの互換処理・段階移行はない。
 - **evidence は事実の照合だけ**（Issue #10 acceptance 5）: 観測 snapshot は直近 8 occurrence + delivery が参照している分（`OBSERVATION_SNAPSHOTS_KEPT` / `OBSERVATION_SNAPSHOTS_MAX`）、1 snapshot 6 repo / 1 list 30 number、goal に出す delivery は直近 3 件、prompt の goal 6 件・delta 4 件・number 8 件。delivery 前後の open list の membership 変化だけを出し、closed / merged の区別と goal の完結は観測しない（`goalEvidenceOf` は pure で、goal status も inject status も変えない。`araya loop evidence` は read-only）。
 - **goal purge は status gate だけの明示削除**（Issue #72）: `purgeGoal` は `updateLoopState` の lock 越し read -> mutate -> atomic write の中に居て、`status === 'retired'` の 1 件だけ `state.goals` から除き、`loop.goalFingerprints` の該当 key も一緒に落とす。goalKeys の history snapshot bound（runs 50 / closed proposals 50 / open 20 / inject requests 20）は purge では変えない（参照を削除して history を塗り替えない）。自動 purge・retired の window 削除は無い（goal の削除は人間の明示的な key 指定を通る）
 - **precheck**: 観測 fingerprint（goal 単位）が変わらなければ model を呼ばず `source: 'precheck'` の noop を記録。複数 goal は 1 件でも変われば run。観測に gap が 1 件でもある occurrence は precheck しない。
