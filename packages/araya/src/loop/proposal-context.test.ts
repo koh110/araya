@@ -310,3 +310,79 @@ test("captureProposalContext: 未対応 memo URL は未確認として stale に
     ),
   );
 });
+
+function ghResult(stdout: string, exitCode = 0): BoundedProcessResult {
+  return {
+    exitCode,
+    signal: null,
+    stdout,
+    stderr: exitCode === 0 ? "" : "network error",
+    stdoutBytes: 0,
+    stderrBytes: 0,
+    terminationReason: undefined,
+    terminationConfirmed: true,
+  };
+}
+
+const openPr = JSON.stringify({
+  state: "OPEN",
+  updatedAt,
+  mergeStateStatus: "CLEAN",
+  mergedAt: null,
+  isDraft: false,
+  url: "https://github.com/koh110/araya/pull/187",
+});
+
+test("gh の取得失敗は stale ではなく未検証として扱い、質問を無効にしない", async () => {
+  const failing = async () => {
+    return ghResult("", 1);
+  };
+  const working = async () => {
+    return ghResult(openPr);
+  };
+  const initial = await captureProposalContext(
+    contextInput,
+    { cwd: "/repo", runCommand: failing, redact: identityRedact },
+    Date.parse(observedAt),
+  );
+
+  assert.equal(initial.questions[0]?.status, "active");
+  assert.equal(initial.questions[0]?.items[0]?.status, "active");
+  assert.equal(initial.questions[0]?.items[0]?.baselineKey, null);
+  assert.match(initial.questions[0]?.items[0]?.currentState ?? "", /未検証/u);
+
+  // 基準を取れなかった item は、最初に取得できた状態を基準にして active を保つ
+  const recovered = await refreshProposalContext(
+    initial,
+    { cwd: "/repo", runCommand: working, redact: identityRedact },
+    Date.parse(observedAt) + 60_000,
+  );
+  assert.equal(recovered.questions[0]?.status, "active");
+  assert.notEqual(recovered.questions[0]?.items[0]?.baselineKey, null);
+
+  // 基準を持つ active な item は、後続の取得失敗でも stale にならない
+  const refreshedFailing = await refreshProposalContext(
+    recovered,
+    { cwd: "/repo", runCommand: failing, redact: identityRedact },
+    Date.parse(observedAt) + 120_000,
+  );
+  assert.equal(refreshedFailing.questions[0]?.status, "active");
+  assert.equal(
+    refreshedFailing.questions[0]?.items[0]?.baselineKey,
+    recovered.questions[0]?.items[0]?.baselineKey,
+  );
+
+  // 取得できて状態が変わっていれば、従来どおり stale になる
+  const changed = await refreshProposalContext(
+    recovered,
+    {
+      cwd: "/repo",
+      runCommand: async () => {
+        return ghResult(JSON.stringify({ ...JSON.parse(openPr), updatedAt: "2026-12-15T09:30:00.000Z" }));
+      },
+      redact: identityRedact,
+    },
+    Date.parse(observedAt) + 180_000,
+  );
+  assert.equal(changed.questions[0]?.status, "stale");
+});

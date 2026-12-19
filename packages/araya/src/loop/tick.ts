@@ -1502,15 +1502,13 @@ export function createLoop(deps: LoopTickDeps) {
       refreshedContext = {
         ...previousContext,
         checkedAt,
+        // 再確認の失敗は stale の証拠ではない。直前の判定を維持し、未検証であることだけ記録する
         questions: previousContext.questions.map((question) => {return {
           ...question,
-          status: 'stale',
-          statusReason: '現在の状態を再確認できなかったため、この質問は無効です',
           items: question.items.map((item) => {return {
             ...item,
-            currentState: '現在の状態を再確認できませんでした',
+            currentState: '現在の状態を再確認できませんでした（未検証。直前の判定を維持）',
             checkedAt,
-            status: 'stale',
           }}),
         }}),
       }
