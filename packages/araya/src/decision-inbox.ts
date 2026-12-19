@@ -510,12 +510,25 @@ function withSupersededNote(
   return { ...item, context: item.context === '' ? note : `${item.context}\n\n${note}` }
 }
 
-// 同じ proposal key（goal keys + decision）の提案は、Loop が 1 件の確認として扱う（upsertProposal）。
-// 期限切れや判断文脈の無効化で応答できなくなった過去の提案は、同じ key の最新の提案へ集約して、
-// 同じ確認が一覧に並ばないようにする。表示だけの集約で、source record は変更しない。
-// 応答できる pending の提案は、同じ key に別の提案があっても一覧から外さない。
-// 集約はアーカイブの絞り込みより前に行う。代表をアーカイブしたとき、古い提案が代わりに現れないようにするため。
-// 注記の件数には、既にアーカイブ済みで一覧に出ていなかった提案を含めない。
+function normalizedConfirmationText(value: string): string {
+  return value.normalize('NFC').replace(/\s+/gu, ' ').trim()
+}
+
+// proposal key は goal 集合と decision の範囲を決める。pending 同士をまとめるときは、
+// 質問と選択肢も一致させ、同じ PR に触れていても別の判断を隠さない。
+function proposalQuestionContentKey(item: DecisionInboxItem): string {
+  return JSON.stringify([
+    normalizedConfirmationText(item.question),
+    item.choices.map((choice) => {
+      return [normalizedConfirmationText(choice.label), normalizedConfirmationText(choice.reply)]
+    }),
+  ])
+}
+
+// 同じ proposal key の期限切れ・stale 提案は従来どおり代表へ畳む。
+// 同じ key の pending は、質問と選択肢まで同じものだけ最新1件へ畳む。
+// 表示だけの集約で source record は変更せず、注記で畳んだ件数と最古時刻を残す。
+// 集約はアーカイブの絞り込みより前に行い、アーカイブ済みの項目は注記件数に含めない。
 function foldSupersededProposalItems(
   items: readonly DecisionInboxItem[],
   archivedItemIds: ReadonlySet<string> | undefined,
@@ -537,16 +550,38 @@ function foldSupersededProposalItems(
     const stale = group.filter((item) => {
       return item.status !== 'pending'
     })
-    // pending があればそれを残し、無ければ最新の stale を代表にする
-    const kept = pending.length > 0 ? pending : stale.slice(-1)
-    const superseded = (pending.length > 0 ? stale : stale.slice(0, -1)).filter((item) => {
-      return archivedItemIds?.has(item.id) !== true
-    })
-    folded.push(
-      ...kept.map((item, index) => {
-        return index === kept.length - 1 ? withSupersededNote(item, superseded) : item
-      }),
-    )
+    if (pending.length === 0) {
+      const representative = stale.at(-1)
+      if (representative === undefined) continue
+      const superseded = stale.slice(0, -1).filter((item) => {
+        return archivedItemIds?.has(item.id) !== true
+      })
+      folded.push(withSupersededNote(representative, superseded))
+      continue
+    }
+
+    const pendingGroups = new Map<string, DecisionInboxItem[]>()
+    for (const item of pending) {
+      const key = proposalQuestionContentKey(item)
+      const matching = pendingGroups.get(key)
+      if (matching === undefined) pendingGroups.set(key, [item])
+      else matching.push(item)
+    }
+
+    const latestPending = pending.at(-1)
+    for (const matching of pendingGroups.values()) {
+      const representative = matching.at(-1)
+      if (representative === undefined) continue
+      const superseded = [
+        ...matching.slice(0, -1),
+        ...(representative.id === latestPending?.id ? stale : []),
+      ]
+        .sort(compareDecisionInboxPosition)
+        .filter((item) => {
+          return archivedItemIds?.has(item.id) !== true
+        })
+      folded.push(withSupersededNote(representative, superseded))
+    }
   }
   return folded
 }
