@@ -442,6 +442,11 @@ async function checkProposalContext(
       if (result.status !== 'verified') {
         return {
           ...item,
+          currentState: initial
+            ? result.status === 'unsupported'
+              ? '参照先の形式が未対応のため現在状態を確認できません（未検証）'
+              : '参照先の現在状態を取得できませんでした（未検証。直前の判定を維持）'
+            : item.currentState,
           verification: {
             ...item.verification,
             status: verificationStatus,
