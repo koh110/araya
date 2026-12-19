@@ -93,6 +93,103 @@ export function parseLoopArguments(args: readonly string[]): ParsedLoopArguments
   return { positionals, options }
 }
 
+const GOAL_WRITE_OPTIONS = [
+  'key',
+  'objective',
+  'scope',
+  'constraint',
+  'constraint-append',
+  'review-at',
+  'data-dir',
+]
+const SETTINGS_SET_OPTIONS = [
+  'enabled',
+  'mode',
+  'tick-minutes',
+  'max-runs-per-day',
+  'notify-decisions',
+  'precheck',
+  'watchdog-hours',
+  'digest-hour-utc',
+  'reset-conversation-after-runs',
+  'goal-review-days',
+  'goal-patrol-minutes',
+  'proposal-ttl-hours',
+  'max-proposal-reminders',
+  'auto-dispatch',
+  'conversation-read',
+  'max-injects-per-day',
+  'inject-cooldown-minutes',
+  'data-dir',
+]
+
+const GOAL_UPDATE_HELP = [
+  'araya loop goal update --key <key> [変更する項目...]',
+  '  変更する項目は 1 つ以上必要です。指定しなかった項目は変わりません。',
+  '  --objective "<目的>"          目的を置き換える',
+  '  --scope <a,b,...>            scope を置き換える（JSON 配列 ["a","b"] も可）',
+  '  --constraint <a,b,...>       constraints を**全置換**する（既存の制約は消える。JSON 配列も可）',
+  '  --constraint-append <a,b,...> 既存の constraints に追記する（重複は足さない）',
+  '  --review-at <YYYY-MM-DD|ISO datetime|none>  review 期限（none で無期限）',
+  '  --data-dir <path>            state の場所を明示する（通常は不要）',
+  '  --constraint と --constraint-append は同時に指定できません。',
+  '  更新後に、変更した項目の更新前と更新後を表示します。',
+  '例:',
+  '  araya loop goal update --key quality --constraint-append "main へ直接 push しない"',
+  '  araya loop goal update --key quality --constraint "制約A,制約B"   # 全置換',
+].join('\n')
+
+const GOAL_ADD_HELP = [
+  'araya loop goal add --key <key> --objective "<目的>" [--scope <a,b,...>] [--constraint <a,b,...>] [--review-at <YYYY-MM-DD|ISO datetime|none>]',
+  '  scope・constraint は comma 区切りか JSON 配列。既にある key は loop_goal_exists になります（変更は goal update）。',
+].join('\n')
+
+const SETTINGS_SET_HELP = [
+  'araya loop settings set --<項目名> <値> ...',
+  '  項目名は kebab-case のみ受け付けます（camelCase・位置引数・JSON 引数は受け付けません）。',
+  `  使える項目: ${SETTINGS_SET_OPTIONS.filter((name) => {return name !== 'data-dir'}).map((name) => {return `--${name}`}).join(' ')}`,
+  '  各項目の意味と現在値は araya loop settings show で確認できます。',
+  '例:',
+  '  araya loop settings set --proposal-ttl-hours 720',
+].join('\n')
+
+/** --help が指す subcommand 単位のヘルプ。該当がなければ null（呼び出し側が全体ヘルプを出す） */
+export function loopSubcommandHelp(args: readonly string[]): string | null {
+  const positionals = args.filter((arg) => {return !arg.startsWith('-')})
+
+  if (positionals[0] === 'goal' && positionals[1] === 'update') {
+    return GOAL_UPDATE_HELP
+  }
+
+  if (positionals[0] === 'goal' && positionals[1] === 'add') {
+    return GOAL_ADD_HELP
+  }
+
+  if (positionals[0] === 'settings' && positionals[1] === 'set') {
+    return SETTINGS_SET_HELP
+  }
+
+  return null
+}
+
+function camelToKebab(name: string) {
+  return name.replace(/[A-Z]/gu, (char) => {return `-${char.toLowerCase()}`})
+}
+
+function assertKnownOptions(options: Record<string, string>, known: readonly string[], help: string) {
+  for (const name of Object.keys(options)) {
+    if (known.includes(name)) {
+      continue
+    }
+
+    const candidates = [camelToKebab(name), name.replace(/s$/u, '')]
+    const suggestion = candidates.find((candidate) => {return candidate !== name && known.includes(candidate)})
+    throw new Error(
+      `loop_invalid_argument: 不明な option --${name} です${suggestion === undefined ? '' : `（--${suggestion} のことですか）`}\n${help}`,
+    )
+  }
+}
+
 function booleanOf(name: string, value: string | undefined) {
   if (value === undefined) {
     return undefined
@@ -541,6 +638,38 @@ function settingsSummary(settings: LoopSettings) {
   ].join('\n')
 }
 
+function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
+  if (before === undefined) {
+    return ''
+  }
+
+  const lines: string[] = []
+  const show = (values: readonly string[]) => {return values.length === 0 ? '（なし）' : values.join(' / ')}
+
+  if (before.objective !== after.objective) {
+    lines.push(`  objective: ${before.objective} → ${after.objective}`)
+  }
+
+  if (before.scope.join('\n') !== after.scope.join('\n')) {
+    lines.push(`  scope: ${show(before.scope)} → ${show(after.scope)}`)
+  }
+
+  if (before.constraints.join('\n') !== after.constraints.join('\n')) {
+    const removed = before.constraints.filter((entry) => {return !after.constraints.includes(entry)})
+    lines.push(`  constraints: ${show(before.constraints)} → ${show(after.constraints)}`)
+
+    if (removed.length > 0) {
+      lines.push(`  ⚠ constraints ${removed.length} 件が外れました（追記は --constraint-append）: ${removed.join(' / ')}`)
+    }
+  }
+
+  if (before.reviewAt !== after.reviewAt) {
+    lines.push(`  reviewAt: ${before.reviewAt ?? 'none'} → ${after.reviewAt ?? 'none'}`)
+  }
+
+  return lines.length === 0 ? '\n（変更はありませんでした）' : `\n変更内容:\n${lines.join('\n')}`
+}
+
 export async function runLoopCommand(args: readonly string[], deps: LoopCommandDependencies) {
   const { positionals, options } = parseLoopArguments(args)
   // --data-dir を明示指定しない限り ARAYA_DATA_DIR / config の resolution を使う（bot process と同じ file）
@@ -570,6 +699,12 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     }
 
     if (subcommand === 'add' || subcommand === 'update') {
+      assertKnownOptions(options, GOAL_WRITE_OPTIONS, subcommand === 'add' ? GOAL_ADD_HELP : GOAL_UPDATE_HELP)
+
+      if (subcommand === 'add' && options['constraint-append'] !== undefined) {
+        throw new Error('loop_invalid_argument: --constraint-append は goal update だけで使えます')
+      }
+
       if (key === undefined || key === '') {
         throw new Error('loop_invalid_argument: --key が必要です')
       }
@@ -611,22 +746,44 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         requestedObjective === undefined &&
         options.scope === undefined &&
         options.constraint === undefined &&
+        options['constraint-append'] === undefined &&
         options['review-at'] === undefined
       ) {
-        throw new Error('loop_invalid_argument: goal update では変更する項目を指定してください')
+        throw new Error(
+          `loop_invalid_argument: goal update では変更する項目を指定してください\n${GOAL_UPDATE_HELP}`,
+        )
       }
+
+      if (options.constraint !== undefined && options['constraint-append'] !== undefined) {
+        throw new Error(
+          'loop_invalid_argument: --constraint（全置換）と --constraint-append（追記）は同時に指定できません',
+        )
+      }
+
+      const before = (await readLoopState(dataDir)).goals.find((goal) => {return goal.key === key.trim()})
+      const appended = goalListOf(options['constraint-append'])
       const patch: LoopGoalUpdatePatch = {
         ...(requestedObjective !== undefined ? { objective: requestedObjective } : {}),
         ...(options.scope !== undefined ? { scope: goalListOf(options.scope) ?? [] } : {}),
         ...(options.constraint !== undefined
           ? { constraints: goalListOf(options.constraint) ?? [] }
           : {}),
+        ...(appended !== undefined && before !== undefined
+          ? {
+              constraints: [
+                ...before.constraints,
+                ...appended.filter((entry) => {return !before.constraints.includes(entry)}),
+              ],
+            }
+          : {}),
         ...(options['review-at'] !== undefined ? { reviewAt: options['review-at'] } : {}),
       }
       assertGoalUpdateTransportLimits(key, patch)
       const result = await updateGoal(dataDir, key, patch)
 
-      deps.stdout(`更新しました:\n${goalLine(result.goal)}`)
+      deps.stdout(
+        `更新しました:\n${goalLine(result.goal)}${goalUpdateDiffLines(before, result.goal)}`,
+      )
 
       return
     }
@@ -673,6 +830,12 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     }
 
     if (subcommand === 'set') {
+      assertKnownOptions(options, SETTINGS_SET_OPTIONS, SETTINGS_SET_HELP)
+
+      if (Object.keys(options).every((name) => {return name === 'data-dir'})) {
+        throw new Error(`loop_invalid_argument: settings set では変更する項目を指定してください\n${SETTINGS_SET_HELP}`)
+      }
+
       const mode = options.mode
 
       if (mode !== undefined && mode !== 'dry_run' && mode !== 'active') {
