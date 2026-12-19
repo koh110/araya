@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { parseLoopArguments, runLoopCommand } from './loop-commands.ts'
+import { loopSubcommandHelp, parseLoopArguments, runLoopCommand } from './loop-commands.ts'
 import { readLoopState, upsertProposal, writeLoopState } from '../loop/store.ts'
 import {
   DEFAULT_NOTIFY_DECISIONS,
@@ -1064,14 +1064,13 @@ test('loop cli: --notify-noop はもう効かない（notifyDecisions を変え�
       '--tick-minutes',
       '15',
     ])
-    assert.equal(result.ok, true)
-    assert.match(result.output, /tickMinutes: 15/u)
-    // 撤去された flag なので silent に無視される（notifyDecisions は既定のまま）
-    assert.match(result.output, /notifyDecisions: request_human, invalid/u)
+    // 撤去された flag は不明な option として拒否し、他の項目も適用しない
+    assert.equal(result.ok, false)
+    assert.match(result.message, /不明な option --notify-noop/u)
 
     const state = await readLoopState(fixture.dataDir)
     assert.deepEqual(state.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS])
-    assert.equal(state.settings.tickMinutes, 15)
+    assert.notEqual(state.settings.tickMinutes, 15)
     assert.equal('notifyNoop' in state.settings, false)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -2394,4 +2393,66 @@ test('loop cli evidence: purge 済み key を参照する delivery は案内だ�
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
+})
+
+test('loop cli: goal update は --constraint の全置換で外れた制約を警告し、--constraint-append は追記する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run([
+      'goal', 'add', '--key', 'quality', '--objective', '品質を上げる', '--constraint', '制約A,制約B',
+    ])
+    assert.equal(added.ok, true, added.message)
+
+    const appended = await fixture.run(['goal', 'update', '--key', 'quality', '--constraint-append', '制約B,制約C'])
+    assert.equal(appended.ok, true, appended.message)
+    assert.match(appended.output, /constraints: 制約A \/ 制約B → 制約A \/ 制約B \/ 制約C/u)
+    assert.doesNotMatch(appended.output, /外れました/u)
+
+    const replaced = await fixture.run(['goal', 'update', '--key', 'quality', '--constraint', '制約X'])
+    assert.equal(replaced.ok, true, replaced.message)
+    assert.match(replaced.output, /⚠ constraints 3 件が外れました/u)
+
+    const both = await fixture.run([
+      'goal', 'update', '--key', 'quality', '--constraint', 'x', '--constraint-append', 'y',
+    ])
+    assert.equal(both.ok, false)
+    assert.match(both.message, /同時に指定できません/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: 不明な option は候補つきで拒否し、無変更の settings set を成功扱いにしない', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await fixture.run(['goal', 'add', '--key', 'quality', '--objective', '品質を上げる'])
+
+    const plural = await fixture.run(['goal', 'update', '--key', 'quality', '--constraints', 'x'])
+    assert.equal(plural.ok, false)
+    assert.match(plural.message, /不明な option --constraints.*--constraint のことですか/su)
+
+    const camel = await fixture.run(['settings', 'set', '--proposalTtlHours', '720'])
+    assert.equal(camel.ok, false)
+    assert.match(camel.message, /--proposal-ttl-hours のことですか/u)
+
+    const positional = await fixture.run(['settings', 'set', 'proposalTtlHours', '720'])
+    assert.equal(positional.ok, false)
+    assert.match(positional.message, /変更する項目を指定してください/u)
+
+    const ok = await fixture.run(['settings', 'set', '--proposal-ttl-hours', '720'])
+    assert.equal(ok.ok, true, ok.message)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli: subcommand 単位のヘルプに項目と置換・追記の違いを示す', () => {
+  const help = loopSubcommandHelp(['goal', 'update', '--help'])
+  assert.ok(help)
+  assert.match(help, /--constraint-append/u)
+  assert.match(help, /全置換/u)
+  assert.match(loopSubcommandHelp(['settings', 'set', '-h']) ?? '', /--proposal-ttl-hours/u)
+  assert.equal(loopSubcommandHelp(['status', '--help']), null)
 })
