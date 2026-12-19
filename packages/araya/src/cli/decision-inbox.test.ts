@@ -65,6 +65,12 @@ test('decisions CLI excludes archived stale items from the active inbox', async 
               baselineKey: 'issue-206',
               checkedAt: '2026-12-12T00:00:00.000Z',
               status: 'active',
+              verification: {
+                status: 'verified',
+                lastAttemptAt: '2026-12-12T00:00:00.000Z',
+                lastVerifiedAt: '2026-12-12T00:00:00.000Z',
+                failureCode: null,
+              },
             },
           ],
           choices: [
@@ -75,6 +81,8 @@ test('decisions CLI excludes archived stale items from the active inbox', async 
           recommendation: null,
           status: 'active',
           statusReason: null,
+          statusReasonCode: null,
+          manuallyReviewedAt: null,
         },
       ],
     },

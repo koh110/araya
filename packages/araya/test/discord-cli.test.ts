@@ -1447,6 +1447,12 @@ test('discord install: 旧形式で残ったarchive sourceをrestart前に終端
               baselineKey: null,
               checkedAt: createdAt,
               status: 'stale' as const,
+              verification: {
+                status: 'review_required' as const,
+                lastAttemptAt: createdAt,
+                lastVerifiedAt: null,
+                failureCode: null,
+              },
             },
           ],
           choices: [
@@ -1457,6 +1463,8 @@ test('discord install: 旧形式で残ったarchive sourceをrestart前に終端
           recommendation: null,
           status: 'stale' as const,
           statusReason: '以前の判断は無効です',
+          statusReasonCode: 'manual-review' as const,
+          manuallyReviewedAt: null,
         },
       ],
     },

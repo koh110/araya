@@ -10,7 +10,9 @@ import {
   isLoopProposalExpired,
   isLoopProposalPending,
   type LoopGoal,
+  type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalReference,
 } from './loop/model.ts'
 import { renderProposalContext } from './loop/proposal-context.ts'
 
@@ -39,6 +41,11 @@ type DecisionInboxItem = {
   createdAt: string
   updatedAt: string
   dueAt: string | null
+  verificationStatus?: 'verified' | 'unavailable' | 'unsupported' | 'review_required' | null
+  lastAttemptAt?: string | null
+  lastVerifiedAt?: string | null
+  failureCode?: LoopProposalReference['verification']['failureCode']
+  executionStatus?: LoopInjectRequest['status'] | null
   goalKeys: string[]
   evidenceOccurrenceKeys: string[]
 }
@@ -547,6 +554,7 @@ function foldSupersededProposalItems(
 function loopDecisionItems(
   goals: readonly LoopGoal[],
   proposals: readonly LoopProposal[],
+  injectRequests: readonly LoopInjectRequest[],
   nowMs: number,
   archivedItemIds: ReadonlySet<string> | undefined,
 ): DecisionInboxItem[] {
@@ -587,6 +595,44 @@ function loopDecisionItems(
         }
       })
     })
+    const references = context.questions.flatMap((question) => {
+      return question.items
+    })
+    const verificationStatus = (
+      ['review_required', 'unavailable', 'unsupported', 'verified'] as const
+    ).find((status) => {
+      return references.some((reference) => {
+        return reference.verification.status === status
+      })
+    })
+    const lastAttemptAt = references
+      .map((reference) => {
+        return reference.verification.lastAttemptAt
+      })
+      .filter((value): value is string => {
+        return value !== null
+      })
+      .sort()
+      .at(-1)
+    const lastVerifiedAt = references
+      .map((reference) => {
+        return reference.verification.lastVerifiedAt
+      })
+      .filter((value): value is string => {
+        return value !== null
+      })
+      .sort()
+      .at(-1)
+    const failureCode = references.find((reference) => {
+      return reference.verification.failureCode !== null
+    })?.verification.failureCode
+    const executionRequest = injectRequests
+      .filter((request) => {
+        return request.proposalKey === proposal.key
+      })
+      .sort((left, right) => {
+        return right.updatedAt.localeCompare(left.updatedAt)
+      })[0]
     const isQuestion = proposal.decision === 'request_human'
     proposalItems.push({
       id: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
@@ -610,6 +656,11 @@ function loopDecisionItems(
       createdAt: proposal.createdAt,
       updatedAt: proposal.updatedAt,
       dueAt: proposal.expiresAt,
+      verificationStatus: verificationStatus ?? null,
+      lastAttemptAt: lastAttemptAt ?? null,
+      lastVerifiedAt: lastVerifiedAt ?? null,
+      failureCode: failureCode ?? null,
+      executionStatus: executionRequest?.status ?? null,
       goalKeys: [...proposal.goalKeys],
       evidenceOccurrenceKeys: [...proposal.evidenceOccurrenceKeys],
     })
@@ -662,7 +713,13 @@ export async function listDecisionInbox(
   try {
     const state = await readLoopState(dataDir)
     items.push(
-      ...loopDecisionItems(state.goals, state.proposals, input.nowMs, input.archivedItemIds),
+      ...loopDecisionItems(
+        state.goals,
+        state.proposals,
+        state.injectRequests,
+        input.nowMs,
+        input.archivedItemIds,
+      ),
     )
     sources.push({ source: 'loop', available: true, checkedAt, warnings: [] })
   } catch {

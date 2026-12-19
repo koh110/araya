@@ -65,8 +65,8 @@ const SYSTEMCTL_RESTART_TIMEOUT_MS = 90_000
 const LOOP_STATE_MIGRATION_SCRIPT = fileURLToPath(
   new URL(
     import.meta.url.endsWith('.ts')
-      ? '../../../../scripts/migrate-loop-state-v10.mjs'
-      : '../../../../../scripts/migrate-loop-state-v10.mjs',
+      ? '../../../../scripts/migrate-loop-state-v11.mjs'
+      : '../../../../../scripts/migrate-loop-state-v11.mjs',
     import.meta.url,
   ),
 )

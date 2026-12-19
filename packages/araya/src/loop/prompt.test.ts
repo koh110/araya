@@ -55,6 +55,12 @@ function proposalContextFixture(): LoopProposalContext {
             baselineKey: 'issue-206',
             checkedAt: '2026-11-19T08:30:00.000Z',
             status: 'active',
+            verification: {
+              status: 'verified',
+              lastAttemptAt: '2026-11-19T08:30:00.000Z',
+              lastVerifiedAt: '2026-11-19T08:30:00.000Z',
+              failureCode: null,
+            },
           },
         ],
         choices: [
@@ -65,6 +71,8 @@ function proposalContextFixture(): LoopProposalContext {
         recommendation: null,
         status: 'active',
         statusReason: null,
+        statusReasonCode: null,
+        manuallyReviewedAt: null,
       },
     ],
   }
@@ -109,6 +117,7 @@ function injectFixture(
     injectedAt: `2026-11-19T08:5${index}:00.000Z`,
     lastError: null,
     deliveredEvidenceKey: null,
+    verificationAcknowledgedAt: null,
     patrolGoalKey: null,
     ...overrides,
   }
@@ -377,8 +386,11 @@ test('loop prompt: 観測差の number list と goal 数に bound がある（pr
         delta: [
           {
             repo: 'koh110/araya',
-            closedIssues: Array.from({ length: MAX_EVIDENCE_NUMBERS_SHOWN + 4 }, (_entry, index) =>
-              {return String(index + 1)},
+            closedIssues: Array.from(
+              { length: MAX_EVIDENCE_NUMBERS_SHOWN + 4 },
+              (_entry, index) => {
+                return String(index + 1)
+              },
             ),
             closedPrs: [],
             openedIssues: [],
@@ -390,9 +402,9 @@ test('loop prompt: 観測差の number list と goal 数に bound がある（pr
       },
     ],
   })
-  const goals = Array.from({ length: PROMPT_EVIDENCE_GOALS + 2 }, (_entry, index) =>
-    {return goalEvidenceFixture(`goal-${index}`)},
-  )
+  const goals = Array.from({ length: PROMPT_EVIDENCE_GOALS + 2 }, (_entry, index) => {
+    return goalEvidenceFixture(`goal-${index}`)
+  })
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -418,7 +430,9 @@ test('loop prompt: evidence の bound 内では active goal と直近 delivery �
     const goal = goalEvidenceFixture(goalKey)
     return {
       ...goal,
-      deliveries: goal.deliveries.map((delivery) => {return { ...delivery, injectedAt }}),
+      deliveries: goal.deliveries.map((delivery) => {
+        return { ...delivery, injectedAt }
+      }),
     }
   }
   const block =
@@ -430,9 +444,9 @@ test('loop prompt: evidence の bound 内では active goal と直近 delivery �
       nowMs: NOW_MS,
       goalEvidence: [
         timestamped('active-target', '2026-11-19T08:00:00.000Z'),
-        ...Array.from({ length: PROMPT_EVIDENCE_GOALS + 1 }, (_entry, index) =>
-          {return timestamped(`retired-${index}`, `2026-11-19T08:0${index + 1}:00.000Z`)},
-        ),
+        ...Array.from({ length: PROMPT_EVIDENCE_GOALS + 1 }, (_entry, index) => {
+          return timestamped(`retired-${index}`, `2026-11-19T08:0${index + 1}:00.000Z`)
+        }),
       ],
     }).split('# main 会話に渡した案件の delivery 後の観測差')[1] ?? ''
 

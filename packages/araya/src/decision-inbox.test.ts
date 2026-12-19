@@ -94,6 +94,12 @@ function proposalContextFixture(overrides: Partial<LoopProposalContext> = {}): L
             baselineKey: 'baseline-187',
             checkedAt: '2026-12-13T11:55:00.000Z',
             status: 'active',
+            verification: {
+              status: 'verified',
+              lastAttemptAt: '2026-12-13T11:55:00.000Z',
+              lastVerifiedAt: '2026-12-13T11:55:00.000Z',
+              failureCode: null,
+            },
           },
         ],
         choices: [
@@ -104,6 +110,8 @@ function proposalContextFixture(overrides: Partial<LoopProposalContext> = {}): L
         recommendation: { choiceId: 'a', reason: '変更範囲がこの PR に限定されるため' },
         status: 'active',
         statusReason: null,
+        statusReasonCode: null,
+        manuallyReviewedAt: null,
       },
     ],
     ...overrides,
@@ -119,10 +127,20 @@ function staleProposalContext(): LoopProposalContext {
       return {
         ...question,
         items: question.items.map((item) => {
-          return { ...item, status: 'stale' as const }
+          return {
+            ...item,
+            status: 'stale' as const,
+            verification: {
+              status: 'review_required' as const,
+              lastAttemptAt: item.verification.lastAttemptAt,
+              lastVerifiedAt: item.verification.lastVerifiedAt,
+              failureCode: null,
+            },
+          }
         }),
         status: 'stale' as const,
         statusReason: '対象の状態が変化したか、現在状態を再確認できません',
+        statusReasonCode: 'manual-review' as const,
       }
     }),
   }
@@ -224,10 +242,17 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
           ...item,
           currentState: 'CLOSED・updatedAt 2026-12-13T11:58:00.000Z',
           status: 'stale' as const,
+          verification: {
+            status: 'verified' as const,
+            lastAttemptAt: '2026-12-13T11:58:00.000Z',
+            lastVerifiedAt: '2026-12-13T11:58:00.000Z',
+            failureCode: null,
+          },
         }
       }),
       status: 'stale' as const,
       statusReason: '対象 PR が更新されました',
+      statusReasonCode: 'decision-relevant-change' as const,
     }
     const activeQuestion = {
       ...baseQuestion,
@@ -290,6 +315,55 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
         .join('\n'),
       /rebase/u,
     )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: legacy stale の確認要否と保留中の回答requestを投影する', async () => {
+  const f = await fixture()
+  try {
+    const proposalKey = 'legacy-review-proposal'
+    const requestKey = `loop-inject:${proposalKey}:1`
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposal({
+          key: proposalKey,
+          context: staleProposalContext(),
+        }),
+      ],
+      injectRequests: [
+        {
+          key: requestKey,
+          requestId: requestKey,
+          proposalKey,
+          decision: 'dispatch',
+          goalKeys: ['review-me'],
+          authorizedBy: 'human',
+          authorizedAt: '2026-12-13T11:58:00.000Z',
+          status: 'awaiting_verification',
+          attempts: 0,
+          createdAt: '2026-12-13T11:58:00.000Z',
+          updatedAt: '2026-12-13T11:58:00.000Z',
+          injectedAt: null,
+          lastError: null,
+          deliveredEvidenceKey: null,
+          patrolGoalKey: null,
+          verificationAcknowledgedAt: null,
+        },
+      ],
+    })
+
+    const result = await listInbox(f)
+    const item = result.items.find((entry) => {
+      return entry.source === 'loop-proposal'
+    })
+    assert.ok(item)
+    assert.equal(item.status, 'stale')
+    assert.equal(item.verificationStatus, 'review_required')
+    assert.equal(item.executionStatus, 'awaiting_verification')
+    assert.equal(item.lastAttemptAt, '2026-12-13T11:55:00.000Z')
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }
