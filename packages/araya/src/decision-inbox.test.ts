@@ -988,31 +988,120 @@ test('decision inbox: 同じ key に応答できる pending があれば隠さ�
   }
 })
 
-test('decision inbox: 同じ key に応答できる pending が複数あっても、どれも一覧から外さない', async () => {
+test('decision inbox: 同じ key・質問・選択肢の pending proposal を1件に集約する', async () => {
   const f = await fixture()
   try {
     const key = proposalKeyOf({ goalKeys: ['review-me'], decision: 'request_human' })
-    const at = (createdAt: string) => {
-      return { key, createdAt, updatedAt: createdAt }
+    const base = proposalContextFixture()
+    const whitespaceVariant = {
+      ...base,
+      questions: base.questions.map((question, index) => {
+        if (index !== 0) return question
+        return { ...question, ask: 'この判断が欲しい: PR #187 を  rebase してよいか。' }
+      }),
     }
     await writeLoopState(f.dataDir, {
       ...defaultState(),
       proposals: [
-        proposal(at('2026-12-10T00:00:00.000Z')),
-        proposal(at('2026-12-11T00:00:00.000Z')),
-        proposal({ ...at('2026-12-12T00:00:00.000Z'), context: staleProposalContext() }),
+        proposal({
+          key,
+          createdAt: '2026-12-10T00:00:00.000Z',
+          updatedAt: '2026-12-10T00:00:00.000Z',
+        }),
+        proposal({
+          key,
+          createdAt: '2026-12-11T00:00:00.000Z',
+          updatedAt: '2026-12-11T00:00:00.000Z',
+          context: whitespaceVariant,
+        }),
       ],
     })
 
     const result = await listInbox(f)
+    assert.equal(result.totalUnresolved, 1)
     assert.deepEqual(
       result.items.map((item) => {
         return [item.id, item.status]
       }),
-      [
-        [`loop-proposal:${key}:2026-12-10T00:00:00.000Z`, 'pending'],
-        [`loop-proposal:${key}:2026-12-11T00:00:00.000Z`, 'pending'],
-      ],
+      [[`loop-proposal:${key}:2026-12-11T00:00:00.000Z`, 'pending']],
+    )
+    assert.equal(result.items[0]?.choices.length, 2)
+    assert.match(result.items[0]?.context ?? '', /過去の提案 1 件/u)
+    assert.match(result.items[0]?.context ?? '', /最も古い提案: 2026-12-10T00:00:00\.000Z/u)
+
+    const saved = JSON.parse(await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'))
+    assert.equal(saved.proposals.length, 2)
+    assert.ok(
+      saved.proposals.every((entry: { status: string }) => {
+        return entry.status === 'open'
+      }),
+    )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: 同じ key でも質問または順序付き選択肢が違う pending proposal はまとめない', async () => {
+  const f = await fixture()
+  try {
+    const key = proposalKeyOf({ goalKeys: ['review-me'], decision: 'request_human' })
+    const base = proposalContextFixture()
+    const question = base.questions[0]
+    if (question === undefined) throw new Error('proposal fixture needs an active question')
+    const contexts = [
+      base,
+      {
+        ...base,
+        questions: [
+          {
+            ...question,
+            choices: [
+              { id: 'a' as const, meaning: 'この PR を merge する' },
+              { id: 'b' as const, meaning: 'author の対応を待つ' },
+            ],
+          },
+        ],
+      },
+      {
+        ...base,
+        questions: [
+          {
+            ...question,
+            choices: [...question.choices].reverse(),
+          },
+        ],
+      },
+      {
+        ...base,
+        questions: [
+          {
+            ...question,
+            question: 'PR #187 を close してもよいですか？',
+            ask: 'この判断が欲しい: PR #187 を close してよいか。',
+          },
+        ],
+      },
+    ]
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: contexts.map((context, index) => {
+        const createdAt = `2026-12-${String(10 + index).padStart(2, '0')}T00:00:00.000Z`
+        return proposal({ key, createdAt, updatedAt: createdAt, context })
+      }),
+    })
+
+    const result = await listInbox(f)
+    assert.equal(result.totalUnresolved, 4)
+    assert.deepEqual(
+      result.items.map((item) => {
+        return item.status
+      }),
+      ['pending', 'pending', 'pending', 'pending'],
+    )
+    assert.ok(
+      result.items.every((item) => {
+        return !/集約/u.test(item.context)
+      }),
     )
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
