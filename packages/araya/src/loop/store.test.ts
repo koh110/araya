@@ -706,13 +706,15 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
 
 test('loop store: setGoalStatus active は review 期限を過ぎた goal の期限を goalReviewDays だけ伸ばす（次の tick で再 pause しない）', async () => {
   const fixture = await makeLoopFixture()
+  // 実時刻に依存して過去扱いにならないよう、未来の期限は現在からの相対値にする
+  const futureReviewAt = new Date(Date.now() + 365 * DAY_MS).toISOString()
 
   try {
     await writeLoopState(fixture.dataDir, {
       ...defaultState(),
       goals: [
         goalFixture('expired-goal', { reviewAt: '2026-11-19T08:00:00.000Z' }),
-        goalFixture('future-goal', { reviewAt: '2026-12-19T00:00:00.000Z' }),
+        goalFixture('future-goal', { reviewAt: futureReviewAt }),
         goalFixture('none-goal', { reviewAt: null }),
         goalFixture('paused-past-goal', { status: 'paused', reviewAt: '2026-01-01T00:00:00.000Z' }),
       ],
@@ -739,7 +741,7 @@ test('loop store: setGoalStatus active は review 期限を過ぎた goal の期
 
     // まだ過ぎていない期限は動かさない
     const future = await setGoalStatus(fixture.dataDir, 'future-goal', 'active')
-    assert.equal(future.reviewAt, '2026-12-19T00:00:00.000Z')
+    assert.equal(future.reviewAt, futureReviewAt)
 
     // 無期限の goal は resume でも null のまま（期限を作らない）
     const none = await setGoalStatus(fixture.dataDir, 'none-goal', 'active')
