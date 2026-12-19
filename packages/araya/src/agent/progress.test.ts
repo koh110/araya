@@ -1165,6 +1165,45 @@ test('progress monitor: git 実行の bare 40 / 64 字 16 進 object id は noti
   }
 })
 
+test('progress monitor: quote・URL に埋めた credential は囲み文字と host を残して伏せる（Issue #95）', async () => {
+  const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
+  const monitor = await fixture.monitorPromise
+
+  try {
+    const commands = [
+      `curl -s https://example.com -H "Authorization: ${FAKE_HEX40}" https://example.com`,
+      'git push https://user:pa55w0rd@github.com/koh110/araya main',
+      `git log "${FAKE_HEX40}"`,
+      `echo "token=${FAKE_HEX40}"`,
+      `git commit -m "bump ${FAKE_HEX40} deps"`,
+      `git clone https://${FAKE_HEX40}@github.com/koh110/araya`,
+      // 通常の URL・quote 付きの短い語は変えない
+      'git clone https://github.com/koh110/araya "my repo"',
+    ]
+    const details: (string | null | undefined)[] = []
+
+    for (const [index, command] of commands.entries()) {
+      await runCommand(fixture, command, index)
+      details.push(monitor.snapshot().main?.detail)
+    }
+
+    assert.deepEqual(details, [
+      'curl -s https://example.com -H "Authorization: [secret]" https://example.com',
+      'git push https://user:***@github.com/koh110/araya main',
+      'git log "[secret]"',
+      'echo "token=[secret]"',
+      'git commit -m "bump [secret] deps"',
+      'git clone https://***@github.com/koh110/araya',
+      'git clone https://github.com/koh110/araya "my repo"',
+    ])
+    // 本文（notice）・log のどちらにも credential の値を残さない
+    assert.doesNotMatch(fixture.delivered.join('\n'), /abcdef0123456789|pa55w0rd/u)
+    assert.doesNotMatch(JSON.stringify(fixture.logs), /abcdef0123456789|pa55w0rd/u)
+  } finally {
+    await monitor.close()
+  }
+})
+
 test('progress monitor: git 実行の command 区間以外の bare 40 / 64 字 16 進は credential のまま伏せる（regression guard）', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
   const monitor = await fixture.monitorPromise
