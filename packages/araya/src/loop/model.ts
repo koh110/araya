@@ -301,7 +301,7 @@ export type LoopProposal = {
 
 // proposal が open でなくなった理由の記録（Issue #220）。proposal key は同じ goal・decision で再利用されるため、
 // 「誰が・いつ・なぜ閉じたか」を history で追えるようにする。この記録がない古い proposal は閉じた経緯が不明
-export const LOOP_PROPOSAL_CLOSERS = [
+const LOOP_PROPOSAL_CLOSERS = [
   'human',
   'inject_delivered',
   'context_resolved',
@@ -309,7 +309,7 @@ export const LOOP_PROPOSAL_CLOSERS = [
 ] as const
 type LoopProposalCloser = (typeof LOOP_PROPOSAL_CLOSERS)[number]
 
-export type LoopProposalClosure = {
+type LoopProposalClosure = {
   at: string
   by: LoopProposalCloser
   reason: string
