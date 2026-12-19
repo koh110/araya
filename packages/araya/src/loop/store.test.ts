@@ -1714,6 +1714,12 @@ test('loop store: resolveProposal は open を resolved にし、open が無い 
     assert.equal(resolved.status, 'resolved')
     assert.equal(resolved.updatedAt, '2026-11-19T09:00:00.000Z')
     assert.equal(resolved.reason, '優先順位を決めてください')
+    // 閉じた経緯（誰が・いつ・なぜ）が proposal に残る
+    assert.deepEqual(resolved.closure, {
+      at: '2026-11-19T09:00:00.000Z',
+      by: 'human',
+      reason: '人間が proposal resolve で解決済みにした',
+    })
 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(
@@ -2219,6 +2225,8 @@ test('loop store: inject の delivery で open proposal を resolved にし、�
       }),
       ['resolved:0'],
     )
+    assert.equal(delivered.proposals[0]?.closure?.by, 'inject_delivered')
+    assert.equal(delivered.proposals[0]?.closure?.at, '2026-11-20T00:11:00.000Z')
     // resolved は pending ではないので再提醒走らない
     assert.equal(
       await takeProposalReminder(fixture.dataDir, {
@@ -3859,6 +3867,40 @@ test('loop store: upsertProposal は判断文脈を保存し、stale / resolved 
 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals.length, 3)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: closure は不正な形を拒否し、記録のない過去の proposal は読める', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const legacy = proposalFixture('p-legacy', { status: 'resolved' })
+    assert.equal(legacy.closure, undefined)
+    await writeLoopState(fixture.dataDir, { ...defaultState(), proposals: [legacy] })
+    assert.equal((await readLoopState(fixture.dataDir)).proposals[0]?.closure, undefined)
+
+    const withClosure = proposalFixture('p-closed', {
+      status: 'resolved',
+      closure: { at: '2026-11-19T09:00:00.000Z', by: 'inject_delivered', reason: '届いた' },
+    })
+    await writeLoopState(fixture.dataDir, { ...defaultState(), proposals: [withClosure] })
+    assert.equal((await readLoopState(fixture.dataDir)).proposals[0]?.closure?.by, 'inject_delivered')
+
+    await assert.rejects(
+      writeLoopState(fixture.dataDir, {
+        ...defaultState(),
+        proposals: [
+          proposalFixture('p-bad', {
+            status: 'resolved',
+            // @ts-expect-error closure.by は決められた値だけ
+            closure: { at: '2026-11-19T09:00:00.000Z', by: 'someone', reason: 'x' },
+          }),
+        ],
+      }),
+      /loop_state_invalid/,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
