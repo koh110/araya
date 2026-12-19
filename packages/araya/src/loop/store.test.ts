@@ -3888,19 +3888,10 @@ test('loop store: closure は不正な形を拒否し、記録のない過去の
     await writeLoopState(fixture.dataDir, { ...defaultState(), proposals: [withClosure] })
     assert.equal((await readLoopState(fixture.dataDir)).proposals[0]?.closure?.by, 'inject_delivered')
 
-    await assert.rejects(
-      writeLoopState(fixture.dataDir, {
-        ...defaultState(),
-        proposals: [
-          proposalFixture('p-bad', {
-            status: 'resolved',
-            // @ts-expect-error closure.by は決められた値だけ
-            closure: { at: '2026-11-19T09:00:00.000Z', by: 'someone', reason: 'x' },
-          }),
-        ],
-      }),
-      /loop_state_invalid/,
-    )
+    // 型では作れない不正な by は、state の JSON を直接書き換えた場合を想定して検証する
+    const badState = JSON.parse(JSON.stringify({ ...defaultState(), proposals: [withClosure] }))
+    badState.proposals[0].closure.by = 'someone'
+    await assert.rejects(writeLoopState(fixture.dataDir, badState), /loop_state_invalid/)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
