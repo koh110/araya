@@ -50,6 +50,8 @@ type ReferenceResult = {
   questionIndex: number
   itemIndex: number
   snapshot: ReferenceSnapshot | null
+  // GitHub / Project の URL として解釈できるか（false は read-only 取得の対象外）
+  supported: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -356,12 +358,18 @@ async function checkProposalContext(
       questionIndex,
       itemIndex,
       snapshot: await snapshotOf(url, ctx),
+      supported: referenceOf(url) !== null,
     }}),
   )
   const snapshots = new Map<string, ReferenceSnapshot | null>()
+  const unsupported = new Set<string>()
 
   for (const result of results) {
     snapshots.set(`${result.questionIndex}:${result.itemIndex}`, result.snapshot)
+
+    if (!result.supported) {
+      unsupported.add(`${result.questionIndex}:${result.itemIndex}`)
+    }
   }
 
   const questions = context.questions.map((question, questionIndex) => {
@@ -373,11 +381,21 @@ async function checkProposalContext(
       const snapshot = snapshots.get(`${questionIndex}:${itemIndex}`) ?? null
 
       if (snapshot === null) {
+        if (unsupported.has(`${questionIndex}:${itemIndex}`)) {
+          return {
+            ...item,
+            currentState: '参照先の現在状態を再確認できません（read-only 取得失敗または未対応 URL）',
+            checkedAt,
+            status: 'stale',
+          }
+        }
+
+        // read-only 取得の失敗は「変化した」証拠ではない。未検証として直前の状態を保ち、質問を無効にしない
         return {
           ...item,
-          currentState: '参照先の現在状態を再確認できません（read-only 取得失敗または未対応 URL）',
+          currentState: '参照先の現在状態を取得できませんでした（未検証。直前の判定を維持）',
           checkedAt,
-          status: 'stale',
+          status: initial ? 'active' : item.status,
         }
       }
 
@@ -387,14 +405,15 @@ async function checkProposalContext(
           ? 'active'
           : item.status === 'stale'
             ? 'stale'
-            : snapshot.baselineKey === item.baselineKey
+            : item.baselineKey === null || snapshot.baselineKey === item.baselineKey
               ? 'active'
               : 'stale'
 
       return {
         ...item,
         currentState: snapshot.currentState,
-        baselineKey: initial ? snapshot.baselineKey : item.baselineKey,
+        // 初回の取得に失敗していた item は、最初に取得できた状態を基準にする
+        baselineKey: initial || item.baselineKey === null ? snapshot.baselineKey : item.baselineKey,
         checkedAt,
         status,
       }
