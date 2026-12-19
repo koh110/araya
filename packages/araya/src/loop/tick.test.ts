@@ -828,6 +828,145 @@ test('loop tick: 観測 fingerprint が変わらなければ model を呼ばず 
   }
 })
 
+test('loop tick: 各 occurrence で全 open proposal を再確認し、期限と review gate を保つ', async () => {
+  const legacyContext = proposalContextFixture()
+  const legacyProposal = proposalFixture({
+    key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' }),
+    decision: 'investigate',
+    createdAt: '2026-11-19T08:40:00.000Z',
+    updatedAt: '2026-11-19T08:40:00.000Z',
+    context: {
+      ...legacyContext,
+      questions: legacyContext.questions.map((question) => {
+        return {
+          ...question,
+          status: 'stale' as const,
+          statusReason: '過去の確認結果を自動判定できないため、人間の確認が必要です',
+          statusReasonCode: 'manual-review' as const,
+          items: question.items.map((item) => {
+            return {
+              ...item,
+              baselineKey: null,
+              status: 'stale' as const,
+              verification: {
+                ...item.verification,
+                status: 'review_required' as const,
+                lastAttemptAt: '2026-11-19T08:30:00.000Z',
+                lastVerifiedAt: null,
+                failureCode: null,
+              },
+            }
+          }),
+        }
+      }),
+    },
+  })
+  let proposalReads = 0
+  const fixture = await makeLoopRunnerFixture({
+    settings: {
+      enabled: true,
+      tickMinutes: 5,
+      maxProposalReminders: 0,
+    },
+    goals: [goalFixture()],
+    proposals: [proposalFixture(), legacyProposal],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }
+    },
+    proposalCommand: () => {
+      proposalReads += 1
+      return ghResult({
+        state: 'OPEN',
+        updatedAt: proposalPrUpdatedAt,
+        mergeStateStatus: 'CLEAN',
+        mergedAt: null,
+        isDraft: false,
+        url: 'https://github.com/koh110/araya/pull/187',
+      })
+    },
+  })
+
+  try {
+    const outcome = await fixture.loop.tickOnce()
+    fixture.setNow('2026-11-19T09:05:00.000Z')
+    const prechecked = await fixture.loop.tickOnce()
+    const state = await fixture.readState()
+    const active = state.proposals.find((proposal) => {
+      return proposal.key === proposalFixture().key
+    })
+    const legacy = state.proposals.find((proposal) => {
+      return proposal.key === legacyProposal.key
+    })
+    const activeItem = active?.context.questions[0]?.items[0]
+    const legacyQuestion = legacy?.context.questions[0]
+    const legacyItem = legacyQuestion?.items[0]
+
+    assert.equal(outcome.kind, 'ran')
+    assert.equal(prechecked.kind, 'prechecked_noop')
+    assert.equal(proposalReads, 4)
+    assert.equal(active?.createdAt, '2026-11-19T08:30:00.000Z')
+    assert.equal(active?.expiresAt, '2026-11-19T12:00:00.000Z')
+    assert.equal(active?.reminders, 0)
+    assert.equal(active?.lastReminderAt, null)
+    assert.equal(active?.context.checkedAt, '2026-11-19T09:05:00.000Z')
+    assert.equal(activeItem?.verification.status, 'verified')
+    assert.equal(activeItem?.verification.lastAttemptAt, '2026-11-19T09:05:00.000Z')
+    assert.equal(activeItem?.verification.lastVerifiedAt, '2026-11-19T09:05:00.000Z')
+    assert.equal(legacyQuestion?.status, 'stale')
+    assert.equal(legacyQuestion?.statusReasonCode, 'manual-review')
+    assert.equal(legacyItem?.baselineKey, null)
+    assert.equal(legacyItem?.verification.status, 'review_required')
+    assert.equal(legacyItem?.verification.lastAttemptAt, '2026-11-19T09:05:00.000Z')
+    assert.equal(legacy?.expiresAt, '2026-11-19T12:00:00.000Z')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 参照取得失敗を stale と誤認せず unavailable を保存する', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: {
+      enabled: true,
+      tickMinutes: 5,
+      maxProposalReminders: 0,
+      precheckObservation: false,
+    },
+    goals: [goalFixture()],
+    proposals: [proposalFixture()],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 23 }
+    },
+    proposalCommand: () => {
+      return {
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'private command failure',
+        stdoutBytes: 0,
+        stderrBytes: Buffer.byteLength('private command failure'),
+        terminationReason: undefined,
+        terminationConfirmed: true,
+      }
+    },
+  })
+
+  try {
+    const outcome = await fixture.loop.tickOnce()
+    const state = await fixture.readState()
+    const item = state.proposals[0]?.context.questions[0]?.items[0]
+
+    assert.equal(outcome.kind, 'ran')
+    assert.equal(state.proposals[0]?.context.questions[0]?.status, 'active')
+    assert.equal(item?.status, 'active')
+    assert.equal(item?.verification.status, 'unavailable')
+    assert.equal(item?.verification.failureCode, 'command_failed')
+    assert.equal(item?.verification.lastAttemptAt, '2026-11-19T09:00:00.000Z')
+    assert.equal(state.proposals[0]?.expiresAt, '2026-11-19T12:00:00.000Z')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: 観測が変われば model を呼び、open proposal は同じ goal・decision なら 1 件に寄せる', async () => {
   let issueNumber = 10
   const fixture = await makeLoopRunnerFixture({

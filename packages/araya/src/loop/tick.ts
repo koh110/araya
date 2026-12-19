@@ -53,6 +53,7 @@ import {
   goalPatrolDue,
   goalPatrolIntervalMs,
   goalFingerprintsOf,
+  isLoopProposalExpired,
   isObservationsShape,
   pluginTargetsOf,
   isoUtc,
@@ -1556,6 +1557,52 @@ export function createLoop(deps: LoopTickDeps) {
     return paused
   }
 
+  async function refreshOpenProposalContexts(now: number) {
+    // 再提醒やモデルの再提案に依存せず、期限内の open proposal を各 occurrence で再検証する。
+    const state = await readLoopState(deps.dataDir)
+    const proposals = state.proposals.filter((proposal) => {
+      return proposal.status === 'open' && !isLoopProposalExpired(proposal, now)
+    })
+
+    for (const proposal of proposals) {
+      let refreshedContext: LoopProposalContext
+      try {
+        refreshedContext = await refreshProposalContext(proposal.context, proposalContextCtx, now)
+      } catch (error) {
+        refreshedContext = markProposalContextUnavailable(proposal.context, now)
+        deps.log({
+          type: 'loop_proposal_context_refresh_failed',
+          key: proposal.key,
+          message: deps.redactor.redact(errorMessage(error)),
+        })
+      }
+
+      await updateLoopState(deps.dataDir, (next) => {
+        const current = next.proposals.find((entry) => {
+          return (
+            entry.key === proposal.key &&
+            entry.createdAt === proposal.createdAt &&
+            entry.updatedAt === proposal.updatedAt &&
+            entry.status === 'open'
+          )
+        })
+
+        if (current === undefined) return
+        current.context = refreshedContext
+        current.status =
+          refreshedContext.questions.length > 0 &&
+          refreshedContext.questions.every((question) => {
+            return question.status === 'resolved'
+          })
+            ? 'resolved'
+            : 'open'
+        current.updatedAt = isoUtc(now)
+      })
+    }
+
+    return (await readLoopState(deps.dataDir)).proposals
+  }
+
   // 未解決 proposal の再提醒を 1 件だけ送る（backoff: tickMinutes * 2^n、上限 maxProposalReminders）
   async function sendOneReminder(now: number, everyMs: number) {
     const taken = await takeProposalReminder(deps.dataDir, { nowMs: now, everyMs })
@@ -1565,18 +1612,7 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const expectedUpdatedAt = taken.proposal.updatedAt
-    const previousContext = taken.proposal.context
-    let refreshedContext: LoopProposalContext
-    try {
-      refreshedContext = await refreshProposalContext(previousContext, proposalContextCtx, now)
-    } catch (error) {
-      refreshedContext = markProposalContextUnavailable(previousContext, now)
-      deps.log({
-        type: 'loop_proposal_context_refresh_failed',
-        key: taken.proposal.key,
-        message: deps.redactor.redact(errorMessage(error)),
-      })
-    }
+    const refreshedContext = taken.proposal.context
 
     const refreshed = await updateLoopState(deps.dataDir, (next) => {
       const current = next.proposals.find((proposal) => {
@@ -2088,6 +2124,7 @@ export function createLoop(deps: LoopTickDeps) {
     let occurrenceSnapshot: LoopObservationSnapshot | null = null
 
     try {
+      const refreshedProposals = await refreshOpenProposalContexts(startedAt)
       const failureLogs: Array<{ pluginId: string; message: string }> = []
       const pluginRuns = await observeAll(goals, failureLogs)
       const merged = mergeOccurrence(occurrenceKey, pluginRuns, failureLogs)
@@ -2276,7 +2313,7 @@ export function createLoop(deps: LoopTickDeps) {
         })
       }
 
-      const openProposals = state.proposals.filter((proposal) => {
+      const openProposals = refreshedProposals.filter((proposal) => {
         return proposal.status === 'open'
       })
       const recentInjects = state.injectRequests.filter((request) => {
