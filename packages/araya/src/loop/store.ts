@@ -1063,6 +1063,59 @@ export async function resolveProposal(dataDir: string, key: string, nowMs = Date
   })
 }
 
+export async function reviewLoopProposal(dataDir: string, key: string, nowMs = Date.now()) {
+  return await updateLoopState(dataDir, (state) => {
+    const proposal = state.proposals.find((entry) => {
+      return entry.key === key.trim() && entry.status === 'open'
+    })
+    if (proposal === undefined || isLoopProposalExpired(proposal, nowMs)) {
+      throw loopError('loop_proposal_not_found', `期限内のopen proposal key ${key} がありません`)
+    }
+
+    const nowIso = isoUtc(nowMs)
+    let reviewedQuestions = 0
+    proposal.context = {
+      ...proposal.context,
+      questions: proposal.context.questions.map((question) => {
+        if (question.status !== 'stale' || question.statusReasonCode !== 'manual-review') {
+          return question
+        }
+        const items = question.items.map((item) => {
+          if (item.status !== 'stale' || item.verification.status !== 'review_required') {
+            return item
+          }
+          return { ...item, status: 'active' as const }
+        })
+        if (
+          !items.some((item, index) => {
+            return item !== question.items[index]
+          })
+        ) {
+          return question
+        }
+        reviewedQuestions += 1
+        return {
+          ...question,
+          items,
+          status: 'active' as const,
+          statusReason: null,
+          statusReasonCode: null,
+          manuallyReviewedAt: nowIso,
+        }
+      }),
+    }
+
+    if (reviewedQuestions === 0) {
+      throw loopError(
+        'loop_proposal_review_not_required',
+        `proposal ${key.trim()} に人間確認が必要なlegacy stale質問はありません`,
+      )
+    }
+    proposal.updatedAt = nowIso
+    return structuredClone(proposal)
+  })
+}
+
 // ---- メイン会話への inject request（Issue #31）----
 // ここに tool は無い。pending を作るのは承認（人間の CLI か mode=active + autoDispatch）で、
 // 実行（main 会話への submit）は bot process だけが行う
@@ -1072,6 +1125,7 @@ export type LoopInjectSkip =
   | 'daily_limit'
   | 'auto_dispatch_off'
   | 'already_pending'
+  | 'verification_required'
   // patrol 対象の goal が active でない（paused / retired）
   | 'goal_not_active'
 
@@ -1082,7 +1136,12 @@ export type LoopInjectEnqueue = {
 
 export async function enqueueLoopInject(
   dataDir: string,
-  input: { proposalKey: string; authorizedBy: LoopInjectAuthorizer; nowMs: number },
+  input: {
+    proposalKey: string
+    authorizedBy: LoopInjectAuthorizer
+    nowMs: number
+    acknowledgeUnverified?: boolean
+  },
 ): Promise<LoopInjectEnqueue> {
   return await updateLoopState(dataDir, (state): LoopInjectEnqueue => {
     if (state.settings.mode !== 'active') {
@@ -1097,7 +1156,9 @@ export async function enqueueLoopInject(
     // 人間が承認するのは open の方なので open を先に選ぶ。inject された proposal を人間がもう一度
     // 承認したときは inject の delivery で resolved になっているので、新しい open を作り直す
     const openProposal = state.proposals.find((entry) => {
-      return entry.key === key && isLoopProposalPending(entry, input.nowMs)
+      return (
+        entry.key === key && entry.status === 'open' && !isLoopProposalExpired(entry, input.nowMs)
+      )
     })
     const closedProposal = state.proposals.find((entry) => {
       return entry.key === key && entry.status === 'resolved'
@@ -1148,13 +1209,55 @@ export async function enqueueLoopInject(
       return entry.proposalKey === proposal.key
     })
 
-    // 同じ proposal への submit が未完了のうちに重ねて流さない
+    const manualReviewRequired = proposal.context.questions.some((question) => {
+      return question.status === 'stale' && question.statusReasonCode === 'manual-review'
+    })
     if (
-      sameProposal.some((entry) => {
-        return entry.status === 'pending'
-      })
+      input.authorizedBy === 'human' &&
+      input.acknowledgeUnverified === true &&
+      manualReviewRequired
     ) {
+      throw loopError(
+        'loop_proposal_review_required',
+        `proposal ${key} のlegacy staleは先に araya loop proposal review --key ${key} で確認してください`,
+      )
+    }
+
+    // 人間のacknowledgementは既存requestへ記録し、ID・認可・attemptsを新規化しない。
+    const existingPending = sameProposal.find((entry) => {
+      return entry.status === 'pending'
+    })
+    if (existingPending !== undefined) {
       return { request: null, skipped: 'already_pending' }
+    }
+
+    const existingAwaiting = sameProposal.find((entry) => {
+      return entry.status === 'awaiting_verification'
+    })
+    if (existingAwaiting !== undefined) {
+      if (input.authorizedBy === 'human' && input.acknowledgeUnverified === true) {
+        existingAwaiting.verificationAcknowledgedAt ??= isoUtc(input.nowMs)
+        existingAwaiting.status = 'pending'
+        existingAwaiting.updatedAt = isoUtc(input.nowMs)
+        return { request: { ...existingAwaiting }, skipped: null }
+      }
+      return { request: null, skipped: 'already_pending' }
+    }
+
+    const needsVerification = proposal.context.questions.some((question) => {
+      return (
+        question.status !== 'resolved' &&
+        (question.status === 'stale' ||
+          question.items.some((item) => {
+            return (
+              item.status !== 'resolved' &&
+              (item.baselineKey === null || item.verification.status !== 'verified')
+            )
+          }))
+      )
+    })
+    if (input.authorizedBy === 'mode_active' && needsVerification) {
+      return { request: null, skipped: 'verification_required' }
     }
 
     const nowIso = isoUtc(input.nowMs)
@@ -1199,7 +1302,11 @@ export async function enqueueLoopInject(
       decision: proposal.decision,
       authorizedBy: input.authorizedBy,
       authorizedAt: nowIso,
-      status: 'pending',
+      status:
+        needsVerification &&
+        !(input.authorizedBy === 'human' && input.acknowledgeUnverified === true)
+          ? 'awaiting_verification'
+          : 'pending',
       requestId: injectKeyOf(proposal.key, sameProposal.length + 1),
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1208,13 +1315,15 @@ export async function enqueueLoopInject(
       lastError: null,
       // delivery 前なので evidence はまだ未取得
       deliveredEvidenceKey: null,
+      verificationAcknowledgedAt:
+        needsVerification && input.acknowledgeUnverified === true ? nowIso : null,
     }
     state.injectRequests.push(request)
 
     if (state.injectRequests.length > MAX_INJECTS_KEPT) {
-      // pending を残して terminal（injected / failed）を古い順に落とす
+      // 未完了（pending / awaiting_verification）を残して terminal を古い順に落とす
       const dropIndex = state.injectRequests.findIndex((entry) => {
-        return entry.status !== 'pending'
+        return entry.status !== 'pending' && entry.status !== 'awaiting_verification'
       })
       state.injectRequests.splice(dropIndex < 0 ? 0 : dropIndex, 1)
     }
@@ -1320,6 +1429,7 @@ export async function enqueueGoalPatrolInject(
       lastError: null,
       // delivery 前なので evidence はまだ未取得
       deliveredEvidenceKey: null,
+      verificationAcknowledgedAt: null,
     }
     state.injectRequests.push(request)
 
@@ -1371,6 +1481,108 @@ export async function takePendingInject(dataDir: string, nowMs: number) {
     candidate.updatedAt = isoUtc(nowMs)
 
     return { ...candidate } satisfies LoopInjectRequest
+  })
+}
+
+export type LoopInjectVerificationGate =
+  | { status: 'ready'; request: LoopInjectRequest; proposal: LoopProposal }
+  | { status: 'awaiting_verification'; request: LoopInjectRequest; proposal: LoopProposal }
+  | { status: 'blocked'; request: LoopInjectRequest; proposal: LoopProposal | null }
+  | { status: 'not_pending' }
+
+function proposalContextGateStatus(context: LoopProposalContext) {
+  if (
+    context.questions.some((question) => {
+      return (
+        question.status === 'resolved' ||
+        (question.status === 'stale' && question.statusReasonCode !== 'manual-review') ||
+        question.items.some((item) => {
+          return item.status === 'stale' && item.verification.status !== 'review_required'
+        })
+      )
+    })
+  ) {
+    return 'blocked' as const
+  }
+
+  if (
+    context.questions.some((question) => {
+      return (
+        question.status === 'stale' ||
+        question.items.some((item) => {
+          return item.status !== 'resolved' && item.verification.status !== 'verified'
+        })
+      )
+    })
+  ) {
+    return 'awaiting_verification' as const
+  }
+
+  return 'ready' as const
+}
+
+export async function gatePendingInjectOnProposalVerification(
+  dataDir: string,
+  input: {
+    key: string
+    context: LoopProposalContext
+    expectedContext: LoopProposalContext
+    nowMs: number
+  },
+): Promise<LoopInjectVerificationGate> {
+  return await updateLoopState(dataDir, (state) => {
+    const request = state.injectRequests.find((entry) => {
+      return entry.key === input.key
+    })
+    if (request === undefined || request.status !== 'pending') {
+      return { status: 'not_pending' }
+    }
+
+    const proposal = state.proposals.find((entry) => {
+      return entry.key === request.proposalKey
+    })
+    request.attempts = Math.max(0, request.attempts - 1)
+
+    if (proposal === undefined || proposal.status !== 'open') {
+      request.status = 'blocked'
+      request.updatedAt = isoUtc(input.nowMs)
+      return {
+        status: 'blocked',
+        request: { ...request },
+        proposal: proposal === undefined ? null : structuredClone(proposal),
+      }
+    }
+
+    if (JSON.stringify(proposal.context) !== JSON.stringify(input.expectedContext)) {
+      request.status = 'awaiting_verification'
+      request.updatedAt = isoUtc(input.nowMs)
+      return {
+        status: 'awaiting_verification',
+        request: { ...request },
+        proposal: structuredClone(proposal),
+      }
+    }
+
+    proposal.context = input.context
+    const status = proposalContextGateStatus(input.context)
+
+    if (status === 'ready') {
+      request.attempts += 1
+      return {
+        status: 'ready',
+        request: { ...request },
+        proposal: structuredClone(proposal),
+      }
+    }
+
+    request.status = status
+    request.updatedAt = isoUtc(input.nowMs)
+
+    return {
+      status,
+      request: { ...request },
+      proposal: structuredClone(proposal),
+    }
   })
 }
 

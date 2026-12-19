@@ -29,6 +29,7 @@ import {
 } from './prompt.ts'
 import {
   captureProposalContext,
+  markProposalContextUnavailable,
   proposalContextSections,
   refreshProposalContext,
 } from './proposal-context.ts'
@@ -77,6 +78,7 @@ import {
   enqueueGoalPatrolInject,
   enqueueLoopInject,
   finishLoopInject,
+  gatePendingInjectOnProposalVerification,
   loopDirectory,
   goalEvidenceOf,
   pauseExpiredGoals,
@@ -172,6 +174,8 @@ export type LoopInjectOutcome =
       patrolGoalKey?: string | null
     }
   | { kind: 'unavailable'; injectKey: string; message: string }
+  | { kind: 'blocked'; injectKey: string; proposalKey: string; message: string }
+  | { kind: 'awaiting_verification'; injectKey: string; proposalKey: string; message: string }
 
 // goal 定期巡査の enqueue 結果（inject の delivery は injectOnce が別の poll で担う）
 export type LoopPatrolOutcome =
@@ -427,15 +431,28 @@ function buildDigestNotice(
   }
 
   const decisionLines = [...counts.entries()]
-    .sort((left, right) => {return right[1] - left[1]})
+    .sort((left, right) => {
+      return right[1] - left[1]
+    })
     .slice(0, LOOP_DIGEST_DECISION_LINES)
-    .map(([decision, count]) => {return `${decision}: ${count}`})
-  const latestRequest = runs.findLast((run) => {return run.decision === 'request_human'})
+    .map(([decision, count]) => {
+      return `${decision}: ${count}`
+    })
+  const latestRequest = runs.findLast((run) => {
+    return run.decision === 'request_human'
+  })
   const lines = [
     `loop digest ${utcDayKey(nowMs)}`,
     `runs: ${runs.length}（model 判断 ${
-      runs.filter((run) => {return run.source === 'model'}).length
-    } / precheck noop ${runs.length - runs.filter((run) => {return run.source === 'model'}).length}）`,
+      runs.filter((run) => {
+        return run.source === 'model'
+      }).length
+    } / precheck noop ${
+      runs.length -
+      runs.filter((run) => {
+        return run.source === 'model'
+      }).length
+    }）`,
     decisionLines.length > 0 ? decisionLines.join(' / ') : '判断なし',
   ]
 
@@ -528,7 +545,9 @@ export function createLoop(deps: LoopTickDeps) {
         }
 
         controller.signal.removeEventListener('abort', onAbort)
-        wakeWaiters = wakeWaiters.filter((waiter) => {return waiter !== onWake})
+        wakeWaiters = wakeWaiters.filter((waiter) => {
+          return waiter !== onWake
+        })
         resolve()
       }
 
@@ -581,13 +600,17 @@ export function createLoop(deps: LoopTickDeps) {
     env: pluginCtx.env,
     runCommand: pluginCtx.runCommand,
     timeoutMs: pluginCtx.timeoutMs,
-    redact: (text: string) => {return deps.redactor.redact(text)},
+    redact: (text: string) => {
+      return deps.redactor.redact(text)
+    },
   })
 
   function pluginTextRedactor(secretValues: readonly string[]) {
     const redactor = createRedactor([...collectSecretValues(pluginCtx.env ?? {}), ...secretValues])
 
-    return (text: string) => {return deps.redactor.redact(redactor.redact(text))}
+    return (text: string) => {
+      return deps.redactor.redact(redactor.redact(text))
+    }
   }
 
   function safePluginText(text: string, secretValues: readonly string[] = []) {
@@ -657,7 +680,9 @@ export function createLoop(deps: LoopTickDeps) {
   function immutablePluginObservation<TData>(
     observation: PluginObservation<TData>,
   ): PluginObservation<TData> {
-    const gaps = mapHostArray(observation.gaps, (gap) => {return gap})
+    const gaps = mapHostArray(observation.gaps, (gap) => {
+      return gap
+    })
 
     return Object.freeze({
       ...observation,
@@ -700,7 +725,9 @@ export function createLoop(deps: LoopTickDeps) {
     redactionSecrets: readonly string[],
   ): readonly PluginObservation<TData>[] {
     return Object.freeze(
-      observations.map((observation) => {return redactPluginObservation(observation, redactionSecrets)}),
+      observations.map((observation) => {
+        return redactPluginObservation(observation, redactionSecrets)
+      }),
     )
   }
 
@@ -754,15 +781,16 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const observations = Object.freeze(
-      targets.map(
-        (target) =>
-          {return byTarget.get(target) ??
+      targets.map((target) => {
+        return (
+          byTarget.get(target) ??
           immutablePluginObservation({
             target,
             fingerprint: null,
             gaps: ['plugin omitted observation for selected target'],
-          })},
-      ),
+          })
+        )
+      }),
     )
 
     return observations
@@ -794,27 +822,31 @@ export function createLoop(deps: LoopTickDeps) {
     }
     const observation: LoopObservation = {
       collectedAt: redact(view.observation.collectedAt),
-      repos: mapHostArray(view.observation.repos, (repo) => {return {
-        repo: redact(repo.repo),
-        openIssues: repo.openIssues,
-        openPrs: repo.openPrs,
-        draftPrs: repo.draftPrs,
-        items: mapHostArray(repo.items, redact),
-        issueNumbers: mapHostArray(repo.issueNumbers, redact),
-        prNumbers: mapHostArray(repo.prNumbers, redact),
-        gaps: mapHostArray(repo.gaps, redactGap),
-        fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
-      }}),
+      repos: mapHostArray(view.observation.repos, (repo) => {
+        return {
+          repo: redact(repo.repo),
+          openIssues: repo.openIssues,
+          openPrs: repo.openPrs,
+          draftPrs: repo.draftPrs,
+          items: mapHostArray(repo.items, redact),
+          issueNumbers: mapHostArray(repo.issueNumbers, redact),
+          prNumbers: mapHostArray(repo.prNumbers, redact),
+          gaps: mapHostArray(repo.gaps, redactGap),
+          fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
+        }
+      }),
       ...(view.observation.sections === undefined
         ? {}
         : {
             // section 名と行も plugin 由来の外部 text として redaction・截断を通す（命令ではないが注入面は塞ぐ）
-            sections: mapHostArray(view.observation.sections, (section) => {return {
-              section: redact(section.section).replace(/\s+/gu, ' ').trim(),
-              lines: mapHostArray(section.lines, (line) =>
-                {return redact(line).replace(/\s+/gu, ' ').trim().slice(0, 240)},
-              ).slice(0, OBSERVATION_SECTION_LINES_MAX),
-            }}).slice(0, OBSERVATION_SECTIONS_MAX),
+            sections: mapHostArray(view.observation.sections, (section) => {
+              return {
+                section: redact(section.section).replace(/\s+/gu, ' ').trim(),
+                lines: mapHostArray(section.lines, (line) => {
+                  return redact(line).replace(/\s+/gu, ' ').trim().slice(0, 240)
+                }).slice(0, OBSERVATION_SECTION_LINES_MAX),
+              }
+            }).slice(0, OBSERVATION_SECTIONS_MAX),
           }),
     }
 
@@ -824,15 +856,17 @@ export function createLoop(deps: LoopTickDeps) {
       const candidate: LoopObservationSnapshot = {
         occurrenceKey: redact(view.snapshot.occurrenceKey),
         observedAt: redact(view.snapshot.observedAt),
-        repos: mapHostArray(view.snapshot.repos, (repo) => {return {
-          repo: redact(repo.repo),
-          openIssues: repo.openIssues,
-          openPrs: repo.openPrs,
-          draftPrs: repo.draftPrs,
-          issueNumbers: mapHostArray(repo.issueNumbers, redact),
-          prNumbers: mapHostArray(repo.prNumbers, redact),
-          fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
-        }}),
+        repos: mapHostArray(view.snapshot.repos, (repo) => {
+          return {
+            repo: redact(repo.repo),
+            openIssues: repo.openIssues,
+            openPrs: repo.openPrs,
+            draftPrs: repo.draftPrs,
+            issueNumbers: mapHostArray(repo.issueNumbers, redact),
+            prNumbers: mapHostArray(repo.prNumbers, redact),
+            fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
+          }
+        }),
       }
 
       // secret redaction で GitHub snapshot の識別子/時刻/fingerprint が壊れた場合は保存しない
@@ -1116,11 +1150,13 @@ export function createLoop(deps: LoopTickDeps) {
           targets: Object.freeze([...acceptedTargets]),
           unobservedTargets: Object.freeze([]),
           observations: immutablePluginObservations(
-            acceptedTargets.map((target) => {return {
-              target,
-              fingerprint: null,
-              gaps: [message],
-            }}),
+            acceptedTargets.map((target) => {
+              return {
+                target,
+                fingerprint: null,
+                gaps: [message],
+              }
+            }),
           ),
         })
         continue
@@ -1158,11 +1194,13 @@ export function createLoop(deps: LoopTickDeps) {
           targets: Object.freeze([...acceptedTargets]),
           unobservedTargets: Object.freeze([]),
           observations: immutablePluginObservations(
-            acceptedTargets.map((target) => {return {
-              target,
-              fingerprint: null,
-              gaps: [message],
-            }}),
+            acceptedTargets.map((target) => {
+              return {
+                target,
+                fingerprint: null,
+                gaps: [message],
+              }
+            }),
           ),
         })
         continue
@@ -1220,11 +1258,13 @@ export function createLoop(deps: LoopTickDeps) {
           targets: selectedTargets,
           unobservedTargets,
           observations: immutablePluginObservations(
-            selectedTargets.map((target) => {return {
-              target,
-              fingerprint: null,
-              gaps: [message],
-            }}),
+            selectedTargets.map((target) => {
+              return {
+                target,
+                fingerprint: null,
+                gaps: [message],
+              }
+            }),
           ),
         })
       }
@@ -1258,7 +1298,11 @@ export function createLoop(deps: LoopTickDeps) {
         return { ...run, redactionSecrets: Object.freeze([...capturedSecrets]) }
       }
     })
-    const occurrenceSecrets = new Set(preparedRuns.flatMap((run) => {return run.redactionSecrets}))
+    const occurrenceSecrets = new Set(
+      preparedRuns.flatMap((run) => {
+        return run.redactionSecrets
+      }),
+    )
     const assembleRedactionSecrets = [...occurrenceSecrets]
     const failedAssemblyRun = (
       run: PluginRun,
@@ -1332,7 +1376,9 @@ export function createLoop(deps: LoopTickDeps) {
         safeRuns.push(failedAssemblyRun(run, redactionSecrets, runIndex))
       }
     }
-    let finalViews = views.map(({ view }) => {return view})
+    let finalViews = views.map(({ view }) => {
+      return view
+    })
 
     if (views.length > 0 && occurrenceSecrets.size > assembleRedactionSecrets.length) {
       let stabilized = false
@@ -1382,7 +1428,9 @@ export function createLoop(deps: LoopTickDeps) {
 
         if (!expanded) {
           stabilized = true
-          finalViews = passViews.map(({ view }) => {return view})
+          finalViews = passViews.map(({ view }) => {
+            return view
+          })
         }
       }
 
@@ -1398,18 +1446,26 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const completeSecretSet = [...occurrenceSecrets]
-    const safeViews = finalViews.map((view) => {return safePluginView(view, completeSecretSet)})
+    const safeViews = finalViews.map((view) => {
+      return safePluginView(view, completeSecretSet)
+    })
     const firstView = safeViews[0]
     const sections = safeViews
-      .flatMap((view) => {return [...(view.observation.sections ?? [])]})
+      .flatMap((view) => {
+        return [...(view.observation.sections ?? [])]
+      })
       .slice(0, OBSERVATION_SECTIONS_MAX)
     const observation: LoopObservation = {
       collectedAt:
         firstView === undefined ? isoUtc(pluginCtx.nowMs()) : firstView.observation.collectedAt,
-      repos: safeViews.flatMap((view) => {return view.observation.repos}),
+      repos: safeViews.flatMap((view) => {
+        return view.observation.repos
+      }),
       ...(sections.length === 0 ? {} : { sections }),
     }
-    const snapshots = safeViews.flatMap((view) => {return (view.snapshot === null ? [] : [view.snapshot])})
+    const snapshots = safeViews.flatMap((view) => {
+      return view.snapshot === null ? [] : [view.snapshot]
+    })
 
     // evidence view が無い occurrence（client 故障・観測可能な scope 無し）は比較 side を作らない
     if (observation.repos.length === 0 || snapshots.length === 0) {
@@ -1418,8 +1474,12 @@ export function createLoop(deps: LoopTickDeps) {
         snapshot: null,
         pluginRuns: safeRuns,
         assemblyFailureGaps: [...assemblyFailureGaps.entries()]
-          .sort(([left], [right]) => {return left - right})
-          .map(([, gap]) => {return gap}),
+          .sort(([left], [right]) => {
+            return left - right
+          })
+          .map(([, gap]) => {
+            return gap
+          }),
       }
     }
 
@@ -1429,8 +1489,12 @@ export function createLoop(deps: LoopTickDeps) {
         snapshot: snapshots[0] ?? null,
         pluginRuns: safeRuns,
         assemblyFailureGaps: [...assemblyFailureGaps.entries()]
-          .sort(([left], [right]) => {return left - right})
-          .map(([, gap]) => {return gap}),
+          .sort(([left], [right]) => {
+            return left - right
+          })
+          .map(([, gap]) => {
+            return gap
+          }),
       }
     }
 
@@ -1441,13 +1505,19 @@ export function createLoop(deps: LoopTickDeps) {
         occurrenceKey,
         observedAt: snapshots[0]?.observedAt ?? observation.collectedAt,
         repos: snapshots
-          .flatMap((snapshot) => {return snapshot.repos})
+          .flatMap((snapshot) => {
+            return snapshot.repos
+          })
           .slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX),
       },
       pluginRuns: safeRuns,
       assemblyFailureGaps: [...assemblyFailureGaps.entries()]
-        .sort(([left], [right]) => {return left - right})
-        .map(([, gap]) => {return gap}),
+        .sort(([left], [right]) => {
+          return left - right
+        })
+        .map(([, gap]) => {
+          return gap
+        }),
     }
   }
 
@@ -1500,20 +1570,7 @@ export function createLoop(deps: LoopTickDeps) {
     try {
       refreshedContext = await refreshProposalContext(previousContext, proposalContextCtx, now)
     } catch (error) {
-      const checkedAt = isoUtc(now)
-      refreshedContext = {
-        ...previousContext,
-        checkedAt,
-        // 再確認の失敗は stale の証拠ではない。直前の判定を維持し、未検証であることだけ記録する
-        questions: previousContext.questions.map((question) => {return {
-          ...question,
-          items: question.items.map((item) => {return {
-            ...item,
-            currentState: '現在の状態を再確認できませんでした（未検証。直前の判定を維持）',
-            checkedAt,
-          }}),
-        }}),
-      }
+      refreshedContext = markProposalContextUnavailable(previousContext, now)
       deps.log({
         type: 'loop_proposal_context_refresh_failed',
         key: taken.proposal.key,
@@ -1522,18 +1579,21 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const refreshed = await updateLoopState(deps.dataDir, (next) => {
-      const current = next.proposals.find(
-        (proposal) =>
-          {return proposal.key === taken.proposal.key &&
+      const current = next.proposals.find((proposal) => {
+        return (
+          proposal.key === taken.proposal.key &&
           proposal.status === 'open' &&
-          proposal.updatedAt === expectedUpdatedAt},
-      )
+          proposal.updatedAt === expectedUpdatedAt
+        )
+      })
 
       if (current === undefined) return null
       current.context = refreshedContext
       current.status =
         refreshedContext.questions.length > 0 &&
-        refreshedContext.questions.every((question) => {return question.status === 'resolved'})
+        refreshedContext.questions.every((question) => {
+          return question.status === 'resolved'
+        })
           ? 'resolved'
           : 'open'
       current.updatedAt = isoUtc(now)
@@ -1543,7 +1603,9 @@ export function createLoop(deps: LoopTickDeps) {
     if (
       refreshed === null ||
       refreshed.status !== 'open' ||
-      !refreshed.context.questions.some((question) => {return question.status === 'active'})
+      !refreshed.context.questions.some((question) => {
+        return question.status === 'active'
+      })
     ) {
       deps.log({
         type: 'loop_proposal_reminder_skipped',
@@ -1603,8 +1665,12 @@ export function createLoop(deps: LoopTickDeps) {
 
       return decidedAt !== null && utcDayKey(decidedAt) === day
     })
-    const openProposals = state.proposals.filter((proposal) => {return proposal.status === 'open'})
-    const gaps = runs.reduce((total, run) => {return total + run.observationGaps.length}, 0)
+    const openProposals = state.proposals.filter((proposal) => {
+      return proposal.status === 'open'
+    })
+    const gaps = runs.reduce((total, run) => {
+      return total + run.observationGaps.length
+    }, 0)
     const sent = await notify(
       buildDigestNotice(runs, openProposals, gaps, now),
       noticeEventId(`digest:${day}`),
@@ -1680,7 +1746,9 @@ export function createLoop(deps: LoopTickDeps) {
 
     // goal 定期巡査の request は proposal を持たない。巡査対象 goal の現状を渡す別の prompt を使う
     if (taken.patrolGoalKey !== null) {
-      const patrolGoal = fresh.goals.find((goal) => {return goal.key === taken.patrolGoalKey})
+      const patrolGoal = fresh.goals.find((goal) => {
+        return goal.key === taken.patrolGoalKey
+      })
 
       if (patrolGoal === undefined) {
         const settled = await finishLoopInject(deps.dataDir, taken.key, {
@@ -1775,7 +1843,9 @@ export function createLoop(deps: LoopTickDeps) {
       }
     }
 
-    const proposal = fresh.proposals.find((entry) => {return entry.key === taken.proposalKey})
+    const proposal = fresh.proposals.find((entry) => {
+      return entry.key === taken.proposalKey
+    })
 
     if (proposal === undefined) {
       const settled = await finishLoopInject(deps.dataDir, taken.key, {
@@ -1808,10 +1878,61 @@ export function createLoop(deps: LoopTickDeps) {
       }
     }
 
+    let verifiedContext: LoopProposalContext
+    try {
+      verifiedContext = await refreshProposalContext(
+        proposal.context,
+        proposalContextCtx,
+        deps.nowMs(),
+        { acknowledgeUnverified: taken.verificationAcknowledgedAt !== null },
+      )
+    } catch {
+      verifiedContext = markProposalContextUnavailable(proposal.context, deps.nowMs())
+    }
+
+    const verificationGate = await gatePendingInjectOnProposalVerification(deps.dataDir, {
+      key: taken.key,
+      context: verifiedContext,
+      expectedContext: proposal.context,
+      nowMs: deps.nowMs(),
+    })
+
+    if (verificationGate.status === 'not_pending') {
+      return { kind: 'nothing' }
+    }
+
+    if (verificationGate.status !== 'ready') {
+      const message =
+        verificationGate.status === 'blocked'
+          ? '参照先の状態が変わったか解決済みのため、判断を見直してください'
+          : '参照先を確認できないため、requestは実行せず確認待ちに戻しました'
+      deps.log({
+        type: `loop_inject_${verificationGate.status}`,
+        injectKey: taken.key,
+        proposalKey: taken.proposalKey,
+      })
+      return {
+        kind: verificationGate.status,
+        injectKey: taken.key,
+        proposalKey: taken.proposalKey,
+        message,
+      }
+    }
+
     const goals = taken.goalKeys
-      .map((key) => {return fresh.goals.find((goal) => {return goal.key === key})})
-      .filter((goal): goal is LoopGoal => {return goal !== undefined})
-    const { content, notice } = buildInjectPrompt({ goals, proposal, request: taken })
+      .map((key) => {
+        return fresh.goals.find((goal) => {
+          return goal.key === key
+        })
+      })
+      .filter((goal): goal is LoopGoal => {
+        return goal !== undefined
+      })
+    const { content, notice } = buildInjectPrompt({
+      goals,
+      proposal: verificationGate.proposal,
+      request: verificationGate.request,
+    })
 
     try {
       await deps.dispatchInject({
@@ -1901,15 +2022,17 @@ export function createLoop(deps: LoopTickDeps) {
     const settings = state.settings
     const everyMs = tickMinutesOf(settings)
     // state file への write は本当に期限切れの goal があるときだけ（60 秒 poll で毎回書き換えない）
-    const expiredGoal = state.goals.find(
-      (goal) => {return goal.status === 'active' && reviewPassed(goal, now)},
-    )
+    const expiredGoal = state.goals.find((goal) => {
+      return goal.status === 'active' && reviewPassed(goal, now)
+    })
     const reviewPaused = expiredGoal === undefined ? [] : await pauseExpiredGoalsAndNotify(now)
 
     if (reviewPaused.length > 0) {
       return {
         kind: 'goals_review_paused',
-        goals: reviewPaused.map((goal) => {return goal.key}),
+        goals: reviewPaused.map((goal) => {
+          return goal.key
+        }),
       }
     }
 
@@ -1940,7 +2063,11 @@ export function createLoop(deps: LoopTickDeps) {
       return { kind: 'not_due', occurrenceKey, dueAt: isoUtc(plannedAt) }
     }
 
-    if (state.runs.some((run) => {return run.occurrenceKey === occurrenceKey})) {
+    if (
+      state.runs.some((run) => {
+        return run.occurrenceKey === occurrenceKey
+      })
+    ) {
       // crash などで schedule だけ戻っていない状態。同じ occurrence を再び走らせない
       await updateLoopState(deps.dataDir, (next) => {
         next.loop.lastOccurrenceAt = isoUtc(plannedAt)
@@ -1964,25 +2091,35 @@ export function createLoop(deps: LoopTickDeps) {
       const failureLogs: Array<{ pluginId: string; message: string }> = []
       const pluginRuns = await observeAll(goals, failureLogs)
       const merged = mergeOccurrence(occurrenceKey, pluginRuns, failureLogs)
-      const occurrenceRedactionSecrets = merged.pluginRuns.flatMap((run) => {return run.redactionSecrets})
+      const occurrenceRedactionSecrets = merged.pluginRuns.flatMap((run) => {
+        return run.redactionSecrets
+      })
       flushPluginFailureLogs(failureLogs, occurrenceRedactionSecrets)
       const safeOccurrence = safePluginView(
         { observation: merged.observation, snapshot: merged.snapshot },
         occurrenceRedactionSecrets,
         200,
       )
-      const observationRuns = merged.pluginRuns.map((run) => {return {
-        ...run,
-        pluginGaps: Object.freeze(
-          run.pluginGaps.map((gap) => {return safePluginText(gap, occurrenceRedactionSecrets)}),
-        ),
-        observations: redactPluginObservations(run.observations, occurrenceRedactionSecrets),
-        rawObservations: run.observations,
-      }})
+      const observationRuns = merged.pluginRuns.map((run) => {
+        return {
+          ...run,
+          pluginGaps: Object.freeze(
+            run.pluginGaps.map((gap) => {
+              return safePluginText(gap, occurrenceRedactionSecrets)
+            }),
+          ),
+          observations: redactPluginObservations(run.observations, occurrenceRedactionSecrets),
+          rawObservations: run.observations,
+        }
+      })
       const observation = safeOccurrence.observation
       const observedRepos = observation.repos
-        .map((repo) => {return repo.repo})
-        .filter((repo) => {return repo.trim().length > 0 && repo.length <= MAX_SCOPE_CHARS})
+        .map((repo) => {
+          return repo.repo
+        })
+        .filter((repo) => {
+          return repo.trim().length > 0 && repo.length <= MAX_SCOPE_CHARS
+        })
         .slice(0, MAX_SCOPE_ENTRIES)
       const failureGaps = merged.assemblyFailureGaps.map((gap) => {
         const normalized = safePluginText(gap, occurrenceRedactionSecrets)
@@ -2000,8 +2137,8 @@ export function createLoop(deps: LoopTickDeps) {
             return safePluginText(normalized, occurrenceRedactionSecrets).slice(0, 200)
           })
           // class 内の label に target を含む gap text はそのまま使う（prefix の重複を避ける）
-          const observationGaps = run.rawObservations.flatMap((entry) =>
-            {return entry.gaps.map((gap) => {
+          const observationGaps = run.rawObservations.flatMap((entry) => {
+            return entry.gaps.map((gap) => {
               const combinedRaw = gap.includes(entry.target) ? gap : `${entry.target}: ${gap}`
               const normalized = safePluginText(combinedRaw, occurrenceRedactionSecrets)
                 .replace(/\s+/gu, ' ')
@@ -2009,29 +2146,36 @@ export function createLoop(deps: LoopTickDeps) {
               const combined = safePluginText(normalized, occurrenceRedactionSecrets)
 
               return combined.slice(0, 200)
-            })},
-          )
+            })
+          })
 
           return [...pluginGaps, ...observationGaps]
         }),
       ]
-      const repoFingerprints = observationRuns.flatMap((run) => {return [
-        ...run.observations.map((entry, index) => {return {
-          pluginId: run.pluginId,
-          repo: run.targets[index] ?? entry.target,
-          fingerprint: run.rawObservations[index]?.fingerprint ?? entry.fingerprint,
-        }}),
-        ...run.unobservedTargets.map((repo) => {return {
-          pluginId: run.pluginId,
-          repo,
-          fingerprint: null,
-          observed: false,
-        }}),
-      ]})
+      const repoFingerprints = observationRuns.flatMap((run) => {
+        return [
+          ...run.observations.map((entry, index) => {
+            return {
+              pluginId: run.pluginId,
+              repo: run.targets[index] ?? entry.target,
+              fingerprint: run.rawObservations[index]?.fingerprint ?? entry.fingerprint,
+            }
+          }),
+          ...run.unobservedTargets.map((repo) => {
+            return {
+              pluginId: run.pluginId,
+              repo,
+              fingerprint: null,
+              observed: false,
+            }
+          }),
+        ]
+      })
       const fingerprints = goalFingerprintsOf(goals, repoFingerprints)
       const fingerprintsChanged =
-        goals.some((goal) => {return goalHasUnknownFingerprint(goal, repoFingerprints)}) ||
-        anyGoalChanged(state.loop.goalFingerprints, fingerprints)
+        goals.some((goal) => {
+          return goalHasUnknownFingerprint(goal, repoFingerprints)
+        }) || anyGoalChanged(state.loop.goalFingerprints, fingerprints)
       // 今回の occurrence の観測 snapshot（model run にも precheck noop にも付ける）。
       // evidence view を作れる plugin が無い occurrence は比較 side に使えないので作らない
       occurrenceSnapshot = safeOccurrence.snapshot
@@ -2076,7 +2220,9 @@ export function createLoop(deps: LoopTickDeps) {
           decision: 'noop',
           reason: '観測 fingerprint が前回と同じため model を呼ばない',
           summary: '',
-          goalKeys: goals.map((goal) => {return goal.key}),
+          goalKeys: goals.map((goal) => {
+            return goal.key
+          }),
           missedOccurrences: Math.min(1000, missedOccurrences),
           dispatched: false,
           observedRepos,
@@ -2130,9 +2276,17 @@ export function createLoop(deps: LoopTickDeps) {
         })
       }
 
-      const openProposals = state.proposals.filter((proposal) => {return proposal.status === 'open'})
-      const recentInjects = state.injectRequests.filter((request) => {return request.status === 'injected'})
-      const prompt = pluginTextRedactor(observationRuns.flatMap((run) => {return run.redactionSecrets}))(
+      const openProposals = state.proposals.filter((proposal) => {
+        return proposal.status === 'open'
+      })
+      const recentInjects = state.injectRequests.filter((request) => {
+        return request.status === 'injected'
+      })
+      const prompt = pluginTextRedactor(
+        observationRuns.flatMap((run) => {
+          return run.redactionSecrets
+        }),
+      )(
         buildDecisionPrompt({
           goals,
           settings,
@@ -2178,7 +2332,9 @@ export function createLoop(deps: LoopTickDeps) {
         decision: parsed.decision,
         reason: deps.redactor.redact(guardedReason.text).slice(0, MAX_REASON_CHARS),
         summary: deps.redactor.redact(parsed.summary).slice(0, MAX_SUMMARY_CHARS),
-        goalKeys: goals.map((goal) => {return goal.key}),
+        goalKeys: goals.map((goal) => {
+          return goal.key
+        }),
         missedOccurrences: Math.min(1000, missedOccurrences),
         // 判断 run 自身は dispatch しない。P0 では dispatch・investigate も提案の記録だけ
         dispatched: false,
@@ -2422,7 +2578,9 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const now = deps.nowMs()
-    const goal = state.goals.find((entry) => {return goalPatrolDue(entry, state.settings, now)})
+    const goal = state.goals.find((entry) => {
+      return goalPatrolDue(entry, state.settings, now)
+    })
 
     if (goal === undefined) {
       return { kind: 'nothing' }
@@ -2512,7 +2670,9 @@ export function createLoop(deps: LoopTickDeps) {
 }
 
 function hasOpenProposals(state: LoopState) {
-  return state.proposals.some((proposal) => {return proposal.status === 'open'})
+  return state.proposals.some((proposal) => {
+    return proposal.status === 'open'
+  })
 }
 
 // 次の行動期限までの sleep 時間（ms）。tickOnce / patrolOnce / enqueueGoalPatrolInject の gate を
@@ -2524,9 +2684,9 @@ export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
   }
 
   // pending inject の delivery（attempts < MAX）は即 wake。retry は MAX までで bounded
-  const deliverable = state.injectRequests.some(
-    (entry) => {return entry.status === 'pending' && entry.attempts < MAX_INJECT_ATTEMPTS},
-  )
+  const deliverable = state.injectRequests.some((entry) => {
+    return entry.status === 'pending' && entry.attempts < MAX_INJECT_ATTEMPTS
+  })
 
   if (deliverable) {
     return 0
@@ -2560,8 +2720,12 @@ export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
 
     if (state.settings.injectCooldownMinutes > 0) {
       const createdAts = state.injectRequests
-        .map((entry) => {return parseIso(entry.createdAt)})
-        .filter((value): value is number => {return value !== null})
+        .map((entry) => {
+          return parseIso(entry.createdAt)
+        })
+        .filter((value): value is number => {
+          return value !== null
+        })
 
       if (createdAts.length > 0) {
         const end = Math.max(...createdAts) + state.settings.injectCooldownMinutes * 60_000
@@ -2575,9 +2739,9 @@ export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
     for (const goal of activeGoalsOf(state)) {
       // 同じ goal の巡査が pending なら enqueue は already_pending で skip する。delivery は
       // 上の deliverable 候補で別途 wake されるので、ここでは期限 candidate を作らない
-      const hasPending = state.injectRequests.some(
-        (entry) => {return entry.patrolGoalKey === goal.key && entry.status === 'pending'},
-      )
+      const hasPending = state.injectRequests.some((entry) => {
+        return entry.patrolGoalKey === goal.key && entry.status === 'pending'
+      })
 
       if (hasPending) {
         continue

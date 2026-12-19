@@ -67,7 +67,7 @@ test('only stale decision cards expose the confirmed archive action', async () =
   assert.notEqual(cardsStart, -1)
   assert.notEqual(cardsEnd, -1)
   const cards = source.slice(cardsStart, cardsEnd)
-  const actionStart = cards.indexOf('{item.status === "stale" && item.source !== "goal-review" ? (')
+  const actionStart = cards.indexOf('{decisionInboxItemCanArchive(item, now) ? (')
   assert.notEqual(actionStart, -1)
   const staleAction = cards.slice(actionStart, cards.indexOf(': null}', actionStart))
   assert.match(
@@ -75,7 +75,7 @@ test('only stale decision cards expose the confirmed archive action', async () =
     /accessibilityLabel=\{decisionInboxItemArchiveActionLabel\(item, now\)\}/u,
   )
   assert.match(staleAction, /accessibilityHint=[\s\S]*アーカイブへ移動/u)
-  assert.match(staleAction, /item\.source !== "goal-review"/u)
+  assert.match(staleAction, /decisionInboxItemCanArchive\(item, now\)/u)
   assert.match(staleAction, /setItemToArchive\(item\)/u)
   assert.match(source, /title="判断待ちをアーカイブへ移動"/u)
   assert.match(source, /元の判断記録は保持されます/u)
