@@ -202,6 +202,8 @@ const PROGRESS_ENV_ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/u
 type TokenContext = {
   /** token が git を command word として実行している command 区間にあるか */
   gitCommand: boolean
+  /** token の先頭が shell の quote の内側にあるか（-m "… <hex> …" の中の語） */
+  quoted: boolean
 }
 
 /** 1 つの command 区間が git 実行か。行頭の env 指定（`GIT_DIR=... git show`）は飛ばす */
@@ -249,30 +251,84 @@ function commandRegions(value: string) {
   return regions
 }
 
+const OPAQUE_CREDENTIAL_LENGTH = 32
+const OPAQUE_CORE_PATTERN = /^[A-Za-z0-9_-]+$/u
+// token の両端にある shell の quote・括弧・区切り。core の判定時に剥がし、mask 時は残す
+const TOKEN_EDGE_PATTERN = /^([("'`[{<]*)(.*?)([)"'`\]}>,;]*)$/su
+// `name=value` / `name:value` の value 部分
+const ASSIGNED_VALUE_PATTERN = /^([^/.]*[=:])([A-Za-z0-9_-]+)$/u
+// URL の userinfo（`scheme://user:password@host`）。userinfo 部分だけを伏せ、host・path は追跡できるまま残す
+const URL_USERINFO_PATTERN = /(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/@"'`:]*)(?::([^\s/@"'`]*))?@/gu
+
+function isOpaqueCredential(value: string) {
+  return (
+    !value.includes('/') &&
+    !value.includes('.') &&
+    value.length >= OPAQUE_CREDENTIAL_LENGTH &&
+    OPAQUE_CORE_PATTERN.test(value)
+  )
+}
+
+function maskedUrlUserinfo(token: string) {
+  return token.replace(
+    URL_USERINFO_PATTERN,
+    (_whole, scheme: string, user: string, password: string | undefined) => {
+      if (password !== undefined) {
+        return `${scheme}${user}:***@`
+      }
+
+      // password の無い userinfo は token そのものを入れる形（https://<token>@host）がある
+      return user.length >= OPAQUE_CREDENTIAL_LENGTH ? `${scheme}***@` : `${scheme}${user}@`
+    },
+  )
+}
+
+function maskedCore(core: string) {
+  if (isOpaqueCredential(core)) {
+    return '[secret]'
+  }
+
+  const assigned = ASSIGNED_VALUE_PATTERN.exec(core)
+
+  if (assigned !== null && isOpaqueCredential(assigned[2] ?? '')) {
+    return `${assigned[1] ?? ''}[secret]`
+  }
+
+  return core
+}
+
 function maskedToken(token: string, context: TokenContext) {
   if (PROGRESS_SECRET_PATTERN.test(token)) {
     return '[secret]'
   }
 
+  const urlMasked = maskedUrlUserinfo(token)
+
+  if (urlMasked !== token) {
+    return urlMasked
+  }
+
+  const edges = TOKEN_EDGE_PATTERN.exec(token)
+  const lead = edges?.[1] ?? ''
+  const core = edges?.[2] ?? token
+  const trail = edges?.[3] ?? ''
+
   // 40 / 64 字の 16 進は git の object id と credential（GitHub classic PAT など）の両方の形。
-  // git を実行している command 区間の bare な引数として使われている form だけ伏せない
-  if (context.gitCommand && GIT_OBJECT_ID_PATTERN.test(token)) {
+  // git を実行している command 区間の、quote の付かない bare な引数だけ伏せない。
+  // quote 付き（-m "… <hex> …"、-H "Authorization: <hex>"）は credential の形を素通ししない側に倒す
+  if (
+    lead === '' &&
+    trail === '' &&
+    !context.quoted &&
+    context.gitCommand &&
+    GIT_OBJECT_ID_PATTERN.test(token)
+  ) {
     return token
   }
 
   // 区切り文字を含まない長い opaque token は credential の形なので伏せる。path 引数はここに掛からない。
-  // known limitation (issue #89): quote が token に付く form（`-H "Authorization: <40hex>"` など）は
-  // 上の規則にも GIT_OBJECT_ID_PATTERN にも掛からず従来どおりそのまま表示される。ここで直さない
-  if (
-    !token.includes('/') &&
-    !token.includes('.') &&
-    token.length >= 32 &&
-    /^[A-Za-z0-9_-]+$/u.test(token)
-  ) {
-    return '[secret]'
-  }
-
-  return token
+  // quote・括弧で囲まれていても core で判定し、囲み文字は残す（Issue #95）
+  return `${lead}${maskedCore(core)}${trail}`
 }
 
 /**
@@ -283,13 +339,34 @@ function maskedToken(token: string, context: TokenContext) {
 function maskedLayout(value: string) {
   const regions = commandRegions(value)
   let regionIndex = 0
+  // token の直前までの quote の開閉を、前進だけで追う（backslash の次の文字は数えない）
+  let scanned = 0
+  let openQuote: string | null = null
 
   return value.replace(/\S+/gu, (token: string, offset: number) => {
     while (regionIndex + 1 < regions.length && offset >= (regions[regionIndex]?.end ?? 0)) {
       regionIndex += 1
     }
 
-    return maskedToken(token, { gitCommand: regions[regionIndex]?.gitCommand === true })
+    for (; scanned < offset; scanned += 1) {
+      const char = value[scanned] ?? ''
+
+      if (char === '\\' && openQuote !== "'") {
+        scanned += 1
+      } else if (openQuote === null && (char === '"' || char === "'")) {
+        openQuote = char
+      } else if (char === openQuote) {
+        openQuote = null
+      }
+    }
+
+    const quoted = openQuote !== null
+    const masked = maskedToken(token, {
+      gitCommand: regions[regionIndex]?.gitCommand === true,
+      quoted,
+    })
+
+    return masked
   })
 }
 
