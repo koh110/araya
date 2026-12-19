@@ -14,7 +14,8 @@ import type { PluginContext } from './plugin.ts'
 const PROJECT_ITEM_LIMIT = 300
 const REFERENCE_STDOUT_LIMIT_BYTES = 4 * 1024 * 1024
 const REFERENCE_STATUS_CHARS = 160
-const ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u
+// gh は秒精度（YYYY-MM-DDTHH:MM:SSZ）で返すため、ミリ秒は省略可能にする
+const ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u
 
 type ProposalContextCommandContext = Pick<
   PluginContext,
@@ -55,13 +56,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isCanonicalIsoUtc(value: unknown): value is string {
+function normalizeIsoUtc(value: unknown): string | null {
   if (typeof value !== 'string' || !ISO_UTC_PATTERN.test(value)) {
-    return false
+    return null
   }
 
   const epochMs = Date.parse(value)
-  return Number.isFinite(epochMs) && new Date(epochMs).toISOString() === value
+
+  if (!Number.isFinite(epochMs)) {
+    return null
+  }
+
+  const normalized = new Date(epochMs).toISOString()
+  // 2026-02-31 のような繰り上がる日付を拒否する（秒部分までが元の値と一致すること）
+  return normalized.slice(0, 19) === value.slice(0, 19) ? normalized : null
 }
 
 function referenceOf(value: string): GitHubReference | null {
@@ -172,12 +180,16 @@ async function issueSnapshot(
     !isRecord(data) ||
     !sameIssueReference(referenceOf(String(data.url ?? '')), reference) ||
     (data.state !== 'OPEN' && data.state !== 'CLOSED') ||
-    !isCanonicalIsoUtc(data.updatedAt)
+    typeof data.updatedAt !== 'string'
   ) {
     return null
   }
 
-  const updatedAt = data.updatedAt
+  const updatedAt = normalizeIsoUtc(data.updatedAt)
+
+  if (updatedAt === null) {
+    return null
+  }
   const state = data.state
 
   if (reference.kind === 'issue') {
@@ -193,9 +205,10 @@ async function issueSnapshot(
       ? data.mergeStateStatus
       : 'UNKNOWN'
   const isDraft = typeof data.isDraft === 'boolean' ? data.isDraft : false
-  const mergedAt = data.mergedAt === null || data.mergedAt === undefined ? null : data.mergedAt
+  const rawMergedAt = data.mergedAt === null || data.mergedAt === undefined ? null : data.mergedAt
+  const mergedAt = rawMergedAt === null ? null : normalizeIsoUtc(rawMergedAt)
 
-  if (mergedAt !== null && !isCanonicalIsoUtc(mergedAt)) {
+  if (rawMergedAt !== null && mergedAt === null) {
     return null
   }
 
