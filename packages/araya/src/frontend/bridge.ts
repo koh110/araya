@@ -446,7 +446,7 @@ function validateRequest(
         const maxOptionBytes =
           isLoopGoalUpdate && key === 'review-at'
             ? MAX_LOOP_REVIEW_AT_INPUT_BYTES
-            : isLoopGoalUpdate && ['objective', 'scope', 'constraint'].includes(key)
+            : isLoopGoalUpdate && ['objective', 'scope', 'constraint', 'constraint-append'].includes(key)
               ? MAX_LOOP_GOAL_UPDATE_OPTION_BYTES
               : 1_000
 

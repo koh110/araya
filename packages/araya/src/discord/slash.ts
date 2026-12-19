@@ -71,6 +71,10 @@ const GOAL_KEY_OPTION = stringOption('key', 'goal key（araya loop goal list で
 const GOAL_OBJECTIVE_OPTION = stringOption('objective', '目的（1 文。goal の objective）')
 const GOAL_SCOPE_OPTION = stringOption('scope', '対象 scope。複数あるときは , で並べる（例: github:koh110/araya）')
 const GOAL_CONSTRAINT_OPTION = stringOption('constraint', '制約。複数あるときは , で並べる')
+const GOAL_CONSTRAINT_APPEND_OPTION = stringOption(
+  'constraint-append',
+  '既存の制約に追記する制約。複数あるときは , で並べる（constraint は全置換、同時指定は不可）',
+)
 const GOAL_REVIEW_AT_OPTION = stringOption('review-at', 'review 期限 YYYY-MM-DD、無制限なら none')
 
 const SETTINGS_SET_OPTIONS: SlashOption[] = [
@@ -153,6 +157,7 @@ export const LOOP_COMMAND: SlashCommand = {
         GOAL_OBJECTIVE_OPTION,
         GOAL_SCOPE_OPTION,
         GOAL_CONSTRAINT_OPTION,
+        GOAL_CONSTRAINT_APPEND_OPTION,
         GOAL_REVIEW_AT_OPTION,
       ]),
       subcommand('pause', 'goal を paused にする', [GOAL_KEY_OPTION]),

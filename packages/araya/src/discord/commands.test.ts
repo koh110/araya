@@ -254,6 +254,27 @@ test('/loop の option を araya loop と同じ引数列へ変換する', () => 
       '2026-07-31',
     ],
   )
+  // update だけ constraint-append（追記）を渡す。add には渡さない
+  assert.deepEqual(
+    loopArgumentsOf(
+      loopRequest({
+        group: 'goal',
+        subcommand: 'update',
+        options: { key: 'ship-pr34', 'constraint-append': '追加の制約' },
+      }),
+    ),
+    ['goal', 'update', '--key', 'ship-pr34', '--constraint-append', '追加の制約'],
+  )
+  assert.deepEqual(
+    loopArgumentsOf(
+      loopRequest({
+        group: 'goal',
+        subcommand: 'add',
+        options: { key: 'k', objective: 'o', 'constraint-append': 'x' },
+      }),
+    ),
+    ['goal', 'add', '--key', 'k', '--objective', 'o'],
+  )
   // update は指定した field だけ渡す（未指定は CLI 側で現状維持）
   assert.deepEqual(
     loopArgumentsOf(

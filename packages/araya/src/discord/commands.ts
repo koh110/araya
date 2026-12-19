@@ -97,7 +97,7 @@ export const DISCORD_CONTROL_USAGE = [
   '  /loop evidence … delivery 前後の観測差（open list の比較。read-only）',
   '  /loop goal list / pause / resume / retire / purge key:<key> … goal の一覧と status 変更（purge は retired だけ除ける）',
   '  /loop goal add key:<key> objective:<1 文> [scope:github:owner/repo,...] [constraint:...] [review-at:YYYY-MM-DD|none]',
-  '  /loop goal update key:<key> … 指定した field だけ更新（未指定は現状維持）',
+  '  /loop goal update key:<key> … 指定した field だけ更新（未指定は現状維持。constraint は全置換、追記は constraint-append）',
   '  /loop proposal list / history / resolve key:<key> … 提案の一覧（open のみ）・closed 履歴・解決済み化',
   '  /loop settings show / set … 設定（enabled・mode・auto-dispatch・conversation-read・max-injects-per-day・inject-cooldown-minutes など）',
   '  /loop reset-schedule … schedule だけ戻す（run 記録・settings・proposals・inject request は保つ）',
@@ -330,6 +330,11 @@ export function loopArgumentsOf(request: DiscordCommandRequest): string[] {
 
       pushFlag(args, options, 'scope')
       pushFlag(args, options, 'constraint')
+
+      if (subcommand === 'update') {
+        pushFlag(args, options, 'constraint-append')
+      }
+
       pushFlag(args, options, 'review-at')
     }
 
