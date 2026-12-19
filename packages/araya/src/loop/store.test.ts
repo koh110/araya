@@ -722,9 +722,6 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
 
 test('loop store: setGoalStatus active は review 期限を過ぎた goal の期限を goalReviewDays だけ伸ばす（次の tick で再 pause しない）', async () => {
   const fixture = await makeLoopFixture()
-  // 実時刻に依存して過去扱いにならないよう、未来の期限は現在からの相対値にする
-  const futureReviewAt = new Date(Date.now() + 365 * DAY_MS).toISOString()
-
   try {
     const nowMs = Date.now()
     const futureReviewAt = isoUtc(nowMs + DAY_MS)
