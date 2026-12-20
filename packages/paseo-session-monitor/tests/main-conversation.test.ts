@@ -222,13 +222,17 @@ test("main conversation stop is fenced by identity and dispatches Araya stop out
         /conversation が切り替わりました。停止を中止しました。/u,
       );
       assert.equal(
-        requests.some((request) => request.op === "control.execute"),
+        requests.some((request) => {
+          return request.op === "control.execute";
+        }),
         false,
       );
 
       const result = await stop(identity);
       assert.deepEqual(result, { stopped: true });
-      const sent = requests.find((request) => request.op === "control.execute");
+      const sent = requests.find((request) => {
+        return request.op === "control.execute";
+      });
       assert.equal(sent?.commandName, "araya");
       assert.equal(sent?.subcommandGroup, null);
       assert.equal(sent?.subcommand, "stop");

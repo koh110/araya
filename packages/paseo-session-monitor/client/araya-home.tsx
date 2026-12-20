@@ -2303,9 +2303,7 @@ function MainConversationView({
             gap: 8,
           }}
         >
-          <Text
-            style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700", flexShrink: 1 }}
-          >
+          <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700", flexShrink: 1 }}>
             Araya Main · 既存の会話
           </Text>
           <Pressable
@@ -2326,9 +2324,7 @@ function MainConversationView({
               opacity: identity === null || isStopping ? 0.55 : 1,
             }}
           >
-            <Text style={{ color: theme.colors.statusDanger }}>
-              {isStopping ? "停止中…" : "停止"}
-            </Text>
+            <Text style={{ color: theme.colors.statusDanger }}>{isStopping ? "停止中…" : "停止"}</Text>
           </Pressable>
         </View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
@@ -2349,14 +2345,14 @@ function MainConversationView({
           <Text style={{ color: theme.colors.foreground }}>
             Discordと共有中のAraya Mainで、実行中の処理と実行待ちの依頼を停止します。
           </Text>
-          {stopError !== null ? (
-            <Text style={{ color: theme.colors.statusDanger }}>{stopError}</Text>
-          ) : null}
+          {stopError !== null ? <Text style={{ color: theme.colors.statusDanger }}>{stopError}</Text> : null}
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
             <Pressable
               accessibilityRole="button"
               disabled={isStopping}
-              onPress={() => setStopConfirmationOpen(false)}
+              onPress={() => {
+                setStopConfirmationOpen(false);
+              }}
               style={{ paddingVertical: 8, paddingHorizontal: 12 }}
             >
               <Text style={{ color: theme.colors.foregroundMuted }}>キャンセル</Text>
@@ -2364,7 +2360,9 @@ function MainConversationView({
             <Pressable
               accessibilityRole="button"
               disabled={isStopping}
-              onPress={() => void confirmStop()}
+              onPress={() => {
+                void confirmStop();
+              }}
               style={{
                 backgroundColor: theme.colors.statusDanger,
                 borderRadius: 8,
@@ -2373,9 +2371,7 @@ function MainConversationView({
                 opacity: isStopping ? 0.55 : 1,
               }}
             >
-              <Text style={{ color: theme.colors.accentForeground }}>
-                {isStopping ? "停止中…" : "停止する"}
-              </Text>
+              <Text style={{ color: theme.colors.accentForeground }}>{isStopping ? "停止中…" : "停止する"}</Text>
             </Pressable>
           </View>
         </View>
