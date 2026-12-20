@@ -24,6 +24,7 @@ import {
   decisionInboxArchiveListRpc,
   decisionInboxRpc,
   mainConversationHistoryRpc,
+  mainConversationStopRpc,
   mainConversationSubmitRpc,
   mainConversationWatchRpc,
   loopGoalDeletePrepareRpc,
@@ -2202,7 +2203,9 @@ function MainConversationView({
   isFetchingOlder,
   onLoadOlder,
   onSend,
+  onStop,
   isSending,
+  isStopping,
 }: {
   theme: PluginScreenProps["theme"];
   entries: Array<
@@ -2223,11 +2226,26 @@ function MainConversationView({
   isFetchingOlder: boolean;
   onLoadOlder(): void;
   onSend(content: string, requestId: string): Promise<void>;
+  onStop(): Promise<void>;
   isSending: boolean;
+  isStopping: boolean;
 }) {
   const scrollViewRef = useRef<ScrollViewInstance | null>(null);
   const didScrollToLatest = useRef(false);
   const isAtLatest = useRef(false);
+  const [stopConfirmationOpen, setStopConfirmationOpen] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+
+  async function confirmStop(): Promise<void> {
+    setStopError(null);
+    try {
+      await onStop();
+      setStopConfirmationOpen(false);
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : "Araya Main を停止できませんでした");
+    }
+  }
+
   const [keyboardInset, setKeyboardInset] = useState(0);
 
   // iOS のキーボードはウィンドウをリサイズしないため、入力欄をキーボード高さ分
@@ -2276,12 +2294,92 @@ function MainConversationView({
   return (
     <View style={{ flex: 1, minHeight: 0, gap: 10, paddingBottom: keyboardInset }}>
       <View style={{ gap: 3 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700" }}>Araya Main · 既存の会話</Text>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+          }}
+        >
+          <Text
+            style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700", flexShrink: 1 }}
+          >
+            Araya Main · 既存の会話
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="進行中のAraya Mainを停止"
+            accessibilityHint="Discordと共有されている会話の実行中・実行待ち処理を停止します"
+            disabled={identity === null || isStopping}
+            onPress={() => {
+              setStopError(null);
+              setStopConfirmationOpen(true);
+            }}
+            style={{
+              borderColor: theme.colors.statusDanger,
+              borderWidth: 1,
+              borderRadius: 8,
+              paddingVertical: 7,
+              paddingHorizontal: 12,
+              opacity: identity === null || isStopping ? 0.55 : 1,
+            }}
+          >
+            <Text style={{ color: theme.colors.statusDanger }}>
+              {isStopping ? "停止中…" : "停止"}
+            </Text>
+          </Pressable>
+        </View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
           {identity === null ? "接続先を確認中…" : `conversation ${identity.conversationId}`}
           {live ? " · 履歴はリアルタイムに更新" : " · 履歴は3秒ごとに更新"}
         </Text>
       </View>
+      {stopConfirmationOpen ? (
+        <View
+          style={{
+            gap: 8,
+            padding: 10,
+            borderColor: theme.colors.statusWarning,
+            borderWidth: 1,
+            borderRadius: 8,
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground }}>
+            Discordと共有中のAraya Mainで、実行中の処理と実行待ちの依頼を停止します。
+          </Text>
+          {stopError !== null ? (
+            <Text style={{ color: theme.colors.statusDanger }}>{stopError}</Text>
+          ) : null}
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={isStopping}
+              onPress={() => setStopConfirmationOpen(false)}
+              style={{ paddingVertical: 8, paddingHorizontal: 12 }}
+            >
+              <Text style={{ color: theme.colors.foregroundMuted }}>キャンセル</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={isStopping}
+              onPress={() => void confirmStop()}
+              style={{
+                backgroundColor: theme.colors.statusDanger,
+                borderRadius: 8,
+                paddingVertical: 8,
+                paddingHorizontal: 12,
+                opacity: isStopping ? 0.55 : 1,
+              }}
+            >
+              <Text style={{ color: theme.colors.accentForeground }}>
+                {isStopping ? "停止中…" : "停止する"}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
       {isError ? (
         <Text style={{ color: theme.colors.statusWarning }}>
           Main conversation に接続できません。Araya Bridge と agent DB を確認してください。
@@ -2386,6 +2484,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const queryClient = useQueryClient();
   const listSessions = useRpc(listSessionsRpc);
   const fetchMainHistory = useRpc(mainConversationHistoryRpc);
+  const stopMainConversation = useRpc(mainConversationStopRpc);
   const submitMainConversation = useRpc(mainConversationSubmitRpc);
   const tailSession = useRpc(tailSessionRpc);
   const getTailEntryText = useRpc(tailEntryTextRpc);
@@ -2394,6 +2493,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const [activeView, setActiveView] = useState<ViewId>("main");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
   const [mainWatchLive, setMainWatchLive] = useState(false);
+  const toast = useToast();
 
   const now = Date.now();
   const sessionsQuery = useQuery({
@@ -2453,6 +2553,15 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       await queryClient.invalidateQueries({
         queryKey: ["session-monitor", "main-conversation-history"],
       });
+    },
+  });
+  const mainStopMutation = useMutation({
+    mutationFn: stopMainConversation,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "main-conversation-history"],
+      });
+      toast.show("Araya Main の停止を要求しました。", { variant: "success" });
     },
   });
   const decisionInboxQuery = useInfiniteQuery({
@@ -2574,6 +2683,16 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     });
   }
 
+  async function stopMain(): Promise<void> {
+    if (mainConversationIdentity === null) {
+      throw new Error("Araya Main の接続先を確認できません");
+    }
+    await mainStopMutation.mutateAsync({
+      conversationId: mainConversationIdentity.conversationId,
+      instanceId: mainConversationIdentity.instanceId,
+    });
+  }
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0, padding: 12, gap: 12 }}>
       <View style={{ gap: 3 }}>
@@ -2607,7 +2726,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
             return void mainHistoryQuery.fetchNextPage();
           }}
           onSend={sendMainMessage}
+          onStop={stopMain}
           isSending={mainSubmitMutation.isPending}
+          isStopping={mainStopMutation.isPending}
         />
       ) : null}
       {activeView === "sessions" ? (

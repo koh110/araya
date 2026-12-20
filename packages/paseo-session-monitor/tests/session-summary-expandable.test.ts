@@ -96,7 +96,10 @@ describe('Main conversation view', () => {
     assert.ok(source.includes('id: "main", label: "Main"'))
     assert.ok(screen.includes('useRpc(mainConversationHistoryRpc)'))
     assert.ok(screen.includes('useRpc(mainConversationSubmitRpc)'))
+    assert.ok(screen.includes('useRpc(mainConversationStopRpc)'))
     assert.ok(screen.includes('onSend={sendMainMessage}'))
+    assert.ok(source.includes('accessibilityLabel="進行中のAraya Mainを停止"'))
+    assert.ok(source.includes('実行中の処理と実行待ちの依頼を停止します。'))
     assert.ok(screen.includes('activeView === "main"'))
     assert.ok(!screen.includes('navigation?.openAgent'), 'no separate Paseo agent is opened')
     assert.ok(

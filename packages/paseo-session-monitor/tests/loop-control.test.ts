@@ -65,6 +65,7 @@ test("session monitor registers its read and Goal lifecycle RPCs", () => {
   assert.ok(handlers.has("session-monitor.tail-entry-text"));
   assert.ok(handlers.has("session-monitor.main-conversation-history"));
   assert.ok(handlers.has("session-monitor.main-conversation-submit"));
+  assert.ok(handlers.has("session-monitor.main-conversation-stop"));
   assert.ok(handlers.has("session-monitor.update-loop-goal"));
   assert.ok(handlers.has("session-monitor.prepare-loop-goal-deletion"));
   assert.ok(handlers.has("session-monitor.retire-loop-goal"));

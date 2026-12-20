@@ -203,3 +203,38 @@ test("main conversation submit is fenced by the attached conversation identity",
     },
   );
 });
+
+test("main conversation stop is fenced by identity and dispatches Araya stop outside the turn queue", async () => {
+  await withBridge(
+    (request) => {
+      if (request.op === "conversation.attach") return { sessionId: "araya:main", ...identity };
+      if (request.op === "control.execute") return { text: "停止を要求しました" };
+      throw new Error(`unexpected operation: ${String(request.op)}`);
+    },
+    async (socketPath, requests) => {
+      const handlers = registeredHandlers(socketPath, "/unused/agent.sqlite");
+      const stop = handlers.get("session-monitor.main-conversation-stop");
+      assert.ok(stop);
+      await assert.rejects(
+        async () => {
+          await stop({ ...identity, conversationId: identity.conversationId + 1 });
+        },
+        /conversation が切り替わりました。停止を中止しました。/u,
+      );
+      assert.equal(
+        requests.some((request) => request.op === "control.execute"),
+        false,
+      );
+
+      const result = await stop(identity);
+      assert.deepEqual(result, { stopped: true });
+      const sent = requests.find((request) => request.op === "control.execute");
+      assert.equal(sent?.commandName, "araya");
+      assert.equal(sent?.subcommandGroup, null);
+      assert.equal(sent?.subcommand, "stop");
+      assert.deepEqual(sent?.options, {});
+      assert.equal(sent?.conversationId, identity.conversationId);
+      assert.equal(typeof sent?.requestId, "string");
+    },
+  );
+});

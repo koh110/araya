@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   mainConversationHistoryRpc,
+  mainConversationStopRpc,
   mainConversationSubmitRpc,
   mainConversationWatchRpc,
 } from "../../shared/monitor.ts";
@@ -288,6 +289,28 @@ export function registerMainConversationHandlers(
       conversationId: identity.conversationId,
     });
     return { accepted: true };
+  });
+  server.handle(mainConversationStopRpc, async (input) => {
+    const identity = await attachMainConversation(socketPath);
+    if (
+      identity.conversationId !== input.conversationId ||
+      identity.instanceId !== input.instanceId
+    ) {
+      throw new Error("Araya main conversation が切り替わりました。停止を中止しました。");
+    }
+    const result = await requestBridge(socketPath, {
+      op: "control.execute",
+      requestId: randomUUID(),
+      commandName: "araya",
+      conversationId: identity.conversationId,
+      subcommandGroup: null,
+      subcommand: "stop",
+      options: {},
+    });
+    if (!isRecord(result) || typeof result.text !== "string") {
+      throw new Error("Araya Bridge の停止応答形式が不正です");
+    }
+    return { stopped: true as const };
   });
   server.handle(mainConversationWatchRpc, async (input, context) => {
     if (input.conversationId === undefined || input.instanceId === undefined) {
