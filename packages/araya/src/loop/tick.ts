@@ -143,7 +143,7 @@ export type LoopInjectInput = {
 
 // 判断待ちへの人間の回答を main 会話へ届ける input（Issue #239）。requestId は answer ID から決めるので、
 // 再試行や再起動後の再配送でも main 会話の turn は重複しない
-export type LoopAnswerInput = {
+type LoopAnswerInput = {
   content: string
   notice: string
   requestId: string
