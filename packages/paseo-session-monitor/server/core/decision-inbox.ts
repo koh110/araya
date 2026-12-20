@@ -351,6 +351,15 @@ export async function answerDecisionInboxThroughBridge(
     socket.once('end', () => {
       try {
         const response: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        // Bridge が回答を受け付けなかったときは、UI が次にすることを案内できるよう理由コードを返す
+        if (isRecord(response) && response.id === id && response.ok === false) {
+          const error = isRecord(response.error) ? response.error : {}
+          return fail(
+            typeof error.code === 'string'
+              ? error.code.slice(0, 1_000)
+              : 'decision_inbox_answer_failed',
+          )
+        }
         if (
           !isRecord(response) ||
           response.id !== id ||
