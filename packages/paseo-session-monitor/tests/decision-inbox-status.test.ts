@@ -251,4 +251,14 @@ describe('decision inbox answer unavailable guidance', () => {
       '回答期限が過ぎた agent の判断依頼には回答できません。「保管」でアーカイブへ移動できます。',
     )
   })
+
+  it('mentions archiving only when the item can actually be archived', () => {
+    // 期限が過ぎても一覧の状態が pending の項目には「保管」が出ないので、アーカイブを案内しない
+    const pendingExpired = inboxItem({ status: 'pending', dueAt: '2026-12-18T12:54:59.999Z' })
+    assert.equal(decisionInboxItemCanArchive(pendingExpired, NOW_MS), false)
+    assert.equal(
+      decisionInboxItemAnswerUnavailableGuidance(pendingExpired, NOW_MS),
+      '期限が切れた提案には回答できません。',
+    )
+  })
 })
