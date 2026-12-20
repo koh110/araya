@@ -19,7 +19,7 @@ export type BeginWorkGroupInput = {
   now: number
 }
 
-export type WorkGroupState =
+type WorkGroupState =
   | 'collecting'
   | 'queued'
   | 'awaiting_human'
@@ -30,7 +30,7 @@ export type WorkGroupState =
   | 'failed'
   | 'stale'
 
-export type WorkGroupQuestionInput = {
+type WorkGroupQuestionInput = {
   localId: string
   question: string
   context: string
@@ -60,7 +60,7 @@ export type WorkGroupAnswer = {
   text: string | null
 }
 
-export type WorkGroupAnswerSet = {
+type WorkGroupAnswerSet = {
   id: string
   workGroupId: string
   revision: number
