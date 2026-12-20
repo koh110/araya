@@ -205,6 +205,30 @@ const LOOP_INJECT_STATUSES = [
 ] as const
 const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
+// goal が main 会話に許す操作の範囲（Issue #243）。merge・deploy・外部送信はどの区分でも許さない。
+// read: 読むだけ（file の変更・commit・push をしない）。branch_pr: 作業 branch への commit・push と draft PR の作成まで
+export const LOOP_GOAL_PERMISSIONS = ['read', 'branch_pr'] as const
+export type LoopGoalPermission = (typeof LOOP_GOAL_PERMISSIONS)[number]
+
+export function isLoopGoalPermission(value: unknown): value is LoopGoalPermission {
+  return LOOP_GOAL_PERMISSIONS.some((permission) => {
+    return permission === value
+  })
+}
+
+// 複数 goal の proposal は最も狭い指定に従う。どの goal も未指定なら null（従来どおりの文面）
+export function effectiveGoalPermission(goals: readonly LoopGoal[]): LoopGoalPermission | null {
+  const permissions = goals.flatMap((goal) => {
+    return goal.permission === undefined ? [] : [goal.permission]
+  })
+
+  if (permissions.includes('read')) {
+    return 'read'
+  }
+
+  return permissions.length > 0 ? 'branch_pr' : null
+}
+
 export type LoopGoal = {
   // 削除確認を同じ key の再作成と区別する永続 identity。既存 state は操作前に遅延移行する。
   identity?: string
@@ -219,6 +243,8 @@ export type LoopGoal = {
   reviewAt: string | null
   // この goal の proposal を mode=active のとき自動承認してよいか（Issue #244）。未指定は settings.autoDispatch を継ぐ
   autoDispatch?: boolean
+  // inject 文面で許す操作の範囲。未指定は従来どおり（作業してよいが merge・deploy・外部送信は不可）
+  permission?: LoopGoalPermission
   // 最後に patrol inject が main 会話へ届いた時刻（delivery 成功時だけ更新する）。null で一度も巡査していない
   lastPatrolAt: string | null
 }
@@ -872,6 +898,7 @@ export type LoopGoalInput = {
   reviewAt?: string | null
   // true / false で全体設定を上書きし、省略・undefined は継ぐ
   autoDispatch?: boolean
+  permission?: LoopGoalPermission
 }
 
 function parseReviewAt(value: string | undefined | null, nowMs: number, defaultDays: number) {
@@ -1158,6 +1185,7 @@ export function normalizeGoalInput(
     // null と 'none' は「無期限」で、既定日数を足し直さない
     reviewAt: parseReviewAt(input.reviewAt, nowMs, defaultReviewDays),
     ...(input.autoDispatch === undefined ? {} : { autoDispatch: input.autoDispatch }),
+    ...(input.permission === undefined ? {} : { permission: input.permission }),
     // 作ったばかりの goal は一度も巡査していない（次の patrol inject は updatedAt から数える）
     lastPatrolAt: null,
   }
@@ -1400,6 +1428,7 @@ function isGoalShape(value: unknown): value is LoopGoal {
   return (
     (value.reviewAt === null || typeof value.reviewAt === 'string') &&
     (value.autoDispatch === undefined || typeof value.autoDispatch === 'boolean') &&
+    (value.permission === undefined || isLoopGoalPermission(value.permission)) &&
     (value.lastPatrolAt === null || typeof value.lastPatrolAt === 'string')
   )
 }

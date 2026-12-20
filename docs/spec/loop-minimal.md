@@ -181,6 +181,8 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - `INJECTABLE_DECISIONS`（**`investigate` / `dispatch`**。`investigate` は承認で main 会話の read-only 調査案件になる。loop の判断 run 自身には tool が無い）でない decision（`noop` / `wait` / `request_human` / `invalid`）→ `loop_inject_not_injectable`
 - `authorizedBy: 'mode_active'` なのに `autoDispatch=false` → skip `auto_dispatch_off`
 - goal は任意の `autoDispatch`（true / false）で全体設定を上書きできる。未指定は全体設定を継ぐ（CLI / slash の `--auto-dispatch inherit` で戻す）。proposal の goal がすべて許可（goal の指定、無ければ全体設定）のときだけ自動承認し、1 件でも false の goal を含めば `auto_dispatch_off`。`maxInjectsPerDay`・cooldown は全体で数えるため、goal 別の許可では越えられない。巡査 inject は引き続き autoDispatch の対象外
+- goal は任意の `permission`（`read` / `branch_pr`）で、承認済み dispatch の inject 文面が許す操作を絞れる。`read` は読むだけ（file の変更・commit・push・PR 作成をしない）、`branch_pr` は作業 branch への commit・push と draft PR の作成まで。どちらも PR の ready 化・merge・deploy・外部送信は許さない。未指定は従来どおり（作業可、merge・deploy・外部送信は不可）。複数 goal の proposal は最も狭い指定に従う（`read` が 1 つでもあれば `read`）
+- **保証できる範囲**: `permission` は inject 文面（prompt）への指示で、code が操作を遮断するものではない。main 会話の agent が文面に従う前提で、守られたかを loop は検知しない。delivery 後の観測差（effect evidence）は open な issue・PR の membership だけで、merge や push は区別できない。merge・deploy を実際に止めるのは main の ruleset と required check（人間側の設定）である
 - 同じ proposal への pending がまだ未完了 → skip `already_pending`（同じ案件を重ねて流さない）
 - 直前の inject request の `createdAt` から `injectCooldownMinutes`（既定 60 分）内 → skip `cooldown`
 - `maxInjectsPerDay > 0` かつその UTC 日に作った inject request 数が `maxInjectsPerDay`（既定 2）以上 → skip `daily_limit`（**人間の承認で作った分も数える**。0 は無制限）

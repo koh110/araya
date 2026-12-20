@@ -337,6 +337,7 @@ export function loopArgumentsOf(request: DiscordCommandRequest): string[] {
 
       pushFlag(args, options, 'review-at')
       pushFlag(args, options, 'auto-dispatch')
+      pushFlag(args, options, 'permission')
     }
 
     return args

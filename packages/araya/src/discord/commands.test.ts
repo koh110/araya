@@ -294,6 +294,16 @@ test('/loop の option を araya loop と同じ引数列へ変換する', () => 
     ),
     ['goal', 'update', '--key', 'ship-pr34', '--auto-dispatch', 'inherit'],
   )
+  assert.deepEqual(
+    loopArgumentsOf(
+      loopRequest({
+        group: 'goal',
+        subcommand: 'update',
+        options: { key: 'ship-pr34', permission: 'read' },
+      }),
+    ),
+    ['goal', 'update', '--key', 'ship-pr34', '--permission', 'read'],
+  )
   // update だけ constraint-append（追記）を渡す。add には渡さない
   assert.deepEqual(
     loopArgumentsOf(
