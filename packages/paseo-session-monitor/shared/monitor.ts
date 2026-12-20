@@ -62,10 +62,37 @@ export const decisionInboxItemSchema = z.object({
     .optional(),
   goalKeys: z.array(z.string()),
   evidenceOccurrenceKeys: z.array(z.string()),
+  questions: z
+    .array(
+      z.object({
+        id: z.string(),
+        number: z.number().int(),
+        ask: z.string(),
+        choices: z.array(z.object({ id: z.string(), meaning: z.string() })),
+        answer: z
+          .object({
+            id: z.string(),
+            choiceId: z.string().nullable(),
+            text: z.string(),
+            answeredAt: z.string(),
+            supersedes: z.string().nullable(),
+            delivery: z.object({
+              status: z.enum(['pending', 'delivered', 'failed', 'superseded']),
+              attempts: z.number().int(),
+              deliveredAt: z.string().nullable(),
+              lastError: z.string().nullable(),
+              responseItemId: z.string().nullable(),
+            }),
+          })
+          .nullable(),
+      }),
+    )
+    .optional(),
 })
 
 export const decisionInboxSnapshotSchema = z.object({
   items: z.array(decisionInboxItemSchema),
+  answered: z.array(decisionInboxItemSchema).default([]),
   totalUnresolved: z.number().int().nonnegative(),
   nextCursor: z.string().nullable(),
   checkedAt: z.string(),
@@ -322,6 +349,22 @@ export const decisionInboxArchiveItemRpc = defineRpc({
   output: z.object({ archived: z.literal(true) }),
 })
 
+export const decisionInboxAnswerRpc = defineRpc({
+  name: 'session-monitor.decision-inbox-answer',
+  input: z.object({
+    itemId: z.string().min(1).max(512),
+    questionId: z.string().min(1).max(512),
+    choiceId: z.string().nullable(),
+    text: z.string().max(4000),
+    correctsAnswerId: z.string().nullable(),
+    requestId: z.string().min(1).max(160),
+  }),
+  output: z.object({
+    answerId: z.string(),
+    deliveryStatus: z.enum(['pending', 'delivered', 'failed', 'superseded']),
+  }),
+})
+
 const MAX_LOOP_STATE_JSON_RPC_CHARS = 5 * 1024 * 1024
 const loopStateJsonRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/u)
 
@@ -524,7 +567,10 @@ export const loopGoalDeleteRetireRpc = defineRpc({
 export const loopGoalDeletePurgeRpc = defineRpc({
   name: 'session-monitor.purge-loop-goal',
   input: loopGoalDeleteExpectationSchema,
-  output: z.object({ purged: z.literal(true), references: loopGoalPurgeReferencesSchema }),
+  output: z.object({
+    purged: z.literal(true),
+    references: loopGoalPurgeReferencesSchema,
+  }),
 })
 
 export type LoopGoalEditorFields = {

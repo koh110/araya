@@ -30,6 +30,7 @@ import {
   MAX_INJECT_ERROR_CHARS,
   MAX_OPEN_PROPOSALS,
   MAX_PROPOSALS_KEPT,
+  MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS,
   MAX_PROPOSAL_EVIDENCE_KEYS,
   MAX_PROPOSAL_REMINDERS_MAX,
   MAX_REASON_CHARS,
@@ -43,13 +44,20 @@ import {
   TICK_MINUTES_MIN,
   WATCHDOG_HOURS_MAX,
   WATCHDOG_HOURS_MIN,
+  deliverableProposalAnswersOf,
+  effectiveProposalAnswersOf,
   goalPatrolKeyOf,
   loopError,
   injectKeyOf,
   isLoopStateShape,
   isLoopProposalExpired,
+  isLoopProposalFullyAnswered,
   isLoopProposalPending,
+  PROPOSAL_ANSWER_DELIVERY_LEASE_MS,
+  proposalAnswerRetryDelayMs,
+  proposalQuestionIdOf,
   reviewPassed,
+  settleInterruptedProposalAnswers,
   utcDayKey,
   type LoopDecision,
   type LoopGoal,
@@ -61,6 +69,7 @@ import {
   type LoopInjectAuthorizer,
   type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalAnswer,
   type LoopProposalContext,
   type LoopRun,
   type LoopSettings,
@@ -942,6 +951,25 @@ export async function upsertProposal(
         }
       }
 
+      // 回答は質問の fingerprint で record に紐づくので、同じ質問の再提案は回答済みのまま残る。
+      // 未回答の有効な質問が残らなければ、回答済みの判断を open のまま再提醒・再表示しない
+      if (
+        existing.status === 'open' &&
+        isLoopProposalFullyAnswered(state.proposalAnswers, existing)
+      ) {
+        const latestAnswer = [
+          ...effectiveProposalAnswersOf(state.proposalAnswers, existing).values(),
+        ].reduce<LoopProposalAnswer | undefined>((latest, answer) => {
+          return latest === undefined || answer.answeredAt >= latest.answeredAt ? answer : latest
+        }, undefined)
+        existing.status = 'resolved'
+        existing.closure = {
+          at: nowIso,
+          by: 'human',
+          reason: `有効な質問はすべて人間が回答済み（最新の回答 ${latestAnswer?.id ?? '不明'}）`,
+        }
+      }
+
       return { proposal: existing, created: false }
     }
 
@@ -949,7 +977,41 @@ export async function upsertProposal(
       return isLoopProposalPending(proposal, input.nowMs)
     }).length
 
-    if (proposalStatus === 'open' && openCount >= MAX_OPEN_PROPOSALS) {
+    // 人間の回答で閉じた同じ key の提案が期限内なら、同じ質問（fingerprint）の回答を新しい record にも適用する。
+    // open のまま更新される record と同じく、期限までは回答済みの質問を人間に聞き直さない
+    const activeQuestionIds = new Set(
+      input.context.questions.flatMap((question) => {
+        return question.status === 'active' ? [proposalQuestionIdOf(question)] : []
+      }),
+    )
+    const carriedAnswers = state.proposals
+      .filter((proposal) => {
+        return (
+          proposal.key === input.key &&
+          proposal.status === 'resolved' &&
+          proposal.closure?.by === 'human' &&
+          !isLoopProposalExpired(proposal, input.nowMs)
+        )
+      })
+      .flatMap((proposal) => {
+        return [...effectiveProposalAnswersOf(state.proposalAnswers, proposal).values()]
+      })
+      .filter((answer) => {
+        return activeQuestionIds.has(answer.questionId)
+      })
+    const answeredQuestionIds = new Set(
+      carriedAnswers.map((answer) => {
+        return answer.questionId
+      }),
+    )
+    const alreadyAnswered =
+      proposalStatus === 'open' &&
+      activeQuestionIds.size > 0 &&
+      [...activeQuestionIds].every((questionId) => {
+        return answeredQuestionIds.has(questionId)
+      })
+
+    if (proposalStatus === 'open' && !alreadyAnswered && openCount >= MAX_OPEN_PROPOSALS) {
       return { proposal: null, created: false }
     }
 
@@ -963,9 +1025,26 @@ export async function upsertProposal(
       lastReminderAt: null,
       reminders: 0,
       expiresAt,
-      status: proposalStatus,
+      status: alreadyAnswered ? 'resolved' : proposalStatus,
       evidenceOccurrenceKeys: [input.occurrenceKey],
       context: input.context,
+      ...(alreadyAnswered
+        ? {
+            closure: {
+              at: nowIso,
+              by: 'human' as const,
+              reason: '同じ質問に人間が回答済み（回答で閉じた同じ確認の期限内）',
+            },
+          }
+        : {}),
+    }
+    for (const answer of carriedAnswers) {
+      if (
+        !answer.proposalCreatedAts.includes(nowIso) &&
+        answer.proposalCreatedAts.length < MAX_PROPOSALS_KEPT
+      ) {
+        answer.proposalCreatedAts.push(nowIso)
+      }
     }
     state.proposals.push(proposal)
 
@@ -1583,6 +1662,78 @@ export async function gatePendingInjectOnProposalVerification(
       request: { ...request },
       proposal: structuredClone(proposal),
     }
+  })
+}
+
+// ---- 判断待ちへの回答の Main 会話への配送（Issue #239）----
+
+// 配送する回答を 1 件取り出し、lease の間ほかの runner に渡さない。試行回数を使い切ったまま
+// lease が切れた回答（配送中の停止）は失敗にする（pending のままだと訂正の配送を止め続けるため）
+export async function takePendingProposalAnswer(
+  dataDir: string,
+  nowMs: number,
+): Promise<LoopProposalAnswer | null> {
+  return await updateLoopState(dataDir, (state) => {
+    const answers = state.proposalAnswers ?? []
+    const nowIso = isoUtc(nowMs)
+
+    settleInterruptedProposalAnswers(answers, nowMs)
+
+    const candidate = deliverableProposalAnswersOf(answers, nowMs)[0]
+
+    if (candidate === undefined) {
+      return null
+    }
+
+    candidate.delivery.attempts += 1
+    candidate.delivery.lastAttemptAt = nowIso
+    candidate.delivery.nextAttemptAt = isoUtc(nowMs + PROPOSAL_ANSWER_DELIVERY_LEASE_MS)
+
+    return structuredClone(candidate)
+  })
+}
+
+// 配送の結末を記録する。失敗は試行回数の上限まで、間隔をあけて同じ requestId で再試行する
+export async function finishProposalAnswerDelivery(
+  dataDir: string,
+  answerId: string,
+  result:
+    | { ok: true; nowMs: number; responseItemId: string | null }
+    | { ok: false; nowMs: number; error: string },
+): Promise<LoopProposalAnswer | null> {
+  return await updateLoopState(dataDir, (state) => {
+    const answer = state.proposalAnswers?.find((candidate) => {
+      return candidate.id === answerId
+    })
+
+    if (answer === undefined) {
+      return null
+    }
+
+    if (answer.delivery.status !== 'pending') {
+      return structuredClone(answer)
+    }
+
+    if (result.ok) {
+      answer.delivery.status = 'delivered'
+      answer.delivery.deliveredAt = isoUtc(result.nowMs)
+      answer.delivery.nextAttemptAt = null
+      answer.delivery.lastError = null
+      answer.delivery.responseItemId = result.responseItemId
+    } else {
+      answer.delivery.lastError = result.error.slice(0, MAX_INJECT_ERROR_CHARS)
+
+      if (answer.delivery.attempts >= MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS) {
+        answer.delivery.status = 'failed'
+        answer.delivery.nextAttemptAt = null
+      } else {
+        answer.delivery.nextAttemptAt = isoUtc(
+          result.nowMs + proposalAnswerRetryDelayMs(answer.delivery.attempts),
+        )
+      }
+    }
+
+    return structuredClone(answer)
   })
 }
 

@@ -15,8 +15,17 @@ import type { LoopRun } from '../loop/model.ts'
 import { LOOP_GOAL_IDENTITY_PATTERN, LOOP_GOAL_KEY_PATTERN } from '../loop/model.ts'
 import { prepareGoalDeletion, purgeGoal, setGoalStatus } from '../loop/store.ts'
 import type { LoopGoalDeletionExpectation } from '../loop/store.ts'
-import { DECISION_INBOX_DEFAULT_LIMIT, DECISION_INBOX_MAX_LIMIT } from '../decision-inbox.ts'
-import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from '../decision-inbox.ts'
+import {
+  DECISION_INBOX_DEFAULT_LIMIT,
+  DECISION_INBOX_MAX_LIMIT,
+  decisionInboxAnswerErrorCodeOf,
+} from '../decision-inbox.ts'
+import type {
+  DecisionInboxAnswer,
+  DecisionInboxAnswerInput,
+  DecisionInboxArchiveSnapshot,
+  DecisionInboxSnapshot,
+} from '../decision-inbox.ts'
 import type { NotificationHistory } from '../notifications/store.ts'
 
 const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
@@ -35,6 +44,8 @@ const MAX_HISTORY_ITEMS = 10
 const DEFAULT_HISTORY_ITEMS = 3
 const MAX_LOOP_HISTORY_ITEMS = 5
 const MAX_DECISION_INBOX_CURSOR_BYTES = 4 * 1024
+// 回答の自由記述（2,000 文字）を UTF-8 で受けられる大きさ。文字数の上限は source 側の回答処理が見る
+const MAX_DECISION_INBOX_ANSWER_TEXT_BYTES = 8 * 1024
 const MAX_NOTIFICATION_HISTORY_ITEMS = 100
 const MAX_SUBMISSION_WAIT_MS = 10_000
 const MAX_RETAINED_SUBMISSIONS = 128
@@ -144,6 +155,7 @@ type BridgeRequest =
       limit: number
     }
   | { version: 1; id: string; op: 'decision.inbox.archive'; itemId: string }
+  | ({ version: 1; id: string; op: 'decision.inbox.answer' } & DecisionInboxAnswerInput)
   | {
       version: 1
       id: string
@@ -259,17 +271,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isControlOptions(
-  value: unknown,
-): value is Record<string, string | number | boolean> {
+function isControlOptions(value: unknown): value is Record<string, string | number | boolean> {
   return (
     isRecord(value) &&
-    Object.values(value).every(
-      (option) =>
-        {return typeof option === 'string' ||
+    Object.values(value).every((option) => {
+      return (
+        typeof option === 'string' ||
         typeof option === 'boolean' ||
-        (typeof option === 'number' && Number.isFinite(option))},
-    )
+        (typeof option === 'number' && Number.isFinite(option))
+      )
+    })
   )
 }
 
@@ -327,22 +338,28 @@ function clipText(value: string, maxBytes: number) {
 
 function loopHistoryResult(runs: readonly LoopRun[], cursor: string | null, limit: number) {
   const cursorIndex =
-    cursor === null ? runs.length : runs.findIndex((run) => {return run.occurrenceKey === cursor})
+    cursor === null
+      ? runs.length
+      : runs.findIndex((run) => {
+          return run.occurrenceKey === cursor
+        })
   const cursorReset = cursor !== null && cursorIndex < 0
   const end = cursor === null || cursorReset ? runs.length : cursorIndex
   const start = Math.max(0, end - limit)
-  const projectedRuns: LoopHistoryRun[] = runs.slice(start, end).map((run) => {return {
-    occurrenceKey: run.occurrenceKey,
-    plannedAt: run.plannedAt,
-    decidedAt: run.decidedAt,
-    source: run.source,
-    decision: run.decision,
-    reason: clipText(run.reason, MAX_LOOP_HISTORY_REASON_BYTES),
-    summary: clipText(run.summary, MAX_LOOP_HISTORY_SUMMARY_BYTES),
-    goalKeys: [...run.goalKeys],
-    missedOccurrences: run.missedOccurrences,
-    dispatched: run.dispatched,
-  }})
+  const projectedRuns: LoopHistoryRun[] = runs.slice(start, end).map((run) => {
+    return {
+      occurrenceKey: run.occurrenceKey,
+      plannedAt: run.plannedAt,
+      decidedAt: run.decidedAt,
+      source: run.source,
+      decision: run.decision,
+      reason: clipText(run.reason, MAX_LOOP_HISTORY_REASON_BYTES),
+      summary: clipText(run.summary, MAX_LOOP_HISTORY_SUMMARY_BYTES),
+      goalKeys: [...run.goalKeys],
+      missedOccurrences: run.missedOccurrences,
+      dispatched: run.dispatched,
+    }
+  })
 
   return {
     runs: projectedRuns,
@@ -370,7 +387,11 @@ function validateRequest(
   }
 
   if (value.op === 'bridge.status') {
-    if (Object.keys(value).some((key) => {return !['version', 'id', 'op'].includes(key)})) {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op'].includes(key)
+      })
+    ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
@@ -378,7 +399,11 @@ function validateRequest(
   }
 
   if (value.op === 'conversation.attach') {
-    if (Object.keys(value).some((key) => {return !['version', 'id', 'op'].includes(key)})) {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op'].includes(key)
+      })
+    ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
@@ -387,7 +412,9 @@ function validateRequest(
 
   if (value.op === 'conversation.watch') {
     if (
-      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'conversationId'].includes(key)}) ||
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'conversationId'].includes(key)
+      }) ||
       (value.conversationId !== undefined &&
         (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
     ) {
@@ -412,21 +439,20 @@ function validateRequest(
       value.subcommand === 'update'
 
     if (
-      Object.keys(value).some(
-        (key) =>
-          {return ![
-            'version',
-            'id',
-            'op',
-            'requestId',
-            'commandName',
-            'conversationId',
-            'subcommandGroup',
-            'subcommand',
-            'requiredCapability',
-            'options',
-          ].includes(key)},
-      ) ||
+      Object.keys(value).some((key) => {
+        return ![
+          'version',
+          'id',
+          'op',
+          'requestId',
+          'commandName',
+          'conversationId',
+          'subcommandGroup',
+          'subcommand',
+          'requiredCapability',
+          'options',
+        ].includes(key)
+      }) ||
       (value.requiredCapability !== undefined &&
         (!isLoopGoalUpdate || value.requiredCapability !== LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY)) ||
       typeof value.requestId !== 'string' ||
@@ -446,7 +472,8 @@ function validateRequest(
         const maxOptionBytes =
           isLoopGoalUpdate && key === 'review-at'
             ? MAX_LOOP_REVIEW_AT_INPUT_BYTES
-            : isLoopGoalUpdate && ['objective', 'scope', 'constraint', 'constraint-append'].includes(key)
+            : isLoopGoalUpdate &&
+                ['objective', 'scope', 'constraint', 'constraint-append'].includes(key)
               ? MAX_LOOP_GOAL_UPDATE_OPTION_BYTES
               : 1_000
 
@@ -477,9 +504,9 @@ function validateRequest(
 
   if (value.op === 'loop.goal.delete.prepare') {
     if (
-      Object.keys(value).some(
-        (key) => {return !['version', 'id', 'op', 'key', 'requiredCapability'].includes(key)},
-      ) ||
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'key', 'requiredCapability'].includes(key)
+      }) ||
       typeof value.key !== 'string' ||
       !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
       value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
@@ -500,12 +527,17 @@ function validateRequest(
 
   if (value.op === 'loop.goal.delete.retire' || value.op === 'loop.goal.delete.purge') {
     if (
-      Object.keys(value).some(
-        (key) =>
-          {return !['version', 'id', 'op', 'key', 'identity', 'revision', 'requiredCapability'].includes(
-            key,
-          )},
-      ) ||
+      Object.keys(value).some((key) => {
+        return ![
+          'version',
+          'id',
+          'op',
+          'key',
+          'identity',
+          'revision',
+          'requiredCapability',
+        ].includes(key)
+      }) ||
       typeof value.key !== 'string' ||
       !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
       typeof value.identity !== 'string' ||
@@ -532,7 +564,9 @@ function validateRequest(
 
   if (value.op === 'loop.state-json.read') {
     if (
-      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'statePath'].includes(key)}) ||
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'statePath'].includes(key)
+      }) ||
       typeof value.statePath !== 'string' ||
       !path.isAbsolute(value.statePath) ||
       Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024
@@ -547,9 +581,9 @@ function validateRequest(
 
   if (value.op === 'loop.state-json.write') {
     if (
-      Object.keys(value).some(
-        (key) => {return !['version', 'id', 'op', 'statePath', 'json', 'expectedRevision'].includes(key)},
-      ) ||
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'statePath', 'json', 'expectedRevision'].includes(key)
+      }) ||
       typeof value.statePath !== 'string' ||
       !path.isAbsolute(value.statePath) ||
       Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024 ||
@@ -575,7 +609,9 @@ function validateRequest(
 
   if (value.op === 'loop.history') {
     if (
-      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -599,7 +635,9 @@ function validateRequest(
 
   if (value.op === 'decision.inbox') {
     if (
-      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -621,7 +659,9 @@ function validateRequest(
 
   if (value.op === 'decision.inbox.archive.list') {
     if (
-      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -646,7 +686,9 @@ function validateRequest(
 
   if (value.op === 'decision.inbox.archive') {
     if (
-      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'itemId'].includes(key)}) ||
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'itemId'].includes(key)
+      }) ||
       typeof value.itemId !== 'string' ||
       value.itemId.length < 1 ||
       Buffer.byteLength(value.itemId, 'utf8') > 512
@@ -659,9 +701,64 @@ function validateRequest(
     }
   }
 
+  if (value.op === 'decision.inbox.answer') {
+    const keys = [
+      'version',
+      'id',
+      'op',
+      'itemId',
+      'questionId',
+      'choiceId',
+      'text',
+      'requestId',
+      'correctsAnswerId',
+    ]
+    const { itemId, questionId, choiceId, text, requestId, correctsAnswerId } = value
+    // 内容の検証（選択肢・質問 ID・requestId の形式など）は source 側の回答処理が行う。ここでは型と大きさだけを見る
+    if (
+      Object.keys(value).some((key) => {
+        return !keys.includes(key)
+      }) ||
+      typeof itemId !== 'string' ||
+      itemId.length < 1 ||
+      Buffer.byteLength(itemId, 'utf8') > 512 ||
+      typeof questionId !== 'string' ||
+      questionId.length < 1 ||
+      Buffer.byteLength(questionId, 'utf8') > 128 ||
+      (choiceId !== null && choiceId !== 'a' && choiceId !== 'b' && choiceId !== 'c') ||
+      typeof text !== 'string' ||
+      Buffer.byteLength(text, 'utf8') > MAX_DECISION_INBOX_ANSWER_TEXT_BYTES ||
+      typeof requestId !== 'string' ||
+      requestId.length < 1 ||
+      Buffer.byteLength(requestId, 'utf8') > 128 ||
+      (correctsAnswerId !== null &&
+        (typeof correctsAnswerId !== 'string' ||
+          correctsAnswerId.length < 1 ||
+          Buffer.byteLength(correctsAnswerId, 'utf8') > 128))
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: 'decision.inbox.answer',
+        itemId,
+        questionId,
+        choiceId,
+        text,
+        requestId,
+        correctsAnswerId,
+      },
+    }
+  }
+
   if (value.op === 'notifications.history') {
     if (
-      Object.keys(value).some((key) => {return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)})
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+      })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -685,12 +782,17 @@ function validateRequest(
 
   if (value.op === 'conversation.history') {
     if (
-      Object.keys(value).some(
-        (key) =>
-          {return !['version', 'id', 'op', 'cursor', 'limit', 'includeTools', 'chunkLargeItems'].includes(
-            key,
-          )},
-      )
+      Object.keys(value).some((key) => {
+        return ![
+          'version',
+          'id',
+          'op',
+          'cursor',
+          'limit',
+          'includeTools',
+          'chunkLargeItems',
+        ].includes(key)
+      })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -731,9 +833,9 @@ function validateRequest(
 
   if (value.op === 'conversation.submit') {
     if (
-      Object.keys(value).some(
-        (key) => {return !['version', 'id', 'op', 'requestId', 'content', 'conversationId'].includes(key)},
-      )
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'requestId', 'content', 'conversationId'].includes(key)
+      })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -765,18 +867,17 @@ function validateRequest(
 
   if (value.op === 'conversation.wait') {
     if (
-      Object.keys(value).some(
-        (key) =>
-          {return ![
-            'version',
-            'id',
-            'op',
-            'requestId',
-            'waitMs',
-            'conversationId',
-            'includeResult',
-          ].includes(key)},
-      )
+      Object.keys(value).some((key) => {
+        return ![
+          'version',
+          'id',
+          'op',
+          'requestId',
+          'waitMs',
+          'conversationId',
+          'includeResult',
+        ].includes(key)
+      })
     ) {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
@@ -1023,6 +1124,10 @@ export function createFrontendBridge(deps: {
     limit: number
   }) => Promise<DecisionInboxArchiveSnapshot>
   decisionInboxArchive?: (input: { itemId: string }) => Promise<void>
+  // 判断待ちの質問への回答を source（Loop state）に記録する。Main 会話への配送は Loop runner が行う
+  decisionInboxAnswer?: (
+    input: DecisionInboxAnswerInput,
+  ) => Promise<{ answer: DecisionInboxAnswer; created: boolean }>
   notificationHistory?: (cursor: number | null, limit: number) => Promise<NotificationHistory>
   control?: (input: {
     requestId: string
@@ -1102,9 +1207,9 @@ export function createFrontendBridge(deps: {
 
   function reserveSubmission(requestId: string, contentDigest: string) {
     pruneSubmissions()
-    const activeCount = [...submissions.values()].filter(
-      (submission) => {return submission.status === 'queued' || submission.status === 'accepted'},
-    ).length
+    const activeCount = [...submissions.values()].filter((submission) => {
+      return submission.status === 'queued' || submission.status === 'accepted'
+    }).length
 
     if (activeCount >= MAX_ACTIVE_SUBMISSIONS || submissions.size >= MAX_RETAINED_SUBMISSIONS) {
       return undefined
@@ -2003,6 +2108,48 @@ export function createFrontendBridge(deps: {
           respondIfConnected(socket, successResponse(request.id, { archived: true }))
         } catch {
           respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_archive_failed'))
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'decision.inbox.answer') {
+      if (deps.decisionInboxAnswer === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'decision_inbox_answer_unavailable'))
+        return
+      }
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const result = await deps.decisionInboxAnswer?.({
+            itemId: request.itemId,
+            questionId: request.questionId,
+            choiceId: request.choiceId,
+            text: request.text,
+            requestId: request.requestId,
+            correctsAnswerId: request.correctsAnswerId,
+          })
+          if (result === undefined) {
+            respondIfConnected(
+              socket,
+              errorResponse(request.id, 'decision_inbox_answer_unavailable'),
+            )
+            return
+          }
+          respondIfConnected(socket, successResponse(request.id, result))
+        } catch (error) {
+          // 回答の検証・競合は理由を返す（UI が読み直しや入力の修正を案内する）。state の破損などは詳細を返さない
+          const code = decisionInboxAnswerErrorCodeOf(error)
+          respondIfConnected(
+            socket,
+            code === null
+              ? errorResponse(request.id, 'decision_inbox_answer_failed')
+              : errorResponse(
+                  request.id,
+                  code,
+                  error instanceof Error ? error.message.slice(0, 300) : undefined,
+                ),
+          )
         }
       })()
       return

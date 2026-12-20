@@ -207,8 +207,9 @@ export function splitDiscordChatReplyWithFences(
     currentLength = 0
   }
 
-  const fitsLine = (line: string) =>
-    {return currentLength + (current.length > 0 ? 1 : 0) + codeLength(line) <= limit}
+  const fitsLine = (line: string) => {
+    return currentLength + (current.length > 0 ? 1 : 0) + codeLength(line) <= limit
+  }
 
   for (const block of replyBlocksOf(trimmed)) {
     if (block.kind === 'text') {
@@ -255,10 +256,9 @@ export function splitDiscordChatReplyWithFences(
       continue
     }
 
-    const blockCost = block.lines.reduce(
-      (total, line, index) => {return total + (index > 0 ? 1 : 0) + codeLength(line)},
-      0,
-    )
+    const blockCost = block.lines.reduce((total, line, index) => {
+      return total + (index > 0 ? 1 : 0) + codeLength(line)
+    }, 0)
 
     // fence のまとまりは 1 つの message に収める。収まらない時だけ閉じて開き直す
     if (currentLength + (current.length > 0 ? 1 : 0) + blockCost <= limit) {
@@ -370,7 +370,9 @@ export function splitDiscordChatReplyWithFences(
   flush()
 
   return {
-    chunks: chunks.filter((chunk) => {return chunk !== ''}),
+    chunks: chunks.filter((chunk) => {
+      return chunk !== ''
+    }),
     fenceReopens,
   }
 }
@@ -477,7 +479,7 @@ export type DiscordCommandReply = (
 // 人間の message と同じ queue で直列化するので、会話の途中に別の agent が割り込まない
 export type DiscordChatInjection = {
   content: string
-  purpose?: 'notice' | 'dispatch'
+  purpose?: 'notice' | 'dispatch' | 'human_answer'
   // main 会話の submit の requestId。loop の inject request から作る（同じ案件を繰り返さない）
   requestId: string
   // 「何を自動化したか」を人間に返す 1 文
@@ -582,7 +584,11 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   const abandonedNoticeMessageIds = new Set<string>()
   // 停滞 log は turn ごとに 1 回だけ（5 秒おきの tick で log を埋めない）
   let stallLogged = false
-  const nowMs = deps.nowMs ?? ((): number => {return Date.now()})
+  const nowMs =
+    deps.nowMs ??
+    ((): number => {
+      return Date.now()
+    })
   const control =
     deps.control ??
     createDiscordControlCommands({
@@ -892,18 +898,20 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       const operation = runCommand(request, async (text, embeds) => {
         try {
           if (embeds !== undefined && embeds.length > 0) {
-            const fits = embeds.every(
-              (embed) => {return embed.description.length <= DISCORD_EMBED_DESCRIPTION_MAX_CHARS},
-            )
+            const fits = embeds.every((embed) => {
+              return embed.description.length <= DISCORD_EMBED_DESCRIPTION_MAX_CHARS
+            })
 
             if (fits) {
               // model id などの公開情報のみを含むので redaction は embed 側でも通す（壊れない想定）
               await reply(
                 '',
-                embeds.map((embed) => {return {
-                  title: deps.redactor.redact(embed.title),
-                  description: deps.redactor.redact(embed.description),
-                }}),
+                embeds.map((embed) => {
+                  return {
+                    title: deps.redactor.redact(embed.title),
+                    description: deps.redactor.redact(embed.description),
+                  }
+                }),
               )
 
               return
@@ -920,7 +928,9 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         deps.log({ type: 'discord_control_failed', message: errorName(error) })
 
         return reply('command を処理できませんでした。/araya help で一覧を見られます。').catch(
-          () => {return undefined},
+          () => {
+            return undefined
+          },
         )
       })
       // shutdown の drain が command の最中も待つ（stop / reset の途中で process を切らない）
@@ -1170,7 +1180,9 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       await inputQueue.drain()
 
       for (const notice of shutdownNotices) {
-        await notice.catch(() => {return undefined})
+        await notice.catch(() => {
+          return undefined
+        })
       }
     },
     // drain を待たずに閉じると決めたときの interrupt（#69）。実行中の turn は待たず、gateway がまだ生きている
@@ -1196,7 +1208,9 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       }
 
       for (const notice of shutdownNotices) {
-        await notice.catch(() => {return undefined})
+        await notice.catch(() => {
+          return undefined
+        })
       }
     },
     // 定期 tick（bot の poll loop から呼ぶ）。実行中の turn が CHAT_STALL_WARN_MS を超えて続いているかを
@@ -1204,10 +1218,12 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     tick: () => {
       reportStall()
     },
-    pendingCount: () => {return {
-      queued: queued.length,
-      processing,
-      elapsedMs: processingElapsedMs(),
-    }},
+    pendingCount: () => {
+      return {
+        queued: queued.length,
+        processing,
+        elapsedMs: processingElapsedMs(),
+      }
+    },
   }
 }

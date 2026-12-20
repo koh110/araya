@@ -25,6 +25,7 @@ import {
   buildDecisionPrompt,
   buildGoalPatrolPrompt,
   buildInjectPrompt,
+  buildProposalAnswerPrompt,
   loopConversationInstructions,
 } from './prompt.ts'
 import {
@@ -55,12 +56,15 @@ import {
   goalFingerprintsOf,
   isLoopProposalExpired,
   isObservationsShape,
+  isProposalAnswerDeliveryDue,
+  nextProposalAnswerDeliveryDelayMs,
   pluginTargetsOf,
   isoUtc,
   parseDecision,
   parseIso,
   pinnedEvidenceKeysOf,
   conversationReadsOf,
+  proposalAnswerRequestIdOf,
   proposalKeyOf,
   reviewPassed,
   tickMinutesOf,
@@ -79,6 +83,7 @@ import {
   enqueueGoalPatrolInject,
   enqueueLoopInject,
   finishLoopInject,
+  finishProposalAnswerDelivery,
   gatePendingInjectOnProposalVerification,
   loopDirectory,
   goalEvidenceOf,
@@ -88,6 +93,7 @@ import {
   recordLoopRun,
   setLoopConversationId,
   takePendingInject,
+  takePendingProposalAnswer,
   takeProposalReminder,
   updateLoopState,
   upsertProposal,
@@ -135,6 +141,16 @@ export type LoopInjectInput = {
   patrolGoalKey?: string | null
 }
 
+// 判断待ちへの人間の回答を main 会話へ届ける input（Issue #239）。requestId は answer ID から決めるので、
+// 再試行や再起動後の再配送でも main 会話の turn は重複しない
+export type LoopAnswerInput = {
+  content: string
+  notice: string
+  requestId: string
+  answerId: string
+  proposalKey: string
+}
+
 export type LoopTickDeps = {
   dataDir: string
   devRoot: string
@@ -143,6 +159,9 @@ export type LoopTickDeps = {
   // Discord・Paseo・CLI は写し）。test・fake では省略できる
   deliver?: (text: string, eventId: string) => Promise<void>
   dispatchInject?: (input: LoopInjectInput) => Promise<void>
+  // 回答の配送 port。持たない process（CLI など）は回答を取り出さない（試行回数を消費しない）。
+  // responseItemId は main 会話の応答の transcript item（分かれば）
+  dispatchAnswer?: (input: LoopAnswerInput) => Promise<{ responseItemId: string | null }>
   redactor: Redactor
   log: (entry: Record<string, unknown>) => void
   nowMs: () => number
@@ -177,6 +196,12 @@ export type LoopInjectOutcome =
   | { kind: 'unavailable'; injectKey: string; message: string }
   | { kind: 'blocked'; injectKey: string; proposalKey: string; message: string }
   | { kind: 'awaiting_verification'; injectKey: string; proposalKey: string; message: string }
+
+// 判断待ちへの回答の配送結果（Issue #239）
+export type LoopAnswerDeliveryOutcome =
+  | { kind: 'nothing' }
+  | { kind: 'delivered'; answerId: string; attempts: number }
+  | { kind: 'failed'; answerId: string; attempts: number; final: boolean; message: string }
 
 // goal 定期巡査の enqueue 結果（inject の delivery は injectOnce が別の poll で担う）
 export type LoopPatrolOutcome =
@@ -1727,6 +1752,97 @@ export function createLoop(deps: LoopTickDeps) {
     return sent
   }
 
+  // 判断待ちへの人間の回答を 1 件、main 会話へ届ける（Issue #239）。loop の enabled 設定には依存しない
+  // （loop を止めている間も、人間の回答は main 会話へ届ける）。配送 port を持たない process は取り出さない
+  async function deliverAnswerOnce(): Promise<LoopAnswerDeliveryOutcome> {
+    if (deps.dispatchAnswer === undefined) {
+      return { kind: 'nothing' }
+    }
+
+    // 取り出しは lock つきで state.json を書き直す（watcher が runner を起こす）。対象が無ければ読み取りだけで終える
+    const now = deps.nowMs()
+    const current = await readLoopState(deps.dataDir)
+
+    if (!isProposalAnswerDeliveryDue(current.proposalAnswers, now)) {
+      return { kind: 'nothing' }
+    }
+
+    const taken = await takePendingProposalAnswer(deps.dataDir, now)
+
+    if (taken === null) {
+      return { kind: 'nothing' }
+    }
+
+    // 訂正元の配送状態を文面に反映するため、取り出し後の記録を読む
+    const fresh = await readLoopState(deps.dataDir)
+    const prompt = buildProposalAnswerPrompt({
+      answer: taken,
+      answers: fresh.proposalAnswers ?? [],
+    })
+
+    try {
+      const result = await deps.dispatchAnswer({
+        content: prompt.content,
+        notice: prompt.notice,
+        requestId: proposalAnswerRequestIdOf(taken.id),
+        answerId: taken.id,
+        proposalKey: taken.proposalKey,
+      })
+      const settled = await finishProposalAnswerDelivery(deps.dataDir, taken.id, {
+        ok: true,
+        nowMs: deps.nowMs(),
+        responseItemId: result.responseItemId,
+      })
+      deps.log({
+        type: 'loop_answer_delivered',
+        answerId: taken.id,
+        proposalKey: taken.proposalKey,
+        attempts: settled?.delivery.attempts ?? taken.delivery.attempts,
+      })
+
+      return {
+        kind: 'delivered',
+        answerId: taken.id,
+        attempts: settled?.delivery.attempts ?? taken.delivery.attempts,
+      }
+    } catch (error) {
+      const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
+      const settled = await finishProposalAnswerDelivery(deps.dataDir, taken.id, {
+        ok: false,
+        nowMs: deps.nowMs(),
+        error: message,
+      })
+      const final = settled?.delivery.status === 'failed'
+      deps.log({
+        type: 'loop_answer_delivery_failed',
+        answerId: taken.id,
+        proposalKey: taken.proposalKey,
+        attempts: settled?.delivery.attempts ?? taken.delivery.attempts,
+        final,
+        message,
+      })
+
+      if (final) {
+        await notify(
+          [
+            `判断待ちへの回答を main 会話へ届けられませんでした（answer: ${taken.id} / proposal: ${taken.proposalKey} / Q${taken.questionNumber}）`,
+            `error: ${message}`,
+            '判断待ち一覧の「回答済み」で配送失敗を確認し、必要なら同じ内容で訂正して送り直してください（自動では再送しません）',
+          ].join('\n'),
+          noticeEventId(`answer-delivery-failed:${taken.id}`),
+        )
+      }
+
+      return {
+        kind: 'failed',
+        answerId: taken.id,
+        attempts: settled?.delivery.attempts ?? taken.delivery.attempts,
+        final,
+        message,
+      }
+    }
+  }
+
   // pending inject request を 1 件メイン会話へ渡す。schedule の occurrence とは独立に動く
   // （人間が承認した案件を次の tick まで待たない）
   async function injectOnce(): Promise<LoopInjectOutcome> {
@@ -2331,6 +2447,8 @@ export function createLoop(deps: LoopTickDeps) {
           recentRuns: state.runs.slice(-PROMPT_RECENT_RUNS),
           openProposals,
           recentInjects,
+          // 回答で閉じた提案は open 一覧から消えるので、最近の回答を見せて同じ質問の再提案を抑える
+          recentAnswers: state.proposalAnswers ?? [],
           // delivery 後の観測差（effect evidence）。state.json と今回の観測だけから決定的に計算した事実
           goalEvidence: goalEvidenceOf(evidenceState, deps.nowMs()),
           nowMs: plannedAt,
@@ -2644,6 +2762,19 @@ export function createLoop(deps: LoopTickDeps) {
 
     try {
       while (!controller.signal.aborted) {
+        // 判断待ちへの人間の回答は loop の enabled に関係なく、ほかの処理より先に main 会話へ届ける
+        let answerPollFailed = false
+
+        try {
+          await deliverAnswerOnce()
+        } catch (error) {
+          answerPollFailed = true
+          deps.log({
+            type: 'loop_answer_poll_failed',
+            message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+          })
+        }
+
         // inject は schedule より先に処理する（承認済みの案件を次の occurrence まで待たない）
         try {
           await injectOnce()
@@ -2681,7 +2812,22 @@ export function createLoop(deps: LoopTickDeps) {
 
         try {
           const state = await readLoopState(deps.dataDir)
-          delayMs = nextWakeDelayMs(state, deps.nowMs())
+          const now = deps.nowMs()
+          delayMs = nextWakeDelayMs(state, now)
+
+          // 回答の配送待ちは loop の enabled に関係なく期限に含める（配送 port を持つ process だけ）
+          const answerDelayMs =
+            deps.dispatchAnswer === undefined
+              ? null
+              : nextProposalAnswerDeliveryDelayMs(state.proposalAnswers, now)
+
+          if (answerDelayMs !== null) {
+            // 取り出し自体が失敗した回は即時に再試行しない（busy loop にしない）
+            delayMs = Math.min(
+              delayMs,
+              answerPollFailed ? Math.max(answerDelayMs, pollMs) : answerDelayMs,
+            )
+          }
 
           // patrol が cooldown / daily limit で skip されて delay 0 になるケース（busy loop）は
           // pollMs まで引き上げる
@@ -2703,7 +2849,7 @@ export function createLoop(deps: LoopTickDeps) {
     controller.abort()
   }
 
-  return { tickOnce, injectOnce, patrolOnce, run, stop, wake: requestWake }
+  return { tickOnce, injectOnce, deliverAnswerOnce, patrolOnce, run, stop, wake: requestWake }
 }
 
 function hasOpenProposals(state: LoopState) {

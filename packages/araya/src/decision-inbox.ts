@@ -5,27 +5,60 @@ import path from 'node:path'
 
 import { readLoopState, updateLoopState } from './loop/store.ts'
 import {
+  MAX_PROPOSAL_ANSWERS_KEPT,
+  MAX_PROPOSAL_ANSWER_TEXT_CHARS,
   MAX_PROPOSAL_CONTEXT_CHOICES,
   MAX_PROPOSAL_CONTEXT_QUESTIONS,
+  PROPOSAL_ANSWER_REQUEST_ID_PATTERN,
+  effectiveProposalAnswersOf,
   isLoopProposalExpired,
+  isLoopProposalFullyAnswered,
   isLoopProposalPending,
-  type LoopGoal,
+  isoUtc,
+  proposalQuestionIdOf,
   type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalAnswer,
   type LoopProposalReference,
+  type LoopState,
 } from './loop/model.ts'
 import { renderProposalContext } from './loop/proposal-context.ts'
 
 export const DECISION_INBOX_MAX_LIMIT = 100
 export const DECISION_INBOX_DEFAULT_LIMIT = 50
+// 回答で閉じた項目を、訂正できるよう一覧の「回答済み」に残す期間（最後の回答から）
+export const DECISION_INBOX_ANSWERED_WINDOW_MS = 24 * 3_600_000
+const DECISION_INBOX_ANSWERED_MAX_ITEMS = 20
 
-type DecisionInboxStatus = 'pending' | 'stale'
+type DecisionInboxStatus = 'pending' | 'stale' | 'answered'
 type DecisionInboxSource = 'loop-proposal' | 'goal-review' | 'agent-decision'
 
 type DecisionInboxChoice = {
   id: string
   label: string
   reply: string
+}
+
+// 質問への有効な（訂正後の）回答と、Main 会話への配送状況
+export type DecisionInboxAnswer = {
+  id: string
+  choiceId: LoopProposalAnswer['choiceId']
+  text: string
+  answeredAt: string
+  supersedes: string | null
+  delivery: Pick<
+    LoopProposalAnswer['delivery'],
+    'status' | 'attempts' | 'deliveredAt' | 'lastError' | 'responseItemId'
+  >
+}
+
+// 回答できる質問。id は内容の fingerprint で、表示番号（number）が変わっても同じ質問を指す
+type DecisionInboxQuestion = {
+  id: string
+  number: number
+  ask: string
+  choices: LoopProposalAnswer['choices']
+  answer: DecisionInboxAnswer | null
 }
 
 type DecisionInboxItem = {
@@ -46,6 +79,8 @@ type DecisionInboxItem = {
   lastVerifiedAt?: string | null
   failureCode?: LoopProposalReference['verification']['failureCode']
   executionStatus?: LoopInjectRequest['status'] | null
+  // Main へ回答を送れる質問（Loop の request_human の有効な質問だけ）。回答できない項目には無い
+  questions?: DecisionInboxQuestion[]
   goalKeys: string[]
   evidenceOccurrenceKeys: string[]
 }
@@ -59,6 +94,8 @@ type DecisionInboxSourceHealth = {
 
 export type DecisionInboxSnapshot = {
   items: DecisionInboxItem[]
+  // 回答で閉じた最近の項目（訂正用）。未解決件数には数えない。先頭 page（cursor なし）にだけ入る
+  answered: DecisionInboxItem[]
   totalUnresolved: number
   nextCursor: string | null
   checkedAt: string
@@ -525,14 +562,17 @@ function proposalQuestionContentKey(item: DecisionInboxItem): string {
   ])
 }
 
+type ProposalFoldGroup = {
+  representative: DecisionInboxItem
+  // 代表に畳んだ過去の提案（古い順）。アーカイブ済みの項目も含む
+  superseded: DecisionInboxItem[]
+}
+
 // 同じ proposal key の期限切れ・stale 提案は従来どおり代表へ畳む。
 // 同じ key の pending は、質問と選択肢まで同じものだけ最新1件へ畳む。
-// 表示だけの集約で source record は変更せず、注記で畳んだ件数と最古時刻を残す。
-// 集約はアーカイブの絞り込みより前に行い、アーカイブ済みの項目は注記件数に含めない。
-function foldSupersededProposalItems(
-  items: readonly DecisionInboxItem[],
-  archivedItemIds: ReadonlySet<string> | undefined,
-): DecisionInboxItem[] {
+// 表示だけの集約で source record は変更しない。回答の適用先も同じ集約から決める
+// （代表だけに回答すると、畳まれていた record が未回答の項目として戻るため）。
+function groupSupersededProposalItems(items: readonly DecisionInboxItem[]): ProposalFoldGroup[] {
   const groups = new Map<string, DecisionInboxItem[]>()
   for (const item of items) {
     const group = groups.get(item.sourceKey)
@@ -540,7 +580,7 @@ function foldSupersededProposalItems(
     else group.push(item)
   }
 
-  const folded: DecisionInboxItem[] = []
+  const folded: ProposalFoldGroup[] = []
   for (const group of groups.values()) {
     group.sort(compareDecisionInboxPosition)
     const pending = group.filter((item) => {
@@ -553,10 +593,7 @@ function foldSupersededProposalItems(
     if (pending.length === 0) {
       const representative = stale.at(-1)
       if (representative === undefined) continue
-      const superseded = stale.slice(0, -1).filter((item) => {
-        return archivedItemIds?.has(item.id) !== true
-      })
-      folded.push(withSupersededNote(representative, superseded))
+      folded.push({ representative, superseded: stale.slice(0, -1) })
       continue
     }
 
@@ -575,133 +612,218 @@ function foldSupersededProposalItems(
       const superseded = [
         ...matching.slice(0, -1),
         ...(representative.id === latestPending?.id ? stale : []),
-      ]
-        .sort(compareDecisionInboxPosition)
-        .filter((item) => {
-          return archivedItemIds?.has(item.id) !== true
-        })
-      folded.push(withSupersededNote(representative, superseded))
+      ].sort(compareDecisionInboxPosition)
+      folded.push({ representative, superseded })
     }
   }
   return folded
 }
 
+// 畳んだ件数と最古時刻を注記で残す。集約はアーカイブの絞り込みより前に行い、
+// アーカイブ済みの項目は注記件数に含めない。
+function foldSupersededProposalItems(
+  items: readonly DecisionInboxItem[],
+  archivedItemIds: ReadonlySet<string> | undefined,
+): DecisionInboxItem[] {
+  return groupSupersededProposalItems(items).map(({ representative, superseded }) => {
+    return withSupersededNote(
+      representative,
+      superseded.filter((item) => {
+        return archivedItemIds?.has(item.id) !== true
+      }),
+    )
+  })
+}
+
+function askTextOf(ask: string): string {
+  return ask.replace(/^この判断が欲しい[:：]\s*/u, '')
+}
+
+function proposalItemIdOf(proposal: Pick<LoopProposal, 'key' | 'createdAt'>): string {
+  return `loop-proposal:${proposal.key}:${proposal.createdAt}`
+}
+
+function inboxAnswerOf(answer: LoopProposalAnswer): DecisionInboxAnswer {
+  return {
+    id: answer.id,
+    choiceId: answer.choiceId,
+    text: answer.text,
+    answeredAt: answer.answeredAt,
+    supersedes: answer.supersedes,
+    delivery: {
+      status: answer.delivery.status,
+      attempts: answer.delivery.attempts,
+      deliveredAt: answer.delivery.deliveredAt,
+      lastError: answer.delivery.lastError,
+      responseItemId: answer.delivery.responseItemId,
+    },
+  }
+}
+
+// proposal record 1 件を一覧の項目にする。answered は回答で閉じた項目（訂正用）として、
+// 閉じる前の有効な質問と回答をそのまま見せる
+function proposalItemOf(
+  proposal: LoopProposal,
+  input: {
+    injectRequests: readonly LoopInjectRequest[]
+    answers: readonly LoopProposalAnswer[] | undefined
+    nowMs: number
+    answered: boolean
+  },
+): DecisionInboxItem {
+  const { injectRequests, nowMs } = input
+  const isArchived = proposal.status === 'archived'
+  const context =
+    !input.answered && (isArchived || isLoopProposalExpired(proposal, nowMs))
+      ? {
+          ...proposal.context,
+          questions: proposal.context.questions.map((question) => {
+            if (question.status !== 'active') return question
+            return {
+              ...question,
+              items: question.items.map((item) => {
+                return item.status === 'active' ? { ...item, status: 'stale' as const } : item
+              }),
+              status: 'stale' as const,
+              statusReason: question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
+            }
+          }),
+        }
+      : proposal.context
+  const activeQuestions =
+    input.answered || proposal.status === 'open'
+      ? context.questions.flatMap((question, index) => {
+          return question.status === 'active' ? [{ question, questionNumber: index + 1 }] : []
+        })
+      : []
+  const status: DecisionInboxStatus = input.answered
+    ? 'answered'
+    : activeQuestions.length > 0
+      ? 'pending'
+      : 'stale'
+  const choices = activeQuestions.flatMap(({ question, questionNumber }) => {
+    return question.choices.map((choice) => {
+      return {
+        id: `q${questionNumber}-${choice.id}`,
+        label: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+        reply: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+      }
+    })
+  })
+  const references = context.questions.flatMap((question) => {
+    return question.items
+  })
+  const verificationStatus = (
+    ['review_required', 'unavailable', 'unsupported', 'verified'] as const
+  ).find((verification) => {
+    return references.some((reference) => {
+      return reference.verification.status === verification
+    })
+  })
+  const lastAttemptAt = references
+    .map((reference) => {
+      return reference.verification.lastAttemptAt
+    })
+    .filter((value): value is string => {
+      return value !== null
+    })
+    .sort()
+    .at(-1)
+  const lastVerifiedAt = references
+    .map((reference) => {
+      return reference.verification.lastVerifiedAt
+    })
+    .filter((value): value is string => {
+      return value !== null
+    })
+    .sort()
+    .at(-1)
+  const failureCode = references.find((reference) => {
+    return reference.verification.failureCode !== null
+  })?.verification.failureCode
+  const executionRequest = injectRequests
+    .filter((request) => {
+      return request.proposalKey === proposal.key
+    })
+    .sort((left, right) => {
+      return right.updatedAt.localeCompare(left.updatedAt)
+    })[0]
+  const isQuestion = proposal.decision === 'request_human'
+  // 初期対象は request_human の質問だけ。dispatch 等の承認は既存の dispatch 経路（検証つき）に残す
+  const effectiveAnswers = effectiveProposalAnswersOf(input.answers, proposal)
+  const questions =
+    isQuestion && status !== 'stale'
+      ? activeQuestions.map(({ question, questionNumber }) => {
+          const questionId = proposalQuestionIdOf(question)
+          const answer = effectiveAnswers.get(questionId)
+          return {
+            id: questionId,
+            number: questionNumber,
+            ask: askTextOf(question.ask),
+            choices: question.choices.map((choice) => {
+              return { id: choice.id, meaning: choice.meaning }
+            }),
+            answer: answer === undefined ? null : inboxAnswerOf(answer),
+          }
+        })
+      : undefined
+  return {
+    id: proposalItemIdOf(proposal),
+    source: 'loop-proposal',
+    sourceKey: proposal.key,
+    owner: null,
+    status,
+    title: `Loop proposal: ${proposal.decision}`,
+    question:
+      activeQuestions.length > 0
+        ? activeQuestions
+            .map(({ question, questionNumber }) => {
+              return `Q${questionNumber}: ${askTextOf(question.ask)}`
+            })
+            .join(' / ')
+        : isQuestion
+          ? proposal.reason
+          : `${proposal.decision} の提案（有効な判断質問なし）`,
+    context: renderProposalContext(context),
+    choices,
+    createdAt: proposal.createdAt,
+    updatedAt: proposal.updatedAt,
+    dueAt: proposal.expiresAt,
+    verificationStatus: verificationStatus ?? null,
+    lastAttemptAt: lastAttemptAt ?? null,
+    lastVerifiedAt: lastVerifiedAt ?? null,
+    failureCode: failureCode ?? null,
+    executionStatus: executionRequest?.status ?? null,
+    ...(questions === undefined ? {} : { questions }),
+    goalKeys: [...proposal.goalKeys],
+    evidenceOccurrenceKeys: [...proposal.evidenceOccurrenceKeys],
+  }
+}
+
+type LoopInboxState = Pick<LoopState, 'goals' | 'proposals' | 'injectRequests' | 'proposalAnswers'>
+
+// 畳む前の proposal 項目（open と archived だけ）。一覧と回答の適用先の計算で共有する
+function loopProposalItems(state: LoopInboxState, nowMs: number): DecisionInboxItem[] {
+  return state.proposals.flatMap((proposal) => {
+    if (proposal.status !== 'open' && proposal.status !== 'archived') return []
+    return [
+      proposalItemOf(proposal, {
+        injectRequests: state.injectRequests,
+        answers: state.proposalAnswers,
+        nowMs,
+        answered: false,
+      }),
+    ]
+  })
+}
+
 function loopDecisionItems(
-  goals: readonly LoopGoal[],
-  proposals: readonly LoopProposal[],
-  injectRequests: readonly LoopInjectRequest[],
+  state: LoopInboxState,
   nowMs: number,
   archivedItemIds: ReadonlySet<string> | undefined,
 ): DecisionInboxItem[] {
-  const proposalItems: DecisionInboxItem[] = []
-  for (const proposal of proposals) {
-    const isArchived = proposal.status === 'archived'
-    if (proposal.status !== 'open' && !isArchived) continue
-    const context =
-      isArchived || isLoopProposalExpired(proposal, nowMs)
-        ? {
-            ...proposal.context,
-            questions: proposal.context.questions.map((question) => {
-              if (question.status !== 'active') return question
-              return {
-                ...question,
-                items: question.items.map((item) => {
-                  return item.status === 'active' ? { ...item, status: 'stale' as const } : item
-                }),
-                status: 'stale' as const,
-                statusReason: question.statusReason ?? '提案は期限切れのため、以前の判断は無効です',
-              }
-            }),
-          }
-        : proposal.context
-    const activeQuestions =
-      proposal.status === 'open'
-        ? context.questions.flatMap((question, index) => {
-            return question.status === 'active' ? [{ question, questionNumber: index + 1 }] : []
-          })
-        : []
-    const status = activeQuestions.length > 0 ? 'pending' : 'stale'
-    const choices = activeQuestions.flatMap(({ question, questionNumber }) => {
-      return question.choices.map((choice) => {
-        return {
-          id: `q${questionNumber}-${choice.id}`,
-          label: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
-          reply: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
-        }
-      })
-    })
-    const references = context.questions.flatMap((question) => {
-      return question.items
-    })
-    const verificationStatus = (
-      ['review_required', 'unavailable', 'unsupported', 'verified'] as const
-    ).find((status) => {
-      return references.some((reference) => {
-        return reference.verification.status === status
-      })
-    })
-    const lastAttemptAt = references
-      .map((reference) => {
-        return reference.verification.lastAttemptAt
-      })
-      .filter((value): value is string => {
-        return value !== null
-      })
-      .sort()
-      .at(-1)
-    const lastVerifiedAt = references
-      .map((reference) => {
-        return reference.verification.lastVerifiedAt
-      })
-      .filter((value): value is string => {
-        return value !== null
-      })
-      .sort()
-      .at(-1)
-    const failureCode = references.find((reference) => {
-      return reference.verification.failureCode !== null
-    })?.verification.failureCode
-    const executionRequest = injectRequests
-      .filter((request) => {
-        return request.proposalKey === proposal.key
-      })
-      .sort((left, right) => {
-        return right.updatedAt.localeCompare(left.updatedAt)
-      })[0]
-    const isQuestion = proposal.decision === 'request_human'
-    proposalItems.push({
-      id: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
-      source: 'loop-proposal',
-      sourceKey: proposal.key,
-      owner: null,
-      status,
-      title: `Loop proposal: ${proposal.decision}`,
-      question:
-        activeQuestions.length > 0
-          ? activeQuestions
-              .map(({ question, questionNumber }) => {
-                return `Q${questionNumber}: ${question.ask.replace(/^この判断が欲しい[:：]\s*/u, '')}`
-              })
-              .join(' / ')
-          : isQuestion
-            ? proposal.reason
-            : `${proposal.decision} の提案（有効な判断質問なし）`,
-      context: renderProposalContext(context),
-      choices,
-      createdAt: proposal.createdAt,
-      updatedAt: proposal.updatedAt,
-      dueAt: proposal.expiresAt,
-      verificationStatus: verificationStatus ?? null,
-      lastAttemptAt: lastAttemptAt ?? null,
-      lastVerifiedAt: lastVerifiedAt ?? null,
-      failureCode: failureCode ?? null,
-      executionStatus: executionRequest?.status ?? null,
-      goalKeys: [...proposal.goalKeys],
-      evidenceOccurrenceKeys: [...proposal.evidenceOccurrenceKeys],
-    })
-  }
-  const items = foldSupersededProposalItems(proposalItems, archivedItemIds)
-  for (const goal of goals) {
+  const items = foldSupersededProposalItems(loopProposalItems(state, nowMs), archivedItemIds)
+  for (const goal of state.goals) {
     if (goal.status === 'retired' || goal.reviewAt === null) continue
     const dueMs = Date.parse(goal.reviewAt)
     if (!Number.isFinite(dueMs) || dueMs > nowMs) continue
@@ -725,6 +847,66 @@ function loopDecisionItems(
   return items
 }
 
+// 訂正を受け付ける回答済みの項目なら、最後の回答時刻を返す。人間の回答で閉じた request_human の
+// 代表 record（回答した一覧の項目そのもの）で、最後の回答から一定期間内のものだけを対象にする。
+// 同じ確認として畳まれていた record は代表の項目に含まれるので、別の項目として出さない
+function answeredWindowLatestMs(
+  proposal: LoopProposal,
+  answers: readonly LoopProposalAnswer[] | undefined,
+  nowMs: number,
+): number | null {
+  if (
+    proposal.status !== 'resolved' ||
+    proposal.decision !== 'request_human' ||
+    proposal.closure?.by !== 'human'
+  ) {
+    return null
+  }
+  const itemId = proposalItemIdOf(proposal)
+  const effective = [...effectiveProposalAnswersOf(answers, proposal).values()]
+  if (
+    !effective.some((answer) => {
+      return answer.itemId === itemId
+    })
+  ) {
+    return null
+  }
+  const latestMs = Math.max(
+    ...effective.map((answer) => {
+      return Date.parse(answer.answeredAt)
+    }),
+  )
+  return Number.isFinite(latestMs) && nowMs - latestMs <= DECISION_INBOX_ANSWERED_WINDOW_MS
+    ? latestMs
+    : null
+}
+
+function answeredProposalItems(state: LoopInboxState, nowMs: number): DecisionInboxItem[] {
+  return state.proposals
+    .flatMap((proposal) => {
+      const latestMs = answeredWindowLatestMs(proposal, state.proposalAnswers, nowMs)
+      if (latestMs === null) return []
+      return [
+        {
+          latestMs,
+          item: proposalItemOf(proposal, {
+            injectRequests: state.injectRequests,
+            answers: state.proposalAnswers,
+            nowMs,
+            answered: true,
+          }),
+        },
+      ]
+    })
+    .sort((left, right) => {
+      return right.latestMs - left.latestMs || compareDecisionInboxPosition(left.item, right.item)
+    })
+    .slice(0, DECISION_INBOX_ANSWERED_MAX_ITEMS)
+    .map(({ item }) => {
+      return item
+    })
+}
+
 // Sorting and cursor seeking must share the same locale-independent total order.
 function compareDecisionInboxPosition(left: Cursor, right: Cursor): number {
   if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1
@@ -744,18 +926,13 @@ export async function listDecisionInbox(
   const sources: DecisionInboxSourceHealth[] = []
   const warnings: string[] = []
   let items: DecisionInboxItem[] = []
+  let answered: DecisionInboxItem[] = []
 
   try {
     const state = await readLoopState(dataDir)
-    items.push(
-      ...loopDecisionItems(
-        state.goals,
-        state.proposals,
-        state.injectRequests,
-        input.nowMs,
-        input.archivedItemIds,
-      ),
-    )
+    items.push(...loopDecisionItems(state, input.nowMs, input.archivedItemIds))
+    // 回答済みは先頭 page にだけ入れる（page をまたいで重複させない）
+    if (cursor === null) answered = answeredProposalItems(state, input.nowMs)
     sources.push({ source: 'loop', available: true, checkedAt, warnings: [] })
   } catch {
     sources.push({
@@ -793,6 +970,7 @@ export async function listDecisionInbox(
 
   return {
     items: page,
+    answered,
     totalUnresolved,
     nextCursor:
       hasMore && last !== undefined
@@ -960,4 +1138,359 @@ export async function archiveDecisionInboxItem(
   }
 
   throw new Error('判断待ちの項目を確認できないため、アーカイブできません。')
+}
+
+// ---- 判断待ちへの回答（Issue #239）----
+// 回答は判断を持つ source（Loop state）に、回答記録と Main 会話への配送待ちを 1 回の書き込みで残す。
+// 質問は表示番号ではなく内容の fingerprint で指定し、一覧で畳んだ record 集合全体へ適用する。
+// Main 会話への配送は Loop runner が回答 ID 由来の requestId で行う（loop の enabled 設定には依存しない）
+
+const DECISION_INBOX_ANSWER_ERROR_CODES = [
+  // 回答できない項目（Loop の request_human 以外、期限切れ・解決済み、訂正期間を過ぎた回答済み）
+  'decision_not_answerable',
+  // 表示後に質問・一覧が更新された（読み直して再確認が必要）
+  'decision_changed',
+  // 訂正しようとした回答が最新の有効な回答ではない
+  'answer_changed',
+  // 同じ requestId で別の回答が記録済み
+  'answer_request_conflict',
+  // Main へ未配送の回答が保持上限に達している（配送が進むまで新しい回答を記録しない）
+  'answer_capacity_exceeded',
+  'invalid_answer',
+] as const
+type DecisionInboxAnswerErrorCode = (typeof DECISION_INBOX_ANSWER_ERROR_CODES)[number]
+
+function answerError(code: DecisionInboxAnswerErrorCode, message: string) {
+  return Object.assign(new Error(message), { code })
+}
+
+// UI に理由を返してよい回答の失敗なら code を返す。それ以外（state の破損など）は null
+export function decisionInboxAnswerErrorCodeOf(
+  error: unknown,
+): DecisionInboxAnswerErrorCode | null {
+  if (!(error instanceof Error) || !('code' in error)) return null
+  return (
+    DECISION_INBOX_ANSWER_ERROR_CODES.find((code) => {
+      return code === error.code
+    }) ?? null
+  )
+}
+
+export type DecisionInboxAnswerInput = {
+  itemId: string
+  questionId: string
+  choiceId: LoopProposalAnswer['choiceId']
+  text: string
+  // client が決める冪等 key。同じ requestId の再送には同じ回答を返す
+  requestId: string
+  // 訂正する回答 ID（最初の回答は null）。最新の有効な回答と一致しなければ拒否する
+  correctsAnswerId: string | null
+}
+
+type AnswerTarget = {
+  // 人間が回答した一覧の項目の record
+  proposal: LoopProposal
+  questionIndex: number
+  // 回答を適用する record（先頭が proposal）。同じ確認として畳んだ pending のうち同じ質問を持つもの
+  appliesTo: LoopProposal[]
+  // 回答を適用しない、畳んでいたほかの open record（応答できない record など）。
+  // 項目の全質問が回答で閉じるとき一緒に閉じる（残すと次の代表として未回答の項目に戻る）
+  otherMembers: LoopProposal[]
+  // false は回答で閉じた項目の訂正
+  pending: boolean
+}
+
+function activeQuestionIndexOf(proposal: LoopProposal, questionId: string): number {
+  return proposal.context.questions.findIndex((question) => {
+    return question.status === 'active' && proposalQuestionIdOf(question) === questionId
+  })
+}
+
+function answerTargetOf(
+  state: LoopState,
+  input: DecisionInboxAnswerInput & { nowMs: number },
+): AnswerTarget {
+  const recordOf = (item: DecisionInboxItem) => {
+    return state.proposals.find((proposal) => {
+      return proposal.key === item.sourceKey && proposal.createdAt === item.createdAt
+    })
+  }
+  // 一覧と同じ集約で、回答した項目に畳まれている record を求める
+  const group = groupSupersededProposalItems(loopProposalItems(state, input.nowMs)).find(
+    ({ representative }) => {
+      return representative.id === input.itemId
+    },
+  )
+
+  if (group !== undefined && group.representative.status === 'pending') {
+    const proposal = recordOf(group.representative)
+    if (
+      proposal === undefined ||
+      proposal.decision !== 'request_human' ||
+      !isLoopProposalPending(proposal, input.nowMs)
+    ) {
+      throw answerError(
+        'decision_not_answerable',
+        'Main へ回答を送れるのは Loop の判断待ち（request_human）だけです',
+      )
+    }
+    const questionIndex = activeQuestionIndexOf(proposal, input.questionId)
+    if (questionIndex < 0) {
+      throw answerError(
+        'decision_changed',
+        '質問が更新されています。一覧を読み直して確認してください',
+      )
+    }
+    const members = group.superseded.flatMap((item) => {
+      const record = recordOf(item)
+      return record === undefined || record.status !== 'open' ? [] : [record]
+    })
+    const sameQuestionMembers = members.filter((member) => {
+      return (
+        isLoopProposalPending(member, input.nowMs) &&
+        activeQuestionIndexOf(member, input.questionId) >= 0
+      )
+    })
+    return {
+      proposal,
+      questionIndex,
+      pending: true,
+      appliesTo: [proposal, ...sameQuestionMembers],
+      otherMembers: members.filter((member) => {
+        return !sameQuestionMembers.includes(member)
+      }),
+    }
+  }
+
+  const proposal = state.proposals.find((candidate) => {
+    return proposalItemIdOf(candidate) === input.itemId
+  })
+  // 一覧の代表が新しい提案に替わった（同じ key の新しい record に畳まれた）ときは、読み直しを求める
+  if (proposal?.status === 'open' && group === undefined) {
+    throw answerError(
+      'decision_changed',
+      '判断待ちが更新されています。一覧を読み直して確認してください',
+    )
+  }
+  // 回答で閉じた項目は、訂正期間内に有効な回答を訂正することだけを受け付ける
+  if (
+    proposal === undefined ||
+    input.correctsAnswerId === null ||
+    answeredWindowLatestMs(proposal, state.proposalAnswers, input.nowMs) === null
+  ) {
+    throw answerError(
+      'decision_not_answerable',
+      'この判断待ちには回答できません（期限切れ・解決済み、または回答の訂正期間を過ぎています）',
+    )
+  }
+  const questionIndex = activeQuestionIndexOf(proposal, input.questionId)
+  if (questionIndex < 0) {
+    throw answerError(
+      'decision_changed',
+      '質問が更新されています。一覧を読み直して確認してください',
+    )
+  }
+  return { proposal, questionIndex, pending: false, appliesTo: [proposal], otherMembers: [] }
+}
+
+// 保持上限を超えた古い回答を整理する。配送待ちと、open な提案の有効な回答は消さない
+// （消すと回答が Main 会話へ届かなくなる、または質問が未回答に戻る）
+function pruneProposalAnswers(state: LoopState): void {
+  const answers = state.proposalAnswers ?? []
+  const excess = answers.length - MAX_PROPOSAL_ANSWERS_KEPT
+  if (excess <= 0) return
+  const protectedIds = new Set<string>()
+  for (const proposal of state.proposals) {
+    if (proposal.status !== 'open') continue
+    for (const answer of effectiveProposalAnswersOf(answers, proposal).values()) {
+      protectedIds.add(answer.id)
+    }
+  }
+  const removeIds = new Set(
+    answers
+      .filter((answer) => {
+        return answer.delivery.status !== 'pending' && !protectedIds.has(answer.id)
+      })
+      .slice(0, excess)
+      .map((answer) => {
+        return answer.id
+      }),
+  )
+  state.proposalAnswers = answers.filter((answer) => {
+    return !removeIds.has(answer.id)
+  })
+  if (state.proposalAnswers.length > MAX_PROPOSAL_ANSWERS_KEPT) {
+    throw answerError(
+      'answer_capacity_exceeded',
+      'Main へ未配送の回答が多すぎるため、新しい回答を記録できません。配送が進んでから回答してください',
+    )
+  }
+}
+
+export async function answerDecisionInboxQuestion(
+  dataDir: string,
+  input: DecisionInboxAnswerInput & { nowMs: number },
+): Promise<{ answer: DecisionInboxAnswer; created: boolean }> {
+  const text = input.text.trim()
+  if (
+    !PROPOSAL_ANSWER_REQUEST_ID_PATTERN.test(input.requestId) ||
+    text.length > MAX_PROPOSAL_ANSWER_TEXT_CHARS ||
+    (input.choiceId === null && text === '')
+  ) {
+    throw answerError(
+      'invalid_answer',
+      '回答の内容が不正です。選択肢を選ぶか、自由記述を入力してください',
+    )
+  }
+  if (!input.itemId.startsWith('loop-proposal:')) {
+    throw answerError(
+      'decision_not_answerable',
+      'Main へ回答を送れるのは Loop の判断待ち（request_human）だけです',
+    )
+  }
+
+  return await updateLoopState(dataDir, (state) => {
+    const answers = state.proposalAnswers ?? []
+    const replay = answers.find((answer) => {
+      return answer.requestId === input.requestId
+    })
+    if (replay !== undefined) {
+      if (
+        replay.itemId === input.itemId &&
+        replay.questionId === input.questionId &&
+        replay.choiceId === input.choiceId &&
+        replay.text === text &&
+        replay.supersedes === input.correctsAnswerId
+      ) {
+        return { answer: inboxAnswerOf(replay), created: false }
+      }
+      throw answerError('answer_request_conflict', '同じ requestId で別の回答が記録されています')
+    }
+
+    const target = answerTargetOf(state, input)
+    const { proposal, questionIndex } = target
+    const question = proposal.context.questions[questionIndex]
+    if (question === undefined) {
+      throw answerError(
+        'decision_changed',
+        '質問が更新されています。一覧を読み直して確認してください',
+      )
+    }
+    if (
+      input.choiceId !== null &&
+      !question.choices.some((choice) => {
+        return choice.id === input.choiceId
+      })
+    ) {
+      throw answerError('invalid_answer', '選択肢がこの質問にありません')
+    }
+    const effectiveBefore = effectiveProposalAnswersOf(answers, proposal)
+    const previous = effectiveBefore.get(input.questionId) ?? null
+    if ((previous?.id ?? null) !== input.correctsAnswerId) {
+      throw answerError(
+        'answer_changed',
+        previous === null
+          ? '訂正する回答が見つかりません。一覧を読み直してください'
+          : 'この質問の回答が更新されています。一覧を読み直してください',
+      )
+    }
+
+    const nowIso = isoUtc(input.nowMs)
+    const answer: LoopProposalAnswer = {
+      id: `answer-${randomUUID()}`,
+      requestId: input.requestId,
+      proposalKey: proposal.key,
+      proposalCreatedAts: [
+        ...new Set([
+          proposal.createdAt,
+          ...target.appliesTo.map((record) => {
+            return record.createdAt
+          }),
+          ...(previous?.proposalCreatedAts ?? []),
+        ]),
+      ],
+      itemId: input.itemId,
+      questionId: input.questionId,
+      questionNumber: questionIndex + 1,
+      question: question.question,
+      ask: question.ask,
+      targets: question.items.map((item) => {
+        return {
+          label: item.label,
+          url: item.url,
+          currentState: item.currentState,
+          checkedAt: item.checkedAt,
+        }
+      }),
+      choices: question.choices.map((choice) => {
+        return { id: choice.id, meaning: choice.meaning }
+      }),
+      choiceId: input.choiceId,
+      text,
+      supersedes: input.correctsAnswerId,
+      // 同じ項目に残る未回答の質問。Main 会話が推測で補わないよう文面に列挙する
+      unansweredQuestions: target.pending
+        ? proposal.context.questions.flatMap((candidate, index) => {
+            if (candidate.status !== 'active' || index === questionIndex) return []
+            const questionId = proposalQuestionIdOf(candidate)
+            return effectiveBefore.has(questionId)
+              ? []
+              : [{ questionId, questionNumber: index + 1, ask: candidate.ask }]
+          })
+        : [],
+      answeredAt: nowIso,
+      delivery: {
+        status: 'pending',
+        attempts: 0,
+        lastAttemptAt: null,
+        nextAttemptAt: null,
+        deliveredAt: null,
+        lastError: null,
+        responseItemId: null,
+      },
+    }
+
+    // まだ Main 会話へ渡していない前の回答は送らない（訂正だけを届ける）
+    if (
+      previous !== null &&
+      previous.delivery.status === 'pending' &&
+      previous.delivery.attempts === 0
+    ) {
+      previous.delivery.status = 'superseded'
+    }
+    state.proposalAnswers = [...answers, answer]
+    pruneProposalAnswers(state)
+
+    if (target.pending) {
+      for (const record of target.appliesTo) {
+        if (
+          record.status === 'open' &&
+          isLoopProposalFullyAnswered(state.proposalAnswers, record)
+        ) {
+          record.status = 'resolved'
+          record.updatedAt = nowIso
+          record.closure = {
+            at: nowIso,
+            by: 'human',
+            reason: `有効な質問はすべて人間が回答済み（最新の回答 ${answer.id}）`,
+          }
+        }
+      }
+      // 代表を閉じたら、同じ確認として畳んでいたほかの record も閉じる（次の代表として再表示しない）
+      if (proposal.status === 'resolved') {
+        for (const record of [...target.appliesTo, ...target.otherMembers]) {
+          if (record.status !== 'open') continue
+          record.status = 'resolved'
+          record.updatedAt = nowIso
+          record.closure = {
+            at: nowIso,
+            by: 'human',
+            reason: `同じ確認として畳んだ項目に人間が回答済み（最新の回答 ${answer.id}）`,
+          }
+        }
+      }
+    }
+
+    return { answer: inboxAnswerOf(answer), created: true }
+  })
 }
