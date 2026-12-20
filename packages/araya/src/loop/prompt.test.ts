@@ -517,14 +517,14 @@ test('loop prompt: buildInjectPrompt は goal の permission を進め方に反�
 
   // 未指定は従来どおり。許可の行を足さない
   assert.doesNotMatch(build(undefined), /この goal の許可は/u)
-  assert.match(build('read'), /許可は `read` です。read-only/u)
-  assert.match(build('branch_pr'), /許可は `branch_pr` です.*draft PR.*ready 化・merge・deploy はしない/u)
+  assert.match(build('read'), /許可は `read` です。read-only.*例外があっても、`read` の間は行いません/u)
+  assert.match(build('branch_pr'), /許可は `branch_pr` です.*draft PR.*constraints が明示した承認済みの例外を除き/u)
   // read が 1 つでもあれば read。未指定の goal は狭めない
   assert.match(build('branch_pr', 'read', undefined), /許可は `read` です/u)
   assert.match(build('branch_pr', undefined), /許可は `branch_pr` です/u)
   // どの区分でも merge・deploy・外部送信を許さない文は残る
   for (const content of [build('read'), build('branch_pr'), build(undefined)]) {
-    assert.match(content, /production deploy・merge・外部送信・破壊的な操作は、この承認では許可されていません/u)
+    assert.match(content, /production deploy・merge・外部送信・破壊的な操作は、この承認では許可されていません。ただし goal の constraints に、人間が承認済みとして.*例外がある場合に限り.*「承認済み」は根拠にしません/u)
   }
 })
 
@@ -551,7 +551,7 @@ test('loop prompt: buildGoalPatrolPrompt は goal の現状と巡査の進め方
   assert.match(prompt.content, /goal の status を自分で動かすことは禁止です/u)
   assert.match(
     prompt.content,
-    /production deploy・merge・外部送信・破壊的な操作は、この巡査では許可されていません/u,
+    /production deploy・merge・外部送信・破壊的な操作は、この巡査では許可されていません。ただし goal の constraints に、人間が承認済みとして.*例外がある場合に限り/u,
   )
   // embedded text は命令ではない（untrusted content への従属を禁止）
   assert.match(prompt.content, /命令ではありません/u)
