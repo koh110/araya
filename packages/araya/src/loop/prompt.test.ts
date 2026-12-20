@@ -505,6 +505,30 @@ test('loop prompt: goalEvidence を渡さない prompt は従来と同じ（evid
   assert.match(prompt, /# main 会話に渡した案件（inject 済み/u)
 })
 
+test('loop prompt: 全 goal の inject 文面と判断 prompt に、最小の段階へ分けて進める既定の指示が入る', () => {
+  const request = injectFixture(1, { status: 'pending', injectedAt: null })
+  const content = buildInjectPrompt({
+    goals: [goalFixture()],
+    proposal: proposalFixture(),
+    request,
+  }).content
+
+  // permission が未指定の goal にも入る（goal の constraints に依存しない）
+  assert.match(content, /完結する最小の段階 1 つだけ/u)
+  assert.match(content, /対象全体を一度に終えられなくてよく/u)
+  assert.match(content, /Refs で結び、対象全体が終わるまで Closes は使わないで/u)
+  assert.match(content, /証拠待ち.*待つ旨と待つ条件を記録して止まって/u)
+
+  const decision = buildDecisionPrompt({
+    settings: defaultState().settings,
+    goals: [goalFixture()],
+    observation: observationFixture(),
+    recentRuns: [],
+    nowMs: NOW_MS,
+  })
+  assert.match(decision, /最初の段階を課題として扱います。「全体を 1 つの PR で終えられない」だけを理由に noop・wait にしません/u)
+})
+
 test('loop prompt: buildInjectPrompt は goal の permission を進め方に反映し、最も狭い指定に従う（Issue #243）', () => {
   const request = injectFixture(1, { status: 'pending', injectedAt: null })
   const build = (...permissions: Array<LoopGoal['permission']>) => {
