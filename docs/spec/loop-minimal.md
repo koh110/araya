@@ -151,7 +151,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 
 ## proposals（人間が応答すべき pending）
 
-`investigate` / `dispatch` / `request_human`（`PROPOSAL_DECISIONS`）は `state.proposals` に **open な pending** として残す。proposal 自体は実行しない（`dispatch` も、承認して inject request を作るまでは提案だけ）。人間が応答・却下するまで残り続ける。
+`investigate` / `dispatch` / `request_human`（`PROPOSAL_DECISIONS`）は `state.proposals` に **open な pending** として残す。proposal 自体は実行しない（`dispatch` も、承認して inject request を作るまでは提案だけ）。有効な質問への回答が揃うか、人間が明示的に resolve するまで残る。
 
 - `key` は sha256 16 hex の `decision | goal keys`（goal key は sort した集合）。**観測 fingerprint は key に含めない**（title を fingerprint に含まないのと同じ理由で、観測の細かい変化では key を増やさない。変化の証拠は occurrence key 側に残す）。
 - 同じ goal 集合・同じ decision の open 提案は **1 件に寄せる**。新しい occurrence で同じ decision が出た **再確認**は `reason` / `updatedAt` / `evidenceOccurrenceKeys` だけ更新し、**`expiresAt` と `reminders` は変えない**（期限と提醒回数は人間が応答するまで据え置く。`evidenceOccurrenceKeys` は最大 10 件 `MAX_PROPOSAL_EVIDENCE_KEYS`）。
@@ -161,8 +161,15 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - 参照先の読取失敗・確認済み変更・回答期限を独立して扱う設計、legacy record migration、回答後の実行gateは [Loop提案の参照先確認と回答期限](loop-proposal-reference-verification.md) を参照する。
 - open な proposal が `MAX_OPEN_PROPOSALS`（10）以上のとき、新しい提案は作らない（`loop_proposal_limit` に log する）。
 - **再提醒**: open に対して基準時刻 `lastReminderAt ?? createdAt`・間隔 `tickMinutes * 2 ** reminders` の backoff で `maxProposalReminders` 回まで、1 tick に 1 件だけ送る（1 件目はその次の occurrence）。`maxProposalReminders=0` で送らない。期限切れで止まる。**同じ proposal に pending inject が入っている間は送らない**（main 会話へ渡す列に入っている案件を人間に重ねて押さないため。inject が `failed` で pending が無くなれば提醒は戻る）。
-- 人間の応答は `araya loop proposal resolve --key <key>`（期限内の open を `resolved` にする）。永続 status は `open` / `resolved`。
-- `dispatch` の open proposal は人間の `araya loop dispatch --key <proposal key>`（または `mode=active` + `autoDispatch=true`）で inject request になる（次の節）。**main 会話へ渡し終えた（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる**（2026-11-26。open のまま再提醒を走らせず、「未完了の pending」としても数えない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。人間が手で閉じる `proposal resolve` はそのままする。`investigate` も inject できる（`INJECTABLE_DECISIONS` は `investigate` / `dispatch`。2026-11-23 まで `dispatch` のみだった。人間が承認した read-only 調査を main 会話に着手させるため反転した）。
+- 人間の応答は `araya loop proposal resolve --key <key>`（期限内の open を `resolved` にする）。Paseo から質問に回答しても有効な質問がすべて回答済みなら `resolved` になる。永続 status は `open` / `resolved`。
+- `investigate` / `dispatch` の open proposal は人間の `araya loop dispatch --key <proposal key>`（または `mode=active` + `autoDispatch=true`）で inject request になる（次の節）。**main 会話へ渡し終えた（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる**（2026-11-26。open のまま再提醒を走らせず、「未完了の pending」としても数えない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。人間が手で閉じる `proposal resolve` はそのままする。`investigate` も inject できる（`INJECTABLE_DECISIONS` は `investigate` / `dispatch`。2026-11-23 まで `dispatch` のみだった。人間が承認した read-only 調査を main 会話に着手させるため反転した）。
+
+## Paseo 判断待ちからの回答（Issue #252）
+
+- `investigate` / `dispatch` / `request_human` の有効な質問は、Paseo の判断待ちから質問単位で回答できる。選択肢・訂正・自由記述のいずれも受け付け、既存の回答 outbox から `answerId` 由来の request ID で main 会話へ配送する。回答だけで `enqueueLoopInject` は呼ばず、新しい inject request も作らない。
+- `investigate` / `dispatch` の回答は質問の対象 URL と選択肢の操作だけを承認範囲とし、通常の dispatch 経路の参照先確認・cooldown・1日の上限を通らない。Main には proposal decision と迂回した gate を明示し、作業直前に対象の現在状態を確認させる。`investigate` は選択肢が変更を明示しない限り read-only。
+- 同じ proposal の inject が `pending` / `awaiting_verification` の間は回答欄を隠し、owner も回答を拒否する。すでに回答して閉じた proposal は `mode_active` の自動処理で再 open・再実行しない。再度の作業が必要なら人間が `araya loop dispatch --key` を明示する。
+- 一覧からの回答・訂正・回答済み表示、配送、権限境界の詳細は [判断待ち inbox の contract](decision-inbox.md) を参照する。
 
 ## メイン会話への inject（dispatch の実行経路 / 1A）
 
@@ -172,7 +179,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 
 - 人間の CLI: `araya loop dispatch --key <proposal key>`（`authorizedBy: 'human'`）。**人間の承認でも `mode=active` が必須**で、`dry_run` の間は request を作れない
 - 人間の Discord slash command: `/loop dispatch key:<proposal key>`（同じ `enqueueLoopInject` を bot process 内で呼び、`authorizedBy: 'human'`。詳細は「CLI」の「Discord から打つ loop 操作（slash command）」）。**agent session の内側からこの承認は作れない**
-- `mode=active` + `autoDispatch=true` の judgment run が出した `dispatch` 提案（`authorizedBy: 'mode_active'`）。`autoDispatch` は既定 false なので、active でも人間の承認が無い限り request は作らない
+- `mode=active` + `autoDispatch=true` の judgment run が出した `investigate` / `dispatch` 提案（`authorizedBy: 'mode_active'`）。`autoDispatch` は既定 false なので、active でも人間の承認が無い限り request は作らない
 
 `mode=dry_run` では request を **作らない**（`enqueueLoopInject` は `loop_mode_dry_run` の誤り）。`mode=active` を `loop_mode_unimplemented` で拒否する仕組みは廃止し、`mergeSettings` は `dry_run` / `active` をそのまま受け付ける。
 

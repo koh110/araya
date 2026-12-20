@@ -1882,6 +1882,57 @@ test('loop store: goal の permission は保存・更新でき、省略した再
   }
 })
 
+test('loop store: mode_active は人間が回答して閉じた proposal を再 open しないが、明示的な human dispatch はできる', async () => {
+  const fixture = await makeLoopFixture()
+  const proposalKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'dispatch' })
+  const proposal = proposalFixture(proposalKey, {
+    decision: 'dispatch',
+    status: 'resolved',
+    closure: {
+      at: '2026-11-19T09:00:00.000Z',
+      by: 'human',
+      reason: '判断待ちへの回答で解決',
+    },
+  })
+
+  try {
+    await setGoal(fixture.dataDir, {
+      key: 'quality',
+      objective: 'quality の objective',
+      scope: ['github:koh110/araya'],
+    })
+    await updateSettings(fixture.dataDir, { mode: 'active', autoDispatch: true })
+    const stateBeforeProposal = await readLoopState(fixture.dataDir)
+    await writeLoopState(fixture.dataDir, {
+      ...stateBeforeProposal,
+      proposals: [proposal],
+    })
+
+    const automatic = await enqueueLoopInject(fixture.dataDir, {
+      proposalKey,
+      authorizedBy: 'mode_active',
+      nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
+    })
+    assert.deepEqual(automatic, { request: null, skipped: 'already_answered' })
+    let state = await readLoopState(fixture.dataDir)
+    assert.equal(state.proposals[0]?.status, 'resolved')
+    assert.equal(state.proposals[0]?.closure?.by, 'human')
+    assert.deepEqual(state.injectRequests, [])
+
+    const manual = await enqueueLoopInject(fixture.dataDir, {
+      proposalKey,
+      authorizedBy: 'human',
+      nowMs: Date.parse('2026-11-20T01:01:00.000Z'),
+    })
+    assert.equal(manual.request?.status, 'pending')
+    assert.equal(manual.request?.authorizedBy, 'human')
+    state = await readLoopState(fixture.dataDir)
+    assert.equal(state.proposals[0]?.status, 'open')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: investigate proposal も inject request になる（人間の承認 / autoDispatch gate）', async () => {
   const fixture = await makeLoopFixture()
   const investigateKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'investigate' })

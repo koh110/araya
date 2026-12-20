@@ -42,8 +42,8 @@ const FAILURE_CODE_LABELS = {
 } as const satisfies Record<NonNullable<DecisionInboxItem['failureCode']>, string>
 
 const EXECUTION_STATUS_LABELS = {
-  pending: '実行待ち',
-  awaiting_verification: '参照先の確認待ち',
+  pending: '実行待ち（結果が出るまで回答できません）',
+  awaiting_verification: '参照先の確認待ち（実行結果が出るまで回答できません）',
   blocked: '実行停止・判断の再確認が必要',
   injected: '実行済み',
   failed: '実行失敗',
@@ -56,6 +56,7 @@ function isExpired(item: DecisionInboxItem, nowMs: number): boolean {
 }
 
 export function decisionInboxItemStatusLabel(item: DecisionInboxItem, nowMs: number): string {
+  if (item.executionStatus === 'pending') return '実行待ち'
   if (isExpired(item, nowMs)) return '期限超過・未解決'
   if (item.status === 'stale' && item.verificationStatus === 'review_required')
     return '期限内・要確認'

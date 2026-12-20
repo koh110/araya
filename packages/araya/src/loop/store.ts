@@ -1243,6 +1243,8 @@ export type LoopInjectSkip =
   | 'daily_limit'
   | 'auto_dispatch_off'
   | 'already_pending'
+  // 人間の回答で解決済み。自動承認は同じ判断を再実行しない（明示的な human dispatch は可能）
+  | 'already_answered'
   | 'verification_required'
   // patrol 対象の goal が active でない（paused / retired）
   | 'goal_not_active'
@@ -1297,6 +1299,16 @@ export async function enqueueLoopInject(
             }）`
 
       throw loopError('loop_proposal_not_found', `proposal key ${key} ${reason}`)
+    }
+
+    // 回答で閉じた提案は mode_active の次回 tick で再 open・再実行しない。
+    // 人間が loop dispatch を明示した場合は別操作として従来どおり受け付ける。
+    if (
+      input.authorizedBy === 'mode_active' &&
+      proposal.status === 'resolved' &&
+      proposal.closure?.by === 'human'
+    ) {
+      return { request: null, skipped: 'already_answered' }
     }
 
     if (proposal.status !== 'open') {

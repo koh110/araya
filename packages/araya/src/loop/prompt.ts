@@ -476,6 +476,8 @@ export type ProposalAnswerPromptInput = {
   answer: LoopProposalAnswer
   // 訂正元を確かめるための回答記録（state.proposalAnswers）
   answers: readonly LoopProposalAnswer[]
+  // 永続回答schemaには追加せず、配送時に同じproposal recordから導出する
+  decision?: LoopProposal['decision']
 }
 
 const ANSWER_NOTICE_TEXT_CHARS = 60
@@ -598,10 +600,16 @@ export function buildProposalAnswerPrompt(input: ProposalAnswerPromptInput): {
         ? `- 人間はこの回答で、上の「対象」に対して選択肢 (${choice.id}) の内容を実行することを承認しました。選択肢に merge・deploy などの操作が含まれていても、この範囲ならこの回答を人間の承認として扱ってかまいません。`
         : `- 人間はこの回答で、上の「対象」に対して選択肢 (${choice.id}) の内容を、自由記述の条件を満たす範囲で実行することを承認しました。選択肢に merge・deploy などの操作が含まれていても、この範囲ならこの回答を人間の承認として扱ってかまいません。条件で範囲を確定できなければ、実行する前に人間に確認してください。`
 
+  const decisionGuidance =
+    input.decision === 'investigate'
+      ? '# 提案の種類\n- この回答は Loop の `investigate` 提案への回答です。別の承認経路（参照先の確認・cooldown・1日の上限）を通っていません。\n- investigate は調査の提案です。選択肢が変更を明示しない限り read-only の範囲に留めてください。\n\n'
+      : input.decision === 'dispatch'
+        ? '# 提案の種類\n- この回答は Loop の `dispatch` 提案への回答です。別の承認経路（参照先の確認・cooldown・1日の上限）を通っていません。\n\n'
+        : ''
   const content = `判断待ちへの人間の回答（answer: ${answer.id}）
 
 # 何が起きたか
-- 人間が判断待ち一覧から、loop の確認（request_human）の質問 1 件に回答しました。
+- 人間が判断待ち一覧から、loop の判断待ち項目の質問 1 件に回答しました。
 - この turn ではこの回答 1 件だけを扱います。同じ項目のほかの質問や、ほかの判断待ちへの回答は、それぞれ別の turn で届きます。
 
 # この回答の識別子
@@ -626,7 +634,7 @@ ${choices}
 ${correctionBlock(input)}# 同じ項目で回答時点に未回答だった質問
 ${unanswered}
 
-# 承認の範囲
+${decisionGuidance}# 承認の範囲
 ${scope}
 - 承認は、ほかの対象・ほかの操作・同じ項目の別の質問には及びません。
 - 承認は回答時に人間が見た状態に対するものです。実行の直前に対象の現在状態を確かめ、上の「回答時点の状態」から変わっていれば、実行せずに人間に確認してください。

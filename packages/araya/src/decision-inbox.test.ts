@@ -7,7 +7,9 @@ import { test } from 'vite-plus/test'
 import {
   defaultState,
   proposalKeyOf,
+  proposalQuestionIdOf,
   type LoopGoal,
+  type LoopInjectRequest,
   type LoopProposal,
   type LoopProposalContext,
 } from './loop/model.ts'
@@ -21,9 +23,11 @@ import {
 import {
   answerDecisionInboxQuestion,
   archiveDecisionInboxItem,
+  decisionInboxAnswerErrorCodeOf,
   listDecisionInbox,
   listPaseoDecisionInbox,
   listPaseoDecisionInboxArchive,
+  type DecisionInboxAnswerInput,
 } from './decision-inbox.ts'
 import { decisionInboxSnapshotSchema } from '../../paseo-session-monitor/shared/monitor.ts'
 
@@ -1490,5 +1494,234 @@ test('decision inbox: 回答で閉じた項目は answered に載り、Paseo mon
     assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues))
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+// ---- 判断待ちへの回答: Loop の investigate / dispatch 提案（Issue #252）----
+
+function dispatchProposal(
+  decision: 'investigate' | 'dispatch',
+  overrides: Partial<LoopProposal> = {},
+): LoopProposal {
+  return proposal({
+    key: proposalKeyOf({ goalKeys: ['review-me'], decision }),
+    decision,
+    ...overrides,
+  })
+}
+
+test('decision inbox: investigate / dispatch の提案も有効な質問を回答できる質問として出す', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [dispatchProposal('investigate'), dispatchProposal('dispatch')],
+    })
+
+    const result = await listInbox(f)
+    const questionsOf = (title: string) => {
+      return result.items
+        .find((item) => {
+          return item.title === title
+        })
+        ?.questions?.map((question) => {
+          return {
+            number: question.number,
+            ask: question.ask,
+            choiceIds: question.choices.map((choice) => {
+              return choice.id
+            }),
+            answer: question.answer,
+          }
+        })
+    }
+    const expected = [
+      { number: 1, ask: 'PR #187 を rebase してよいか。', choiceIds: ['a', 'b'], answer: null },
+    ]
+    assert.deepEqual(questionsOf('Loop proposal: investigate'), expected)
+    assert.deepEqual(questionsOf('Loop proposal: dispatch'), expected)
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+// 一覧（回答で閉じた項目を含む）に出た項目の最初の質問へ、一覧と同じ item ID・質問 ID で回答する
+async function answerFirstQuestion(
+  f: { root: string; dataDir: string },
+  record: LoopProposal,
+  input: Pick<DecisionInboxAnswerInput, 'requestId'> &
+    Partial<Pick<DecisionInboxAnswerInput, 'choiceId' | 'correctsAnswerId'>>,
+) {
+  const listed = await listInbox(f)
+  const item = [...listed.items, ...listed.answered].find((candidate) => {
+    return candidate.sourceKey === record.key
+  })
+  const question = item?.questions?.[0]
+  assert.ok(item !== undefined && question !== undefined, '一覧に回答できる質問がありません')
+  return await answerDecisionInboxQuestion(f.dataDir, {
+    itemId: item.id,
+    questionId: question.id,
+    choiceId: input.choiceId === undefined ? 'a' : input.choiceId,
+    text: '',
+    requestId: input.requestId,
+    correctsAnswerId: input.correctsAnswerId ?? null,
+    nowMs: NOW_MS,
+  })
+}
+
+test('decision inbox: investigate / dispatch の提案への回答を記録する', async () => {
+  for (const decision of ['investigate', 'dispatch'] as const) {
+    const f = await fixture()
+    try {
+      const record = dispatchProposal(decision)
+      await writeLoopState(f.dataDir, { ...defaultState(), proposals: [record] })
+
+      const result = await answerFirstQuestion(f, record, { requestId: `request-${decision}` })
+
+      assert.equal(result.created, true)
+      assert.equal(result.answer.choiceId, 'a')
+      assert.equal(result.answer.delivery.status, 'pending')
+      const state = await readLoopState(f.dataDir)
+      assert.deepEqual(
+        (state.proposalAnswers ?? []).map((answer) => {
+          return { proposalKey: answer.proposalKey, choiceId: answer.choiceId }
+        }),
+        [{ proposalKey: record.key, choiceId: 'a' }],
+      )
+      // 唯一の質問に回答したので、人間の回答で閉じる（request_human と同じ）
+      assert.deepEqual(
+        state.proposals.map((entry) => {
+          return { status: entry.status, closedBy: entry.closure?.by }
+        }),
+        [{ status: 'resolved', closedBy: 'human' }],
+      )
+    } finally {
+      await fs.rm(f.root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('decision inbox: 回答で閉じた investigate / dispatch の提案は訂正期間中に訂正できる', async () => {
+  for (const decision of ['investigate', 'dispatch'] as const) {
+    const f = await fixture()
+    try {
+      const record = dispatchProposal(decision)
+      await writeLoopState(f.dataDir, { ...defaultState(), proposals: [record] })
+      const first = await answerFirstQuestion(f, record, { requestId: `first-${decision}` })
+
+      const answered = (await listInbox(f)).answered.find((item) => {
+        return item.sourceKey === record.key
+      })
+      assert.equal(answered?.status, 'answered')
+      assert.equal(answered?.questions?.[0]?.answer?.id, first.answer.id)
+
+      const corrected = await answerFirstQuestion(f, record, {
+        requestId: `correct-${decision}`,
+        choiceId: 'b',
+        correctsAnswerId: first.answer.id,
+      })
+      assert.equal(corrected.created, true)
+      assert.equal(corrected.answer.choiceId, 'b')
+      assert.equal(corrected.answer.supersedes, first.answer.id)
+    } finally {
+      await fs.rm(f.root, { recursive: true, force: true })
+    }
+  }
+})
+
+// `araya loop dispatch` または自動承認で作られた、提案を Main へ渡す実行 request
+function injectRequestOf(
+  record: LoopProposal,
+  status: LoopInjectRequest['status'],
+): LoopInjectRequest {
+  const key = `loop-inject:${record.key}:1`
+  return {
+    key,
+    requestId: key,
+    proposalKey: record.key,
+    decision: record.decision,
+    goalKeys: [...record.goalKeys],
+    authorizedBy: 'human',
+    authorizedAt: '2026-12-13T11:58:00.000Z',
+    status,
+    attempts: 0,
+    createdAt: '2026-12-13T11:58:00.000Z',
+    updatedAt: '2026-12-13T11:58:00.000Z',
+    injectedAt: null,
+    lastError: null,
+    deliveredEvidenceKey: null,
+    patrolGoalKey: null,
+    verificationAcknowledgedAt: null,
+  }
+}
+
+const EXECUTION_STATUS_CASES = [
+  { status: 'pending', answerable: false },
+  { status: 'awaiting_verification', answerable: false },
+  // 実行が失敗で終わった後は、回答で判断を返せる
+  { status: 'failed', answerable: true },
+] as const
+
+test('decision inbox: Main へ渡す実行が実行待ち・参照先の確認待ちの提案には回答欄を出さない', async () => {
+  for (const { status, answerable } of EXECUTION_STATUS_CASES) {
+    const f = await fixture()
+    try {
+      const record = dispatchProposal('dispatch')
+      await writeLoopState(f.dataDir, {
+        ...defaultState(),
+        proposals: [record],
+        injectRequests: [injectRequestOf(record, status)],
+      })
+
+      const item = (await listInbox(f)).items.find((candidate) => {
+        return candidate.sourceKey === record.key
+      })
+
+      assert.deepEqual(
+        { executionStatus: item?.executionStatus, answerable: item?.questions !== undefined },
+        { executionStatus: status, answerable },
+      )
+    } finally {
+      await fs.rm(f.root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('decision inbox: Main へ渡す実行が実行待ち・参照先の確認待ちの提案への回答は記録しない', async () => {
+  for (const { status, answerable } of EXECUTION_STATUS_CASES) {
+    const f = await fixture()
+    try {
+      const record = dispatchProposal('investigate')
+      await writeLoopState(f.dataDir, {
+        ...defaultState(),
+        proposals: [record],
+        injectRequests: [injectRequestOf(record, status)],
+      })
+      const question = record.context.questions[0]
+      assert.ok(question !== undefined)
+      // 一覧は回答欄を出さないので、古い画面や別 client からの回答を item ID・質問 ID で直接送る
+      const answering = answerDecisionInboxQuestion(f.dataDir, {
+        itemId: `loop-proposal:${record.key}:${record.createdAt}`,
+        questionId: proposalQuestionIdOf(question),
+        choiceId: 'a',
+        text: '',
+        requestId: `request-${status}`,
+        correctsAnswerId: null,
+        nowMs: NOW_MS,
+      })
+
+      if (answerable) {
+        assert.equal((await answering).created, true)
+        continue
+      }
+      await assert.rejects(answering, (error: unknown) => {
+        return decisionInboxAnswerErrorCodeOf(error) === 'decision_changed'
+      })
+      const state = await readLoopState(f.dataDir)
+      assert.deepEqual(state.proposalAnswers ?? [], [])
+      assert.equal(state.proposals[0]?.status, 'open')
+    } finally {
+      await fs.rm(f.root, { recursive: true, force: true })
+    }
   }
 })

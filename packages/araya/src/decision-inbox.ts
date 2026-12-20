@@ -10,6 +10,7 @@ import {
   MAX_PROPOSAL_CONTEXT_CHOICES,
   MAX_PROPOSAL_CONTEXT_QUESTIONS,
   PROPOSAL_ANSWER_REQUEST_ID_PATTERN,
+  PROPOSAL_DECISIONS,
   effectiveProposalAnswersOf,
   isLoopProposalExpired,
   isLoopProposalFullyAnswered,
@@ -749,10 +750,15 @@ function proposalItemOf(
       return right.updatedAt.localeCompare(left.updatedAt)
     })[0]
   const isQuestion = proposal.decision === 'request_human'
-  // 初期対象は request_human の質問だけ。dispatch 等の承認は既存の dispatch 経路（検証つき）に残す
+  // 回答できるのは人間の応答を待つ提案（request_human・investigate・dispatch）。investigate / dispatch
+  // への回答は loop dispatch の承認経路（参照先の確認・cooldown・1日の上限）を通らないため、
+  // Main への文面で作業の直前に対象の現在状態を確かめさせる
+  const hasPendingExecution =
+    executionRequest?.status === 'pending' || executionRequest?.status === 'awaiting_verification'
+  const isAnswerable = PROPOSAL_DECISIONS.includes(proposal.decision) && !hasPendingExecution
   const effectiveAnswers = effectiveProposalAnswersOf(input.answers, proposal)
   const questions =
-    isQuestion && status !== 'stale'
+    isAnswerable && status !== 'stale'
       ? activeQuestions.map(({ question, questionNumber }) => {
           const questionId = proposalQuestionIdOf(question)
           const answer = effectiveAnswers.get(questionId)
@@ -847,7 +853,7 @@ function loopDecisionItems(
   return items
 }
 
-// 訂正を受け付ける回答済みの項目なら、最後の回答時刻を返す。人間の回答で閉じた request_human の
+// 訂正を受け付ける回答済みの項目なら、最後の回答時刻を返す。人間の回答で閉じた提案の
 // 代表 record（回答した一覧の項目そのもの）で、最後の回答から一定期間内のものだけを対象にする。
 // 同じ確認として畳まれていた record は代表の項目に含まれるので、別の項目として出さない
 function answeredWindowLatestMs(
@@ -857,7 +863,7 @@ function answeredWindowLatestMs(
 ): number | null {
   if (
     proposal.status !== 'resolved' ||
-    proposal.decision !== 'request_human' ||
+    !PROPOSAL_DECISIONS.includes(proposal.decision) ||
     proposal.closure?.by !== 'human'
   ) {
     return null
@@ -1224,14 +1230,26 @@ function answerTargetOf(
 
   if (group !== undefined && group.representative.status === 'pending') {
     const proposal = recordOf(group.representative)
+    const hasPendingExecution = state.injectRequests.some((request) => {
+      return (
+        request.proposalKey === group.representative.sourceKey &&
+        (request.status === 'pending' || request.status === 'awaiting_verification')
+      )
+    })
+    if (hasPendingExecution) {
+      throw answerError(
+        'decision_changed',
+        'Main へ渡す実行が保留中です。実行結果を確認してから判断してください',
+      )
+    }
     if (
       proposal === undefined ||
-      proposal.decision !== 'request_human' ||
+      !PROPOSAL_DECISIONS.includes(proposal.decision) ||
       !isLoopProposalPending(proposal, input.nowMs)
     ) {
       throw answerError(
         'decision_not_answerable',
-        'Main へ回答を送れるのは Loop の判断待ち（request_human）だけです',
+        'この判断待ちには回答できません（期限切れ・解決済み、または回答を受け付けない種類です）',
       )
     }
     const questionIndex = activeQuestionIndexOf(proposal, input.questionId)
@@ -1343,10 +1361,7 @@ export async function answerDecisionInboxQuestion(
     )
   }
   if (!input.itemId.startsWith('loop-proposal:')) {
-    throw answerError(
-      'decision_not_answerable',
-      'Main へ回答を送れるのは Loop の判断待ち（request_human）だけです',
-    )
+    throw answerError('decision_not_answerable', 'Main へ回答を送れるのは Loop の判断待ちだけです')
   }
 
   return await updateLoopState(dataDir, (state) => {

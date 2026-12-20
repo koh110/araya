@@ -5,6 +5,7 @@ import {
   buildDecisionPrompt,
   buildGoalPatrolPrompt,
   buildInjectPrompt,
+  buildProposalAnswerPrompt,
   LOOP_CONVERSATION_INSTRUCTIONS,
   LOOP_CONVERSATION_READ_INSTRUCTIONS,
   PROMPT_EVIDENCE_GOALS,
@@ -17,6 +18,7 @@ import {
   type LoopGoalEvidence,
   type LoopInjectRequest,
   type LoopProposal,
+  type LoopProposalAnswer,
   type LoopProposalContext,
 } from './model.ts'
 import type { LoopObservation } from './observe.ts'
@@ -653,4 +655,61 @@ test('loop prompt: buildGoalPatrolPrompt は前回巡査時刻と review 期限�
 
   assert.match(prompt.content, /前回巡査: 2026-11-19T08:00:00\.000Z/u)
   assert.match(prompt.content, /review 期限: 2026-12-19T00:00:00\.000Z/u)
+})
+
+test('loop prompt: answer prompt は investigate / dispatch の承認範囲と迂回した gate を伝える', () => {
+  const answer: LoopProposalAnswer = {
+    id: 'answer-1',
+    requestId: 'answer-request-1',
+    proposalKey: 'proposal-1',
+    proposalCreatedAts: ['2026-11-19T08:00:00.000Z'],
+    itemId: 'item-1',
+    questionId: 'question-1',
+    questionNumber: 1,
+    question: '対象の確認',
+    ask: 'この判断が欲しい: issue を調査してよいか。',
+    targets: [
+      {
+        label: 'Issue #206',
+        url: 'https://github.com/koh110/araya/issues/206',
+        currentState: 'OPEN',
+        checkedAt: '2026-11-19T08:00:00.000Z',
+      },
+    ],
+    choices: [{ id: 'a', meaning: '調査を進める' }],
+    choiceId: 'a',
+    text: '',
+    supersedes: null,
+    unansweredQuestions: [],
+    answeredAt: '2026-11-19T09:00:00.000Z',
+    delivery: {
+      status: 'pending',
+      attempts: 0,
+      lastAttemptAt: null,
+      nextAttemptAt: null,
+      deliveredAt: null,
+      lastError: null,
+      responseItemId: null,
+    },
+  }
+
+  const prompt = buildProposalAnswerPrompt({ answer, answers: [answer], decision: 'investigate' })
+
+  assert.match(prompt.content, /loop の判断待ち項目の質問 1 件に回答しました/u)
+  assert.doesNotMatch(prompt.content, /request_human/u)
+  assert.match(prompt.content, /investigate.*別の承認経路/u)
+  assert.match(prompt.content, /参照先の確認・cooldown・1日の上限/u)
+  assert.match(prompt.content, /investigate は調査の提案です/u)
+  assert.match(prompt.content, /選択肢が変更を明示しない限り read-only/u)
+  assert.match(prompt.content, /対象の現在状態を確かめ/u)
+  assert.match(prompt.content, /上の「対象」に対して選択肢 \(a\) の内容を実行することを承認/u)
+  assert.match(prompt.content, /承認は、ほかの対象・ほかの操作・同じ項目の別の質問には及びません/u)
+
+  const dispatchPrompt = buildProposalAnswerPrompt({
+    answer,
+    answers: [answer],
+    decision: 'dispatch',
+  })
+  assert.match(dispatchPrompt.content, /dispatch.*別の承認経路/u)
+  assert.doesNotMatch(dispatchPrompt.content, /investigate は調査の提案です/u)
 })

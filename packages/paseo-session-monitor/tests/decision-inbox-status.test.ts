@@ -118,10 +118,21 @@ describe('decision inbox status copy', () => {
     )
     assert.equal(
       decisionInboxItemStatusLabel(
+        inboxItem({ status: 'pending', executionStatus: 'pending' }),
+        NOW_MS,
+      ),
+      '実行待ち',
+    )
+    assert.equal(
+      decisionInboxItemStatusLabel(
         inboxItem({ status: 'pending', executionStatus: 'awaiting_verification' }),
         NOW_MS,
       ),
       '回答記録済み・参照先確認待ち',
+    )
+    assert.deepEqual(
+      decisionInboxItemVerificationDetails(inboxItem({ executionStatus: 'pending' })),
+      ['実行状態: 実行待ち（結果が出るまで回答できません）'],
     )
   })
 
@@ -141,7 +152,7 @@ describe('decision inbox status copy', () => {
         '最終試行: 2026-12-18T12:54:00.000Z',
         '最終確認成功: 2026-12-17T12:54:00.000Z',
         '確認理由: 認証または権限エラー',
-        '実行状態: 参照先の確認待ち',
+        '実行状態: 参照先の確認待ち（実行結果が出るまで回答できません）',
       ],
     )
   })
