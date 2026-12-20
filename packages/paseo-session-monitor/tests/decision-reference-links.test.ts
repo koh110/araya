@@ -7,15 +7,23 @@ const source = readFileSync(new URL("../client/araya-home.tsx", import.meta.url)
 // 判断待ちカードのquestion・contextはhostのMarkdown rendererで描画し、
 // GitHub参照などのURLをリンクとして開けるようにする。source testは表示配線の確認に限り、実hostでのリンク押下検証とは別。
 describe("判断カードのGitHub参照リンク", () => {
-  it("判断待ち一覧のquestionとcontextをMarkdownで描画する", () => {
+  it("共通参照を集約した後も判断待ちのquestionとcontextをMarkdownで描画する", () => {
     const cardsStart = source.indexOf("items.map((item) =>");
     const cardsEnd = source.indexOf("{hasNextPage ? (", cardsStart);
     assert.notEqual(cardsStart, -1, "decision cards exist");
     assert.notEqual(cardsEnd, -1, "decision cards end before pagination");
     const cards = source.slice(cardsStart, cardsEnd);
-    assert.ok(cards.includes("<Markdown>{item.question}</Markdown>"), "question is rendered with Markdown");
-    assert.ok(cards.includes("<Markdown>{item.context}</Markdown>"), "context is rendered with Markdown");
-    assert.ok(!cards.includes("text={item.context}"), "context is not collapsed into plain text");
+    assert.ok(cards.includes("<Markdown>{displayQuestion}</Markdown>"), "question is rendered with Markdown");
+    assert.ok(cards.includes("<Markdown>{displayContext}</Markdown>"), "context is rendered with Markdown");
+    assert.ok(cards.includes("replaceSharedGitHubReferences(item.context, group.references)"), "shared GitHub references are shown once at group level");
+    assert.ok(!cards.includes("text={displayContext}"), "context is not collapsed into plain text");
+  });
+
+  it("同じGitHub参照の確認をまとめても各判断と回答先を残す", () => {
+    assert.ok(source.includes("groupDecisionInboxItemsByReference(items)"), "visible items are grouped by shared GitHub reference");
+    assert.ok(source.includes("group.items.map((item) => {"), "each decision remains independently rendered");
+    assert.ok(source.includes("setItemToArchive(item)"), "each original item remains the archive target");
+    assert.ok(source.includes("<Markdown key={reference.key}>{reference.url}</Markdown>"), "shared reference remains navigable");
   });
 
   it("アーカイブ一覧のquestionとcontextをMarkdownで描画する", () => {

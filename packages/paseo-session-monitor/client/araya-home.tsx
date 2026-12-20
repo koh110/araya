@@ -53,6 +53,10 @@ import {
   decisionInboxItemStatusLabel,
   decisionInboxItemVerificationDetails,
 } from "./decision-inbox-status.ts";
+import {
+  groupDecisionInboxItemsByReference,
+  replaceSharedGitHubReferences,
+} from "./decision-inbox-reference-groups.ts";
 
 const SESSION_POLL_MS = 5_000;
 const TAIL_POLL_MS = 5_000;
@@ -1750,6 +1754,7 @@ function DecisionInboxView({
   const archivedItems = archivePages.flatMap((page) => {
     return page.snapshot.items;
   });
+  const referenceGroups = groupDecisionInboxItemsByReference(items);
   const archiveMutation = useMutation({
     mutationFn: archiveDecisionInboxItem,
     onSuccess: async () => {
@@ -1815,83 +1820,109 @@ function DecisionInboxView({
           読み取れた範囲では項目がありません。すべての判断元を確認できるまで「0件」とはみなしません。
         </Text>
       ) : null}
-      {items.map((item) => {
+      {referenceGroups.map((group) => {
         return (
-          <View
-            key={item.id}
-            style={{
-              borderColor: item.status === "stale" ? theme.colors.statusWarning : theme.colors.border,
-              borderWidth: 1,
-              borderRadius: 8,
-              padding: 10,
-              gap: 5,
-              backgroundColor: theme.colors.surface1,
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Text
+          <View key={group.id} style={{ gap: 8 }}>
+            {group.references.length > 0 ? (
+              <View
                 style={{
-                  color: item.status === "stale" ? theme.colors.statusWarning : theme.colors.foreground,
-                  fontWeight: "700",
-                  flex: 1,
+                  borderColor: theme.colors.border,
+                  borderWidth: 1,
+                  borderRadius: 8,
+                  padding: 8,
+                  gap: 4,
+                  backgroundColor: theme.colors.surface1,
                 }}
               >
-                {decisionInboxItemStatusLabel(item, now)} · {item.title}
-              </Text>
-              {decisionInboxItemCanArchive(item, now) ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={decisionInboxItemArchiveActionLabel(item, now)}
-                  accessibilityHint={
-                    item.source === "loop-proposal"
-                      ? "通常の判断待ち一覧からアーカイブへ移動します。Loop proposal は終了状態になり、元の判断記録は保持されます。"
-                      : "通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。"
-                  }
-                  onPress={() => {
-                    archiveMutation.reset();
-                    setItemToArchive(item);
-                  }}
-                  disabled={archiveMutation.isPending}
-                  style={{
-                    borderColor: theme.colors.border,
-                    borderWidth: 1,
-                    borderRadius: 7,
-                    padding: 7,
-                    opacity: archiveMutation.isPending ? 0.6 : 1,
-                  }}
-                >
-                  <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "700" }}>保管</Text>
-                </Pressable>
-              ) : null}
-            </View>
-            {/* GitHub参照などのURLをリンクとして開けるよう、判断本文はhostのMarkdown rendererで描画する */}
-            <Markdown>{item.question}</Markdown>
-            {item.owner === null ? null : (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>担当: {item.owner}</Text>
-            )}
-            {item.context !== "" ? <Markdown>{item.context}</Markdown> : null}
-            {item.choices.length > 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                選択肢:{" "}
-                {item.choices
-                  .map((choice) => {
-                    return choice.label;
-                  })
-                  .join(" / ")}
-              </Text>
-            ) : null}
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              {item.source} · {item.sourceKey} · 作成 {item.createdAt}
-              {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
-            </Text>
-            <DecisionInboxItemDetails theme={theme} item={item} />
-            {decisionInboxItemCanArchive(item, now) ? (
-              <View style={{ gap: 4 }}>
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                  通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持します。
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "700" }}>
+                  共通のGitHub参照
                 </Text>
+                {group.references.map((reference) => {
+                  return <Markdown key={reference.key}>{reference.url}</Markdown>;
+                })}
               </View>
             ) : null}
+            {group.items.map((item) => {
+              const displayTitle = replaceSharedGitHubReferences(item.title, group.references);
+              const displayQuestion = replaceSharedGitHubReferences(item.question, group.references);
+              const displayContext = replaceSharedGitHubReferences(item.context, group.references);
+              const displayChoiceLabels = item.choices.map((choice) => {
+                return replaceSharedGitHubReferences(choice.label, group.references);
+              });
+              return (
+                <View
+                  key={item.id}
+                  style={{
+                    borderColor: item.status === "stale" ? theme.colors.statusWarning : theme.colors.border,
+                    borderWidth: 1,
+                    borderRadius: 8,
+                    padding: 10,
+                    gap: 5,
+                    backgroundColor: theme.colors.surface1,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text
+                      style={{
+                        color: item.status === "stale" ? theme.colors.statusWarning : theme.colors.foreground,
+                        fontWeight: "700",
+                        flex: 1,
+                      }}
+                    >
+                      {decisionInboxItemStatusLabel(item, now)} · {displayTitle}
+                    </Text>
+                    {decisionInboxItemCanArchive(item, now) ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={decisionInboxItemArchiveActionLabel(item, now)}
+                        accessibilityHint={
+                          item.source === "loop-proposal"
+                            ? "通常の判断待ち一覧からアーカイブへ移動します。Loop proposal は終了状態になり、元の判断記録は保持されます。"
+                            : "通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。"
+                        }
+                        onPress={() => {
+                          archiveMutation.reset();
+                          setItemToArchive(item);
+                        }}
+                        disabled={archiveMutation.isPending}
+                        style={{
+                          borderColor: theme.colors.border,
+                          borderWidth: 1,
+                          borderRadius: 7,
+                          padding: 7,
+                          opacity: archiveMutation.isPending ? 0.6 : 1,
+                        }}
+                      >
+                        <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "700" }}>保管</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  {/* GitHub参照などのURLをリンクとして開けるよう、判断本文はhostのMarkdown rendererで描画する */}
+                  <Markdown>{displayQuestion}</Markdown>
+                  {item.owner === null ? null : (
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>担当: {item.owner}</Text>
+                  )}
+                  {displayContext !== "" ? <Markdown>{displayContext}</Markdown> : null}
+                  {displayChoiceLabels.length > 0 ? (
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                      選択肢: {displayChoiceLabels.join(" / ")}
+                    </Text>
+                  ) : null}
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                    {item.source} · {item.sourceKey} · 作成 {item.createdAt}
+                    {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
+                  </Text>
+                  <DecisionInboxItemDetails theme={theme} item={item} />
+                  {decisionInboxItemCanArchive(item, now) ? (
+                    <View style={{ gap: 4 }}>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                        通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持します。
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
           </View>
         );
       })}
