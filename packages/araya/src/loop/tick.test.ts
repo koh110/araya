@@ -13,6 +13,7 @@ import {
   type LoopInjectInput,
   type LoopTickOutcome,
 } from './tick.ts'
+import { answerDecisionInboxQuestion } from '../decision-inbox.ts'
 import {
   readLoopState,
   finishLoopInject,
@@ -26,6 +27,7 @@ import {
   defaultState,
   goalPatrolKeyOf,
   proposalKeyOf,
+  proposalQuestionIdOf,
   type LoopGoal,
   type LoopInjectRequest,
   type LoopProposal,
@@ -179,6 +181,13 @@ async function makeLoopRunnerFixture(
     command?: (args: readonly string[]) => BoundedProcessResult
     proposalCommand?: (args: readonly string[]) => BoundedProcessResult
     inject?: (input: LoopInjectInput) => Promise<void>
+    dispatchAnswer?: (input: {
+      content: string
+      notice: string
+      requestId: string
+      answerId: string
+      proposalKey: string
+    }) => Promise<{ responseItemId: string | null }>
     env?: Record<string, string | undefined>
     nowIso?: string
     plugins?: readonly AnyDiscoveryPlugin[]
@@ -212,6 +221,13 @@ async function makeLoopRunnerFixture(
     instructions: string
   }[] = []
   const injectInputs: LoopInjectInput[] = []
+  const answerInputs: {
+    content: string
+    notice: string
+    requestId: string
+    answerId: string
+    proposalKey: string
+  }[] = []
   const commandCalls: string[][] = []
 
   const env = input.env ?? {}
@@ -263,6 +279,17 @@ async function makeLoopRunnerFixture(
             if (handler !== undefined) {
               await handler(injectInput)
             }
+          },
+        }),
+    ...(input.dispatchAnswer === undefined
+      ? {}
+      : {
+          dispatchAnswer: async (answerInput: (typeof answerInputs)[number]) => {
+            answerInputs.push(answerInput)
+            const handler = input.dispatchAnswer
+
+            if (handler === undefined) throw new Error('answer dispatch handler disappeared')
+            return await handler(answerInput)
           },
         }),
     runCommand: async (_command, args) => {
@@ -324,6 +351,7 @@ async function makeLoopRunnerFixture(
     notices,
     decideInputs,
     injectInputs,
+    answerInputs,
     commandCalls,
     nowMs,
     setNow: (iso: string) => {
@@ -334,6 +362,55 @@ async function makeLoopRunnerFixture(
     },
   }
 }
+
+test('loop tick: investigate / dispatch の回答を既存の answer delivery から main 会話へ届ける', async () => {
+  for (const decision of ['investigate', 'dispatch'] as const) {
+    const proposalKey = proposalKeyOf({ goalKeys: ['araya-quality'], decision })
+    const proposal = proposalFixture({ key: proposalKey, decision })
+    const fixture = await makeLoopRunnerFixture({
+      proposals: [proposal],
+      dispatchAnswer: async () => {
+        return { responseItemId: 'main-response-item' }
+      },
+    })
+
+    try {
+      const question = proposal.context.questions[0]
+      assert.ok(question !== undefined)
+      const created = await answerDecisionInboxQuestion(fixture.dataDir, {
+        itemId: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
+        questionId: proposalQuestionIdOf(question),
+        choiceId: 'a',
+        text: '',
+        requestId: `answer-${decision}`,
+        correctsAnswerId: null,
+        nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
+      })
+
+      const delivered = await fixture.loop.deliverAnswerOnce()
+
+      assert.equal(delivered.kind, 'delivered')
+      assert.equal(fixture.answerInputs.length, 1)
+      const dispatched = fixture.answerInputs[0]
+      assert.ok(dispatched !== undefined)
+      assert.equal(dispatched.answerId, created.answer.id)
+      assert.equal(dispatched.proposalKey, proposalKey)
+      assert.equal(dispatched.requestId, `loop-answer:${created.answer.id}`)
+      assert.match(dispatched.content, /loop の判断待ち項目の質問 1 件に回答しました/u)
+      assert.doesNotMatch(dispatched.content, /request_human/u)
+      assert.match(dispatched.content, new RegExp(`${decision}.*別の承認経路`, 'u'))
+      assert.match(dispatched.content, /https:\/\/github\.com\/koh110\/araya\/pull\/187/u)
+      assert.match(dispatched.content, /実行の直前に対象の現在状態を確かめ/u)
+      assert.match(dispatched.content, /選択肢 \(a\) の内容を実行することを承認/u)
+
+      const state = await fixture.readState()
+      assert.equal(state.proposalAnswers?.[0]?.delivery.status, 'delivered')
+      assert.equal(state.proposalAnswers?.[0]?.delivery.responseItemId, 'main-response-item')
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    }
+  }
+})
 
 test('loop tick: 無効なら model も gh も呼ばない', async () => {
   const fixture = await makeLoopRunnerFixture({
