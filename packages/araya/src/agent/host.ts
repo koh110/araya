@@ -201,7 +201,9 @@ async function answerProjection(tx: Tx, conversationId: ConversationId, entryId:
   const page = await tx.scanEntries({ conversationId, minEntryId: entryId, maxEntryId: entryId }, 1)
   const entry: EntryRecord | undefined = page.items[0]
   const messageIndex =
-    entry?.model?.findLastIndex((candidate) => {return candidate.role === 'assistant'}) ?? -1
+    entry?.model?.findLastIndex((candidate) => {
+      return candidate.role === 'assistant'
+    }) ?? -1
   const message = messageIndex < 0 ? undefined : entry?.model?.[messageIndex]
 
   if (message === undefined || message.role !== 'assistant') {
@@ -209,7 +211,9 @@ async function answerProjection(tx: Tx, conversationId: ConversationId, entryId:
   }
 
   const text = message.content
-    .flatMap((block) => {return (block.type === 'text' ? [block.text] : [])})
+    .flatMap((block) => {
+      return block.type === 'text' ? [block.text] : []
+    })
     .join('')
   return {
     text,
@@ -276,26 +280,28 @@ export function createReporterTask(deps: {
   deliveryRetryMs: number
   log?: (entry: Record<string, unknown>) => void
 }) {
-  const completed = (report: string) =>
-    {return {
+  const completed = (report: string) => {
+    return {
       status: 'terminal',
       outcome: { status: 'completed', result: { report } },
-    } as const}
+    } as const
+  }
 
   return defineTask<ReporterInput, ReporterCheckpoint, ReporterResult>({
     name: 'araya-task-report',
     version: 1,
-    initial: () => {return { phase: 'deliver' }},
+    initial: () => {
+      return { phase: 'deliver' }
+    },
     phases: {
       deliver: async (task, runtime, context) => {
         const input = task.input
         const child = await runtime.conversation(input.childConversationId, context)
 
         if (child === undefined) {
-          await runtime.commit(
-            () => {return completed('（child conversation が見つかりませんでした）')},
-            context,
-          )
+          await runtime.commit(() => {
+            return completed('（child conversation が見つかりませんでした）')
+          }, context)
 
           return
         }
@@ -365,17 +371,16 @@ export function createReporterTask(deps: {
           return
         }
 
-        await runtime.commit(
-          () => {return {
+        await runtime.commit(() => {
+          return {
             status: 'running',
             checkpoint: {
               phase: 'send',
               report: '（main conversation が見つかりませんでした）',
               answer: '',
             },
-          }},
-          context,
-        )
+          }
+        }, context)
       },
       send: async (task, runtime, context) => {
         const input = task.input
@@ -398,19 +403,20 @@ export function createReporterTask(deps: {
         } catch {
           // 配送の例外で task を faulted にしない。durable state 保持で再試行する。
           // 同じevent IDで再送し、各transportのadapterが重複を抑止する
-          await runtime.commit(
-            () => {return {
+          await runtime.commit(() => {
+            return {
               status: 'sleeping',
               checkpoint,
               until: runtime.now() + deps.deliveryRetryMs,
-            }},
-            context,
-          )
+            }
+          }, context)
 
           return
         }
 
-        await runtime.commit(() => {return completed(checkpoint.report)}, context)
+        await runtime.commit(() => {
+          return completed(checkpoint.report)
+        }, context)
         if (deps.releaseReport !== undefined) {
           await deps.releaseReport(eventId).catch(() => {})
         }
@@ -448,13 +454,12 @@ export function createReporterTask(deps: {
           if (!(await waitUnlessAborted(deps.deliveryRetryMs, runtime.signal))) return
         }
       }
-      await runtime.commit(
-        () => {return {
+      await runtime.commit(() => {
+        return {
           status: 'terminal',
           outcome: { status: 'aborted', reason: 'user_abort', result: { report } },
-        }},
-        context,
-      )
+        }
+      }, context)
       if (deps.releaseReport !== undefined) {
         await Promise.allSettled([
           deps.releaseReport(reportEventId(runtime.taskId, 'send')),
@@ -627,10 +632,12 @@ function createTaskTool(deps: TaskToolDependencies) {
         const agents = await api.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, api.conversationId)
 
-          return Object.entries(doc.agents).map(([agentName, entry]) => {return {
-            name: agentName,
-            updatedAt: entry.updatedAt,
-          }})
+          return Object.entries(doc.agents).map(([agentName, entry]) => {
+            return {
+              name: agentName,
+              updatedAt: entry.updatedAt,
+            }
+          })
         }, context)
 
         return textResult(JSON.stringify({ agents }))
@@ -687,14 +694,16 @@ function redactTranscriptValue(value: unknown, redactor: Redactor): unknown {
     const redacted = redactor.redact(String(value))
     return redacted === String(value) ? value : redacted
   }
-  if (Array.isArray(value)) return value.map((item) => {return redactTranscriptValue(item, redactor)})
+  if (Array.isArray(value))
+    return value.map((item) => {
+      return redactTranscriptValue(item, redactor)
+    })
   if (typeof value !== 'object' || value === null) return value
 
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => {return [
-      redactor.redact(key),
-      redactTranscriptValue(item, redactor),
-    ]}),
+    Object.entries(value).map(([key, item]) => {
+      return [redactor.redact(key), redactTranscriptValue(item, redactor)]
+    }),
   )
 }
 
@@ -723,7 +732,11 @@ function conversationEntryMessages(entry: EntryRecord) {
     const text =
       typeof content === 'string'
         ? content
-        : content.flatMap((block) => {return (block.type === 'text' ? [block.text] : [])}).join('\n')
+        : content
+            .flatMap((block) => {
+              return block.type === 'text' ? [block.text] : []
+            })
+            .join('\n')
 
     if (text.trim() === '') {
       return []
@@ -734,9 +747,9 @@ function conversationEntryMessages(entry: EntryRecord) {
 }
 
 function conversationEntryText(entry: EntryRecord) {
-  const parts = conversationEntryMessages(entry).map(
-    (message) => {return `${message.role}: ${message.text}`},
-  )
+  const parts = conversationEntryMessages(entry).map((message) => {
+    return `${message.role}: ${message.text}`
+  })
 
   return parts.length === 0 ? null : parts.join('\n')
 }
@@ -999,6 +1012,8 @@ export type ArayaAgentSession = {
   ): Promise<string>
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
+  // main が所有する child conversation の作業を個別に止める。古い session fake は未対応でもよい
+  stopChildConversation?(conversationId: number): Promise<void>
   close(): Promise<void>
   // control command の status 表示用。main conversation と live progress
   describe(): { conversationId: number | null; progress?: ProgressSnapshot }
@@ -1080,16 +1095,22 @@ export async function openArayaAgentHost(
       registerChild: (name, conversationId, requestStartedAtMs) => {
         progressMonitor?.registerChild(name, conversationId, requestStartedAtMs)
       },
-      getHarness: () => {return harness},
+      getHarness: () => {
+        return harness
+      },
     })
     // settings.conversationRead=true の判断 run だけに入る tool。main 会話を読むだけで送信はできない。
     // registry に入れないと Conversation の tools として解決できないので extension 経由で登録する。
     // main 会話の tools / modelTools には入れないので、main 会話の model はこの tool を使えない
     let mainConversation: Conversation | undefined
     const conversationReadTool = createConversationReadTool({
-      mainConversation: () => {return mainConversation},
+      mainConversation: () => {
+        return mainConversation
+      },
       redactor: input.redactor,
-      budget: () => {return readBudget},
+      budget: () => {
+        return readBudget
+      },
     })
     const extension = defineExtension({
       name: ARAYA_AGENT_EXTENSION_NAME,
@@ -1133,7 +1154,9 @@ export async function openArayaAgentHost(
         // worker も含む全 conversation に dev root を基点の shell 環境を与える。実行制限は instructions 側で示す
         // （旧 ARAYA_AGENT_SESSION 目印は撤去した。loop の承認・setting 変更・会話 control の境界は
         // filesystem の owner と Discord の allowlist のsideだけで持つ）
-        env: ({ cwd }) => {return new NodeExecutionEnv({ cwd: cwd ?? input.devRoot })},
+        env: ({ cwd }) => {
+          return new NodeExecutionEnv({ cwd: cwd ?? input.devRoot })
+        },
       },
       input.context,
     )
@@ -1234,13 +1257,14 @@ export async function openArayaAgentHost(
     // 判断 run ごとに作り替える使用量（tool 側は毎回これを読む）
     let readBudget = emptyConversationReadBudget()
 
-    const startLoopConversation = async () =>
-      {return await activeHarness.createConversation(
+    const startLoopConversation = async () => {
+      return await activeHarness.createConversation(
         {
           ownership: { kind: 'ownerless' },
         },
         input.context,
-      )}
+      )
+    }
 
     const ensureLoopConversation = async (request: LoopDecideRequest) => {
       let conversation: Conversation
@@ -1322,11 +1346,17 @@ export async function openArayaAgentHost(
         }
 
         const messages = (await root.context(input.context, { at: settled.answer })).messages
-        const last = messages.findLast((candidate) => {return candidate.role === 'assistant'})
+        const last = messages.findLast((candidate) => {
+          return candidate.role === 'assistant'
+        })
         const text =
           last === undefined || last.role !== 'assistant'
             ? ''
-            : last.content.flatMap((block) => {return (block.type === 'text' ? [block.text] : [])}).join('')
+            : last.content
+                .flatMap((block) => {
+                  return block.type === 'text' ? [block.text] : []
+                })
+                .join('')
 
         try {
           onCompleted?.({
@@ -1337,7 +1367,9 @@ export async function openArayaAgentHost(
               last === undefined || last.role !== 'assistant'
                 ? ''
                 : last.content
-                    .flatMap((block) => {return (block.type === 'text' ? [block.text] : [])})
+                    .flatMap((block) => {
+                      return block.type === 'text' ? [block.text] : []
+                    })
                     .join('\n')
                     .trim(),
             ),
@@ -1349,10 +1381,9 @@ export async function openArayaAgentHost(
         return input.redactor.redact(text)
       },
       submissionStatus: async (requestId: string): Promise<ArayaAgentSubmissionStatus> => {
-        const record = await root.commit(
-          async (tx) => {return await tx.submissionByRequest(root.id, requestId)},
-          input.context,
-        )
+        const record = await root.commit(async (tx) => {
+          return await tx.submissionByRequest(root.id, requestId)
+        }, input.context)
 
         if (record === undefined) {
           return { status: 'unknown' }
@@ -1385,11 +1416,15 @@ export async function openArayaAgentHost(
           ),
           root.context(input.context, { at: record.answer }),
         ])
-        const userEntry = userPage.items.find((entry) => {return entry.id === record.entry})
-        const userMessage = userEntry?.model?.find((message) => {return message.role === 'user'})
-        const assistantMessage = answerContext.messages.findLast(
-          (message) => {return message.role === 'assistant'},
-        )
+        const userEntry = userPage.items.find((entry) => {
+          return entry.id === record.entry
+        })
+        const userMessage = userEntry?.model?.find((message) => {
+          return message.role === 'user'
+        })
+        const assistantMessage = answerContext.messages.findLast((message) => {
+          return message.role === 'assistant'
+        })
 
         if (userMessage === undefined || assistantMessage === undefined) {
           return { status: 'failed', receipt, errorCode: 'araya_transcript_unavailable' }
@@ -1399,9 +1434,15 @@ export async function openArayaAgentHost(
         const userText =
           typeof userContent === 'string'
             ? userContent
-            : userContent.flatMap((block) => {return (block.type === 'text' ? [block.text] : [])}).join('\n')
+            : userContent
+                .flatMap((block) => {
+                  return block.type === 'text' ? [block.text] : []
+                })
+                .join('\n')
         const assistantText = assistantMessage.content
-          .flatMap((block) => {return (block.type === 'text' ? [block.text] : [])})
+          .flatMap((block) => {
+            return block.type === 'text' ? [block.text] : []
+          })
           .join('\n')
           .trim()
         const projection: ArayaAgentSubmissionProjection = {
@@ -1489,9 +1530,9 @@ export async function openArayaAgentHost(
 
           const unresolvedTargetToolCalls = new Set(targetToolCallKeys)
           const scanToolEntries = (toolEntries: typeof page.items) => {
-            for (const entry of [...toolEntries].sort(
-              (left, right) => {return Number(left.id) - Number(right.id)},
-            )) {
+            for (const entry of [...toolEntries].sort((left, right) => {
+              return Number(left.id) - Number(right.id)
+            })) {
               for (const [messageIndex, message] of (entry.model ?? []).entries()) {
                 if (message.role === 'user') {
                   for (const calls of pendingToolCalls.values()) {
@@ -1552,8 +1593,12 @@ export async function openArayaAgentHost(
           }
 
           const messageIndexes = latest
-            ? Array.from({ length: messages.length }, (_, index) => {return messages.length - index - 1})
-            : Array.from({ length: messages.length }, (_, index) => {return index})
+            ? Array.from({ length: messages.length }, (_, index) => {
+                return messages.length - index - 1
+              })
+            : Array.from({ length: messages.length }, (_, index) => {
+                return index
+              })
 
           for (const index of messageIndexes) {
             if (
@@ -1583,7 +1628,11 @@ export async function openArayaAgentHost(
             const text =
               typeof content === 'string'
                 ? content
-                : content.flatMap((block) => {return (block.type === 'text' ? [block.text] : [])}).join('\n')
+                : content
+                    .flatMap((block) => {
+                      return block.type === 'text' ? [block.text] : []
+                    })
+                    .join('\n')
             const trimmed = text.trim()
 
             if (
@@ -1627,7 +1676,9 @@ export async function openArayaAgentHost(
                         : input.redactor
                             .redact(
                               result.content
-                                .flatMap((part) => {return (part.type === 'text' ? [part.text] : [])})
+                                .flatMap((part) => {
+                                  return part.type === 'text' ? [part.text] : []
+                                })
                                 .join('\n'),
                             )
                             .slice(0, TRANSCRIPT_TOOL_OUTPUT_MAX_CHARS)
@@ -1794,8 +1845,12 @@ export async function openArayaAgentHost(
 
         return input.models
           .getAvailableSnapshot()
-          .map((model) => {return { provider: model.provider, id: model.id }})
-          .sort((a, b) => {return `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`)})
+          .map((model) => {
+            return { provider: model.provider, id: model.id }
+          })
+          .sort((a, b) => {
+            return `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`)
+          })
       },
       loopDecide: async (request: LoopDecideRequest) => {
         // 使用量は run ごとに零から。前の run の実績を引くと上限が動かなくなる
@@ -1819,11 +1874,17 @@ export async function openArayaAgentHost(
 
         const messages = (await conversation.context(input.context, { at: settled.answer }))
           .messages
-        const last = messages.findLast((candidate) => {return candidate.role === 'assistant'})
+        const last = messages.findLast((candidate) => {
+          return candidate.role === 'assistant'
+        })
         const text =
           last === undefined || last.role !== 'assistant'
             ? ''
-            : last.content.flatMap((block) => {return (block.type === 'text' ? [block.text] : [])}).join('')
+            : last.content
+                .flatMap((block) => {
+                  return block.type === 'text' ? [block.text] : []
+                })
+                .join('')
 
         return {
           text: input.redactor.redact(text),
@@ -1831,16 +1892,20 @@ export async function openArayaAgentHost(
           conversationReads: { ...readBudget },
         }
       },
-      describe: () => {return {
-        conversationId: root.id,
-        ...(progressMonitor === undefined ? {} : { progress: progressMonitor.snapshot() }),
-      }},
+      describe: () => {
+        return {
+          conversationId: root.id,
+          ...(progressMonitor === undefined ? {} : { progress: progressMonitor.snapshot() }),
+        }
+      },
       subscribeHistory: async (listener) => {
         if (hostClosed) throw new Error('araya_session_closed')
         historyListeners.add(listener)
         try {
           await ensureHistoryWatch()
-          return () => {return historyListeners.delete(listener)}
+          return () => {
+            return historyListeners.delete(listener)
+          }
         } catch (error) {
           historyListeners.delete(listener)
           throw error
@@ -1849,6 +1914,23 @@ export async function openArayaAgentHost(
       // main の実行中 run・queued input と、その background child まで止める
       stop: async () => {
         await root.abort(input.context, { background: true })
+      },
+      stopChildConversation: async (conversationId: number) => {
+        if (!isConversationId(conversationId) || conversationId === root.id) {
+          throw new Error('child_conversation_invalid')
+        }
+
+        const isOwnedChild = await root.commit(async (tx) => {
+          const doc = await tx.doc(SubagentsDoc, root.id)
+          return Object.values(doc.agents).some((entry) => {
+            return entry.conversationId === conversationId
+          })
+        }, input.context)
+        if (!isOwnedChild) throw new Error('child_conversation_not_owned')
+
+        const child = await activeHarness.conversation(conversationId, input.context)
+        if (child === undefined) throw new Error('child_conversation_unavailable')
+        await child.abort(input.context, { background: true })
       },
       close: async () => {
         hostClosed = true

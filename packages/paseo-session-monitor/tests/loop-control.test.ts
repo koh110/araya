@@ -66,6 +66,7 @@ test("session monitor registers its read and Goal lifecycle RPCs", () => {
   assert.ok(handlers.has("session-monitor.main-conversation-history"));
   assert.ok(handlers.has("session-monitor.main-conversation-submit"));
   assert.ok(handlers.has("session-monitor.main-conversation-stop"));
+  assert.ok(handlers.has("session-monitor.session-stop"));
   assert.ok(handlers.has("session-monitor.update-loop-goal"));
   assert.ok(handlers.has("session-monitor.prepare-loop-goal-deletion"));
   assert.ok(handlers.has("session-monitor.retire-loop-goal"));
@@ -120,19 +121,17 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
     registerMonitorHandlers(server);
     const update = handlers.get("session-monitor.update-loop-goal");
     assert.ok(update);
-    await assert.rejects(
-      () =>
-        {return Promise.resolve(
-          update({
-            key: "goal",
-            objective: "objective",
-            scope: [],
-            constraints: [],
-            reviewAt: null,
-          }),
-        )},
-      /明示的な Loop state path/u,
-    );
+    await assert.rejects(() => {
+      return Promise.resolve(
+        update({
+          key: "goal",
+          objective: "objective",
+          scope: [],
+          constraints: [],
+          reviewAt: null,
+        }),
+      );
+    }, /明示的な Loop state path/u);
     const expectation = {
       key: "goal",
       identity: "4c145ad8-646c-4c58-9102-16dd8959d25b",
@@ -145,13 +144,9 @@ test("session monitor refuses goal edits when an explicit Loop state path is con
     ]) {
       const handler = handlers.get(name);
       assert.ok(handler);
-      await assert.rejects(
-        () =>
-          {return Promise.resolve(
-            handler(name.endsWith("prepare-loop-goal-deletion") ? { key: "goal" } : expectation),
-          )},
-        /Goal の編集・削除を無効/u,
-      );
+      await assert.rejects(() => {
+        return Promise.resolve(handler(name.endsWith("prepare-loop-goal-deletion") ? { key: "goal" } : expectation));
+      }, /Goal の編集・削除を無効/u);
     }
   } finally {
     for (const [key, value] of [
@@ -193,9 +188,7 @@ test("session monitor rejects the legacy text-only acknowledgement from a protoc
       }
 
       received = request;
-      socket.end(
-        `${JSON.stringify({ version: 1, id: request.id, ok: true, result: { text: "updated" } })}\n`,
-      );
+      socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result: { text: "updated" } })}\n`);
     });
   });
   const handlers = new Map<string, TestServerHandler>();
@@ -216,19 +209,17 @@ test("session monitor rejects the legacy text-only acknowledgement from a protoc
     assert.ok(update);
     const scope = ["github:owner/repo"];
     const constraints = ['comma, quote " and newline\nremain one value'];
-    await assert.rejects(
-      () =>
-        {return Promise.resolve(
-          update({
-            key: "araya-quality",
-            objective: "編集後の objective",
-            scope,
-            constraints,
-            reviewAt: null,
-          }),
-        )},
-      /Loop goal の永続化確認に対応/u,
-    );
+    await assert.rejects(() => {
+      return Promise.resolve(
+        update({
+          key: "araya-quality",
+          objective: "編集後の objective",
+          scope,
+          constraints,
+          reviewAt: null,
+        }),
+      );
+    }, /Loop goal の永続化確認に対応/u);
 
     assert.ok(isRecord(received));
     assert.equal(received.version, 1);
@@ -308,7 +299,11 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
       }
 
       received = request;
-      if (Object.keys(request).some((key) => {return !legacyRequestKeys.has(key)})) {
+      if (
+        Object.keys(request).some((key) => {
+          return !legacyRequestKeys.has(key);
+        })
+      ) {
         socket.end(
           `${JSON.stringify({
             version: 1,
@@ -321,9 +316,7 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
       }
 
       dispatched = true;
-      socket.end(
-        `${JSON.stringify({ version: 1, id: request.id, ok: true, result: { text: "updated" } })}\n`,
-      );
+      socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result: { text: "updated" } })}\n`);
     });
   });
   const handlers = new Map<string, TestServerHandler>();
@@ -342,8 +335,8 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
 
     const update = handlers.get("session-monitor.update-loop-goal");
     assert.ok(update);
-    await assert.rejects(() =>
-      {return Promise.resolve(
+    await assert.rejects(() => {
+      return Promise.resolve(
         update({
           key: "paused-goal",
           objective: "編集後の objective",
@@ -351,8 +344,8 @@ test("session monitor rejects legacy Bridge Goal edits before command dispatch",
           constraints: [],
           reviewAt: null,
         }),
-      )},
-    );
+      );
+    });
 
     assert.equal(dispatched, false);
     assert.ok(isRecord(received));
@@ -469,7 +462,9 @@ test("session monitor reads the unified decision inbox through the Araya Bridge"
       else process.env[key] = value;
     }
     await new Promise<void>((resolve, reject) => {
-      bridge.close((error) => {return (error === undefined ? resolve() : reject(error))});
+      bridge.close((error) => {
+        return error === undefined ? resolve() : reject(error);
+      });
     });
     await rm(directory, { recursive: true, force: true });
   }

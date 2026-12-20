@@ -7,9 +7,10 @@ import {
   mainConversationStopRpc,
   mainConversationSubmitRpc,
   mainConversationWatchRpc,
+  sessionStopRpc,
 } from "../../shared/monitor.ts";
 
-import { latestEntryId, tailEntriesAfter, tailSession } from "./agent-db.ts";
+import { latestEntryId, listSessions, tailEntriesAfter, tailSession } from "./agent-db.ts";
 
 const BRIDGE_PROTOCOL_VERSION = 1;
 const MAX_BRIDGE_REQUEST_BYTES = 32 * 1024;
@@ -27,10 +28,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function requestBridge(
-  socketPath: string,
-  operation: Record<string, unknown>,
-): Promise<unknown> {
+async function requestBridge(socketPath: string, operation: Record<string, unknown>): Promise<unknown> {
   if (!isAbsolute(socketPath) || Buffer.byteLength(socketPath, "utf8") > MAX_SOCKET_PATH_BYTES) {
     throw new Error("Araya Bridge socket path が不正です");
   }
@@ -51,8 +49,12 @@ async function requestBridge(
       socket.destroy();
       reject(new Error(message));
     };
-    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {return fail("Araya Bridge の応答がタイムアウトしました")});
-    socket.once("connect", () => {return socket.write(frame)});
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {
+      return fail("Araya Bridge の応答がタイムアウトしました");
+    });
+    socket.once("connect", () => {
+      return socket.write(frame);
+    });
     socket.on("data", (chunk: Buffer) => {
       bytes += chunk.byteLength;
       if (bytes > MAX_BRIDGE_RESPONSE_BYTES) return fail("Araya Bridge の応答上限を超えています");
@@ -84,14 +86,16 @@ async function requestBridge(
       settled = true;
       resolve(response.result);
     });
-    socket.once("error", () => {return fail("Araya Bridge に接続できませんでした")});
-    socket.once("close", () => {return fail("Araya Bridge が応答前に接続を閉じました")});
+    socket.once("error", () => {
+      return fail("Araya Bridge に接続できませんでした");
+    });
+    socket.once("close", () => {
+      return fail("Araya Bridge が応答前に接続を閉じました");
+    });
   });
 }
 
-async function attachMainConversation(
-  socketPath: string,
-): Promise<{ conversationId: number; instanceId: string }> {
+async function attachMainConversation(socketPath: string): Promise<{ conversationId: number; instanceId: string }> {
   const result = await requestBridge(socketPath, { op: "conversation.attach" });
   if (
     !isRecord(result) ||
@@ -115,7 +119,7 @@ type ConversationWatchHandlers = {
   onFatal(message: string): void;
   /** 予期しない切断。呼び出し側が再接続する。 */
   onClosed(): void;
-}
+};
 
 /**
  * Araya Bridge の conversation.watch (長時間接続) を購読する。
@@ -216,8 +220,12 @@ function connectConversationWatch(
     }
     chunks = buffered.length > 0 ? [buffered] : [];
   });
-  socket.on("error", () => {return finishClosed()});
-  socket.on("close", () => {return finishClosed()});
+  socket.on("error", () => {
+    return finishClosed();
+  });
+  socket.on("close", () => {
+    return finishClosed();
+  });
 
   return {
     close() {
@@ -244,7 +252,7 @@ function describeWatchErrorCode(code: string): string {
 export type MainConversationHandlerOptions = {
   /** Bridge watch 切断時の再接続待機時間。テストでは短縮する。 */
   readonly watchReconnectDelayMs?: number;
-}
+};
 
 export function registerMainConversationHandlers(
   server: PluginServerContext,
@@ -276,10 +284,7 @@ export function registerMainConversationHandlers(
       throw new Error("メッセージが長すぎるか、要求IDが不正です");
     }
     const identity = await attachMainConversation(socketPath);
-    if (
-      identity.conversationId !== input.conversationId ||
-      identity.instanceId !== input.instanceId
-    ) {
+    if (identity.conversationId !== input.conversationId || identity.instanceId !== input.instanceId) {
       throw new Error("Araya main conversation が切り替わりました。送信を中止しました。");
     }
     await requestBridge(socketPath, {
@@ -292,10 +297,7 @@ export function registerMainConversationHandlers(
   });
   server.handle(mainConversationStopRpc, async (input) => {
     const identity = await attachMainConversation(socketPath);
-    if (
-      identity.conversationId !== input.conversationId ||
-      identity.instanceId !== input.instanceId
-    ) {
+    if (identity.conversationId !== input.conversationId || identity.instanceId !== input.instanceId) {
       throw new Error("Araya main conversation が切り替わりました。停止を中止しました。");
     }
     const result = await requestBridge(socketPath, {
@@ -312,6 +314,28 @@ export function registerMainConversationHandlers(
     }
     return { stopped: true as const };
   });
+  server.handle(sessionStopRpc, async (input) => {
+    const session = listSessions(dbPath, { now: Date.now() }).sessions.find((candidate) => {
+      return candidate.conversationId === input.conversationId;
+    });
+    if (
+      session?.role !== "child" ||
+      session.parentConversationId !== input.parentConversationId ||
+      (session.state !== "running" && session.state !== "waiting")
+    ) {
+      throw new Error("停止対象のchild sessionが見つからないか、すでに実行中ではありません。");
+    }
+
+    const result = await requestBridge(socketPath, {
+      op: "conversation.stop-child",
+      conversationId: session.conversationId,
+      ownerConversationId: input.parentConversationId,
+    });
+    if (!isRecord(result) || result.stopped !== true) {
+      throw new Error("Araya Bridge のchild session停止応答形式が不正です");
+    }
+    return { stopped: true as const };
+  });
   server.handle(mainConversationWatchRpc, async (input, context) => {
     if (input.conversationId === undefined || input.instanceId === undefined) {
       throw new Error(
@@ -319,10 +343,7 @@ export function registerMainConversationHandlers(
       );
     }
     const identity = await attachMainConversation(socketPath);
-    if (
-      input.conversationId !== identity.conversationId ||
-      input.instanceId !== identity.instanceId
-    ) {
+    if (input.conversationId !== identity.conversationId || input.instanceId !== identity.instanceId) {
       throw new Error("Araya main conversation が切り替わりました。履歴を再読み込みしてください。");
     }
     const { conversationId, instanceId } = identity;
@@ -331,8 +352,9 @@ export function registerMainConversationHandlers(
     let flushing = false;
     let flushQueued = false;
 
-    const failFlush = (error: unknown): Error =>
-      {return error instanceof Error ? error : new Error(String(error))};
+    const failFlush = (error: unknown): Error => {
+      return error instanceof Error ? error : new Error(String(error));
+    };
 
     const pushNewEntries = async (): Promise<void> => {
       if (flushing) {
@@ -380,7 +402,9 @@ export function registerMainConversationHandlers(
         if (error === undefined) resolve();
         else reject(error);
       };
-      const onAbort = () => {return finishWatch()};
+      const onAbort = () => {
+        return finishWatch();
+      };
       const scheduleReconnect = () => {
         if (finished || context.signal.aborted) return;
         reconnectTimer = setTimeout(() => {
@@ -397,12 +421,18 @@ export function registerMainConversationHandlers(
               delay = options.watchReconnectDelayMs ?? WATCH_RECONNECT_DELAY_MS;
               // watch は新規変更のみ通知し過去のものは再生しないため、
               // 切断前・切断中に commit された entry を ready 時点で DB からキャッチアップする。
-              pushNewEntries().catch((error: unknown) => {return finishWatch(failFlush(error))});
+              pushNewEntries().catch((error: unknown) => {
+                return finishWatch(failFlush(error));
+              });
             },
             onChanged: () => {
-              pushNewEntries().catch((error: unknown) => {return finishWatch(failFlush(error))});
+              pushNewEntries().catch((error: unknown) => {
+                return finishWatch(failFlush(error));
+              });
             },
-            onFatal: (message) => {return finishWatch(new Error(message))},
+            onFatal: (message) => {
+              return finishWatch(new Error(message));
+            },
             onClosed: scheduleReconnect,
           });
         } catch (error: unknown) {

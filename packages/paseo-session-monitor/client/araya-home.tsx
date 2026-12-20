@@ -39,6 +39,7 @@ import {
   parseLoopGoalEditorInput,
   tailEntryTextRpc,
   tailSessionRpc,
+  sessionStopRpc,
   type LoopGoalEditorFields,
   type LoopGoalDeletionPreview,
   type LoopGoalUpdateInput,
@@ -167,20 +168,31 @@ function SessionRow({
   session,
   selected,
   now,
+  canStop,
+  isStopping,
+  confirmingStop,
+  stopError,
   onPress,
+  onRequestStop,
+  onCancelStop,
+  onConfirmStop,
 }: {
   theme: PluginScreenProps["theme"];
   session: SessionSummary;
   selected: boolean;
   now: number;
+  canStop: boolean;
+  isStopping: boolean;
+  confirmingStop: boolean;
+  stopError: string | null;
   onPress(): void;
+  onRequestStop(): void;
+  onCancelStop(): void;
+  onConfirmStop(): void;
 }) {
+  const sessionLabel = session.role === "main" ? "Main" : (session.name ?? `child #${session.conversationId}`);
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
-      accessibilityState={{ selected }}
-      onPress={onPress}
+    <View
       style={{
         gap: 4,
         borderColor: selected ? theme.colors.accent : theme.colors.border,
@@ -190,17 +202,85 @@ function SessionRow({
         backgroundColor: theme.colors.surface1,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
-          {session.role === "main" ? "Main" : (session.name ?? `child #${session.conversationId}`)}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
+        accessibilityState={{ selected }}
+        onPress={onPress}
+        style={{ gap: 4 }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
+            {sessionLabel}
+          </Text>
+          <StateBadge theme={theme} state={session.state} />
+        </View>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          最終活動 {formatEpoch(session.lastActivityAt, now)} · task {session.activeTaskCount}進行 /{" "}
+          {session.terminalTaskCount}終了
         </Text>
-        <StateBadge theme={theme} state={session.state} />
+      </Pressable>
+      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`セッション ${session.conversationId} を停止`}
+          accessibilityHint={
+            canStop
+              ? "確認後にこのセッションの実行中の処理を停止します"
+              : "実行中・待ち状態のセッションのみ停止できます"
+          }
+          disabled={!canStop || isStopping}
+          onPress={onRequestStop}
+          style={{
+            borderColor: theme.colors.statusDanger,
+            borderWidth: 1,
+            borderRadius: 7,
+            opacity: !canStop || isStopping ? 0.55 : 1,
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+          }}
+        >
+          <Text style={{ color: theme.colors.statusDanger }}>{isStopping ? "停止中…" : "停止"}</Text>
+        </Pressable>
       </View>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        最終活動 {formatEpoch(session.lastActivityAt, now)} · task {session.activeTaskCount}進行 /{" "}
-        {session.terminalTaskCount}終了
-      </Text>
-    </Pressable>
+      {confirmingStop ? (
+        <View style={{ gap: 8, padding: 8, borderColor: theme.colors.statusWarning, borderWidth: 1, borderRadius: 7 }}>
+          <Text style={{ color: theme.colors.foreground }}>
+            {session.role === "main"
+              ? "Discordと共有中のAraya Mainで、実行中の処理と実行待ちの依頼を停止します。"
+              : `${sessionLabel} (#${session.conversationId}) の実行中の処理を停止します。`}
+          </Text>
+          <Text style={{ color: theme.colors.statusDanger, display: stopError === null ? "none" : "flex" }}>
+            {stopError ?? ""}
+          </Text>
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={isStopping}
+              onPress={onCancelStop}
+              style={{ paddingVertical: 6, paddingHorizontal: 10 }}
+            >
+              <Text style={{ color: theme.colors.foregroundMuted }}>キャンセル</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`セッション ${session.conversationId} の停止を確認`}
+              disabled={!canStop || isStopping}
+              onPress={onConfirmStop}
+              style={{
+                backgroundColor: theme.colors.statusDanger,
+                borderRadius: 7,
+                opacity: !canStop || isStopping ? 0.55 : 1,
+                paddingVertical: 6,
+                paddingHorizontal: 10,
+              }}
+            >
+              <Text style={{ color: theme.colors.accentForeground }}>{isStopping ? "停止中…" : "停止する"}</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -1697,6 +1777,10 @@ function SessionsView({
   isLoading,
   isError,
   selectedConversationId,
+  mainConversationId,
+  isStopping,
+  stoppingConversationId,
+  onConfirmStop,
   onSelectConversation,
   onClearSelection,
   now,
@@ -1712,6 +1796,10 @@ function SessionsView({
   isLoading: boolean;
   isError: boolean;
   selectedConversationId: number | null;
+  mainConversationId: number | null;
+  isStopping: boolean;
+  stoppingConversationId: number | null;
+  onConfirmStop(session: SessionSummary): Promise<void>;
   onSelectConversation(conversationId: number): void;
   onClearSelection(): void;
   now: number;
@@ -1721,6 +1809,19 @@ function SessionsView({
   tailIsError: boolean;
   loadEntryText(entry: TailEntry): Promise<string | null>;
 }) {
+  const [stopConfirmationConversationId, setStopConfirmationConversationId] = useState<number | null>(null);
+  const [stopError, setStopError] = useState<string | null>(null);
+
+  async function confirmSessionStop(session: SessionSummary): Promise<void> {
+    setStopError(null);
+    try {
+      await onConfirmStop(session);
+      setStopConfirmationConversationId(null);
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : "セッションを停止できませんでした");
+    }
+  }
+
   return (
     <View style={{ flex: 1, gap: 10 }}>
       <View style={{ gap: 4 }}>
@@ -1749,6 +1850,26 @@ function SessionsView({
               session={session}
               selected={session.conversationId === selectedConversationId}
               now={now}
+              canStop={
+                (session.state === "running" || session.state === "waiting") &&
+                (session.role === "child"
+                  ? session.parentConversationId === mainConversationId
+                  : session.conversationId === mainConversationId)
+              }
+              isStopping={isStopping && stoppingConversationId === session.conversationId}
+              confirmingStop={stopConfirmationConversationId === session.conversationId}
+              stopError={stopConfirmationConversationId === session.conversationId ? stopError : null}
+              onRequestStop={() => {
+                setStopError(null);
+                setStopConfirmationConversationId(session.conversationId);
+              }}
+              onCancelStop={() => {
+                setStopConfirmationConversationId(null);
+                setStopError(null);
+              }}
+              onConfirmStop={() => {
+                return void confirmSessionStop(session);
+              }}
               onPress={() => {
                 return onSelectConversation(session.conversationId);
               }}
@@ -2811,6 +2932,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const listSessions = useRpc(listSessionsRpc);
   const fetchMainHistory = useRpc(mainConversationHistoryRpc);
   const stopMainConversation = useRpc(mainConversationStopRpc);
+  const stopChildConversation = useRpc(sessionStopRpc);
   const submitMainConversation = useRpc(mainConversationSubmitRpc);
   const tailSession = useRpc(tailSessionRpc);
   const getTailEntryText = useRpc(tailEntryTextRpc);
@@ -2915,6 +3037,41 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     return page.entries;
   });
   const mainConversationIdentity = mainHistoryPages[0] ?? null;
+  const listedSessionStopMutation = useMutation({
+    mutationFn: async (session: SessionSummary) => {
+      if (session.role === "main") {
+        if (mainConversationIdentity === null || mainConversationIdentity.conversationId !== session.conversationId) {
+          throw new Error("Araya Main の接続先が切り替わりました。停止を中止しました。");
+        }
+        await stopMainConversation({
+          conversationId: mainConversationIdentity.conversationId,
+          instanceId: mainConversationIdentity.instanceId,
+        });
+        return;
+      }
+      if (session.parentConversationId === null) {
+        throw new Error("停止対象のchild sessionに親conversationがありません。");
+      }
+      await stopChildConversation({
+        conversationId: session.conversationId,
+        parentConversationId: session.parentConversationId,
+      });
+    },
+    onSuccess: async (_result, session) => {
+      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "sessions"] });
+      if (session.role === "main") {
+        await queryClient.invalidateQueries({
+          queryKey: ["session-monitor", "main-conversation-history"],
+        });
+      } else {
+        await queryClient.invalidateQueries({
+          queryKey: ["session-monitor", "tail", session.conversationId],
+        });
+      }
+      const label = session.role === "main" ? "Araya Main" : (session.name ?? `child #${session.conversationId}`);
+      toast.show(`${label} の停止を要求しました。`, { variant: "success" });
+    },
+  });
   // 新着のリアルタイム push: watch subscription (server は Bridge conversation.watch を購読)。
   // input は履歴取得時点の identity と最大 entryId を freeze する。new entry ごとに
   // 再購読しないためで、server 側は sinceEntryId から差分だけを読んで push する。
@@ -3080,6 +3237,12 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           isLoading={sessionsQuery.isLoading}
           isError={sessionsQuery.isError}
           selectedConversationId={selectedConversationId}
+          mainConversationId={mainConversationIdentity?.conversationId ?? null}
+          isStopping={listedSessionStopMutation.isPending}
+          stoppingConversationId={listedSessionStopMutation.variables?.conversationId ?? null}
+          onConfirmStop={async (session) => {
+            await listedSessionStopMutation.mutateAsync(session);
+          }}
           onSelectConversation={setSelectedConversationId}
           onClearSelection={() => {
             return setSelectedConversationId(null);

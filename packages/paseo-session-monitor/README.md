@@ -4,7 +4,7 @@ Paseo のサイドバーに **Araya** として表示されるプラグイン。
 
 - **表示内容**
   - Main: 既存 Araya main conversation の履歴を過去へページングして表示し、同じ会話へメッセージを送信できる。停止ボタンから確認後に実行中の処理と実行待ちの依頼を停止できる（Discord と共有）。新しいPaseo agentや別conversationは作らず、Bridge identityが切り替わった場合は送信・停止を拒否。system・圧縮・リセットの entry と assistant 内の tool-call、tool-result entry は常に読む必要がないため、既定では見出しと時刻だけの1行に畳み、タップで開く（tool-call は引数全文、tool-result は結果全文を展開時に取得。user と通常の assistant は従来どおり全文を表示）
-  - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数
+  - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数。実行中・待ちの行には個別停止ボタンを表示し、確認後に Main または対象 child だけを停止する。child は現在の Main が所有していることを Bridge と durable session の両方で照合し、古い一覧・別conversationへの停止を拒否
   - セッション詳細: 選択した session の直近 entry (user / 通常の assistant) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)。system・圧縮・リセットに加え、assistant 内の tool-call と tool-result は Main と同じく既定で1行に畳み、タップで開く（tool-call は引数全文、tool-result は結果全文を展開時に取得）
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
   - 判断待ち: Loop proposal・期限到来 goal review・agent decision を source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない

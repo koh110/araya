@@ -96,7 +96,7 @@ export function classifyBridgeClient<T>(
 
 type FrontendBridgeSession = Pick<
   ArayaAgentSession,
-  'describe' | 'history' | 'submissionStatus' | 'subscribeHistory'
+  'describe' | 'history' | 'submissionStatus' | 'subscribeHistory' | 'stopChildConversation'
 >
 type FrontendBridgeSessionDescription = ReturnType<FrontendBridgeSession['describe']>
 type ProgressView = {
@@ -107,6 +107,13 @@ type ProgressView = {
 type BridgeRequest =
   | { version: 1; id: string; op: 'bridge.status' }
   | { version: 1; id: string; op: 'conversation.attach' }
+  | {
+      version: 1
+      id: string
+      op: 'conversation.stop-child'
+      conversationId: number
+      ownerConversationId: number
+    }
   | { version: 1; id: string; op: 'conversation.watch'; conversationId?: number }
   | {
       version: 1
@@ -408,6 +415,33 @@ function validateRequest(
     }
 
     return { ok: true, request: { version: 1, id, op: 'conversation.attach' } }
+  }
+
+  if (value.op === 'conversation.stop-child') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'conversationId', 'ownerConversationId'].includes(key)
+      }) ||
+      typeof value.conversationId !== 'number' ||
+      !Number.isSafeInteger(value.conversationId) ||
+      value.conversationId < 0 ||
+      typeof value.ownerConversationId !== 'number' ||
+      !Number.isSafeInteger(value.ownerConversationId) ||
+      value.ownerConversationId < 0
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: 'conversation.stop-child',
+        conversationId: value.conversationId,
+        ownerConversationId: value.ownerConversationId,
+      },
+    }
   }
 
   if (value.op === 'conversation.watch') {
@@ -1869,6 +1903,32 @@ export function createFrontendBridge(deps: {
 
     if (request.op === 'conversation.history') {
       void sendHistory(socket, request)
+      return
+    }
+
+    if (request.op === 'conversation.stop-child') {
+      if (deps.session.describe().conversationId !== request.ownerConversationId) {
+        respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+        return
+      }
+      if (deps.session.stopChildConversation === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'child_session_stop_unavailable'))
+        return
+      }
+
+      socket.setTimeout(0)
+      void deps.session
+        .stopChildConversation(request.conversationId)
+        .then(() => {
+          respondIfConnected(socket, successResponse(request.id, { stopped: true }))
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : undefined
+          respondIfConnected(
+            socket,
+            errorResponse(request.id, 'child_session_stop_failed', message),
+          )
+        })
       return
     }
 
