@@ -207,7 +207,7 @@ const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
 // goal が main 会話に許す操作の範囲（Issue #243）。merge・deploy・外部送信はどの区分でも許さない。
 // read: 読むだけ（file の変更・commit・push をしない）。branch_pr: 作業 branch への commit・push と draft PR の作成まで
-export const LOOP_GOAL_PERMISSIONS = ['read', 'branch_pr'] as const
+const LOOP_GOAL_PERMISSIONS = ['read', 'branch_pr'] as const
 export type LoopGoalPermission = (typeof LOOP_GOAL_PERMISSIONS)[number]
 
 export function isLoopGoalPermission(value: unknown): value is LoopGoalPermission {
