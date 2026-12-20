@@ -32,14 +32,10 @@ describe('Araya Main へのメッセージ送信', () => {
     assert.ok(onSubmitEditingStart >= 0, 'TextInput has an onSubmitEditing handler')
     assert.ok(onSubmitEditing.includes('supportsEnterToSubmit && !disabled'))
     assert.ok(onSubmitEditing.includes('handleSubmit(submitContent)()'))
-    // 日本語 IME 対策: 入力欄は uncontrolled のまま onChangeText だけへ同期する。
+    // 日本語 IME 対策: 入力欄は uncontrolled のまま保持する。
     assert.ok(
       normalized.includes('defaultValue={field.value}'),
       'input stays uncontrolled for IME safety',
-    )
-    assert.ok(
-      normalized.includes('onChangeText={field.onChange}'),
-      'form state syncs only through onChangeText',
     )
   })
 
@@ -77,5 +73,28 @@ describe('Araya Main へのメッセージ送信', () => {
     )
     assert.ok(normalized.includes('<Icon name="Send"'), 'send control is a Lucide Send icon button')
     assert.ok(!normalized.includes('"送信中…"'), 'the text send button is gone')
+  })
+
+  it('新しい入力で前回の送信完了表示を消す', () => {
+    assert.ok(
+      normalized.includes(
+        'onChangeText={(content) => { field.onChange(content); setSent(false); }',
+      ),
+      'editing the input clears the previous success feedback',
+    )
+  })
+
+  it('Mainが受理した後に送信完了を表示する', () => {
+    assert.ok(normalized.includes('Main に送信しました。'))
+    assert.ok(normalized.includes('<Activity mode={sent ? "visible" : "hidden"}>'))
+
+    const sendAccepted = normalized.indexOf(
+      'await onSend(content, pendingRequest.current.requestId);',
+    )
+    const feedbackShown = normalized.indexOf('setSent(true);')
+    assert.ok(
+      sendAccepted !== -1 && feedbackShown > sendAccepted,
+      'success follows Main accepting the send',
+    )
   })
 })

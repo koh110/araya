@@ -4,7 +4,7 @@ import { Icon, Markdown, Modal, TextInput as PaseoTextInput, useToast } from "@g
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InfiniteData } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
-import { useEffect, useRef, useState } from "react";
+import { Activity, useEffect, useRef, useState } from "react";
 import { Keyboard, LayoutAnimation, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import type { ScrollViewInstance } from "react-native";
 import type {
@@ -2643,6 +2643,7 @@ function MainMessageComposer({
     defaultValues: { content: "" },
   });
   const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
   const [inputKey, setInputKey] = useState(0);
   const pendingRequest = useRef<{ content: string; requestId: string } | null>(null);
   // iOS/Android はソフトウェアキーボードに Shift 修飾が無く、Enter を改行に残せないため、
@@ -2665,6 +2666,7 @@ function MainMessageComposer({
       setInputKey((value) => {
         return value + 1;
       });
+      setSent(true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "メッセージを送信できませんでした");
     }
@@ -2672,6 +2674,9 @@ function MainMessageComposer({
   return (
     <View style={{ gap: 8 }}>
       {error !== null ? <Text style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
+      <Activity mode={sent ? "visible" : "hidden"}>
+        <Text style={{ color: theme.colors.statusSuccess, fontSize: 12 }}>Main に送信しました。</Text>
+      </Activity>
       {/* 送信ボタンを入力欄と同じ行に置いて、キーボード表示時の縦消費を抑える（Discord 同形）。 */}
       <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
         <Controller
@@ -2686,7 +2691,10 @@ function MainMessageComposer({
                 key={inputKey}
                 accessibilityLabel="Araya Main へのメッセージ"
                 defaultValue={field.value}
-                onChangeText={field.onChange}
+                onChangeText={(content) => {
+                  field.onChange(content);
+                  setSent(false);
+                }}
                 multiline
                 blurOnSubmit={supportsEnterToSubmit}
                 onSubmitEditing={
