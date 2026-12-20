@@ -401,7 +401,7 @@ test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
       '--limit',
       '30',
       '--json',
-      'number,title,updatedAt',
+      'number,title,updatedAt,labels',
     ])
     assert.deepEqual(fixture.commandCalls[1]?.slice(0, 2), ['pr', 'list'])
 
