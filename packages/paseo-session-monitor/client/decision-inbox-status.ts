@@ -42,8 +42,8 @@ const FAILURE_CODE_LABELS = {
 } as const satisfies Record<NonNullable<DecisionInboxItem['failureCode']>, string>
 
 const EXECUTION_STATUS_LABELS = {
-  pending: '実行待ち（結果が出るまで回答できません）',
-  awaiting_verification: '参照先の確認待ち（実行結果が出るまで回答できません）',
+  pending: '実行待ち',
+  awaiting_verification: '参照先の確認待ち',
   blocked: '実行停止・判断の再確認が必要',
   injected: '実行済み',
   failed: '実行失敗',
