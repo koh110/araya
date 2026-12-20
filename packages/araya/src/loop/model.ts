@@ -146,7 +146,7 @@ export const INJECT_COOLDOWN_MINUTES_MIN = 0
 export const INJECT_COOLDOWN_MINUTES_MAX = 1440
 export const DEFAULT_INJECT_COOLDOWN_MINUTES = 60
 export const MAX_INJECT_ERROR_CHARS = 300
-// 判断待ち（request_human の質問）への人間の回答の保持上限。open な proposal の有効な回答と配送待ちは
+// 判断待ち（Loop proposal の質問）への人間の回答の保持上限。open な proposal の有効な回答と配送待ちは
 // 上限を理由に消さない（消すと質問が未回答に戻る、または回答が Main 会話へ届かなくなる）
 export const MAX_PROPOSAL_ANSWERS_KEPT = 100
 export const MAX_PROPOSAL_ANSWER_TEXT_CHARS = 2_000

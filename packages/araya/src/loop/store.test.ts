@@ -66,6 +66,7 @@ import {
   isoUtc,
   pinnedEvidenceKeysOf,
   proposalKeyOf,
+  proposalQuestionIdOf,
   utcDayKey,
   type LoopGoal,
   type LoopGoalInput,
@@ -77,6 +78,7 @@ import {
   type LoopSettings,
   type LoopState,
 } from './model.ts'
+import { answerDecisionInboxQuestion } from '../decision-inbox.ts'
 
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
@@ -1928,6 +1930,190 @@ test('loop store: mode_active は人間が回答して閉じた proposal を再 
     assert.equal(manual.request?.authorizedBy, 'human')
     state = await readLoopState(fixture.dataDir)
     assert.equal(state.proposals[0]?.status, 'open')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: mode_active は人間が一部に回答した open な提案を実行せず、回答で閉じた後は同じ key の古い record も開き直さない', async () => {
+  const fixture = await makeLoopFixture()
+  const proposalKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'dispatch' })
+  const context = proposalContextFixture()
+  const [first] = context.questions
+  assert.ok(first !== undefined)
+  const second = { ...first, ask: 'この判断が欲しい: 先に関連 issue も確認するか。' }
+  // 先に並ぶ古い record は、以前の自動承認で Main へ渡し終えて閉じたもの
+  const delivered = proposalFixture(proposalKey, {
+    decision: 'dispatch',
+    goalKeys: ['quality'],
+    createdAt: '2026-11-18T08:00:00.000Z',
+    updatedAt: '2026-11-18T09:00:00.000Z',
+    status: 'resolved',
+    closure: { at: '2026-11-18T09:00:00.000Z', by: 'inject_delivered', reason: '届いた' },
+  })
+  const proposal = proposalFixture(proposalKey, {
+    decision: 'dispatch',
+    goalKeys: ['quality'],
+    context: { ...context, questions: [first, second] },
+  })
+  const answer = async (question: typeof first, requestId: string, nowMs: number) => {
+    return await answerDecisionInboxQuestion(fixture.dataDir, {
+      itemId: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
+      questionId: proposalQuestionIdOf(question),
+      choiceId: 'a',
+      text: '',
+      requestId,
+      correctsAnswerId: null,
+      nowMs,
+    })
+  }
+  const automatic = async (nowMs: number) => {
+    return await enqueueLoopInject(fixture.dataDir, {
+      proposalKey,
+      authorizedBy: 'mode_active',
+      nowMs,
+    })
+  }
+
+  try {
+    await setGoal(fixture.dataDir, {
+      key: 'quality',
+      objective: 'quality の objective',
+      scope: ['github:koh110/araya'],
+    })
+    await updateSettings(fixture.dataDir, { mode: 'active', autoDispatch: true })
+    const stateBeforeProposal = await readLoopState(fixture.dataDir)
+    await writeLoopState(fixture.dataDir, {
+      ...stateBeforeProposal,
+      proposals: [delivered, proposal],
+    })
+
+    // 一部の質問だけ回答した open な提案: 回答は Main へ届くので、自動承認で二重に渡さない
+    await answer(first, 'answer-first', Date.parse('2026-11-19T09:00:00.000Z'))
+    assert.deepEqual(await automatic(Date.parse('2026-11-19T09:01:00.000Z')), {
+      request: null,
+      skipped: 'already_answered',
+    })
+    let state = await readLoopState(fixture.dataDir)
+    assert.equal(state.proposals[1]?.status, 'open')
+    assert.deepEqual(state.injectRequests, [])
+
+    // 全問回答で閉じた後: open が無くても、先に並ぶ別の閉じた record を開き直して実行しない
+    await answer(second, 'answer-second', Date.parse('2026-11-19T09:02:00.000Z'))
+    assert.deepEqual(await automatic(Date.parse('2026-11-19T09:03:00.000Z')), {
+      request: null,
+      skipped: 'already_answered',
+    })
+    state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(
+      state.proposals.map((entry) => {
+        return [entry.createdAt, entry.status, entry.closure?.by]
+      }),
+      [
+        ['2026-11-18T08:00:00.000Z', 'resolved', 'inject_delivered'],
+        ['2026-11-19T08:00:00.000Z', 'resolved', 'human'],
+      ],
+    )
+    assert.deepEqual(state.injectRequests, [])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: mode_active は回答の無い閉じた record も開き直さず、proposal_closed として見送る', async () => {
+  const fixture = await makeLoopFixture()
+  const proposalKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'dispatch' })
+  const delivered = proposalFixture(proposalKey, {
+    decision: 'dispatch',
+    goalKeys: ['quality'],
+    status: 'resolved',
+    closure: { at: '2026-11-19T09:00:00.000Z', by: 'inject_delivered', reason: '届いた' },
+  })
+
+  try {
+    await setGoal(fixture.dataDir, {
+      key: 'quality',
+      objective: 'quality の objective',
+      scope: ['github:koh110/araya'],
+    })
+    await updateSettings(fixture.dataDir, { mode: 'active', autoDispatch: true })
+    const stateBeforeProposal = await readLoopState(fixture.dataDir)
+    await writeLoopState(fixture.dataDir, { ...stateBeforeProposal, proposals: [delivered] })
+
+    assert.deepEqual(
+      await enqueueLoopInject(fixture.dataDir, {
+        proposalKey,
+        authorizedBy: 'mode_active',
+        nowMs: Date.parse('2026-11-19T10:00:00.000Z'),
+      }),
+      { request: null, skipped: 'proposal_closed' },
+    )
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(
+      state.proposals.map((entry) => {
+        return [entry.createdAt, entry.status, entry.closure?.by]
+      }),
+      [[delivered.createdAt, 'resolved', 'inject_delivered']],
+    )
+    assert.deepEqual(state.injectRequests, [])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 全質問に回答した investigate の提案は、同じ質問の再提案でも未回答に戻らない', async () => {
+  const fixture = await makeLoopFixture()
+  const proposalKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'investigate' })
+  const context = proposalContextFixture()
+  const [question] = context.questions
+  assert.ok(question !== undefined)
+  const propose = async (nowMs: number) => {
+    // helper は毎回同じ判断文脈（proposalContextFixture）を渡すので、同じ質問の再提案になる
+    return await upsertProposal(fixture.dataDir, {
+      key: proposalKey,
+      decision: 'investigate',
+      goalKeys: ['quality'],
+      reason: '調査の提案',
+      occurrenceKey: `loop:${isoUtc(nowMs)}`,
+      nowMs,
+    })
+  }
+
+  try {
+    const first = await propose(Date.parse('2026-11-19T08:00:00.000Z'))
+    assert.ok(first.proposal !== null)
+    await answerDecisionInboxQuestion(fixture.dataDir, {
+      itemId: `loop-proposal:${first.proposal.key}:${first.proposal.createdAt}`,
+      questionId: proposalQuestionIdOf(question),
+      choiceId: 'b',
+      text: '',
+      requestId: 'answer-investigate',
+      correctsAnswerId: null,
+      nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
+    })
+
+    const again = await propose(Date.parse('2026-11-19T10:00:00.000Z'))
+
+    assert.equal(again.created, true)
+    assert.equal(again.proposal?.status, 'resolved')
+    assert.equal(again.proposal?.closure?.by, 'human')
+    const state = await readLoopState(fixture.dataDir)
+    assert.deepEqual(
+      state.proposals.map((entry) => {
+        return [entry.createdAt, entry.status]
+      }),
+      [
+        ['2026-11-19T08:00:00.000Z', 'resolved'],
+        ['2026-11-19T10:00:00.000Z', 'resolved'],
+      ],
+    )
+    // 回答は再提案の record にも引き継がれ、選んだ選択肢のまま 1 件だけ残る
+    assert.deepEqual(
+      (state.proposalAnswers ?? []).map((answer) => {
+        return [answer.choiceId, answer.proposalCreatedAts]
+      }),
+      [['b', ['2026-11-19T08:00:00.000Z', '2026-11-19T10:00:00.000Z']]],
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

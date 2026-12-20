@@ -657,8 +657,8 @@ test('loop prompt: buildGoalPatrolPrompt は前回巡査時刻と review 期限�
   assert.match(prompt.content, /review 期限: 2026-12-19T00:00:00\.000Z/u)
 })
 
-test('loop prompt: answer prompt は investigate / dispatch の承認範囲と迂回した gate を伝える', () => {
-  const answer: LoopProposalAnswer = {
+function proposalAnswerFixture(): LoopProposalAnswer {
+  return {
     id: 'answer-1',
     requestId: 'answer-request-1',
     proposalKey: 'proposal-1',
@@ -692,7 +692,10 @@ test('loop prompt: answer prompt は investigate / dispatch の承認範囲と�
       responseItemId: null,
     },
   }
+}
 
+test('loop prompt: answer prompt は investigate / dispatch の承認範囲と迂回した gate を伝える', () => {
+  const answer = proposalAnswerFixture()
   const prompt = buildProposalAnswerPrompt({ answer, answers: [answer], decision: 'investigate' })
 
   assert.match(prompt.content, /loop の判断待ち項目の質問 1 件に回答しました/u)
@@ -712,4 +715,29 @@ test('loop prompt: answer prompt は investigate / dispatch の承認範囲と�
   })
   assert.match(dispatchPrompt.content, /dispatch.*別の承認経路/u)
   assert.doesNotMatch(dispatchPrompt.content, /investigate は調査の提案です/u)
+})
+
+test('loop prompt: answer prompt は提案の記録が見つからないとき種類を名乗らず、安全側の注意を伝える', () => {
+  const answer = proposalAnswerFixture()
+  const unknown = buildProposalAnswerPrompt({ answer, answers: [answer], decision: null })
+
+  assert.doesNotMatch(unknown.content, /この回答は Loop の `/u)
+  assert.match(
+    unknown.content,
+    /回答した提案の記録が見つからないため、提案の種類を確かめられません/u,
+  )
+  assert.match(
+    unknown.content,
+    /別の承認経路（参照先の確認・cooldown・1日の上限）を通っていない可能性があります/u,
+  )
+  assert.match(unknown.content, /実行の直前に対象の現在状態を確かめ/u)
+
+  // request_human は人間に質問として出した判断なので、迂回した gate の注意を足さない
+  const requestHuman = buildProposalAnswerPrompt({
+    answer,
+    answers: [answer],
+    decision: 'request_human',
+  })
+  assert.doesNotMatch(requestHuman.content, /別の承認経路/u)
+  assert.doesNotMatch(requestHuman.content, /# 提案の種類/u)
 })

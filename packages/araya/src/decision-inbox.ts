@@ -80,7 +80,7 @@ type DecisionInboxItem = {
   lastVerifiedAt?: string | null
   failureCode?: LoopProposalReference['verification']['failureCode']
   executionStatus?: LoopInjectRequest['status'] | null
-  // Main へ回答を送れる質問（Loop の request_human の有効な質問だけ）。回答できない項目には無い
+  // Main へ回答を送れる質問（Loop の request_human・investigate・dispatch の有効な質問だけ）。回答できない項目には無い
   questions?: DecisionInboxQuestion[]
   goalKeys: string[]
   evidenceOccurrenceKeys: string[]
@@ -1152,7 +1152,8 @@ export async function archiveDecisionInboxItem(
 // Main 会話への配送は Loop runner が回答 ID 由来の requestId で行う（loop の enabled 設定には依存しない）
 
 const DECISION_INBOX_ANSWER_ERROR_CODES = [
-  // 回答できない項目（Loop の request_human 以外、期限切れ・解決済み、訂正期間を過ぎた回答済み）
+  // 回答できない項目（Loop の request_human・investigate・dispatch 以外、期限切れ・解決済み、
+  // Main へ渡す実行が実行待ち・参照先の確認待ち、訂正期間を過ぎた回答済み）
   'decision_not_answerable',
   // 表示後に質問・一覧が更新された（読み直して再確認が必要）
   'decision_changed',

@@ -1243,8 +1243,10 @@ export type LoopInjectSkip =
   | 'daily_limit'
   | 'auto_dispatch_off'
   | 'already_pending'
-  // 人間の回答で解決済み。自動承認は同じ判断を再実行しない（明示的な human dispatch は可能）
+  // 人間が回答した提案。自動承認は実行も開き直しもしない（明示的な human dispatch は可能）
   | 'already_answered'
+  // 同じ key に open な提案が無く、閉じた record しかない。自動承認は開き直さない
+  | 'proposal_closed'
   | 'verification_required'
   // patrol 対象の goal が active でない（paused / retired）
   | 'goal_not_active'
@@ -1301,14 +1303,20 @@ export async function enqueueLoopInject(
       throw loopError('loop_proposal_not_found', `proposal key ${key} ${reason}`)
     }
 
-    // 回答で閉じた提案は mode_active の次回 tick で再 open・再実行しない。
+    // 自動承認は閉じた record を開き直さず、人間が回答した提案を実行しない（回答と同じ判断を二重に
+    // Main へ渡さない。一部の質問だけに回答した open な提案も含む）。閉じた record には、回答の
+    // 引き継ぎで最初から閉じた再提案と、同じ key で先に並ぶ別の閉じた record がある。
     // 人間が loop dispatch を明示した場合は別操作として従来どおり受け付ける。
-    if (
-      input.authorizedBy === 'mode_active' &&
-      proposal.status === 'resolved' &&
-      proposal.closure?.by === 'human'
-    ) {
-      return { request: null, skipped: 'already_answered' }
+    if (input.authorizedBy === 'mode_active') {
+      if (proposal.status !== 'open') {
+        const answeredByHuman = state.proposals.some((entry) => {
+          return entry.key === key && entry.status === 'resolved' && entry.closure?.by === 'human'
+        })
+        return { request: null, skipped: answeredByHuman ? 'already_answered' : 'proposal_closed' }
+      }
+      if (effectiveProposalAnswersOf(state.proposalAnswers, proposal).size > 0) {
+        return { request: null, skipped: 'already_answered' }
+      }
     }
 
     if (proposal.status !== 'open') {
