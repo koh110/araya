@@ -61,6 +61,7 @@ import {
   pluginTargetsOf,
   isoUtc,
   parseDecision,
+  isProposalAutoDispatchAllowed,
   parseIso,
   pinnedEvidenceKeysOf,
   conversationReadsOf,
@@ -2591,7 +2592,7 @@ export function createLoop(deps: LoopTickDeps) {
 
       if (
         settings.mode === 'active' &&
-        settings.autoDispatch &&
+        isProposalAutoDispatchAllowed(run.goalKeys, goals, settings.autoDispatch) &&
         INJECTABLE_DECISIONS.includes(parsed.decision) &&
         proposalKey !== null
       ) {

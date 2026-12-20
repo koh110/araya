@@ -180,6 +180,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - proposal が無い・期限内の `open` でない → `loop_proposal_not_found`（期限切れは導出status `expired` として message に出す）。同じ key に `open` と resolved が並ぶときは **期限内の `open` を選ぶ**（`upsertProposal` は resolved 済みの key を新しい open として作り直すため並ぶ）。**inject で `resolved` になった key を人間がもう一度承認したときは、その entry を `open` にやり直す**（`createdAt` / `expiresAt` / `reminders` / `lastReminderAt` を新しくし、request key の `n` が増える）。期限切れは承認しない
 - `INJECTABLE_DECISIONS`（**`investigate` / `dispatch`**。`investigate` は承認で main 会話の read-only 調査案件になる。loop の判断 run 自身には tool が無い）でない decision（`noop` / `wait` / `request_human` / `invalid`）→ `loop_inject_not_injectable`
 - `authorizedBy: 'mode_active'` なのに `autoDispatch=false` → skip `auto_dispatch_off`
+- goal は任意の `autoDispatch`（true / false）で全体設定を上書きできる。未指定は全体設定を継ぐ（CLI / slash の `--auto-dispatch inherit` で戻す）。proposal の goal がすべて許可（goal の指定、無ければ全体設定）のときだけ自動承認し、1 件でも false の goal を含めば `auto_dispatch_off`。`maxInjectsPerDay`・cooldown は全体で数えるため、goal 別の許可では越えられない。巡査 inject は引き続き autoDispatch の対象外
 - 同じ proposal への pending がまだ未完了 → skip `already_pending`（同じ案件を重ねて流さない）
 - 直前の inject request の `createdAt` から `injectCooldownMinutes`（既定 60 分）内 → skip `cooldown`
 - `maxInjectsPerDay > 0` かつその UTC 日に作った inject request 数が `maxInjectsPerDay`（既定 2）以上 → skip `daily_limit`（**人間の承認で作った分も数える**。0 は無制限）

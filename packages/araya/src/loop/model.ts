@@ -217,6 +217,8 @@ export type LoopGoal = {
   updatedAt: string
   // この時刻までに人間が review しないと自動 paused になる（loop が空腹を繰り返さないための歯止め）。null で無期限
   reviewAt: string | null
+  // この goal の proposal を mode=active のとき自動承認してよいか（Issue #244）。未指定は settings.autoDispatch を継ぐ
+  autoDispatch?: boolean
   // 最後に patrol inject が main 会話へ届いた時刻（delivery 成功時だけ更新する）。null で一度も巡査していない
   lastPatrolAt: string | null
 }
@@ -868,6 +870,8 @@ export type LoopGoalInput = {
   constraints?: readonly string[]
   // ISO date（2026-12-01）・ISO datetime・'none'（無期限）。未指定なら settings.goalReviewDays から決める
   reviewAt?: string | null
+  // true / false で全体設定を上書きし、省略・undefined は継ぐ
+  autoDispatch?: boolean
 }
 
 function parseReviewAt(value: string | undefined | null, nowMs: number, defaultDays: number) {
@@ -1153,6 +1157,7 @@ export function normalizeGoalInput(
     // reviewAt: undefined なら defaultReviewDays（settings.goalReviewDays）から決める。
     // null と 'none' は「無期限」で、既定日数を足し直さない
     reviewAt: parseReviewAt(input.reviewAt, nowMs, defaultReviewDays),
+    ...(input.autoDispatch === undefined ? {} : { autoDispatch: input.autoDispatch }),
     // 作ったばかりの goal は一度も巡査していない（次の patrol inject は updatedAt から数える）
     lastPatrolAt: null,
   }
@@ -1394,8 +1399,29 @@ function isGoalShape(value: unknown): value is LoopGoal {
 
   return (
     (value.reviewAt === null || typeof value.reviewAt === 'string') &&
+    (value.autoDispatch === undefined || typeof value.autoDispatch === 'boolean') &&
     (value.lastPatrolAt === null || typeof value.lastPatrolAt === 'string')
   )
+}
+
+// proposal を自動承認してよいか。goal ごとの指定（無ければ全体設定）がすべて true のときだけ true。
+// 1 件でも false の goal を含む proposal は自動承認しない（goal 別の上書きで全体の上限や cooldown は越えられない）
+export function isProposalAutoDispatchAllowed(
+  goalKeys: readonly string[],
+  goals: readonly LoopGoal[],
+  globalAutoDispatch: boolean,
+) {
+  if (goalKeys.length === 0) {
+    return globalAutoDispatch
+  }
+
+  return goalKeys.every((key) => {
+    const goal = goals.find((entry) => {
+      return entry.key === key
+    })
+
+    return goal?.autoDispatch ?? globalAutoDispatch
+  })
 }
 
 function isBoundedInt(value: unknown, min: number, max: number) {

@@ -76,6 +76,10 @@ const GOAL_CONSTRAINT_APPEND_OPTION = stringOption(
   '既存の制約に追記する制約。複数あるときは , で並べる（constraint は全置換、同時指定は不可）',
 )
 const GOAL_REVIEW_AT_OPTION = stringOption('review-at', 'review 期限 YYYY-MM-DD、無制限なら none')
+const GOAL_AUTO_DISPATCH_OPTION = stringOption(
+  'auto-dispatch',
+  'この goal の proposal を自動承認するか。true / false / inherit（全体設定を継ぐ）',
+)
 
 const SETTINGS_SET_OPTIONS: SlashOption[] = [
   booleanOption('enabled', 'loop を有効/無効にする'),
@@ -151,6 +155,7 @@ export const LOOP_COMMAND: SlashCommand = {
         GOAL_SCOPE_OPTION,
         GOAL_CONSTRAINT_OPTION,
         GOAL_REVIEW_AT_OPTION,
+        GOAL_AUTO_DISPATCH_OPTION,
       ]),
       subcommand('update', 'goal を更新する（未指定の field は現状維持）', [
         GOAL_KEY_OPTION,
@@ -159,6 +164,7 @@ export const LOOP_COMMAND: SlashCommand = {
         GOAL_CONSTRAINT_OPTION,
         GOAL_CONSTRAINT_APPEND_OPTION,
         GOAL_REVIEW_AT_OPTION,
+        GOAL_AUTO_DISPATCH_OPTION,
       ]),
       subcommand('pause', 'goal を paused にする', [GOAL_KEY_OPTION]),
       subcommand('resume', 'goal を active に戻す', [GOAL_KEY_OPTION]),

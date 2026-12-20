@@ -2552,6 +2552,29 @@ test('loop cli: goal update は --constraint の全置換で外れた制約を�
   }
 })
 
+test('loop cli: goal の --auto-dispatch は add・update で指定でき、inherit で戻せる（Issue #244）', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run(['goal', 'add', '--key', 'quality', '--objective', '品質', '--auto-dispatch', 'true'])
+    assert.equal(added.ok, true, added.message)
+    assert.match(added.output, /autoDispatch: true/u)
+
+    const off = await fixture.run(['goal', 'update', '--key', 'quality', '--auto-dispatch', 'false'])
+    assert.match(off.output, /autoDispatch: true → false/u)
+
+    const inherit = await fixture.run(['goal', 'update', '--key', 'quality', '--auto-dispatch', 'inherit'])
+    assert.match(inherit.output, /autoDispatch: false → inherit/u)
+    assert.match(inherit.output, /全体設定を継ぐ/u)
+
+    const bad = await fixture.run(['goal', 'update', '--key', 'quality', '--auto-dispatch', 'yes'])
+    assert.equal(bad.ok, false)
+    assert.match(bad.message, /true か false/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli: 不明な option は候補つきで拒否し、無変更の settings set を成功扱いにしない', async () => {
   const fixture = await makeLoopCliFixture()
 

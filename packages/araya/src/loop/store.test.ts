@@ -1795,6 +1795,61 @@ test('loop store: recordLoopDigest は loop.lastDigestAt を書き UTC 日の ke
   }
 })
 
+test('loop store: goal 別の autoDispatch は全体設定を上書きし、false の goal を含む proposal は自動承認しない（Issue #244）', async () => {
+  const fixture = await makeLoopFixture()
+  const nowMs = Date.parse('2026-11-20T01:00:00.000Z')
+
+  try {
+    await updateSettings(fixture.dataDir, { mode: 'active' })
+    await setGoal(fixture.dataDir, { key: 'quality', objective: 'o', scope: ['github:koh110/araya'] })
+    await setGoal(fixture.dataDir, { key: 'ship', objective: 'o', scope: ['github:koh110/araya'] })
+    const keyOf = (goalKeys: string[]) => {
+      return proposalKeyOf({ goalKeys, decision: 'dispatch' })
+    }
+    for (const goalKeys of [['quality'], ['ship'], ['quality', 'ship']]) {
+      await upsertProposal(fixture.dataDir, {
+        key: keyOf(goalKeys),
+        decision: 'dispatch',
+        goalKeys,
+        reason: 'r',
+        occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
+        nowMs: Date.parse('2026-11-20T00:00:00.000Z'),
+      })
+    }
+    const auto = (goalKeys: string[]) => {
+      return enqueueLoopInject(fixture.dataDir, {
+        proposalKey: keyOf(goalKeys),
+        authorizedBy: 'mode_active',
+        nowMs,
+      })
+    }
+
+    // 全体 false・goal 未指定: 従来どおり自動承認しない
+    assert.equal((await auto(['quality'])).skipped, 'auto_dispatch_off')
+
+    // goal だけ true: その goal の proposal だけ自動承認できる。false を継ぐ goal が混ざれば承認しない
+    await updateGoal(fixture.dataDir, 'quality', { autoDispatch: true })
+    assert.equal((await auto(['ship'])).skipped, 'auto_dispatch_off')
+    assert.equal((await auto(['quality', 'ship'])).skipped, 'auto_dispatch_off')
+    assert.equal((await auto(['quality'])).request?.authorizedBy, 'mode_active')
+
+    // 全体 true でも goal が false なら承認しない。inherit（null）で全体設定へ戻る
+    await updateSettings(fixture.dataDir, { autoDispatch: true })
+    await updateGoal(fixture.dataDir, 'ship', { autoDispatch: false })
+    assert.equal((await auto(['ship'])).skipped, 'auto_dispatch_off')
+    await updateGoal(fixture.dataDir, 'ship', { autoDispatch: null })
+    assert.equal((await readLoopState(fixture.dataDir)).goals.find((goal) => {return goal.key === 'ship'})?.autoDispatch, undefined)
+    // 上限・cooldown は全体で数える: 先の quality の承認が cooldown 中なので、goal 別の許可があっても越えられない
+    assert.equal((await auto(['ship'])).skipped, 'cooldown')
+
+    // 値を省いた goal の再 set で保存済みの指定を消さない
+    await setGoal(fixture.dataDir, { key: 'quality', objective: 'o2', scope: ['github:koh110/araya'] })
+    assert.equal((await readLoopState(fixture.dataDir)).goals.find((goal) => {return goal.key === 'quality'})?.autoDispatch, true)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: investigate proposal も inject request になる（人間の承認 / autoDispatch gate）', async () => {
   const fixture = await makeLoopFixture()
   const investigateKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'investigate' })
