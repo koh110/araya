@@ -27,7 +27,7 @@ import { renderProposalContext } from './loop/proposal-context.ts'
 export const DECISION_INBOX_MAX_LIMIT = 100
 export const DECISION_INBOX_DEFAULT_LIMIT = 50
 // 回答で閉じた項目を、訂正できるよう一覧の「回答済み」に残す期間（最後の回答から）
-export const DECISION_INBOX_ANSWERED_WINDOW_MS = 24 * 3_600_000
+const DECISION_INBOX_ANSWERED_WINDOW_MS = 24 * 3_600_000
 const DECISION_INBOX_ANSWERED_MAX_ITEMS = 20
 
 type DecisionInboxStatus = 'pending' | 'stale' | 'answered'
