@@ -110,6 +110,75 @@ test('frontend bridge: stopAccepting rejects new requests without dispatching th
   }
 })
 
+test('frontend bridge: child stop is fenced by its owner conversation and dispatches only the target id', async () => {
+  const dataDir = await makeDataDir('stop-child')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const stoppedConversationIds: number[] = []
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      describe: () => {
+        return { conversationId: 741 }
+      },
+      stopChildConversation: async (conversationId) => {
+        stoppedConversationIds.push(conversationId)
+      },
+    },
+  })
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'stop-child-1',
+          op: 'conversation.stop-child',
+          conversationId: 902,
+          ownerConversationId: 741,
+        })}\n`,
+      ),
+      { version: 1, id: 'stop-child-1', ok: true, result: { stopped: true } },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'stop-child-stale-owner',
+          op: 'conversation.stop-child',
+          conversationId: 903,
+          ownerConversationId: 742,
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'stop-child-stale-owner',
+        ok: false,
+        error: { code: 'conversation_identity_changed' },
+      },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'stop-child-invalid-id',
+          op: 'conversation.stop-child',
+          conversationId: -1,
+          ownerConversationId: 741,
+        })}\n`,
+      ),
+      { version: 1, id: 'stop-child-invalid-id', ok: false, error: { code: 'invalid_request' } },
+    )
+    assert.deepEqual(stoppedConversationIds, [902])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 function requestFrame(socketPath: string, frame: string | Buffer) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)

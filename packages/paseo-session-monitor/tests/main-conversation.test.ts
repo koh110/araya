@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "vite-plus/test";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerMainConversationHandlers } from "../server/core/main-conversation.ts";
-import { insertUserEntry, insertConversation, createFixtureDb } from "./fixture.ts";
+import { insertUserEntry, insertConversation, insertTask, createFixtureDb } from "./fixture.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -23,7 +23,9 @@ function isHistoryPage(value: unknown): value is {
     typeof value.instanceId === "string" &&
     typeof value.hasMore === "boolean" &&
     Array.isArray(value.entries) &&
-    value.entries.every((entry) => {return isRecord(entry) && typeof entry.entryId === "number"})
+    value.entries.every((entry) => {
+      return isRecord(entry) && typeof entry.entryId === "number";
+    })
   );
 }
 
@@ -105,7 +107,11 @@ async function withBridge(
   try {
     await run(socketPath, requests);
   } finally {
-    await new Promise<void>((resolve) => {return bridge.close(() => {return resolve()})});
+    await new Promise<void>((resolve) => {
+      return bridge.close(() => {
+        return resolve();
+      });
+    });
     fixture.close();
   }
 }
@@ -149,8 +155,12 @@ test("main conversation history is paged from the attached Araya conversation", 
       assert.equal(first.instanceId, identity.instanceId);
       assert.equal(first.hasMore, true);
       assert.deepEqual(
-        first.entries.map((entry: { entryId: number }) => {return entry.entryId}),
-        Array.from({ length: 40 }, (_, i) => {return i + 3}),
+        first.entries.map((entry: { entryId: number }) => {
+          return entry.entryId;
+        }),
+        Array.from({ length: 40 }, (_, i) => {
+          return i + 3;
+        }),
       );
 
       const older = await history({
@@ -161,7 +171,9 @@ test("main conversation history is paged from the attached Araya conversation", 
       assert.ok(isHistoryPage(older));
       assert.equal(older.hasMore, false);
       assert.deepEqual(
-        older.entries.map((entry: { entryId: number }) => {return entry.entryId}),
+        older.entries.map((entry: { entryId: number }) => {
+          return entry.entryId;
+        }),
         [1, 2],
       );
     },
@@ -180,24 +192,26 @@ test("main conversation submit is fenced by the attached conversation identity",
       const handlers = registeredHandlers(socketPath, "/unused/agent.sqlite");
       const submit = handlers.get("session-monitor.main-conversation-submit");
       assert.ok(submit);
-      await assert.rejects(
-        async () =>
-          {return submit({
-            ...identity,
-            conversationId: identity.conversationId + 1,
-            requestId: "request-1",
-            content: "hello",
-          })},
-        /conversation が切り替わりました/u,
-      );
+      await assert.rejects(async () => {
+        return submit({
+          ...identity,
+          conversationId: identity.conversationId + 1,
+          requestId: "request-1",
+          content: "hello",
+        });
+      }, /conversation が切り替わりました/u);
       assert.equal(
-        requests.some((request) => {return request.op === "conversation.submit"}),
+        requests.some((request) => {
+          return request.op === "conversation.submit";
+        }),
         false,
       );
 
       const result = await submit({ ...identity, requestId: "request-2", content: "続けて" });
       assert.deepEqual(result, { accepted: true });
-      const sent = requests.find((request) => {return request.op === "conversation.submit"});
+      const sent = requests.find((request) => {
+        return request.op === "conversation.submit";
+      });
       assert.equal(sent?.content, "続けて");
       assert.equal(sent?.conversationId, identity.conversationId);
     },
@@ -215,12 +229,9 @@ test("main conversation stop is fenced by identity and dispatches Araya stop out
       const handlers = registeredHandlers(socketPath, "/unused/agent.sqlite");
       const stop = handlers.get("session-monitor.main-conversation-stop");
       assert.ok(stop);
-      await assert.rejects(
-        async () => {
-          await stop({ ...identity, conversationId: identity.conversationId + 1 });
-        },
-        /conversation が切り替わりました。停止を中止しました。/u,
-      );
+      await assert.rejects(async () => {
+        await stop({ ...identity, conversationId: identity.conversationId + 1 });
+      }, /conversation が切り替わりました。停止を中止しました。/u);
       assert.equal(
         requests.some((request) => {
           return request.op === "control.execute";
@@ -241,4 +252,53 @@ test("main conversation stop is fenced by identity and dispatches Araya stop out
       assert.equal(typeof sent?.requestId, "string");
     },
   );
+});
+
+test("session stop only dispatches an active child owned by the requested main conversation", async () => {
+  const fixture = createFixtureDb();
+  const db = new DatabaseSync(fixture.path);
+  try {
+    insertConversation(db, 7);
+    insertConversation(db, 8, { conversationId: 7, taskId: "report-worker" });
+    insertTask(db, {
+      id: "report-worker",
+      conversationId: 8,
+      kind: "araya-task-report",
+      status: "running",
+      record: { input: { name: "worker", childConversationId: 8, mainConversationId: 7 } },
+    });
+  } finally {
+    db.close();
+  }
+
+  try {
+    await withBridge(
+      (request) => {
+        assert.equal(request.op, "conversation.stop-child");
+        return { stopped: true };
+      },
+      async (socketPath, requests) => {
+        const handlers = registeredHandlers(socketPath, fixture.path);
+        const stop = handlers.get("session-monitor.session-stop");
+        assert.ok(stop);
+
+        await assert.rejects(async () => {
+          await stop({ conversationId: 8, parentConversationId: 6 });
+        }, /停止対象のchild session/u);
+        assert.equal(requests.length, 0, "parent identity mismatch does not reach the Bridge");
+
+        assert.deepEqual(await stop({ conversationId: 8, parentConversationId: 7 }), {
+          stopped: true,
+        });
+        assert.deepEqual(
+          requests.map(({ op, conversationId, ownerConversationId }) => {
+            return { op, conversationId, ownerConversationId };
+          }),
+          [{ op: "conversation.stop-child", conversationId: 8, ownerConversationId: 7 }],
+        );
+      },
+    );
+  } finally {
+    fixture.close();
+  }
 });
