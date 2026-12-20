@@ -1776,15 +1776,17 @@ export function createLoop(deps: LoopTickDeps) {
 
     // 訂正元の配送状態を文面に反映し、提案の種類は回答時に紐づいた proposal record から導出する
     const fresh = await readLoopState(deps.dataDir)
-    const decision = fresh.proposals.find((proposal) => {
-      return (
-        proposal.key === taken.proposalKey && taken.proposalCreatedAts.includes(proposal.createdAt)
-      )
-    })?.decision
+    const decision =
+      fresh.proposals.find((proposal) => {
+        return (
+          proposal.key === taken.proposalKey &&
+          taken.proposalCreatedAts.includes(proposal.createdAt)
+        )
+      })?.decision ?? null
     const prompt = buildProposalAnswerPrompt({
       answer: taken,
       answers: fresh.proposalAnswers ?? [],
-      ...(decision === undefined ? {} : { decision }),
+      decision,
     })
 
     try {

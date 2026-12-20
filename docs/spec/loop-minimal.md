@@ -168,7 +168,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 
 - `investigate` / `dispatch` / `request_human` の有効な質問は、Paseo の判断待ちから質問単位で回答できる。選択肢・訂正・自由記述のいずれも受け付け、既存の回答 outbox から `answerId` 由来の request ID で main 会話へ配送する。回答だけで `enqueueLoopInject` は呼ばず、新しい inject request も作らない。
 - `investigate` / `dispatch` の回答は質問の対象 URL と選択肢の操作だけを承認範囲とし、通常の dispatch 経路の参照先確認・cooldown・1日の上限を通らない。Main には proposal decision と迂回した gate を明示し、作業直前に対象の現在状態を確認させる。`investigate` は選択肢が変更を明示しない限り read-only。
-- 同じ proposal の inject が `pending` / `awaiting_verification` の間は回答欄を隠し、owner も回答を拒否する。すでに回答して閉じた proposal は `mode_active` の自動処理で再 open・再実行しない。再度の作業が必要なら人間が `araya loop dispatch --key` を明示する。
+- 同じ proposal の inject が `pending` / `awaiting_verification` の間は回答欄を隠し、owner も回答を拒否する。人間が回答した proposal は `mode_active` の自動処理で実行しない（一部の質問だけに回答した open な proposal を含む）。閉じた record も自動処理では再 open しない。再度の作業が必要なら人間が `araya loop dispatch --key` を明示する。
 - 一覧からの回答・訂正・回答済み表示、配送、権限境界の詳細は [判断待ち inbox の contract](decision-inbox.md) を参照する。
 
 ## メイン会話への inject（dispatch の実行経路 / 1A）

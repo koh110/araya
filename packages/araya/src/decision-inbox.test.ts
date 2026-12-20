@@ -1601,6 +1601,77 @@ test('decision inbox: investigate / dispatch の提案への回答を記録す�
   }
 })
 
+test('decision inbox: 同じ key で質問が違う investigate の提案は、回答した record だけに適用する', async () => {
+  const f = await fixture()
+  try {
+    const base = proposalContextFixture()
+    const [question] = base.questions
+    if (question === undefined) throw new Error('proposal fixture needs an active question')
+    const older = dispatchProposal('investigate', {
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    })
+    const newer = dispatchProposal('investigate', {
+      createdAt: '2026-12-11T00:00:00.000Z',
+      context: {
+        ...base,
+        questions: [
+          {
+            ...question,
+            question: 'PR #187 の CI 失敗を調べてよいですか？',
+            ask: 'この判断が欲しい: PR #187 の CI 失敗を調べてよいか。',
+          },
+        ],
+      },
+    })
+    await writeLoopState(f.dataDir, { ...defaultState(), proposals: [older, newer] })
+    const listed = await listInbox(f)
+    const target = listed.items.find((item) => {
+      return item.questions?.[0]?.ask === 'PR #187 の CI 失敗を調べてよいか。'
+    })
+    const targetQuestion = target?.questions?.[0]
+    assert.ok(target !== undefined && targetQuestion !== undefined)
+
+    const result = await answerDecisionInboxQuestion(f.dataDir, {
+      itemId: target.id,
+      questionId: targetQuestion.id,
+      choiceId: 'b',
+      text: '',
+      requestId: 'request-newer',
+      correctsAnswerId: null,
+      nowMs: NOW_MS,
+    })
+
+    assert.equal(result.created, true)
+    const state = await readLoopState(f.dataDir)
+    assert.deepEqual(
+      (state.proposalAnswers ?? []).map((answer) => {
+        return answer.proposalCreatedAts
+      }),
+      [[newer.createdAt]],
+    )
+    assert.deepEqual(
+      state.proposals.map((entry) => {
+        return [entry.createdAt, entry.status, entry.closure?.by]
+      }),
+      [
+        [older.createdAt, 'open', undefined],
+        [newer.createdAt, 'resolved', 'human'],
+      ],
+    )
+    // 回答しなかった質問は未回答のまま、回答できる項目として残る
+    const after = await listInbox(f)
+    assert.deepEqual(
+      after.items.map((item) => {
+        return [item.questions?.[0]?.ask, item.questions?.[0]?.answer]
+      }),
+      [['PR #187 を rebase してよいか。', null]],
+    )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
 test('decision inbox: 回答で閉じた investigate / dispatch の提案は訂正期間中に訂正できる', async () => {
   for (const decision of ['investigate', 'dispatch'] as const) {
     const f = await fixture()
