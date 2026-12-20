@@ -428,7 +428,7 @@ export async function resolveCheckoutWorkGroupTarget(
   return parseWorkGroupTargetFromGitInfo(remote ?? '', branch ?? '', headSha ?? '')
 }
 
-export function sameWorkGroupTarget(left: WorkGroupTarget, right: WorkGroupTarget) {
+function sameWorkGroupTarget(left: WorkGroupTarget, right: WorkGroupTarget) {
   return (
     left.repositoryId === right.repositoryId &&
     left.repository === right.repository &&
