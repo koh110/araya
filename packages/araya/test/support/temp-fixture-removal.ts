@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import path from 'node:path'
 
 // teardown 中の late recreate に対するガード (issue #70 → issue #87)。
 // host.close() は await 済みでも、durable storage の sqlite (-wal / -shm) や
@@ -68,6 +69,57 @@ export async function fixtureRootExists(root: string) {
   }
 }
 
+const MAX_REMAINING_TREE_ENTRIES = 100
+const MAX_REMAINING_TREE_DEPTH = 4
+const MAX_FAILURE_MESSAGE_LENGTH = 300
+const MAX_REPORTED_FAILURES = 20
+
+async function remainingTree(root: string): Promise<string> {
+  const lines: string[] = []
+  let visited = 0
+
+  const visit = async (directory: string, prefix: string, depth: number): Promise<void> => {
+    let entries: import('node:fs').Dirent[]
+
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true })
+    } catch (error) {
+      lines.push(`${prefix}<unreadable: ${errorCode(error) ?? 'unknown'}>`)
+      return
+    }
+
+    for (const entry of entries) {
+      if (visited >= MAX_REMAINING_TREE_ENTRIES) {
+        lines.push(`${prefix}… (tree truncated at ${MAX_REMAINING_TREE_ENTRIES} entries)`)
+        return
+      }
+
+      visited += 1
+      lines.push(`${prefix}${entry.name}${entry.isDirectory() ? '/' : ''}`)
+
+      if (entry.isDirectory() && depth < MAX_REMAINING_TREE_DEPTH) {
+        await visit(path.join(directory, entry.name), `${prefix}  `, depth + 1)
+      }
+    }
+  }
+
+  await visit(root, '', 0)
+  return lines.join('\n') || '<empty or removed during inspection>'
+}
+
+function failureSummary(failures: TempRemovalFailure[]): string {
+  const recent = failures.slice(-MAX_REPORTED_FAILURES)
+  const omitted = failures.length - recent.length
+  const lines = recent.map((failure) => {
+    const message = failure.message.slice(0, MAX_FAILURE_MESSAGE_LENGTH)
+    const suffix = failure.message.length > MAX_FAILURE_MESSAGE_LENGTH ? '…' : ''
+    return `#${failure.attempt} code=${failure.code ?? 'none'} ${message}${suffix}`
+  })
+
+  if (omitted > 0) lines.unshift(`… ${omitted} earlier failure(s) omitted`)
+  return lines.join('\n') || '<no transient removal errors>'
+}
+
 /**
  * agent host fixture (mkdtemp した tmp dir) を root が無くなるまで削除する。
  * 戻り値の attempts / retries / failures で retry 回数を test から観測できる。
@@ -80,7 +132,8 @@ export async function removeTempFixture(
   const timeoutMs = options.timeoutMs ?? FIXTURE_REMOVAL_TIMEOUT_MS
   const retryDelayMs = options.retryDelayMs ?? FIXTURE_REMOVAL_RETRY_DELAY_MS
   const removeImpl = options.removeImpl ?? defaultRemoveImpl
-  const deadline = Date.now() + timeoutMs
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutMs
   const failures: TempRemovalFailure[] = []
   let attempts = 0
   let lastError: unknown
@@ -128,12 +181,27 @@ export async function removeTempFixture(
       return ['<unreadable>']
     })
 
+    const elapsedMs = Date.now() - startedAt
+    const tree = await remainingTree(fixture.root)
+    const diagnostics = [
+      `elapsed=${elapsedMs}ms`,
+      `attempts=${attempts}`,
+      `transient failures (${failures.length}):\n${failureSummary(failures)}`,
+      `remaining tree:\n${tree}`,
+    ].join('\n')
+
     if (lastError !== undefined) {
-      throw lastError
+      const wrapped = new Error(
+        `agent fixture の teardown が ${timeoutMs}ms 以内に ${fixture.root} を削除できませんでした\n${diagnostics}`,
+        { cause: lastError },
+      )
+      const code = errorCode(lastError)
+      if (code !== undefined) Object.assign(wrapped, { code })
+      throw wrapped
     }
 
     throw new Error(
-      `agent fixture の teardown が ${timeoutMs}ms 以内に ${fixture.root} を削除できませんでした (残 entry: ${remaining.join(', ')})`,
+      `agent fixture の teardown が ${timeoutMs}ms 以内に ${fixture.root} を削除できませんでした (残 entry: ${remaining.join(', ')})\n${diagnostics}`,
     )
   }
 
