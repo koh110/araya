@@ -226,13 +226,13 @@ export const mainConversationWatchRpc = defineSubscription({
 })
 
 export const mainConversationStopRpc = defineRpc({
-  name: "session-monitor.main-conversation-stop",
+  name: 'session-monitor.main-conversation-stop',
   input: z.object({
     conversationId: z.number().int().positive(),
     instanceId: z.string().min(1),
   }),
   output: z.object({ stopped: z.literal(true) }),
-});
+})
 
 export const tailSessionRpc = defineRpc({
   name: 'session-monitor.tail-session',
