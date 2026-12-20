@@ -39,7 +39,12 @@ test('request_human_decision registers a request and waits until Confirmation Ce
     command: process.execPath,
     args: [serverPath],
     cwd: process.cwd(),
-    env: { ...process.env, PASEO_HOME: root, ARAYA_DATA_DIR: root },
+    env: {
+      ...process.env,
+      PASEO_HOME: root,
+      ARAYA_DATA_DIR: root,
+      PASEO_AGENT_ID: 'test-agent',
+    },
   })
   const client = new Client({ name: 'confirmation-center-test', version: '1.0.0' })
   await client.connect(transport)
@@ -58,18 +63,24 @@ test('request_human_decision registers a request and waits until Confirmation Ce
   })
   let requests = await listAgentDecisionRequests()
   for (let attempt = 0; requests.length === 0 && attempt < 50; attempt += 1) {
-    await new Promise((resolveDelay) => {return setTimeout(resolveDelay, 100)})
+    await new Promise((resolveDelay) => {
+      return setTimeout(resolveDelay, 100)
+    })
     requests = await listAgentDecisionRequests()
   }
   assert.equal(requests.length, 1)
   assert.equal(requests[0]?.agentId, 'test-agent')
   assert.equal(requests[0]?.agentName, 'hermes-agent-verify')
-  const storedRequest = z.object({ status: z.string() }).parse(JSON.parse(
-    await readFile(
-      join(root, 'decision-inbox', 'agent-decisions', `${requests[0]!.id}.json`),
-      'utf8',
-    ),
-  ))
+  const storedRequest = z
+    .object({ status: z.string() })
+    .parse(
+      JSON.parse(
+        await readFile(
+          join(root, 'decision-inbox', 'agent-decisions', `${requests[0]!.id}.json`),
+          'utf8',
+        ),
+      ),
+    )
   assert.equal(storedRequest.status, 'pending')
   await assert.rejects(
     readFile(
@@ -87,35 +98,70 @@ test('request_human_decision registers a request and waits until Confirmation Ce
   const response = await responsePromise
   assert.equal(response.isError, undefined)
   assert.match(JSON.stringify(response.content), /保全してください/u)
+})
 
-  await writeFile(
-    join(agentsDirectory, 'second-agent.json'),
-    JSON.stringify({
-      id: 'second-agent',
-      cwd: process.cwd(),
-      lastStatus: 'running',
-      title: '別のagent',
+test('request_human_decision leaves the agent unbound when multiple workspace agents match', async (t) => {
+  const root = await mkdtemp(
+    join(process.env.TMPDIR ?? process.cwd(), 'confirmation-center-ambiguous-'),
+  )
+  const previousHome = process.env.PASEO_HOME
+  const previousDataDir = process.env.ARAYA_DATA_DIR
+  process.env.PASEO_HOME = root
+  process.env.ARAYA_DATA_DIR = root
+  const agentsDirectory = join(root, 'agents', 'workspace')
+  await mkdir(agentsDirectory, { recursive: true })
+  for (const id of ['first-agent', 'second-agent']) {
+    await writeFile(
+      join(agentsDirectory, `${id}.json`),
+      JSON.stringify({ id, cwd: process.cwd(), lastStatus: 'running', title: id }),
+    )
+  }
+  t.onTestFinished(async () => {
+    if (previousHome === undefined) delete process.env.PASEO_HOME
+    else process.env.PASEO_HOME = previousHome
+    if (previousDataDir === undefined) delete process.env.ARAYA_DATA_DIR
+    else process.env.ARAYA_DATA_DIR = previousDataDir
+    await rm(root, { recursive: true, force: true })
+  })
+  const serverPath = join(import.meta.dirname, '../server/decision-mcp.ts')
+  const transportEnv: Record<string, string> = Object.fromEntries(
+    Object.entries(process.env).filter((entry): entry is [string, string] => {
+      return entry[1] !== undefined && entry[0] !== 'PASEO_AGENT_ID'
     }),
   )
-  const ambiguousResponsePromise = client.callTool({
-    name: 'request_human_decision',
-    arguments: {
-      title: '同一workspace内の複数agent',
-      question: 'このtool callは呼び出し元へ回答を返せますか？',
-    },
+  Object.assign(transportEnv, {
+    PASEO_HOME: root,
+    ARAYA_DATA_DIR: root,
   })
-  requests = await listAgentDecisionRequests()
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    cwd: process.cwd(),
+    env: transportEnv,
+  })
+  const client = new Client({ name: 'confirmation-center-ambiguous-test', version: '1.0.0' })
+  await client.connect(transport)
+  t.onTestFinished(async () => {
+    await client.close()
+  })
+  const responsePromise = client.callTool({
+    name: 'request_human_decision',
+    arguments: { title: '複数agent', question: 'どのagentへ返すべきですか？' },
+  })
+  let requests = await listAgentDecisionRequests()
   for (let attempt = 0; requests.length === 0 && attempt < 50; attempt += 1) {
-    await new Promise((resolveDelay) => {return setTimeout(resolveDelay, 100)})
+    await new Promise((resolveDelay) => {
+      return setTimeout(resolveDelay, 100)
+    })
     requests = await listAgentDecisionRequests()
   }
   assert.equal(requests.length, 1)
   assert.equal(requests[0]?.agentId, undefined)
   assert.equal(requests[0]?.agentName, 'Hermes agent')
-  await answerAgentDecisionRequest(requests[0]!.id, 'はい')
-  const ambiguousResponse = await ambiguousResponsePromise
-  assert.equal(ambiguousResponse.isError, undefined)
-  assert.match(JSON.stringify(ambiguousResponse.content), /はい/u)
+  await answerAgentDecisionRequest(requests[0]!.id, '待機')
+  const response = await responsePromise
+  assert.equal(response.isError, undefined)
+  assert.match(JSON.stringify(response.content), /待機/u)
 })
 
 test('request_human_decision registers requests with untraceable references and returns full-URL conversion guidance', async (t) => {
@@ -158,7 +204,9 @@ test('request_human_decision registers requests with untraceable references and 
   })
   let requests = await listAgentDecisionRequests()
   for (let attempt = 0; requests.length === 0 && attempt < 50; attempt += 1) {
-    await new Promise((resolveDelay) => {return setTimeout(resolveDelay, 100)})
+    await new Promise((resolveDelay) => {
+      return setTimeout(resolveDelay, 100)
+    })
     requests = await listAgentDecisionRequests()
   }
   assert.equal(requests.length, 1)
@@ -196,21 +244,29 @@ test('upsert_inbox_result keeps one latest result per namespaced source and reje
   })
 
   const tools = await client.listTools()
-  assert.ok(tools.tools.some((tool) => {return tool.name === 'upsert_inbox_result'}))
-  const publish = (executionId: string, startedAt: string, body: string) =>
-    {return client.callTool({
+  assert.ok(
+    tools.tools.some((tool) => {
+      return tool.name === 'upsert_inbox_result'
+    }),
+  )
+  const publish = (executionId: string, startedAt: string, body: string) => {
+    return client.callTool({
       name: 'upsert_inbox_result',
       arguments: {
         source: { system: 'hermes', type: 'cron', id: 'weekly-audit' },
         execution: { id: executionId, startedAt },
         result: { status: 'completed', title: '週次監査結果', body },
       },
-    })}
+    })
+  }
 
   const outcomeStatus = (response: Awaited<ReturnType<typeof client.callTool>>) => {
-    const content = z.array(z.object({ type: z.string(), text: z.string().optional() }))
+    const content = z
+      .array(z.object({ type: z.string(), text: z.string().optional() }))
       .parse(response.content)
-      .find((item) => {return item.type === 'text'})
+      .find((item) => {
+        return item.type === 'text'
+      })
     if (!content || content.type !== 'text' || typeof content.text !== 'string') {
       throw new Error('MCP tool response did not contain text')
     }
@@ -229,12 +285,16 @@ test('upsert_inbox_result keeps one latest result per namespaced source and reje
   assert.equal(outcomeStatus(stale), 'stale')
 
   const resultDirectory = join(root, 'plugin-data', 'confirmation-center', 'results')
-  const storedRecords = z.array(z.object({
-    source: z.object({ system: z.string(), type: z.string(), id: z.string() }),
-    execution: z.object({ id: z.string(), startedAt: z.string() }),
-    result: z.object({ status: z.string(), title: z.string(), body: z.string() }),
-    revision: z.number(),
-  })).parse(JSON.parse(await readFile(join(resultDirectory, 'results.json'), 'utf8')))
+  const storedRecords = z
+    .array(
+      z.object({
+        source: z.object({ system: z.string(), type: z.string(), id: z.string() }),
+        execution: z.object({ id: z.string(), startedAt: z.string() }),
+        result: z.object({ status: z.string(), title: z.string(), body: z.string() }),
+        revision: z.number(),
+      }),
+    )
+    .parse(JSON.parse(await readFile(join(resultDirectory, 'results.json'), 'utf8')))
   assert.equal(storedRecords.length, 1)
   const stored = storedRecords[0]!
   assert.deepEqual(stored.source, { system: 'hermes', type: 'cron', id: 'weekly-audit' })
@@ -259,28 +319,36 @@ test('upsert_inbox_result keeps one latest result per namespaced source and reje
   t.onTestFinished(async () => {
     await secondClient.close()
   })
-  const publishSession = (target: Client, system: string, executionId: string) =>
-    {return target.callTool({
+  const publishSession = (target: Client, system: string, executionId: string) => {
+    return target.callTool({
       name: 'upsert_inbox_result',
       arguments: {
         source: { system, type: 'session', id: 'shared-session-id' },
         execution: { id: executionId, startedAt: '2026-12-03T01:00:00.000Z' },
         result: { status: 'completed', title: 'セッション結果', body: system },
       },
-    })}
+    })
+  }
 
   const concurrentResults = await Promise.all([
     publishSession(client, 'hermes', 'hermes-session'),
     publishSession(secondClient, 'araya', 'araya-session'),
   ])
   assert.deepEqual(concurrentResults.map(outcomeStatus), ['created', 'created'])
-  const allRecords = z.array(z.object({
-    source: z.object({ system: z.string(), type: z.string(), id: z.string() }),
-  })).parse(JSON.parse(await readFile(join(resultDirectory, 'results.json'), 'utf8')))
+  const allRecords = z
+    .array(
+      z.object({
+        source: z.object({ system: z.string(), type: z.string(), id: z.string() }),
+      }),
+    )
+    .parse(JSON.parse(await readFile(join(resultDirectory, 'results.json'), 'utf8')))
   assert.equal(allRecords.length, 3)
-  assert.deepEqual(allRecords.map((record) => {return record.source.system}).sort(), [
-    'araya',
-    'hermes',
-    'hermes',
-  ])
+  assert.deepEqual(
+    allRecords
+      .map((record) => {
+        return record.source.system
+      })
+      .sort(),
+    ['araya', 'hermes', 'hermes'],
+  )
 })

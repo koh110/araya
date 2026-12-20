@@ -33,7 +33,7 @@ export type LoopHostDependencies = {
   // 実装側（discord/transport.ts）は ready でない時に loop_notice_unavailable /
   // loop_inject_unavailable を投げる
   inject: (
-    input: LoopInjectInput & { purpose: 'notice' | 'dispatch' },
+    input: LoopInjectInput & { purpose: 'notice' | 'dispatch' | 'human_answer' },
     reply: (text: string, eventId: string, sourceItemIds?: readonly string[]) => Promise<void>,
   ) => Promise<{
     answer: string
@@ -206,6 +206,32 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               patrolGoalKey: input.patrolGoalKey ?? null,
               answerChars: result.answer.length,
             })
+          },
+          // 判断待ちへの人間の回答を main 会話へ届ける（Issue #239）。dispatch と同じく人間の message と
+          // 同じ queue で直列化し、answer ID 由来の requestId で独立した turn にする
+          dispatchAnswer: async (input) => {
+            const result = await deps.inject(
+              {
+                content: input.content,
+                notice: input.notice,
+                requestId: input.requestId,
+                proposalKey: input.proposalKey,
+                injectKey: '',
+                purpose: 'human_answer',
+              },
+              async (text, eventId, sourceItemIds) => {
+                await deps.pushToViewer(text, eventId, sourceItemIds)
+              },
+            )
+
+            logRedacted({
+              type: 'loop_answer_injected',
+              answerId: input.answerId,
+              proposalKey: input.proposalKey,
+              answerChars: result.answer.length,
+            })
+
+            return { responseItemId: result.answerSourceItemId ?? null }
           },
           redactor: deps.redactor,
           log: logRedacted,

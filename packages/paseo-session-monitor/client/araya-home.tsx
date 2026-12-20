@@ -23,6 +23,7 @@ import {
   decisionInboxArchiveItemRpc,
   decisionInboxArchiveListRpc,
   decisionInboxRpc,
+  decisionInboxAnswerRpc,
   mainConversationHistoryRpc,
   mainConversationStopRpc,
   mainConversationSubmitRpc,
@@ -148,7 +149,15 @@ function StateBadge({ theme, state }: { theme: PluginScreenProps["theme"]; state
         alignSelf: "flex-start",
       }}
     >
-      <Text style={{ color: theme.colors.surface0, fontSize: 11, fontWeight: "700" }}>{STATE_LABEL[state]}</Text>
+      <Text
+        style={{
+          color: theme.colors.surface0,
+          fontSize: 11,
+          fontWeight: "700",
+        }}
+      >
+        {STATE_LABEL[state]}
+      </Text>
     </View>
   );
 }
@@ -443,7 +452,15 @@ function MetadataRow({
 }) {
   return (
     <View style={{ gap: 3 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>{label}</Text>
+      <Text
+        style={{
+          color: theme.colors.foregroundMuted,
+          fontSize: 11,
+          fontWeight: "700",
+        }}
+      >
+        {label}
+      </Text>
       <Text selectable style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 18 }}>
         {value === null || value === "" ? "—" : value}
       </Text>
@@ -462,7 +479,15 @@ function MetadataList({
 }) {
   return (
     <View style={{ gap: 3 }}>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>{label}</Text>
+      <Text
+        style={{
+          color: theme.colors.foregroundMuted,
+          fontSize: 11,
+          fontWeight: "700",
+        }}
+      >
+        {label}
+      </Text>
       {values.length === 0 ? (
         <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>—</Text>
       ) : (
@@ -471,7 +496,11 @@ function MetadataList({
             <Text
               key={`${index}-${value}`}
               selectable
-              style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 18 }}
+              style={{
+                color: theme.colors.foreground,
+                fontSize: 12,
+                lineHeight: 18,
+              }}
             >
               {value}
             </Text>
@@ -553,7 +582,15 @@ function GoalEditor({
         render={({ field, fieldState }) => {
           return (
             <View style={{ gap: 5 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>objective</Text>
+              <Text
+                style={{
+                  color: theme.colors.foreground,
+                  fontSize: 12,
+                  fontWeight: "700",
+                }}
+              >
+                objective
+              </Text>
               <PaseoTextInput
                 accessibilityLabel="objective"
                 editable={!busy}
@@ -562,7 +599,11 @@ function GoalEditor({
                 defaultValue={field.value}
                 onBlur={field.onBlur}
                 onChangeText={field.onChange}
-                style={{ ...inputStyle, minHeight: 132, textAlignVertical: "top" }}
+                style={{
+                  ...inputStyle,
+                  minHeight: 132,
+                  textAlignVertical: "top",
+                }}
               />
               {fieldState.error ? (
                 <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{fieldState.error.message}</Text>
@@ -577,7 +618,13 @@ function GoalEditor({
         render={({ field, fieldState }) => {
           return (
             <View style={{ gap: 5 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+              <Text
+                style={{
+                  color: theme.colors.foreground,
+                  fontSize: 12,
+                  fontWeight: "700",
+                }}
+              >
                 scope（文字列のJSON配列）
               </Text>
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
@@ -591,7 +638,11 @@ function GoalEditor({
                 defaultValue={field.value}
                 onBlur={field.onBlur}
                 onChangeText={field.onChange}
-                style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
+                style={{
+                  ...inputStyle,
+                  minHeight: 112,
+                  textAlignVertical: "top",
+                }}
               />
               {fieldState.error ? (
                 <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{fieldState.error.message}</Text>
@@ -606,7 +657,13 @@ function GoalEditor({
         render={({ field, fieldState }) => {
           return (
             <View style={{ gap: 5 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+              <Text
+                style={{
+                  color: theme.colors.foreground,
+                  fontSize: 12,
+                  fontWeight: "700",
+                }}
+              >
                 constraints（文字列のJSON配列）
               </Text>
               <PaseoTextInput
@@ -617,7 +674,11 @@ function GoalEditor({
                 defaultValue={field.value}
                 onBlur={field.onBlur}
                 onChangeText={field.onChange}
-                style={{ ...inputStyle, minHeight: 112, textAlignVertical: "top" }}
+                style={{
+                  ...inputStyle,
+                  minHeight: 112,
+                  textAlignVertical: "top",
+                }}
               />
               {fieldState.error ? (
                 <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{fieldState.error.message}</Text>
@@ -632,7 +693,13 @@ function GoalEditor({
         render={({ field, fieldState }) => {
           return (
             <View style={{ gap: 5 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "700" }}>
+              <Text
+                style={{
+                  color: theme.colors.foreground,
+                  fontSize: 12,
+                  fontWeight: "700",
+                }}
+              >
                 レビュー期限（YYYY-MM-DD / ISO datetime、空欄で無期限）
               </Text>
               <PaseoTextInput
@@ -711,12 +778,24 @@ function GoalDeletionConfirmation({
       <MetadataRow theme={theme} label="status" value={preview.goal.status} />
       <MetadataRow theme={theme} label="objective" value={preview.goal.objective} />
       {isRetired ? (
-        <Text style={{ color: theme.colors.statusWarning, fontSize: 12, lineHeight: 18 }}>
+        <Text
+          style={{
+            color: theme.colors.statusWarning,
+            fontSize: 12,
+            lineHeight: 18,
+          }}
+        >
           削除するとGoal本体とGoal単位のfingerprintが消えます。過去のruns・proposals・inject
           requestsに保存されたgoalKeysと観測履歴は残ります。この操作は取り消せません。
         </Text>
       ) : (
-        <Text style={{ color: theme.colors.statusWarning, fontSize: 12, lineHeight: 18 }}>
+        <Text
+          style={{
+            color: theme.colors.statusWarning,
+            fontSize: 12,
+            lineHeight: 18,
+          }}
+        >
           ここでは削除されず、Goalを退役状態にします。完全削除する場合は、退役後に一覧から改めて削除を確認してください。
         </Text>
       )}
@@ -891,8 +970,12 @@ function LoopView({
   const saveLoopStateJsonMutation = useMutation({
     mutationFn: saveLoopStateJson,
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] });
-      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] });
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "loop"],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "loop-state-json"],
+      });
       toast.show("Loop state.json を保存しました。", { variant: "success" });
       setSelectedDetail(null);
     },
@@ -900,7 +983,9 @@ function LoopView({
   const updateGoalMutation = useMutation({
     mutationFn: updateLoopGoal,
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] });
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "loop"],
+      });
       toast.show("Loop goal を更新しました。", { variant: "success" });
       setSelectedDetail(null);
       setEditingGoal(false);
@@ -909,8 +994,12 @@ function LoopView({
   const invalidateGoalDeletionQueries = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
-      queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] }),
-      queryClient.invalidateQueries({ queryKey: ["session-monitor", "decision-inbox"] }),
+      queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "loop-state-json"],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "decision-inbox"],
+      }),
     ]);
   };
   const goalDeletionPrepareMutation = useMutation({
@@ -918,14 +1007,20 @@ function LoopView({
     onSuccess: async (preview) => {
       setGoalDeletionPreview(preview);
       setGoalDeletionError(null);
-      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] });
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "loop-state-json"],
+      });
     },
     onError: async (error) => {
       setGoalDeletionPreview(null);
       setGoalDeletionError(error instanceof Error ? error.message : "Goalの削除確認を開けませんでした。");
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
-        queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop-state-json"] }),
+        queryClient.invalidateQueries({
+          queryKey: ["session-monitor", "loop"],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["session-monitor", "loop-state-json"],
+        }),
       ]);
     },
   });
@@ -952,7 +1047,9 @@ function LoopView({
       await invalidateGoalDeletionQueries();
       setGoalDeletionPreview(null);
       setGoalDeletionError(null);
-      toast.show("Goalを削除しました。履歴の参照は保持されています。", { variant: "success" });
+      toast.show("Goalを削除しました。履歴の参照は保持されています。", {
+        variant: "success",
+      });
     },
     onError: handleGoalDeletionMutationError,
   });
@@ -965,7 +1062,15 @@ function LoopView({
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 12 }}>
       <View style={{ gap: 4 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>Loop</Text>
+        <Text
+          style={{
+            color: theme.colors.foreground,
+            fontSize: 16,
+            fontWeight: "700",
+          }}
+        >
+          Loop
+        </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           Araya の自動運用状態。Goal・proposal・inject request の詳細とメタデータを確認できます。
         </Text>
@@ -1040,7 +1145,13 @@ function LoopView({
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }}>
+              <Text
+                style={{
+                  color: theme.colors.foreground,
+                  fontWeight: "700",
+                  flex: 1,
+                }}
+              >
                 Goals ({overview.goals.length})
               </Text>
               <Pressable
@@ -1075,7 +1186,13 @@ function LoopView({
                     paddingTop: 6,
                   }}
                 >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Goal ${goal.key} の詳細を表示`}
@@ -1128,7 +1245,9 @@ function LoopView({
                             goalDeletionPrepareMutation.reset();
                             goalDeletionRetireMutation.reset();
                             goalDeletionPurgeMutation.reset();
-                            goalDeletionPrepareMutation.mutate({ key: goal.key });
+                            goalDeletionPrepareMutation.mutate({
+                              key: goal.key,
+                            });
                           }}
                           style={{
                             borderColor: goal.status === "retired" ? theme.colors.statusDanger : theme.colors.border,
@@ -1197,12 +1316,23 @@ function LoopView({
                       setSelectedDetail({ kind: "proposal", item: proposal });
                     }}
                   >
-                    <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }} numberOfLines={2}>
+                    <Text
+                      style={{
+                        color: theme.colors.statusWarning,
+                        fontSize: 12,
+                      }}
+                      numberOfLines={2}
+                    >
                       {proposal.decision || proposal.key}
                     </Text>
                   </Pressable>
                   {proposal.reason ? <ExpandableText theme={theme} text={proposal.reason} lines={4} /> : null}
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 11,
+                    }}
+                  >
                     {proposal.goalKeys.length} goal · 期限 {proposal.expiresAt ?? "不明"}
                   </Text>
                 </View>
@@ -1250,16 +1380,34 @@ function LoopView({
                       [{request.status}]{" "}
                       {request.patrolGoalKey ? `goal 巡査 (${request.patrolGoalKey})` : request.decision || request.key}
                     </Text>
-                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{request.key}</Text>
+                    <Text
+                      style={{
+                        color: theme.colors.foregroundMuted,
+                        fontSize: 11,
+                      }}
+                    >
+                      {request.key}
+                    </Text>
                   </Pressable>
                   {request.proposalReason ? (
                     <ExpandableText theme={theme} text={request.proposalReason} lines={3} />
                   ) : null}
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 11,
+                    }}
+                  >
                     {injectDeliveryLabel(request)}
                   </Text>
                   {request.status === "failed" && request.lastError ? (
-                    <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }} numberOfLines={2}>
+                    <Text
+                      style={{
+                        color: theme.colors.statusWarning,
+                        fontSize: 11,
+                      }}
+                      numberOfLines={2}
+                    >
                       最終エラー: {request.lastError}
                     </Text>
                   ) : null}
@@ -1370,7 +1518,10 @@ function LoopView({
                   return setSelectedDetail(null);
                 }}
                 onSave={(json, expectedRevision) => {
-                  return saveLoopStateJsonMutation.mutate({ json, expectedRevision });
+                  return saveLoopStateJsonMutation.mutate({
+                    json,
+                    expectedRevision,
+                  });
                 }}
               />
             )
@@ -1423,10 +1574,22 @@ function LoopView({
                       borderRadius: 7,
                     }}
                   >
-                    <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>編集</Text>
+                    <Text
+                      style={{
+                        color: theme.colors.accentForeground,
+                        fontWeight: "700",
+                      }}
+                    >
+                      編集
+                    </Text>
                   </Pressable>
                 ) : (
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 12,
+                    }}
+                  >
                     明示的な Loop state / Bridge path が設定されているため、この画面からのGoal編集は無効です。
                   </Text>
                 )}
@@ -1601,7 +1764,13 @@ function SessionsView({
       ) : (
         <View style={{ flex: 1, gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }}>
+            <Text
+              style={{
+                color: theme.colors.foreground,
+                fontWeight: "700",
+                flex: 1,
+              }}
+            >
               直近アクション #{selectedConversationId}
             </Text>
             <Pressable
@@ -1728,7 +1897,11 @@ function DecisionInboxView({
 }) {
   const [itemToArchive, setItemToArchive] = useState<DecisionInboxSnapshot["items"][number] | null>(null);
   const [showArchive, setShowArchive] = useState(false);
+  const [answerText, setAnswerText] = useState<Record<string, string>>({});
+  const [answerChoice, setAnswerChoice] = useState<Record<string, string | null>>({});
+  const [answerRequestIds, setAnswerRequestIds] = useState<Record<string, string>>({});
   const archiveDecisionInboxItem = useRpc(decisionInboxArchiveItemRpc);
+  const answerDecisionInbox = useRpc(decisionInboxAnswerRpc);
   const fetchDecisionInboxArchive = useRpc(decisionInboxArchiveListRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -1753,7 +1926,12 @@ function DecisionInboxView({
   const archiveMutation = useMutation({
     mutationFn: archiveDecisionInboxItem,
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["session-monitor", "decision-inbox"] });
+      setAnswerRequestIds({});
+      setAnswerText({});
+      setAnswerChoice({});
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "decision-inbox"],
+      });
       await queryClient.invalidateQueries({
         queryKey: ["session-monitor", "decision-inbox-archive"],
       });
@@ -1763,11 +1941,28 @@ function DecisionInboxView({
       });
     },
   });
+  const answerMutation = useMutation({
+    mutationFn: answerDecisionInbox,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "decision-inbox"],
+      });
+      toast.show("回答を記録し、main会話への配送を開始しました。", {
+        variant: "success",
+      });
+    },
+  });
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 24 }}>
       <View style={{ gap: 4 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 16, fontWeight: "700" }}>
+        <Text
+          style={{
+            color: theme.colors.foreground,
+            fontSize: 16,
+            fontWeight: "700",
+          }}
+        >
           {snapshot === null
             ? "判断待ちの件数は未確認"
             : snapshot.complete
@@ -1860,7 +2055,15 @@ function DecisionInboxView({
                     opacity: archiveMutation.isPending ? 0.6 : 1,
                   }}
                 >
-                  <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "700" }}>保管</Text>
+                  <Text
+                    style={{
+                      color: theme.colors.statusWarning,
+                      fontSize: 12,
+                      fontWeight: "700",
+                    }}
+                  >
+                    保管
+                  </Text>
                 </Pressable>
               ) : null}
             </View>
@@ -1885,6 +2088,110 @@ function DecisionInboxView({
               {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
             </Text>
             <DecisionInboxItemDetails theme={theme} item={item} />
+            {item.questions?.map((question) => {
+              const key = `${item.id}:${question.id}`;
+              const selected = answerChoice[key] ?? null;
+              const currentAnswer = question.answer;
+              return (
+                <View
+                  key={question.id}
+                  style={{
+                    borderTopWidth: 1,
+                    borderColor: theme.colors.border,
+                    paddingTop: 8,
+                    gap: 6,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: theme.colors.foreground,
+                      fontWeight: "700",
+                    }}
+                  >
+                    {question.number}. {question.ask}
+                  </Text>
+                  {question.choices.map((choice) => {
+                    return (
+                      <Pressable
+                        key={choice.id}
+                        onPress={() => {
+                          setAnswerChoice((state) => {
+                            return { ...state, [key]: choice.id };
+                          });
+                          setAnswerRequestIds((state) => {
+                            const next = { ...state };
+                            delete next[key];
+                            return next;
+                          });
+                        }}
+                        style={{
+                          padding: 7,
+                          borderWidth: 1,
+                          borderColor: selected === choice.id ? theme.colors.foreground : theme.colors.border,
+                          borderRadius: 6,
+                        }}
+                      >
+                        <Text style={{ color: theme.colors.foreground }}>{choice.meaning}</Text>
+                      </Pressable>
+                    );
+                  })}
+                  <PaseoTextInput
+                    value={answerText[key] ?? currentAnswer?.text ?? ""}
+                    onChangeText={(text) => {
+                      setAnswerText((state) => {
+                        return { ...state, [key]: text };
+                      });
+                      setAnswerRequestIds((state) => {
+                        const next = { ...state };
+                        delete next[key];
+                        return next;
+                      });
+                    }}
+                    placeholder="自由記述（任意）"
+                  />
+                  {currentAnswer ? (
+                    <Text
+                      style={{
+                        color: theme.colors.foregroundMuted,
+                        fontSize: 11,
+                      }}
+                    >
+                      回答 {currentAnswer.id} · {currentAnswer.delivery.status} · {currentAnswer.answeredAt}
+                    </Text>
+                  ) : null}
+                  <Pressable
+                    disabled={answerMutation.isPending || (selected === null && !(answerText[key] ?? "").trim())}
+                    onPress={() => {
+                      let requestId = answerRequestIds[key];
+                      if (requestId === undefined) {
+                        requestId = `paseo-answer:${item.id}:${question.id}:${Date.now()}`;
+                        setAnswerRequestIds((state) => {
+                          return { ...state, [key]: requestId };
+                        });
+                      }
+                      answerMutation.mutate({
+                        itemId: item.id,
+                        questionId: question.id,
+                        choiceId: selected,
+                        text: answerText[key] ?? "",
+                        correctsAnswerId: currentAnswer?.id ?? null,
+                        requestId,
+                      });
+                    }}
+                    style={{
+                      alignSelf: "flex-start",
+                      padding: 8,
+                      borderRadius: 6,
+                      backgroundColor: theme.colors.accent,
+                    }}
+                  >
+                    <Text style={{ color: theme.colors.accentForeground }}>
+                      {currentAnswer ? "回答を訂正してmainへ送信" : "mainへ回答"}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            })}
             {decisionInboxItemCanArchive(item, now) ? (
               <View style={{ gap: 4 }}>
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
@@ -1971,11 +2278,23 @@ function DecisionInboxView({
                 {/* 判断本文はhostのMarkdown rendererで描画し、GitHub参照などのURLをリンクとして開けるようにする */}
                 <Markdown>{entry.item.question}</Markdown>
                 {entry.item.owner === null ? null : (
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>担当: {entry.item.owner}</Text>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 12,
+                    }}
+                  >
+                    担当: {entry.item.owner}
+                  </Text>
                 )}
                 {entry.item.context === "" ? null : <Markdown>{entry.item.context}</Markdown>}
                 {entry.item.choices.length === 0 ? null : (
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 12,
+                    }}
+                  >
                     選択肢:{" "}
                     {entry.item.choices
                       .map((choice) => {
@@ -2028,7 +2347,13 @@ function DecisionInboxView({
           {itemToArchive === null ? null : (
             <View style={{ gap: 12 }}>
               <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{itemToArchive.title}</Text>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
+              <Text
+                style={{
+                  color: theme.colors.foregroundMuted,
+                  fontSize: 12,
+                  lineHeight: 18,
+                }}
+              >
                 通常の判断待ち一覧からアーカイブへ移動します。元の判断記録は保持されます。実行時に判断元の最新状態を再確認し、回答可能な質問が復旧している場合や確認できない場合は処理しません。
               </Text>
               {archiveMutation.isError ? (
@@ -2450,7 +2775,12 @@ function MainConversationView({
               ) : (
                 <View style={{ gap: 4 }}>
                   {entry.hasFullTextError ? (
-                    <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+                    <Text
+                      style={{
+                        color: theme.colors.statusWarning,
+                        fontSize: 11,
+                      }}
+                    >
                       全文を取得できませんでした。要約を表示します。
                     </Text>
                   ) : null}
@@ -2690,9 +3020,24 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.surface0, padding: 12, gap: 12 }}>
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: theme.colors.surface0,
+        padding: 12,
+        gap: 12,
+      }}
+    >
       <View style={{ gap: 3 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 18, fontWeight: "700" }}>Araya</Text>
+        <Text
+          style={{
+            color: theme.colors.foreground,
+            fontSize: 18,
+            fontWeight: "700",
+          }}
+        >
+          Araya
+        </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Main・セッション・Loop・判断待ち</Text>
       </View>
       <ViewTabs

@@ -146,6 +146,21 @@ export const INJECT_COOLDOWN_MINUTES_MIN = 0
 export const INJECT_COOLDOWN_MINUTES_MAX = 1440
 export const DEFAULT_INJECT_COOLDOWN_MINUTES = 60
 export const MAX_INJECT_ERROR_CHARS = 300
+// 判断待ち（request_human の質問）への人間の回答の保持上限。open な proposal の有効な回答と配送待ちは
+// 上限を理由に消さない（消すと質問が未回答に戻る、または回答が Main 会話へ届かなくなる）
+export const MAX_PROPOSAL_ANSWERS_KEPT = 100
+export const MAX_PROPOSAL_ANSWER_TEXT_CHARS = 2_000
+// 1 件の回答を Main 会話へ届ける試行回数。requestId を固定するので、再試行で turn は重複しない
+export const MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS = 5
+export const PROPOSAL_ANSWER_REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
+const PROPOSAL_ANSWER_ID_PATTERN = /^answer-[0-9a-f-]{36}$/u
+const PROPOSAL_QUESTION_ID_PATTERN = /^q-[0-9a-f]{16}$/u
+const LOOP_PROPOSAL_ANSWER_DELIVERY_STATUSES = [
+  'pending',
+  'delivered',
+  'failed',
+  'superseded',
+] as const
 
 // 判断 run がメイン会話の transcript を読む tool（read_conversation）の settings gate
 const DEFAULT_CONVERSATION_READ = false
@@ -344,6 +359,254 @@ type LoopProposalClosure = {
   at: string
   by: LoopProposalCloser
   reason: string
+}
+
+type LoopProposalAnswerTarget = {
+  label: string
+  url: string
+  currentState: string
+  checkedAt: string | null
+}
+
+type LoopProposalAnswerDelivery = {
+  status: (typeof LOOP_PROPOSAL_ANSWER_DELIVERY_STATUSES)[number]
+  attempts: number
+  lastAttemptAt: string | null
+  // 失敗後の再試行時刻。null は即時に配送してよい
+  nextAttemptAt: string | null
+  deliveredAt: string | null
+  lastError: string | null
+  // Main 会話の応答（transcript item）。Paseo の表示と回答を紐づける
+  responseItemId: string | null
+}
+
+// 判断待ちの質問に人間が答えた記録（Issue #239）。質問の同定は表示番号ではなく内容の fingerprint で行い、
+// Main 会話へは source のこの記録から組み立てた自己完結の文面を、回答 ID 由来の requestId で独立した turn として届ける
+export type LoopProposalAnswer = {
+  // `answer-<uuid>`。Main 会話への配送 requestId（`loop-answer:<id>`）の元になる
+  id: string
+  // 回答を送った client の冪等 key。同じ requestId の再送には同じ回答を返す
+  requestId: string
+  proposalKey: string
+  // 回答を適用した proposal record の作成時刻。先頭は人間が回答した一覧の代表、残りは同じ確認として畳まれていた record
+  proposalCreatedAts: string[]
+  itemId: string
+  questionId: string
+  questionNumber: number
+  // 回答時点の質問の写し。proposal が更新・整理されても、Main 会話への文面をこの記録だけで組み立てられる
+  question: string
+  ask: string
+  targets: LoopProposalAnswerTarget[]
+  choices: LoopProposalChoice[]
+  // null は選択肢以外の自由記述で答えたことを表す（text が必須）
+  choiceId: LoopProposalChoice['id'] | null
+  text: string
+  // 訂正した前の回答 ID。最初の回答は null
+  supersedes: string | null
+  // 回答時点で同じ項目に残っていた未回答の質問。Main 会話が推測で補わないよう文面に列挙する
+  unansweredQuestions: Array<{ questionId: string; questionNumber: number; ask: string }>
+  answeredAt: string
+  delivery: LoopProposalAnswerDelivery
+}
+
+function normalizedQuestionText(value: string) {
+  return value.normalize('NFC').replace(/\s+/gu, ' ').trim()
+}
+
+// 質問の同定に使う fingerprint。表示番号や配列位置は質問が差し替わると別の質問を指すため使わない。
+// 再確認のたびに変わる現在状態・確認時刻・推奨は含めず、問い・判断依頼・選択肢・対象 URL だけを使う
+export function proposalQuestionIdOf(
+  question: Pick<LoopProposalQuestion, 'question' | 'ask' | 'choices' | 'items'>,
+) {
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify([
+        normalizedQuestionText(question.question),
+        normalizedQuestionText(question.ask),
+        question.choices.map((choice) => {
+          return [choice.id, normalizedQuestionText(choice.meaning)]
+        }),
+        question.items
+          .map((item) => {
+            return normalizedQuestionText(item.url)
+          })
+          .sort(),
+      ]),
+    )
+    .digest('hex')
+
+  return `q-${digest.slice(0, 16)}`
+}
+
+// proposal record に適用された回答のうち、質問ごとに最新（訂正後）の回答を返す
+export function effectiveProposalAnswersOf(
+  answers: readonly LoopProposalAnswer[] | undefined,
+  proposal: Pick<LoopProposal, 'key' | 'createdAt'>,
+) {
+  const effective = new Map<string, LoopProposalAnswer>()
+
+  for (const answer of answers ?? []) {
+    if (
+      answer.proposalKey === proposal.key &&
+      answer.proposalCreatedAts.includes(proposal.createdAt)
+    ) {
+      effective.set(answer.questionId, answer)
+    }
+  }
+
+  return effective
+}
+
+// 有効な質問がすべて回答済みかどうか。open のまま残すと、回答済みの判断が再提醒・再表示される
+export function isLoopProposalFullyAnswered(
+  answers: readonly LoopProposalAnswer[] | undefined,
+  proposal: LoopProposal,
+) {
+  const effective = effectiveProposalAnswersOf(answers, proposal)
+  const activeQuestions = proposal.context.questions.filter((question) => {
+    return question.status === 'active'
+  })
+
+  return (
+    effective.size > 0 &&
+    activeQuestions.length > 0 &&
+    activeQuestions.every((question) => {
+      return effective.has(proposalQuestionIdOf(question))
+    })
+  )
+}
+
+// 訂正は、訂正した前の回答の配送が終わる（届いた・失敗・取り消し）まで配送しない。
+// 前の回答が後から届くと、Main 会話は訂正の後に古い回答を受け取ってしまう。
+// 間の回答が未配送のまま取り消されていても、さらに前の回答が配送中なら待つ（訂正の連鎖をたどる）
+function isProposalAnswerWaitingForPredecessor(
+  answers: readonly LoopProposalAnswer[],
+  answer: LoopProposalAnswer,
+) {
+  const visited = new Set<string>([answer.id])
+  let supersedes = answer.supersedes
+
+  while (supersedes !== null && !visited.has(supersedes)) {
+    visited.add(supersedes)
+    const previousId = supersedes
+    const previous = answers.find((candidate) => {
+      return candidate.id === previousId
+    })
+
+    if (previous === undefined) {
+      return false
+    }
+
+    if (previous.delivery.status === 'pending') {
+      return true
+    }
+
+    supersedes = previous.supersedes
+  }
+
+  return false
+}
+
+// 回答の配送 requestId。Main 会話はこの値で turn を冪等にするので、再試行や再起動後の再配送で turn が重複しない
+export function proposalAnswerRequestIdOf(answerId: string) {
+  return `loop-answer:${answerId}`
+}
+
+// 試行回数を使い切ったまま lease が切れた配送中の回答（配送中の停止）。取り出し時に失敗として整理する
+function isProposalAnswerDeliveryInterrupted(answer: LoopProposalAnswer, nowMs: number) {
+  const leaseEndMs = parseIso(answer.delivery.nextAttemptAt)
+
+  return (
+    answer.delivery.status === 'pending' &&
+    answer.delivery.attempts >= MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS &&
+    (leaseEndMs === null || leaseEndMs <= nowMs)
+  )
+}
+
+// 取り出し（lock つきの state 更新）が必要かどうかを読み取りだけで判定する。lock つき更新は変更が無くても
+// state.json を書き直し、その watcher が runner を起こすので、空振りの取り出しで自分を起こし続けないようにする
+export function isProposalAnswerDeliveryDue(
+  answers: readonly LoopProposalAnswer[] | undefined,
+  nowMs: number,
+) {
+  return (
+    deliverableProposalAnswersOf(answers, nowMs).length > 0 ||
+    (answers ?? []).some((answer) => {
+      return isProposalAnswerDeliveryInterrupted(answer, nowMs)
+    })
+  )
+}
+
+// 取り出し時の整理。配送中に止まった回答を失敗にする（pending のままだと、終端を待つ訂正が永久に届かない）
+export function settleInterruptedProposalAnswers(
+  answers: readonly LoopProposalAnswer[] | undefined,
+  nowMs: number,
+) {
+  for (const answer of answers ?? []) {
+    if (isProposalAnswerDeliveryInterrupted(answer, nowMs)) {
+      answer.delivery.status = 'failed'
+      answer.delivery.nextAttemptAt = null
+      answer.delivery.lastError ??=
+        'loop_answer_delivery_interrupted: Main 会話への配送中に停止しました'
+    }
+  }
+}
+
+// 今すぐ Main 会話へ配送してよい回答（古い順）
+export function deliverableProposalAnswersOf(
+  answers: readonly LoopProposalAnswer[] | undefined,
+  nowMs: number,
+) {
+  const all = answers ?? []
+
+  return all
+    .filter((answer) => {
+      const nextAttemptAtMs = parseIso(answer.delivery.nextAttemptAt)
+
+      return (
+        answer.delivery.status === 'pending' &&
+        answer.delivery.attempts < MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS &&
+        (nextAttemptAtMs === null || nextAttemptAtMs <= nowMs) &&
+        !isProposalAnswerWaitingForPredecessor(all, answer)
+      )
+    })
+    .sort((left, right) => {
+      return (parseIso(left.answeredAt) ?? 0) - (parseIso(right.answeredAt) ?? 0)
+    })
+}
+
+// 配送待ちの回答があるときの次の配送時刻までの待ち時間。配送待ちが無ければ null。
+// 試行回数を使い切った配送中の回答も、lease が切れたら失敗として整理するので期限に含める
+export function nextProposalAnswerDeliveryDelayMs(
+  answers: readonly LoopProposalAnswer[] | undefined,
+  nowMs: number,
+): number | null {
+  const all = answers ?? []
+  const delays = all
+    .filter((answer) => {
+      return (
+        answer.delivery.status === 'pending' && !isProposalAnswerWaitingForPredecessor(all, answer)
+      )
+    })
+    .map((answer) => {
+      const nextAttemptAtMs = parseIso(answer.delivery.nextAttemptAt)
+
+      return nextAttemptAtMs === null ? 0 : Math.max(0, nextAttemptAtMs - nowMs)
+    })
+
+  return delays.length === 0 ? null : Math.min(...delays)
+}
+
+// 配送中（lease 中）の回答はほかの runner に渡さない。配送中に process が止まったら、lease の後に
+// 同じ requestId で再試行する（Main 会話は記録済みの応答を返すだけで、turn を重複させない）
+export const PROPOSAL_ANSWER_DELIVERY_LEASE_MS = 15 * 60_000
+const PROPOSAL_ANSWER_RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000] as const
+
+// attempts 回目の配送に失敗した後、次の配送までの待ち時間
+export function proposalAnswerRetryDelayMs(attempts: number): number {
+  const index = Math.min(Math.max(0, attempts - 1), PROPOSAL_ANSWER_RETRY_DELAYS_MS.length - 1)
+
+  return PROPOSAL_ANSWER_RETRY_DELAYS_MS[index] ?? PROPOSAL_ANSWER_DELIVERY_LEASE_MS
 }
 
 // 期限超過は保存せず、expiresAt と現在時刻から導出する。
@@ -594,6 +857,8 @@ export type LoopState = {
   runs: LoopRun[]
   proposals: LoopProposal[]
   injectRequests: LoopInjectRequest[]
+  // 判断待ちへの人間の回答。回答機能より前の state には無い（無いときは回答 0 件として扱う）
+  proposalAnswers?: LoopProposalAnswer[]
 }
 
 export type LoopGoalInput = {
@@ -1491,6 +1756,160 @@ function isProposalShape(value: unknown): value is LoopProposal {
   )
 }
 
+function isNullableCanonicalIso(value: unknown) {
+  return value === null || isCanonicalIsoUtc(value)
+}
+
+function isProposalAnswerDeliveryShape(value: unknown) {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, [
+      'status',
+      'attempts',
+      'lastAttemptAt',
+      'nextAttemptAt',
+      'deliveredAt',
+      'lastError',
+      'responseItemId',
+    ]) &&
+    isValueFrom(LOOP_PROPOSAL_ANSWER_DELIVERY_STATUSES, value.status) &&
+    isBoundedInt(value.attempts, 0, MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS) &&
+    isNullableCanonicalIso(value.lastAttemptAt) &&
+    isNullableCanonicalIso(value.nextAttemptAt) &&
+    isNullableCanonicalIso(value.deliveredAt) &&
+    (value.lastError === null || isBoundedText(value.lastError, MAX_INJECT_ERROR_CHARS)) &&
+    (value.responseItemId === null || isBoundedText(value.responseItemId, 256))
+  )
+}
+
+function isProposalAnswerShape(value: unknown): value is LoopProposalAnswer {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      'id',
+      'requestId',
+      'proposalKey',
+      'proposalCreatedAts',
+      'itemId',
+      'questionId',
+      'questionNumber',
+      'question',
+      'ask',
+      'targets',
+      'choices',
+      'choiceId',
+      'text',
+      'supersedes',
+      'unansweredQuestions',
+      'answeredAt',
+      'delivery',
+    ])
+  ) {
+    return false
+  }
+
+  const choices = value.choices
+  const choicesValid =
+    Array.isArray(choices) &&
+    choices.length >= 2 &&
+    choices.length <= MAX_PROPOSAL_CONTEXT_CHOICES &&
+    choices.every((choice) => {
+      return (
+        isRecord(choice) &&
+        hasOnlyKeys(choice, ['id', 'meaning']) &&
+        (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
+        isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+      )
+    })
+  const choiceIds = Array.isArray(choices)
+    ? choices.map((choice) => {
+        return isRecord(choice) ? choice.id : undefined
+      })
+    : []
+  const text = value.text
+
+  return (
+    typeof value.id === 'string' &&
+    PROPOSAL_ANSWER_ID_PATTERN.test(value.id) &&
+    typeof value.requestId === 'string' &&
+    PROPOSAL_ANSWER_REQUEST_ID_PATTERN.test(value.requestId) &&
+    typeof value.proposalKey === 'string' &&
+    value.proposalKey !== '' &&
+    Array.isArray(value.proposalCreatedAts) &&
+    value.proposalCreatedAts.length > 0 &&
+    value.proposalCreatedAts.length <= MAX_PROPOSALS_KEPT &&
+    value.proposalCreatedAts.every((createdAt) => {
+      return typeof createdAt === 'string' && createdAt !== ''
+    }) &&
+    isBoundedText(value.itemId, 512) &&
+    value.itemId !== '' &&
+    typeof value.questionId === 'string' &&
+    PROPOSAL_QUESTION_ID_PATTERN.test(value.questionId) &&
+    isBoundedInt(value.questionNumber, 1, MAX_PROPOSAL_CONTEXT_QUESTIONS) &&
+    isBoundedText(value.question, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
+    isBoundedText(value.ask, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
+    Array.isArray(value.targets) &&
+    value.targets.length <= MAX_PROPOSAL_CONTEXT_ITEMS &&
+    value.targets.every((target) => {
+      return (
+        isRecord(target) &&
+        hasOnlyKeys(target, ['label', 'url', 'currentState', 'checkedAt']) &&
+        isBoundedText(target.label, 120) &&
+        isBoundedText(target.url, MAX_PROPOSAL_CONTEXT_URL_CHARS) &&
+        isBoundedText(target.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
+        isNullableCanonicalIso(target.checkedAt)
+      )
+    }) &&
+    choicesValid &&
+    new Set(choiceIds).size === choiceIds.length &&
+    (value.choiceId === null || choiceIds.includes(value.choiceId)) &&
+    typeof text === 'string' &&
+    text.length <= MAX_PROPOSAL_ANSWER_TEXT_CHARS &&
+    // 選択肢を選ばない回答は自由記述が必須（空の回答を Main 会話へ送らない）
+    (value.choiceId !== null || text.trim() !== '') &&
+    (value.supersedes === null ||
+      (typeof value.supersedes === 'string' &&
+        PROPOSAL_ANSWER_ID_PATTERN.test(value.supersedes))) &&
+    Array.isArray(value.unansweredQuestions) &&
+    value.unansweredQuestions.length < MAX_PROPOSAL_CONTEXT_QUESTIONS &&
+    value.unansweredQuestions.every((question) => {
+      return (
+        isRecord(question) &&
+        hasOnlyKeys(question, ['questionId', 'questionNumber', 'ask']) &&
+        typeof question.questionId === 'string' &&
+        PROPOSAL_QUESTION_ID_PATTERN.test(question.questionId) &&
+        isBoundedInt(question.questionNumber, 1, MAX_PROPOSAL_CONTEXT_QUESTIONS) &&
+        isBoundedText(question.ask, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+      )
+    }) &&
+    isCanonicalIsoUtc(value.answeredAt) &&
+    isProposalAnswerDeliveryShape(value.delivery)
+  )
+}
+
+function isProposalAnswersShape(value: unknown) {
+  if (value === undefined) {
+    return true
+  }
+
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_PROPOSAL_ANSWERS_KEPT ||
+    !value.every(isProposalAnswerShape)
+  ) {
+    return false
+  }
+
+  const ids = value.map((answer) => {
+    return answer.id
+  })
+  const requestIds = value.map((answer) => {
+    return answer.requestId
+  })
+
+  return new Set(ids).size === ids.length && new Set(requestIds).size === requestIds.length
+}
+
 function isGoalFingerprints(value: unknown) {
   if (!isRecord(value)) {
     return false
@@ -1666,6 +2085,10 @@ export function isLoopStateShape(value: unknown): value is LoopState {
   }
 
   if (!isRecord(value.loop) || !isObservationsShape(value.loop.observations)) {
+    return false
+  }
+
+  if (!isProposalAnswersShape(value.proposalAnswers)) {
     return false
   }
 

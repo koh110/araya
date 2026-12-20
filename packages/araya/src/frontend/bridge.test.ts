@@ -706,6 +706,7 @@ test('frontend bridge: decision inbox は安全に検証した要求だけを一
   const socketPath = frontendBridgeSocketPath(dataDir)
   const snapshot = {
     items: [],
+    answered: [],
     totalUnresolved: 0,
     nextCursor: null,
     checkedAt: '2026-12-13T00:00:00.000Z',
@@ -780,6 +781,86 @@ test('frontend bridge: decision inbox のアーカイブ要求を検証して ow
       },
     )
     assert.deepEqual(calls, [itemId])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: decision inbox answer は訂正元を含め owner に渡す', async () => {
+  const dataDir = await makeDataDir('decision-answer')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const calls: unknown[] = []
+  const bridge = createFrontendBridge({
+    dataDir,
+    session,
+    decisionInboxAnswer: async (input) => {
+      calls.push(input)
+      return {
+        created: true,
+        answer: {
+          id: 'answer-new',
+          choiceId: 'a',
+          text: '',
+          answeredAt: '2026-12-20T00:00:00.000Z',
+          supersedes: 'answer-old',
+          delivery: {
+            status: 'pending',
+            attempts: 0,
+            deliveredAt: null,
+            lastError: null,
+            responseItemId: null,
+          },
+        },
+      }
+    },
+  })
+  try {
+    await bridge.start()
+    const request = {
+      version: 1,
+      id: 'answer-op',
+      op: 'decision.inbox.answer',
+      itemId: 'loop-proposal:key',
+      questionId: 'q1',
+      choiceId: 'a',
+      text: '',
+      requestId: 'paseo-answer:answer-new',
+      correctsAnswerId: 'answer-old',
+    }
+    const response = await requestFrame(socketPath, `${JSON.stringify(request)}\n`)
+    assert.deepEqual(response, {
+      version: 1,
+      id: 'answer-op',
+      ok: true,
+      result: {
+        created: true,
+        answer: {
+          id: 'answer-new',
+          choiceId: 'a',
+          text: '',
+          answeredAt: '2026-12-20T00:00:00.000Z',
+          supersedes: 'answer-old',
+          delivery: {
+            status: 'pending',
+            attempts: 0,
+            deliveredAt: null,
+            lastError: null,
+            responseItemId: null,
+          },
+        },
+      },
+    })
+    assert.deepEqual(calls, [
+      {
+        itemId: request.itemId,
+        questionId: request.questionId,
+        choiceId: 'a',
+        text: '',
+        requestId: request.requestId,
+        correctsAnswerId: 'answer-old',
+      },
+    ])
   } finally {
     await bridge.close()
     await fs.rm(dataDir, { recursive: true, force: true })

@@ -79,6 +79,8 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 - Bound page size and each text field; use stable cursors so clients do not duplicate or omit items while paging.
 - Do not mark an item resolved because an agent/tool call timed out or a UI stopped polling.
 - Notifications are reminders only; the durable source record remains authoritative.
+- Main の `request_human` proposal に対する回答は質問 ID 単位で記録し、`answerId` 由来の冪等 request ID で main 会話へ独立 turn として配送する。Loop が無効でも回答配送と再試行は継続する。
+- 回答の訂正は最新回答 ID を compare-and-set し、先行回答が配送済みまたは配送失敗で届いた可能性がある場合は Main に訂正元を明示する。選択回答はその選択肢に記された操作の承認範囲に限る。
 
 ## Out of scope
 

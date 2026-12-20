@@ -4,6 +4,7 @@ import {
   decisionInboxRpc,
   decisionInboxArchiveListRpc,
   decisionInboxArchiveItemRpc,
+  decisionInboxAnswerRpc,
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
@@ -34,6 +35,7 @@ import {
 } from './core/loop-state-json.ts'
 import {
   archiveDecisionInboxThroughBridge,
+  answerDecisionInboxThroughBridge,
   readDecisionInboxThroughBridge,
   readDecisionInboxArchiveThroughBridge,
 } from './core/decision-inbox.ts'
@@ -54,7 +56,9 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
   registerMainConversationHandlers(server, defaultFrontendBridgeSocketPath(), defaultAgentDbPath())
 
   server.handle(listSessionsRpc, () => {
-    const { sessions, warnings } = listSessions(defaultAgentDbPath(), { now: Date.now() })
+    const { sessions, warnings } = listSessions(defaultAgentDbPath(), {
+      now: Date.now(),
+    })
     return { sessions, warnings }
   })
   server.handle(tailSessionRpc, (input) => {
@@ -64,16 +68,16 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
     })
     return { entries, warnings }
   })
-  server.handle(tailEntryTextRpc, (input) =>
-    {return readTailEntryText(defaultAgentDbPath(), input.conversationId, input.entryId)},
-  )
+  server.handle(tailEntryTextRpc, (input) => {
+    return readTailEntryText(defaultAgentDbPath(), input.conversationId, input.entryId)
+  })
   server.handle(loopOverviewRpc, () => {
     const overview = loopOverview(defaultLoopStatePath(), Date.now(), loopGoalEditingEnabled())
     return { overview }
   })
-  server.handle(loopStateJsonReadRpc, () =>
-    {return readLoopStateJsonThroughBridge(defaultFrontendBridgeSocketPath(), defaultLoopStatePath())},
-  )
+  server.handle(loopStateJsonReadRpc, () => {
+    return readLoopStateJsonThroughBridge(defaultFrontendBridgeSocketPath(), defaultLoopStatePath())
+  })
   server.handle(loopStateJsonWriteRpc, async (input) => {
     const snapshot = await writeLoopStateJsonThroughBridge(
       defaultFrontendBridgeSocketPath(),
@@ -100,6 +104,10 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
   server.handle(decisionInboxArchiveItemRpc, async (input) => {
     await archiveDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), input.itemId)
     return { archived: true as const }
+  })
+  server.handle(decisionInboxAnswerRpc, async (input) => {
+    const result = await answerDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), input)
+    return { answerId: result.answerId, deliveryStatus: result.deliveryStatus }
   })
   server.handle(loopGoalUpdateRpc, async (input) => {
     assertLoopGoalMutationEnabled()
