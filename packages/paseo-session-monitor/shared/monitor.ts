@@ -71,9 +71,14 @@ export const decisionInboxItemSchema = z.object({
     .optional(),
 });
 
+// 全質問に回答して閉じた項目。未解決の項目（pending / stale）とは別の一覧に載り、status は answered になる
+const decisionInboxAnsweredItemSchema = decisionInboxItemSchema.extend({
+  status: z.literal("answered"),
+});
+
 export const decisionInboxSnapshotSchema = z.object({
   items: z.array(decisionInboxItemSchema),
-  answered: z.array(decisionInboxItemSchema).default([]),
+  answered: z.array(decisionInboxAnsweredItemSchema).default([]),
   totalUnresolved: z.number().int().nonnegative(),
   nextCursor: z.string().nullable(),
   checkedAt: z.string(),

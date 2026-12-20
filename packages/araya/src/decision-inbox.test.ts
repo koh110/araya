@@ -19,11 +19,13 @@ import {
   writeLoopState,
 } from './loop/store.ts'
 import {
+  answerDecisionInboxQuestion,
   archiveDecisionInboxItem,
   listDecisionInbox,
   listPaseoDecisionInbox,
   listPaseoDecisionInboxArchive,
 } from './decision-inbox.ts'
+import { decisionInboxSnapshotSchema } from '../../paseo-session-monitor/shared/monitor.ts'
 
 const NOW_MS = Date.parse('2026-12-13T12:00:00.000Z')
 
@@ -1436,6 +1438,56 @@ test('decision inbox: 同じ文面の agent decision は依頼ごとに回答・
         return !/集約/u.test(item.context)
       }),
     )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: 回答で閉じた項目は answered に載り、Paseo monitor が検証する共有 schema を通る', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, { ...defaultState(), proposals: [proposal()] })
+    const before = await listInbox(f)
+    const item = before.items.find((entry) => {
+      return entry.source === 'loop-proposal'
+    })
+    const question = item?.questions?.[0]
+    assert.ok(item && question)
+
+    const submitted = await answerDecisionInboxQuestion(f.dataDir, {
+      itemId: item.id,
+      questionId: question.id,
+      choiceId: 'a',
+      text: '',
+      requestId: 'paseo-answer:contract',
+      correctsAnswerId: null,
+      nowMs: NOW_MS,
+    })
+    // 回答は記録直後は未配送で、Main 会話への配送は非同期に進む
+    assert.equal(submitted.answer.delivery.status, 'pending')
+
+    const after = await listDecisionInbox(f.dataDir, {
+      nowMs: NOW_MS + 1_000,
+      legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
+    })
+    assert.equal(after.items.length, 0, '全質問に回答した項目は未解決の一覧から外れる')
+    assert.deepEqual(
+      after.answered.map((entry) => {
+        return [
+          entry.id,
+          entry.status,
+          entry.questions?.map((answeredQuestion) => {
+            return answeredQuestion.answer?.delivery.status
+          }),
+        ]
+      }),
+      [[item.id, 'answered', ['pending']]],
+    )
+
+    // monitor server は bridge の応答をこの schema で検証し、通らないと一覧全体を「不正」として落とす。
+    // 回答のたびに判断待ちの一覧が読めなくなり、配送状況も確認できなくなる
+    const parsed = decisionInboxSnapshotSchema.safeParse(JSON.parse(JSON.stringify(after)))
+    assert.equal(parsed.success, true, JSON.stringify(parsed.error?.issues))
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }

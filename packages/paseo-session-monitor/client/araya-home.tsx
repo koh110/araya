@@ -50,15 +50,24 @@ import {
 import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
 import {
+  decisionAnswerContent,
+  decisionAnswerDeliveryDetails,
+  decisionAnswerDeliveryLabel,
+  decisionAnswerDeliveryTone,
+  decisionAnswerErrorMessage,
+  decisionInboxAwaitsAnswerDelivery,
   decisionInboxItemArchiveActionLabel,
   decisionInboxItemCanArchive,
   decisionInboxItemStatusLabel,
   decisionInboxItemVerificationDetails,
 } from "./decision-inbox-status.ts";
+import type { DecisionAnswerDeliveryTone, DecisionInboxAnswer } from "./decision-inbox-status.ts";
 
 const SESSION_POLL_MS = 5_000;
 const TAIL_POLL_MS = 5_000;
 const LOOP_POLL_MS = 30_000;
+// 回答の配送待ちがある間の判断待ち一覧の再取得間隔。配送の結果（届いた・失敗）を早く画面に出す。
+const DECISION_ANSWER_DELIVERY_POLL_MS = 3_000;
 const MAIN_HISTORY_POLL_MS = 3_000;
 // watch subscription が live でない間の fallback polling 間隔。切断中の entry 取りこぼしを防ぐ。
 const MAIN_WATCH_FALLBACK_POLL_MS = 30_000;
@@ -1995,6 +2004,95 @@ function DecisionInboxItemDetails({
   );
 }
 
+function deliveryToneColor(theme: PluginScreenProps["theme"], tone: DecisionAnswerDeliveryTone): string {
+  switch (tone) {
+    case "success":
+      return theme.colors.statusSuccess;
+    case "danger":
+      return theme.colors.statusDanger;
+    case "warning":
+      return theme.colors.statusWarning;
+    case "neutral":
+      return theme.colors.foreground;
+    case "muted":
+      return theme.colors.foregroundMuted;
+  }
+}
+
+// 回答を main 会話へ届ける配送の状況。画面を切り替えなくても「届いたか」が分かるようにする
+function DecisionAnswerDeliveryStatus({
+  theme,
+  answer,
+}: {
+  theme: PluginScreenProps["theme"];
+  answer: DecisionInboxAnswer;
+}) {
+  const details = decisionAnswerDeliveryDetails(answer.delivery);
+  return (
+    <View style={{ gap: 2 }}>
+      <Text
+        style={{
+          color: deliveryToneColor(theme, decisionAnswerDeliveryTone(answer.delivery)),
+          fontSize: 12,
+          fontWeight: "700",
+        }}
+      >
+        {decisionAnswerDeliveryLabel(answer.delivery)}
+      </Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+        {[`回答 ${answer.id}`, answer.answeredAt, ...details].join(" · ")}
+      </Text>
+    </View>
+  );
+}
+
+// 全質問に回答して未解決の一覧から外れた項目。回答の配送状況を、閉じた後も画面で確認できるようにする
+function DecisionInboxAnsweredSection({
+  theme,
+  answered,
+}: {
+  theme: PluginScreenProps["theme"];
+  answered: DecisionInboxSnapshot["answered"];
+}) {
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>
+        直近の回答済み {answered.length} 件
+      </Text>
+      {answered.map((item) => {
+        return (
+          <View
+            key={item.id}
+            style={{
+              borderColor: theme.colors.border,
+              borderWidth: 1,
+              borderRadius: 8,
+              padding: 10,
+              gap: 6,
+              backgroundColor: theme.colors.surface1,
+            }}
+          >
+            <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{item.title}</Text>
+            {item.questions?.map((question) => {
+              return (
+                <View key={question.id} style={{ gap: 2 }}>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    {question.number}. {question.ask}
+                  </Text>
+                  <Text style={{ color: theme.colors.foreground }}>回答: {decisionAnswerContent(question)}</Text>
+                  {question.answer === null ? null : (
+                    <DecisionAnswerDeliveryStatus theme={theme} answer={question.answer} />
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
 function DecisionInboxView({
   theme,
   snapshot,
@@ -2073,6 +2171,7 @@ function DecisionInboxView({
       });
     },
   });
+  const answered = snapshot?.answered ?? [];
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 24 }}>
@@ -2131,6 +2230,7 @@ function DecisionInboxView({
           読み取れた範囲では項目がありません。すべての判断元を確認できるまで「0件」とはみなしません。
         </Text>
       ) : null}
+      {answered.length > 0 ? <DecisionInboxAnsweredSection theme={theme} answered={answered} /> : null}
       {items.map((item) => {
         return (
           <View
@@ -2270,14 +2370,12 @@ function DecisionInboxView({
                     }}
                     placeholder="自由記述（任意）"
                   />
-                  {currentAnswer ? (
-                    <Text
-                      style={{
-                        color: theme.colors.foregroundMuted,
-                        fontSize: 11,
-                      }}
-                    >
-                      回答 {currentAnswer.id} · {currentAnswer.delivery.status} · {currentAnswer.answeredAt}
+                  {currentAnswer ? <DecisionAnswerDeliveryStatus theme={theme} answer={currentAnswer} /> : null}
+                  {answerMutation.isError &&
+                  answerMutation.variables?.itemId === item.id &&
+                  answerMutation.variables?.questionId === question.id ? (
+                    <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                      {decisionAnswerErrorMessage(answerMutation.error)}
                     </Text>
                   ) : null}
                   <Pressable
@@ -3021,7 +3119,12 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     getNextPageParam: (lastPage) => {
       return lastPage.snapshot.nextCursor ?? undefined;
     },
-    refetchInterval: LOOP_POLL_MS,
+    refetchInterval: (query) => {
+      const snapshots = (query.state.data?.pages ?? []).map((page) => {
+        return page.snapshot;
+      });
+      return decisionInboxAwaitsAnswerDelivery(snapshots) ? DECISION_ANSWER_DELIVERY_POLL_MS : LOOP_POLL_MS;
+    },
     refetchIntervalInBackground: false,
   });
 
