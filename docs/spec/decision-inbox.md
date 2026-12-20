@@ -83,6 +83,7 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 - `investigate` / `dispatch` への回答は通常の dispatch 承認経路を通らない。受け手へその種類と、参照先の確認・cooldown・1日の上限を迂回したことを伝え、実行直前に対象の現在状態を確認させる。`investigate` は選択肢が変更を明示しない限り read-only の範囲に留める。
 - 同じ proposal の inject request が `pending` / `awaiting_verification` の間は、一覧に回答操作を出さず、owner も古い画面や別 client からの回答を拒否する。request が `failed` になった後は回答できる。保留中の状態は一覧で回答できない理由として示す。
 - すべての有効な質問へ回答すると proposal を人間の回答で解決し、一定期間は訂正用の回答済み項目として残す。同じ質問の再提案は回答を引き継いで最初から解決済みにし、未回答の項目として戻さない。自動承認は人間が回答した proposal を実行せず（一部の質問だけに回答した open な proposal を含む）、閉じた record を再 open しない。明示的な `araya loop dispatch --key` は別の人間操作として残す。
+- 回答操作を出さない項目（期限切れ・stale の proposal、実行結果待ちの proposal、goal review、agent decision）には、回答できない理由と代わりの操作（アーカイブ、`araya loop proposal review`、Loop goal の編集・`/loop goal`、確認センター）を示す。
 - 回答の訂正は最新回答 ID を compare-and-set し、先行回答が配送済みまたは配送失敗で届いた可能性がある場合は Main に訂正元を明示する。選択回答はその選択肢に記された操作の承認範囲に限る。
 
 ## Out of scope

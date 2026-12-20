@@ -56,6 +56,7 @@ import {
   decisionAnswerDeliveryTone,
   decisionAnswerErrorMessage,
   decisionInboxAwaitsAnswerDelivery,
+  decisionInboxItemAnswerUnavailableGuidance,
   decisionInboxItemArchiveActionLabel,
   decisionInboxItemCanArchive,
   decisionInboxItemStatusLabel,
@@ -2004,6 +2005,21 @@ function DecisionInboxItemDetails({
   );
 }
 
+// 回答欄を出さない判断待ちに、回答できない理由と代わりの操作を示す
+function DecisionInboxAnswerUnavailableNote({
+  theme,
+  item,
+  now,
+}: {
+  theme: PluginScreenProps["theme"];
+  item: DecisionInboxSnapshot["items"][number];
+  now: number;
+}) {
+  const guidance = decisionInboxItemAnswerUnavailableGuidance(item, now);
+  if (guidance === null) return null;
+  return <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{guidance}</Text>;
+}
+
 function deliveryToneColor(theme: PluginScreenProps["theme"], tone: DecisionAnswerDeliveryTone): string {
   switch (tone) {
     case "success":
@@ -2309,6 +2325,7 @@ function DecisionInboxView({
               {item.dueAt === null ? "" : ` · 期限 ${item.dueAt}`}
             </Text>
             <DecisionInboxItemDetails theme={theme} item={item} />
+            <DecisionInboxAnswerUnavailableNote theme={theme} item={item} now={now} />
             {item.questions?.map((question) => {
               const key = `${item.id}:${question.id}`;
               const selected = answerChoice[key] ?? null;

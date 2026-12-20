@@ -3,6 +3,7 @@ import { describe, it } from 'vite-plus/test'
 import { decisionInboxItemSchema } from '../shared/monitor.ts'
 import type { DecisionInboxSnapshot } from '../shared/monitor.ts'
 import {
+  decisionInboxItemAnswerUnavailableGuidance,
   decisionInboxItemArchiveActionLabel,
   decisionInboxItemCanArchive,
   decisionInboxItemStatusLabel,
@@ -169,6 +170,85 @@ describe('decision inbox status copy', () => {
     assert.equal(
       decisionInboxItemSchema.safeParse({ ...item, failureCode: 'private stderr' }).success,
       false,
+    )
+  })
+})
+
+describe('decision inbox answer unavailable guidance', () => {
+  const guidanceOf = (input: Partial<DecisionInboxSnapshot['items'][number]>) => {
+    return decisionInboxItemAnswerUnavailableGuidance(inboxItem(input), NOW_MS)
+  }
+
+  it('shows no guidance while the item has questions to answer', () => {
+    assert.equal(
+      guidanceOf({
+        status: 'pending',
+        questions: [
+          {
+            id: 'question-1',
+            number: 1,
+            ask: 'PR #187 を rebase してよいか。',
+            choices: [{ id: 'a', meaning: 'rebase する' }],
+            answer: null,
+          },
+        ],
+      }),
+      null,
+    )
+  })
+
+  it('explains why loop proposals without questions cannot be answered and what to do instead', () => {
+    assert.equal(
+      guidanceOf({ dueAt: '2026-12-18T12:54:59.999Z' }),
+      '期限が切れた提案には回答できません。「保管」でアーカイブへ移動できます。',
+    )
+    assert.equal(
+      guidanceOf({}),
+      '参照先を確認できないか、質問が無効になったため回答できません。「保管」でアーカイブへ移動できます。',
+    )
+    assert.equal(
+      guidanceOf({ verificationStatus: 'review_required' }),
+      '参照先の状態を人が確認するまで回答できません。確認したら CLI の araya loop proposal review --key test で確認済みにしてください。',
+    )
+    for (const executionStatus of ['pending', 'awaiting_verification'] as const) {
+      assert.equal(
+        guidanceOf({ status: 'pending', executionStatus }),
+        'main会話へ渡した実行の結果が出るまで回答できません。結果は main会話で確認してください。',
+      )
+    }
+    assert.equal(
+      guidanceOf({ status: 'pending' }),
+      '回答できる質問がありません。提案どおり進めるなら /loop dispatch key:test、不要なら /loop proposal resolve key:test で閉じてください。',
+    )
+  })
+
+  it('points goal reviews to the Loop goal operations', () => {
+    assert.equal(
+      guidanceOf({
+        id: 'goal-review:quality:2026-12-18T00:00:00.000Z',
+        source: 'goal-review',
+        sourceKey: 'quality',
+        status: 'pending',
+      }),
+      'goal の見直しにはここから回答できません。Loop goal の「編集」でレビュー期限や内容を更新するか、/loop goal pause・resume・retire key:quality で状態を変えてください。',
+    )
+  })
+
+  it('points agent decisions to the confirmation center and expired ones to archiving', () => {
+    const agentDecision = {
+      id: 'agent-decision:request-1',
+      source: 'agent-decision' as const,
+      sourceKey: 'request-1',
+      owner: 'worker',
+      dueAt: null,
+    }
+    assert.equal(
+      guidanceOf({ ...agentDecision, status: 'pending' }),
+      'agent の判断依頼にはここから回答できません。確認センターで回答してください。',
+    )
+    assert.equal(
+      guidanceOf({ ...agentDecision, status: 'stale' }),
+      '回答期限が過ぎた agent の判断依頼には回答できません。「保管」でアーカイブへ移動できます。',
     )
   })
 })

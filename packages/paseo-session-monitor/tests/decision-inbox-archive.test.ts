@@ -92,3 +92,12 @@ test('decision inbox copy distinguishes expired from unanswerable stale items', 
   assert.match(source, /toast\.show\("判断待ちをアーカイブへ移しました/u)
   assert.doesNotMatch(source, /期限切れの判断待ちをアーカイブへ移動/u)
 })
+
+test('decision inbox shows why an item cannot be answered and what to do instead', async () => {
+  const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
+  assert.match(source, /decisionInboxItemAnswerUnavailableGuidance\(item, now\)/u)
+  assert.match(
+    source,
+    /<DecisionInboxAnswerUnavailableNote theme=\{theme\} item=\{item\} now=\{now\} \/>/u,
+  )
+})

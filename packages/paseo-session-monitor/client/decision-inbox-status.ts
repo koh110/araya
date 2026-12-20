@@ -100,6 +100,47 @@ export function decisionInboxItemArchiveActionLabel(
   return `${subject}「${item.title}」をアーカイブへ移動`
 }
 
+const ARCHIVE_GUIDANCE = '「保管」でアーカイブへ移動できます。'
+
+// 回答欄を出さない判断待ちに、回答できない理由と代わりの操作を示す。回答できる質問があれば null。
+// 回答できるかは Araya が questions の有無で決めるので、ここでは理由の説明だけを判定する
+export function decisionInboxItemAnswerUnavailableGuidance(
+  item: DecisionInboxItem,
+  nowMs: number,
+): string | null {
+  if ((item.questions ?? []).length > 0) return null
+  // アーカイブへ移せない項目には、保管の案内を出さない
+  const archive = decisionInboxItemCanArchive(item, nowMs) ? ARCHIVE_GUIDANCE : ''
+  switch (item.source) {
+    case 'goal-review':
+      return `goal の見直しにはここから回答できません。Loop goal の「編集」でレビュー期限や内容を更新するか、/loop goal pause・resume・retire key:${item.sourceKey} で状態を変えてください。`
+    case 'agent-decision':
+      return item.status === 'stale'
+        ? `回答期限が過ぎた agent の判断依頼には回答できません。${archive}`
+        : 'agent の判断依頼にはここから回答できません。確認センターで回答してください。'
+    case 'loop-proposal':
+      return loopProposalAnswerUnavailableGuidance(item, nowMs, archive)
+  }
+}
+
+function loopProposalAnswerUnavailableGuidance(
+  item: DecisionInboxItem,
+  nowMs: number,
+  archive: string,
+): string {
+  if (item.executionStatus === 'pending' || item.executionStatus === 'awaiting_verification') {
+    return 'main会話へ渡した実行の結果が出るまで回答できません。結果は main会話で確認してください。'
+  }
+  if (isExpired(item, nowMs)) return `期限が切れた提案には回答できません。${archive}`
+  if (item.status === 'stale' && item.verificationStatus === 'review_required') {
+    return `参照先の状態を人が確認するまで回答できません。確認したら CLI の araya loop proposal review --key ${item.sourceKey} で確認済みにしてください。`
+  }
+  if (item.status === 'stale') {
+    return `参照先を確認できないか、質問が無効になったため回答できません。${archive}`
+  }
+  return `回答できる質問がありません。提案どおり進めるなら /loop dispatch key:${item.sourceKey}、不要なら /loop proposal resolve key:${item.sourceKey} で閉じてください。`
+}
+
 // 回答を main 会話へ届ける配送の進み具合。内部の状態名（pending など）ではなく、利用者が
 // 「届いたか」を判断できる語で示す
 export function decisionAnswerDeliveryLabel(delivery: DecisionInboxAnswerDelivery): string {
