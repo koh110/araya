@@ -67,6 +67,7 @@ import {
   type LoopState,
   defaultState,
   isoUtc,
+  isProposalAutoDispatchAllowed,
   normalizeGoalInput,
   parseIso,
 } from './model.ts'
@@ -492,6 +493,8 @@ export async function setGoal(
         ...input,
         // 省略時は新規 goal に既定期限を適用し、既存 goal は保存済み期限を後段でそのまま保つ
         reviewAt: input.reviewAt,
+        // 編集で省略した場合は保存済みの指定を保つ（下で previous から戻す）
+        autoDispatch: input.autoDispatch,
       },
       nowMs,
       reviewDefaultDays,
@@ -515,6 +518,12 @@ export async function setGoal(
         createdAt: previous?.createdAt ?? goal.createdAt,
         lastPatrolAt: previous?.lastPatrolAt ?? goal.lastPatrolAt,
       }
+      const keptAutoDispatch = input.autoDispatch ?? previous?.autoDispatch
+      if (keptAutoDispatch === undefined) {
+        delete state.goals[existingIndex]?.autoDispatch
+      } else if (state.goals[existingIndex] !== undefined) {
+        state.goals[existingIndex].autoDispatch = keptAutoDispatch
+      }
 
       const updatedGoal = state.goals[existingIndex]
       if (updatedGoal === undefined) {
@@ -534,6 +543,8 @@ export type LoopGoalUpdatePatch = {
   scope?: readonly string[]
   constraints?: readonly string[]
   reviewAt?: string | null
+  // true / false で上書き、null で全体設定を継ぐ状態へ戻す
+  autoDispatch?: boolean | null
 }
 
 export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUpdatePatch) {
@@ -541,7 +552,8 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
     patch.objective === undefined &&
     patch.scope === undefined &&
     patch.constraints === undefined &&
-    patch.reviewAt === undefined
+    patch.reviewAt === undefined &&
+    patch.autoDispatch === undefined
   ) {
     throw loopError('loop_invalid_argument', 'goal update では変更する項目を指定してください')
   }
@@ -580,6 +592,13 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
       createdAt: previous.createdAt,
       lastPatrolAt: previous.lastPatrolAt,
     }
+    const nextAutoDispatch =
+      patch.autoDispatch === undefined ? previous.autoDispatch : (patch.autoDispatch ?? undefined)
+    if (nextAutoDispatch === undefined) {
+      delete updated.autoDispatch
+    } else {
+      updated.autoDispatch = nextAutoDispatch
+    }
     state.goals[index] = updated
 
     return { goal: updated, created: false }
@@ -602,6 +621,7 @@ function loopGoalDeletionRevision(goal: LoopGoal): string {
         createdAt: goal.createdAt,
         updatedAt: goal.updatedAt,
         reviewAt: goal.reviewAt,
+        autoDispatch: goal.autoDispatch ?? null,
         lastPatrolAt: goal.lastPatrolAt,
       }),
       'utf8',
@@ -1201,7 +1221,10 @@ export async function enqueueLoopInject(
       )
     }
 
-    if (input.authorizedBy === 'mode_active' && !state.settings.autoDispatch) {
+    if (
+      input.authorizedBy === 'mode_active' &&
+      !isProposalAutoDispatchAllowed(proposal.goalKeys, state.goals, state.settings.autoDispatch)
+    ) {
       return { request: null, skipped: 'auto_dispatch_off' }
     }
 

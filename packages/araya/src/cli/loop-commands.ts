@@ -101,6 +101,7 @@ const GOAL_WRITE_OPTIONS = [
   'constraint',
   'constraint-append',
   'review-at',
+  'auto-dispatch',
   'data-dir',
 ]
 const SETTINGS_SET_OPTIONS = [
@@ -132,6 +133,7 @@ const GOAL_UPDATE_HELP = [
   '  --constraint <a,b,...>       constraints を**全置換**する（既存の制約は消える。JSON 配列も可）',
   '  --constraint-append <a,b,...> 既存の constraints に追記する（重複は足さない）',
   '  --review-at <YYYY-MM-DD|ISO datetime|none>  review 期限（none で無期限）',
+  '  --auto-dispatch <true|false|inherit>  この goal の proposal を自動承認するか（inherit で全体設定を継ぐ）',
   '  --data-dir <path>            state の場所を明示する（通常は不要）',
   '  --constraint と --constraint-append は同時に指定できません。',
   '  更新後に、変更した項目の更新前と更新後を表示します。',
@@ -189,6 +191,21 @@ function assertKnownOptions(options: Record<string, string>, known: readonly str
       `loop_invalid_argument: 不明な option --${name} です${suggestion === undefined ? '' : `（--${suggestion} のことですか）`}\n${help}`,
     )
   }
+}
+
+// goal の --auto-dispatch: true / false / inherit。add では inherit は「指定なし」と同じ
+function goalAutoDispatchPatchOf(value: string | undefined) {
+  if (value === 'inherit') {
+    return null
+  }
+
+  return booleanOf('auto-dispatch', value)
+}
+
+function goalAutoDispatchOf(value: string | undefined) {
+  const parsed = goalAutoDispatchPatchOf(value)
+
+  return parsed === null || parsed === undefined ? {} : { autoDispatch: parsed }
 }
 
 function booleanOf(name: string, value: string | undefined) {
@@ -361,6 +378,9 @@ function goalLine(goal: LoopGoal) {
   }
 
   lines.push(`  reviewAt: ${goal.reviewAt ?? 'none'}（過ぎていれば自動 paused）`)
+  lines.push(
+    `  autoDispatch: ${goal.autoDispatch === undefined ? '全体設定を継ぐ' : String(goal.autoDispatch)}（mode=active のときの自動承認）`,
+  )
   lines.push(
     `  lastPatrolAt: ${goal.lastPatrolAt ?? '（未巡査）'}（goalPatrolMinutes 間隔の定期巡査の基準時刻）`,
   )
@@ -711,6 +731,13 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
     }
   }
 
+  if (before.autoDispatch !== after.autoDispatch) {
+    const show = (value: boolean | undefined) => {
+      return value === undefined ? 'inherit' : String(value)
+    }
+    lines.push(`  autoDispatch: ${show(before.autoDispatch)} → ${show(after.autoDispatch)}`)
+  }
+
   if (before.reviewAt !== after.reviewAt) {
     lines.push(`  reviewAt: ${before.reviewAt ?? 'none'} → ${after.reviewAt ?? 'none'}`)
   }
@@ -784,6 +811,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
             scope: goalListOf(options.scope) ?? [],
             constraints: goalListOf(options.constraint) ?? [],
             reviewAt: options['review-at'],
+            ...goalAutoDispatchOf(options['auto-dispatch']),
           },
           { replace: false },
         )
@@ -797,7 +825,8 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         options.scope === undefined &&
         options.constraint === undefined &&
         options['constraint-append'] === undefined &&
-        options['review-at'] === undefined
+        options['review-at'] === undefined &&
+        options['auto-dispatch'] === undefined
       ) {
         throw new Error(
           `loop_invalid_argument: goal update では変更する項目を指定してください\n${GOAL_UPDATE_HELP}`,
@@ -827,6 +856,9 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
             }
           : {}),
         ...(options['review-at'] !== undefined ? { reviewAt: options['review-at'] } : {}),
+        ...(options['auto-dispatch'] !== undefined
+          ? { autoDispatch: goalAutoDispatchPatchOf(options['auto-dispatch']) }
+          : {}),
       }
       assertGoalUpdateTransportLimits(key, patch)
       const result = await updateGoal(dataDir, key, patch)
