@@ -27,6 +27,7 @@ import type {
   DecisionInboxSnapshot,
 } from '../decision-inbox.ts'
 import type { NotificationHistory } from '../notifications/store.ts'
+import type { WorkGroupAnswer, WorkGroupDecisionProjection } from '../agent/work-groups.ts'
 
 const FRONTEND_BRIDGE_PROTOCOL_VERSION = 1
 export const FRONTEND_BRIDGE_MAX_REQUEST_BYTES = 32 * 1024
@@ -153,6 +154,13 @@ type BridgeRequest =
     }
   | { version: 1; id: string; op: 'loop.history'; cursor: string | null; limit: number }
   | { version: 1; id: string; op: 'decision.inbox'; cursor: string | null; limit: number }
+  | { version: 1; id: string; op: 'decision.work-groups.list' }
+  | ({ version: 1; id: string; op: 'decision.work-groups.answer' } & {
+      workGroupId: string
+      expectedRevision: number
+      answerRequestId: string
+      answers: readonly WorkGroupAnswer[]
+    })
   | { version: 1; id: string; op: 'notifications.history'; cursor: number | null; limit: number }
   | {
       version: 1
@@ -667,6 +675,94 @@ function validateRequest(
     return { ok: true, request: { version: 1, id, op: 'loop.history', cursor, limit } }
   }
 
+  if (value.op === 'decision.work-groups.list') {
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op'].includes(key)
+      })
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return { ok: true, request: { version: 1, id, op: 'decision.work-groups.list' } }
+  }
+
+  if (value.op === 'decision.work-groups.answer') {
+    const keys = [
+      'version',
+      'id',
+      'op',
+      'workGroupId',
+      'expectedRevision',
+      'answerRequestId',
+      'answers',
+    ]
+    if (
+      Object.keys(value).some((key) => {
+        return !keys.includes(key)
+      }) ||
+      typeof value.workGroupId !== 'string' ||
+      value.workGroupId.length < 1 ||
+      Buffer.byteLength(value.workGroupId, 'utf8') > 128 ||
+      typeof value.expectedRevision !== 'number' ||
+      !Number.isSafeInteger(value.expectedRevision) ||
+      value.expectedRevision < 1 ||
+      typeof value.answerRequestId !== 'string' ||
+      value.answerRequestId.length < 1 ||
+      Buffer.byteLength(value.answerRequestId, 'utf8') > 512 ||
+      !Array.isArray(value.answers) ||
+      value.answers.length < 1 ||
+      value.answers.length > 12
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    const answers: WorkGroupAnswer[] = []
+    for (const answer of value.answers) {
+      if (
+        !isRecord(answer) ||
+        Object.keys(answer).some((key) => {
+          return !['questionId', 'choiceId', 'text'].includes(key)
+        }) ||
+        typeof answer.questionId !== 'string' ||
+        answer.questionId.length < 1 ||
+        Buffer.byteLength(answer.questionId, 'utf8') > 128 ||
+        (answer.choiceId !== null &&
+          (typeof answer.choiceId !== 'string' ||
+            Buffer.byteLength(answer.choiceId, 'utf8') > 80)) ||
+        (answer.text !== null &&
+          (typeof answer.text !== 'string' ||
+            Buffer.byteLength(answer.text, 'utf8') > MAX_DECISION_INBOX_ANSWER_TEXT_BYTES))
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      answers.push({
+        questionId: answer.questionId,
+        choiceId: answer.choiceId,
+        text: answer.text,
+      })
+    }
+    if (
+      new Set(
+        answers.map((answer) => {
+          return answer.questionId
+        }),
+      ).size !== answers.length
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+    return {
+      ok: true,
+      request: {
+        version: 1,
+        id,
+        op: 'decision.work-groups.answer',
+        workGroupId: value.workGroupId,
+        expectedRevision: value.expectedRevision,
+        answerRequestId: value.answerRequestId,
+        answers,
+      },
+    }
+  }
+
   if (value.op === 'decision.inbox') {
     if (
       Object.keys(value).some((key) => {
@@ -1162,6 +1258,13 @@ export function createFrontendBridge(deps: {
   decisionInboxAnswer?: (
     input: DecisionInboxAnswerInput,
   ) => Promise<{ answer: DecisionInboxAnswer; created: boolean }>
+  workGroupDecisionList?: () => Promise<readonly WorkGroupDecisionProjection[]>
+  workGroupDecisionAnswer?: (input: {
+    workGroupId: string
+    expectedRevision: number
+    answerRequestId: string
+    answers: readonly WorkGroupAnswer[]
+  }) => Promise<{ answerSetId: string; created: boolean }>
   notificationHistory?: (cursor: number | null, limit: number) => Promise<NotificationHistory>
   control?: (input: {
     requestId: string
@@ -2210,6 +2313,72 @@ export function createFrontendBridge(deps: {
                   error instanceof Error ? error.message.slice(0, 300) : undefined,
                 ),
           )
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'decision.work-groups.list') {
+      if (deps.workGroupDecisionList === undefined) {
+        respondIfConnected(
+          socket,
+          errorResponse(request.id, 'work_group_decision_list_unavailable'),
+        )
+        return
+      }
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const groups = await deps.workGroupDecisionList?.()
+          if (groups === undefined) {
+            respondIfConnected(
+              socket,
+              errorResponse(request.id, 'work_group_decision_list_unavailable'),
+            )
+            return
+          }
+          respondIfConnected(socket, successResponse(request.id, { groups }))
+        } catch {
+          respondIfConnected(
+            socket,
+            errorResponse(request.id, 'work_group_decision_list_unavailable'),
+          )
+        }
+      })()
+      return
+    }
+
+    if (request.op === 'decision.work-groups.answer') {
+      if (deps.workGroupDecisionAnswer === undefined) {
+        respondIfConnected(
+          socket,
+          errorResponse(request.id, 'work_group_decision_answer_unavailable'),
+        )
+        return
+      }
+      socket.setTimeout(0)
+      void (async () => {
+        try {
+          const result = await deps.workGroupDecisionAnswer?.({
+            workGroupId: request.workGroupId,
+            expectedRevision: request.expectedRevision,
+            answerRequestId: request.answerRequestId,
+            answers: request.answers,
+          })
+          if (result === undefined) {
+            respondIfConnected(
+              socket,
+              errorResponse(request.id, 'work_group_decision_answer_unavailable'),
+            )
+            return
+          }
+          respondIfConnected(socket, successResponse(request.id, { answered: true, ...result }))
+        } catch (error) {
+          const code =
+            error instanceof Error && /^work_group_[a-z0-9_]+$/u.test(error.message)
+              ? error.message
+              : 'work_group_decision_answer_failed'
+          respondIfConnected(socket, errorResponse(request.id, code))
         }
       })()
       return

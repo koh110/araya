@@ -19,6 +19,7 @@ import {
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
+import { openWorkGroupStore } from '../agent/work-groups.ts'
 import {
   answerDecisionInboxQuestion,
   archiveDecisionInboxItem,
@@ -1678,6 +1679,56 @@ export function createDiscordPlugin(
             text: redactor.redact(input.text),
             nowMs: Date.now(),
           })
+        },
+        workGroupDecisionList: async () => {
+          const store = await openWorkGroupStore(
+            path.join(dataDir, 'decision-inbox', 'work-groups.sqlite'),
+          )
+          try {
+            return store.listPendingDecisions().map((group) => {
+              return {
+                ...group,
+                questions: group.questions.map((question) => {
+                  return {
+                    ...question,
+                    question: redactor.redact(question.question),
+                    context: redactor.redact(question.context),
+                    choices: question.choices.map((choice) => {
+                      return {
+                        ...choice,
+                        label: redactor.redact(choice.label),
+                        meaning: redactor.redact(choice.meaning),
+                      }
+                    }),
+                  }
+                }),
+              }
+            })
+          } finally {
+            store.close()
+          }
+        },
+        workGroupDecisionAnswer: async (input) => {
+          const store = await openWorkGroupStore(
+            path.join(dataDir, 'decision-inbox', 'work-groups.sqlite'),
+          )
+          try {
+            const result = store.answer({
+              groupId: input.workGroupId,
+              expectedRevision: input.expectedRevision,
+              answerRequestId: input.answerRequestId,
+              answers: input.answers.map((answer) => {
+                return {
+                  ...answer,
+                  text: answer.text === null ? null : redactor.redact(answer.text),
+                }
+              }),
+              now: Date.now(),
+            })
+            return { answerSetId: result.answerSet.id, created: result.created }
+          } finally {
+            store.close()
+          }
         },
         decisionInboxArchiveList: async ({ cursor, limit }) => {
           return await listPaseoDecisionInboxArchive(dataDir, { nowMs: Date.now(), cursor, limit })

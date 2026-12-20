@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 
 import { shellQuote } from '../src/infrastructure/systemd.ts'
 import { readProcessEnvironment } from './config.ts'
@@ -18,6 +19,9 @@ const CLI_PATH = fileURLToPath(new URL('../bin/cli.ts', import.meta.url))
 // npm 11 の npm run が PATH に足す node-gyp-bin の場所（「技術調査結果」）
 const NODE_GYP_BIN =
   '/usr/local/lib/node_modules/npm/node_modules/@npmcli/run-script/lib/node-gyp-bin'
+const esbuildPackageDirectory = path.dirname(
+  path.dirname(createRequire(import.meta.url).resolve('esbuild')),
+)
 
 // 偽物の npm。呼ばれ方を記録し、pack では tarball を、install では DEPLOY_TEST_ARAYA を <prefix>/bin/araya に置く
 const FAKE_NPM = `#!/bin/sh
@@ -174,7 +178,8 @@ async function runProviderBuildFixture(specifier: string) {
 
   await fs.mkdir(scriptsDirectory, { recursive: true })
   await fs.mkdir(serverDirectory, { recursive: true })
-  await fs.symlink(path.join(REPO_ROOT, 'node_modules'), path.join(root, 'node_modules'), 'dir')
+  await fs.mkdir(path.join(root, 'node_modules'), { recursive: true })
+  await fs.symlink(esbuildPackageDirectory, path.join(root, 'node_modules', 'esbuild'), 'dir')
   await fs.copyFile(
     path.join(REPO_ROOT, 'packages', 'pi-durable-paseo-provider', 'scripts', 'build.mjs'),
     buildScript,
