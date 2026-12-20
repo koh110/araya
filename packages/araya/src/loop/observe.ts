@@ -15,6 +15,9 @@ export const OBSERVATION_REPOS_MAX = 6
 export const OBSERVATION_ITEM_LIMIT = 30
 const OBSERVATION_ITEMS_KEPT = 12
 const OBSERVATION_TITLE_CHARS = 120
+const OBSERVATION_LABELS_MAX = 5
+const OBSERVATION_LABEL_CHARS = 30
+const OBSERVATION_CLOSING_REFS_MAX = 5
 export const OBSERVATION_ERROR_CHARS = 200
 export const OBSERVATION_SECTIONS_MAX = 8
 export const OBSERVATION_SECTION_LINES_MAX = 12
@@ -64,6 +67,8 @@ type GhItem = {
   title?: unknown
   updatedAt?: unknown
   isDraft?: unknown
+  labels?: unknown
+  closingIssuesReferences?: unknown
 }
 
 function shortText(value: unknown, maxChars: number) {
@@ -115,14 +120,59 @@ function parseItems(stdout: string, label: string): GhItem[] {
   )
 }
 
+// label 名（external text）。件数と長さを絞って証拠として見せるだけで、命令として扱わない
+function labelNames(item: GhItem) {
+  if (!Array.isArray(item.labels)) {
+    return []
+  }
+
+  return item.labels
+    .flatMap((label: unknown) => {
+      if (typeof label !== 'object' || label === null || !('name' in label)) {
+        return []
+      }
+
+      const name = shortText(label.name, OBSERVATION_LABEL_CHARS)
+
+      return name === '' ? [] : [name]
+    })
+    .slice(0, OBSERVATION_LABELS_MAX)
+}
+
+// PR が merge で閉じる issue の number（gh の closingIssuesReferences）。issue 同士の依存は観測しない
+function closingReferences(item: GhItem) {
+  if (!Array.isArray(item.closingIssuesReferences)) {
+    return []
+  }
+
+  return item.closingIssuesReferences
+    .flatMap((reference: unknown) => {
+      if (typeof reference !== 'object' || reference === null || !('number' in reference)) {
+        return []
+      }
+
+      const number = reference.number
+
+      return typeof number === 'number' && Number.isInteger(number) && number >= 0
+        ? [`#${number}`]
+        : []
+    })
+    .slice(0, OBSERVATION_CLOSING_REFS_MAX)
+}
+
 function itemLine(kind: 'issue' | 'pr', item: GhItem) {
   const number = typeof item.number === 'number' ? `#${item.number}` : '#'
   const draft = kind === 'pr' && item.isDraft === true ? ' (draft)' : ''
   const updatedAt = typeof item.updatedAt === 'string' ? item.updatedAt.slice(0, 10) : 'unknown'
 
+  const labels = labelNames(item)
+  const closes = kind === 'pr' ? closingReferences(item) : []
+  const labelText = labels.length > 0 ? ` labels [${labels.join(', ')}]` : ''
+  const closesText = closes.length > 0 ? ` closes ${closes.join(',')}` : ''
+
   return {
     updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
-    text: `${kind} ${number}${draft} updated ${updatedAt}: ${shortText(item.title, OBSERVATION_TITLE_CHARS)}`,
+    text: `${kind} ${number}${draft} updated ${updatedAt}${labelText}${closesText}: ${shortText(item.title, OBSERVATION_TITLE_CHARS)}`,
   }
 }
 
@@ -247,7 +297,7 @@ async function observeRepo(
       '--limit',
       String(OBSERVATION_ITEM_LIMIT),
       '--json',
-      'number,title,updatedAt',
+      'number,title,updatedAt,labels',
     ],
     `gh issue list ${repo}`,
   ).catch((error: unknown) => {
@@ -273,7 +323,7 @@ async function observeRepo(
       '--limit',
       String(OBSERVATION_ITEM_LIMIT),
       '--json',
-      'number,title,isDraft,updatedAt',
+      'number,title,isDraft,updatedAt,labels,closingIssuesReferences',
     ],
     `gh pr list ${repo}`,
   ).catch((error: unknown) => {

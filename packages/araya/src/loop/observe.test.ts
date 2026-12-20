@@ -163,6 +163,60 @@ test('loop observe: number list は bound で打ち切り、fingerprint は titl
   assert.equal(withTitlesA.repos[0]?.fingerprint, withTitlesB.repos[0]?.fingerprint)
 })
 
+test('loop observe: item に label と PR が閉じる issue を載せ、件数・長さを絞り、fingerprint と snapshot には入れない（Issue #245）', async () => {
+  const issues = (labels: unknown) => {
+    return [
+      { number: 7, title: '設計が要る', updatedAt: '2026-12-10T00:00:00Z', labels },
+      { number: 8, title: 'label なし', updatedAt: '2026-12-09T00:00:00Z' },
+    ]
+  }
+  const pulls = (closing: unknown) => {
+    return [
+      {
+        number: 9,
+        title: 'fix',
+        isDraft: true,
+        updatedAt: '2026-12-11T00:00:00Z',
+        labels: [{ name: 'bug' }],
+        closingIssuesReferences: closing,
+      },
+    ]
+  }
+  const collect = (labels: unknown, closing: unknown) => {
+    return collectGitHubObservations(
+      ['koh110/araya'],
+      makeDeps((args) => {
+        return args.includes('issue') ? ghResult(issues(labels)) : ghResult(pulls(closing))
+      }),
+    )
+  }
+
+  const observed = await collect(
+    [{ name: 'design' }, { name: 'x'.repeat(100) }, ...Array.from({ length: 8 }, (_v, n) => {
+        return { name: `l${n}` }
+      }), { id: 1 }, 'bad'],
+    [{ number: 7 }, { number: 'x' }, null, ...Array.from({ length: 8 }, (_v, n) => {
+      return { number: 100 + n }
+    })],
+  )
+  const items = observed.repos[0]?.items ?? []
+
+  assert.equal(items[0], 'pr #9 (draft) updated 2026-12-11 labels [bug] closes #7,#100,#101,#102,#103: fix')
+  assert.equal(items[1], `issue #7 updated 2026-12-10 labels [design, ${'x'.repeat(30)}, l0, l1, l2]: 設計が要る`)
+  assert.equal(items[2], 'issue #8 updated 2026-12-09: label なし')
+
+  // label・参照の変化だけでは fingerprint を動かさない（更新時刻が変わらなければ precheck は noop のまま）
+  const changed = await collect([{ name: 'other' }], [])
+  assert.equal(observed.repos[0]?.fingerprint, changed.repos[0]?.fingerprint)
+
+  // snapshot には external text（label 名）を入れない
+  assert.doesNotMatch(JSON.stringify(observationSnapshotOf('loop:x', observed)), /design|bug/u)
+
+  // label が配列でない gh の応答でも観測は壊れない
+  const malformed = await collect('not-an-array', 'not-an-array')
+  assert.equal(malformed.repos[0]?.items[1], 'issue #7 updated 2026-12-10: 設計が要る')
+})
+
 test('loop observe: 観測に gap がある repo は number list が空で fingerprint null（snapshot でも比較できない）', async () => {
   const observation = await collectGitHubObservations(
     ['koh110/araya'],

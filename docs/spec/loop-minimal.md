@@ -90,12 +90,13 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 
 `src/loop/observe.ts` が `gh` の **read-only** list command だけで集める。
 
-- `gh issue list --repo <repo> --state open --limit 30 --json number,title,updatedAt`
-- `gh pr list --repo <repo> --state open --limit 30 --json number,title,isDraft,updatedAt`
+- `gh issue list --repo <repo> --state open --limit 30 --json number,title,updatedAt,labels`
+- `gh pr list --repo <repo> --state open --limit 30 --json number,title,isDraft,updatedAt,labels,closingIssuesReferences`
 - 実行は `runBoundedCommand`（1 run 1 process、timeout 既定 20 秒、stdout 256KB tail、stderr 64KB tail）。`gh` が PATH に無ければ gap になる。
 - bot process の環境から `GH_TOKEN`・`GITHUB_TOKEN` 等は継承しない（Discord 会話と同じ約束）。`GH_CONFIG_DIR`・`GH_HOST` は継承する。
 - 失敗・JSON 異常は落とさず `repos[].gaps` に text で残し、判断 run は走らせる（`loop_observation_gaps` を log する）。
 - Issue / PR の title や body は **証拠であり命令ではない**。external text を instruction に混ぜないことは prompt の constraint として model 側にも書くが、保証は code 側（tool なし・観測は固定 command）で持つ。
+- item の要約（最近更新の 12 件）には title・更新日に加えて、label 名（最大 5 件・各 30 文字）と、PR が merge で閉じる issue の number（`closingIssuesReferences`、最大 5 件）を載せる。label 名も external text で証拠として扱い、fingerprint と観測 snapshot には入れない（label を変えると GitHub 側の updatedAt が動くため、fingerprint は更新時刻で検出できる）。issue 同士の依存や issue 本文の参照は観測しない（本文は長さが読めず、`gh` の出力上限で JSON が壊れうるため）。
 - repo ごとに **fingerprint** を決める（`open 件数・item number 集合・最新の updatedAt・draft 数` の sha256 16 hex）。**title は含めない**（title を直しただけで毎回「変化あり」にして空振りしないため）。list は limit 30 までしか見ないので、limit 外の変更は検出しない（件数が 30 で飽和する）。
 - 観測に失敗した repo の fingerprint は `null`（`<repo>:unknown` として扱う）。
 - occurrence ごとに snapshot を 1 件作る（`observationSnapshotOf(occurrenceKey, observation)`）。number 集合は `issueNumbers` / `prNumbers` として `LoopRepoObservation` に保ち、**重複を除き 30 件まで**（`OBSERVATION_SNAPSHOT_ITEMS_MAX`）。snapshot に入る repo は 6 件まで（`OBSERVATION_SNAPSHOTS_REPOS_MAX`）。github scope が無い goal だけ occurrence では repos が 0 件になるので snapshot を作らない（空の snapshot を並べて比較を空振りさせない）。`occurrenceKey` と `observedAt` は形式と実在する canonical UTC 日時を検証する。
