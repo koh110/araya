@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,9 +16,11 @@ import {
   createReporterTask,
   effectiveCompactionKeepRecentTokens,
   effectiveCompactionReserveTokens,
-  openArayaAgentHost,
+  openArayaAgentHost as openRawArayaAgentHost,
 } from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
+import { resolveCheckoutWorkGroupTarget } from './work-group-runtime.ts'
+import { openWorkGroupStore } from './work-groups.ts'
 import { answer, createFauxModels, modelError, toolCall } from '../../test/support/faux-shiki.ts'
 import {
   TRANSIENT_REMOVAL_ERROR_CODES,
@@ -51,8 +54,63 @@ async function makeAgentFixture() {
   for (const dir of [dataDir, devRoot, agentDir]) {
     await fs.mkdir(dir, { recursive: true })
   }
+  execFileSync('git', ['init', '-b', 'main'], { cwd: devRoot, stdio: 'ignore' })
+  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:koh110/araya.git'], {
+    cwd: devRoot,
+    stdio: 'ignore',
+  })
+  execFileSync('git', ['config', 'user.name', 'Araya Fixture'], { cwd: devRoot, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'araya-fixture@example.invalid'], {
+    cwd: devRoot,
+    stdio: 'ignore',
+  })
+  execFileSync('git', ['commit', '--allow-empty', '-m', 'fixture'], {
+    cwd: devRoot,
+    stdio: 'ignore',
+  })
 
   return { root, dataDir, devRoot, agentDir }
+}
+
+async function openArayaAgentHost(input: Parameters<typeof openRawArayaAgentHost>[0]) {
+  const host = await openRawArayaAgentHost(input)
+  const conversationId = host.describe().conversationId
+  if (conversationId === null) throw new Error('test_host_conversation_missing')
+
+  const store = await openWorkGroupStore(
+    path.join(input.dataDir, 'decision-inbox', 'work-groups.sqlite'),
+  )
+  try {
+    const coordinatorId = String(conversationId)
+    let group = store.getActiveGroupForCoordinator(coordinatorId)
+    if (group === undefined) {
+      const now = Date.now()
+      group = store.begin({
+        requestKey: `test-seed:${coordinatorId}`,
+        coordinatorId,
+        target: await resolveCheckoutWorkGroupTarget(input.devRoot),
+        workerIds: [],
+        now,
+      })
+      group = store.seal(group.id, group.revision, now + 1).group
+    }
+    if (store.hasActiveExecutionLease(coordinatorId)) return host
+    if (group.state === 'authorized') {
+      group = store.startExecution(group.id, group.revision, Date.now())
+    }
+    if (group.state !== 'in_progress')
+      throw new Error(`test_work_group_not_authorized:${group.state}`)
+    store.acquireExecutionLease({
+      groupId: group.id,
+      ownerId: coordinatorId,
+      expectedRevision: group.revision,
+      leaseRequestId: `test-lease:${coordinatorId}`,
+      now: Date.now(),
+    })
+    return host
+  } finally {
+    store.close()
+  }
 }
 
 // teardown の late recreate ガード (issue #70) は test 用の共有 helper に寄せた
@@ -364,7 +422,63 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
   assert.doesNotMatch(JSON.stringify(logs), /partial report|main answer|secret-detail/u)
 })
 
-test('agent host: describe から実行中 child の処理種別・経過時間を取得できる', async () => {
+test('agent host: conversationのwork-group toolsで回答不要groupを開始し、lease取得後だけwriteできる', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const outputPath = path.join(fixture.devRoot, '.group-write-proof')
+  models.script((view) => {
+    if (!view.latestPrompt.includes('GROUP-WRITER')) return answer('unexpected prompt')
+
+    switch (view.toolResults.length) {
+      case 0:
+        return toolCall('begin_work_group', {})
+      case 1:
+        return toolCall('seal_work_group', {})
+      case 2:
+        return toolCall('start_work_group', {})
+      case 3:
+        return toolCall('bash', { command: 'printf group-write-ok > .group-write-proof' })
+      case 4:
+        return toolCall('bash', {
+          command: 'git add .group-write-proof && git commit -m "work-group test commit"',
+        })
+      case 5:
+        return toolCall('bash', { command: 'printf post-commit-ok > .post-commit-proof' })
+      case 6:
+        if (view.toolResults.at(-1)?.isError) {
+          return answer(view.toolResults.at(-1)?.text ?? 'post-commit write rejected')
+        }
+        return toolCall('complete_work_group', {})
+      default:
+        return answer(view.toolResults.at(-1)?.text ?? '')
+    }
+  })
+
+  const host = await openRawArayaAgentHost({
+    dataDir: fixture.dataDir,
+    devRoot: fixture.devRoot,
+    models: models.runtime,
+    model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+    redactor: createRedactor([]),
+    deliverReport: async () => {},
+    context: BACKGROUND_CONTEXT,
+  })
+
+  try {
+    const result = await host.submit('GROUP-WRITER', 'work-group-runtime-integration-1')
+    assert.match(result, /work_group completed=/u)
+    assert.equal(await fs.readFile(outputPath, 'utf8'), 'group-write-ok')
+    assert.equal(
+      await fs.readFile(path.join(fixture.devRoot, '.post-commit-proof'), 'utf8'),
+      'post-commit-ok',
+    )
+  } finally {
+    await host.close()
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent host: task child は親のwriter leaseを継承せず、write toolが拒否される', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const progress: string[] = []
@@ -372,15 +486,16 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
 
   try {
     models.script((view) => {
-      if (view.prompt.includes('CHILD-WORK')) {
+      if (view.latestPrompt.includes('CHILD-WORK')) {
         if (view.toolResults.length === 0) {
-          return toolCall('bash', {
-            command:
-              'while [ ! -f .child-progress-release ]; do sleep 0.02; done; printf child-secret',
-          })
+          return toolCall('bash', { command: 'printf child-secret' })
         }
 
-        return answer('child 作業完了')
+        return answer(view.toolResults.at(-1)?.text ?? 'child 作業完了')
+      }
+
+      if (view.latestPrompt.startsWith('task[progress-worker] の報告:')) {
+        return answer(view.latestPrompt)
       }
 
       if (view.toolResults.length === 0) {
@@ -410,7 +525,6 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
       deliverProgress: async (text: string) => {
         progress.push(text)
       },
-      // call 単位の詳細表示を見るので window throttle は無効にする
       progressNoticeMinIntervalMs: 0,
       context: BACKGROUND_CONTEXT,
     })
@@ -419,52 +533,13 @@ test('agent host: describe から実行中 child の処理種別・経過時間�
       assert.equal(await host.submit('child 進捗テスト', 'child-progress-1'), 'main 作業完了')
       assert.ok(
         await waitUntil(() => {
-          return progress.some((message) => {
-            return message.includes('background task: コマンドを実行中')
-          })
+          return reports.length > 0
         }, 5_000),
-        `child の進捗通知が届かなかった: ${progress.join(' | ')} / ${JSON.stringify(host.describe().progress)}`,
+        `child の報告が届かなかった: ${reports.join(' | ')}`,
       )
-
-      const description = host.describe()
-      const state =
-        typeof description === 'object' && description !== null && 'progress' in description
-          ? description.progress
-          : null
-      assert.ok(typeof state === 'object' && state !== null && 'children' in state)
-      assert.ok(Array.isArray(state.children))
-      const child = state.children.find((candidate) => {
-        return (
-          typeof candidate === 'object' &&
-          candidate !== null &&
-          'name' in candidate &&
-          candidate.name === 'progress-worker'
-        )
-      })
-      assert.ok(
-        typeof child === 'object' &&
-          child !== null &&
-          'operation' in child &&
-          'phaseStartedAtMs' in child &&
-          'phaseStartedAtIsEstimated' in child,
-      )
-      assert.equal(child.operation, 'bash')
-      assert.equal(typeof child.phaseStartedAtMs, 'number')
-      assert.equal(child.phaseStartedAtIsEstimated, true)
-      assert.equal(typeof child.requestStartedAtMs, 'number')
-      // child の command も fenced code block に全文出す（連結より後も command の一部なので伏せない）。
-      // tool 出力と secret は出さない
-      assert.ok(
-        progress.some((message) => {
-          return message.includes(
-            'background task: コマンドを実行中\n```bash\nwhile [ ! -f .child-progress-release ]; do sleep 0.02; done; printf [REDACTED]\n```',
-          )
-        }),
-        `child の command 要約が届かなかった: ${progress.join(' | ')}`,
-      )
-      assert.doesNotMatch(progress.join('\n'), /CHILD-WORK|child-secret/u)
+      assert.match(reports.join('\n'), /work_group_write_denied/u)
+      assert.doesNotMatch(reports.join('\n'), /child-secret/u)
     } finally {
-      await fs.writeFile(path.join(fixture.devRoot, '.child-progress-release'), 'release')
       assert.ok(
         await waitUntil(() => {
           return reports.length > 0
@@ -1035,7 +1110,7 @@ test('agent host: deliverReport 失敗後は durable state から同じ event ID
   }
 })
 
-// 実 Harness で abort 通知を試す共通の組み立て。child は release file ができるまで bash で止まり、
+// 実 Harness で abort 通知を試す共通の組み立て。child は release file ができるまで bash で停止し、
 // main は child を spawn して answer を返す。host.stop() で main と background task を止めると reporter の abort handler が走る
 async function openAbortScenario(input: {
   fixture: Awaited<ReturnType<typeof makeAgentFixture>>
@@ -1044,11 +1119,20 @@ async function openAbortScenario(input: {
   progress: string[]
   deliveryRetryMs?: number
 }) {
+  let markChildStarted!: () => void
+  let releaseChild!: () => void
+  const childStarted = new Promise<void>((resolve) => {
+    markChildStarted = resolve
+  })
+  const childGate = new Promise<void>((resolve) => {
+    releaseChild = resolve
+  })
   input.models.script((view) => {
-    if (view.prompt.includes('CHILD-WORK')) {
+    if (view.latestPrompt.includes('CHILD-WORK')) {
       if (view.toolResults.length === 0) {
-        return toolCall('bash', {
-          command: 'while [ ! -f .abort-child-release ]; do sleep 0.02; done',
+        markChildStarted()
+        return childGate.then(() => {
+          return answer('child 作業完了')
         })
       }
 
@@ -1066,7 +1150,7 @@ async function openAbortScenario(input: {
     return answer('main 作業完了')
   })
 
-  return await openArayaAgentHost({
+  const host = await openArayaAgentHost({
     dataDir: input.fixture.dataDir,
     devRoot: input.fixture.devRoot,
     models: input.models.runtime,
@@ -1084,6 +1168,7 @@ async function openAbortScenario(input: {
     progressNoticeMinIntervalMs: 0,
     context: BACKGROUND_CONTEXT,
   })
+  return { host, childStarted, releaseChild }
 }
 
 test('agent host: main session から所有する child conversation だけを個別に停止できる', async () => {
@@ -1092,23 +1177,17 @@ test('agent host: main session から所有する child conversation だけを�
   const progress: string[] = []
 
   try {
-    const host = await openAbortScenario({
+    const scenario = await openAbortScenario({
       fixture,
       models,
       progress,
       deliverReport: async () => {},
     })
+    const { host } = scenario
 
     try {
       assert.equal(await host.submit('個別停止の確認', 'child-stop-1'), 'main 作業完了')
-      assert.ok(
-        await waitUntil(() => {
-          return progress.some((message) => {
-            return message.includes('コマンドを実行中')
-          })
-        }, 20_000),
-        `child の実行開始が観測されなかった: ${progress.join(' | ')}`,
-      )
+      await scenario.childStarted
 
       const mainConversationId = host.describe().conversationId
       assert.ok(mainConversationId !== null)
@@ -1130,14 +1209,16 @@ test('agent host: main session から所有する child conversation だけを�
       }
 
       assert.ok(host.stopChildConversation !== undefined)
-      await host.stopChildConversation(childConversationId)
+      const stopping = host.stopChildConversation(childConversationId)
+      scenario.releaseChild()
+      await stopping
       assert.equal(
         host.describe().conversationId,
         mainConversationId,
         'main conversation remains unchanged',
       )
     } finally {
-      await fs.writeFile(path.join(fixture.devRoot, '.abort-child-release'), 'release')
+      scenario.releaseChild()
       await host.close()
     }
   } finally {
@@ -1152,7 +1233,7 @@ test('agent host: 実 Harness の abort handler で、通知の永続受付が�
   const abortAttempts: { eventId: string; text: string }[] = []
 
   try {
-    const host = await openAbortScenario({
+    const scenario = await openAbortScenario({
       fixture,
       models,
       progress,
@@ -1163,20 +1244,16 @@ test('agent host: 実 Harness の abort handler で、通知の永続受付が�
         if (abortAttempts.length <= 2) throw new Error('persistence rejected')
       },
     })
+    const { host } = scenario
 
     try {
       assert.equal(await host.submit('abort 通知の再試行', 'abort-retry-1'), 'main 作業完了')
-      assert.ok(
-        await waitUntil(() => {
-          return progress.some((message) => {
-            return message.includes('コマンドを実行中')
-          })
-        }, 20_000),
-        `child の実行開始が観測されなかった: ${progress.join(' | ')}`,
-      )
+      await scenario.childStarted
 
       assert.ok(host.stop !== undefined, 'host.stop が提供されていない')
-      await host.stop()
+      const stopping = host.stop()
+      scenario.releaseChild()
+      await stopping
 
       assert.ok(
         await waitUntil(() => {
@@ -1195,7 +1272,7 @@ test('agent host: 実 Harness の abort handler で、通知の永続受付が�
       assert.match(abortAttempts[0]?.eventId ?? '', /^araya-report-[a-f0-9]{32}$/u)
       assert.match(abortAttempts[2]?.text ?? '', /task\[abort-worker\] が中止されました/u)
     } finally {
-      await fs.writeFile(path.join(fixture.devRoot, '.abort-child-release'), 'release')
+      scenario.releaseChild()
       await host.close()
     }
   } finally {
@@ -1211,7 +1288,7 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
   const secondAttempts: string[] = []
 
   try {
-    const first = await openAbortScenario({
+    const firstScenario = await openAbortScenario({
       fixture,
       models,
       progress,
@@ -1224,17 +1301,11 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
         throw new Error('persistence rejected')
       },
     })
+    const { host: first } = firstScenario
 
     try {
       assert.equal(await first.submit('abort 通知の再起動', 'abort-restart-1'), 'main 作業完了')
-      assert.ok(
-        await waitUntil(() => {
-          return progress.some((message) => {
-            return message.includes('コマンドを実行中')
-          })
-        }, 20_000),
-        `child の実行開始が観測されなかった: ${progress.join(' | ')}`,
-      )
+      await firstScenario.childStarted
 
       assert.ok(first.stop !== undefined, 'host.stop が提供されていない')
       // stop() は abort handler が終わるまで戻らない。handler が通知の受付を待っている間に close したいので待たない
@@ -1247,13 +1318,12 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
       )
     } finally {
       // 通知を受け付けられないまま close する。signal が止まった handler は terminal にも fault にもせず戻る
+      firstScenario.releaseChild()
       await first.close()
     }
     assert.equal(firstAttempts.length, 1, 'close 前に上限回数まで使い切ってはならない')
 
-    await fs.writeFile(path.join(fixture.devRoot, '.abort-child-release'), 'release')
-
-    const second = await openAbortScenario({
+    const secondScenario = await openAbortScenario({
       fixture,
       models,
       progress,
@@ -1261,6 +1331,7 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
         if (kind === 'task-abort') secondAttempts.push(eventId)
       },
     })
+    const { host: second } = secondScenario
 
     try {
       // 再起動後に abort handler が再実行され、受け付けられなかった通知が同じ event ID で再送される
@@ -1272,6 +1343,7 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
       )
       assert.equal(secondAttempts[0], firstAttempts[0])
     } finally {
+      await fs.writeFile(path.join(fixture.devRoot, '.abort-child-release'), 'release')
       await second.close()
     }
   } finally {

@@ -821,6 +821,91 @@ test('frontend bridge: decision inbox は安全に検証した要求だけを一
   }
 })
 
+test('frontend bridge: work-group判断を一覧し、一括回答を永続ownerへ渡す', async () => {
+  const dataDir = await makeDataDir('wg')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const groups = [
+    {
+      workGroupId: 'group-1',
+      revision: 2,
+      target: {
+        repositoryId: '123456',
+        repository: 'koh110/araya',
+        branch: 'refs/heads/feature/work-groups',
+        headSha: '0123456789abcdef0123456789abcdef01234567',
+        pullRequestUrl: 'https://github.com/koh110/araya/pull/123',
+      },
+      questions: [
+        {
+          questionId: 'question-1',
+          question: '変更を含めますか？',
+          context: '確認待ちの例です。',
+          allowFreeText: false,
+          choices: [{ id: 'include', label: '含める', meaning: 'この変更を許可する' }],
+        },
+      ],
+      createdAt: 1_700_000_000_000,
+    },
+  ]
+  const answerInput = {
+    workGroupId: 'group-1',
+    expectedRevision: 2,
+    answerRequestId: 'confirmation-center-answer-1',
+    answers: [{ questionId: 'question-1', choiceId: 'include', text: null }],
+  }
+  const answerCalls: unknown[] = []
+  const bridge = createFrontendBridge({
+    dataDir,
+    session,
+    workGroupDecisionList: async () => {
+      return groups
+    },
+    workGroupDecisionAnswer: async (input) => {
+      answerCalls.push(input)
+      return { answerSetId: 'answer-set-1', created: true }
+    },
+  })
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'work-groups-list', op: 'decision.work-groups.list' })}\n`,
+      ),
+      { version: 1, id: 'work-groups-list', ok: true, result: { groups } },
+    )
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'work-groups-answer', op: 'decision.work-groups.answer', ...answerInput })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'work-groups-answer',
+        ok: true,
+        result: { answered: true, answerSetId: 'answer-set-1', created: true },
+      },
+    )
+    assert.deepEqual(answerCalls, [answerInput])
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'work-groups-answer-invalid', op: 'decision.work-groups.answer', ...answerInput, answers: [] })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'work-groups-answer-invalid',
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
+    )
+    assert.equal(answerCalls.length, 1)
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('frontend bridge: decision inbox のアーカイブ要求を検証して owner に渡す', async () => {
   const dataDir = await makeDataDir('archive')
   const socketPath = frontendBridgeSocketPath(dataDir)

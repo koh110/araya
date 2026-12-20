@@ -26,10 +26,12 @@ type FauxView = {
   taskKey: string
   // 最初の user message（課題の prompt）の text
   prompt: string
+  // 最後の user message。task report など後続入力の判定に使う
+  latestPrompt: string
   toolResults: FauxToolResult[]
 }
 
-export type FauxStep = (view: FauxView) => AssistantMessage
+export type FauxStep = (view: FauxView) => AssistantMessage | Promise<AssistantMessage>
 
 function textOf(content: Message['content']) {
   if (typeof content === 'string') {
@@ -48,13 +50,17 @@ function viewOf(messages: readonly Message[]) {
     return message.role === 'user'
   })
   const promptText = prompt === undefined ? '' : textOf(prompt.content)
+  const latestPromptMessage = messages.findLast((message) => {
+    return message.role === 'user'
+  })
+  const latestPrompt = latestPromptMessage === undefined ? '' : textOf(latestPromptMessage.content)
   const taskKey = /^課題の識別子: (\S+)$/mu.exec(promptText)?.[1] ?? ''
   const toolResults = messages.flatMap((message) => {
     return message.role === 'toolResult'
       ? [{ toolName: message.toolName, isError: message.isError, text: textOf(message.content) }]
       : []
   })
-  const view: FauxView = { taskKey, prompt: promptText, toolResults }
+  const view: FauxView = { taskKey, prompt: promptText, latestPrompt, toolResults }
 
   return view
 }

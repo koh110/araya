@@ -4,7 +4,7 @@
 
 Araya must keep explicitly requested human decisions discoverable across the Araya loop and agent decision requests, regardless of which UI displays them. Paseo is a consumer, not the owner of decision state or discovery logic.
 
-The inbox is a read model over source-owned durable records. It does not infer obligations from free-form reports and does not duplicate the authoritative status of a source item.
+The inbox is a read model over source-owned durable records and explicit Araya work-group records. It does not infer obligations or group membership from free-form reports and does not duplicate the authoritative status of a source item.
 
 ## Scope and obligation boundary
 
@@ -15,13 +15,14 @@ V1 sources:
 - Loop proposals (`investigate`, `dispatch`, `request_human`) from the Araya loop state.
 - Goal review due dates: a non-retired goal with a non-null `reviewAt` at or before the injected wall-clock time requires review until the user changes or retires the goal.
 - `request_human_decision` records produced by the Confirmation Center MCP tool.
+- Explicit work groups coordinating questions and authorization for one shared mutation scope; their prompt and lifecycle contract is defined in [decision-work-coordination.md](./decision-work-coordination.md).
 - Source adapters are explicit in the Araya aggregate; V1 has no dynamic plugin registry. A new runtime must add a core adapter and report source health before it can contribute to an all-clear result.
 
 The producer must persist the decision request before it waits, reports completion, or returns control. A model prompt alone is not a registration guarantee. Patrol children may report an assessment and recommendation; when a concrete human answer is still required, the parent must use a persistent decision-request producer.
 
 ## Source of truth and lifecycle
 
-The common inbox is a projection. Loop proposal status remains in `LoopState`; agent decision request status remains with its request record; goal review obligations are derived from the durable goal's review deadline and status. Answer and close operations continue through the owning source's existing handler.
+The common inbox is a projection. Loop proposal status remains in `LoopState`; agent decision request status remains with its request record; goal review obligations are derived from the durable goal's review deadline and status. Coordinated work-group authorization and its answer set use the lifecycle in [decision-work-coordination.md](./decision-work-coordination.md). Standalone answer and close operations continue through the owning source's existing handler.
 
 The unresolved-list projection exposes these statuses (source-resolved items are omitted):
 
@@ -32,6 +33,8 @@ The unresolved-list projection exposes these statuses (source-resolved items are
 TTL or history-retention limit must not silently erase an unanswered obligation. Loop proposals that expire are projected as stale and remain in the active inbox until a user explicitly archives them; agent decision requests that time out follow the same rule. A due goal review remains active until its source condition is explicitly changed and is not archivable. Archiving is a presentation-lifecycle action, not an answer, withdrawal, or source-record deletion. It removes the expired item from the active inbox and stores a bounded snapshot in the Araya-owned archive so it remains reviewable. Source records remain authoritative and unchanged. Archiving is never automatic.
 
 Loop proposals are first scoped by proposal key (the same decision for the same goal set). Earlier proposals that can no longer be answered (expired, or every question stale) stay as open source records and are folded as before: if the key has an answerable `pending` proposal, stale proposals are folded into the latest pending item; otherwise the newest stale proposal represents the key. Within the pending proposals for a key, the projection folds only items whose normalized question text and ordered choice labels/replies are identical (Unicode NFC, with whitespace collapsed). The newest item represents each identical-content group; pending items with different questions or choices remain separate, even if they reference the same PR. The representative's context records how many earlier proposals were folded and the creation time of the oldest one; proposals the user had already archived are not counted. Folding is a presentation rule only: it never modifies, resolves, or archives a source record, and applies only to Loop proposals. Agent decision requests and goal reviews are never folded, even when their text is identical, because each one has its own producer or goal waiting for an answer. Folding happens before the archive filter, so archiving a stale representative also hides its folded stale history; a newer proposal for the same key (a new `createdAt`) is a new obligation and is shown again.
+
+This same-content folding is presentation-only; it is not the work-group mechanism and must not authorize or start work. Cross-source questions that can affect one shared target are coordinated only through the explicit work-group contract.
 
 ## Data model
 
