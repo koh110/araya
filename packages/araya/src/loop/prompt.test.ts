@@ -4,6 +4,7 @@ import { test } from 'vite-plus/test'
 import {
   buildDecisionPrompt,
   buildGoalPatrolPrompt,
+  buildInjectPrompt,
   LOOP_CONVERSATION_INSTRUCTIONS,
   LOOP_CONVERSATION_READ_INSTRUCTIONS,
   PROMPT_EVIDENCE_GOALS,
@@ -502,6 +503,29 @@ test('loop prompt: goalEvidence を渡さない prompt は従来と同じ（evid
 
   assert.doesNotMatch(prompt, /delivery 後の観測差/u)
   assert.match(prompt, /# main 会話に渡した案件（inject 済み/u)
+})
+
+test('loop prompt: buildInjectPrompt は goal の permission を進め方に反映し、最も狭い指定に従う（Issue #243）', () => {
+  const request = injectFixture(1, { status: 'pending', injectedAt: null })
+  const build = (...permissions: Array<LoopGoal['permission']>) => {
+    const goals = permissions.map((permission, index) => {
+      return { ...goalFixture(), key: `g${index}`, ...(permission === undefined ? {} : { permission }) }
+    })
+
+    return buildInjectPrompt({ goals, proposal: proposalFixture(), request }).content
+  }
+
+  // 未指定は従来どおり。許可の行を足さない
+  assert.doesNotMatch(build(undefined), /この goal の許可は/u)
+  assert.match(build('read'), /許可は `read` です。read-only/u)
+  assert.match(build('branch_pr'), /許可は `branch_pr` です.*draft PR.*ready 化・merge・deploy はしない/u)
+  // read が 1 つでもあれば read。未指定の goal は狭めない
+  assert.match(build('branch_pr', 'read', undefined), /許可は `read` です/u)
+  assert.match(build('branch_pr', undefined), /許可は `branch_pr` です/u)
+  // どの区分でも merge・deploy・外部送信を許さない文は残る
+  for (const content of [build('read'), build('branch_pr'), build(undefined)]) {
+    assert.match(content, /production deploy・merge・外部送信・破壊的な操作は、この承認では許可されていません/u)
+  }
 })
 
 test('loop prompt: buildGoalPatrolPrompt は goal の現状と巡査の進め方を main 会話に渡し、作業・status 変更・外部操作を許可しない', () => {

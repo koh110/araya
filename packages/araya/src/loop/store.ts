@@ -65,6 +65,7 @@ import {
   type LoopGoalEvidenceDelta,
   type LoopGoalEvidenceDelivery,
   type LoopGoalInput,
+  type LoopGoalPermission,
   type LoopObservationSnapshot,
   type LoopInjectAuthorizer,
   type LoopInjectRequest,
@@ -504,6 +505,7 @@ export async function setGoal(
         reviewAt: input.reviewAt,
         // 編集で省略した場合は保存済みの指定を保つ（下で previous から戻す）
         autoDispatch: input.autoDispatch,
+        permission: input.permission,
       },
       nowMs,
       reviewDefaultDays,
@@ -533,6 +535,12 @@ export async function setGoal(
       } else if (state.goals[existingIndex] !== undefined) {
         state.goals[existingIndex].autoDispatch = keptAutoDispatch
       }
+      const keptPermission = input.permission ?? previous?.permission
+      if (keptPermission === undefined) {
+        delete state.goals[existingIndex]?.permission
+      } else if (state.goals[existingIndex] !== undefined) {
+        state.goals[existingIndex].permission = keptPermission
+      }
 
       const updatedGoal = state.goals[existingIndex]
       if (updatedGoal === undefined) {
@@ -554,6 +562,8 @@ export type LoopGoalUpdatePatch = {
   reviewAt?: string | null
   // true / false で上書き、null で全体設定を継ぐ状態へ戻す
   autoDispatch?: boolean | null
+  // read / branch_pr で指定し、null で未指定（従来どおり）へ戻す
+  permission?: LoopGoalPermission | null
 }
 
 export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUpdatePatch) {
@@ -562,7 +572,8 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
     patch.scope === undefined &&
     patch.constraints === undefined &&
     patch.reviewAt === undefined &&
-    patch.autoDispatch === undefined
+    patch.autoDispatch === undefined &&
+    patch.permission === undefined
   ) {
     throw loopError('loop_invalid_argument', 'goal update では変更する項目を指定してください')
   }
@@ -608,6 +619,13 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
     } else {
       updated.autoDispatch = nextAutoDispatch
     }
+    const nextPermission =
+      patch.permission === undefined ? previous.permission : (patch.permission ?? undefined)
+    if (nextPermission === undefined) {
+      delete updated.permission
+    } else {
+      updated.permission = nextPermission
+    }
     state.goals[index] = updated
 
     return { goal: updated, created: false }
@@ -631,6 +649,7 @@ function loopGoalDeletionRevision(goal: LoopGoal): string {
         updatedAt: goal.updatedAt,
         reviewAt: goal.reviewAt,
         autoDispatch: goal.autoDispatch ?? null,
+        permission: goal.permission ?? null,
         lastPatrolAt: goal.lastPatrolAt,
       }),
       'utf8',

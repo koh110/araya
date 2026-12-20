@@ -1850,6 +1850,38 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
   }
 })
 
+test('loop store: goal の permission は保存・更新でき、省略した再 set で消えず、不正値の state は拒否する（Issue #243）', async () => {
+  const fixture = await makeLoopFixture()
+  const permissionOf = async () => {
+    return (await readLoopState(fixture.dataDir)).goals.find((goal) => {return goal.key === 'quality'})?.permission
+  }
+
+  try {
+    await setGoal(fixture.dataDir, { key: 'quality', objective: 'o', permission: 'read' })
+    assert.equal(await permissionOf(), 'read')
+    await setGoal(fixture.dataDir, { key: 'quality', objective: 'o2' })
+    assert.equal(await permissionOf(), 'read')
+    await updateGoal(fixture.dataDir, 'quality', { permission: 'branch_pr' })
+    assert.equal(await permissionOf(), 'branch_pr')
+    await updateGoal(fixture.dataDir, 'quality', { objective: 'o3' })
+    assert.equal(await permissionOf(), 'branch_pr')
+    await updateGoal(fixture.dataDir, 'quality', { permission: null })
+    assert.equal(await permissionOf(), undefined)
+
+    const state = await readLoopState(fixture.dataDir)
+    const broken = brokenState({
+      goals: state.goals.map((goal) => {
+        return { ...goal, permission: 'merge' }
+      }),
+    })
+    await assert.rejects(() => {
+      return writeLoopState(fixture.dataDir, broken)
+    })
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: investigate proposal も inject request になる（人間の承認 / autoDispatch gate）', async () => {
   const fixture = await makeLoopFixture()
   const investigateKey = proposalKeyOf({ goalKeys: ['quality'], decision: 'investigate' })

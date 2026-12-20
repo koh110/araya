@@ -26,6 +26,7 @@ import {
   type LoopGoalStatus,
   type LoopInjectRequest,
   type LoopProposal,
+  isLoopGoalPermission,
   isLoopProposalExpired,
   isLoopProposalPending,
   type LoopSettings,
@@ -102,6 +103,7 @@ const GOAL_WRITE_OPTIONS = [
   'constraint-append',
   'review-at',
   'auto-dispatch',
+  'permission',
   'data-dir',
 ]
 const SETTINGS_SET_OPTIONS = [
@@ -134,6 +136,7 @@ const GOAL_UPDATE_HELP = [
   '  --constraint-append <a,b,...> 既存の constraints に追記する（重複は足さない）',
   '  --review-at <YYYY-MM-DD|ISO datetime|none>  review 期限（none で無期限）',
   '  --auto-dispatch <true|false|inherit>  この goal の proposal を自動承認するか（inherit で全体設定を継ぐ）',
+  '  --permission <read|branch_pr|inherit>  inject で許す操作。read は読むだけ、branch_pr は branch への commit・push と draft PR まで（merge・deploy はどちらも不可。inherit で未指定へ戻す）',
   '  --data-dir <path>            state の場所を明示する（通常は不要）',
   '  --constraint と --constraint-append は同時に指定できません。',
   '  更新後に、変更した項目の更新前と更新後を表示します。',
@@ -206,6 +209,27 @@ function goalAutoDispatchOf(value: string | undefined) {
   const parsed = goalAutoDispatchPatchOf(value)
 
   return parsed === null || parsed === undefined ? {} : { autoDispatch: parsed }
+}
+
+// goal の --permission: read / branch_pr / inherit（inherit は未指定へ戻す）
+function goalPermissionPatchOf(value: string | undefined) {
+  if (value === undefined || value === 'inherit') {
+    return value === undefined ? undefined : null
+  }
+
+  if (!isLoopGoalPermission(value)) {
+    throw new Error(
+      'loop_invalid_argument: --permission は read・branch_pr・inherit のどれかで指定してください',
+    )
+  }
+
+  return value
+}
+
+function goalPermissionOf(value: string | undefined) {
+  const parsed = goalPermissionPatchOf(value)
+
+  return parsed === null || parsed === undefined ? {} : { permission: parsed }
 }
 
 function booleanOf(name: string, value: string | undefined) {
@@ -380,6 +404,9 @@ function goalLine(goal: LoopGoal) {
   lines.push(`  reviewAt: ${goal.reviewAt ?? 'none'}（過ぎていれば自動 paused）`)
   lines.push(
     `  autoDispatch: ${goal.autoDispatch === undefined ? '全体設定を継ぐ' : String(goal.autoDispatch)}（mode=active のときの自動承認）`,
+  )
+  lines.push(
+    `  permission: ${goal.permission ?? '未指定（作業可・merge/deploy 不可）'}（inject で許す操作）`,
   )
   lines.push(
     `  lastPatrolAt: ${goal.lastPatrolAt ?? '（未巡査）'}（goalPatrolMinutes 間隔の定期巡査の基準時刻）`,
@@ -738,6 +765,10 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
     lines.push(`  autoDispatch: ${show(before.autoDispatch)} → ${show(after.autoDispatch)}`)
   }
 
+  if (before.permission !== after.permission) {
+    lines.push(`  permission: ${before.permission ?? 'inherit'} → ${after.permission ?? 'inherit'}`)
+  }
+
   if (before.reviewAt !== after.reviewAt) {
     lines.push(`  reviewAt: ${before.reviewAt ?? 'none'} → ${after.reviewAt ?? 'none'}`)
   }
@@ -812,6 +843,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
             constraints: goalListOf(options.constraint) ?? [],
             reviewAt: options['review-at'],
             ...goalAutoDispatchOf(options['auto-dispatch']),
+            ...goalPermissionOf(options.permission),
           },
           { replace: false },
         )
@@ -826,7 +858,8 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         options.constraint === undefined &&
         options['constraint-append'] === undefined &&
         options['review-at'] === undefined &&
-        options['auto-dispatch'] === undefined
+        options['auto-dispatch'] === undefined &&
+        options.permission === undefined
       ) {
         throw new Error(
           `loop_invalid_argument: goal update では変更する項目を指定してください\n${GOAL_UPDATE_HELP}`,
@@ -858,6 +891,9 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         ...(options['review-at'] !== undefined ? { reviewAt: options['review-at'] } : {}),
         ...(options['auto-dispatch'] !== undefined
           ? { autoDispatch: goalAutoDispatchPatchOf(options['auto-dispatch']) }
+          : {}),
+        ...(options.permission !== undefined
+          ? { permission: goalPermissionPatchOf(options.permission) }
           : {}),
       }
       assertGoalUpdateTransportLimits(key, patch)
