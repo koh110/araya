@@ -30,8 +30,9 @@ function structuredModelError(status: number): FauxResponseFactory {
   }
 }
 
-async function makeTempDir() {
-  return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-agent-model-test-')))
+async function makeTempFixture() {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-agent-model-test-')))
+  return { root, agentDir: path.join(root, 'pi'), dataDir: path.join(root, 'data') }
 }
 
 function piSettings(
@@ -51,13 +52,10 @@ function piSettings(
 }
 
 test('resolveConfiguredModel: 設定された model をそのまま返し、thinking level は model の対応 capability に clamp する', async () => {
-  const root = await makeTempDir()
+  const fixture = await makeTempFixture()
 
   try {
-    const models = await createFauxModels({
-      agentDir: path.join(root, 'pi'),
-      dataDir: path.join(root, 'data'),
-    })
+    const models = await createFauxModels(fixture)
     // Pi の既定が別の model を指していても、設定された model から其他的には切り替えない
     const settings = piSettings({ defaultProvider: 'openai', defaultModel: 'gpt-5.5' })
 
@@ -96,18 +94,15 @@ test('resolveConfiguredModel: 設定された model をそのまま返し、thin
 
     assert.equal(off.model.thinkingLevel, 'minimal')
   } finally {
-    await fs.rm(root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
 test('resolveConfiguredModel: reasoning model の thinking level は保たれ、null のとき Pi settings → 既定 → DEFAULT の順で補う', async () => {
-  const root = await makeTempDir()
+  const fixture = await makeTempFixture()
 
   try {
-    const models = await createFauxModels(
-      { agentDir: path.join(root, 'pi'), dataDir: path.join(root, 'data') },
-      { reasoning: true },
-    )
+    const models = await createFauxModels(fixture, { reasoning: true })
     const model = { provider: models.model.provider, id: models.model.id }
 
     // 指定された level はそのまま（faux-reasoning-1 は off..high に対応）
@@ -170,18 +165,15 @@ test('resolveConfiguredModel: reasoning model の thinking level は保たれ、
 
     assert.equal(fallback.model.thinkingLevel, 'medium')
   } finally {
-    await fs.rm(root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
 test('resolveConfiguredModel: model 一覧に無い model は Pi の既定へ戻さず失敗を返す', async () => {
-  const root = await makeTempDir()
+  const fixture = await makeTempFixture()
 
   try {
-    const models = await createFauxModels({
-      agentDir: path.join(root, 'pi'),
-      dataDir: path.join(root, 'data'),
-    })
+    const models = await createFauxModels(fixture)
     const settings = piSettings({ defaultProvider: 'openai', defaultModel: 'gpt-5.5' })
     const resolution = resolveConfiguredModel(
       models.runtime,
@@ -197,18 +189,15 @@ test('resolveConfiguredModel: model 一覧に無い model は Pi の既定へ戻
 
     assert.equal(resolution.message, 'faux/no-such-model は Pi の model 一覧にありません')
   } finally {
-    await fs.rm(root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
 test('resolveConfiguredModel: 認証の無い model は失敗を返す', async () => {
-  const root = await makeTempDir()
+  const fixture = await makeTempFixture()
 
   try {
-    const models = await createFauxModels({
-      agentDir: path.join(root, 'pi'),
-      dataDir: path.join(root, 'data'),
-    })
+    const models = await createFauxModels(fixture)
     // model 一覧にはあるが、認証も available snapshot にも無い runtime を模す
     const noAuth: ModelLookup = {
       getModel: (provider, id) => {return models.runtime.getModel(provider, id)},
@@ -232,7 +221,7 @@ test('resolveConfiguredModel: 認証の無い model は失敗を返す', async (
       'faux/faux-1 の認証がありません。araya pi で /login を実行してください',
     )
   } finally {
-    await fs.rm(root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 })
 
