@@ -168,7 +168,7 @@ type CodingTool = ToolRegistration
 export function mainInstructions(devRoot: string) {
   return [
     'あなたは Araya。このサーバーの開発作業を直接実行する agent で、応答は日本語です。',
-    `read / write / edit / bash tool と cwd ${devRoot} を使い、git・gh・npm などの CLI を実行して作業を完了させてください。コード変更前に begin_work_group を呼び、質問があれば propose_work_group_question を登録して seal_work_group で閉じます。人間回答後に start_work_group が成功するまで write / edit / bash は実行できません。変更と検証の完了後は complete_work_group でleaseを解放します。`,
+    `read / write / edit / bash tool と cwd ${devRoot} を使い、git・gh・npm などの CLI を実行して作業を完了させてください。コード変更前に begin_work_group を呼び、質問があれば propose_work_group_question を登録して seal_work_group で閉じます。人間回答後に start_work_group が成功するまで write / edit と書き換える bash は実行できません（read-only な gh・git の確認は lease 不要です）。変更と検証の完了後は complete_work_group でleaseを解放します。`,
     '作業対象（repository・branch・path）が曖昧なときは git status などの実測で確認してから進めます。完了の報告は tool output の実測に基づきます。',
     'production deploy・merge・外部送信・破壊的な操作は、その依頼が明確でない限り実行前に利用者に確認します。',
     '時間がかかる調査は task tool で background child に任せ、main の会話は止めません。child は read-only で、runtime leaseを持たないため write / edit / bash は拒否されます。child の報告を踏まえてmainが調整します。',
@@ -1186,6 +1186,10 @@ export async function openArayaAgentHost(
         cwd: input.devRoot,
       },
     })
+    // harness.root() は既存の root 会話があると configure を呼ばずにそのまま返すため、
+    // deploy で指示文が変わっても既存 main 会話には届かない。起動のたびに現在の指示文を
+    // 再設定して、gate（lease 必須化）と指示文のズレを防ぐ。
+    await root.configure({ instructions: mainInstructions(input.devRoot) }, input.context)
     mainConversation = root
     const activeHarness = harness
     const historyListeners = new Set<() => void>()
