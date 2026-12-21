@@ -70,15 +70,20 @@ if [ -f "$DISCORD_ENV_FILE" ] && grep -Eq '^[[:space:]]*[A-Z][A-Z0-9_]*[[:space:
 fi
 
 cd "$REPO_ROOT"
+# @araya/shared は registry に無い workspace package のため、araya の tarball と
+# 同一の npm install に含めて入れないと依存解決で registry 照会に失敗する。
+# shared の dist を先に作ってから pack する（root の prepack でも作られるが、順序を保証する）。
+npm run build --workspace @araya/shared
+npm pack --pack-destination "$PACK_DIR" --workspace @araya/shared
 npm pack --pack-destination "$PACK_DIR"
 set -- "$PACK_DIR"/*.tgz
-if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-  printf 'error: expected exactly one package tarball in %s\n' "$PACK_DIR" >&2
+if [ "$#" -ne 2 ] || [ ! -f "$1" ] || [ ! -f "$2" ]; then
+  printf 'error: expected exactly two package tarballs in %s\n' "$PACK_DIR" >&2
   exit 1
 fi
 
 # 同名・同versionの既存symlinkをnpmがup-to-date扱いしないよう強制置換する。
-npm install --global --prefix "$PREFIX" --no-audit --no-fund --force "$1"
+npm install --global --prefix "$PREFIX" --no-audit --no-fund --force "$1" "$2"
 
 # 入れた araya で Discord bot の unit を入れ直し、新しいコードで起動し直す（止めてあった unit も起動する）。
 # unit file には PATH を書くので、npm run が足した entry（checkout の node_modules/.bin など）を外して渡す。
