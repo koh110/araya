@@ -33,36 +33,12 @@ async function readPackageManifest(filePath: string): Promise<Pkg> {
   return parsed
 }
 
-function dependenciesMatch(name: string, rootValue: string | undefined, workspaceValue: string) {
-  if (rootValue === workspaceValue) return true
-  if (
-    name === '@araya/shared' &&
-    workspaceValue === '*' &&
-    rootValue?.startsWith('file:')
-  ) {
-    return (
-      path.resolve(REPO_ROOT, rootValue.slice('file:'.length)) ===
-      path.resolve(REPO_ROOT, 'packages/shared')
-    )
-  }
-  if (!rootValue?.startsWith('file:') || !workspaceValue.startsWith('file:')) return false
-  const rootTarget = path.resolve(REPO_ROOT, rootValue.slice('file:'.length))
-  const workspaceTarget = path.resolve(
-    REPO_ROOT,
-    'packages/araya',
-    workspaceValue.slice('file:'.length),
-  )
-  return name === '@araya/shared' && rootTarget === workspaceTarget
-}
-
 test('root manifest declares all runtime dependencies of packages/araya', async () => {
   const root = await readPackageManifest(path.join(REPO_ROOT, 'package.json'))
   const ws = await readPackageManifest(path.join(REPO_ROOT, 'packages/araya/package.json'))
   const rootDeps = root.dependencies ?? {}
   const mismatches = Object.entries(ws.dependencies ?? {})
-    .filter(([name, version]) => {
-      return !dependenciesMatch(name, rootDeps[name], version)
-    })
+    .filter(([name, version]) => {return rootDeps[name] !== version})
     .map(([name, version]) => {
       return `${name}: workspace=${version} root=${rootDeps[name] ?? '(missing)'}`
     })
