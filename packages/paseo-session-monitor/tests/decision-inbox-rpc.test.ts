@@ -304,12 +304,17 @@ test("session monitor rejects malformed decision answer RPC results", async () =
 
   for (const result of invalidResults) {
     await withFakeBridge(
-      () => ({ ok: true, result }) as Record<string, unknown>,
+      () => {
+        const response: Record<string, unknown> = { ok: true, result }
+        return response
+      },
       async (handlers) => {
         const answerHandler = handlers.get("session-monitor.decision-inbox-answer");
         assert.ok(answerHandler);
         await assert.rejects(
-          async () => await Promise.resolve(answerHandler(answerInput)),
+          async () => {
+            return await Promise.resolve(answerHandler(answerInput))
+          },
           { message: "回答結果が不正です" },
         );
       },
@@ -320,7 +325,9 @@ test("session monitor rejects malformed decision answer RPC results", async () =
 test("session monitor accepts every shared decision answer delivery status", async () => {
   for (const deliveryStatus of ["pending", "delivered", "failed", "superseded"] as const) {
     await withFakeBridge(
-      () => ({ ok: true, result: { answerId: "answer-1", deliveryStatus } }),
+      () => {
+        return { ok: true, result: { answerId: "answer-1", deliveryStatus } }
+      },
       async (handlers) => {
         const answerHandler = handlers.get("session-monitor.decision-inbox-answer");
         assert.ok(answerHandler);
