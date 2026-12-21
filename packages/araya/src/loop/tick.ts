@@ -2239,10 +2239,6 @@ export function createLoop(deps: LoopTickDeps) {
 
     const runsToday = modelRunsOfToday(state, now)
 
-    if (settings.maxRunsPerDay > 0 && runsToday >= settings.maxRunsPerDay) {
-      return { kind: 'daily_limit', runsToday, maxRunsPerDay: settings.maxRunsPerDay }
-    }
-
     running = true
     const startedAt = now
     // 観測 snapshot は model 判断の成否に関わらず occurrence の事実として残す（失敗 path でも追記する）
@@ -2250,6 +2246,14 @@ export function createLoop(deps: LoopTickDeps) {
 
     try {
       const refreshedProposals = await refreshOpenProposalContexts(startedAt)
+      if (settings.maxRunsPerDay > 0 && runsToday >= settings.maxRunsPerDay) {
+        // proposal の参照先確認は LLM run とは別の保守処理。60秒 poll で GitHub を再読込し続けないよう、
+        // この schedule occurrence は処理済みにする。
+        await updateLoopState(deps.dataDir, (next) => {
+          next.loop.lastOccurrenceAt = isoUtc(plannedAt)
+        })
+        return { kind: 'daily_limit', runsToday, maxRunsPerDay: settings.maxRunsPerDay }
+      }
       const failureLogs: Array<{ pluginId: string; message: string }> = []
       const pluginRuns = await observeAll(goals, failureLogs)
       const merged = mergeOccurrence(occurrenceKey, pluginRuns, failureLogs)
