@@ -657,6 +657,65 @@ test('loop tick: 1 日の model run 上限を超えると model を呼ばない'
   }
 })
 
+test('loop tick: model run 上限中も完了済みPRを再確認してpending提案を解決する', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5, maxRunsPerDay: 1 },
+    goals: [goalFixture()],
+    proposals: [proposalFixture()],
+    loop: { lastOccurrenceAt: '2026-11-19T08:50:00.000Z', lastRunAt: '2026-11-19T08:55:00.000Z' },
+    runs: [
+      {
+        occurrenceKey: 'loop:2026-11-19T08:45:00.000Z',
+        plannedAt: '2026-11-19T08:45:00.000Z',
+        decidedAt: '2026-11-19T08:55:00.000Z',
+        source: 'model',
+        decision: 'noop',
+        reason: '変化なし',
+        summary: '',
+        goalKeys: [],
+        missedOccurrences: 0,
+        dispatched: false,
+        observedRepos: [],
+        observationGaps: [],
+        conversationReads: { calls: 0, entries: 0, chars: 0 },
+      },
+    ],
+    proposalCommand: () => {
+      return ghResult({
+        state: 'CLOSED',
+        updatedAt: '2026-11-19T08:58:00Z',
+        mergeStateStatus: 'UNKNOWN',
+        mergedAt: '2026-11-19T08:58:00Z',
+        isDraft: false,
+        url: 'https://github.com/koh110/araya/pull/187',
+      })
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'daily_limit')
+    assert.equal(fixture.decideInputs.length, 0)
+    assert.equal((await readLoopState(fixture.dataDir)).proposals[0]?.status, 'resolved')
+    assert.ok(
+      fixture.commandCalls.some((args) => {
+        return args[1] === 'view' && args[2] === '187'
+      }),
+    )
+    const verificationCalls = fixture.commandCalls.filter((args) => {
+      return args[1] === 'view'
+    }).length
+    assert.equal((await fixture.loop.tickOnce()).kind, 'not_due')
+    assert.equal(
+      fixture.commandCalls.filter((args) => {
+        return args[1] === 'view'
+      }).length,
+      verificationCalls,
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: maxRunsPerDay=0 なら同じ UTC 日に model run 済みでも無制限に実行する', async () => {
   const decidedAt = '2026-11-19T08:55:00.000Z'
   const fixture = await makeLoopRunnerFixture({
