@@ -30,7 +30,7 @@ The unresolved-list projection exposes these statuses (source-resolved items are
 - `stale`: a source deadline/wait expired without an answer; the unanswered obligation remains visible for renewal or explicit closure.
 - Resolved or withdrawn items are not returned in the unresolved list; their authoritative lifecycle remains in the source.
 
-TTL or history-retention limit must not silently erase an unanswered obligation. Loop proposals that expire are projected as stale and remain in the active inbox until a user explicitly archives them; agent decision requests that time out follow the same rule. A due goal review remains active until its source condition is explicitly changed and is not archivable. Archiving is a presentation-lifecycle action, not an answer, withdrawal, or source-record deletion. It removes the expired item from the active inbox and stores a bounded snapshot in the Araya-owned archive so it remains reviewable. Source records remain authoritative and unchanged. Archiving is never automatic.
+TTL or history-retention limit must not silently erase an unanswered obligation. Loop proposals that expire are projected as stale and remain in the active inbox until a user explicitly archives them; agent decision requests that time out follow the same rule. A due goal review remains active until its source condition is explicitly changed and is not archivable. When every question on a Loop proposal is answered, the item leaves both active and recent-answered inbox projections and is automatically stored in the Araya-owned archive. That answered snapshot omits the question/answer payload; the authoritative answer remains in the Loop source record. Stale-item archiving remains an explicit presentation-lifecycle action, not an answer, withdrawal, or source-record deletion. It removes the expired item from the active inbox and stores a bounded snapshot so it remains reviewable. Source records remain authoritative and unchanged.
 
 Loop proposals are first scoped by proposal key (the same decision for the same goal set). Earlier proposals that can no longer be answered (expired, or every question stale) stay as open source records and are folded as before: if the key has an answerable `pending` proposal, stale proposals are folded into the latest pending item; otherwise the newest stale proposal represents the key. Within the pending proposals for a key, the projection folds only items whose normalized question text and ordered choice labels/replies are identical (Unicode NFC, with whitespace collapsed). The newest item represents each identical-content group; pending items with different questions or choices remain separate, even if they reference the same PR. The representative's context records how many earlier proposals were folded and the creation time of the oldest one; proposals the user had already archived are not counted. Folding is a presentation rule only: it never modifies, resolves, or archives a source record, and applies only to Loop proposals. Agent decision requests and goal reviews are never folded, even when their text is identical, because each one has its own producer or goal waiting for an answer. Folding happens before the archive filter, so archiving a stale representative also hides its folded stale history; a newer proposal for the same key (a new `createdAt`) is a new obligation and is shown again.
 
@@ -49,7 +49,7 @@ This same-content folding is presentation-only; it is not the work-group mechani
 
 `DecisionInboxSnapshot` contains the bounded item page, total unresolved count, cursor, generated time, and per-source health (`available`, `checkedAt`, optional warning). If any required source is unavailable, the snapshot is partial and the UI must show that the total may be incomplete. Zero is only returned when all required sources were read successfully.
 
-`DecisionInboxArchiveEntry` contains the exact `DecisionInboxItem` snapshot presented at archive time and an `archivedAt` timestamp. Archive snapshots are presentation history, not a second source of truth for whether the decision is pending or resolved. The Araya owner stores one private file per stable source-qualified item ID under `plugin-data/session-monitor/decision-inbox-archive/`; filenames are SHA-256 hashes of the item IDs. Files use mode `0600` in a `0700` directory. Re-archiving the same ID is idempotent and preserves the first snapshot and timestamp. The archive is not automatically pruned in this feature.
+`DecisionInboxArchiveEntry` contains a bounded `DecisionInboxItem` snapshot and an `archivedAt` timestamp. Stale entries preserve the item as presented when the user archived it. Automatically archived answered Loop proposals carry `status: answered` and omit `questions`, so answer contents and delivery payloads are not copied into the archive. Archive snapshots are presentation history, not a second source of truth for whether the decision is pending or resolved. The Araya owner stores one private file per stable source-qualified item ID under `plugin-data/session-monitor/decision-inbox-archive/`; filenames are SHA-256 hashes of the item IDs. Files use mode `0600` in a `0700` directory. Re-archiving the same ID is idempotent and preserves the first snapshot and timestamp. The archive is not automatically pruned in this feature.
 
 ## Interface and ownership
 
@@ -58,6 +58,7 @@ This same-content folding is presentation-only; it is not the work-group mechani
 - The Araya local Bridge exposes versioned `decision.inbox` and `decision.inbox.archive.list` read operations, plus the narrow `decision.inbox.archive` operation.
 - Paseo's Araya plugin consumes those Bridge operations to render the active list and a separate archive view. It does not read inbox source files or write archive files directly.
 - `decision.inbox.archive` accepts only a `loop-proposal` or `agent-decision` item that the owner can currently verify as stale. It stores the presented snapshot, filters that ID from the active list while it remains stale, and leaves the source record untouched. If a source later exposes the same ID as actionable `pending`, that current obligation reappears in the active list even though the old expired snapshot remains archived.
+- Completing all questions on a Loop proposal automatically creates an answered archive snapshot and filters that ID from both active and recent-answered projections. The deploy migration backfills existing answered Loop proposals from Araya-owned state only; it does not read legacy Paseo decision payloads.
 - The archive list reads only Araya-owned snapshot files and remains available when the original source is unavailable. A malformed/unreadable archive file makes the archive request fail; it must not be reported as an empty archive.
 - Source-specific answer/dispatch/goal-update actions remain routed to the source owner; archiving does not answer, authorize, or resolve a source item.
 
@@ -82,10 +83,10 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 - Bound page size and each text field; use stable cursors so clients do not duplicate or omit items while paging.
 - Do not mark an item resolved because an agent/tool call timed out or a UI stopped polling.
 - Notifications are reminders only; the durable source record remains authoritative.
-- Loop の `investigate` / `dispatch` / `request_human` proposal に対する回答は質問 ID 単位で記録し、`answerId` 由来の冪等 request ID で main 会話へ独立 turn として配送する。Loop が無効でも回答配送と再試行は継続し、回答の種類は回答記録に新fieldを足さず、配送時に紐づく proposal record から導出する。
+- Loop の `investigate` / `dispatch` / `request_human` proposal に対する回答は質問 ID 単位で記録し、`answerId` 由来の冪等 request ID で main 会話へ独立 turn として配送する。Loop が無効でも回答配送と再試行は継続し、回答の種類は回答記録に新fieldを足さず、配送時に紐づく proposal record から導出する。全質問への回答後はproposalをarchiveへ移し、未解決・直近回答済み表示から外す。
 - `investigate` / `dispatch` への回答は通常の dispatch 承認経路を通らない。受け手へその種類と、参照先の確認・cooldown・1日の上限を迂回したことを伝え、実行直前に対象の現在状態を確認させる。`investigate` は選択肢が変更を明示しない限り read-only の範囲に留める。
 - 同じ proposal の inject request が `pending` / `awaiting_verification` の間は、一覧に回答操作を出さず、owner も古い画面や別 client からの回答を拒否する。request が `failed` になった後は回答できる。保留中の状態は一覧で回答できない理由として示す。
-- すべての有効な質問へ回答すると proposal を人間の回答で解決し、一定期間は訂正用の回答済み項目として残す。同じ質問の再提案は回答を引き継いで最初から解決済みにし、未回答の項目として戻さない。自動承認は人間が回答した proposal を実行せず（一部の質問だけに回答した open な proposal を含む）、閉じた record を再 open しない。明示的な `araya loop dispatch --key` は別の人間操作として残す。
+- すべての有効な質問へ回答すると proposal を人間の回答で解決し、archiveへ移して未解決・直近回答済みの一覧から外す。同じ質問の再提案は回答を引き継いで最初から解決済みにし、未回答の項目として戻さない。自動承認は人間が回答した proposal を実行せず（一部の質問だけに回答した open な proposal を含む）、閉じた record を再 open しない。明示的な `araya loop dispatch --key` は別の人間操作として残す。
 - 回答操作を出さない項目（期限切れ・stale の proposal、実行結果待ちの proposal、goal review、agent decision）には、回答できない理由と代わりの操作（アーカイブ、`araya loop proposal review`、Loop goal の編集・`/loop goal`、確認センター）を示す。
 - 回答の訂正は最新回答 ID を compare-and-set し、先行回答が配送済みまたは配送失敗で届いた可能性がある場合は Main に訂正元を明示する。選択回答はその選択肢に記された操作の承認範囲に限る。
 
@@ -93,7 +94,7 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 
 - Inferring unregistered human decisions from transcripts, free-form child reports, or `noop` runs.
 - Making Paseo the only client or requiring its daemon for persistence, listing, or lifecycle.
-- Automatically archiving expired items, deleting source records, answering items, or restoring items from the archive.
+- Automatically archiving expired items, deleting source records, answering items, or restoring items from the archive. Fully answered Loop proposals are archived automatically as described above.
 - Automatically answering, dispatching, or authorizing any item from the aggregate view.
 - Treating operational errors as user decisions.
 
@@ -110,6 +111,7 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 9. Tests cover create/list/timeout/answer/migration, goal due-date transitions, proposal expiry/retention, duplicate-confirmation folding, pagination, source failures, archive lifecycle, and Bridge/UI projections.
 10. Typecheck, tests, and build pass for Araya and all touched plugin packages.
 11. Same-key pending Loop proposals fold only when normalized question text and ordered choice labels/replies match; different questions or choices remain separately actionable. The newest identical item represents each group, folded proposals are noted in context, and source records remain unchanged. Stale proposal folding and archive filtering retain their lifecycle rules; agent decisions and goal reviews are never folded.
+12. Fully answered Loop proposals are removed from active and recent-answered projections, preserved in the archive without answer payload, and existing answered proposals are backfilled by the deploy migration without reading legacy Paseo decision payloads.
 
 ## Assumptions
 
