@@ -83,6 +83,11 @@ test('only stale decision cards expose the confirmed archive action', async () =
   assert.match(source, /decisionInboxArchiveListRpc/u)
 })
 
+test('answered decisions are identified as answered in the archive', async () => {
+  const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
+  assert.match(source, /entry\.item\.status === "answered" \? "回答済み · " : "アーカイブ済み · "/u)
+})
+
 test('decision inbox copy distinguishes expired from unanswerable stale items', async () => {
   const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
   assert.match(source, /decisionInboxItemStatusLabel\(item, now\)/u)

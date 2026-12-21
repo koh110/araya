@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // 既存のPaseo archiveに対応するopen Loop proposalを一度だけ終端化するdeploy専用script。
 // archiveとの照合以外でsource recordを書き換えず、通常runtimeには互換処理を残さない。
-import { listPaseoDecisionInboxArchive } from '../packages/araya/dist/src/decision-inbox.js'
+import {
+  archiveAnsweredLoopDecisionInboxItems,
+  listPaseoDecisionInboxArchive,
+} from '../packages/araya/dist/src/decision-inbox.js'
 import { readLoopState, updateLoopState } from '../packages/araya/dist/src/loop/store.js'
 
 const ARCHIVE_PAGE_LIMIT = 100
@@ -76,6 +79,7 @@ if (process.argv.length !== 3 || dataDir === undefined || dataDir.length === 0) 
 } else {
   try {
     await migrateArchivedProposals(dataDir)
+    await archiveAnsweredLoopDecisionInboxItems(dataDir, { nowMs: Date.now() })
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))
     process.exitCode = 1

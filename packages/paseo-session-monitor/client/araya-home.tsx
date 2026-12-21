@@ -1997,9 +1997,9 @@ function DecisionInboxItemDetails({
   item,
 }: {
   theme: PluginScreenProps["theme"];
-  item: DecisionInboxSnapshot["items"][number];
+  item: DecisionInboxSnapshot["items"][number] | DecisionInboxArchiveSnapshot["items"][number]["item"];
 }) {
-  const details = decisionInboxItemVerificationDetails(item);
+  const details = item.status === "answered" ? [] : decisionInboxItemVerificationDetails(item);
   return (
     <View style={{ gap: 2 }}>
       {details.map((detail, index) => {
@@ -2768,7 +2768,10 @@ function DecisionInboxView({
                   backgroundColor: theme.colors.surface1,
                 }}
               >
-                <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{entry.item.title}</Text>
+                <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
+                  {entry.item.status === "answered" ? "回答済み · " : "アーカイブ済み · "}
+                  {entry.item.title}
+                </Text>
                 {/* 判断本文はhostのMarkdown rendererで描画し、GitHub参照などのURLをリンクとして開けるようにする */}
                 <Markdown>{entry.item.question}</Markdown>
                 {entry.item.owner === null ? null : (

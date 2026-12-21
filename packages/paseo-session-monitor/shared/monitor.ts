@@ -155,10 +155,17 @@ export const workGroupDecisionAnswerInputSchema = z.object({
 });
 export type WorkGroupDecisionAnswerInput = z.infer<typeof workGroupDecisionAnswerInputSchema>;
 
+const decisionInboxArchivedAnsweredItemSchema = decisionInboxAnsweredItemSchema.refine((item) => {
+  return item.source === "loop-proposal" && item.questions === undefined;
+});
+
 export const decisionInboxArchiveEntrySchema = z.object({
-  item: decisionInboxItemSchema.refine((item) => {
-    return item.status === "stale" && item.source !== "goal-review";
-  }),
+  item: z.union([
+    decisionInboxItemSchema.refine((item) => {
+      return item.status === "stale" && item.source !== "goal-review";
+    }),
+    decisionInboxArchivedAnsweredItemSchema,
+  ]),
   archivedAt: z.string(),
 });
 

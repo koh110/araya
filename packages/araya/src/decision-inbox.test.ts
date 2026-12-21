@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { test } from 'vite-plus/test'
 
 import {
@@ -29,9 +32,16 @@ import {
   listPaseoDecisionInboxArchive,
   type DecisionInboxAnswerInput,
 } from './decision-inbox.ts'
-import { decisionInboxSnapshotSchema } from '../../paseo-session-monitor/shared/monitor.ts'
+import {
+  decisionInboxArchiveSnapshotSchema,
+  decisionInboxSnapshotSchema,
+} from '../../paseo-session-monitor/shared/monitor.ts'
 
 const NOW_MS = Date.parse('2026-12-13T12:00:00.000Z')
+const execFileAsync = promisify(execFile)
+const ARCHIVED_PROPOSAL_MIGRATION_SCRIPT = fileURLToPath(
+  new URL('../../../scripts/migrate-archived-loop-proposals.mjs', import.meta.url),
+)
 
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-decision-inbox-'))
@@ -1497,7 +1507,130 @@ test('decision inbox: 回答で閉じた項目は answered に載り、Paseo mon
   }
 })
 
-// ---- 判断待ちへの回答: Loop の investigate / dispatch 提案（Issue #252）----
+test('decision inbox: 全質問への回答はアーカイブへ移り、回答本文を保存しない', async () => {
+  const f = await fixture()
+  try {
+    await writeLoopState(f.dataDir, { ...defaultState(), proposals: [proposal()] })
+    const before = await listInbox(f)
+    const item = before.items.find((entry) => {
+      return entry.source === 'loop-proposal'
+    })
+    const question = item?.questions?.[0]
+    assert.ok(item && question)
+
+    await answerDecisionInboxQuestion(f.dataDir, {
+      itemId: item.id,
+      questionId: question.id,
+      choiceId: 'a',
+      text: '',
+      requestId: 'paseo-answer:archive-contract',
+      correctsAnswerId: null,
+      nowMs: NOW_MS,
+    })
+
+    const active = await listPaseoDecisionInbox(f.dataDir, {
+      nowMs: NOW_MS + 1_000,
+      legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
+    })
+    assert.equal(active.totalUnresolved, 0)
+    assert.equal(active.answered.length, 0)
+
+    const archive = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS + 1_000 })
+    assert.equal(archive.totalArchived, 1)
+    assert.equal(archive.items[0]?.item.id, item.id)
+    assert.equal(archive.items[0]?.item.status, 'answered')
+    assert.equal(archive.items[0]?.item.questions, undefined)
+    const parsedArchive = decisionInboxArchiveSnapshotSchema.safeParse(
+      JSON.parse(JSON.stringify(archive)),
+    )
+    assert.equal(parsedArchive.success, true, JSON.stringify(parsedArchive.error?.issues))
+    const archiveWithAnswerPayload = {
+      ...archive,
+      items: archive.items.map((entry) => {
+        return { ...entry, item: { ...entry.item, questions: [] } }
+      }),
+    }
+    assert.equal(
+      decisionInboxArchiveSnapshotSchema.safeParse(archiveWithAnswerPayload).success,
+      false,
+    )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: deploy migration は既存回答を移し、旧pluginの判断内容を読まない', async () => {
+  const f = await fixture()
+  try {
+    const migrationNowMs = Date.now()
+    const createdAt = new Date(migrationNowMs - 60_000).toISOString()
+    await writeLoopState(f.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposal({
+          createdAt,
+          updatedAt: createdAt,
+          expiresAt: new Date(migrationNowMs + 60_000).toISOString(),
+        }),
+      ],
+    })
+    const item = (await listInbox(f)).items.find((entry) => {
+      return entry.source === 'loop-proposal'
+    })
+    const question = item?.questions?.[0]
+    assert.ok(item && question)
+    await answerDecisionInboxQuestion(f.dataDir, {
+      itemId: item.id,
+      questionId: question.id,
+      choiceId: 'a',
+      text: '',
+      requestId: 'paseo-answer:archive-migration',
+      correctsAnswerId: null,
+      nowMs: migrationNowMs,
+    })
+
+    const archiveDirectory = path.join(
+      f.dataDir,
+      'plugin-data',
+      'session-monitor',
+      'decision-inbox-archive',
+    )
+    await fs.rm(archiveDirectory, { recursive: true, force: true })
+    const legacyPaseoHome = path.join(f.root, 'legacy-paseo')
+    const legacyDecisions = path.join(
+      legacyPaseoHome,
+      'plugin-data',
+      'confirmation-center',
+      'agent-decisions',
+    )
+    await fs.mkdir(legacyDecisions, { recursive: true })
+    await fs.writeFile(path.join(legacyDecisions, 'unread.json'), '{not-json')
+
+    const beforeMigration = await readLoopState(f.dataDir)
+    await execFileAsync(process.execPath, [ARCHIVED_PROPOSAL_MIGRATION_SCRIPT, f.dataDir], {
+      env: { ...process.env, PASEO_HOME: legacyPaseoHome },
+    })
+    const afterMigration = await readLoopState(f.dataDir)
+    assert.deepEqual(afterMigration, beforeMigration)
+
+    const archive = await listPaseoDecisionInboxArchive(f.dataDir, {
+      nowMs: migrationNowMs + 1_000,
+    })
+    assert.equal(archive.totalArchived, 1)
+    assert.equal(archive.items[0]?.item.id, item.id)
+    assert.equal(archive.items[0]?.item.status, 'answered')
+
+    const activeAfterMigration = await listPaseoDecisionInbox(f.dataDir, {
+      nowMs: migrationNowMs + 1_000,
+      legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
+    })
+    assert.equal(activeAfterMigration.answered.length, 0)
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+// ---- 判断待きへの回答: Loop の investigate / dispatch 提案（Issue #252）----
 
 function dispatchProposal(
   decision: 'investigate' | 'dispatch',

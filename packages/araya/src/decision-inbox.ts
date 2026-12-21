@@ -227,7 +227,9 @@ function parseDecisionInboxArchiveItem(value: unknown): DecisionInboxItem | null
   if (
     !recordOf(value) ||
     (value.source !== 'loop-proposal' && value.source !== 'agent-decision') ||
-    value.status !== 'stale' ||
+    (value.status !== 'stale' && value.status !== 'answered') ||
+    (value.status === 'answered' &&
+      (value.source !== 'loop-proposal' || value.questions !== undefined)) ||
     !stringOf(value.id) ||
     !stringOf(value.sourceKey) ||
     !stringOf(value.title) ||
@@ -280,7 +282,7 @@ function parseDecisionInboxArchiveItem(value: unknown): DecisionInboxItem | null
     source: value.source,
     sourceKey: value.sourceKey,
     owner: value.owner,
-    status: 'stale',
+    status: value.status,
     title: value.title,
     question: value.question,
     context: value.context,
@@ -913,6 +915,12 @@ function answeredProposalItems(state: LoopInboxState, nowMs: number): DecisionIn
     })
 }
 
+function answeredArchiveItemOf(item: DecisionInboxItem): DecisionInboxItem {
+  const archived = { ...item }
+  delete archived.questions
+  return archived
+}
+
 // Sorting and cursor seeking must share the same locale-independent total order.
 function compareDecisionInboxPosition(left: Cursor, right: Cursor): number {
   if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1
@@ -962,6 +970,9 @@ export async function listDecisionInbox(
 
   items = items.filter((item) => {
     return item.status !== 'stale' || !input.archivedItemIds?.has(item.id)
+  })
+  answered = answered.filter((item) => {
+    return !input.archivedItemIds?.has(item.id)
   })
   items.sort(compareDecisionInboxPosition)
   const totalUnresolved = items.length
@@ -1058,6 +1069,41 @@ export async function listPaseoDecisionInboxArchive(
         : null,
     checkedAt: new Date(input.nowMs).toISOString(),
   }
+}
+
+export async function archiveAnsweredLoopDecisionInboxItems(
+  dataDir: string,
+  input: { nowMs: number; answerId?: string },
+): Promise<number> {
+  const state = await readLoopState(dataDir)
+  const answered = answeredProposalItems(state, input.nowMs).filter((item) => {
+    return (
+      input.answerId === undefined ||
+      item.questions?.some((question) => {
+        return question.answer?.id === input.answerId
+      }) === true
+    )
+  })
+  if (answered.length === 0) return 0
+
+  const existing = await readPaseoDecisionInboxArchive(dataDir)
+  const archivedIds = new Set(
+    existing.map((entry) => {
+      return entry.item.id
+    }),
+  )
+  const archivedAt = new Date(input.nowMs).toISOString()
+  let added = 0
+  for (const item of answered) {
+    if (archivedIds.has(item.id)) continue
+    await persistPaseoDecisionInboxArchiveEntry(dataDir, {
+      item: answeredArchiveItemOf(item),
+      archivedAt,
+    })
+    archivedIds.add(item.id)
+    added += 1
+  }
+  return added
 }
 
 export async function archiveDecisionInboxItem(
@@ -1365,7 +1411,7 @@ export async function answerDecisionInboxQuestion(
     throw answerError('decision_not_answerable', 'Main へ回答を送れるのは Loop の判断待ちだけです')
   }
 
-  return await updateLoopState(dataDir, (state) => {
+  const result = await updateLoopState(dataDir, (state) => {
     const answers = state.proposalAnswers ?? []
     const replay = answers.find((answer) => {
       return answer.requestId === input.requestId
@@ -1509,4 +1555,9 @@ export async function answerDecisionInboxQuestion(
 
     return { answer: inboxAnswerOf(answer), created: true }
   })
+  await archiveAnsweredLoopDecisionInboxItems(dataDir, {
+    nowMs: input.nowMs,
+    answerId: result.answer.id,
+  })
+  return result
 }
