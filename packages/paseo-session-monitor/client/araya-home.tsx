@@ -24,6 +24,8 @@ import {
   decisionInboxArchiveListRpc,
   decisionInboxRpc,
   decisionInboxAnswerRpc,
+  decisionWorkGroupAnswerRpc,
+  decisionWorkGroupListRpc,
   mainConversationHistoryRpc,
   mainConversationStopRpc,
   mainConversationSubmitRpc,
@@ -47,7 +49,13 @@ import {
   type MainConversationHistoryPage,
   type MainConversationWatchInput,
 } from "../shared/monitor.ts";
-import type { DecisionInboxArchiveSnapshot, DecisionInboxSnapshot } from "../shared/monitor.ts";
+import type {
+  DecisionInboxArchiveSnapshot,
+  DecisionInboxSnapshot,
+  WorkGroupDecisionAnswerInput,
+  WorkGroupDecisionItem,
+  WorkGroupDecisionListSnapshot,
+} from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
 import {
   decisionAnswerContent,
@@ -2109,13 +2117,189 @@ function DecisionInboxAnsweredSection({
   );
 }
 
+function WorkGroupDecisionCard({
+  item,
+  theme,
+  busy,
+  error,
+  onAnswer,
+}: {
+  item: WorkGroupDecisionItem;
+  theme: PluginScreenProps["theme"];
+  busy: boolean;
+  error: string | null;
+  onAnswer(input: WorkGroupDecisionAnswerInput): void;
+}) {
+  const { control, handleSubmit } = useForm<{ answers: string[] }>({
+    defaultValues: {
+      answers: item.questions.map(() => {
+        return "";
+      }),
+    },
+  });
+  const pendingSubmission = useRef<{ payload: string; requestId: string } | null>(null);
+
+  function submit(data: { answers: string[] }): void {
+    const answers = item.questions.map((question, index) => {
+      const value = data.answers[index]?.trim() ?? "";
+      const selectedChoice = question.choices.find((choice) => {
+        return value === `choice:${choice.id}`;
+      });
+      return {
+        questionId: question.questionId,
+        choiceId: selectedChoice?.id ?? null,
+        text: selectedChoice === undefined ? value || null : null,
+      };
+    });
+    const payload = JSON.stringify(answers);
+    const requestId =
+      pendingSubmission.current?.payload === payload
+        ? pendingSubmission.current.requestId
+        : globalThis.crypto.randomUUID();
+    pendingSubmission.current = { payload, requestId };
+    onAnswer({
+      workGroupId: item.workGroupId,
+      expectedRevision: item.revision,
+      answerRequestId: requestId,
+      answers,
+    });
+  }
+
+  return (
+    <View
+      style={{
+        backgroundColor: theme.colors.surface1,
+        borderColor: theme.colors.border,
+        borderWidth: 1,
+        borderRadius: 12,
+        padding: 16,
+        gap: 10,
+      }}
+    >
+      <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "700" }}>
+        作業グループの確認 · {item.target.repository}
+      </Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        {item.target.branch} · {item.target.headSha}
+      </Text>
+      {item.target.pullRequestUrl === null ? null : <Markdown>{item.target.pullRequestUrl}</Markdown>}
+      {item.questions.map((question, index) => {
+        return (
+          <View key={question.questionId} style={{ gap: 7, marginTop: 4 }}>
+            <Markdown>{question.question}</Markdown>
+            {question.context === "" ? null : <Markdown>{question.context}</Markdown>}
+            <Controller
+              control={control}
+              name={`answers.${index}`}
+              rules={{
+                validate: (value) => {
+                  return (
+                    question.choices.some((choice) => {
+                      return value === `choice:${choice.id}`;
+                    }) ||
+                    (question.allowFreeText && value.trim().length > 0)
+                  );
+                },
+              }}
+              render={({ field, fieldState }) => {
+                const isChoice = question.choices.some((choice) => {
+                  return field.value === `choice:${choice.id}`;
+                });
+                return (
+                  <View style={{ gap: 7 }}>
+                    {question.choices.map((choice) => {
+                      const selected = field.value === `choice:${choice.id}`;
+                      return (
+                        <Pressable
+                          key={choice.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected }}
+                          disabled={busy}
+                          onPress={() => {
+                            field.onChange(`choice:${choice.id}`);
+                          }}
+                          style={{
+                            borderColor: selected ? theme.colors.accent : theme.colors.border,
+                            borderWidth: 1,
+                            borderRadius: 7,
+                            padding: 10,
+                            backgroundColor: selected ? theme.colors.surface2 : theme.colors.surface1,
+                            opacity: busy ? 0.55 : 1,
+                          }}
+                        >
+                          <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>{choice.label}</Text>
+                          {choice.meaning === "" ? null : <Markdown>{choice.meaning}</Markdown>}
+                        </Pressable>
+                      );
+                    })}
+                    {question.allowFreeText ? (
+                      <PaseoTextInput
+                        key={`${question.questionId}:${isChoice ? "choice" : "text"}`}
+                        accessibilityLabel={`${question.question} の自由記述`}
+                        placeholder="自由記述"
+                        placeholderTextColor={theme.colors.foregroundMuted}
+                        multiline
+                        defaultValue={isChoice ? "" : field.value}
+                        onChangeText={field.onChange}
+                        editable={!busy}
+                        style={{
+                          color: theme.colors.foreground,
+                          backgroundColor: theme.colors.surface1,
+                          borderColor: theme.colors.border,
+                          borderWidth: 1,
+                          borderRadius: 8,
+                          padding: 10,
+                          minHeight: 72,
+                          textAlignVertical: "top",
+                        }}
+                      />
+                    ) : null}
+                    {fieldState.error ? (
+                      <Text style={{ color: theme.colors.statusDanger }}>この質問に回答してください。</Text>
+                    ) : null}
+                  </View>
+                );
+              }}
+            />
+          </View>
+        );
+      })}
+      {error === null ? null : <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{error}</Text>}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="すべて回答して作業を許可"
+        disabled={busy}
+        onPress={() => {
+          return void handleSubmit(submit)();
+        }}
+        style={{
+          backgroundColor: theme.colors.accent,
+          borderRadius: 8,
+          minHeight: 44,
+          alignItems: "center",
+          justifyContent: "center",
+          marginTop: 4,
+          opacity: busy ? 0.55 : 1,
+        }}
+      >
+        <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>
+          {busy ? "回答を保存中…" : "すべて回答して作業を許可"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function DecisionInboxView({
   theme,
   snapshot,
   items,
+  workGroupSnapshot,
   now,
   isLoading,
   isError,
+  workGroupIsLoading,
+  workGroupIsError,
   hasNextPage,
   isFetchingNextPage,
   onLoadMore,
@@ -2123,9 +2307,12 @@ function DecisionInboxView({
   theme: PluginScreenProps["theme"];
   snapshot: DecisionInboxSnapshot | null;
   items: DecisionInboxSnapshot["items"];
+  workGroupSnapshot: WorkGroupDecisionListSnapshot | null;
   now: number;
   isLoading: boolean;
   isError: boolean;
+  workGroupIsLoading: boolean;
+  workGroupIsError: boolean;
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
   onLoadMore(): void;
@@ -2137,6 +2324,7 @@ function DecisionInboxView({
   const [answerRequestIds, setAnswerRequestIds] = useState<Record<string, string>>({});
   const archiveDecisionInboxItem = useRpc(decisionInboxArchiveItemRpc);
   const answerDecisionInbox = useRpc(decisionInboxAnswerRpc);
+  const answerWorkGroupDecision = useRpc(decisionWorkGroupAnswerRpc);
   const fetchDecisionInboxArchive = useRpc(decisionInboxArchiveListRpc);
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -2187,7 +2375,26 @@ function DecisionInboxView({
       });
     },
   });
+  const workGroupAnswerMutation = useMutation({
+    mutationFn: answerWorkGroupDecision,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "decision-work-groups"],
+      });
+      toast.show("作業グループへの回答を記録しました。", { variant: "success" });
+    },
+    onError: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "decision-work-groups"],
+      });
+    },
+  });
   const answered = snapshot?.answered ?? [];
+  const workGroupItems = workGroupSnapshot?.items ?? [];
+  const workGroupWarnings = workGroupSnapshot?.warnings ?? [];
+  const decisionListComplete =
+    snapshot?.complete === true && workGroupSnapshot?.available === true && !isError && !workGroupIsError;
+  const totalUnresolved = (snapshot?.totalUnresolved ?? 0) + workGroupItems.length;
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 24 }}>
@@ -2200,10 +2407,12 @@ function DecisionInboxView({
           }}
         >
           {snapshot === null
-            ? "判断待ちの件数は未確認"
-            : snapshot.complete
-              ? `未解決 ${snapshot.totalUnresolved} 件`
-              : `確認できた項目 ${snapshot.totalUnresolved} 件以上（一覧不完全）`}
+            ? workGroupSnapshot?.available === true
+              ? `確認できた作業グループ ${workGroupItems.length} 件（他の判断元は未確認）`
+              : "判断待ちの件数は未確認"
+            : decisionListComplete
+              ? `未解決 ${totalUnresolved} 件`
+              : `確認できた項目 ${totalUnresolved} 件以上（一覧不完全）`}
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {snapshot === null ? "0件とは判断できません。" : `確認時刻: ${snapshot.checkedAt}`}
@@ -2217,6 +2426,21 @@ function DecisionInboxView({
           Araya Bridge から一覧を取得できません。前回の件数や表示中の項目は最新状態とは限りません。
         </Text>
       ) : null}
+      {workGroupIsLoading && workGroupSnapshot === null ? (
+        <Text style={{ color: theme.colors.foregroundMuted }}>作業グループの確認待ちを確認中…</Text>
+      ) : null}
+      {workGroupIsError ? (
+        <Text style={{ color: theme.colors.statusWarning }}>
+          作業グループの確認待ちを取得できません。表示中の項目は最新状態とは限りません。
+        </Text>
+      ) : null}
+      {workGroupWarnings.map((warning, index) => {
+        return (
+          <Text key={`work-group-${index}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
+            {warning}
+          </Text>
+        );
+      })}
       {snapshot?.sources.map((source) => {
         return (
           <View key={source.source} style={{ gap: 2 }}>
@@ -2238,13 +2462,47 @@ function DecisionInboxView({
           </View>
         );
       })}
-      {snapshot?.complete === true && snapshot.totalUnresolved === 0 ? (
+      {decisionListComplete && totalUnresolved === 0 ? (
         <Text style={{ color: theme.colors.foregroundMuted }}>未解決の判断はありません。</Text>
       ) : null}
-      {snapshot !== null && !snapshot.complete && items.length === 0 ? (
+      {!decisionListComplete && items.length === 0 && workGroupItems.length === 0 ? (
         <Text style={{ color: theme.colors.statusWarning }}>
           読み取れた範囲では項目がありません。すべての判断元を確認できるまで「0件」とはみなしません。
         </Text>
+      ) : null}
+      {workGroupSnapshot?.available === true ? (
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700" }}>
+            作業グループの確認待ち {workGroupItems.length} 件
+          </Text>
+          {workGroupItems.map((item) => {
+            const answerError =
+              workGroupAnswerMutation.isError &&
+              workGroupAnswerMutation.variables?.workGroupId === item.workGroupId &&
+              workGroupAnswerMutation.variables?.expectedRevision === item.revision
+                ? workGroupAnswerMutation.error instanceof Error &&
+                  workGroupAnswerMutation.error.message === "work_group_revision_stale"
+                  ? "表示後に質問が更新されました。最新の内容を確認してください。"
+                  : "回答の結果を確認できません。未回答の場合は最新の内容を確認して再送してください。"
+                : null;
+            return (
+              <WorkGroupDecisionCard
+                key={`${item.workGroupId}:${item.revision}`}
+                item={item}
+                theme={theme}
+                busy={workGroupAnswerMutation.isPending}
+                error={answerError}
+                onAnswer={(input) => {
+                  workGroupAnswerMutation.reset();
+                  workGroupAnswerMutation.mutate(input);
+                }}
+              />
+            );
+          })}
+          {workGroupItems.length === 0 ? (
+            <Text style={{ color: theme.colors.foregroundMuted }}>作業グループの確認待ちはありません。</Text>
+          ) : null}
+        </View>
       ) : null}
       {answered.length > 0 ? <DecisionInboxAnsweredSection theme={theme} answered={answered} /> : null}
       {items.map((item) => {
@@ -3061,6 +3319,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const getTailEntryText = useRpc(tailEntryTextRpc);
   const fetchLoop = useRpc(loopOverviewRpc);
   const fetchDecisionInbox = useRpc(decisionInboxRpc);
+  const fetchWorkGroupDecisions = useRpc(decisionWorkGroupListRpc);
   const [activeView, setActiveView] = useState<ViewId>("main");
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
   const [mainWatchLive, setMainWatchLive] = useState(false);
@@ -3152,11 +3411,35 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     },
     refetchIntervalInBackground: false,
   });
+  const workGroupDecisionQuery = useQuery({
+    queryKey: ["session-monitor", "decision-work-groups"],
+    queryFn: () => {
+      return fetchWorkGroupDecisions({});
+    },
+    refetchInterval: LOOP_POLL_MS,
+    refetchIntervalInBackground: false,
+  });
 
   const sessions = sessionsQuery.data?.sessions ?? [];
   const overview = loopQuery.data?.overview ?? null;
   const decisionInboxPages = decisionInboxQuery.data?.pages ?? [];
   const decisionInboxSnapshot = decisionInboxPages[0]?.snapshot ?? null;
+  const workGroupDecisionSnapshot = workGroupDecisionQuery.data ?? null;
+  const workGroupDecisionItems = workGroupDecisionSnapshot?.items ?? [];
+  const workGroupDecisionAvailable = workGroupDecisionSnapshot?.available === true;
+  const decisionCount =
+    decisionInboxSnapshot === null
+      ? workGroupDecisionAvailable
+        ? workGroupDecisionItems.length
+        : null
+      : decisionInboxSnapshot.totalUnresolved + (workGroupDecisionAvailable ? workGroupDecisionItems.length : 0);
+  const decisionComplete =
+    decisionInboxSnapshot?.complete === true &&
+    workGroupDecisionAvailable &&
+    !decisionInboxQuery.isError &&
+    !workGroupDecisionQuery.isError;
+  const decisionUnavailable =
+    decisionInboxQuery.isError || workGroupDecisionQuery.isError || workGroupDecisionSnapshot?.available === false;
   const decisionInboxItems = decisionInboxPages.flatMap((page) => {
     return page.snapshot.items;
   });
@@ -3329,9 +3612,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         theme={theme}
         activeView={activeView}
         onSelect={setActiveView}
-        decisionCount={decisionInboxSnapshot?.totalUnresolved ?? null}
-        decisionComplete={decisionInboxSnapshot?.complete ?? false}
-        decisionUnavailable={decisionInboxQuery.isError}
+        decisionCount={decisionCount}
+        decisionComplete={decisionComplete}
+        decisionUnavailable={decisionUnavailable}
       />
 
       {activeView === "main" ? (
@@ -3397,9 +3680,12 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           theme={theme}
           snapshot={decisionInboxSnapshot}
           items={decisionInboxItems}
+          workGroupSnapshot={workGroupDecisionSnapshot}
           now={now}
           isLoading={decisionInboxQuery.isLoading}
           isError={decisionInboxQuery.isError}
+          workGroupIsLoading={workGroupDecisionQuery.isLoading}
+          workGroupIsError={workGroupDecisionQuery.isError}
           hasNextPage={decisionInboxQuery.hasNextPage}
           isFetchingNextPage={decisionInboxQuery.isFetchingNextPage}
           onLoadMore={() => {

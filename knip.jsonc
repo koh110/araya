@@ -20,9 +20,6 @@
       // The CJS lockfile API is loaded through createRequire(import.meta.url), not a static import.
       "ignoreDependencies": ["proper-lockfile"],
     },
-    "packages/paseo-confirmation-center": {
-      "entry": ["index.client.tsx!", "index.server.ts!"],
-    },
     "packages/paseo-session-monitor": {
       "entry": ["index.client.tsx!", "index.server.ts!"],
     },

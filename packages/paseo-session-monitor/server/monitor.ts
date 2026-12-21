@@ -5,6 +5,8 @@ import {
   decisionInboxArchiveListRpc,
   decisionInboxArchiveItemRpc,
   decisionInboxAnswerRpc,
+  decisionWorkGroupAnswerRpc,
+  decisionWorkGroupListRpc,
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
@@ -39,6 +41,10 @@ import {
   readDecisionInboxThroughBridge,
   readDecisionInboxArchiveThroughBridge,
 } from './core/decision-inbox.ts'
+import {
+  answerWorkGroupDecisionThroughBridge,
+  readWorkGroupDecisionsThroughBridge,
+} from './core/work-group-decisions.ts'
 import { registerMainConversationHandlers } from './core/main-conversation.ts'
 import { loopOverview } from './core/loop-overview.ts'
 
@@ -108,6 +114,12 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
   server.handle(decisionInboxAnswerRpc, async (input) => {
     const result = await answerDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), input)
     return { answerId: result.answerId, deliveryStatus: result.deliveryStatus }
+  })
+  server.handle(decisionWorkGroupListRpc, async () => {
+    return await readWorkGroupDecisionsThroughBridge(defaultFrontendBridgeSocketPath())
+  })
+  server.handle(decisionWorkGroupAnswerRpc, async (input) => {
+    return await answerWorkGroupDecisionThroughBridge(defaultFrontendBridgeSocketPath(), input)
   })
   server.handle(loopGoalUpdateRpc, async (input) => {
     assertLoopGoalMutationEnabled()
