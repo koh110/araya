@@ -27,6 +27,7 @@ const esbuildPackageDirectory = path.dirname(
 const FAKE_NPM = `#!/bin/sh
 printf '%s\\t%s\\t%s\\t%s\\n' npm "$*" "$0" "$PATH" >> "$DEPLOY_TEST_LOG"
 command=$1
+args="$*"
 destination=''
 prefix=''
 while [ "$#" -gt 0 ]; do
@@ -38,7 +39,10 @@ while [ "$#" -gt 0 ]; do
 done
 case $command in
   pack)
-    : > "$destination/araya-0.0.1.tgz"
+    case "$args" in
+      *@araya/shared*) : > "$destination/araya-shared-0.0.1.tgz" ;;
+      *) : > "$destination/araya-0.0.1.tgz" ;;
+    esac
     ;;
   install)
     if [ "\${DEPLOY_TEST_NPM_INSTALL:-}" = 'fail' ]; then
@@ -338,8 +342,8 @@ test('deploy: npm install の後に、入れた araya で discord install を、
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
-    const discordInstall = calls[2]
+    assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install', 'araya discord'])
+    const discordInstall = calls[4]
     assert.ok(discordInstall)
     assert.equal(discordInstall.args, 'discord install')
     assert.equal(discordInstall.self, path.join(fixture.prefix, 'bin', 'araya'))
@@ -448,7 +452,7 @@ test('deploy: npm install が失敗したときは、discord install を実行�
     })
 
     assert.notEqual(result.exit.code, 0)
-    assert.deepEqual(commandsOf(await readCalls(fixture.logPath)), ['npm pack', 'npm install'])
+    assert.deepEqual(commandsOf(await readCalls(fixture.logPath)), ['npm run', 'npm pack', 'npm pack', 'npm install'])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -494,16 +498,16 @@ test.skipIf(npmCli === null)(
 
       assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
       const calls = await readCalls(fixture.logPath)
-      assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
+      assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install', 'araya discord'])
       // deploy.sh の中の npm は、npm run が足した entry の付いた PATH で動いた
-      const pack = calls[0]
+      const pack = calls[1]
       assert.ok(pack)
       assert.ok(
         pack.path.startsWith(`${path.join(packageDir, 'node_modules', '.bin')}:`),
         pack.path,
       )
       assert.ok(pack.path.endsWith(`/node-gyp-bin:${outerPath}`), pack.path)
-      assert.equal(calls[2]?.path, outerPath)
+      assert.equal(calls[4]?.path, outerPath)
     } finally {
       await fs.rm(fixture.root, { recursive: true, force: true })
     }
@@ -654,7 +658,7 @@ test('deploy: .env が無いときは araya を入れたまま、unit を入れ�
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     assert.match(result.stderr, /araya discord init → araya discord install/u)
     const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install'])
+    assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install'])
     await fs.access(path.join(fixture.prefix, 'bin', 'araya'))
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -675,9 +679,9 @@ test('deploy: .env に 1Password の参照（op://）があるときは、npm in
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'op run', 'araya discord'])
+    assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install', 'op run', 'araya discord'])
     const araya = path.join(fixture.prefix, 'bin', 'araya')
-    const opRun = calls[2]
+    const opRun = calls[4]
     assert.ok(opRun)
     assert.equal(
       opRun.args,
@@ -685,7 +689,7 @@ test('deploy: .env に 1Password の参照（op://）があるときは、npm in
     )
     assert.equal(opRun.self, path.join(fixture.binDir, 'op'))
     assert.equal(opRun.path, fixture.originalPath)
-    const discordInstall = calls[3]
+    const discordInstall = calls[5]
     assert.ok(discordInstall)
     assert.equal(discordInstall.args, 'discord install --auth-mode 1password')
     assert.equal(discordInstall.self, araya)
@@ -761,8 +765,8 @@ test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCO
     assert.match(result.stdout, /既存の暗号化 credential/u)
     const calls = await readCalls(fixture.logPath)
     // op run を経由しないので、op は呼ばれない
-    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
-    const discordInstall = calls[2]
+    assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install', 'araya discord'])
+    const discordInstall = calls[4]
     assert.ok(discordInstall)
     assert.equal(discordInstall.args, 'discord install --auth-mode 1password')
     assert.equal(discordInstall.self, path.join(fixture.prefix, 'bin', 'araya'))
@@ -815,8 +819,8 @@ test('deploy: .env の op:// がコメント行にしか無いときは、op を
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), ['npm pack', 'npm install', 'araya discord'])
-    assert.equal(calls[2]?.args, 'discord install')
+    assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install', 'araya discord'])
+    assert.equal(calls[4]?.args, 'discord install')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
