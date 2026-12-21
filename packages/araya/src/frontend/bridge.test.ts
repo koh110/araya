@@ -987,23 +987,7 @@ test('frontend bridge: decision inbox answer は訂正元を含め owner に渡�
       version: 1,
       id: 'answer-op',
       ok: true,
-      result: {
-        created: true,
-        answer: {
-          id: 'answer-new',
-          choiceId: 'a',
-          text: '',
-          answeredAt: '2026-12-20T00:00:00.000Z',
-          supersedes: 'answer-old',
-          delivery: {
-            status: 'pending',
-            attempts: 0,
-            deliveredAt: null,
-            lastError: null,
-            responseItemId: null,
-          },
-        },
-      },
+      result: { answerId: 'answer-new', deliveryStatus: 'pending' },
     })
     assert.deepEqual(calls, [
       {

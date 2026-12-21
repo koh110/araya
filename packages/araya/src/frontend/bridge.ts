@@ -2299,7 +2299,13 @@ export function createFrontendBridge(deps: {
             )
             return
           }
-          respondIfConnected(socket, successResponse(request.id, result))
+          respondIfConnected(
+            socket,
+            successResponse(request.id, {
+              answerId: result.answer.id,
+              deliveryStatus: result.answer.delivery.status,
+            }),
+          )
         } catch (error) {
           // 回答の検証・競合は理由を返す（UI が読み直しや入力の修正を案内する）。state の破損などは詳細を返さない
           const code = decisionInboxAnswerErrorCodeOf(error)
