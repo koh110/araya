@@ -80,7 +80,7 @@
     "react-hook-form": "7.93.0"
   },
   "devDependencies": {
-    "@babel/parser": "^7.29.17",
+    "@babel/parser": "^8.1.7",
     "@types/node": "^26.6.11",
     "esbuild": "0.28.2",
     "knip": "6.48.0",
