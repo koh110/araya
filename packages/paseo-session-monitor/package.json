@@ -1,8 +1,7 @@
 {
   "name": "paseo-session-monitor",
-  "private": true,
   "version": "0.1.0",
-  "type": "module",
+  "private": true,
   "files": [
     "paseo-plugin.json",
     "README.md",
@@ -12,9 +11,15 @@
     "server/",
     "shared/"
   ],
+  "type": "module",
   "scripts": {
+    "pretypecheck": "npm run build --prefix ../decision-inbox-contract",
     "typecheck": "tsc --noEmit",
     "test": "vp test run --root=../.. packages/paseo-session-monitor/tests"
+  },
+  "dependencies": {
+    "@araya/decision-inbox-contract": "file:../decision-inbox-contract",
+    "react-hook-form": "7.93.0"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.20.2",
@@ -25,9 +30,6 @@
     "react-native": "0.88.2",
     "typescript": "^7.0.2",
     "zod": "4.6.7"
-  },
-  "dependencies": {
-    "react-hook-form": "7.93.0"
   },
   "overrides": {
     "zod": "$zod"

@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
+import {
+  isDecisionInboxDeliveryStatus,
+  type DecisionInboxAnswerResult,
+} from '@araya/decision-inbox-contract'
 import { isAbsolute } from 'node:path'
 import {
   decisionInboxArchiveSnapshotSchema,
@@ -312,10 +316,7 @@ export async function answerDecisionInboxThroughBridge(
     correctsAnswerId: string | null
     requestId: string
   },
-): Promise<{
-  answerId: string
-  deliveryStatus: 'pending' | 'delivered' | 'failed' | 'superseded'
-}> {
+): Promise<DecisionInboxAnswerResult> {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES ||
@@ -366,20 +367,14 @@ export async function answerDecisionInboxThroughBridge(
           response.ok !== true ||
           !isRecord(response.result) ||
           typeof response.result.answerId !== 'string' ||
-          typeof response.result.deliveryStatus !== 'string'
+          !isDecisionInboxDeliveryStatus(response.result.deliveryStatus)
         )
           return fail('回答結果が不正です')
         settled = true
-        const deliveryStatus = response.result.deliveryStatus
-        if (
-          deliveryStatus !== 'pending' &&
-          deliveryStatus !== 'delivered' &&
-          deliveryStatus !== 'failed' &&
-          deliveryStatus !== 'superseded'
-        ) {
-          return fail('回答結果が不正です')
-        }
-        resolve({ answerId: response.result.answerId, deliveryStatus })
+        resolve({
+          answerId: response.result.answerId,
+          deliveryStatus: response.result.deliveryStatus,
+        })
       } catch {
         fail('回答結果を読み取れませんでした')
       }
