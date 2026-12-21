@@ -7,6 +7,7 @@ import { Controller, useForm } from "react-hook-form";
 import { Activity, useEffect, useRef, useState } from "react";
 import { Animated, Easing, Keyboard, LayoutAnimation, PanResponder, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import {
+  clampSessionSheetHeight,
   nextSessionSheetSnap,
   nearestSessionSheetSnap,
   sessionSheetHeight,
@@ -1846,7 +1847,8 @@ function SessionsView({
     }
   }
 
-  const [containerHeight, setContainerHeight] = useState(0);
+  // PanResponder は初回レンダーの closure を保持するため、計測値は state ではなく ref で追跡する。
+  const containerHeightRef = useRef(0);
   const [snap, setSnap] = useState<SessionSheetSnap>("half");
   const sheetHeight = useRef(new Animated.Value(0)).current;
   const heightRef = useRef(0);
@@ -1855,6 +1857,7 @@ function SessionsView({
 
   const animateSheetTo = (height: number, onComplete?: () => void) => {
     heightRef.current = height;
+    sheetHeight.stopAnimation();
     Animated.timing(sheetHeight, {
       toValue: height,
       duration: 280,
@@ -1865,14 +1868,14 @@ function SessionsView({
 
   const animateToSnap = (nextSnap: SessionSheetSnap) => {
     setSnap(nextSnap);
-    animateSheetTo(sessionSheetHeight(nextSnap, containerHeight));
+    animateSheetTo(sessionSheetHeight(nextSnap, containerHeightRef.current));
   };
 
   const handleSelectConversation = (conversationId: number) => {
     closingRef.current = false;
     onSelectConversation(conversationId);
     // 選択直後は半分まで引き上げる。コンテナ高さが未計測なら onLayout で補う。
-    if (containerHeight > 0) {
+    if (containerHeightRef.current > 0) {
       animateToSnap("half");
     }
   };
@@ -1887,8 +1890,8 @@ function SessionsView({
 
   const handleLayout = (event: { nativeEvent: { layout: { height: number } } }) => {
     const height = event.nativeEvent.layout.height;
-    if (height > 0 && height !== containerHeight) {
-      setContainerHeight(height);
+    if (height > 0 && height !== containerHeightRef.current) {
+      containerHeightRef.current = height;
       if (selectedConversationId !== null && heightRef.current === 0) {
         animateSheetTo(sessionSheetHeight("half", height));
       }
@@ -1897,21 +1900,25 @@ function SessionsView({
 
   const panResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
+      // タップはボタンに譲り、縦方向のドラッグ（8px超）だけをシートの伸縮に使う。
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_event, gestureState) => Math.abs(gestureState.dy) > 8,
       onPanResponderGrant: () => {
         sheetHeight.stopAnimation();
         dragStartHeightRef.current = heightRef.current;
       },
       onPanResponderMove: (_event, gestureState) => {
-        const nextHeight = Math.max(0, dragStartHeightRef.current - gestureState.dy);
+        const nextHeight = clampSessionSheetHeight(
+          dragStartHeightRef.current - gestureState.dy,
+          containerHeightRef.current,
+        );
         heightRef.current = nextHeight;
         sheetHeight.setValue(nextHeight);
       },
       onPanResponderRelease: (_event, gestureState) => {
         const target = nearestSessionSheetSnap(
-          Math.max(0, dragStartHeightRef.current - gestureState.dy),
-          containerHeight,
+          clampSessionSheetHeight(dragStartHeightRef.current - gestureState.dy, containerHeightRef.current),
+          containerHeightRef.current,
         );
         animateToSnap(target);
       },
@@ -2010,13 +2017,13 @@ function SessionsView({
               overflow: "hidden",
             }}
           >
-            <View style={{ height: 64, paddingTop: 4, paddingHorizontal: 10, gap: 6 }}>
-              <View
-                {...panResponder.panHandlers}
-                accessibilityRole="adjustable"
-                accessibilityLabel="セッション詳細の高さをドラッグで変更"
-                style={{ alignSelf: "stretch", height: 20, alignItems: "center", justifyContent: "center" }}
-              >
+            <View
+              {...panResponder.panHandlers}
+              accessibilityRole="adjustable"
+              accessibilityLabel="セッション詳細の高さをドラッグで変更"
+              style={{ height: 64, paddingTop: 4, paddingHorizontal: 10, gap: 6 }}
+            >
+              <View style={{ alignSelf: "stretch", height: 20, alignItems: "center", justifyContent: "center" }}>
                 <View
                   style={{
                     width: 36,

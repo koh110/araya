@@ -17,6 +17,14 @@ export function sessionSheetHeight(snap: SessionSheetSnap, containerHeight: numb
   }
 }
 
+/** ドラッグ中の高さを 0〜コンテナ全体に収める。 */
+export function clampSessionSheetHeight(height: number, containerHeight: number): number {
+  if (!Number.isFinite(containerHeight) || containerHeight <= 0) {
+    return 0;
+  }
+  return Math.min(Math.max(height, 0), containerHeight);
+}
+
 export function nearestSessionSheetSnap(height: number, containerHeight: number): SessionSheetSnap {
   const snaps: SessionSheetSnap[] = ["peek", "half", "full"];
   let nearest: SessionSheetSnap = "peek";

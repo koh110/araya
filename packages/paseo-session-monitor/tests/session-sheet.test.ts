@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "vite-plus/test";
 import {
   SESSION_SHEET_PEEK_HEIGHT,
+  clampSessionSheetHeight,
   nearestSessionSheetSnap,
   nextSessionSheetSnap,
   sessionSheetHeight,
@@ -29,6 +30,14 @@ describe("セッション詳細シートのスナップ位置", () => {
     assert.equal(nearestSessionSheetSnap(700, 800), "full");
   });
 
+  it("ドラッグ中の高さは 0〜コンテナ全体に収める", () => {
+    assert.equal(clampSessionSheetHeight(400, 800), 400);
+    assert.equal(clampSessionSheetHeight(-10, 800), 0);
+    assert.equal(clampSessionSheetHeight(900, 800), 800);
+    assert.equal(clampSessionSheetHeight(400, 0), 0);
+    assert.equal(clampSessionSheetHeight(400, Number.NaN), 0);
+  });
+
   it("ハンドルタップは peek → half → full → half と遷移する", () => {
     assert.equal(nextSessionSheetSnap("peek"), "half");
     assert.equal(nextSessionSheetSnap("half"), "full");
@@ -48,6 +57,16 @@ describe("セッション詳細シートの配線", () => {
     assert.ok(sessionsView.includes("nearestSessionSheetSnap"));
     assert.ok(sessionsView.includes("nextSessionSheetSnap"));
     assert.ok(sessionsView.includes("sessionSheetHeight"));
+    assert.ok(sessionsView.includes("clampSessionSheetHeight"));
+  });
+
+  it("ドラッグはヘッダー全体で受け、計測値は ref で追跡する", () => {
+    assert.ok(sessionsView.includes("containerHeightRef"));
+    assert.ok(!sessionsView.includes("setContainerHeight"));
+    assert.ok(sessionsView.includes("onStartShouldSetPanResponder: () => false"));
+    assert.ok(sessionsView.includes("Math.abs(gestureState.dy) > 8"));
+    assert.ok(sessionsView.includes("{...panResponder.panHandlers}"));
+    assert.ok(sessionsView.includes("height: 64, paddingTop: 4"));
   });
 
   it("一覧をシートで潰さず、背景タップで peek に戻す", () => {
