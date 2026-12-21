@@ -24,6 +24,7 @@ import {
   writeLoopState,
 } from './loop/store.ts'
 import {
+  archiveAnsweredLoopDecisionInboxItems,
   answerDecisionInboxQuestion,
   archiveDecisionInboxItem,
   decisionInboxAnswerErrorCodeOf,
@@ -1540,6 +1541,11 @@ test('decision inbox: 全質問への回答はアーカイブへ移り、回答�
     assert.equal(archive.items[0]?.item.id, item.id)
     assert.equal(archive.items[0]?.item.status, 'answered')
     assert.equal(archive.items[0]?.item.questions, undefined)
+    assert.equal(
+      await archiveAnsweredLoopDecisionInboxItems(f.dataDir, { nowMs: NOW_MS + 1_000 }),
+      0,
+      '既に archive 済みの回答は再度追加しない',
+    )
     const parsedArchive = decisionInboxArchiveSnapshotSchema.safeParse(
       JSON.parse(JSON.stringify(archive)),
     )
