@@ -1,9 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
-import {
-  isDecisionInboxDeliveryStatus,
-  type DecisionInboxAnswerResult,
-} from '@araya/shared'
+import { isDecisionInboxDeliveryStatus, type DecisionInboxAnswerResult } from '@araya/shared'
 import { isAbsolute } from 'node:path'
 import {
   decisionInboxArchiveSnapshotSchema,
