@@ -61,6 +61,50 @@ function currentGroup(store: WorkGroupRuntimeStore, coordinatorId: string) {
   return group
 }
 
+// lease が無くても実行してよい read-only な bash コマンドだけを許可する。
+// 書き込み・外部送信・複合コマンド（pipe・リダイレクト・置換）は fail-closed で拒否する。
+// Loop の判断待ちへの回答のような read-only 確認は work group を作らずに済むため、
+// lease 必須にすると回答が宙に浮く（2026-12-21 の 3 件の回答が lease 拒否で未実施になった）。
+export function isReadOnlyBashCommand(command: unknown): boolean {
+  if (typeof command !== 'string' || command.trim() === '') return false
+  if (/[;&|<>`$\n\r]/.test(command)) return false
+  const tokens = command.trim().split(/\s+/)
+  const [program, subcommand, subSubcommand] = tokens
+  if (program === 'gh') {
+    if (subcommand === 'pr' && ['view', 'list', 'checks', 'status'].includes(subSubcommand ?? '')) {
+      return true
+    }
+    if (subcommand === 'issue' && ['view', 'list'].includes(subSubcommand ?? '')) return true
+    if (subcommand === 'repo' && subSubcommand === 'view') return true
+    if (subcommand === 'api') {
+      // gh api は既定 GET。明示的な非 GET・body 指定があれば書き込みの可能性があるため拒否する。
+      return !tokens.some((token, index) => {
+        return (
+          token === '-X' ||
+          token === '--method' ||
+          token.startsWith('--method=') ||
+          token === '-f' ||
+          token === '-F' ||
+          token === '--field' ||
+          token === '--raw-field' ||
+          token === '--input' ||
+          (index > 0 && tokens[index - 1] === '-X' && token.toUpperCase() !== 'GET')
+        )
+      })
+    }
+    return false
+  }
+  if (program === 'git') {
+    if (['status', 'log', 'diff', 'show', 'ls-files', 'describe', 'rev-parse'].includes(subcommand ?? '')) {
+      return true
+    }
+    if (subcommand === 'branch') return tokens.includes('--show-current') || tokens.includes('-l')
+    if (subcommand === 'remote') return subSubcommand === 'get-url' || subSubcommand === '-v'
+    return false
+  }
+  return program === 'ls' || program === 'pwd'
+}
+
 export function gateWriterTools(
   tools: readonly ToolRegistration[],
   store: Pick<WorkGroupRuntimeStore, 'getActiveExecutionForOwner' | 'updateExecutionHead'>,
@@ -71,6 +115,15 @@ export function gateWriterTools(
     return {
       ...tool,
       async execute(args, api, context) {
+        // read-only な bash は lease を要求しない。書き込み系は従来どおり lease 必須。
+        if (
+          tool.name === 'bash' &&
+          typeof args === 'object' &&
+          args !== null &&
+          isReadOnlyBashCommand(Reflect.get(args, 'command'))
+        ) {
+          return tool.execute(args, api, context)
+        }
         const ownerId = String(api.conversationId)
         let execution: ActiveWorkGroupExecution
         let before: WorkGroupTarget
