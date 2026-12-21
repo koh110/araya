@@ -1,5 +1,5 @@
 {
-  "name": "@araya/decision-inbox-contract",
+  "name": "@araya/shared",
   "private": true,
   "files": [
     "dist"

@@ -13,12 +13,12 @@
   ],
   "type": "module",
   "scripts": {
-    "pretypecheck": "npm run build --prefix ../decision-inbox-contract",
+    "pretypecheck": "npm run build --prefix ../shared",
     "typecheck": "tsc --noEmit",
     "test": "vp test run --root=../.. packages/paseo-session-monitor/tests"
   },
   "dependencies": {
-    "@araya/decision-inbox-contract": "file:../decision-inbox-contract",
+    "@araya/shared": "file:../shared",
     "react-hook-form": "7.93.0"
   },
   "devDependencies": {

@@ -3,7 +3,7 @@ import { createConnection } from 'node:net'
 import {
   isDecisionInboxDeliveryStatus,
   type DecisionInboxAnswerResult,
-} from '@araya/decision-inbox-contract'
+} from '@araya/shared'
 import { isAbsolute } from 'node:path'
 import {
   decisionInboxArchiveSnapshotSchema,
