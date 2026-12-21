@@ -22,7 +22,6 @@ export default defineConfig({
       'packages/araya/src/**/*.test.ts',
       'packages/araya/test/**/*.test.ts',
       'packages/araya/test/**/*.test.mjs',
-      'packages/paseo-confirmation-center/tests/**/*.test.ts',
       'packages/paseo-session-monitor/tests/**/*.test.ts',
     ],
     exclude: [...configDefaults.exclude, '**/dist/**'],

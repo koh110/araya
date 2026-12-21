@@ -94,6 +94,67 @@ export const decisionInboxSnapshotSchema = z.object({
 });
 export type DecisionInboxSnapshot = z.infer<typeof decisionInboxSnapshotSchema>;
 
+export const workGroupDecisionItemSchema = z.object({
+  id: z.string(),
+  kind: z.literal("work-group-decision"),
+  workGroupId: z.string().min(1).max(128),
+  revision: z.number().int().positive(),
+  target: z.object({
+    repository: z.string().min(1).max(512),
+    pullRequestUrl: z.string().max(2048).nullable(),
+    branch: z.string().min(1).max(512),
+    headSha: z.string().min(1).max(128),
+  }),
+  questions: z.array(
+    z.object({
+      questionId: z.string().min(1).max(128),
+      question: z.string().max(1200),
+      context: z.string().max(6000),
+      allowFreeText: z.boolean(),
+      choices: z.array(
+        z.object({
+          id: z.string().min(1).max(80),
+          label: z.string().max(180),
+          meaning: z.string().max(2000),
+        }),
+      ).max(12),
+    }),
+  ).min(1).max(12),
+  createdAt: z.string(),
+});
+export type WorkGroupDecisionItem = z.infer<typeof workGroupDecisionItemSchema>;
+
+export const workGroupDecisionListSnapshotSchema = z.object({
+  available: z.boolean(),
+  items: z.array(workGroupDecisionItemSchema),
+  warnings: z.array(z.string()),
+});
+export type WorkGroupDecisionListSnapshot = z.infer<typeof workGroupDecisionListSnapshotSchema>;
+
+export const workGroupDecisionAnswerInputSchema = z.object({
+  workGroupId: z.string().min(1).max(128).refine((value) => {
+    return new TextEncoder().encode(value).byteLength <= 128;
+  }),
+  expectedRevision: z.number().int().positive(),
+  answerRequestId: z.string().min(1).max(512).refine((value) => {
+    return new TextEncoder().encode(value).byteLength <= 512;
+  }),
+  answers: z.array(
+    z.object({
+      questionId: z.string().min(1).max(128).refine((value) => {
+        return new TextEncoder().encode(value).byteLength <= 128;
+      }),
+      choiceId: z.string().max(80).refine((value) => {
+        return new TextEncoder().encode(value).byteLength <= 80;
+      }).nullable(),
+      text: z.string().max(16_000).refine((value) => {
+        return new TextEncoder().encode(value).byteLength <= 16_000;
+      }).nullable(),
+    }),
+  ).min(1).max(12),
+});
+export type WorkGroupDecisionAnswerInput = z.infer<typeof workGroupDecisionAnswerInputSchema>;
+
 export const decisionInboxArchiveEntrySchema = z.object({
   item: decisionInboxItemSchema.refine((item) => {
     return item.status === "stale" && item.source !== "goal-review";
@@ -319,6 +380,22 @@ export const decisionInboxRpc = defineRpc({
     limit: z.number().int().positive().max(20).optional(),
   }),
   output: z.object({ snapshot: decisionInboxSnapshotSchema }),
+});
+
+export const decisionWorkGroupListRpc = defineRpc({
+  name: "session-monitor.decision-work-groups-list",
+  input: z.object({}),
+  output: workGroupDecisionListSnapshotSchema,
+});
+
+export const decisionWorkGroupAnswerRpc = defineRpc({
+  name: "session-monitor.decision-work-groups-answer",
+  input: workGroupDecisionAnswerInputSchema,
+  output: z.object({
+    answered: z.literal(true),
+    answerSetId: z.string().min(1),
+    created: z.boolean(),
+  }),
 });
 
 export const decisionInboxArchiveListRpc = defineRpc({

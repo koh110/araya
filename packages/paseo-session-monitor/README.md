@@ -7,7 +7,7 @@ Paseo のサイドバーに **Araya** として表示されるプラグイン。
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数。実行中・待ちの行には個別停止ボタンを表示し、確認後に Main または対象 child だけを停止する。child は現在の Main が所有していることを Bridge と durable session の両方で照合し、古い一覧・別conversationへの停止を拒否
   - セッション詳細: 選択した session の直近 entry (user / 通常の assistant) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)。system・圧縮・リセットに加え、assistant 内の tool-call と tool-result は Main と同じく既定で1行に畳み、タップで開く（tool-call は引数全文、tool-result は結果全文を展開時に取得）
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、run 回数と最終 run、連続失敗回数
-  - 判断待ち: Loop proposal・期限到来 goal review・agent decision を source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない
+  - 判断待ち: Loop proposal・期限到来 goal review・agent decision・作業グループの確認待ちを source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない
 - **loop 詳細・編集・削除**
   - Goal、proposal、inject request の各行からダイアログを開き、全文と利用可能なメタデータを確認できる
   - Goals 欄の JSON 編集ボタンから Loop state 全体を編集可能。JSON と Loop state schema を検証し、古い表示からの上書きは拒否する
@@ -18,7 +18,7 @@ Paseo のサイドバーに **Araya** として表示されるプラグイン。
   - 完全削除後も過去のruns / proposals / inject requestsのgoalKeysと観測履歴は残る。Goal本体とGoal単位のfingerprintは削除される
   - Goal編集・退役・削除はAraya owner Bridge経由。Paseo pluginからLoop stateを直接書き換えない
 - **判断待ちの一覧**
-  - 一覧・アーカイブ取得とアーカイブ操作は Araya owner Bridge 経由。Paseo 側は proposal / agent decision の保存先を直接読み書きせず、判断状態の所有者にもならない
+  - 一覧・アーカイブ取得、回答、アーカイブ操作は Araya owner Bridge 経由。作業グループの一覧・回答も同じ「判断待ち」画面からBridge経由で行い、Paseo側に判断状態や別Inboxを作らない
   - bridge.sock が未起動・切断・source 不完全の場合は状態を明示し、キャッシュや空配列を「判断なし」とは表示しない
   - 同じ Loop proposal key（同じ decision・同じ goal 集合）の確認は 1 件にまとめて表示する。応答できる提案があればそれを残し、無ければ最新の期限切れを代表にして、集約した過去の提案の件数と最も古い提案の時刻を本文に記す。agent decision は文面が同じでも依頼ごとに表示する。元の source record は変更しない
   - 期限切れ・未解決の Loop proposal と agent decision は、確認後に通常の判断待ち一覧からアーカイブへ移動できる。Loop proposal は owner state で `archived` にし、再提案で更新・再利用しない。判断記録自体は削除せず、移動時点のsnapshotと日時を `$ARAYA_DATA_DIR/plugin-data/session-monitor/decision-inbox-archive/` に保存する
