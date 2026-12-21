@@ -20,7 +20,10 @@ function isPackageManifest(value: unknown): value is Pkg {
   const dependencies = value.dependencies
   return (
     dependencies === undefined ||
-    (isRecord(dependencies) && Object.values(dependencies).every((version) => {return typeof version === 'string'}))
+    (isRecord(dependencies) &&
+      Object.values(dependencies).every((version) => {
+        return typeof version === 'string'
+      }))
   )
 }
 
@@ -37,8 +40,10 @@ function dependenciesMatch(name: string, rootValue: string | undefined, workspac
     workspaceValue === '*' &&
     rootValue?.startsWith('file:')
   ) {
-    return path.resolve(REPO_ROOT, rootValue.slice('file:'.length)) ===
+    return (
+      path.resolve(REPO_ROOT, rootValue.slice('file:'.length)) ===
       path.resolve(REPO_ROOT, 'packages/decision-inbox-contract')
+    )
   }
   if (!rootValue?.startsWith('file:') || !workspaceValue.startsWith('file:')) return false
   const rootTarget = path.resolve(REPO_ROOT, rootValue.slice('file:'.length))
@@ -55,8 +60,12 @@ test('root manifest declares all runtime dependencies of packages/araya', async 
   const ws = await readPackageManifest(path.join(REPO_ROOT, 'packages/araya/package.json'))
   const rootDeps = root.dependencies ?? {}
   const mismatches = Object.entries(ws.dependencies ?? {})
-    .filter(([name, version]) => {return !dependenciesMatch(name, rootDeps[name], version)})
-    .map(([name, version]) => {return `${name}: workspace=${version} root=${rootDeps[name] ?? '(missing)'}`})
+    .filter(([name, version]) => {
+      return !dependenciesMatch(name, rootDeps[name], version)
+    })
+    .map(([name, version]) => {
+      return `${name}: workspace=${version} root=${rootDeps[name] ?? '(missing)'}`
+    })
   assert.deepEqual(
     mismatches,
     [],

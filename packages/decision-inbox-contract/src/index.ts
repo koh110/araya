@@ -16,6 +16,9 @@ export function isDecisionInboxDeliveryStatus(
   value: unknown,
 ): value is DecisionInboxDeliveryStatus {
   return (
-    typeof value === 'string' && DECISION_INBOX_DELIVERY_STATUSES.some((status) => status === value)
+    typeof value === 'string' &&
+    DECISION_INBOX_DELIVERY_STATUSES.some((status) => {
+      return status === value
+    })
   )
 }
