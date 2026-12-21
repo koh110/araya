@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { DecisionInboxAnswerResult } from '@araya/decision-inbox-contract'
+import type { DecisionInboxAnswerResult } from '@araya/shared'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'

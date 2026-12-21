@@ -8,7 +8,7 @@
   "type": "module",
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
-    "@araya/decision-inbox-contract": "*",
+    "@araya/shared": "*",
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",

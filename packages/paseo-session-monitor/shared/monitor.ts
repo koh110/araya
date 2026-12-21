@@ -4,7 +4,7 @@
  */
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
-import { DECISION_INBOX_DELIVERY_STATUSES } from "@araya/decision-inbox-contract";
+import { DECISION_INBOX_DELIVERY_STATUSES } from "@araya/shared";
 import type { SessionState } from "./core/classify.ts";
 import type { LoopGoalSummary, LoopInjectSummary, LoopOverview, LoopProposalSummary } from "./core/types.ts";
 import type { SessionSummary, TailEntry, TailEntryKind } from "./core/types.ts";

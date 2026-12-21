@@ -36,13 +36,13 @@ async function readPackageManifest(filePath: string): Promise<Pkg> {
 function dependenciesMatch(name: string, rootValue: string | undefined, workspaceValue: string) {
   if (rootValue === workspaceValue) return true
   if (
-    name === '@araya/decision-inbox-contract' &&
+    name === '@araya/shared' &&
     workspaceValue === '*' &&
     rootValue?.startsWith('file:')
   ) {
     return (
       path.resolve(REPO_ROOT, rootValue.slice('file:'.length)) ===
-      path.resolve(REPO_ROOT, 'packages/decision-inbox-contract')
+      path.resolve(REPO_ROOT, 'packages/shared')
     )
   }
   if (!rootValue?.startsWith('file:') || !workspaceValue.startsWith('file:')) return false
@@ -52,7 +52,7 @@ function dependenciesMatch(name: string, rootValue: string | undefined, workspac
     'packages/araya',
     workspaceValue.slice('file:'.length),
   )
-  return name === '@araya/decision-inbox-contract' && rootTarget === workspaceTarget
+  return name === '@araya/shared' && rootTarget === workspaceTarget
 }
 
 test('root manifest declares all runtime dependencies of packages/araya', async () => {
