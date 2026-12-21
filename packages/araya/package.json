@@ -7,19 +7,19 @@
   },
   "type": "module",
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.1",
+    "@agentclientprotocol/sdk": "2.15.0",
     "@araya/shared": "*",
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
     "discord.js": "^14.28.1",
     "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "vite-plus": "^1.9.0"
+    "@types/node": "^26.6.12",
+    "vite-plus": "^1.10.0"
   },
   "engines": {
     "node": ">=26.8.0"
