@@ -4,6 +4,7 @@
  */
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { DECISION_INBOX_DELIVERY_STATUSES } from "@araya/decision-inbox-contract";
 import type { SessionState } from "./core/classify.ts";
 import type { LoopGoalSummary, LoopInjectSummary, LoopOverview, LoopProposalSummary } from "./core/types.ts";
 import type { SessionSummary, TailEntry, TailEntryKind } from "./core/types.ts";
@@ -440,7 +441,7 @@ export const decisionInboxAnswerRpc = defineRpc({
   }),
   output: z.object({
     answerId: z.string(),
-    deliveryStatus: z.enum(["pending", "delivered", "failed", "superseded"]),
+    deliveryStatus: z.enum(DECISION_INBOX_DELIVERY_STATUSES),
   }),
 });
 

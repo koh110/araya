@@ -1,16 +1,14 @@
 {
-  "private": true,
   "name": "araya-cli",
   "version": "0.0.1",
-  "type": "module",
+  "private": true,
   "bin": {
     "araya": "./bin/cli.ts"
   },
-  "engines": {
-    "node": ">=26.8.0"
-  },
+  "type": "module",
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
+    "@araya/decision-inbox-contract": "*",
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
@@ -22,5 +20,8 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "vite-plus": "^1.9.0"
+  },
+  "engines": {
+    "node": ">=26.8.0"
   }
 }

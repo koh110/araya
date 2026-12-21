@@ -293,6 +293,46 @@ test("session monitor routes an answer through the Araya Bridge and returns its 
   );
 });
 
+test("session monitor rejects malformed decision answer RPC results", async () => {
+  const invalidResults: unknown[] = [
+    { deliveryStatus: "pending" },
+    { answerId: 1, deliveryStatus: "pending" },
+    { answerId: "answer-1" },
+    { answerId: "answer-1", deliveryStatus: 1 },
+    { answerId: "answer-1", deliveryStatus: "unknown" },
+  ];
+
+  for (const result of invalidResults) {
+    await withFakeBridge(
+      () => ({ ok: true, result }) as Record<string, unknown>,
+      async (handlers) => {
+        const answerHandler = handlers.get("session-monitor.decision-inbox-answer");
+        assert.ok(answerHandler);
+        await assert.rejects(
+          async () => await Promise.resolve(answerHandler(answerInput)),
+          { message: "回答結果が不正です" },
+        );
+      },
+    );
+  }
+});
+
+test("session monitor accepts every shared decision answer delivery status", async () => {
+  for (const deliveryStatus of ["pending", "delivered", "failed", "superseded"] as const) {
+    await withFakeBridge(
+      () => ({ ok: true, result: { answerId: "answer-1", deliveryStatus } }),
+      async (handlers) => {
+        const answerHandler = handlers.get("session-monitor.decision-inbox-answer");
+        assert.ok(answerHandler);
+        assert.deepEqual(await Promise.resolve(answerHandler(answerInput)), {
+          answerId: "answer-1",
+          deliveryStatus,
+        });
+      },
+    );
+  }
+});
+
 test("session monitor keeps the reason code when the Araya Bridge rejects an answer", async () => {
   await withFakeBridge(
     () => {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { DecisionInboxAnswerResult } from '@araya/decision-inbox-contract'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
@@ -2299,13 +2300,11 @@ export function createFrontendBridge(deps: {
             )
             return
           }
-          respondIfConnected(
-            socket,
-            successResponse(request.id, {
-              answerId: result.answer.id,
-              deliveryStatus: result.answer.delivery.status,
-            }),
-          )
+          const response: DecisionInboxAnswerResult = {
+            answerId: result.answer.id,
+            deliveryStatus: result.answer.delivery.status,
+          }
+          respondIfConnected(socket, successResponse(request.id, response))
         } catch (error) {
           // 回答の検証・競合は理由を返す（UI が読み直しや入力の修正を案内する）。state の破損などは詳細を返さない
           const code = decisionInboxAnswerErrorCodeOf(error)
