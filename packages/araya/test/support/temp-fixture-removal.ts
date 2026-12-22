@@ -39,7 +39,7 @@ export type RemoveTempFixtureOptions = {
 }
 
 export type TempRemovalResult = {
-  /** 帰ってきた時点で fixture root が無いか (有りのまま end することはない: その場合は throw)。 */
+  /** root が無いことを観測して帰る (期限内に観測できなければ throw)。 */
   removed: boolean
   /** 削除を試行した回数。 */
   attempts: number
@@ -84,6 +84,7 @@ export async function removeTempFixture(
   const failures: TempRemovalFailure[] = []
   let attempts = 0
   let lastError: unknown
+  let timedOut = false
 
   while (await fixtureRootExists(fixture.root)) {
     attempts += 1
@@ -115,6 +116,7 @@ export async function removeTempFixture(
     }
 
     if (Date.now() >= deadline) {
+      timedOut = true
       break
     }
 
@@ -123,7 +125,8 @@ export async function removeTempFixture(
     })
   }
 
-  if (await fixtureRootExists(fixture.root)) {
+  // ここで root を stat し直さない。消えたと観測した直後の late recreate を、期限内でも timeout にしてしまう
+  if (timedOut) {
     const remaining = await fs.readdir(fixture.root).catch(() => {
       return ['<unreadable>']
     })
@@ -137,7 +140,8 @@ export async function removeTempFixture(
     )
   }
 
-  // ここまで来たら root は無い (有りのまま loop を抜けた場合は上で throw している)。
+  // ここまで来たら root が無いことを観測している (観測できないまま期限が切れた場合は上で throw している)。
+  // 観測後の書き戻しは拾えない
   return {
     removed: true,
     attempts,
