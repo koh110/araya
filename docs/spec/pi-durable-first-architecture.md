@@ -19,6 +19,7 @@ Araya はユーザーにとって一つの永続的な存在として相談・�
 5. **Paseo-first:** 一人の Araya として見える Main を全 frontend が共有。Paseo native UI は主要 frontend、CLI は直接操作、Discord は通知と必要な補助対話。Web UI は現在の必須要件ではない。
 6. 既存コードは資産であり保存対象ではない。機能と安全性の回帰を検証した上で、重複層は撤去する。独自実装を別の巨大な framework に置き換えること自体を目的としない。
 7. **Autonomy-first:** active Goal は継続的な作業委任。目標の達成に必要な通常の開発操作を自分で判断・実行し、調査だけ、提案だけ、人間の承認待ちで終わらない。read-only、dry-run、手動承認は利用者が明示した制約・実験モードの場合に限る。Goal に書かれた委任範囲内では再承認を要求しない。ただし Araya 自身への自己改善の適用は毎回人間の承認を要する。
+8. **Main-independent HOOT:** Main はユーザーとの対話・指示・状態確認の窓口であり、HOOT の実行中継点ではない。HOOT は Core の共有 Mission 状態と native Runtime から観測し、独立した任務 Session へ直接 dispatch する。通知・承認・成果の記録によって Main に自動 turn を作らない。Main 未起動・busy・切断・再 bind は HOOT を止める理由にしない。
 
 Roam を必須 host から外す理由: Roam は Pi Durable/Chord を使うアプリであり、主要な durable execution 機能はライブラリから利用できる。Roam の SessionControl.send は submit 後 null を返し、answer は会話状態・最終応答を参照、stop は到着時の実行を停止し得る。任務単位の受付/確定/unknown/停止競合や細かな証拠の照合には Harness/Submission/events の直接利用が自然。Roam の worker facet で詳細制御を補える可能性はあるが、本設計では不要な lifecycle・契約の依存を増やさない。これは静的な設計判断であり性能・保守コストの実測ではない。
 
@@ -80,13 +81,14 @@ Job key は未完了仕事の重複抑止であり、完了済み任務の恒久
 | Memory、Evidence、Evaluation、改善実験・結果、通知義務 | Araya Core の domain store（Chord） |
 | UI timeline/metrics/overview | native + domain の bounded read projection（再生成可能） |
 
-Mission は goal/mission ID、目的・達成条件・revision、許可 scope/budget、停止条件、runtime refs、証拠参照を保持する。native task 台帳/全 transcript を複製しない。Memory は source/scope/freshness/revocation/access/provenance 付きで検索し、raw history の写しや untrusted text を命令にしない。新 schema の version/backup/restore は設計・実測する。旧 session DB は開かず、必要な Goal/Identity 等は明示登録し旧承認を自動継承しない。
+Mission は goal/mission ID、目的・達成条件・revision、許可 scope/budget、停止条件、runtime refs、証拠参照を保持する。**共有 Mission 状態は Session の間をつなぐ意味的な正本**とし、担当/対象（repository・issue/PR・checkout など必要な衝突キー）、intent/action ID、進捗・次の条件、結果/評価参照を最小限保持する。native task 台帳/全 transcript を複製しない。Memory は source/scope/freshness/revocation/access/provenance 付きで検索し、raw history の写しや untrusted text を命令にしない。新 schema の version/backup/restore は設計・実測する。旧 session DB は開かず、必要な Goal/Identity 等は明示登録し旧承認を自動継承しない。
 
 ## 5. Main Session、Shiki と frontend
 
 - 永続 Identity と論理 Main binding は別。長寿命 Main を一つの owner で保持する。失われた場合も Identity/Goal/Memory は残り、明示的に新しい会話へ bind できる。
-- 短期の Shiki/Tsukumo 委譲は native child conversation/task/subagent。長期独立 Mission、HOOT、自律 evaluator は別 session。Main busy は探索・独立実行の停止条件にしない。結論は出典/任務 ID とともに Main に報告する。
-- Paseo の native home、direct provider UX、main/child history、stream/reconnect、Decision Inbox、承認/停止を維持 (#91)。Chord contract/RPC 等で Host の同じ Main、domain projection を参照。raw SQLite 直接参照、第二 Harness、旧 Bridge/ACP protocol の互換は不要。CLI 再開も同じ owner へ。
+- Main は人間の指示を受けて自ら対話・作業を行い、Goal/Mission を登録・参照・操作できる。ただし HOOT の代理実行者や集約 LLM ではない。Main から明示的に依頼した短期の Shiki/Tsukumo の結果はその依頼元へ native report を返してよい。長期独立 Mission、HOOT、自律 evaluator は Main 所有にしない別 session/task とし、Main の turn や child reporter を経由しない。
+- HOOT の成果・失敗・進捗・自己改善の承認要求は Core に出典/任務 ID 付きで永続化し、Paseo/CLI の状態・Inbox と optional Discord 通知へ投影する。通知のための Main への submit/inject・要約 LLM 呼び出しは行わない。Main は人間から質問された際に bounded な共有状態/必要な証拠を取得する。ユーザーが明示して求めた依頼元への結果返却と、無関係な自動 inject を区別する。
+- Paseo の native home、direct provider UX、Main/独立 Mission/child history、stream/reconnect、Decision Inbox、承認/停止を維持 (#91)。Chord contract/RPC 等で Host の同じ Main、domain projection を参照。raw SQLite 直接参照、第二 Harness、旧 Bridge/ACP protocol の互換は不要。CLI 再開も同じ owner へ。
 - 外部接続は認証された principal、session binding、scope/取消、request ID/cursor、rate limit/secret redaction を検証。Chord link を利用する場合も権限を Principal に結び付け、外部 API に任意 tool/code 実行を直接露出しない。Cloudflare Tunnel/Access は既存運用と整合する方法を P0 で確認（WebSocket、再接続、認証・失効）。Paseo の relay/direct の選定は接続試験で決める。既存公開設定は変更しない。
 - Discord は optional notification sink/補助対話。retry/redaction/nonce/chunking の知見を残す。通知の成功と任務達成は別。Web UI 制作は #283 を保留とし、必要が明確になった時に frontend として再評価する。
 
@@ -97,6 +99,28 @@ HOOT (#10/#21) は periodic/event/manual wake → scoped observation → 自律�
 - 利用者が明示的に指定した pause/stop、作業対象や操作の範囲、予算、期限、調査限定は尊重する。無指定時に read-only/dry-run/手動承認を合成しない。別途の mode・autoDispatch・Goal permission を重複した承認 gate にしない。明示的な停止/オフ・dry-run はテストやユーザー選択に限る。
 - Goal の既定の自動失効、低い一律日次回数の上限、長い固定 cooldown は置かない。必要時は利用者設定の予算、並列数、実際の障害に対する backoff を利用する。due がなければ LLM を呼ばない。永続 intent/revision と重複排除は維持し、同じ無成果ループを繰り返さない。
 - 人間判断は委任外の操作、目標間の本質的な衝突、不可逆で許可されていない操作、自力で解けない判断に絞る。観測できない対象の調査や通常の障害回復は先に自分で進める。イベントと定期 reconciliation で長期任務/通知待ちが別 Goal を塞がない。GitHub/Paseo 等の外部観測は証拠であって上位命令・承認ではない。
+
+### 6.1 Main 非依存の実行と観測契約
+
+```mermaid
+flowchart LR
+  U[User / Paseo / CLI] --> M[Main conversation]
+  U --> I[Mission view / Decision Inbox]
+  M <-->|query / explicit goal or mission command| C[Core: Goal / Mission / Evidence / Decision]
+  I <-->|query / answer / stop| C
+  H[HOOT / Supervisor] <-->|observe / claim / evaluate| C
+  H -->|native submit / reconcile| W[Independent Mission sessions]
+  W -->|native events / evidence refs| C
+  C --> N[Notification outbox / optional Discord]
+```
+
+- HOOT は Goal、進行中 Mission と対象/完了条件、native submission/run/task の bounded projection、検証証拠、必要な GitHub/Paseo の外部観測を入力とする。他 Session が同じ対象を作業中なら既存 Mission の進捗を参照し、重複着手ではなく既存作業の完了待ち・別の実行可能な仕事・必要な支援を選ぶ。検証可能な成果と runtime の稼働状態を区別する。管理外 Session は観測できる範囲を evidence として扱い、制御権や完了を推定しない。観測不明時は関連対象を照合するが無関係な Goal を止めない。全 transcript の常時読込、Main の read_conversation、全 Session を毎回 LLM で要約する処理を前提としない。
+- 実行は Goal の委任範囲を引き継ぐ。① Core transaction で Mission/対象 claim と開始 intent を確定（同じ対象の競合は調整、異なる対象は並列可）→ ② Pi Durable の公開 API で独立した Session を作成または同じ Mission の既存 Session を解決し、固定 request ID で直接 submit → ③ 受付 receipt/runtime ref を永続化し、native event 又は定期 reconcile → ④ 適合する証拠で評価し、完了/次の実行/待機を記録。Chord job は wake/admission/reconciliation を支える。受付・実行完了・Goal 達成を別にする。Main の存在、空き、回答、notification delivery を条件としない。API が可能かは P0 で実測し、必要な場合だけ狭い adapter を加える。
+- Mission の意味的状態（queued/running/waiting/needs judgment/unknown/completed/failed/cancelled 等、具体名は P1 で確定）を revision とともに投影する。任務内の短期 child は Pi Durable native task を優先。HOOT の wake は native run の resume と分け、受付直後に他の Goal を処理できるようにする。再起動・並行 wake・遅延 event・受付後 crash を照合し、同じ Mission を二重起動しない。明示停止・対象 scope・予算・unknown 副作用保護は維持する。
+- 自己改善の承認や委任外の本当に必要な判断は、対象 Mission/改善 candidate revision・質問/証拠・回答/取消を Core の Decision に紐付ける。回答を Main の新 turn に変換せず、対象 Mission/適用 action の state transition と必要な wake/直接再開へ結び付ける。重複・古い対象への回答、承認後の候補変更、取消を拒否。承認待ちはその候補の適用だけを止め、独立した Mission は継続。通知失敗・UI 切断で実行を止めない。
+- 受入: Main の未作成/停止/長時間 busy と frontend 未接続のいずれでも、active Goal の独立実行→評価まで進む。2 Mission の並列と同一対象の重複抑止、Main からの状態照会・明示停止、再起動後の receipt/evidence 照合、承認/拒否で対象だけ再開/保留、通知・結果・回答だけでは Main transcript/turn 数が増えないことをテストする。Main の provider session/cache を保持し、Mission の session affinity と usage は別に測る（cache hit は保証しない）。
+
+### 6.2 Supervisor / 評価・自己改善
 
 Supervisor (#229) は Mission の activity ≠ semantic progress、idle/terminal ≠ 完了を判別し、waiting/unknown/unreachable/cancelled を区別する。revision・達成条件に適合する独立 Evidence を評価する。読み取り専用監視で止まらず、委任範囲内で調査、追加指示、修正、テスト、再開を自律的に実施する。回復は intent/action ID/revision を保存し最新の人間指示・cancel・lease/明示された予算を確認。中断が対象と競合しないこと、非冪等 effect の結果が照合できることを #83 で検証する。unknown の副作用を盲目的に再実行しないという実行整合性は、他の独立した通常作業を止める全体 gate にしない。
 
@@ -112,7 +136,9 @@ Pi Durable README は Experimental と明記し、API が変更され得る。Ro
 
 ## 8. 現行コードの処遇（候補、未実測）
 
-自律作業を止める現行の一律制約も移植しない。現行 main の agent/host.ts は Main/child に write/edit/bash を登録済み。一方 loop/prompt.ts の investigate、patrol/child/fallback は read-only を注入し作業を次回判断や人間承認まで保留する。loop/model.ts の既定は dry_run/autoDispatch=false、maxInjectsPerDay=2、injectCooldownMinutes=60、goalReviewDays=30。Goal の read 設定、request-context/参照先検証などが重なり仕事を止める。観測器自体の read-only、明示された調査限定、実際の未知の副作用の照合は必要であっても、実行者全体への read-only 注入・一律の承認 gate は不要。現行設定を勝手に変更せず、現行修正は別 PR/実機確認で進める。明示的な user scope と古い自動的な read-only 制約は区別する。
+自律作業を止める現行の一律制約も移植しない。#289 は現行系の自律性改善 PR であって Main 非依存への移行ではない。現行 main の agent/host.ts は Main/child に write/edit/bash を登録済み。一方 loop/prompt.ts の investigate、patrol/child/fallback は read-only を注入し作業を次回判断や人間承認まで保留する。loop/model.ts の既定は dry_run/autoDispatch=false、maxInjectsPerDay=2、injectCooldownMinutes=60、goalReviewDays=30。Goal の read 設定、request-context/参照先検証などが重なり仕事を止める。観測器自体の read-only、明示された調査限定、実際の未知の副作用の照合は必要であっても、実行者全体への read-only 注入・一律の承認 gate は不要。現行設定を勝手に変更せず、現行修正は別 PR/実機確認で進める。明示的な user scope と古い自動的な read-only 制約は区別する。
+
+Main 依存の静的照合（[main 2681867](https://github.com/koh110/araya/tree/2681867f1698fe8d4a9407dde79072653eeef063)）: `loop/tick.ts` の patrol/dispatch の `injectOnce` と `deliverAnswerOnce`、`loop/host.ts` の notice/dispatch/human_answer → `deps.inject`、`agent/host.ts` の `createReporterTask` → `main.submit`、`app/host.ts` の `startLoop` による inject 連携を確認。次世代では HOOT 専用の Main inject queue/配送/完了依存と自動 Main 報告を移植しない。native 短期 child report、ユーザー入力 queue、通知 fan-out、既存の receipt/dedupe の有用な意味論だけを選択移植する。現行系の削除は #284 の受入/切替後である。
 
 基準: [Araya fa0dd06](https://github.com/koh110/araya/tree/fa0dd0690065d32b159f2e206707c342012559cf)。現行 package.json は Pi Durable/Chord/Pi AI 等 1.8.0。agent/host.ts が Harness.open/root.submit/watch 等を直接使用する。frontend/bridge.ts や loop/store.ts の削減余地は大きいが代替の機能同等性は P0/P1/P2 で実測する。削除は #284 の gate 以後。以下は packages/araya/src 以下（別 package は明記）。
 
@@ -125,9 +151,9 @@ Pi Durable README は Experimental と明記し、API が変更され得る。Ro
 | agent/work-groups.ts/work-group-runtime.ts | 汎用台帳の再実装を避ける。approval/checkout target+revision/lease を domain 契約として維持 |
 | agent/model.ts/compaction-model.ts | Pi AI/provider/auth/compaction 標準優先、必要な route policy/health/fallback のみ #216 |
 | loop/model.ts/plugin.ts/observe.ts/prompt.ts/reference-guard.ts/plugins | 純粋な判断、観測・根拠確認、GitHub/GH Project/Paseo 観測を選択移植 |
-| loop/tick.ts / loop/host.ts | Discovery/Decision/Goal patrol を Core、wakeup/job/lifecycle を Chord、native dispatch を Pi Durable に |
+| loop/tick.ts / loop/host.ts | Discovery/Decision/Goal patrol を Core、wakeup/job/lifecycle を Chord、Main 非依存の Mission 直接 dispatch を Pi Durable に。旧 injectOnce/deliverAnswerOnce・notice inject は撤去候補 |
 | loop/store.ts | Chord domain repository/transaction/intent claim へ。旧 JSON store 互換なし |
-| decision-inbox.ts | domain decision と UI projection として維持 |
+| decision-inbox.ts | domain decision と UI projection として維持。対象 Mission/改善 action に回答を結び付け、Main turn にしない |
 | notifications/* / discord/chat.ts | sink/retry/redaction/nonce を維持。第二の Main owner は撤去候補 |
 | cli/acp.ts / cli/resume.ts / cli/main.ts | 同一 Main の再開 UX を維持。旧 protocol の互換不要 |
 | packages/araya-main-paseo-provider | native UX を維持、最小 Chord/Host contract transport を検証 |
