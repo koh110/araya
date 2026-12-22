@@ -18,10 +18,11 @@ Araya はユーザーにとって一つの永続的な存在として相談・�
 4. **Core の独立:** Identity/Goal/Mission/HOOT/Memory/Supervisor/Evidence/Evaluation/Improvement/Policy は Araya の価値。Runtime と Platform の責務を分け、必要な domain 境界だけを定義する。capability-based design は維持するが全 API を抽象化しない。未知の機能を supported とみなさない。
 5. **Paseo-first:** 一人の Araya として見える Main を全 frontend が共有。Paseo native UI は主要 frontend、CLI は直接操作、Discord は通知と必要な補助対話。Web UI は現在の必須要件ではない。
 6. 既存コードは資産であり保存対象ではない。機能と安全性の回帰を検証した上で、重複層は撤去する。独自実装を別の巨大な framework に置き換えること自体を目的としない。
+7. **Autonomy-first:** active Goal は継続的な作業委任。目標の達成に必要な通常の開発操作を自分で判断・実行し、調査だけ、提案だけ、人間の承認待ちで終わらない。read-only、dry-run、手動承認は利用者が明示した制約・実験モードの場合に限る。Goal に書かれた委任範囲内では再承認を要求しない。
 
 Roam を必須 host から外す理由: Roam は Pi Durable/Chord を使うアプリであり、主要な durable execution 機能はライブラリから利用できる。Roam の SessionControl.send は submit 後 null を返し、answer は会話状態・最終応答を参照、stop は到着時の実行を停止し得る。任務単位の受付/確定/unknown/停止競合や細かな証拠の照合には Harness/Submission/events の直接利用が自然。Roam の worker facet で詳細制御を補える可能性はあるが、本設計では不要な lifecycle・契約の依存を増やさない。これは静的な設計判断であり性能・保守コストの実測ではない。
 
-非目標: OS level sandbox/隔離、旧 session/transcript/DB の移行、旧 Runtime/Bridge/ACP の互換維持、DSH adapter や代替 Platform の先行実装、汎用 runtime manager・scheduler・RPC・DB・task ledger の自作、Roam fork/専用 Web App。自動 merge/deploy/publish/課金/secret変更/権限拡大/自己承認は許可しない。既存環境は #284 の明示承認まで変更・停止しない。
+非目標: OS level sandbox/隔離、旧 session/transcript/DB の移行、旧 Runtime/Bridge/ACP の互換維持、DSH adapter や代替 Platform の先行実装、汎用 runtime manager・scheduler・RPC・DB・task ledger の自作、Roam fork/専用 Web App。自律性は利用者の委任範囲内で最大化する。merge/deploy/publish も利用者の継続的な許可があれば個別の再承認は不要。ただし許可されていない外部副作用、課金・secret/権限変更・保護対象の破壊、委任範囲の自己拡大は行わない。既存 Araya 自体の本番切替は #284 の別途承認まで行わない。
 
 ## 2. 論理アーキテクチャ
 
@@ -91,21 +92,27 @@ Mission は goal/mission ID、目的・達成条件・revision、許可 scope/bu
 
 ## 6. HOOT / Supervisor / Evaluation / Improvement
 
-HOOT (#10/#21) は periodic/event/manual wake → admission → scoped observation → proposal → decision → dispatch → evaluate → learn。Chord wake/job と Pi Durable の既存 run resume は別。dry-run を既定とし、Goal 不明・観測不能・期限切れ・不許可・予算外・重複・反復失敗なら noop/停止/人間判断。due がなければ LLM を呼ばない。event + 定期 reconciliation で長期任務/通知待ちが他の Goal を塞がない。GitHub/Paseo 等の外部観測は証拠であり上位命令ではない。
+HOOT (#10/#21) は periodic/event/manual wake → scoped observation → 自律判断 → dispatch/実行 → evaluate → learn。Chord wake/job と Pi Durable の既存 run resume は別。**active Goal に対し実行を既定とする**。独立した提案・承認レコードを各作業に必須としない。patrol は観測から必要な作業（調査・編集・テスト・branch/commit/push/PR・CI 修正・Issue 更新）まで進める入口であり、investigate は知識不足の解消を表し read-only 権限を意味しない。子エージェントにも同じ委任範囲を引き継ぐ。情報不足は自分で調査・小さな試行を行い、最小の完結可能な段階を順次進める。Goal が明確な限り作業着手のたびに承認を取り直さない。
 
-Supervisor (#229) は opt-in Mission を read-only から観測。activity ≠ semantic progress、idle/terminal ≠ 完了。waiting/unknown/unreachable/cancelled を区別。revision・達成条件に適合する独立 Evidence を要求。回復は intent/action ID/revision を保存し人間指示・scope・budget・cancel・lease を再検証。既存 idle session への追加指示から開始し #83 の fault injection が成立するまでは非冪等副作用・強制再実行を許可しない。
+- 利用者が明示的に指定した pause/stop、作業対象や操作の範囲、予算、期限、調査限定は尊重する。無指定時に read-only/dry-run/手動承認を合成しない。別途の mode・autoDispatch・Goal permission を重複した承認 gate にしない。明示的な停止/オフ・dry-run はテストやユーザー選択に限る。
+- Goal の既定の自動失効、低い一律日次回数の上限、長い固定 cooldown は置かない。必要時は利用者設定の予算、並列数、実際の障害に対する backoff を利用する。due がなければ LLM を呼ばない。永続 intent/revision と重複排除は維持し、同じ無成果ループを繰り返さない。
+- 人間判断は委任外の操作、目標間の本質的な衝突、不可逆で許可されていない操作、自力で解けない判断に絞る。観測できない対象の調査や通常の障害回復は先に自分で進める。イベントと定期 reconciliation で長期任務/通知待ちが別 Goal を塞がない。GitHub/Paseo 等の外部観測は証拠であって上位命令・承認ではない。
+
+Supervisor (#229) は Mission の activity ≠ semantic progress、idle/terminal ≠ 完了を判別し、waiting/unknown/unreachable/cancelled を区別する。revision・達成条件に適合する独立 Evidence を評価する。読み取り専用監視で止まらず、委任範囲内で調査、追加指示、修正、テスト、再開を自律的に実施する。回復は intent/action ID/revision を保存し最新の人間指示・cancel・lease/明示された予算を確認。中断が対象と競合しないこと、非冪等 effect の結果が照合できることを #83 で検証する。unknown の副作用を盲目的に再実行しないという実行整合性は、他の独立した通常作業を止める全体 gate にしない。
 
 Evaluation (#10/#22/#217/#229) は対象 revision/fingerprint、要求、検証器、結果、時刻、証拠参照を記録。新 revision/latest fail は古い pass を失効。CI/tests/独立評価/外部指標、Goal への効果と Mission 完了を分離。usage/cost/cache 不明は 0 とみなさない。#271 は任意の隔離 PoC。
 
-Improvement は探索結果・停滞・費用を計測し prompt/skill/tool/plugin/model routing の改善候補を作る。提案→許可済みテスト→独立評価→人間承認→反映または rollback。自己承認や上位 Goal/予算/権限の変更は禁止。Plugin は trusted code として自動 install/reload/apply を既定で許可しない。Code Mode/公開 domain API も同じ Core policy を通過する。
+Improvement は探索結果・停滞・費用を計測し prompt/skill/tool/plugin/model routing の改善候補を作る。仮説→実装/テスト→独立評価→反映または rollback を、委任済みの開発・改善対象で自律的に進める。すべての改善に人間の再承認を要求しない。稼働中の trusted plugin の install/reload や本番反映は利用者が委任した範囲で行う。自己評価と独立評価を区別し、上位 Goal・権限・予算の勝手な拡大はしない。Code Mode/公開 domain API も同じ委任範囲を利用する。
 
 ## 7. 権限・運用・安定性
 
-Roam role/tick を前提にせず、Chord principal/契約認可と Pi tool registration/allowlist/admission 等の実際の機能を優先。Core が Goal/Mission scope、budget、approval、checkout target/lease/revision 排他・取消を判断。認可は各 I/O entry で再確認、モデルや frontend の申告を信用しない。同一 OS user の敵対的コードを防ぐ保証はない。Code Mode VM、role、tool 制限は OS sandbox ではない。信頼された利用者/agent と許可済み低リスク対象の範囲で運用する。
+Roam role/tick を前提にせず、Chord principal/契約認可と Pi の native tool registration を優先する。Araya で追加の一般的な read-only tool gate、毎回の approval、独自 wrapper による作業妨害は作らない。ユーザーが設定した委任・明示的な禁止・停止、checkout の排他/取消、認証された principal、秘密情報の保護は維持する。外部 API の認可は I/O entry で確認し、モデルや外部 text による権限拡大を信用しない。同一 OS user の敵対的コードを防ぐ保証はない。Code Mode VM、role、tool 制限は OS sandbox ではない。通常開発は自律実行を既定とし、認証やデータ整合性の保証と過剰な人間承認を混同しない。
 
 Pi Durable README は Experimental と明記し、API が変更され得る。Roam alpha を外すだけでは upstream の不安定性はなくならない。Araya の現行 1.8.0 と調査した upstream 1.11.0 を区別し、整合する package 一式の固定版/commit/lockfile、契約試験・再起動/副作用 fault injection・アップグレード/rollback を P0 で確認。Chord の各機能も未検証を明記する。本番の更新はこの文書で承認しない。新規独立データで検証し、同一対象への二重 dispatch を禁止。#284 の明示承認・受入・切戻しまで既存サービスは止めない。
 
 ## 8. 現行コードの処遇（候補、未実測）
+
+自律作業を止める現行の一律制約も移植しない。現行 main の agent/host.ts は Main/child に write/edit/bash を登録済み。一方 loop/prompt.ts の investigate、patrol/child/fallback は read-only を注入し作業を次回判断や人間承認まで保留する。loop/model.ts の既定は dry_run/autoDispatch=false、maxInjectsPerDay=2、injectCooldownMinutes=60、goalReviewDays=30。Goal の read 設定、request-context/参照先検証などが重なり仕事を止める。観測器自体の read-only、明示された調査限定、実際の未知の副作用の照合は必要であっても、実行者全体への read-only 注入・一律の承認 gate は不要。現行設定を勝手に変更せず、現行修正は別 PR/実機確認で進める。明示的な user scope と古い自動的な read-only 制約は区別する。
 
 基準: [Araya fa0dd06](https://github.com/koh110/araya/tree/fa0dd0690065d32b159f2e206707c342012559cf)。現行 package.json は Pi Durable/Chord/Pi AI 等 1.8.0。agent/host.ts が Harness.open/root.submit/watch 等を直接使用する。frontend/bridge.ts や loop/store.ts の削減余地は大きいが代替の機能同等性は P0/P1/P2 で実測する。削除は #284 の gate 以後。以下は packages/araya/src 以下（別 package は明記）。
 
