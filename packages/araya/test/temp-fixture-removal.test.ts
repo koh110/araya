@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from 'vite-plus/test'
+import { test, vi } from 'vite-plus/test'
 
 import {
   TRANSIENT_REMOVAL_ERROR_CODES,
@@ -165,6 +165,38 @@ test('temp fixture removal: 削除後に root が復活したまま timeout に�
       },
     )
   } finally {
+    await removeTempFixture(fixture)
+  }
+
+  await expectEnoent(fixture.root)
+})
+
+test('temp fixture removal: 消えたと観測した直後に root が復活しても、期限内なら timeout にしない', async () => {
+  const fixture = await makeRemovalFixture()
+  const stat = fs.stat
+  let recreated = false
+  const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (target) => {
+    try {
+      return await stat(target)
+    } catch (error) {
+      // 削除後の確認が ENOENT になった直後に、host 側の mkdir 相当が割り込む
+      if (!recreated && target === fixture.root) {
+        recreated = true
+        await fs.mkdir(path.join(fixture.root, 'data'), { recursive: true })
+      }
+
+      throw error
+    }
+  })
+
+  try {
+    const result = await removeTempFixture(fixture)
+
+    assert.equal(recreated, true)
+    assert.equal(result.removed, true)
+    assert.equal(result.attempts, 1)
+  } finally {
+    statSpy.mockRestore()
     await removeTempFixture(fixture)
   }
 
