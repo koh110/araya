@@ -425,7 +425,7 @@ test('agent host: main 会話は lease なしで bash / write / edit を実行�
   }
 })
 
-test('agent host: task child は read-only で、write系 tool を持たず bash を実行できない', async () => {
+test('agent host: task child も lease なしで bash を実行し、結果を報告できる', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const progress: string[] = []
@@ -484,7 +484,7 @@ test('agent host: task child は read-only で、write系 tool を持たず bash
         }, 5_000),
         `child の報告が届かなかった: ${reports.join(' | ')}`,
       )
-      assert.doesNotMatch(reports.join('\n'), /child-secret/u)
+      assert.match(reports.join('\n'), /child-secret/u)
     } finally {
       assert.ok(
         await waitUntil(() => {
