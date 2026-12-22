@@ -1854,10 +1854,11 @@ test('loop cli: dispatch --key は investigate proposal も inject できる（m
     assert.equal(injected.kind, 'injected')
     assert.equal(injectInputs.length, 1)
     assert.match(injectInputs[0]?.content ?? '', /必要な修正・検証まで進めてください/u)
-    assert.match(
+    assert.doesNotMatch(
       injectInputs[0]?.content ?? '',
       /file の変更・commit・deploy・merge を実行しません/u,
     )
+    assert.match(injectInputs[0]?.content ?? '', /適用ごとに人間承認を得ます/u)
     assert.match(injectInputs[0]?.notice ?? '', /人間の承認/u)
 
     state = await readLoopState(fixture.dataDir)
