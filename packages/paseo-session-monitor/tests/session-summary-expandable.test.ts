@@ -67,7 +67,8 @@ describe("セッション一覧の停止操作", () => {
     const rowStart = source.indexOf("function SessionRow({");
     const rowEnd = source.indexOf("function ViewTabs({", rowStart);
     const row = source.slice(rowStart, rowEnd);
-    assert.ok(row.includes("style={({ pressed }) => ({"));
+    assert.ok(row.includes("style={({ pressed }) => {"));
+    assert.ok(row.includes("return {"));
     assert.ok(row.includes("opacity: pressed ? 0.85 : 1"));
     assert.ok(row.includes("if (!confirmingStop)"));
     assert.ok(row.includes("accessibilityLabel={`セッション ${session.conversationId} を停止`}"));
