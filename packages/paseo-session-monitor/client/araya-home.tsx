@@ -217,23 +217,26 @@ function SessionRow({
 }) {
   const sessionLabel = session.role === "main" ? "Main" : (session.name ?? `child #${session.conversationId}`);
   return (
-    <View
-      style={{
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
+      accessibilityState={{ selected }}
+      onPress={() => {
+        if (!confirmingStop) {
+          onPress();
+        }
+      }}
+      style={({ pressed }) => ({
         gap: 4,
         borderColor: selected ? theme.colors.accent : theme.colors.border,
         borderWidth: 1,
         borderRadius: 8,
         padding: 10,
         backgroundColor: theme.colors.surface1,
-      }}
+        opacity: pressed ? 0.85 : 1,
+      })}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
-        accessibilityState={{ selected }}
-        onPress={onPress}
-        style={{ gap: 4 }}
-      >
+      <View style={{ gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
             {sessionLabel}
@@ -244,7 +247,7 @@ function SessionRow({
           最終活動 {formatEpoch(session.lastActivityAt, now)} · task {session.activeTaskCount}進行 /{" "}
           {session.terminalTaskCount}終了
         </Text>
-      </Pressable>
+      </View>
       <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
         <Pressable
           accessibilityRole="button"
@@ -305,7 +308,7 @@ function SessionRow({
           </View>
         </View>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
