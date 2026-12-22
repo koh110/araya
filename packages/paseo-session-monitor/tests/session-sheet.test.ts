@@ -63,7 +63,8 @@ describe("セッション詳細シートの配線", () => {
   it("ドラッグはヘッダー全体で受け、計測値は ref で追跡する", () => {
     assert.ok(sessionsView.includes("containerHeightRef"));
     assert.ok(!sessionsView.includes("setContainerHeight"));
-    assert.ok(sessionsView.includes("onStartShouldSetPanResponder: () => false"));
+    assert.ok(sessionsView.includes("onStartShouldSetPanResponder: () => {"));
+    assert.ok(sessionsView.includes("return false;"));
     assert.ok(sessionsView.includes("Math.abs(gestureState.dy) > 8"));
     assert.ok(sessionsView.includes("{...panResponder.panHandlers}"));
     assert.ok(sessionsView.includes("height: 64, paddingTop: 4"));
