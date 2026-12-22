@@ -126,7 +126,7 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 loop の判断は goal と観測（gh の open issue / PR などの factual snapshot）だけ見て走る。channel で人間が言ったこと・main 会話の agent が何を済ませたかは観測に入らないため、`conversationRead=true` のときだけ判断会話に **読み取り専用の tool 1 本**（`read_conversation`）を入れる。これで loop は main 会話の transcript を検索して「もう人間が処理した」「人間が方向を変えた」を確認できる。
 
 - **人間が有効化する permission**。既定 `false`。有効化は人間の `araya loop settings set --conversation-read true` か Discord の `/loop settings set conversation-read:true`（agent の shell からも同じ CLI が叩けるが、依頼なしに agent が自分を有効化しない約束は instructions 側で持つ）。tool は extension 経由で harness の registry に登録するが、**main 会話の `tools` / `modelTools` には入れないので main 会話の model は使えない**。判断会話側だけを `configure({ tools, modelTools })` で切り替える（`settings` を false に戻せば次の run から tool は消える）
-- **読めるのはメイン会話の transcript だけ**。Pi durable の `Conversation.entries()`（committed raw history、`order: 'descending'`）を読み、`user` / `assistant` の text block だけを出す（tool result・thinking・image は出さない）。loop 自身の判断会話・他の conversation・file・gh は読まない
+- **読めるのはメイン会話の transcript だけ**。Pi durable の `Conversation.entries()`（committed raw history、`order: 'descending'`）を読み、`user` / `assistant` の text block だけを出す（tool result・thinking・image は出さない。compaction の要約（`pi.compaction` entry）は role が `user` でも誰の発言でもないので出さない）。loop 自身の判断会話・他の conversation・file・gh は読まない
 - **送信はできない**。tool は `main.entries()` を読むだけで、`submit()`・`inject()`・file 編集・child 作成・loop state 変更・Discord 送信のどれ持たない。境界は tool の実装側で持し model の判断に任せない
 - **上限（`host.ts` の constants。run ごとに `emptyConversationReadBudget()` でリセット）**:
   - `CONVERSATION_READ_CALLS_PER_RUN = 4`（1 判断 run 4 回まで。超過は `isError` の tool result）

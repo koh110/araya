@@ -95,6 +95,7 @@ Proposed logical operations:
 
 Publish stable IDs derived from durable conversation/entry/turn/tool IDs; never invent new IDs each time a client replays. Track monotonic replay cursor and avoid double-rendering the same turn across Discord/loop/Paseo. The projection should:
 - show user/assistant messages and safe tool state; map run lifecycle to started/completed/failed/canceled;
+- omit compaction summaries (`pi.compaction` entries): they carry role `user` only as model context and nobody said them;
 - include sanitized progress from LiveDoc, optionally add child session references in a later milestone;
 - redact or omit secrets, reasoning, sensitive tool output and raw environment; do not assume `agent.sqlite` already contains redacted content;
 - be subject to pagination and backpressure so reconnect does not load unbounded history.

@@ -8,6 +8,7 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Message, ThinkingLevel } from '@earendil-works/pi-ai'
 import { obj, opt, str, int } from '@earendil-works/pi-schema'
 import {
+  CompactionEntry,
   configure,
   createRegistry,
   defineExtension,
@@ -720,10 +721,11 @@ function emptyConversationReadBudget(): ConversationReadBudget {
   return { calls: 0, entries: 0, chars: 0 }
 }
 
-// entry から model に見える user / assistant の text だけを取り出す。
+// entry から会話の user / assistant の text だけを取り出す。
 // tool 実行ログ（tool 引数・stdout）と thinking は会話の「内容」ではないので渡さない
 function conversationEntryMessages(entry: EntryRecord) {
-  const messages = entry.model ?? []
+  // compaction の要約は role が user でも誰の発言でもない。user: として読ませると人間の指示と取り違える
+  const messages = entry.kind === CompactionEntry.kind ? [] : (entry.model ?? [])
 
   return messages.flatMap((message, index) => {
     if (message.role !== 'user' && message.role !== 'assistant') {
@@ -1625,6 +1627,8 @@ export async function openArayaAgentHost(
 
             if (
               message === undefined ||
+              // compaction の要約は model に渡す内部 context で、role が user でも会話の発言ではない
+              entry.kind === CompactionEntry.kind ||
               (message.role !== 'user' && message.role !== 'assistant')
             ) {
               continue

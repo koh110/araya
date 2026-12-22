@@ -8,9 +8,9 @@ import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
-import { openArayaAgentHost } from './host.ts'
+import { openArayaAgentHost, type ArayaAgentHistory } from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
-import { createFauxModels } from '../../test/support/faux-shiki.ts'
+import { answer, createFauxModels, toolCall } from '../../test/support/faux-shiki.ts'
 import { removeTempFixture } from '../../test/support/temp-fixture-removal.ts'
 
 async function makeAgentFixture() {
@@ -322,6 +322,189 @@ async function appendManyToolCallsTranscript(
     await harness.close(BACKGROUND_CONTEXT)
   }
 }
+
+async function appendCompactedTranscript(
+  fixture: Awaited<ReturnType<typeof makeAgentFixture>>,
+  models: Awaited<ReturnType<typeof createFauxModels>>,
+  summary: string,
+) {
+  const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
+  const harness = await Harness.open(
+    storage,
+    { models: models.runtime, registry: createRegistry() },
+    BACKGROUND_CONTEXT,
+  )
+
+  try {
+    const conversation = await harness.root(BACKGROUND_CONTEXT)
+    assert.ok(conversation)
+    await conversation.commit(async (tx) => {
+      const firstKept = await tx.appendEntry(conversation.id, {
+        kind: 'pi.user',
+        model: [{ role: 'user', content: 'before compaction', timestamp: 1 }],
+      })
+      await tx.appendEntry(conversation.id, {
+        kind: 'pi.compaction',
+        head: firstKept.id,
+        model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: 2 }],
+      })
+      await tx.appendEntry(conversation.id, {
+        kind: 'pi.user',
+        model: [{ role: 'user', content: 'after compaction', timestamp: 3 }],
+      })
+      await tx.appendEntry(conversation.id, {
+        kind: 'pi.compaction',
+        head: firstKept.id,
+        model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: 4 }],
+      })
+    }, BACKGROUND_CONTEXT)
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT)
+  }
+}
+
+test('agent host: history leaves compaction summaries out of the conversation', async () => {
+  const fixture = await makeAgentFixture()
+  const initialModels = await createFauxModels(fixture)
+  const summary = 'internal compaction summary'
+
+  try {
+    const initialHost = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: initialModels.runtime,
+      model: {
+        provider: initialModels.model.provider,
+        modelId: initialModels.model.id,
+        thinkingLevel: 'medium',
+      },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+    await initialHost.close()
+
+    const models = await createFauxModels(fixture)
+    await appendCompactedTranscript(fixture, models, summary)
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      const expected = ['before compaction', 'after compaction']
+      const replay = await host.history?.({
+        cursor: null,
+        limit: 10,
+        includeTools: true,
+        chunkLargeItems: true,
+      })
+      const latest = await host.history?.({ cursor: 'latest', limit: 10 })
+
+      assert.deepEqual(
+        replay?.items.map((item) => {
+          return item.text
+        }),
+        expected,
+      )
+      assert.deepEqual(
+        latest?.items.map((item) => {
+          return item.text
+        }),
+        expected,
+      )
+
+      // 要約を飛ばしても cursor は進み、後ろの発言まで読めて、末尾の要約の後は空になる
+      const paged: string[] = []
+      let cursor: string | null = null
+      for (let pageCount = 0; pageCount < 10; pageCount += 1) {
+        const page: ArayaAgentHistory | undefined = await host.history?.({ cursor, limit: 1 })
+        assert.ok(page)
+        paged.push(
+          ...page.items.map((item) => {
+            return item.text
+          }),
+        )
+        cursor = page.cursor
+        if (!page.hasMore) break
+      }
+      assert.deepEqual(paged, expected)
+      const tail = await host.history?.({ cursor, limit: 10 })
+      assert.deepEqual(tail?.items, [])
+      assert.equal(tail?.cursor, cursor)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent host: read_conversation does not report compaction summaries as messages', async () => {
+  const fixture = await makeAgentFixture()
+  const initialModels = await createFauxModels(fixture)
+
+  try {
+    const initialHost = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: initialModels.runtime,
+      model: {
+        provider: initialModels.model.provider,
+        modelId: initialModels.model.id,
+        thinkingLevel: 'medium',
+      },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+    await initialHost.close()
+
+    const models = await createFauxModels(fixture)
+    await appendCompactedTranscript(fixture, models, 'internal compaction summary')
+    let transcript = ''
+    models.script((view) => {
+      const result = view.toolResults.find((item) => {
+        return item.toolName === 'read_conversation'
+      })
+      if (result === undefined) return toolCall('read_conversation', {})
+      transcript = result.text
+      return answer('noop')
+    })
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      await host.loopDecide?.({
+        prompt: 'decide',
+        requestId: 'read-conversation-after-compaction',
+        conversationId: null,
+        instructions: 'read the main conversation',
+        conversationRead: true,
+      })
+
+      assert.match(transcript, /user: before compaction/u)
+      assert.match(transcript, /user: after compaction/u)
+      assert.doesNotMatch(transcript, /internal compaction summary/u)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
 
 test('agent host: history resolves a tool result in the lookahead entry', async () => {
   const fixture = await makeAgentFixture()
