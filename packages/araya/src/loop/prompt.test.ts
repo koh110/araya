@@ -161,6 +161,20 @@ test('loop prompt: proposal decision に判断コンテキストと対象 URL �
   assert.match(prompt, /この判断が欲しい/u)
 })
 
+test('loop prompt: wait は外部待ち、回答が必要な人間判断は request_human に分ける', () => {
+  const prompt = buildDecisionPrompt({
+    goals: [goalFixture()],
+    settings: defaultState().settings,
+    observation: observationFixture(),
+    recentRuns: [],
+    nowMs: NOW_MS,
+  })
+
+  assert.match(prompt, /wait は/u)
+  assert.match(prompt, /人間の回答がないと次に進めない具体的な質問/u)
+  assert.match(prompt, /request_human/u)
+})
+
 test('loop prompt: conversationRead instructions に未解決 request_human の read_conversation 連動がある', () => {
   // tool がある版は、未解決 request_human の質問を自分で main 会話から先に確認するよう伝える
   assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /まず read_conversation で/u)

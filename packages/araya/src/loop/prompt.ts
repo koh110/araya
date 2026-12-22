@@ -328,6 +328,11 @@ ${proposalsBlock(openProposals)}${answersBlock(recentAnswers)}${injectedBlock(re
 3. 人間に依頼・確認が必要ですか
 4. どれもなければ noop（同じ理由の noop を繰り返さない）
 
+DECISION の使い分け:
+- wait は、外部の実行中 work・期限・イベントなどを待てば進展する状態に使います。取得 timeout や一時的な情報不足だけなら、再試行可能な観測として扱い、人間の判断待ちにしません。
+- 人間の回答がないと次に進めない具体的な質問がある場合は request_human を選びます。質問と必要な回答を REQUEST_CONTEXT に明記し、未解決 proposal として記録されるようにします。
+- 調査を続ければ解消できる不明点は investigate、実行可能な作業は dispatch とし、単に未確認という理由だけで wait にしません。
+
 request_human で人間を呼ぶときは、人間にはこの判断の文脈が見えない。REASON は自己完結で書き、略語を避け、用語は必ずその場で定義し、人間に何をすればよいかを明示する。
 investigate / dispatch / request_human の提案では、理由の要約だけでは不十分です。質問ごとに対象・現在状態・選択肢・求める判断を REQUEST_CONTEXT に記録します。issue / PR / board item / memo は実際の URL を付け、GitHub の対象には GitHub の完全な URL を使います。対象と現在状態を観測や会話から確認できない場合は推測せず、その提案を出さないでください。
 
