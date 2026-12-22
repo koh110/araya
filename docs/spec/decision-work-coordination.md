@@ -53,6 +53,8 @@ queueからreservationを取得した後、worker dispatch前にtarget snapshot�
 
 ### 現行実装との差分
 
+`begin_work_group` などの coordinator 用 tool と、write tool の execution lease gate は、現行の host には入れていない（main / child は lease なしで書き込める）。
+
 現行の `task` toolは `action`・`name`・自由文の `message` を受け取り、child conversation作成と完了報告を行う。`workGroupId` やtargetの構造化bindingは持たない（`packages/araya/src/agent/host.ts:494-498,526-545`）。main/childに現状、read/write/edit/bashを含むtool setが与えられる（同:1072-1076,529-535,1119-1120,1168-1169）。promptの指示だけでは書き込みを止められない。旧 `request_human_decision` のinputは質問項目だけで、group/conversation bindingを持たず、回答は呼出元のMCP tool callへ戻る仕様だった。これは旧Confirmation Centerの経路であり、現行の判断待ちUI/回答経路には使わない。
 
 したがって、prompt本文へIDや「まとめること」を書くだけでは実現できない。task creation/send時のgroup binding、group状態に応じたchild tool allowlist、worker質問登録、group answer API、Inbox/Bridgeのschemaと永続状態を拡張する必要がある。childからの通常の自由文reportをLLMに読ませて質問を推定し、永続質問として扱うことも認めない。
