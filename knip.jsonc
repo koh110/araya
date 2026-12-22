@@ -10,6 +10,7 @@
         "@earendil-works/pi-ai",
         "@earendil-works/pi-durable",
         "@earendil-works/pi-schema",
+        "@earendil-works/pi-tui",
         "discord.js",
         "proper-lockfile",
         "react-hook-form",

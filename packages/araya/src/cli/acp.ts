@@ -10,7 +10,7 @@ const MAX_HISTORY_PAGE_ITEMS = 10
 const MAX_PROMPT_BYTES = 6 * 1024
 const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
 const BRIDGE_PROTOCOL_VERSION = 1
-const ARAYA_SESSION_ID = 'araya:main'
+export const ARAYA_SESSION_ID = 'araya:main'
 
 type BridgeResponse = {
   version: number
@@ -578,7 +578,12 @@ async function emitToolCall(
   })
 }
 
-export function createAcpAgent(socketPath: string) {
+type AcpAgentOptions = {
+  // 'recent' は末尾の数件から replay する。main session の履歴は長大なので、端末画面は全件を読まない
+  history?: 'all' | 'recent'
+}
+
+export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}) {
   const sessionId = ARAYA_SESSION_ID
   const pendingTurns = new Map<string, AbortController>()
   const emittedTools = new Map<string, 'in_progress' | 'completed' | 'failed'>()
@@ -619,8 +624,8 @@ export function createAcpAgent(socketPath: string) {
               op: 'conversation.history',
               cursor,
               limit,
-              includeTools: true,
-              chunkLargeItems: true,
+              // 'latest' は末尾を返す代わりに、tool 情報と分割を受け付けない
+              ...(cursor === 'latest' ? {} : { includeTools: true, chunkLargeItems: true }),
             },
             15_000,
             signal,
@@ -650,6 +655,15 @@ export function createAcpAgent(socketPath: string) {
     const match = /^(\d+):(\d+)$/u.exec(itemId)
     if (match === null) throw new AcpBridgeError('history_cursor_invalid')
     return `${match[1]}:${Number(match[2]) - 1}`
+  }
+
+  // 'latest' の page は tool 情報を持たないので、その最古の item の直前から通常の読み方で取り直す
+  async function replayStartCursor(signal?: AbortSignal) {
+    if (options.history !== 'recent') return null
+    const latest = await readHistory('latest', signal)
+    const oldest = Array.isArray(latest.items) ? asRecord(latest.items[0]) : undefined
+    if (typeof oldest?.id === 'string') return cursorBeforeTranscriptItem(oldest.id)
+    return typeof latest.cursor === 'string' ? latest.cursor : null
   }
 
   async function emitHistoryItems(
@@ -768,8 +782,8 @@ export function createAcpAgent(socketPath: string) {
     for (;;) {
       const history = await readHistory(cursor, signal)
       if (history.cursorReset === true) {
-        cursor = null
-        transcriptCursor = null
+        cursor = await replayStartCursor(signal)
+        transcriptCursor = cursor
         seenCursors.clear()
         continue
       }
@@ -875,9 +889,9 @@ export function createAcpAgent(socketPath: string) {
     emittedHistoryTexts.clear()
     emittedFallbackMessages.clear()
     pendingToolCursors.clear()
-    transcriptCursor = null
+    let cursor: string | null = await replayStartCursor()
+    transcriptCursor = cursor
     const seenCursors = new Set<string>()
-    let cursor: string | null = null
     for (;;) {
       const history = await readHistory(cursor)
       const items = Array.isArray(history.items) ? history.items : []
