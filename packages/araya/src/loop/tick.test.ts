@@ -1224,9 +1224,9 @@ test('loop tick: review 期限を過ぎた active goal を model を呼ばず自
   }
 })
 
-test('loop tick: 自動 paused になった goal は resume 後の occurrence で再 pause しない（resume が review 期限を伸ばす）', async () => {
+test('loop tick: 明示期限で自動 paused になった goal は resume 後の occurrence で再 pause しない', async () => {
   const fixture = await makeLoopRunnerFixture({
-    settings: { enabled: true, tickMinutes: 5 },
+    settings: { enabled: true, tickMinutes: 5, goalReviewDays: 30 },
     goals: [goalFixture('araya-quality', { reviewAt: '2026-11-19T08:00:00.000Z' })],
   })
 

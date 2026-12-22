@@ -1662,13 +1662,15 @@ test('loop cli: maxRunsPerDay=0 は settings と status で「制限なし」と
 
   try {
     const defaultStatus = await fixture.run(['status'])
-    assert.match(defaultStatus.output, /tickMinutes: 60 \/ 1日あたりの model run 上限: 8回/u)
+    assert.match(defaultStatus.output, /tickMinutes: 60 \/ 1日あたりの model run 上限: 制限なし/u)
+    assert.equal((await fixture.run(['settings', 'set', '--max-runs-per-day', '8'])).ok, true)
+    assert.match((await fixture.run(['status'])).output, /1日あたりの model run 上限: 8回/u)
 
     const set = await fixture.run(['settings', 'set', '--max-runs-per-day', '0'])
     assert.equal(set.ok, true)
 
     const settings = await fixture.run(['settings'])
-    assert.match(settings.output, /1日あたりの model run 上限: 制限なし（既定 8回）/u)
+    assert.match(settings.output, /1日あたりの model run 上限: 制限なし（既定 制限なし）/u)
     assert.doesNotMatch(settings.output, /1日あたりの model run 上限:\s*0/u)
 
     const status = await fixture.run(['status'])

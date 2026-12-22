@@ -3,15 +3,15 @@ import { test } from 'vite-plus/test'
 
 import { mainInstructions, workerInstructions } from './host.ts'
 
-test('agent instructions: 範囲内の read-only 調査は許可を取り直さず実行する', () => {
+test('agent instructions: 通常開発は自律実行し自己改善の適用のみ人間承認', () => {
   const main = mainInstructions('/home/testuser/dev')
   const worker = workerInstructions('/home/testuser/dev')
 
   for (const instructions of [main, worker]) {
-    assert.match(instructions, /read-only 調査/u)
-    assert.match(instructions, /確認を求めず直ちに実行します/u)
-    assert.match(instructions, /許可を取り直したり/u)
-    assert.match(instructions, /read-only であることだけを理由に保留したりしません/u)
+    assert.match(instructions, /委任した範囲の通常開発（調査・編集・テスト/u)
+    assert.match(instructions, /自分で判断して完了まで進めます/u)
+    assert.match(instructions, /承認を取り直しません/u)
+    assert.match(instructions, /自己改善は候補の実装・検証・独立評価までは進め、実際の適用ごとに利用者の承認を得ます/u)
   }
 })
 
