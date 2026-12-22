@@ -58,25 +58,25 @@
     "static-analysis:suppressions": "node scripts/check-suppressions.ts"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.1",
+    "@agentclientprotocol/sdk": "2.15.0",
     "@araya/shared": "*",
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
-    "@earendil-works/pi-tui": "1.8.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
     "discord.js": "^14.28.1",
     "proper-lockfile": "4.1.2",
     "react-hook-form": "7.93.0"
   },
   "devDependencies": {
     "@babel/parser": "^7.29.17",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "esbuild": "0.28.2",
-    "knip": "6.48.0",
+    "knip": "6.56.0",
     "typescript": "^7.0.2",
-    "vite-plus": "^1.9.0"
+    "vite-plus": "^1.10.0"
   },
   "overrides": {
     "zod": "4.6.7"
