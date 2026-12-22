@@ -226,15 +226,17 @@ function SessionRow({
           onPress();
         }
       }}
-      style={({ pressed }) => ({
-        gap: 4,
-        borderColor: selected ? theme.colors.accent : theme.colors.border,
-        borderWidth: 1,
-        borderRadius: 8,
-        padding: 10,
-        backgroundColor: theme.colors.surface1,
-        opacity: pressed ? 0.85 : 1,
-      })}
+      style={({ pressed }) => {
+        return {
+          gap: 4,
+          borderColor: selected ? theme.colors.accent : theme.colors.border,
+          borderWidth: 1,
+          borderRadius: 8,
+          padding: 10,
+          backgroundColor: theme.colors.surface1,
+          opacity: pressed ? 0.85 : 1,
+        };
+      }}
     >
       <View style={{ gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -1888,7 +1890,9 @@ function SessionsView({
       return;
     }
     closingRef.current = true;
-    animateSheetTo(0, () => onClearSelection());
+    animateSheetTo(0, () => {
+      return onClearSelection();
+    });
   };
 
   const handleLayout = (event: { nativeEvent: { layout: { height: number } } }) => {
@@ -1904,8 +1908,12 @@ function SessionsView({
   const panResponder = useRef(
     PanResponder.create({
       // タップはボタンに譲り、縦方向のドラッグ（8px超）だけをシートの伸縮に使う。
-      onStartShouldSetPanResponder: () => false,
-      onMoveShouldSetPanResponder: (_event, gestureState) => Math.abs(gestureState.dy) > 8,
+      onStartShouldSetPanResponder: () => {
+        return false;
+      },
+      onMoveShouldSetPanResponder: (_event, gestureState) => {
+        return Math.abs(gestureState.dy) > 8;
+      },
       onPanResponderGrant: () => {
         sheetHeight.stopAnimation();
         dragStartHeightRef.current = heightRef.current;
@@ -1925,7 +1933,9 @@ function SessionsView({
         );
         animateToSnap(target);
       },
-      onPanResponderTerminationRequest: () => false,
+      onPanResponderTerminationRequest: () => {
+        return false;
+      },
     }),
   ).current;
 
@@ -1994,7 +2004,9 @@ function SessionsView({
           {snap !== "peek" ? (
             <Pressable
               accessibilityLabel="セッション詳細を半分だけ表示する"
-              onPress={() => animateToSnap("peek")}
+              onPress={() => {
+                return animateToSnap("peek");
+              }}
               style={{
                 position: "absolute",
                 top: 0,
@@ -2043,7 +2055,9 @@ function SessionsView({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={snap === "full" ? "セッション詳細を半分に縮める" : "セッション詳細を全画面に広げる"}
-                  onPress={() => animateToSnap(nextSessionSheetSnap(snap))}
+                  onPress={() => {
+                    return animateToSnap(nextSessionSheetSnap(snap));
+                  }}
                   style={{
                     borderColor: theme.colors.border,
                     borderWidth: 1,
