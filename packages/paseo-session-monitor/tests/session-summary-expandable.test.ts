@@ -63,6 +63,17 @@ describe("セッションの直近アクション", () => {
 });
 
 describe("セッション一覧の停止操作", () => {
+  it("カード全体がタップ可能で、停止ボタンは内側の Pressable として残る", () => {
+    const rowStart = source.indexOf("function SessionRow({");
+    const rowEnd = source.indexOf("function ViewTabs({", rowStart);
+    const row = source.slice(rowStart, rowEnd);
+    assert.ok(row.includes("style={({ pressed }) => {"));
+    assert.ok(row.includes("return {"));
+    assert.ok(row.includes("opacity: pressed ? 0.85 : 1"));
+    assert.ok(row.includes("if (!confirmingStop)"));
+    assert.ok(row.includes("accessibilityLabel={`セッション ${session.conversationId} を停止`}"));
+  });
+
   it("各行に状態に応じた停止ボタンと対象を明示した確認を表示する", () => {
     assert.ok(source.includes("accessibilityLabel={`セッション ${session.conversationId} を停止`}"));
     assert.ok(source.includes('session.state === "running" || session.state === "waiting"'));

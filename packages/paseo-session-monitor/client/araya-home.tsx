@@ -5,7 +5,14 @@ import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } f
 import type { InfiniteData } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { Activity, useEffect, useRef, useState } from "react";
-import { Keyboard, LayoutAnimation, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Animated, Easing, Keyboard, LayoutAnimation, PanResponder, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import {
+  clampSessionSheetHeight,
+  nextSessionSheetSnap,
+  nearestSessionSheetSnap,
+  sessionSheetHeight,
+  type SessionSheetSnap,
+} from "./session-sheet.ts";
 import type { ScrollViewInstance } from "react-native";
 import type {
   LoopGoalSummary,
@@ -210,23 +217,28 @@ function SessionRow({
 }) {
   const sessionLabel = session.role === "main" ? "Main" : (session.name ?? `child #${session.conversationId}`);
   return (
-    <View
-      style={{
-        gap: 4,
-        borderColor: selected ? theme.colors.accent : theme.colors.border,
-        borderWidth: 1,
-        borderRadius: 8,
-        padding: 10,
-        backgroundColor: theme.colors.surface1,
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
+      accessibilityState={{ selected }}
+      onPress={() => {
+        if (!confirmingStop) {
+          onPress();
+        }
+      }}
+      style={({ pressed }) => {
+        return {
+          gap: 4,
+          borderColor: selected ? theme.colors.accent : theme.colors.border,
+          borderWidth: 1,
+          borderRadius: 8,
+          padding: 10,
+          backgroundColor: theme.colors.surface1,
+          opacity: pressed ? 0.85 : 1,
+        };
       }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
-        accessibilityState={{ selected }}
-        onPress={onPress}
-        style={{ gap: 4 }}
-      >
+      <View style={{ gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
             {sessionLabel}
@@ -237,7 +249,7 @@ function SessionRow({
           最終活動 {formatEpoch(session.lastActivityAt, now)} · task {session.activeTaskCount}進行 /{" "}
           {session.terminalTaskCount}終了
         </Text>
-      </Pressable>
+      </View>
       <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
         <Pressable
           accessibilityRole="button"
@@ -298,7 +310,7 @@ function SessionRow({
           </View>
         </View>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
@@ -1840,8 +1852,95 @@ function SessionsView({
     }
   }
 
+  // PanResponder は初回レンダーの closure を保持するため、計測値は state ではなく ref で追跡する。
+  const containerHeightRef = useRef(0);
+  const [snap, setSnap] = useState<SessionSheetSnap>("half");
+  const sheetHeight = useRef(new Animated.Value(0)).current;
+  const heightRef = useRef(0);
+  const dragStartHeightRef = useRef(0);
+  const closingRef = useRef(false);
+
+  const animateSheetTo = (height: number, onComplete?: () => void) => {
+    heightRef.current = height;
+    sheetHeight.stopAnimation();
+    Animated.timing(sheetHeight, {
+      toValue: height,
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start(onComplete);
+  };
+
+  const animateToSnap = (nextSnap: SessionSheetSnap) => {
+    setSnap(nextSnap);
+    animateSheetTo(sessionSheetHeight(nextSnap, containerHeightRef.current));
+  };
+
+  const handleSelectConversation = (conversationId: number) => {
+    closingRef.current = false;
+    onSelectConversation(conversationId);
+    // 選択直後は半分まで引き上げる。コンテナ高さが未計測なら onLayout で補う。
+    if (containerHeightRef.current > 0) {
+      animateToSnap("half");
+    }
+  };
+
+  const handleClose = () => {
+    if (closingRef.current) {
+      return;
+    }
+    closingRef.current = true;
+    animateSheetTo(0, () => {
+      return onClearSelection();
+    });
+  };
+
+  const handleLayout = (event: { nativeEvent: { layout: { height: number } } }) => {
+    const height = event.nativeEvent.layout.height;
+    if (height > 0 && height !== containerHeightRef.current) {
+      containerHeightRef.current = height;
+      if (selectedConversationId !== null && heightRef.current === 0) {
+        animateSheetTo(sessionSheetHeight("half", height));
+      }
+    }
+  };
+
+  const panResponder = useRef(
+    PanResponder.create({
+      // タップはボタンに譲り、縦方向のドラッグ（8px超）だけをシートの伸縮に使う。
+      onStartShouldSetPanResponder: () => {
+        return false;
+      },
+      onMoveShouldSetPanResponder: (_event, gestureState) => {
+        return Math.abs(gestureState.dy) > 8;
+      },
+      onPanResponderGrant: () => {
+        sheetHeight.stopAnimation();
+        dragStartHeightRef.current = heightRef.current;
+      },
+      onPanResponderMove: (_event, gestureState) => {
+        const nextHeight = clampSessionSheetHeight(
+          dragStartHeightRef.current - gestureState.dy,
+          containerHeightRef.current,
+        );
+        heightRef.current = nextHeight;
+        sheetHeight.setValue(nextHeight);
+      },
+      onPanResponderRelease: (_event, gestureState) => {
+        const target = nearestSessionSheetSnap(
+          clampSessionSheetHeight(dragStartHeightRef.current - gestureState.dy, containerHeightRef.current),
+          containerHeightRef.current,
+        );
+        animateToSnap(target);
+      },
+      onPanResponderTerminationRequest: () => {
+        return false;
+      },
+    }),
+  ).current;
+
   return (
-    <View style={{ flex: 1, gap: 10 }}>
+    <View style={{ flex: 1, position: "relative", gap: 10 }} onLayout={handleLayout}>
       <View style={{ gap: 4 }}>
         <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
           セッション ({sessions.length}){isError ? " · 読み込み失敗" : ""}
@@ -1889,7 +1988,7 @@ function SessionsView({
                 return void confirmSessionStop(session);
               }}
               onPress={() => {
-                return onSelectConversation(session.conversationId);
+                return handleSelectConversation(session.conversationId);
               }}
             />
           );
@@ -1901,33 +2000,93 @@ function SessionsView({
           セッションを選ぶと直近アクションを表示します。
         </Text>
       ) : (
-        <View style={{ flex: 1, gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Text
-              style={{
-                color: theme.colors.foreground,
-                fontWeight: "700",
-                flex: 1,
-              }}
-            >
-              直近アクション #{selectedConversationId}
-            </Text>
+        <>
+          {snap !== "peek" ? (
             <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="セッション詳細を閉じる"
-              onPress={onClearSelection}
-              style={{
-                borderColor: theme.colors.border,
-                borderWidth: 1,
-                borderRadius: 6,
-                paddingHorizontal: 8,
-                paddingVertical: 4,
+              accessibilityLabel="セッション詳細を半分だけ表示する"
+              onPress={() => {
+                return animateToSnap("peek");
               }}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                backgroundColor: "rgba(0, 0, 0, 0.35)",
+              }}
+            />
+          ) : null}
+          <Animated.View
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: sheetHeight,
+              backgroundColor: theme.colors.surface1,
+              borderTopColor: theme.colors.border,
+              borderTopWidth: 1,
+              borderTopLeftRadius: 12,
+              borderTopRightRadius: 12,
+              overflow: "hidden",
+            }}
+          >
+            <View
+              {...panResponder.panHandlers}
+              accessibilityRole="adjustable"
+              accessibilityLabel="セッション詳細の高さをドラッグで変更"
+              style={{ height: 64, paddingTop: 4, paddingHorizontal: 10, gap: 6 }}
             >
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>閉じる</Text>
-            </Pressable>
-          </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 4 }}>
+              <View style={{ alignSelf: "stretch", height: 20, alignItems: "center", justifyContent: "center" }}>
+                <View
+                  style={{
+                    width: 36,
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: theme.colors.foregroundMuted,
+                  }}
+                />
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
+                  直近アクション #{selectedConversationId}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={snap === "full" ? "セッション詳細を半分に縮める" : "セッション詳細を全画面に広げる"}
+                  onPress={() => {
+                    return animateToSnap(nextSessionSheetSnap(snap));
+                  }}
+                  style={{
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                    borderRadius: 6,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    {snap === "full" ? "半分に" : "全画面に"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="セッション詳細を閉じる"
+                  onPress={handleClose}
+                  style={{
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                    borderRadius: 6,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>閉じる</Text>
+                </Pressable>
+              </View>
+            </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 4, paddingHorizontal: 10, paddingBottom: 12 }}>
             {tailWarnings.map((warning, index) => {
               return (
                 <Text key={`${index}-${warning}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
@@ -1985,8 +2144,9 @@ function SessionsView({
             {tailIsError ? (
               <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>entry を読み込めませんでした。</Text>
             ) : null}
-          </ScrollView>
-        </View>
+            </ScrollView>
+          </Animated.View>
+        </>
       )}
     </View>
   );

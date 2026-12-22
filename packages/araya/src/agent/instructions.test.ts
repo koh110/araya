@@ -3,6 +3,18 @@ import { test } from 'vite-plus/test'
 
 import { mainInstructions, workerInstructions } from './host.ts'
 
+test('agent instructions: 範囲内の read-only 調査は許可を取り直さず実行する', () => {
+  const main = mainInstructions('/home/testuser/dev')
+  const worker = workerInstructions('/home/testuser/dev')
+
+  for (const instructions of [main, worker]) {
+    assert.match(instructions, /read-only 調査/u)
+    assert.match(instructions, /確認を求めず直ちに実行します/u)
+    assert.match(instructions, /許可を取り直したり/u)
+    assert.match(instructions, /read-only であることだけを理由に保留したりしません/u)
+  }
+})
+
 // agent の報告規約は conversation の context ではなく code 側の instructions で固定する。
 // session だけの記憶にすると restart・new conversation・child session で失われる（2026-11-26 の利用者の指摘）。
 test('agent instructions: GitHub の item を報告・判断に載せるときは URL 必須、という rule が code 側にある', () => {

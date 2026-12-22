@@ -53,6 +53,7 @@ import {
   type PiModelSettings,
 } from './model.ts'
 import { createCompactionModelHook } from './compaction-model.ts'
+import { isReadOnlyBashCommand } from './work-group-runtime.ts'
 import {
   createArayaProgressMonitorBestEffort,
   SubagentsDoc,
@@ -163,13 +164,36 @@ function compactionHarnessSettings(
 
 type CodingTool = ToolRegistration
 
+// main 以外（background child）の write / edit は拒否し、bash は read-only と判定できるコマンドだけ通す（fail-closed）。
+// tool 実装は registry で名前解決されるので、tools 一覧の出し分けではなく実行時に会話で判定する。
+// main 会話には gate を入れない
+function restrictChildTool(
+  tool: CodingTool,
+  isMain: (conversationId: unknown) => boolean,
+): CodingTool {
+  if (tool.name === 'read') return tool
+  return {
+    ...tool,
+    async execute(args, api, context) {
+      if (isMain(api.conversationId)) return tool.execute(args, api, context)
+      const command =
+        typeof args === 'object' && args !== null ? Reflect.get(args, 'command') : undefined
+      if (tool.name === 'bash' && isReadOnlyBashCommand(command)) {
+        return tool.execute(args, api, context)
+      }
+      return textResult(`${tool.name}_denied: child は read-only です`, true)
+    },
+  }
+}
+
 export function mainInstructions(devRoot: string) {
   return [
     'あなたは Araya。このサーバーの開発作業を直接実行する agent で、応答は日本語です。',
     `read / write / edit / bash tool と cwd ${devRoot} を使い、git・gh・npm などの CLI を実行して作業を完了させてください。`,
     '作業対象（repository・branch・path）が曖昧なときは git status などの実測で確認してから進めます。完了の報告は tool output の実測に基づきます。',
+    '依頼範囲内の read-only 調査（file・git・GitHub・log・status・PR/issue の履歴や checks の閲覧など状態を変更しない取得）は、確認を求めず直ちに実行します。調査を始める許可を取り直したり、read-only であることだけを理由に保留したりしません。',
     'production deploy・merge・外部送信・破壊的な操作は、その依頼が明確でない限り実行前に利用者に確認します。',
-    '時間がかかる調査は task tool で background child に任せ、main の会話は止めません。child は read-only で write / edit / bash を持ちません。child の報告を踏まえてmainが調整します。',
+    '時間がかかる調査は task tool で background child に任せ、main の会話は止めません。child は read-only で、write / edit を持たず bash は read-only な確認だけ実行できます。child の報告を踏まえてmainが調整します。',
     'task tool: spawn で child を作成し名前で管理、send で追加の依頼・問い合わせ、stop で中止、status で一覧。',
     '秘密（token・password・credential file の値）は応答や child への依頼文に書かないでください。',
     'GitHub の item（issue・PR・branch・commit・Action の run/job・issue comment）を報告や判断に載せるときは、必ず URL を添えます。番号や key だけにはしません（PR は https://github.com/<owner>/<repo>/pull/<n> 、issue は …/issues/<n> 、run/job は …/actions/runs/<id> 、commit は …/commit/<sha> 、file は …/blob/<ref>/<path> のように、読者がそのまま開ける形を出す）。merge・deploy・close・goal 有効化のような GitHub に関する判断の提示も同じで、URL 無しに結論だけ並べません。',
@@ -184,7 +208,8 @@ export function workerInstructions(devRoot: string) {
       devRoot +
       '）で実行し、最後の message で日本語で結果を報告してください。',
     '報告内容: 実施したこと、実行したコマンドと実測結果、変更した file、残っている課題。判断が必要な点は選択肢とともに挙げてください。',
-    `task tool は使いません。child はread-onlyです。write / edit / bash は使えません。依頼が明確でない破壊的操作・外部送信は実行せず、わからない点として報告します。`,
+    '依頼範囲内の read-only 調査（file・git・GitHub・log・status・PR/issue の履歴や checks の閲覧など状態を変更しない取得）は、確認を求めず直ちに実行します。調査を始める許可を取り直したり、read-only であることだけを理由に保留したりしません。',
+    `task tool は使いません。child は read-only です。write / edit は持たず、bash は read-only な gh・git・ls・pwd の確認だけ実行できます。依頼が明確でない破壊的操作・外部送信は実行せず、わからない点として報告します。`,
     '報告に GitHub の issue・PR・branch・commit・Action run/job を書くときは URL を添えます（番号や key だけに出さない）。',
     '実行したコマンドと変更した file はコードブロックで出します。コマンドは全文を出し、その出力・実測値は対応する fenced code block のペアで出します（コマンドを省いた結果だけ・要約だけにはしません。実行内容を再現できる形にする）。数値は実測値のまま書き、秘密の値はコードブロックにも載せません。',
   ].join('\n')
@@ -1069,14 +1094,19 @@ export async function openArayaAgentHost(
   try {
     await fs.chmod(storagePath, 0o600)
     // main 会話は素の pi の権限モデルで write / edit / bash を直接持つ（lease・work group の gate は入れない）。
-    // background child は read-only のまま、read だけを渡す
+    // background child は read-only のまま、read と read-only な bash だけを渡す
+    let mainConversationId: unknown
+    const isMain = (conversationId: unknown) => {
+      return mainConversationId !== undefined && conversationId === mainConversationId
+    }
     const codingTools: CodingTool[] = [
       createReadTool(),
       createWriteTool(),
       createEditTool(),
       createBashTool(),
-    ]
-    const workerTools: CodingTool[] = [createReadTool()]
+    ].map((tool) => {
+      return restrictChildTool(tool, isMain)
+    })
     // deliveryRetryMs は有限な正値だけ受け、NaN・Infinity・負値は既定に戻す
     const deliveryRetryMs =
       typeof input.deliveryRetryMs === 'number' &&
@@ -1091,7 +1121,7 @@ export async function openArayaAgentHost(
       log: input.log,
     })
     const taskTool = createTaskTool({
-      workerTools,
+      workerTools: codingTools,
       reporterTask,
       devRoot: input.devRoot,
       registerChild: (name, conversationId, requestStartedAtMs) => {
@@ -1173,7 +1203,12 @@ export async function openArayaAgentHost(
         cwd: input.devRoot,
       },
     })
+    // harness.root() は既存の root 会話があると configure を呼ばずにそのまま返すため、
+    // deploy で指示文が変わっても既存 main 会話には届かない。起動のたびに現在の指示文を
+    // 再設定して、gate（lease 必須化）と指示文のズレを防ぐ。
+    await root.configure({ instructions: mainInstructions(input.devRoot) }, input.context)
     mainConversation = root
+    mainConversationId = root.id
     const activeHarness = harness
     const historyListeners = new Set<() => void>()
     let historyWatch: Awaited<ReturnType<Conversation['watch']>> | undefined
