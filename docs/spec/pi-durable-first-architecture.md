@@ -18,7 +18,7 @@ Araya はユーザーにとって一つの永続的な存在として相談・�
 4. **Core の独立:** Identity/Goal/Mission/HOOT/Memory/Supervisor/Evidence/Evaluation/Improvement/Policy は Araya の価値。Runtime と Platform の責務を分け、必要な domain 境界だけを定義する。capability-based design は維持するが全 API を抽象化しない。未知の機能を supported とみなさない。
 5. **Paseo-first:** 一人の Araya として見える Main を全 frontend が共有。Paseo native UI は主要 frontend、CLI は直接操作、Discord は通知と必要な補助対話。Web UI は現在の必須要件ではない。
 6. 既存コードは資産であり保存対象ではない。機能と安全性の回帰を検証した上で、重複層は撤去する。独自実装を別の巨大な framework に置き換えること自体を目的としない。
-7. **Autonomy-first:** active Goal は継続的な作業委任。目標の達成に必要な通常の開発操作を自分で判断・実行し、調査だけ、提案だけ、人間の承認待ちで終わらない。read-only、dry-run、手動承認は利用者が明示した制約・実験モードの場合に限る。Goal に書かれた委任範囲内では再承認を要求しない。
+7. **Autonomy-first:** active Goal は継続的な作業委任。目標の達成に必要な通常の開発操作を自分で判断・実行し、調査だけ、提案だけ、人間の承認待ちで終わらない。read-only、dry-run、手動承認は利用者が明示した制約・実験モードの場合に限る。Goal に書かれた委任範囲内では再承認を要求しない。ただし Araya 自身への自己改善の適用は毎回人間の承認を要する。
 
 Roam を必須 host から外す理由: Roam は Pi Durable/Chord を使うアプリであり、主要な durable execution 機能はライブラリから利用できる。Roam の SessionControl.send は submit 後 null を返し、answer は会話状態・最終応答を参照、stop は到着時の実行を停止し得る。任務単位の受付/確定/unknown/停止競合や細かな証拠の照合には Harness/Submission/events の直接利用が自然。Roam の worker facet で詳細制御を補える可能性はあるが、本設計では不要な lifecycle・契約の依存を増やさない。これは静的な設計判断であり性能・保守コストの実測ではない。
 
@@ -102,7 +102,7 @@ Supervisor (#229) は Mission の activity ≠ semantic progress、idle/terminal
 
 Evaluation (#10/#22/#217/#229) は対象 revision/fingerprint、要求、検証器、結果、時刻、証拠参照を記録。新 revision/latest fail は古い pass を失効。CI/tests/独立評価/外部指標、Goal への効果と Mission 完了を分離。usage/cost/cache 不明は 0 とみなさない。#271 は任意の隔離 PoC。
 
-Improvement は探索結果・停滞・費用を計測し prompt/skill/tool/plugin/model routing の改善候補を作る。仮説→実装/テスト→独立評価→反映または rollback を、委任済みの開発・改善対象で自律的に進める。すべての改善に人間の再承認を要求しない。稼働中の trusted plugin の install/reload や本番反映は利用者が委任した範囲で行う。自己評価と独立評価を区別し、上位 Goal・権限・予算の勝手な拡大はしない。Code Mode/公開 domain API も同じ委任範囲を利用する。
+Improvement は探索結果・停滞・費用を計測し prompt/skill/tool/plugin/model routing の改善候補を作る。仮説→実装/テスト→独立評価までは自律的に進める。ただし **Araya 自身の行動や実行環境を変える自己改善（prompt/skill/tool/plugin/model routing/権限 policy 等）の適用ごとに人間の承認を必要とする**。変更内容・対象 revision・評価証拠・rollback 方法を提示し、承認後に限り適用する。稼働中の trusted plugin の install/reload や自己改善の本番反映もこの承認を要する。承認後の差分変更は再承認。通常の Goal 内の対象 repository の修正・テスト・CI 対応・任務復旧は自己改善ではなく、都度承認を不要とする。自己評価と独立評価を区別し、上位 Goal・権限・予算の勝手な拡大はしない。Code Mode/公開 domain API も同じ委任範囲を利用する。
 
 ## 7. 権限・運用・安定性
 
