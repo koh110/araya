@@ -1,6 +1,6 @@
 # araya development
 
-内蔵 Pi の設定・認証・session は `<dataDir>/pi`（既定 `~/.araya/pi`）に置きます。`settings.json`・`auth.json`・`models.json`・`models-store.json`・`sessions/`・Pi SDK が管理する `bin/` はここに置きます。Araya 側の TUI（`araya` または `araya pi`）で `/login` と `/model` を設定します。
+内蔵 Pi の設定・認証・session は `<dataDir>/pi`（既定 `~/.araya/pi`）に置きます。`settings.json`・`auth.json`・`models.json`・`models-store.json`・`sessions/`・Pi SDK が管理する `bin/` はここに置きます。Araya 側の TUI（`araya pi`）で `/login` と `/model` を設定します。
 
 Pi SDK は import 時に環境変数から agent directory を読み、`bin/` の場所を module cache に固定します。実行時 import は `loadPiSdk(agentDir)` に集約し、最初の import より前に Araya の環境を束縛してください。Pi SDK の runtime static import を他の module に追加しないでください。回帰テストは新規 child process で、SDK が解決する `bin/` の path を検証します。親 test process が SDK を先に import すると、その module cache の binding は後から修正できません。
 
@@ -9,7 +9,7 @@ repository の中で araya をビルド・テスト・変更する人向けの�
 ## checkout とテスト
 
 - Node.js 26.8 以上
-- Pi coding-agent SDK 1.5.0 は依存 package に含まれます。引数なしの `araya` または `araya pi` に、グローバルな `pi` コマンドは不要です。
+- Pi coding-agent SDK 1.5.0 は依存 package に含まれます。`araya pi` と引数なしの `araya` に、グローバルな `pi` コマンドは不要です。
 
 ```sh
 npm ci

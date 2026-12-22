@@ -6,7 +6,7 @@
 - Node.js 26.8 以上
 - git
 - Discord application と bot token（Discord developer portal で作成）。`araya discord init` が要求する settings は application_id・guild_id・channel_id・bot token・allowed user ids の 5 項目です。会話の読み書きには Bot Permissions の View Channels と Send Messages、bot を channel に参加させてください。Message Content intent（Privileged Intents）も有効にしてください
-- 会話が model を呼ぶための認証。Pi 側の `/login` を `npm run araya` の TUI で済ませます（`--help` には出しません。設定の場所は「model を選ぶ」に書きます）
+- 会話が model を呼ぶための認証。Pi 側の `/login` を `npm run araya -- pi` の TUI で済ませます（`--help` には出しません。設定の場所は「model を選ぶ」に書きます）
 - 会話に model が必要です。model を選んで `config.json` の `agent.model` に設定してください（「model を選ぶ」）。araya 側が model を選ぶことはありません
 - 開発作業先の git repository。既定では `~/dev` にある repository を使い、agent はその repository を自分で編集します（`ARAYA_DEV_ROOT` で変えられます。「開発 root の選び方」）
 - 開発作業先が GitHub.com の repository で、agent に `gh` を使わせたいときは、bot と同じ OS user で `gh auth login` を済ませてください（「GitHub の repository へアクセスさせる」）
@@ -38,7 +38,7 @@ araya discord install
 
 Discord を設定せず Paseo から同じ main conversation を使う場合は `araya paseo run` を foreground で起動します（Ctrl+C で停止）。この mode は Discord Gateway を作らず、既存の `araya-main` Paseo Provider が接続する local Bridge と main session を起動します。
 
-`araya discord` の失敗は理由を stderr に出し、終了 code 1 で終わります（その環境で使えない理由による失敗は 69）。`npm run deploy` は、その環境に Discord bot を入れられる host かどうかを確かめません。Linux 以外の環境でも `araya` 自体（Pi coding agent の TUI）は使えます。
+`araya discord` の失敗は理由を stderr に出し、終了 code 1 で終わります（その環境で使えない理由による失敗は 69）。`npm run deploy` は、その環境に Discord bot を入れられる host かどうかを確かめません。Linux 以外の環境でも `araya pi`（Pi coding agent の TUI）は使えます。
 
 ## 1Password に保存した settings を使う（任意）
 
@@ -53,7 +53,7 @@ Discord の settings は平文の `.env` file に保存します。1Password の
 内蔵 Pi の設定・認証・session は `<dataDir>/pi`（既定 `~/.araya/pi`）にあります。araya 側の TUI を起動して `/login` と `/model` を設定します。
 
 ```sh
-npm run araya
+npm run araya -- pi
 ```
 
 TUI の `/model` で model を選ぶと、選んだ provider と model id が Pi の default として `<dataDir>/pi/settings.json` に保存されます。araya 用に明示的に設定したいときは `<dataDir>/config.json` の `agent.model` に書きます。設定の詳しい定義は [docs/spec/agent-model-config.md](docs/spec/agent-model-config.md) にあります。
@@ -188,7 +188,8 @@ data directory に残った古い version の file（`tasks.sqlite*`、`runner/`
 
 ## その他のコマンド
 
-- 引数なしの `araya` は Pi coding agent の TUI を起動します。`araya pi ...` は引数を Pi にそのまま渡し、`araya --help` はヘルプを表示します。
+- 引数なしの `araya` は、稼働中の bot が持つ main session（Discord・Paseo と同じ会話）に接続し、直近の会話から端末で再開します。`ARAYA_FRONTEND_BRIDGE_ENABLED=1` の Discord bot か `araya paseo run` の稼働と、対話端末が必要です。`/araya ...`・`/loop ...` が使え、`/quit`（入力が空なら Ctrl+C・Ctrl+D）で閉じても main session は動き続けます。
+- `araya pi ...` は Pi coding agent の TUI を起動し、引数を Pi にそのまま渡します。`araya --help` はヘルプを表示します。
 - 課題発見 loop と dispatch の inject（loop）: `araya loop status`、`araya loop goal add --key <key> --objective "<目的>" --scope github:owner/repo|github:owner/*（wildcard は `gh repo list` で展開。明示指定 repo を優先し最大 6 repo まで） [--review-at YYYY-MM-DD|none]`、`araya loop settings set --enabled true`、`araya loop runs`、`araya loop proposal list` / `araya loop proposal history`（closed になった提案を updatedAt の新しい順に最大 5 件。read-only） / `araya loop proposal resolve --key <key>`、`araya loop dispatch --key <proposal key>`、`araya loop inject list`。Discord bot process が interval で goal と schedule を見て（channel からの操作は `/loop ...` の slash command）、tool を持たない判断 run を 1 回走らせ、判断を `<dataDir>/loop/state.json`（version 10。deploy時に直前形式から一度だけ移行。通常起動は現行形式のみ受け付ける）に記録し、必要なら channel に 1 件送ります。
   観測 fingerprint（goal 単位。open 件数・item number・最新の updatedAt・draft 数で、title は含まない）が前回と同じ occurrence では model を呼ばず noop を記録し（precheck。観測に gap がある occurrence では precheck せず model を呼び、digest に gaps の件数を出します）、`watchdogHours`（既定 24）以内に 1 回は model で全体を見ます。daily limit は model を呼んだ run だけを数えます。`investigate` / `dispatch` / `request_human` は open な proposal として state に残り、backoff で最大 `maxProposalReminders` 回（既定 3）再提醒して期限（既定 72 時間）で期限切れになります。即時の Discord 通知は `notifyDecisions`（既定 `request_human` / `invalid`）だけで、他は UTC 1 日 1 回の digest（既定 21 時）にまとめます。goal には review 期限 `reviewAt`（既定 30 日）があり、過ぎた active goal は model を呼ばず自動 paused になります。digest には open な proposal の key も出るので、そのまま `araya loop proposal resolve --key <key>` に使えます。全 `araya loop` command は任意で `--data-dir <path>` を取ります（未指定なら稼働中 bot と同じ `<dataDir>/loop/state.json`）。既定は `enabled=false` で、有効化しても判断の記録と通知だけで作業は始まりません。作業に繋がる導線は承認された `dispatch` / `investigate` の inject だけ（次項。`investigate` は main 会話の read-only 調査案件）。判断 run は goal と観測だけ見て走りますが、人間の `araya loop settings set --conversation-read true`（Discord では `/loop settings set conversation-read:true`。既定 false）で有効化したときだけ、判断会話に main の Discord 会話 transcript を読む読み取り専用 tool（`read_conversation`）が入ります。main 会話への送信・file 編集・child 作成はできず、読んで model に見せる量は 1 run 4 回 / 20 entry / 8,000 文字までで redact 済み、使用量は `araya loop runs` の `reads: …` 行に出ます（詳しくは docs/spec/loop-minimal.md の「判断会話から main 会話を読む」）。定義は [docs/spec/loop-minimal.md](docs/spec/loop-minimal.md)。
 - 承認済みの dispatch / investigate を main の Discord 会話（main agent session）へ inject して作業を進められます（`investigate` は read-only 調査案件。file の変更・commit・deploy・merge はこの導線では実行しない）。request を作るのは人間の `araya loop dispatch --key <proposal key>`（または channel からの `/loop dispatch key:<proposal key>`。`mode` を `active` に設定していることが必要）か、`mode=active` + `autoDispatch=true`（`autoDispatch` は既定 false）だけ。`mode=active` は設定できる（`loop_mode_unimplemented` での拒否は廃止）が、`autoDispatch` を true にしない限り自動では inject しません。bot process が poll（既定 60 秒以内）ごとに pending を 1 件だけ main 会話へ流し、人間の message と同じ queue で直列化して「何を自動化したか」の 1 文と session の answer を channel に返します。inject は `maxInjectsPerDay`（既定 2。人間の承認で作った分も数える）と `injectCooldownMinutes`（既定 60 分）で押さえ、inject できる decision は `investigate` / `dispatch`（`INJECTABLE_DECISIONS`。`investigate` は main 会話の read-only 調査案件として渡す）。inject の dedupe key は `loop-inject:<proposal key>:<n>`（attempt を含まない）で、poll の再試行や restart 後の再 poll でも同じ案件が main 会話を 2 度走ることがありません。`stop` で中止した inject を自動でやり直すのもありません（打ち直すのは人間の `/loop dispatch key:<proposal key>` か `araya loop dispatch --key <proposal key>`）。bot process が動いていないと request は pending のまま残り、`araya loop inject list` か `/loop inject list` で状態を見られます。失敗は 2 回（`MAX_INJECT_ATTEMPTS`）で打ち切って 1 件案内を送ります。

@@ -130,8 +130,9 @@ test('CLI arguments: --help は help flag として解析する', () => {
   assert.deepEqual(parseCliArguments(['--help']), { help: true, positionals: [] })
 })
 
-test('CLI: 引数なしと pi command は Pi SDK に引数を転送する', async () => {
+test('CLI: 引数なしは main session を再開し、pi command は Pi SDK に引数を転送する', async () => {
   const started: string[][] = []
+  const resumed: { socketPath: string; agentDir: string }[] = []
   const env = { ARAYA_DATA_DIR: '/tmp/araya-cli-test' }
 
   await runCli(
@@ -140,6 +141,11 @@ test('CLI: 引数なしと pi command は Pi SDK に引数を転送する', asyn
       started.push(args)
     },
     env,
+    {},
+    undefined,
+    async (input) => {
+      resumed.push(input)
+    },
   )
   await runCli(
     ['pi', '--model', 'codex'],
@@ -150,7 +156,20 @@ test('CLI: 引数なしと pi command は Pi SDK に引数を転送する', asyn
     { platform: 'darwin' },
   )
 
-  assert.deepEqual(started, [[], ['--model', 'codex']])
+  assert.deepEqual(resumed, [
+    {
+      socketPath: '/tmp/araya-cli-test/frontend/bridge.sock',
+      agentDir: '/tmp/araya-cli-test/pi',
+    },
+  ])
+  assert.deepEqual(started, [['--model', 'codex']])
+})
+
+test('CLI: 対話端末でない引数なしの起動は、Pi を起動せず案内して失敗する', async () => {
+  const { result, stderr } = await runArayaCliWithoutPiBinary([])
+
+  assert.equal(result.code, 1)
+  assert.match(stderr, /対話端末で実行してください/u)
 })
 
 test('CLI: help は現行 command を案内する', async () => {
@@ -212,10 +231,11 @@ test('CLI: 引数なし、pi、help は設定ファイルを読まない', async
   try {
     await runCli(
       [],
-      async (args) => {
-        started.push(args)
-      },
+      async () => {},
       env,
+      {},
+      undefined,
+      async () => {},
     )
     await runCli(
       ['pi', '--version'],
@@ -229,7 +249,7 @@ test('CLI: 引数なし、pi、help は設定ファイルを読まない', async
       await runCli(['help'], async () => {}, env)
     })
 
-    assert.deepEqual(started, [[], ['--version']])
+    assert.deepEqual(started, [['--version']])
     assert.match(help, /araya discord install/u)
     assert.match(help, /araya discord uninstall/u)
   } finally {
