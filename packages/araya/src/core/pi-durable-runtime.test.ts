@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import assert from 'node:assert/strict'
+import { describe, it } from 'vite-plus/test'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai'
 import { MemoryStorage } from '@earendil-works/pi-durable'
 
 import { openPiDurableRuntime } from './pi-durable-runtime.ts'
+import type { OpaqueCursor } from './runtime-port.ts'
 
 describe('PiDurableRuntime adapter (contract)', () => {
   it('独立 session を作り、固定 request ID で submit → reconcile → observe できる', async () => {
@@ -22,8 +24,8 @@ describe('PiDurableRuntime adapter (contract)', () => {
     })
     try {
       const ref = await port.createSession('mission-1')
-      expect(await port.resolveSession('mission-1')).toBe(ref)
-      expect(await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'P1 probe' })).toEqual({
+      assert.equal(await port.resolveSession('mission-1'), ref)
+      assert.deepEqual(await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'P1 probe' }), {
         kind: 'accepted',
         runtimeRef: ref,
       })
@@ -35,8 +37,11 @@ describe('PiDurableRuntime adapter (contract)', () => {
         })
         outcome = await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
       }
-      expect(outcome.kind).toBe('settled')
-      expect((await port.observe({ runtimeRef: ref })).entryCount).toBeGreaterThan(0)
+      assert.equal(outcome.kind, 'settled')
+      const observed = await port.observe({ runtimeRef: ref })
+      assert.ok(observed.entryCount > 0)
+      const cursor: OpaqueCursor | null = observed.cursor
+      assert.equal(cursor, null)
     } finally {
       await close()
     }
@@ -53,7 +58,7 @@ describe('PiDurableRuntime adapter (contract)', () => {
     })
     try {
       const ref = await port.createSession('mission-1')
-      expect(await port.reconcile({ runtimeRef: ref, requestId: 'never-sent' })).toEqual({ kind: 'unknown' })
+      assert.deepEqual(await port.reconcile({ runtimeRef: ref, requestId: 'never-sent' }), { kind: 'unknown' })
     } finally {
       await close()
     }
