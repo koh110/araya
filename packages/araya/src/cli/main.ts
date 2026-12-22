@@ -16,6 +16,7 @@ import {
 import { assertSupportedPlatform, type CliCommandDependencies } from './command-support.ts'
 import { runDiscordCommand, type DiscordCommandDependencies } from './discord-commands.ts'
 import { main as runMain } from '../main.ts'
+import type { resumeMainSession } from './resume.ts'
 
 async function launchPi(args: string[], agentDir: string) {
   const { main } = await loadPiSdk(agentDir)
@@ -24,15 +25,23 @@ async function launchPi(args: string[], agentDir: string) {
   })
 }
 
+async function launchResume(input: Parameters<typeof resumeMainSession>[0]) {
+  // 画面の module は引数なしの起動だけで使うので、他の command の起動時間に含めない
+  const resume = await import('./resume.ts')
+  await resume.resumeMainSession(input)
+}
+
 function printHelp() {
   console.log(`araya MVP
 
 使い方:
   araya
-    引数なし: Pi の interactive TUI を同じプロセス内で起動する。
+    引数なし: 稼働中の bot が持つ main session（Discord・Paseo と同じ会話）に接続し、直近の会話から端末で再開する。
+    ARAYA_FRONTEND_BRIDGE_ENABLED=1 の Discord bot か araya paseo run の稼働と、対話端末が必要。
+    画面では /araya・/loop の command が使える。/quit（Ctrl+D）で閉じても main session は動き続ける。
 
   araya pi [arguments...]
-    Pi に指定した引数を渡して起動する。
+    Pi の interactive TUI を同じプロセス内で起動する（指定した引数は Pi に渡す）。/login と /model の設定はこちら。
 
   araya acp
     ACP stdio agent として稼働中の Araya main conversation に接続する。
@@ -143,7 +152,7 @@ function printHelp() {
 内蔵 Pi の設定:
   <ARAYA_DATA_DIR>/pi（既定: ~/.araya/pi）に settings.json・auth.json・models.json・models-store.json・sessions/・Pi SDK が管理する bin/ を置く。
   Pi SDK は ARAYA_CODING_AGENT_DIR を使う。
-  araya 側で /login と /model を設定する。
+  araya pi で /login と /model を設定する。
 
 環境変数:
   ARAYA_DATA_DIR
@@ -207,9 +216,14 @@ export async function runCli(
   env?: NodeJS.ProcessEnv,
   commandDependencies: Partial<DiscordCommandDependencies> = {},
   runMainFn: typeof runMain = runMain,
+  resumeSession = launchResume,
 ) {
   if (args.length === 0) {
-    await startPi([], loadConfig(env).piAgentDir)
+    const config = loadConfig(env)
+    await resumeSession({
+      socketPath: frontendBridgeSocketPath(config.dataDir),
+      agentDir: config.piAgentDir,
+    })
     return
   }
 
