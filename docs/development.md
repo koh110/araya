@@ -1,6 +1,6 @@
 # araya development
 
-> 次世代の開発は [設計仕様](spec/roam-first-architecture.md) / [開発引き継ぎ](vnext-handoff.md) を優先してください。以下は現行稼働系の開発手順です。
+> 次世代の開発は [設計仕様](spec/pi-durable-first-architecture.md) / [開発引き継ぎ](vnext-handoff.md) を優先してください。以下は現行稼働系の開発手順です。
 
 内蔵 Pi の設定・認証・session は `<dataDir>/pi`（既定 `~/.araya/pi`）に置きます。`settings.json`・`auth.json`・`models.json`・`models-store.json`・`sessions/`・Pi SDK が管理する `bin/` はここに置きます。Araya 側の TUI（`araya pi`）で `/login` と `/model` を設定します。
 
