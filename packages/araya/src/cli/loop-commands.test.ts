@@ -688,7 +688,7 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     const status = await fixture.run(['status'])
     assert.equal(status.ok, true)
     assert.match(status.output, /enabled: false/u)
-    assert.match(status.output, /mode: dry_run/u)
+    assert.match(status.output, /mode: active/u)
     assert.match(status.output, /active goals: 0\/0/u)
     assert.match(
       status.output,
@@ -700,7 +700,7 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     )
     assert.match(
       status.output,
-      /digestHourUtc: 21 \/ resetConversationAfterRuns: 24 \/ goalReviewDays: 30/u,
+      /digestHourUtc: 21 \/ resetConversationAfterRuns: 24 \/ goalReviewDays: 0/u,
     )
     assert.match(status.output, /lastModelRunAt: （なし） \/ lastDigestAt: （なし）/u)
 
@@ -785,7 +785,7 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     assert.match(settings.output, /enabled: true/u)
     assert.match(settings.output, /tickMinutes: 10/u)
 
-    // Issue #31: mode=active は「承認された dispatch を main 会話へ inject してよい」 gate。autoDispatch の既定は false
+    // Issue #31: mode=active は「承認された dispatch を main 会話へ inject してよい」 gate。autoDispatch の既定は true
     const modeActive = await fixture.run([
       'settings',
       'set',
@@ -796,9 +796,9 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     ])
     assert.equal(modeActive.ok, true)
     assert.match(modeActive.output, /mode: active/u)
-    assert.match(modeActive.output, /autoDispatch: false/u)
+    assert.match(modeActive.output, /autoDispatch: true/u)
     assert.match(modeActive.output, /maxInjectsPerDay: 1/u)
-    assert.match(modeActive.output, /injectCooldownMinutes: 60/u)
+    assert.match(modeActive.output, /injectCooldownMinutes: 0/u)
 
     const badInjectSetting = await fixture.run(['settings', 'set', '--max-injects-per-day', '11'])
     assert.equal(badInjectSetting.ok, false)
@@ -817,9 +817,9 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     assert.equal(state.settings.proposalTtlHours, 24)
     assert.equal(state.settings.maxProposalReminders, 1)
     assert.equal(state.settings.mode, 'active')
-    assert.equal(state.settings.autoDispatch, false)
+    assert.equal(state.settings.autoDispatch, true)
     assert.equal(state.settings.maxInjectsPerDay, 1)
-    assert.equal(state.settings.injectCooldownMinutes, 60)
+    assert.equal(state.settings.injectCooldownMinutes, 0)
     assert.deepEqual(state.injectRequests, [])
     assert.equal('notifyNoop' in state.settings, false)
     assert.equal(state.goals[0]?.status, 'paused')
@@ -1038,9 +1038,9 @@ test('loop cli: settings show / set の新しい flag（notifyDecisions・preche
       shown.output,
       /resetConversationAfterRuns: 24（この model run 数で loop 会話を新しくする）/u,
     )
-    assert.match(shown.output, /goalReviewDays: 30（新しい goal の review 期限。0 で無期限）/u)
+    assert.match(shown.output, /goalReviewDays: 0（新しい goal の review 期限。0 で無期限）/u)
     assert.match(shown.output, /proposalTtlHours: 72 \/ maxProposalReminders: 3/u)
-    assert.match(shown.output, /1日あたりの model run 上限: 8回（既定 8回）/u)
+    assert.match(shown.output, /1日あたりの model run 上限: 制限なし（既定 制限なし）/u)
     // 旧 notifyNoop は settings show に出ない
     assert.equal(shown.output.includes('notifyNoop'), false)
 
@@ -1780,7 +1780,7 @@ test('loop cli: 壊れた state file に対して restore の手順を誤りに�
   }
 })
 
-test('loop cli: dispatch --key は investigate proposal も inject できる（main 会話の read-only 調査案件）', async () => {
+test('loop cli: dispatch --key は investigate proposal も inject できる（main 会話で調査から実行）', async () => {
   const fixture = await makeLoopCliFixture()
   const investigateKey = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
 
@@ -1806,6 +1806,7 @@ test('loop cli: dispatch --key は investigate proposal も inject できる（m
       ],
     })
 
+    await fixture.run(['settings', 'set', '--mode', 'dry_run', '--auto-dispatch', 'false'])
     const dryRun = await fixture.run(['dispatch', '--key', investigateKey])
     assert.equal(dryRun.ok, false)
     assert.match(dryRun.message, /loop_mode_dry_run/u)
@@ -1824,7 +1825,7 @@ test('loop cli: dispatch --key は investigate proposal も inject できる（m
     assert.equal(state.injectRequests[0]?.status, 'pending')
     assert.equal(state.injectRequests[0]?.authorizedBy, 'human')
 
-    // bot loop が main 会話へ渡す文面に「read-only 調査案件」の旨が出る（実行するのは main 会話）
+    // bot loop が main 会話へ渡す文面に調査に続く実行の旨が出る（実行するのは main 会話）
     const injectInputs: { content: string; notice: string }[] = []
     const loop = createLoop({
       dataDir: fixture.dataDir,
@@ -1850,7 +1851,7 @@ test('loop cli: dispatch --key は investigate proposal も inject できる（m
     const injected = await loop.injectOnce()
     assert.equal(injected.kind, 'injected')
     assert.equal(injectInputs.length, 1)
-    assert.match(injectInputs[0]?.content ?? '', /read-only 調査案件/u)
+    assert.match(injectInputs[0]?.content ?? '', /必要な修正・検証まで進めてください/u)
     assert.match(
       injectInputs[0]?.content ?? '',
       /file の変更・commit・deploy・merge を実行しません/u,
@@ -1902,6 +1903,7 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
     })
 
     // dry_run（既定）では request さえ作らない
+    await fixture.run(['settings', 'set', '--mode', 'dry_run', '--auto-dispatch', 'false'])
     const dryRun = await fixture.run(['dispatch', '--key', dispatchKey])
     assert.equal(dryRun.ok, false)
     assert.match(dryRun.message, /loop_mode_dry_run/u)

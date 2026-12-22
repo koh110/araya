@@ -1205,7 +1205,7 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
     // digestHourUtc 既定 21 は「test 実行 UTC hour と一致すると daily digest が 2 件目の
     // notice を送る」ため、notices.length===1 が実行時刻依存で落ちる（21 時台の CI で再現）。
     // この test は wakeup loop の判断 notice のみを検証する対象なので digest を無効化する。
-    await updateSettings(dataDir, { enabled: true, tickMinutes: 5, digestHourUtc: null })
+    await updateSettings(dataDir, { enabled: true, tickMinutes: 5, digestHourUtc: null, mode: 'dry_run' })
 
     const exitCode = await main({
       dataDir,
@@ -1426,6 +1426,7 @@ test('discord bot: CLI で承認した loop dispatch を main 会話 session に
       enabled: true,
       tickMinutes: 5,
       mode: 'active',
+      autoDispatch: false,
       digestHourUtc: null,
     })
 
@@ -1605,6 +1606,7 @@ test('discord bot: Discord の /loop dispatch 承認を同じ process の poll �
       enabled: true,
       tickMinutes: 5,
       mode: 'active',
+      autoDispatch: false,
       digestHourUtc: null,
     })
 

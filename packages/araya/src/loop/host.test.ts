@@ -60,7 +60,7 @@ test('loop host: session が無ければ loop_disabled で loop を起動しな�
 
   assert.ok(stateEntry)
   assert.equal(stateEntry?.enabled, false)
-  assert.equal(stateEntry?.mode, 'dry_run')
+  assert.equal(stateEntry?.mode, 'active')
   assert.equal(stateEntry?.activeGoals, 0)
   assert.ok(
     logs.some((entry) => {return entry.type === 'loop_disabled' && entry.reason === 'no_agent_session'}),
