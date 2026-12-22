@@ -19,8 +19,6 @@ import {
   openArayaAgentHost as openRawArayaAgentHost,
 } from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
-import { resolveCheckoutWorkGroupTarget } from './work-group-runtime.ts'
-import { openWorkGroupStore } from './work-groups.ts'
 import { answer, createFauxModels, modelError, toolCall } from '../../test/support/faux-shiki.ts'
 import {
   TRANSIENT_REMOVAL_ERROR_CODES,
@@ -73,44 +71,7 @@ async function makeAgentFixture() {
 }
 
 async function openArayaAgentHost(input: Parameters<typeof openRawArayaAgentHost>[0]) {
-  const host = await openRawArayaAgentHost(input)
-  const conversationId = host.describe().conversationId
-  if (conversationId === null) throw new Error('test_host_conversation_missing')
-
-  const store = await openWorkGroupStore(
-    path.join(input.dataDir, 'decision-inbox', 'work-groups.sqlite'),
-  )
-  try {
-    const coordinatorId = String(conversationId)
-    let group = store.getActiveGroupForCoordinator(coordinatorId)
-    if (group === undefined) {
-      const now = Date.now()
-      group = store.begin({
-        requestKey: `test-seed:${coordinatorId}`,
-        coordinatorId,
-        target: await resolveCheckoutWorkGroupTarget(input.devRoot),
-        workerIds: [],
-        now,
-      })
-      group = store.seal(group.id, group.revision, now + 1).group
-    }
-    if (store.hasActiveExecutionLease(coordinatorId)) return host
-    if (group.state === 'authorized') {
-      group = store.startExecution(group.id, group.revision, Date.now())
-    }
-    if (group.state !== 'in_progress')
-      throw new Error(`test_work_group_not_authorized:${group.state}`)
-    store.acquireExecutionLease({
-      groupId: group.id,
-      ownerId: coordinatorId,
-      expectedRevision: group.revision,
-      leaseRequestId: `test-lease:${coordinatorId}`,
-      now: Date.now(),
-    })
-    return host
-  } finally {
-    store.close()
-  }
+  return openRawArayaAgentHost(input)
 }
 
 // teardown の late recreate ガード (issue #70) は test 用の共有 helper に寄せた
@@ -422,39 +383,27 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
   assert.doesNotMatch(JSON.stringify(logs), /partial report|main answer|secret-detail/u)
 })
 
-test('agent host: conversationのwork-group toolsで回答不要groupを開始し、lease取得後だけwriteできる', async () => {
+test('agent host: main 会話は lease なしで bash / write / edit を実行できる', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const outputPath = path.join(fixture.devRoot, '.group-write-proof')
   models.script((view) => {
-    if (!view.latestPrompt.includes('GROUP-WRITER')) return answer('unexpected prompt')
-
     switch (view.toolResults.length) {
       case 0:
-        return toolCall('begin_work_group', {})
+        return toolCall('bash', { command: 'pwd; date -u' })
       case 1:
-        return toolCall('seal_work_group', {})
-      case 2:
-        return toolCall('start_work_group', {})
-      case 3:
-        return toolCall('bash', { command: 'printf group-write-ok > .group-write-proof' })
-      case 4:
-        return toolCall('bash', {
-          command: 'git add .group-write-proof && git commit -m "work-group test commit"',
-        })
-      case 5:
-        return toolCall('bash', { command: 'printf post-commit-ok > .post-commit-proof' })
-      case 6:
-        if (view.toolResults.at(-1)?.isError) {
-          return answer(view.toolResults.at(-1)?.text ?? 'post-commit write rejected')
-        }
-        return toolCall('complete_work_group', {})
+        return toolCall('write', { path: '.main-write-proof', content: 'main-write-ok' })
       default:
-        return answer(view.toolResults.at(-1)?.text ?? '')
+        return answer(
+          view.toolResults
+            .map((r) => {
+              return r.isError === true ? 'ERR' : 'OK'
+            })
+            .join(','),
+        )
     }
   })
 
-  const host = await openRawArayaAgentHost({
+  const host = await openArayaAgentHost({
     dataDir: fixture.dataDir,
     devRoot: fixture.devRoot,
     models: models.runtime,
@@ -465,12 +414,10 @@ test('agent host: conversationのwork-group toolsで回答不要groupを開始�
   })
 
   try {
-    const result = await host.submit('GROUP-WRITER', 'work-group-runtime-integration-1')
-    assert.match(result, /work_group completed=/u)
-    assert.equal(await fs.readFile(outputPath, 'utf8'), 'group-write-ok')
+    assert.equal(await host.submit('MAIN-WRITER', 'main-no-lease-1'), 'OK,OK')
     assert.equal(
-      await fs.readFile(path.join(fixture.devRoot, '.post-commit-proof'), 'utf8'),
-      'post-commit-ok',
+      await fs.readFile(path.join(fixture.devRoot, '.main-write-proof'), 'utf8'),
+      'main-write-ok',
     )
   } finally {
     await host.close()
@@ -478,7 +425,7 @@ test('agent host: conversationのwork-group toolsで回答不要groupを開始�
   }
 })
 
-test('agent host: task child は親のwriter leaseを継承せず、write toolが拒否される', async () => {
+test('agent host: task child は read-only で、write系 tool を持たず bash を実行できない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const progress: string[] = []
@@ -537,7 +484,6 @@ test('agent host: task child は親のwriter leaseを継承せず、write tool�
         }, 5_000),
         `child の報告が届かなかった: ${reports.join(' | ')}`,
       )
-      assert.match(reports.join('\n'), /work_group_write_denied/u)
       assert.doesNotMatch(reports.join('\n'), /child-secret/u)
     } finally {
       assert.ok(

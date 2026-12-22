@@ -42,8 +42,6 @@ import {
   type SessionModel,
 } from '../config/model.ts'
 import type { Redactor } from '../infrastructure/redaction.ts'
-import { createWorkGroupTools, gateWriterTools } from './work-group-runtime.ts'
-import { openWorkGroupStore } from './work-groups.ts'
 import {
   createModelRuntime,
   createPiModelSettings,
@@ -55,6 +53,7 @@ import {
   type PiModelSettings,
 } from './model.ts'
 import { createCompactionModelHook } from './compaction-model.ts'
+import { isReadOnlyBashCommand } from './work-group-runtime.ts'
 import {
   createArayaProgressMonitorBestEffort,
   SubagentsDoc,
@@ -165,15 +164,36 @@ function compactionHarnessSettings(
 
 type CodingTool = ToolRegistration
 
+// main 以外（background child）の write / edit は拒否し、bash は read-only と判定できるコマンドだけ通す（fail-closed）。
+// tool 実装は registry で名前解決されるので、tools 一覧の出し分けではなく実行時に会話で判定する。
+// main 会話には gate を入れない
+function restrictChildTool(
+  tool: CodingTool,
+  isMain: (conversationId: unknown) => boolean,
+): CodingTool {
+  if (tool.name === 'read') return tool
+  return {
+    ...tool,
+    async execute(args, api, context) {
+      if (isMain(api.conversationId)) return tool.execute(args, api, context)
+      const command =
+        typeof args === 'object' && args !== null ? Reflect.get(args, 'command') : undefined
+      if (tool.name === 'bash' && isReadOnlyBashCommand(command)) {
+        return tool.execute(args, api, context)
+      }
+      return textResult(`${tool.name}_denied: child は read-only です`, true)
+    },
+  }
+}
+
 export function mainInstructions(devRoot: string) {
   return [
     'あなたは Araya。このサーバーの開発作業を直接実行する agent で、応答は日本語です。',
-    `read / write / edit / bash tool と cwd ${devRoot} を使い、git・gh・npm などの CLI を実行して作業を完了させてください。コード変更前に begin_work_group を呼び、質問があれば propose_work_group_question を登録して seal_work_group で閉じます。人間回答後に start_work_group が成功するまで write / edit と書き換える bash は実行できません（read-only な gh・git の確認は lease 不要です）。変更と検証の完了後は complete_work_group でleaseを解放します。`,
+    `read / write / edit / bash tool と cwd ${devRoot} を使い、git・gh・npm などの CLI を実行して作業を完了させてください。`,
     '作業対象（repository・branch・path）が曖昧なときは git status などの実測で確認してから進めます。完了の報告は tool output の実測に基づきます。',
     '依頼範囲内の read-only 調査（file・git・GitHub・log・status・PR/issue の履歴や checks の閲覧など状態を変更しない取得）は、確認を求めず直ちに実行します。調査を始める許可を取り直したり、read-only であることだけを理由に保留したりしません。',
     'production deploy・merge・外部送信・破壊的な操作は、その依頼が明確でない限り実行前に利用者に確認します。',
-    '時間がかかる調査は task tool で background child に任せ、main の会話は止めません。child は read-only で、runtime leaseを持たないため write / edit / bash は拒否されます。child の報告を踏まえてmainが調整します。',
-    '同じrepository・branchへのgroupはruntimeが直列化します。work_group_status が queued / awaiting_human の間は作業を開始せず、statusを確認してから必要な手順を続けます。',
+    '時間がかかる調査は task tool で background child に任せ、main の会話は止めません。child は read-only で、write / edit を持たず bash は read-only な確認だけ実行できます。child の報告を踏まえてmainが調整します。',
     'task tool: spawn で child を作成し名前で管理、send で追加の依頼・問い合わせ、stop で中止、status で一覧。',
     '秘密（token・password・credential file の値）は応答や child への依頼文に書かないでください。',
     'GitHub の item（issue・PR・branch・commit・Action の run/job・issue comment）を報告や判断に載せるときは、必ず URL を添えます。番号や key だけにはしません（PR は https://github.com/<owner>/<repo>/pull/<n> 、issue は …/issues/<n> 、run/job は …/actions/runs/<id> 、commit は …/commit/<sha> 、file は …/blob/<ref>/<path> のように、読者がそのまま開ける形を出す）。merge・deploy・close・goal 有効化のような GitHub に関する判断の提示も同じで、URL 無しに結論だけ並べません。',
@@ -189,7 +209,7 @@ export function workerInstructions(devRoot: string) {
       '）で実行し、最後の message で日本語で結果を報告してください。',
     '報告内容: 実施したこと、実行したコマンドと実測結果、変更した file、残っている課題。判断が必要な点は選択肢とともに挙げてください。',
     '依頼範囲内の read-only 調査（file・git・GitHub・log・status・PR/issue の履歴や checks の閲覧など状態を変更しない取得）は、確認を求めず直ちに実行します。調査を始める許可を取り直したり、read-only であることだけを理由に保留したりしません。',
-    `task tool は使いません。child はread-onlyです。write / edit / bashはruntime leaseがないため拒否されます。依頼が明確でない破壊的操作・外部送信は実行せず、わからない点として報告します。`,
+    `task tool は使いません。child は read-only です。write / edit は持たず、bash は read-only な gh・git・ls・pwd の確認だけ実行できます。依頼が明確でない破壊的操作・外部送信は実行せず、わからない点として報告します。`,
     '報告に GitHub の issue・PR・branch・commit・Action run/job を書くときは URL を添えます（番号や key だけに出さない）。',
     '実行したコマンドと変更した file はコードブロックで出します。コマンドは全文を出し、その出力・実測値は対応する fenced code block のペアで出します（コマンドを省いた結果だけ・要約だけにはしません。実行内容を再現できる形にする）。数値は実測値のまま書き、秘密の値はコードブロックにも載せません。',
   ].join('\n')
@@ -476,7 +496,7 @@ export function createReporterTask(deps: {
 }
 
 type TaskToolDependencies = {
-  codingTools: readonly CodingTool[]
+  workerTools: readonly CodingTool[]
   reporterTask: ReturnType<typeof createReporterTask>
   devRoot: string
   getHarness: () => HarnessInstance | undefined
@@ -534,8 +554,8 @@ function createTaskTool(deps: TaskToolDependencies) {
           // task-owned conversation は main の agent をコピーして始まるので、worker 用に上書きする
           await configure(tx, child.id, {
             instructions: worker,
-            tools: [...deps.codingTools],
-            modelTools: [...deps.codingTools],
+            tools: [...deps.workerTools],
+            modelTools: [...deps.workerTools],
             cwd: deps.devRoot,
           })
           // child・名前対応・reporter を同一 commit で作る。途中終了で依頼が失われない
@@ -1071,27 +1091,22 @@ export async function openArayaAgentHost(
   const storage = await openNodeSqliteStorage(storagePath)
   let harness: HarnessInstance | undefined
   let progressMonitor: ArayaProgressMonitor | undefined
-  let workGroupStore: Awaited<ReturnType<typeof openWorkGroupStore>> | undefined
-  let workGroupStoreClosed = false
-
-  const closeWorkGroupStore = () => {
-    if (workGroupStore === undefined || workGroupStoreClosed) return
-    workGroupStoreClosed = true
-    workGroupStore.close()
-  }
-
   try {
     await fs.chmod(storagePath, 0o600)
-    workGroupStore = await openWorkGroupStore(
-      path.join(input.dataDir, 'decision-inbox', 'work-groups.sqlite'),
-    )
-    const writerTools = gateWriterTools(
-      [createWriteTool(), createEditTool(), createBashTool()],
-      workGroupStore,
-      input.devRoot,
-    )
-    const codingTools: CodingTool[] = [createReadTool(), ...writerTools]
-    const workGroupTools = createWorkGroupTools(workGroupStore, input.devRoot)
+    // main 会話は素の pi の権限モデルで write / edit / bash を直接持つ（lease・work group の gate は入れない）。
+    // background child は read-only のまま、read と read-only な bash だけを渡す
+    let mainConversationId: unknown
+    const isMain = (conversationId: unknown) => {
+      return mainConversationId !== undefined && conversationId === mainConversationId
+    }
+    const codingTools: CodingTool[] = [
+      createReadTool(),
+      createWriteTool(),
+      createEditTool(),
+      createBashTool(),
+    ].map((tool) => {
+      return restrictChildTool(tool, isMain)
+    })
     // deliveryRetryMs は有限な正値だけ受け、NaN・Infinity・負値は既定に戻す
     const deliveryRetryMs =
       typeof input.deliveryRetryMs === 'number' &&
@@ -1106,7 +1121,7 @@ export async function openArayaAgentHost(
       log: input.log,
     })
     const taskTool = createTaskTool({
-      codingTools,
+      workerTools: codingTools,
       reporterTask,
       devRoot: input.devRoot,
       registerChild: (name, conversationId, requestStartedAtMs) => {
@@ -1133,7 +1148,7 @@ export async function openArayaAgentHost(
       name: ARAYA_AGENT_EXTENSION_NAME,
       // task 定義は extension 経由で harness に登録しないと scheduled されない
       tasks: [reporterTask],
-      tools: [...codingTools, taskTool, ...workGroupTools, conversationReadTool],
+      tools: [...codingTools, taskTool, conversationReadTool],
       ...(input.compaction === undefined
         ? {}
         : {
@@ -1182,8 +1197,8 @@ export async function openArayaAgentHost(
         model: { provider: input.model.provider, modelId: input.model.modelId },
         thinkingLevel: input.model.thinkingLevel,
         extensions: [extension],
-        tools: [...codingTools, taskTool, ...workGroupTools],
-        modelTools: [...codingTools, taskTool, ...workGroupTools],
+        tools: [...codingTools, taskTool],
+        modelTools: [...codingTools, taskTool],
         instructions: mainInstructions(input.devRoot),
         cwd: input.devRoot,
       },
@@ -1193,6 +1208,7 @@ export async function openArayaAgentHost(
     // 再設定して、gate（lease 必須化）と指示文のズレを防ぐ。
     await root.configure({ instructions: mainInstructions(input.devRoot) }, input.context)
     mainConversation = root
+    mainConversationId = root.id
     const activeHarness = harness
     const historyListeners = new Set<() => void>()
     let historyWatch: Awaited<ReturnType<Conversation['watch']>> | undefined
@@ -1959,16 +1975,11 @@ export async function openArayaAgentHost(
         await historyWatchStartup?.catch(() => {})
         await historyWatch?.stop()
         await progressMonitor?.close()
-        try {
-          await activeHarness.close(input.context)
-        } finally {
-          closeWorkGroupStore()
-        }
+        await activeHarness.close(input.context)
       },
     }
   } catch (error) {
     await progressMonitor?.close()
-    closeWorkGroupStore()
 
     if (harness === undefined) {
       await storage.close(input.context)
