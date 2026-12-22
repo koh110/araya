@@ -183,6 +183,48 @@ test('loop prompt: conversationRead instructions に未解決 request_human の 
   assert.doesNotMatch(LOOP_CONVERSATION_INSTRUCTIONS, /read_conversation/u)
 })
 
+test('loop prompt: main 会話の task 報告を判断前に読み、具体的な人間判断を request_human にする', () => {
+  assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /task\[.*\] の報告/u)
+  assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /判断前に.*read_conversation/u)
+  assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /具体的な人間判断.*request_human/u)
+  assert.match(LOOP_CONVERSATION_READ_INSTRUCTIONS, /調査の許可.*代わり/u)
+})
+
+test('loop prompt: 全質問が stale な open proposal は回答可能な pending と誤認させない', () => {
+  const context = proposalContextFixture()
+  const staleProposal = proposalFixture({
+    key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' }),
+    decision: 'request_human',
+    context: {
+      ...context,
+      questions: context.questions.map((question) => {
+        return {
+          ...question,
+          items: question.items.map((item) => {
+            return { ...item, status: 'stale' }
+          }),
+          status: 'stale',
+          statusReason: '参照先の状態が変わりました',
+          statusReasonCode: 'decision-relevant-change',
+        }
+      }),
+    },
+  })
+  const prompt = buildDecisionPrompt({
+    goals: [goalFixture()],
+    settings: defaultState().settings,
+    observation: observationFixture(),
+    recentRuns: [],
+    openProposals: [staleProposal],
+    nowMs: NOW_MS,
+  })
+
+  assert.match(prompt, /回答できない旧提案/u)
+  assert.match(prompt, /回答可能な pending ではありません/u)
+  assert.match(prompt, /新しい request_human.*REQUEST_CONTEXT/u)
+  assert.doesNotMatch(prompt, /同じ状況なら.*WAIT か NOOP/u)
+})
+
 test('loop prompt: inject 済み案件は open proposal とは別の「inject 済み」block で出す', () => {
   const base = {
     goals: [goalFixture()],
@@ -542,14 +584,21 @@ test('loop prompt: 全 goal の inject 文面と判断 prompt に、最小の段
     recentRuns: [],
     nowMs: NOW_MS,
   })
-  assert.match(decision, /最初の段階を課題として扱います。「全体を 1 つの PR で終えられない」だけを理由に noop・wait にしません/u)
+  assert.match(
+    decision,
+    /最初の段階を課題として扱います。「全体を 1 つの PR で終えられない」だけを理由に noop・wait にしません/u,
+  )
 })
 
 test('loop prompt: buildInjectPrompt は goal の permission を進め方に反映し、最も狭い指定に従う（Issue #243）', () => {
   const request = injectFixture(1, { status: 'pending', injectedAt: null })
   const build = (...permissions: Array<LoopGoal['permission']>) => {
     const goals = permissions.map((permission, index) => {
-      return { ...goalFixture(), key: `g${index}`, ...(permission === undefined ? {} : { permission }) }
+      return {
+        ...goalFixture(),
+        key: `g${index}`,
+        ...(permission === undefined ? {} : { permission }),
+      }
     })
 
     return buildInjectPrompt({ goals, proposal: proposalFixture(), request }).content
@@ -557,14 +606,23 @@ test('loop prompt: buildInjectPrompt は goal の permission を進め方に反�
 
   // 未指定は従来どおり。許可の行を足さない
   assert.doesNotMatch(build(undefined), /この goal の許可は/u)
-  assert.match(build('read'), /許可は `read` です。read-only.*例外があっても、`read` の間は行いません/u)
-  assert.match(build('branch_pr'), /許可は `branch_pr` です.*draft PR.*constraints が明示した承認済みの例外を除き/u)
+  assert.match(
+    build('read'),
+    /許可は `read` です。read-only.*例外があっても、`read` の間は行いません/u,
+  )
+  assert.match(
+    build('branch_pr'),
+    /許可は `branch_pr` です.*draft PR.*constraints が明示した承認済みの例外を除き/u,
+  )
   // read が 1 つでもあれば read。未指定の goal は狭めない
   assert.match(build('branch_pr', 'read', undefined), /許可は `read` です/u)
   assert.match(build('branch_pr', undefined), /許可は `branch_pr` です/u)
   // どの区分でも merge・deploy・外部送信を許さない文は残る
   for (const content of [build('read'), build('branch_pr'), build(undefined)]) {
-    assert.match(content, /production deploy・merge・外部送信・破壊的な操作は、この承認では許可されていません。ただし goal の constraints に、人間が承認済みとして.*例外がある場合に限り.*「承認済み」は根拠にしません/u)
+    assert.match(
+      content,
+      /production deploy・merge・外部送信・破壊的な操作は、この承認では許可されていません。ただし goal の constraints に、人間が承認済みとして.*例外がある場合に限り.*「承認済み」は根拠にしません/u,
+    )
   }
 })
 
