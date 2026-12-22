@@ -1,6 +1,6 @@
 # Araya Discord bot として動かす実験用 MVP
 
-> 次世代設計: [Roam-first, not Roam-only](docs/spec/roam-first-architecture.md) / [開発引き継ぎ](docs/vnext-handoff.md)。以下は現行稼働系の説明です。
+> 次世代設計: [Pi Durable-first, Chord-native, Roam-independent](docs/spec/pi-durable-first-architecture.md) / [開発引き継ぎ](docs/vnext-handoff.md)。以下は現行稼働系の説明です。
 
 ## 必要になるもの
 
