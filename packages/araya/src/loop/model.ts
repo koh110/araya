@@ -88,7 +88,7 @@ export const MAX_RUNS_PER_DAY_MIN = 0
 export const MAX_RUNS_PER_DAY_MAX = 48
 
 export const DEFAULT_TICK_MINUTES = 60
-export const DEFAULT_MAX_RUNS_PER_DAY = 8
+export const DEFAULT_MAX_RUNS_PER_DAY = 0
 
 export const WATCHDOG_HOURS_MIN = 1
 export const WATCHDOG_HOURS_MAX = 168
@@ -96,7 +96,7 @@ const DEFAULT_WATCHDOG_HOURS = 24
 const DEFAULT_RESET_CONVERSATION_AFTER_RUNS = 24
 export const GOAL_REVIEW_DAYS_MIN = 0
 export const GOAL_REVIEW_DAYS_MAX = 365
-export const DEFAULT_GOAL_REVIEW_DAYS = 30
+export const DEFAULT_GOAL_REVIEW_DAYS = 0
 // active goal の定期巡査（patrol）間隔（時間）。0 で巡査なし。patrol は proposal ではなく、
 // 期限ごとの main 会話への check-in inject を作る（外部 state を直接観測する plugin は持たせない）
 export const GOAL_PATROL_MINUTES_MIN = 0
@@ -141,10 +141,10 @@ export const MAX_INJECT_ATTEMPTS = 2
 // 0 は無制限（daily limit を使わない）。1〜10 は 1 UTC 日の inject 上限
 export const MAX_INJECTS_PER_DAY_MIN = 0
 export const MAX_INJECTS_PER_DAY_MAX = 10
-export const DEFAULT_MAX_INJECTS_PER_DAY = 2
+export const DEFAULT_MAX_INJECTS_PER_DAY = 0
 export const INJECT_COOLDOWN_MINUTES_MIN = 0
 export const INJECT_COOLDOWN_MINUTES_MAX = 1440
-export const DEFAULT_INJECT_COOLDOWN_MINUTES = 60
+export const DEFAULT_INJECT_COOLDOWN_MINUTES = 0
 export const MAX_INJECT_ERROR_CHARS = 300
 // 判断待ち（Loop proposal の質問）への人間の回答の保持上限。open な proposal の有効な回答と配送待ちは
 // 上限を理由に消さない（消すと質問が未回答に戻る、または回答が Main 会話へ届かなくなる）
@@ -194,7 +194,7 @@ const LOOP_PROPOSAL_STATUSES = ['open', 'resolved', 'archived'] as const
 export const DEFAULT_NOTIFY_DECISIONS: readonly LoopDecision[] = ['request_human', 'invalid']
 
 // main 会話への inject を認める decision。loop の判断 run には tool が無いので、調査も dispatch も
-// 実行するのは main 会話。investigate は承認（人間の dispatch か autoDispatch）で read-only 調査案件になる
+// 実行するのは main 会話。investigate は調査結果に基づく作業も進められる（明示的な goal の制約は維持）
 export const INJECTABLE_DECISIONS: readonly LoopDecision[] = ['investigate', 'dispatch']
 const LOOP_INJECT_STATUSES = [
   'pending',
@@ -1096,7 +1096,7 @@ export function utcDayKey(epochMs: number) {
 export function defaultSettings(): LoopSettings {
   return {
     enabled: false,
-    mode: 'dry_run',
+    mode: 'active',
     tickMinutes: DEFAULT_TICK_MINUTES,
     maxRunsPerDay: DEFAULT_MAX_RUNS_PER_DAY,
     notifyDecisions: [...DEFAULT_NOTIFY_DECISIONS],
@@ -1108,7 +1108,7 @@ export function defaultSettings(): LoopSettings {
     goalPatrolMinutes: DEFAULT_GOAL_PATROL_MINUTES,
     proposalTtlHours: DEFAULT_PROPOSAL_TTL_HOURS,
     maxProposalReminders: DEFAULT_MAX_PROPOSAL_REMINDERS,
-    autoDispatch: false,
+    autoDispatch: true,
     conversationRead: DEFAULT_CONVERSATION_READ,
     maxInjectsPerDay: DEFAULT_MAX_INJECTS_PER_DAY,
     injectCooldownMinutes: DEFAULT_INJECT_COOLDOWN_MINUTES,

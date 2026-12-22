@@ -245,12 +245,11 @@ function invalidSettingsPatch(values: Record<string, unknown>): Partial<LoopSett
   return patch
 }
 
-test('loop store: 初期 state は現行形式で enabled=false・mode=dry_run・新しい settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
+test('loop store: 初期 state は現行形式で enabled=false・mode=active・自動実行の settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
   const fixture = await makeLoopFixture()
 
   try {
     const initial = await readLoopState(fixture.dataDir)
-    const beforeAddMs = Date.now()
     assert.deepEqual(initial, defaultState())
     assert.equal(initial.version, LOOP_STATE_VERSION)
     assert.deepEqual(initial.settings.notifyDecisions, [...DEFAULT_NOTIFY_DECISIONS])
@@ -279,12 +278,15 @@ test('loop store: 初期 state は現行形式で enabled=false・mode=dry_run�
     )
     assert.equal(added.created, true)
     assert.equal(added.goal.key, 'araya-quality')
-    // goal add は review 期限を自動で入れる（tick の test 時刻より後ろになって自動 paused しない）
-    assert.notEqual(added.goal.reviewAt, null)
-    assert.ok(
-      Date.parse(added.goal.reviewAt ?? '') >=
-        beforeAddMs + (DEFAULT_GOAL_REVIEW_DAYS - 1) * DAY_MS,
-    )
+    // Goal に期限が明示されていなければ無期限。
+    assert.equal(added.goal.reviewAt, null)
+    assert.equal(initial.settings.enabled, false)
+    assert.equal(initial.settings.mode, 'active')
+    assert.equal(initial.settings.autoDispatch, true)
+    assert.equal(initial.settings.maxRunsPerDay, 0)
+    assert.equal(initial.settings.maxInjectsPerDay, 0)
+    assert.equal(initial.settings.injectCooldownMinutes, 0)
+    assert.equal(initial.settings.goalReviewDays, 0)
 
     await assert.rejects(() => {
       return setGoal(
@@ -325,7 +327,7 @@ test('loop store: 初期 state は現行形式で enabled=false・mode=dry_run�
     assert.equal(settings.maxRunsPerDay, 3)
     assert.deepEqual(settings.notifyDecisions, ['noop', 'request_human'])
     assert.equal(settings.watchdogHours, 12)
-    assert.equal(settings.mode, 'dry_run')
+    assert.equal(settings.mode, 'active')
     // 旧 notifyNoop はもう存在しない
     assert.equal('notifyNoop' in settings, false)
 
@@ -376,10 +378,10 @@ test('loop store: settings の検証（mode=active は inject gate として受�
 
   try {
     // Issue #31 で mode=active は「承認された dispatch を main 会話へ inject してよい」 setting になった
-    // （loop_mode_unimplemented は廃止）。autoDispatch の既定は false のまま
+    // （loop_mode_unimplemented は廃止）。autoDispatch の既定は true
     const active = await updateSettings(fixture.dataDir, { mode: 'active' })
     assert.equal(active.mode, 'active')
-    assert.equal(active.autoDispatch, false)
+    assert.equal(active.autoDispatch, true)
     assert.equal(active.maxInjectsPerDay, DEFAULT_MAX_INJECTS_PER_DAY)
     assert.equal(active.injectCooldownMinutes, DEFAULT_INJECT_COOLDOWN_MINUTES)
     assert.equal((await readLoopState(fixture.dataDir)).settings.mode, 'active')
@@ -747,10 +749,9 @@ test('loop store: setGoalStatus active は review 期限を過ぎた goal の期
 
     const resumed = await setGoalStatus(fixture.dataDir, 'expired-goal', 'active')
     const resumedUpdatedAtMs = Date.parse(resumed.updatedAt)
-    const resumedReviewAtMs = Date.parse(resumed.reviewAt ?? '')
-    // resume は過ぎた期限を settings.goalReviewDays 分だけ伸ばす（これをしないと次の tick で即再 pause になる）
+    // 期限設定がない状態では resume 時に期限を解除する（次 tick で即 pause しない）
     assert.ok(resumedUpdatedAtMs >= nowMs)
-    assert.equal(resumedReviewAtMs, resumedUpdatedAtMs + DEFAULT_GOAL_REVIEW_DAYS * DAY_MS)
+    assert.equal(resumed.reviewAt, null)
     // resume 後は同じ goal を繰り返さない
     const second = await pauseExpiredGoals(fixture.dataDir, Date.now())
     assert.equal(second.length, 0)
@@ -1802,7 +1803,7 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
   const nowMs = Date.parse('2026-11-20T01:00:00.000Z')
 
   try {
-    await updateSettings(fixture.dataDir, { mode: 'active' })
+    await updateSettings(fixture.dataDir, { mode: 'active', autoDispatch: false, injectCooldownMinutes: 60 })
     await setGoal(fixture.dataDir, { key: 'quality', objective: 'o', scope: ['github:koh110/araya'] })
     await setGoal(fixture.dataDir, { key: 'ship', objective: 'o', scope: ['github:koh110/araya'] })
     const keyOf = (goalKeys: string[]) => {
@@ -2144,6 +2145,7 @@ test('loop store: investigate proposal も inject request になる（人間の�
       })
     }
 
+    await updateSettings(fixture.dataDir, { mode: 'dry_run', autoDispatch: false, maxInjectsPerDay: 2 })
     // dry_run では investigate でも request を作らない
     await assert.rejects(() => {
       return enqueueLoopInject(fixture.dataDir, {
@@ -2218,6 +2220,7 @@ test('loop store: inject request は mode gate・cooldown・daily limit・pendin
       })
     }
 
+    await updateSettings(fixture.dataDir, { mode: 'dry_run', autoDispatch: false, maxInjectsPerDay: 2 })
     // dry_run では request さえ作らない（mode=active のときだけ inject を考える）
     await assert.rejects(() => {
       return enqueueLoopInject(fixture.dataDir, {
@@ -4139,6 +4142,7 @@ test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
       scope: ['github:koh110/araya'],
     })
 
+    await updateSettings(fixture.dataDir, { mode: 'dry_run', autoDispatch: false, maxInjectsPerDay: 2 })
     // dry_run では request を一切作らない（patrol も mode gate を通る）
     await assert.rejects(() => {
       return enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)

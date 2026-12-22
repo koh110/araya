@@ -287,7 +287,7 @@ function dispatchNoteOf(decision: LoopDecision, settings: LoopSettings) {
     // investigate は「main 会話に read-only 調査をさせる」案件として承認できる
     return settings.autoDispatch
       ? 'mode: active + autoDispatch（investigate も次の poll でメイン会話へ inject します）'
-      : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認するとメイン会話の read-only 調査案件になります）'
+      : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認するとメイン会話で調査・必要な作業を進めます）'
   }
 
   return settings.autoDispatch
@@ -1934,7 +1934,15 @@ export function createLoop(deps: LoopTickDeps) {
         }
       }
 
-      const patrolPrompt = buildGoalPatrolPrompt({ goal: patrolGoal, request: taken })
+      const patrolPrompt = buildGoalPatrolPrompt({
+        goal: patrolGoal,
+        request: taken,
+        allowWork:
+          fresh.settings.enabled &&
+          fresh.settings.mode === 'active' &&
+          patrolGoal.status === 'active' &&
+          (patrolGoal.autoDispatch ?? fresh.settings.autoDispatch),
+      })
 
       try {
         await deps.dispatchInject({

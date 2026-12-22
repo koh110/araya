@@ -200,7 +200,15 @@ async function makeLoopRunnerFixture(
     return currentMs
   }
 
-  const settings: LoopSettings = { ...defaultState().settings, ...input.settings }
+  const settings: LoopSettings = {
+    ...defaultState().settings,
+    mode: 'dry_run',
+    autoDispatch: false,
+    maxRunsPerDay: 8,
+    maxInjectsPerDay: 2,
+    injectCooldownMinutes: 60,
+    ...input.settings,
+  }
   await writeLoopState(dataDir, {
     ...defaultState(),
     settings,
@@ -1883,7 +1891,31 @@ function pendingInjectFixture(overrides: Partial<LoopInjectRequest> = {}): LoopI
   }
 }
 
-test('loop tick: mode=active + autoDispatch は investigate 判断も inject request にする（read-only 調査案件）', async () => {
+test('loop tick: 新規既定の有効化だけで investigate を自動 dispatch する', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { ...defaultState().settings, enabled: true },
+    goals: [goalFixture()],
+    inject: async () => {},
+    decide: async () => {
+      return {
+        text: proposalDecisionText('investigate', 'open issue の原因を調べて修正する'),
+        conversationId: 7,
+      }
+    },
+  })
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    assert.equal((await fixture.readState()).injectRequests[0]?.authorizedBy, 'mode_active')
+    await fixture.loop.injectOnce()
+    const content = fixture.injectInputs[0]?.content ?? ''
+    assert.match(content, /必要な修正・検証まで進めてください/u)
+    assert.doesNotMatch(content, /read-only 調査案件/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: mode=active + autoDispatch は investigate 判断も inject request にする（調査から実行まで）', async () => {
   const auto = await makeLoopRunnerFixture({
     settings: {
       enabled: true,
@@ -1951,7 +1983,7 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
     await fs.rm(auto.root, { recursive: true, force: true })
   }
 
-  // autoDispatch=false（既定）では proposal を作るだけで request は作らない
+  // autoDispatch=false（明示設定）では proposal を作るだけで request は作らない
   const manual = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active', notifyDecisions: ['dispatch'] },
     goals: [goalFixture()],
