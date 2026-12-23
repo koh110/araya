@@ -2088,15 +2088,16 @@ export function createLoop(deps: LoopTickDeps) {
       }
     }
 
+    const isDefinedGoal = (goal: LoopGoal | undefined): goal is LoopGoal => {
+      return goal !== undefined
+    }
     const goals = taken.goalKeys
       .map((key) => {
         return fresh.goals.find((goal) => {
           return goal.key === key
         })
       })
-      .filter((goal): goal is LoopGoal => {
-        return goal !== undefined
-      })
+      .filter(isDefinedGoal)
     const { content, notice } = buildInjectPrompt({
       goals,
       proposal: verificationGate.proposal,
@@ -2923,13 +2924,14 @@ export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
     let cooldownEndMs: number | null = null
 
     if (state.settings.injectCooldownMinutes > 0) {
+      const isParsedNumber = (value: number | null): value is number => {
+        return value !== null
+      }
       const createdAts = state.injectRequests
         .map((entry) => {
           return parseIso(entry.createdAt)
         })
-        .filter((value): value is number => {
-          return value !== null
-        })
+        .filter(isParsedNumber)
 
       if (createdAts.length > 0) {
         const end = Math.max(...createdAts) + state.settings.injectCooldownMinutes * 60_000

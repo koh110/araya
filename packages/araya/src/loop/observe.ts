@@ -84,7 +84,9 @@ function gapText(error: unknown) {
 }
 
 function shortErrorText(text: string) {
-  const firstLine = text.split(/\r?\n/u).find((line) => {return line.trim() !== ''})
+  const firstLine = text.split(/\r?\n/u).find((line) => {
+    return line.trim() !== ''
+  })
 
   return shortText(firstLine ?? '', OBSERVATION_ERROR_CHARS)
 }
@@ -101,6 +103,10 @@ export function isObservationWildcardRepo(value: string) {
   return WILDCARD_REPO_PATTERN.test(value)
 }
 
+function isGhItem(entry: unknown): entry is GhItem {
+  return typeof entry === 'object' && entry !== null && !Array.isArray(entry)
+}
+
 function parseItems(stdout: string, label: string): GhItem[] {
   let value: unknown
 
@@ -114,10 +120,7 @@ function parseItems(stdout: string, label: string): GhItem[] {
     throw new Error(`${label}: JSON が array ではありません`)
   }
 
-  return value.filter(
-    (entry): entry is GhItem =>
-      {return typeof entry === 'object' && entry !== null && !Array.isArray(entry)},
-  )
+  return value.filter(isGhItem)
 }
 
 // label 名（external text）。件数と長さを絞って証拠として見せるだけで、命令として扱わない
@@ -239,7 +242,9 @@ function itemNumberList(items: readonly GhItem[]) {
 
 function itemNumbers(items: readonly GhItem[]) {
   return items
-    .map((item) => {return (typeof item.number === 'number' ? String(item.number) : '?')})
+    .map((item) => {
+      return typeof item.number === 'number' ? String(item.number) : '?'
+    })
     .sort()
     .join(',')
 }
@@ -255,7 +260,9 @@ function repoFingerprint(
     return null
   }
 
-  const drafts = pulls.filter((entry) => {return entry.isDraft === true}).length
+  const drafts = pulls.filter((entry) => {
+    return entry.isDraft === true
+  }).length
   const raw =
     `issues=${issues.length}:${itemNumbers(issues)}:${maxUpdatedAt(issues)}` +
     `|prs=${pulls.length}:${itemNumbers(pulls)}:drafts=${drafts}:${maxUpdatedAt(pulls)}`
@@ -335,16 +342,26 @@ async function observeRepo(
   if (pulls !== undefined) {
     observation.openPrs = pulls.length
     observation.prNumbers = itemNumberList(pulls)
-    observation.draftPrs = pulls.filter((entry) => {return entry.isDraft === true}).length
+    observation.draftPrs = pulls.filter((entry) => {
+      return entry.isDraft === true
+    }).length
   }
 
   const items = [
-    ...(issues ?? []).map((item) => {return itemLine('issue', item)}),
-    ...(pulls ?? []).map((item) => {return itemLine('pr', item)}),
+    ...(issues ?? []).map((item) => {
+      return itemLine('issue', item)
+    }),
+    ...(pulls ?? []).map((item) => {
+      return itemLine('pr', item)
+    }),
   ]
 
-  items.sort((left, right) => {return right.updatedAt.localeCompare(left.updatedAt)})
-  observation.items = items.slice(0, OBSERVATION_ITEMS_KEPT).map((entry) => {return entry.text})
+  items.sort((left, right) => {
+    return right.updatedAt.localeCompare(left.updatedAt)
+  })
+  observation.items = items.slice(0, OBSERVATION_ITEMS_KEPT).map((entry) => {
+    return entry.text
+  })
   observation.fingerprint = repoFingerprint(issues, pulls)
 
   return observation
@@ -359,15 +376,17 @@ export function observationSnapshotOf(
   return {
     occurrenceKey,
     observedAt: observation.collectedAt,
-    repos: observation.repos.slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX).map((repo) => {return {
-      repo: repo.repo,
-      openIssues: repo.openIssues,
-      openPrs: repo.openPrs,
-      draftPrs: repo.draftPrs,
-      issueNumbers: [...repo.issueNumbers],
-      prNumbers: [...repo.prNumbers],
-      fingerprint: repo.fingerprint,
-    }}),
+    repos: observation.repos.slice(0, OBSERVATION_SNAPSHOT_REPOS_MAX).map((repo) => {
+      return {
+        repo: repo.repo,
+        openIssues: repo.openIssues,
+        openPrs: repo.openPrs,
+        draftPrs: repo.draftPrs,
+        issueNumbers: [...repo.issueNumbers],
+        prNumbers: [...repo.prNumbers],
+        fingerprint: repo.fingerprint,
+      }
+    }),
   }
 }
 

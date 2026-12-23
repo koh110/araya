@@ -724,22 +724,21 @@ function proposalItemOf(
       return reference.verification.status === verification
     })
   })
+  const isNonNullString = (value: string | null): value is string => {
+    return value !== null
+  }
   const lastAttemptAt = references
     .map((reference) => {
       return reference.verification.lastAttemptAt
     })
-    .filter((value): value is string => {
-      return value !== null
-    })
+    .filter(isNonNullString)
     .sort()
     .at(-1)
   const lastVerifiedAt = references
     .map((reference) => {
       return reference.verification.lastVerifiedAt
     })
-    .filter((value): value is string => {
-      return value !== null
-    })
+    .filter(isNonNullString)
     .sort()
     .at(-1)
   const failureCode = references.find((reference) => {
