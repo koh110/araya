@@ -168,7 +168,7 @@ async function acquireProcessLock(
     update: PROCESS_LOCK_UPDATE_MS,
     onCompromised,
   }
-  const acquire = async (): Promise<() => Promise<void>> => {
+  async function acquire(): Promise<() => Promise<void>> {
     const release = await properLockfile.lock(canonicalDataDir, lockOptions)
     await writeProcessLockOwner(canonicalDataDir, name, currentProcessLockOwner())
 
@@ -284,7 +284,7 @@ export async function main(deps: MainDependencies): Promise<number> {
   // lock の維持が壊れた（stale を越えて mtime を更新できなかった）ときは library の既定である timer 内 throw
   // （未処理例外で process が死んで残留 lock を残すもう一つの入口）にせず、clean shutdown に入る
   const lockLost = new AbortController()
-  const onLockCompromised = (error: Error): void => {
+  function onLockCompromised(error: Error): void {
     log({
       type: `${transportName}_lock_compromised`,
       message: redactor.redact(errorMessage(error)).slice(0, 500),

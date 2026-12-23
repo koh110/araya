@@ -164,13 +164,13 @@ test('loop observe: number list は bound で打ち切り、fingerprint は titl
 })
 
 test('loop observe: item に label と PR が閉じる issue を載せ、件数・長さを絞り、fingerprint と snapshot には入れない（Issue #245）', async () => {
-  const issues = (labels: unknown) => {
+  function issues(labels: unknown) {
     return [
       { number: 7, title: '設計が要る', updatedAt: '2026-12-10T00:00:00Z', labels },
       { number: 8, title: 'label なし', updatedAt: '2026-12-09T00:00:00Z' },
     ]
   }
-  const pulls = (closing: unknown) => {
+  function pulls(closing: unknown) {
     return [
       {
         number: 9,
@@ -182,7 +182,7 @@ test('loop observe: item に label と PR が閉じる issue を載せ、件数�
       },
     ]
   }
-  const collect = (labels: unknown, closing: unknown) => {
+  function collect(labels: unknown, closing: unknown) {
     return collectGitHubObservations(
       ['koh110/araya'],
       makeDeps((args) => {

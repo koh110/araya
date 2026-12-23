@@ -53,7 +53,7 @@ test('loop agent host: loopDecide は専用 conversation で走り、main 会話
   const fixture = await makeLoopAgentFixture()
   const models = await createFauxModels(fixture)
 
-  const openHost = async () => {
+  async function openHost() {
     return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -180,7 +180,7 @@ test('loop agent host: reopen 後も loopDecide は state に覚えた conversat
   const fixture = await makeLoopAgentFixture()
   const models = await createFauxModels(fixture)
 
-  const openHost = async () => {
+  async function openHost() {
     return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,

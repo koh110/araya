@@ -43,7 +43,7 @@ async function requestBridge(socketPath: string, operation: Record<string, unkno
     const chunks: Buffer[] = [];
     let bytes = 0;
     let settled = false;
-    const fail = (message: string) => {
+    function fail(message: string) {
       if (settled) return;
       settled = true;
       socket.destroy();
@@ -141,20 +141,20 @@ function connectConversationWatch(
   let ready = false;
   let finished = false;
 
-  const finishFatal = (message: string) => {
+  function finishFatal(message: string) {
     if (finished) return;
     finished = true;
     socket.destroy();
     handlers.onFatal(message);
   };
-  const finishClosed = () => {
+  function finishClosed() {
     if (finished) return;
     finished = true;
     socket.destroy();
     handlers.onClosed();
   };
 
-  const handleFrameLine = (line: string) => {
+  function handleFrameLine(line: string) {
     if (line.trim() === "") return;
     let response: unknown;
     try {
@@ -352,11 +352,11 @@ export function registerMainConversationHandlers(
     let flushing = false;
     let flushQueued = false;
 
-    const failFlush = (error: unknown): Error => {
+    function failFlush(error: unknown): Error {
       return error instanceof Error ? error : new Error(String(error));
     };
 
-    const pushNewEntries = async (): Promise<void> => {
+    async function pushNewEntries(): Promise<void> {
       if (flushing) {
         // flush 中の changed 通知はまとまり、完了後に一度だけ再実行する
         flushQueued = true;
@@ -391,7 +391,7 @@ export function registerMainConversationHandlers(
       let delay = options.watchReconnectDelayMs ?? WATCH_RECONNECT_DELAY_MS;
       let finished = false;
 
-      const finishWatch = (error?: Error) => {
+      function finishWatch(error?: Error) {
         if (finished) return;
         finished = true;
         if (reconnectTimer !== null) clearTimeout(reconnectTimer);
@@ -402,10 +402,10 @@ export function registerMainConversationHandlers(
         if (error === undefined) resolve();
         else reject(error);
       };
-      const onAbort = () => {
+      function onAbort() {
         return finishWatch();
       };
-      const scheduleReconnect = () => {
+      function scheduleReconnect() {
         if (finished || context.signal.aborted) return;
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null;
@@ -413,7 +413,7 @@ export function registerMainConversationHandlers(
           connectWatch();
         }, delay);
       };
-      const connectWatch = () => {
+      function connectWatch() {
         if (finished || context.signal.aborted) return;
         try {
           connection = connectConversationWatch(socketPath, conversationId, {

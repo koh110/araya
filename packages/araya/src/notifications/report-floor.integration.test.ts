@@ -11,7 +11,7 @@ import { createNotificationStore } from './store.ts'
 
 const SECRET = 'rotated-secret-value'
 
-const discordEnv = (dataDir: string, extra: Record<string, string> = {}) => {return {
+function discordEnv(dataDir: string, extra: Record<string, string> = {}) {return {
   HOME: dataDir,
   ARAYA_DISCORD_BOT_TOKEN: 'synthetic-token',
   ARAYA_DISCORD_APPLICATION_ID: '12345678901234567',
@@ -118,7 +118,7 @@ test('a retry in the same process after the secret was removed does not conflict
   const discordMessages: string[] = []
   let failDiscord = true
   let now = Date.now()
-  const nowMs = () => {return now}
+  function nowMs() {return now}
 
   try {
     // run 1: 秘密設定あり。Discord 配送を失敗させて report を保持する
@@ -170,7 +170,7 @@ test('an unreadable history cannot weaken a published redaction through the fall
   const eventId = 'floor-history-unreadable'
   const reportText = `task result contains ${SECRET}`
   const discordMessages: string[] = []
-  const nowMs = () => {return Date.now()}
+  function nowMs() {return Date.now()}
 
   try {
     // run 1: 秘密設定あり。Discord 失敗で pin と redaction の下限を残す
@@ -221,7 +221,7 @@ test('an unreadable redaction floor stops report delivery instead of publishing 
   const dataDir = await tempDataDir()
   const eventId = 'floor-store-unreadable'
   const discordMessages: string[] = []
-  const nowMs = () => {return Date.now()}
+  function nowMs() {return Date.now()}
 
   try {
     await fs.mkdir(path.join(dataDir, 'notifications'), { recursive: true })
@@ -253,7 +253,7 @@ test('an unreadable redaction floor stops report delivery instead of publishing 
 test('releasing a report removes its pin and redaction floor', async () => {
   const dataDir = await tempDataDir()
   const eventId = 'floor-release'
-  const nowMs = () => {return Date.now()}
+  function nowMs() {return Date.now()}
 
   try {
     await runBot({

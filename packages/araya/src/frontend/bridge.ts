@@ -1203,11 +1203,11 @@ async function removeStaleSocket(socketPath: string) {
 
 function listen(server: Server, socketPath: string) {
   return new Promise<void>((resolve, reject) => {
-    const onListening = () => {
+    function onListening() {
       server.removeListener('error', onError)
       resolve()
     }
-    const onError = (error: Error) => {
+    function onError(error: Error) {
       server.removeListener('listening', onListening)
       reject(error)
     }
@@ -1631,7 +1631,7 @@ export function createFrontendBridge(deps: {
     let pendingChange = false
     let waitingForDrain = false
 
-    const stop = () => {
+    function stop() {
       if (closed) return
       closed = true
       try {
@@ -1642,7 +1642,7 @@ export function createFrontendBridge(deps: {
       unsubscribe = undefined
     }
 
-    const endWithError = (code: string) => {
+    function endWithError(code: string) {
       if (closed) return
       if (!socket.destroyed && !socket.writableEnded) {
         socket.end(encodeResponse(errorResponse(request.id, code)))
@@ -1650,7 +1650,7 @@ export function createFrontendBridge(deps: {
       stop()
     }
 
-    const isCurrentConversation = () => {
+    function isCurrentConversation() {
       try {
         return deps.session.describe().conversationId === conversationId
       } catch {
@@ -1658,7 +1658,7 @@ export function createFrontendBridge(deps: {
       }
     }
 
-    const flushChange = () => {
+    function flushChange() {
       if (closed || !ready || !pendingChange || waitingForDrain) return
       if (!isCurrentConversation()) {
         endWithError('conversation_identity_changed')
@@ -1676,7 +1676,7 @@ export function createFrontendBridge(deps: {
       }
     }
 
-    const onChange = () => {
+    function onChange() {
       pendingChange = true
       flushChange()
     }

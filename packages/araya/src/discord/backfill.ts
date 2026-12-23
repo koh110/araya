@@ -475,7 +475,7 @@ export async function runDiscordRestartBackfill(
     // turn を answered に記録しない（notice の送信記録に取り直し判断を依存させない）。会話を実行して
     // 失敗した旨の案内（CHAT_ERROR_REPLY）は turn が走った結果なので answered に数える
     let answerChunks = 0
-    const reply = async (content: string, liveNonce: string) => {
+    async function reply(content: string, liveNonce: string) {
       void liveNonce
       const chunkIndex = chunkIndexByMessageId.get(message.messageId) ?? 0
 

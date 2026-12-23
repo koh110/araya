@@ -129,8 +129,7 @@ test('notification dispatcher: Discord chunk retry resumes after the last durabl
   })
   const sent: string[] = []
   let failAtSecondChunk = true
-  const createDispatcher = (tracker: ReturnType<typeof createNotificationStore>) =>
-    {return createNotificationDispatcher({
+  function createDispatcher(tracker: ReturnType<typeof createNotificationStore>) {return createNotificationDispatcher({
       sinks: [
         {
           id: 'discord',

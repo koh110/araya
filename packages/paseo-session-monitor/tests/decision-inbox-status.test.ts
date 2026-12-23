@@ -175,7 +175,7 @@ describe('decision inbox status copy', () => {
 })
 
 describe('decision inbox answer unavailable guidance', () => {
-  const guidanceOf = (input: Partial<DecisionInboxSnapshot['items'][number]>) => {
+  function guidanceOf(input: Partial<DecisionInboxSnapshot['items'][number]>) {
     return decisionInboxItemAnswerUnavailableGuidance(inboxItem(input), NOW_MS)
   }
 

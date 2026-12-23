@@ -183,7 +183,7 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
       'reconnect catch-up completes the existing ACP tool call',
     )
     assert.ok(historyCursors.includes('1:0'), 'reconnect resumes from the last delivered cursor')
-    const recoveredEntryUpdates = () => {
+    function recoveredEntryUpdates() {
       return updates.filter((event) => {
         return matchesUpdate(event, { sessionUpdate: 'agent_message_chunk', messageId: '2:0' })
       })

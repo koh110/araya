@@ -1219,7 +1219,7 @@ test('decision inbox: 集約した確認をアーカイブしても古い提案�
   try {
     const key = proposalKeyOf({ goalKeys: ['review-me'], decision: 'investigate' })
     const legacyPaseoHome = path.join(f.root, 'no-legacy-paseo')
-    const stale = (createdAt: string) => {
+    function stale(createdAt: string) {
       return proposal({
         key,
         decision: 'investigate',
@@ -1271,10 +1271,10 @@ test('decision inbox: アーカイブ済みの提案は集約の件数に数え�
   const f = await fixture()
   try {
     const key = proposalKeyOf({ goalKeys: ['review-me'], decision: 'investigate' })
-    const idOf = (createdAt: string) => {
+    function idOf(createdAt: string) {
       return `loop-proposal:${key}:${createdAt}`
     }
-    const stale = (createdAt: string) => {
+    function stale(createdAt: string) {
       return proposal({
         key,
         decision: 'investigate',
@@ -1291,7 +1291,7 @@ test('decision inbox: アーカイブ済みの提案は集約の件数に数え�
         stale('2026-12-12T00:00:00.000Z'),
       ],
     })
-    const list = (archivedCreatedAts: string[]) => {
+    function list(archivedCreatedAts: string[]) {
       return listDecisionInbox(f.dataDir, {
         nowMs: NOW_MS,
         legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
@@ -1358,7 +1358,7 @@ test('decision inbox: アーカイブ済みの stale 提案は再利用せず、
     assert.ok(archivedProposal)
 
     // 実際の producer（upsertProposal）で再提案する。同じ時刻を評価時刻にして一覧を読む
-    const repropose = (context: LoopProposalContext, nowMs: number) => {
+    function repropose(context: LoopProposalContext, nowMs: number) {
       return upsertProposal(f.dataDir, {
         key,
         decision: 'investigate',
@@ -1369,7 +1369,7 @@ test('decision inbox: アーカイブ済みの stale 提案は再利用せず、
         context,
       })
     }
-    const list = (nowMs: number) => {
+    function list(nowMs: number) {
       return listPaseoDecisionInbox(f.dataDir, { nowMs, legacyPaseoHome })
     }
 
@@ -1658,7 +1658,7 @@ test('decision inbox: investigate / dispatch の提案も有効な質問を回�
     })
 
     const result = await listInbox(f)
-    const questionsOf = (title: string) => {
+    function questionsOf(title: string) {
       return result.items
         .find((item) => {
           return item.title === title

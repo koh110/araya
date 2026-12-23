@@ -69,10 +69,10 @@ async function openChordStore(dir: string, file: string) {
 
 test('MissionRuntime + PiDurableRuntime 統合: dispatch → reconcile で completed になり、再起動後も同じ session で照合できる', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'araya-mission-integration-'))
-  const openMissionStore = async () => {
+  async function openMissionStore() {
     return createChordMissionStore(await openChordStore(dir, 'missions.sqlite'))
   }
-  const openRuntime = async () => {
+  async function openRuntime() {
     const { models, provider } = makeModels()
     return openPiDurableRuntime({
       storage: await openNodeSqliteStorage(join(dir, 'runtime.sqlite')),

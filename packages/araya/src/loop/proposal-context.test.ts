@@ -12,7 +12,7 @@ import {
 
 const observedAt = '2026-12-15T09:00:00.000Z'
 const updatedAt = '2026-12-14T10:30:00.000Z'
-const identityRedact = (text: string) => {
+function identityRedact(text: string) {
   return text
 }
 const contextInput: LoopProposalContextInput = {
@@ -38,11 +38,11 @@ const contextInput: LoopProposalContextInput = {
 
 test('captureProposalContext: PR の状態を GitHub から読み直し、初期状態として保存する', async () => {
   const commands: string[][] = []
-  const runCommand = async (
+  async function runCommand(
     command: string,
     args: readonly string[],
     _options: BoundedCommandOptions,
-  ): Promise<BoundedProcessResult> => {
+  ): Promise<BoundedProcessResult> {
     assert.equal(command, 'gh')
     commands.push([...args])
     return {
@@ -86,7 +86,7 @@ test('captureProposalContext: PR の状態を GitHub から読み直し、初期
 })
 
 test('captureProposalContext: gh の秒精度の時刻でも active として扱いミリ秒へ正規化する', async () => {
-  const runCommand = async (): Promise<BoundedProcessResult> => {
+  async function runCommand(): Promise<BoundedProcessResult> {
     return {
       exitCode: 0,
       signal: null,
@@ -191,11 +191,11 @@ test('refreshProposalContext: close 済み PR の質問を resolved にする', 
       url: 'https://github.com/koh110/araya/pull/187',
     },
   ]
-  const runCommand = async (
+  async function runCommand(
     _command: string,
     _args: readonly string[],
     _options: BoundedCommandOptions,
-  ): Promise<BoundedProcessResult> => {
+  ): Promise<BoundedProcessResult> {
     const data = results.shift()
     assert.ok(data)
     const stdout = JSON.stringify(data)
@@ -226,7 +226,7 @@ test('refreshProposalContext: close 済み PR の質問を resolved にする', 
 
 test('refreshProposalContext: 参照先を読めないときは有効性と最後に確認した状態を保持する', async () => {
   let attempt = 0
-  const runCommand = async (): Promise<BoundedProcessResult> => {
+  async function runCommand(): Promise<BoundedProcessResult> {
     attempt += 1
     if (attempt > 1) {
       return {
@@ -397,10 +397,10 @@ const openPr = JSON.stringify({
 });
 
 test("gh の取得失敗は stale ではなく未検証として扱い、質問を無効にしない", async () => {
-  const failing = async () => {
+  async function failing() {
     return ghResult("", 1);
   };
-  const working = async () => {
+  async function working() {
     return ghResult(openPr);
   };
   const initial = await captureProposalContext(

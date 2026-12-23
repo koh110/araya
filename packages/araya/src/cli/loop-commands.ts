@@ -739,7 +739,7 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
   }
 
   const lines: string[] = []
-  const show = (values: readonly string[]) => {return values.length === 0 ? '（なし）' : values.join(' / ')}
+  function show(values: readonly string[]) {return values.length === 0 ? '（なし）' : values.join(' / ')}
 
   if (before.objective !== after.objective) {
     lines.push(`  objective: ${before.objective} → ${after.objective}`)
@@ -759,7 +759,7 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
   }
 
   if (before.autoDispatch !== after.autoDispatch) {
-    const show = (value: boolean | undefined) => {
+    function show(value: boolean | undefined) {
       return value === undefined ? 'inherit' : String(value)
     }
     lines.push(`  autoDispatch: ${show(before.autoDispatch)} → ${show(after.autoDispatch)}`)

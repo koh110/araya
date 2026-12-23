@@ -373,7 +373,7 @@ test('notification ID conflicts do not bypass persistence through the fallback p
 })
 
 test('notification dispatcher bounds tracker waits before dispatch and during shutdown-related state updates', async () => {
-  const pendingForever = () => {return new Promise<never>(() => {})}
+  function pendingForever() {return new Promise<never>(() => {})}
   const tracker = {
     deliveryState: async () => {return {
       status: 'pending' as const,

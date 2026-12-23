@@ -347,11 +347,11 @@ function buildReminderNotices(
   const response = `応答: /loop proposal resolve key:${proposal.key}（Discord） | araya loop proposal resolve --key ${proposal.key}（CLI）`
   const sections = proposalContextSections(context)
   const notices: string[] = []
-  const paginatedNotices = (
+  function paginatedNotices(
     title: string,
     lines: readonly string[],
     footerLines: readonly string[],
-  ) => {
+  ) {
     const titleTemplate = `${title} · page 999/999`
     const footer = footerLines.join('\n')
     const bodyBudget = LOOP_NOTICE_MAX_CHARS - titleTemplate.length - footer.length - 2
@@ -560,7 +560,7 @@ export function createLoop(deps: LoopTickDeps) {
       let settled = false
       let timer: NodeJS.Timeout | undefined
 
-      const finish = () => {
+      function finish() {
         if (settled) {
           return
         }
@@ -578,10 +578,10 @@ export function createLoop(deps: LoopTickDeps) {
         resolve()
       }
 
-      const onWake = () => {
+      function onWake() {
         finish()
       }
-      const onAbort = () => {
+      function onAbort() {
         finish()
       }
 
@@ -841,7 +841,7 @@ export function createLoop(deps: LoopTickDeps) {
     maxGapChars?: number,
   ) {
     const redact = pluginTextRedactor(secretValues)
-    const redactGap = (gap: string) => {
+    function redactGap(gap: string) {
       const normalized = redact(gap).replace(/\s+/gu, ' ').trim()
       const redacted = redact(normalized)
 
@@ -947,7 +947,7 @@ export function createLoop(deps: LoopTickDeps) {
       throw new Error('invalid plugin observation view')
     }
 
-    const copyObservationRepo = (repo: LoopObservation['repos'][number]) => {
+    function copyObservationRepo(repo: LoopObservation['repos'][number]) {
       if (repo === null || typeof repo !== 'object') {
         throw new Error('invalid plugin observation repo')
       }
@@ -1331,11 +1331,11 @@ export function createLoop(deps: LoopTickDeps) {
       }),
     )
     const assembleRedactionSecrets = [...occurrenceSecrets]
-    const failedAssemblyRun = (
+    function failedAssemblyRun(
       run: PluginRun,
       redactionSecrets: readonly string[],
       runIndex: number,
-    ) => {
+    ) {
       const message = safePluginFailure('assemble')
       queuePluginFailureLog(failureLogs, run.pluginId, message)
       assemblyFailureGaps.set(runIndex, message)

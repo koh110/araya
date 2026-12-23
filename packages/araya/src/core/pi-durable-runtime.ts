@@ -50,7 +50,7 @@ export async function openPiDurableRuntime(
   const conversations = new Map<RuntimeRef, Conversation>()
   const submissions = new Map<string, Submission>()
 
-  const conversationOf = async (runtimeRef: RuntimeRef): Promise<Conversation> => {
+  async function conversationOf(runtimeRef: RuntimeRef): Promise<Conversation> {
     const cached = conversations.get(runtimeRef)
     if (cached !== undefined) {
       return cached

@@ -315,6 +315,7 @@ export async function runCli(
       nowMs: () => {
         return Date.now()
       },
+      // oxlint-disable-next-line node/no-process-env -- CLI エントリポイントで明示 env が無い場合の最終フォールバック
       env: env ?? process.env,
     })
 

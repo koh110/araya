@@ -276,13 +276,13 @@ export function withAgentModelFallbacks(
   )
   const originalStream = models.stream.bind(models)
   const originalStreamSimple = models.streamSimple.bind(models)
-  const streamWith = (
+  function streamWith(
     model: Parameters<ModelRuntime['stream']>[0],
     context: Parameters<ModelRuntime['stream']>[1],
     options: Parameters<ModelRuntime['stream']>[2],
     startStream: ModelRuntime['stream'] = originalStream,
     applyFallbackReasoning = false,
-  ) => {
+  ) {
     const firstIndex = chain.findIndex(
       (candidate) => {return candidate.provider === model.provider && candidate.id === model.id},
     )
