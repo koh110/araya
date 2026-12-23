@@ -1,31 +1,31 @@
-import assert from 'node:assert/strict'
+import { assertTruthy } from './assert-truthy.ts'
 import { readFileSync } from 'node:fs'
-import { test } from 'vite-plus/test'
+import { expect, test } from 'vite-plus/test'
 
 const source = readFileSync(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
 
 test('Araya の既存判断待ち画面で作業グループを一覧・回答できる', () => {
   const cardStart = source.indexOf('function WorkGroupDecisionCard({')
   const viewStart = source.indexOf('function DecisionInboxView({')
-  assert.ok(cardStart >= 0 && viewStart > cardStart, 'work-group card source is available')
+  assertTruthy(cardStart >= 0 && viewStart > cardStart)
   const card = source.slice(cardStart, viewStart)
-  assert.match(card, /useForm/u)
-  assert.match(card, /item\.questions\.map/u)
-  assert.match(card, /expectedRevision: item\.revision/u)
-  assert.match(card, /answerRequestId/u)
+  expect(card).toMatch(/useForm/u)
+  expect(card).toMatch(/item\.questions\.map/u)
+  expect(card).toMatch(/expectedRevision: item\.revision/u)
+  expect(card).toMatch(/answerRequestId/u)
 
   const viewEnd = source.indexOf('export function ArayaHomeScreen', viewStart)
-  assert.ok(viewStart >= 0 && viewEnd > viewStart, 'decision inbox view source is available')
+  assertTruthy(viewStart >= 0 && viewEnd > viewStart)
   const view = source.slice(viewStart, viewEnd)
 
-  assert.match(view, /workGroupSnapshot/u)
-  assert.match(view, /workGroupWarnings/u)
-  assert.match(view, /workGroupItems\.map\(\(item\) =>/u)
-  assert.match(view, /<WorkGroupDecisionCard/u)
-  assert.match(view, /decisionWorkGroupAnswerRpc/u)
-  assert.match(view, /workGroupAnswerMutation/u)
+  expect(view).toMatch(/workGroupSnapshot/u)
+  expect(view).toMatch(/workGroupWarnings/u)
+  expect(view).toMatch(/workGroupItems\.map\(\(item\) =>/u)
+  expect(view).toMatch(/<WorkGroupDecisionCard/u)
+  expect(view).toMatch(/decisionWorkGroupAnswerRpc/u)
+  expect(view).toMatch(/workGroupAnswerMutation/u)
 
-  assert.match(source, /decisionWorkGroupListRpc/u)
-  assert.match(source, /workGroupDecisionQuery/u)
-  assert.match(source, /decision-work-groups/u)
+  expect(source).toMatch(/decisionWorkGroupListRpc/u)
+  expect(source).toMatch(/workGroupDecisionQuery/u)
+  expect(source).toMatch(/decision-work-groups/u)
 })
