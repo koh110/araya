@@ -1,0 +1,124 @@
+// Mission Runtime: Chord の共有 Mission 状態と RuntimePort の native session を結ぶ
+// Main 非依存の dispatch orchestration。intent を受理し、対象 claim を atomic に取得してから
+// 独立 session へ直接 submit し、receipt を永続化する。受付後 crash・再起動は reconcile で照合し、
+// unknown のままの Mission へは盲目的に再送しない。
+import { acceptIntent, applyReconcile, cancelMission, type ClaimResult, type Intent, type Mission, type Receipt } from './mission.ts'
+import type { RuntimePort } from './runtime-port.ts'
+
+// ChordMissionStore が満たす最小の永続化境界。Core は Chord の具体型に依存しない
+export type MissionStore = {
+  get(id: string): Promise<Mission | undefined>
+  claim(
+    id: string,
+    input: { now: string; leaseExpiresAt: string; expectedRevision: number },
+  ): Promise<ClaimResult>
+  transition(mission: Mission, expectedRevision: number): Promise<boolean>
+}
+
+export type DispatchResult =
+  | { ok: true; mission: Mission; receipt: Receipt }
+  | { ok: false; reason: 'not_found' | 'stale_revision' | 'unknown_receipt' | 'terminal' | 'already_claimed' | 'rejected' | 'unknown' | 'conflict' }
+
+export type ReconcileResult =
+  | { ok: true; mission: Mission }
+  | { ok: false; reason: 'not_found' | 'no_receipt' | 'conflict' }
+
+export class MissionRuntime {
+  private readonly store: MissionStore
+  private readonly runtime: RuntimePort
+
+  constructor(store: MissionStore, runtime: RuntimePort) {
+    this.store = store
+    this.runtime = runtime
+  }
+
+  async dispatch(
+    intent: Intent,
+    input: { now: string; leaseExpiresAt: string },
+  ): Promise<DispatchResult> {
+    const mission = await this.store.get(intent.missionId)
+    if (mission === undefined) {
+      return { ok: false, reason: 'not_found' }
+    }
+    // 同一 request ID の再送は既存 receipt を指し、新しい実行を作らない
+    if (mission.receipt !== null && mission.receipt.requestId === intent.requestId) {
+      return { ok: true, mission, receipt: mission.receipt }
+    }
+    const accepted = acceptIntent(mission, intent, input.now)
+    if (!accepted.ok) {
+      return { ok: false, reason: accepted.reason }
+    }
+    const claimed = await this.store.claim(intent.missionId, {
+      now: input.now,
+      leaseExpiresAt: input.leaseExpiresAt,
+      expectedRevision: mission.revision,
+    })
+    if (!claimed.ok) {
+      return { ok: false, reason: claimed.reason }
+    }
+    const runtimeRef = (await this.runtime.resolveSession(intent.missionId)) ?? (await this.runtime.createSession(intent.missionId))
+    const outcome = await this.runtime.submit({ runtimeRef, requestId: intent.requestId, content: intent.content })
+    if (outcome.kind === 'accepted') {
+      const receipt: Receipt = { requestId: intent.requestId, runtimeRef, acceptedAt: input.now }
+      const updated: Mission = {
+        ...claimed.mission,
+        receipt,
+        revision: claimed.mission.revision + 1,
+        updatedAt: input.now,
+      }
+      const written = await this.store.transition(updated, claimed.mission.revision)
+      if (!written) {
+        return { ok: false, reason: 'conflict' }
+      }
+      return { ok: true, mission: updated, receipt }
+    }
+    // rejected / unknown は reconcile の意味論で反映し、unknown は再送を止める
+    const reconciled = applyReconcile(
+      claimed.mission,
+      outcome.kind === 'rejected' ? { kind: 'rejected', reason: outcome.reason } : { kind: 'unknown' },
+      input.now,
+    )
+    const written = await this.store.transition(reconciled, claimed.mission.revision)
+    if (!written) {
+      return { ok: false, reason: 'conflict' }
+    }
+    return { ok: false, reason: outcome.kind === 'rejected' ? 'rejected' : 'unknown' }
+  }
+
+  async reconcileMission(missionId: string, requestId: string, now: string): Promise<ReconcileResult> {
+    const mission = await this.store.get(missionId)
+    if (mission === undefined) {
+      return { ok: false, reason: 'not_found' }
+    }
+    if (mission.receipt === null || mission.receipt.requestId !== requestId) {
+      return { ok: false, reason: 'no_receipt' }
+    }
+    const runtimeRef = await this.runtime.resolveSession(missionId)
+    if (runtimeRef === undefined) {
+      return { ok: false, reason: 'no_receipt' }
+    }
+    const outcome = await this.runtime.reconcile({ runtimeRef, requestId })
+    const updated = applyReconcile(mission, outcome, now)
+    const written = await this.store.transition(updated, mission.revision)
+    if (!written) {
+      return { ok: false, reason: 'conflict' }
+    }
+    return { ok: true, mission: updated }
+  }
+
+  async cancel(missionId: string, now: string): Promise<ReconcileResult> {
+    const mission = await this.store.get(missionId)
+    if (mission === undefined) {
+      return { ok: false, reason: 'not_found' }
+    }
+    const updated = cancelMission(mission, now)
+    if (updated === mission) {
+      return { ok: true, mission }
+    }
+    const written = await this.store.transition(updated, mission.revision)
+    if (!written) {
+      return { ok: false, reason: 'conflict' }
+    }
+    return { ok: true, mission: updated }
+  }
+}
