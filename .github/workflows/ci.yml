@@ -24,7 +24,9 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Lint
-        run: npm run lint -- --deny-warnings
+        # skill ルールの一部は段階導入（warn）のため --deny-warnings は付けない。
+        # error レベルのルール（no-class 等）でゲートする。
+        run: npm run lint
       - name: Static analysis (Knip)
         run: npm run static-analysis:knip
       - name: Static analysis (suppression audit)
