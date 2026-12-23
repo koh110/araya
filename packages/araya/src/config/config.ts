@@ -77,3 +77,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     },
   }
 }
+
+export function paseoHomeFromEnvironment(env: NodeJS.ProcessEnv = process.env) {
+  return env.PASEO_HOME || path.join(os.homedir(), '.paseo')
+}

@@ -41,14 +41,19 @@ function isStringOrNull(value: unknown): value is string | null {
   return value === null || typeof value === 'string'
 }
 
-// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
-class AcpBridgeError extends Error {
-  readonly code: string
+type AcpBridgeError = Error & { code: string; kind: 'AcpBridgeError' }
 
-  constructor(code: string) {
-    super(code)
-    this.code = code
-  }
+function createAcpBridgeError(code: string): AcpBridgeError {
+  const error: AcpBridgeError = Object.assign(new Error(code), {
+    code,
+    kind: 'AcpBridgeError' as const,
+  })
+  error.name = 'AcpBridgeError'
+  return error
+}
+
+function isAcpBridgeError(error: unknown): error is AcpBridgeError {
+  return error instanceof Error && 'kind' in error && error.kind === 'AcpBridgeError'
 }
 
 async function requestBridge(
@@ -62,17 +67,17 @@ async function requestBridge(
     `${JSON.stringify({ version: BRIDGE_PROTOCOL_VERSION, id, ...body })}\n`,
   )
   if (frame.byteLength > MAX_REQUEST_FRAME_BYTES)
-    throw new AcpBridgeError('bridge_request_too_large')
+    throw createAcpBridgeError('bridge_request_too_large')
 
   return await new Promise<BridgeResponse>((resolve, reject) => {
     const socket = createConnection(socketPath)
     let response = Buffer.alloc(0)
     let settled = false
     const timer = setTimeout(() => {
-      return fail(new AcpBridgeError('bridge_timeout'))
+      return fail(createAcpBridgeError('bridge_timeout'))
     }, timeoutMs)
     function onAbort() {
-      return fail(new AcpBridgeError('bridge_request_cancelled'))
+      return fail(createAcpBridgeError('bridge_request_cancelled'))
     }
 
     function cleanup() {
@@ -99,7 +104,7 @@ async function requestBridge(
     socket.on('data', (chunk: Buffer) => {
       response = Buffer.concat([response, chunk])
       if (response.byteLength > MAX_RESPONSE_FRAME_BYTES) {
-        fail(new AcpBridgeError('bridge_response_too_large'))
+        fail(createAcpBridgeError('bridge_response_too_large'))
         return
       }
       const newline = response.indexOf(0x0a)
@@ -108,18 +113,18 @@ async function requestBridge(
       try {
         parsed = JSON.parse(response.subarray(0, newline).toString('utf8'))
       } catch {
-        fail(new AcpBridgeError('bridge_response_invalid'))
+        fail(createAcpBridgeError('bridge_response_invalid'))
         return
       }
       if (!isBridgeResponse(parsed) || parsed.id !== id) {
-        fail(new AcpBridgeError('bridge_response_invalid'))
+        fail(createAcpBridgeError('bridge_response_invalid'))
         return
       }
       const result = parsed
       if (!result.ok) {
         const code =
           typeof result.error?.code === 'string' ? result.error.code : 'bridge_request_failed'
-        fail(new AcpBridgeError(code))
+        fail(createAcpBridgeError(code))
         return
       }
       settled = true
@@ -127,10 +132,10 @@ async function requestBridge(
       resolve(result)
     })
     socket.once('end', () => {
-      return fail(new AcpBridgeError('bridge_connection_closed'))
+      return fail(createAcpBridgeError('bridge_connection_closed'))
     })
     socket.once('error', () => {
-      return fail(new AcpBridgeError('bridge_unavailable'))
+      return fail(createAcpBridgeError('bridge_unavailable'))
     })
   })
 }
@@ -150,7 +155,7 @@ function openHistoryWatch(
     `${JSON.stringify({ version: BRIDGE_PROTOCOL_VERSION, id, op: 'conversation.watch', conversationId })}\n`,
   )
   if (frame.byteLength > MAX_REQUEST_FRAME_BYTES) {
-    return Promise.reject(new AcpBridgeError('bridge_request_too_large'))
+    return Promise.reject(createAcpBridgeError('bridge_request_too_large'))
   }
 
   return new Promise((resolve, reject) => {
@@ -167,7 +172,7 @@ function openHistoryWatch(
       return signal?.removeEventListener('abort', onAbort)
     }
     function onAbort() {
-      return finish(new AcpBridgeError('bridge_request_cancelled'))
+      return finish(createAcpBridgeError('bridge_request_cancelled'))
     }
 
     function finish(error: Error) {
@@ -213,7 +218,7 @@ function openHistoryWatch(
       try {
         parsed = JSON.parse(line.toString('utf8'))
       } catch {
-        finish(new AcpBridgeError('bridge_response_invalid'))
+        finish(createAcpBridgeError('bridge_response_invalid'))
         return
       }
       const responseRecord = asRecord(parsed)
@@ -223,13 +228,13 @@ function openHistoryWatch(
         responseRecord.version !== BRIDGE_PROTOCOL_VERSION ||
         typeof responseRecord.ok !== 'boolean'
       ) {
-        finish(new AcpBridgeError('bridge_response_invalid'))
+        finish(createAcpBridgeError('bridge_response_invalid'))
         return
       }
       if (responseRecord.ok === false) {
         const error = asRecord(responseRecord.error)
         finish(
-          new AcpBridgeError(
+          createAcpBridgeError(
             typeof error?.code === 'string' ? error.code : 'bridge_request_failed',
           ),
         )
@@ -237,16 +242,16 @@ function openHistoryWatch(
       }
       const result = asRecord(responseRecord.result)
       if (result === undefined || result.conversationId !== conversationId) {
-        finish(new AcpBridgeError('conversation_identity_changed'))
+        finish(createAcpBridgeError('conversation_identity_changed'))
         return
       }
       if (!ready) {
         if (result.ready !== true) {
-          finish(new AcpBridgeError('bridge_response_invalid'))
+          finish(createAcpBridgeError('bridge_response_invalid'))
           return
         }
         if (signal?.aborted) {
-          finish(new AcpBridgeError('bridge_request_cancelled'))
+          finish(createAcpBridgeError('bridge_request_cancelled'))
           return
         }
         ready = true
@@ -256,20 +261,20 @@ function openHistoryWatch(
         resolve({
           nextChange,
           close: () => {
-            return finish(new AcpBridgeError('bridge_request_cancelled'))
+            return finish(createAcpBridgeError('bridge_request_cancelled'))
           },
         })
         return
       }
       if (result.changed !== true) {
-        finish(new AcpBridgeError('bridge_response_invalid'))
+        finish(createAcpBridgeError('bridge_response_invalid'))
         return
       }
       wake()
     }
 
     handshakeTimer = setTimeout(() => {
-      return finish(new AcpBridgeError('bridge_timeout'))
+      return finish(createAcpBridgeError('bridge_timeout'))
     }, 15_000)
     handshakeTimer.unref?.()
     socket.once('connect', () => {
@@ -281,7 +286,7 @@ function openHistoryWatch(
         const newline = response.indexOf(0x0a)
         if (newline < 0) break
         if (newline > MAX_RESPONSE_FRAME_BYTES) {
-          finish(new AcpBridgeError('bridge_response_too_large'))
+          finish(createAcpBridgeError('bridge_response_too_large'))
           return
         }
         const line = response.subarray(0, newline)
@@ -290,17 +295,17 @@ function openHistoryWatch(
         if (closed) return
       }
       if (response.byteLength > MAX_RESPONSE_FRAME_BYTES) {
-        finish(new AcpBridgeError('bridge_response_too_large'))
+        finish(createAcpBridgeError('bridge_response_too_large'))
       }
     })
     socket.once('end', () => {
-      return finish(new AcpBridgeError('bridge_connection_closed'))
+      return finish(createAcpBridgeError('bridge_connection_closed'))
     })
     socket.once('close', () => {
-      return finish(new AcpBridgeError('bridge_connection_closed'))
+      return finish(createAcpBridgeError('bridge_connection_closed'))
     })
     socket.once('error', () => {
-      return finish(new AcpBridgeError('bridge_unavailable'))
+      return finish(createAcpBridgeError('bridge_unavailable'))
     })
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort, { once: true })
@@ -321,17 +326,17 @@ function waitForRetry(delayMs: number, signal: AbortSignal) {
 }
 
 function resultOf(response: BridgeResponse) {
-  if (response.result === undefined) throw new AcpBridgeError('bridge_response_invalid')
+  if (response.result === undefined) throw createAcpBridgeError('bridge_response_invalid')
   return response.result
 }
 
 function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new AcpBridgeError('bridge_request_cancelled'))
+  if (signal.aborted) return Promise.reject(createAcpBridgeError('bridge_request_cancelled'))
 
   return new Promise<T>((resolve, reject) => {
     function onAbort() {
       cleanup()
-      reject(new AcpBridgeError('bridge_request_cancelled'))
+      reject(createAcpBridgeError('bridge_request_cancelled'))
     }
     function cleanup() {
       return signal.removeEventListener('abort', onAbort)
@@ -351,23 +356,23 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
 }
 
 function textPrompt(blocks: unknown) {
-  if (!Array.isArray(blocks) || blocks.length === 0) throw new AcpBridgeError('prompt_empty')
+  if (!Array.isArray(blocks) || blocks.length === 0) throw createAcpBridgeError('prompt_empty')
   const texts: string[] = []
   for (const block of blocks) {
     const content = asRecord(block)
     if (content === undefined) {
-      throw new AcpBridgeError('prompt_content_unsupported')
+      throw createAcpBridgeError('prompt_content_unsupported')
     }
     if (content.type === 'text') {
-      if (typeof content.text !== 'string') throw new AcpBridgeError('prompt_content_invalid')
+      if (typeof content.text !== 'string') throw createAcpBridgeError('prompt_content_invalid')
       texts.push(content.text)
       continue
     }
     if (content.type !== 'resource_link') {
-      throw new AcpBridgeError('prompt_content_unsupported')
+      throw createAcpBridgeError('prompt_content_unsupported')
     }
     if (typeof content.uri !== 'string' || typeof content.name !== 'string') {
-      throw new AcpBridgeError('prompt_content_invalid')
+      throw createAcpBridgeError('prompt_content_invalid')
     }
     const details = [
       '[ACP resource link]',
@@ -382,13 +387,13 @@ function textPrompt(blocks: unknown) {
   }
   const content = texts.join('\n')
   if (Buffer.byteLength(content, 'utf8') > MAX_PROMPT_BYTES)
-    throw new AcpBridgeError('prompt_too_large')
+    throw createAcpBridgeError('prompt_too_large')
   return content
 }
 
 function tokenizeControlArguments(value: string) {
   if (Buffer.byteLength(value, 'utf8') > MAX_CONTROL_ARGUMENT_BYTES)
-    throw new AcpBridgeError('control_arguments_invalid')
+    throw createAcpBridgeError('control_arguments_invalid')
   const tokens: string[] = []
   let token = ''
   let quote: '"' | "'" | null = null
@@ -397,7 +402,7 @@ function tokenizeControlArguments(value: string) {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0
     if (codePoint < 0x20 || codePoint === 0x7f)
-      throw new AcpBridgeError('control_arguments_invalid')
+      throw createAcpBridgeError('control_arguments_invalid')
     if (escaped) {
       token += character
       escaped = false
@@ -423,7 +428,7 @@ function tokenizeControlArguments(value: string) {
       started = true
     }
   }
-  if (escaped || quote !== null) throw new AcpBridgeError('control_arguments_invalid')
+  if (escaped || quote !== null) throw createAcpBridgeError('control_arguments_invalid')
   if (started) tokens.push(token)
   if (
     tokens.length > 64 ||
@@ -431,7 +436,7 @@ function tokenizeControlArguments(value: string) {
       return Buffer.byteLength(part, 'utf8') > 1_000
     })
   ) {
-    throw new AcpBridgeError('control_arguments_invalid')
+    throw createAcpBridgeError('control_arguments_invalid')
   }
   return tokens
 }
@@ -447,10 +452,10 @@ function parseControlOptions(tokens: string[]) {
       value === undefined ||
       value.startsWith('--')
     ) {
-      throw new AcpBridgeError('control_arguments_invalid')
+      throw createAcpBridgeError('control_arguments_invalid')
     }
     const key = name.slice(2)
-    if (Object.hasOwn(options, key)) throw new AcpBridgeError('control_arguments_invalid')
+    if (Object.hasOwn(options, key)) throw createAcpBridgeError('control_arguments_invalid')
     options[key] = value
   }
   return options
@@ -464,12 +469,12 @@ function parseControlCommand(content: string, requestId: string, conversationId:
   const first = tokens.shift()?.toLowerCase()
   if (commandName === 'araya') {
     if (first === undefined || !['status', 'stop', 'reset', 'model', 'help'].includes(first)) {
-      throw new AcpBridgeError('control_command_invalid')
+      throw createAcpBridgeError('control_command_invalid')
     }
     // model だけ --model / --thinking の option を受ける（loop と同じ --key value 規約）。
     // 他の subcommand は引数を従来どおり拒否する
     if (first !== 'model' && tokens.length > 0) {
-      throw new AcpBridgeError('control_command_invalid')
+      throw createAcpBridgeError('control_command_invalid')
     }
     return {
       op: 'control.execute',
@@ -481,10 +486,10 @@ function parseControlCommand(content: string, requestId: string, conversationId:
       options: first === 'model' ? parseControlOptions(tokens) : {},
     }
   }
-  if (first === undefined) throw new AcpBridgeError('control_command_invalid')
+  if (first === undefined) throw createAcpBridgeError('control_command_invalid')
   const group = ['inject', 'goal', 'settings', 'proposal'].includes(first) ? first : null
   const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
-  if (subcommand === undefined) throw new AcpBridgeError('control_command_invalid')
+  if (subcommand === undefined) throw createAcpBridgeError('control_command_invalid')
   const options = parseControlOptions(tokens)
   return {
     op: 'control.execute',
@@ -605,10 +610,10 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
   async function attach() {
     const result = resultOf(await requestBridge(socketPath, { op: 'conversation.attach' }))
     if (result.sessionId !== sessionId || typeof result.conversationId !== 'number') {
-      throw new AcpBridgeError('session_identity_mismatch')
+      throw createAcpBridgeError('session_identity_mismatch')
     }
     if (attachedConversationId !== undefined && result.conversationId !== attachedConversationId) {
-      throw new AcpBridgeError('conversation_identity_changed')
+      throw createAcpBridgeError('conversation_identity_changed')
     }
     attachedConversationId = result.conversationId
     return result
@@ -636,12 +641,12 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
           typeof history.conversationId !== 'number' ||
           history.conversationId !== attachedConversationId
         ) {
-          throw new AcpBridgeError('conversation_identity_changed')
+          throw createAcpBridgeError('conversation_identity_changed')
         }
         return history
       } catch (error) {
         if (
-          !(error instanceof AcpBridgeError) ||
+          !(isAcpBridgeError(error)) ||
           error.code !== 'bridge_response_too_large' ||
           limit === 1
         ) {
@@ -654,7 +659,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
 
   function cursorBeforeTranscriptItem(itemId: string) {
     const match = /^(\d+):(\d+)$/u.exec(itemId)
-    if (match === null) throw new AcpBridgeError('history_cursor_invalid')
+    if (match === null) throw createAcpBridgeError('history_cursor_invalid')
     return `${match[1]}:${Number(match[2]) - 1}`
   }
 
@@ -766,7 +771,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
         }
         const nextCursor = typeof history.cursor === 'string' ? history.cursor : null
         if (history.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
-          throw new AcpBridgeError('history_cursor_invalid')
+          throw createAcpBridgeError('history_cursor_invalid')
         }
         seenCursors.add(nextCursor)
         cursor = nextCursor
@@ -795,7 +800,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
         break
       }
       if (history.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
-        throw new AcpBridgeError('history_cursor_invalid')
+        throw createAcpBridgeError('history_cursor_invalid')
       }
       seenCursors.add(nextCursor)
       transcriptCursor = nextCursor
@@ -858,7 +863,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
           }
         } catch (error) {
           if (signal.aborted) return
-          if (error instanceof AcpBridgeError && error.code === 'conversation_identity_changed') {
+          if (isAcpBridgeError(error) && error.code === 'conversation_identity_changed') {
             return
           }
         } finally {
@@ -901,7 +906,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
       if (history.hasMore === false) break
       const nextCursor = typeof history.cursor === 'string' ? history.cursor : null
       if (history.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
-        throw new AcpBridgeError('history_cursor_invalid')
+        throw createAcpBridgeError('history_cursor_invalid')
       }
       seenCursors.add(nextCursor)
       cursor = nextCursor
@@ -979,7 +984,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
       return { sessionId }
     })
     .onRequest('session/load', async ({ params, client }) => {
-      if (params.sessionId !== sessionId) throw new AcpBridgeError('session_not_found')
+      if (params.sessionId !== sessionId) throw createAcpBridgeError('session_not_found')
       await pauseHistoryWatching()
       const pendingReplay = initialReplay
       if (pendingReplay !== undefined) await pendingReplay.catch(() => {})
@@ -988,7 +993,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
       if (initialReplay === pendingReplay) initialReplay = undefined
     })
     .onRequest('session/prompt', async ({ params, client, signal }) => {
-      if (params.sessionId !== sessionId) throw new AcpBridgeError('session_not_found')
+      if (params.sessionId !== sessionId) throw createAcpBridgeError('session_not_found')
       const content = textPrompt(params.prompt)
       const requestId = randomUUID()
       const cancellation = new AbortController()
@@ -1015,7 +1020,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
 
         const controlConversationId = attachedConversationId
         if (controlConversationId === undefined)
-          throw new AcpBridgeError('conversation_unavailable')
+          throw createAcpBridgeError('conversation_unavailable')
         const command = parseControlCommand(content, requestId, controlConversationId)
         if (command !== undefined) {
           const control = resultOf(
@@ -1081,15 +1086,15 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
               await syncHistory(client, cancellation.signal)
             } catch (error) {
               if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
-              if (error instanceof AcpBridgeError && error.code === 'conversation_identity_changed')
+              if (isAcpBridgeError(error) && error.code === 'conversation_identity_changed')
                 throw error
-              if (!(error instanceof AcpBridgeError)) throw error
+              if (!(isAcpBridgeError(error))) throw error
               historySyncError = error
             }
             break
           }
         }
-        if (result.status !== 'done') throw new AcpBridgeError('araya_turn_failed')
+        if (result.status !== 'done') throw createAcpBridgeError('araya_turn_failed')
         const answer = asText(result.assistantText) || asText(result.result)
         const messageId = asText(result.resultItemId) || requestId
         const messageKey = `${messageId}:assistant`
@@ -1101,7 +1106,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
             emittedText.length !== answer.length ||
             digest !== createHash('sha256').update(answer).digest('hex')
           ) {
-            throw new AcpBridgeError('history_answer_mismatch')
+            throw createAcpBridgeError('history_answer_mismatch')
           }
         }
         if (answer !== '' && !emittedHistoryMessages.has(messageKey)) {
@@ -1113,7 +1118,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
             (emittedText !== undefined &&
               emittedPrefixHash !== emittedText.hash.copy().digest('hex'))
           ) {
-            throw new AcpBridgeError('history_answer_mismatch')
+            throw createAcpBridgeError('history_answer_mismatch')
           }
           const remaining = answer.slice(emittedLength)
           if (remaining !== '' && !emittedFallbackMessages.has(messageKey)) {
@@ -1139,11 +1144,11 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
         if (answer === '') {
           if (historySyncError !== undefined) throw historySyncError
           if (result.resultItemId === null && incompleteHistoryMessages.size > 0) {
-            throw new AcpBridgeError('history_answer_unavailable')
+            throw createAcpBridgeError('history_answer_unavailable')
           }
           if (!emittedHistoryMessages.has(messageKey)) {
             if (result.resultItemId === null) return { stopReason: 'end_turn' }
-            throw new AcpBridgeError('history_answer_unavailable')
+            throw createAcpBridgeError('history_answer_unavailable')
           }
         }
         return { stopReason: 'end_turn' }

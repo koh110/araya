@@ -115,14 +115,19 @@ type PersistedBinding = {
   notificationCursor: number
 }
 
-// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
-class BridgeError extends Error {
-  code: string
+type BridgeError = Error & { code: string; kind: 'BridgeError' }
 
-  constructor(code: string, message?: string) {
-    super(message ?? code)
-    this.code = code
-  }
+function createBridgeError(code: string, message?: string): BridgeError {
+  const error: BridgeError = Object.assign(new Error(message ?? code), {
+    code,
+    kind: 'BridgeError' as const,
+  })
+  error.name = 'BridgeError'
+  return error
+}
+
+function isBridgeError(error: unknown): error is BridgeError {
+  return error instanceof Error && 'kind' in error && error.kind === 'BridgeError'
 }
 
 const PASEO_COMMANDS = [
@@ -157,7 +162,7 @@ const CONTROL_ARGUMENTS_TOO_LARGE = 'コマンド引数が長すぎます'
 
 function tokenizeControlArguments(value: string) {
   if (Buffer.byteLength(value, 'utf8') > MAX_CONTROL_ARGUMENT_BYTES) {
-    throw new BridgeError('control_arguments_too_large', CONTROL_ARGUMENTS_TOO_LARGE)
+    throw createBridgeError('control_arguments_too_large', CONTROL_ARGUMENTS_TOO_LARGE)
   }
 
   const tokens: string[] = []
@@ -169,7 +174,7 @@ function tokenizeControlArguments(value: string) {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0
     if (codePoint < 0x20 || codePoint === 0x7f) {
-      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
+      throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
     }
 
     if (escaped) {
@@ -215,11 +220,11 @@ function tokenizeControlArguments(value: string) {
   }
 
   if (escaped || quote !== null) {
-    throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
+    throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   if (started) tokens.push(token)
   if (tokens.length > 64 || tokens.some((part) => {return Buffer.byteLength(part, 'utf8') > 1_000})) {
-    throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
+    throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   return tokens
 }
@@ -229,15 +234,15 @@ function parseControlOptions(tokens: string[]) {
   while (tokens.length > 0) {
     const optionName = tokens.shift()
     if (optionName === undefined || !/^--[a-z][a-z0-9-]{0,31}$/u.test(optionName)) {
-      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
+      throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
     }
     const optionValue = tokens.shift()
     if (optionValue === undefined || optionValue.startsWith('--')) {
-      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
+      throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
     }
     const key = optionName.slice(2)
     if (Object.hasOwn(options, key)) {
-      throw new BridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
+      throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
     }
     options[key] = optionValue
   }
@@ -264,19 +269,19 @@ function parseModelArguments(tokens: string[]) {
 
     if (token.startsWith('--')) {
       if (!/^--[a-z][a-z0-9-]{0,31}$/u.test(token)) {
-        throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+        throw createBridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
       }
       const optionValue = tokens.shift()
       if (optionValue === undefined || optionValue.startsWith('--')) {
-        throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+        throw createBridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
       }
       const key = token.slice(2)
       if (Object.hasOwn(options, key)) {
-        throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+        throw createBridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
       }
       options[key] = optionValue
     } else if (positionalModel !== undefined) {
-      throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+      throw createBridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
     } else {
       positionalModel = token
     }
@@ -284,7 +289,7 @@ function parseModelArguments(tokens: string[]) {
 
   if (positionalModel !== undefined) {
     if (Object.hasOwn(options, 'model')) {
-      throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+      throw createBridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
     }
     options.model = positionalModel
   }
@@ -292,7 +297,7 @@ function parseModelArguments(tokens: string[]) {
   // positional でも --model でも options.model になる。格式不正（bare id など）は使い方を示す
   // message を添えて拒否する
   if (options.model !== undefined && !MODEL_REFERENCE_SHAPE.test(options.model)) {
-    throw new BridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
+    throw createBridgeError('control_arguments_invalid', MODEL_COMMAND_USAGE)
   }
 
   return options
@@ -304,12 +309,12 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
 
   if (name === 'araya') {
     if (first === undefined || !ARAYA_COMMANDS.has(first)) {
-      throw new BridgeError('control_command_invalid', ARAYA_COMMAND_USAGE)
+      throw createBridgeError('control_command_invalid', ARAYA_COMMAND_USAGE)
     }
     // model だけ positional <provider>/<model id> と --model / --thinking option を受ける。
     // 他の subcommand は引数を従来どおり拒否する
     if (first !== 'model' && tokens.length > 0) {
-      throw new BridgeError('control_command_invalid', ARAYA_COMMAND_USAGE)
+      throw createBridgeError('control_command_invalid', ARAYA_COMMAND_USAGE)
     }
     return {
       op: 'control.execute' as const,
@@ -322,19 +327,19 @@ function parseControlCommand(name: string, argumentsText: string, requestId: str
   }
 
   if (name !== 'loop') {
-    throw new BridgeError(
+    throw createBridgeError(
       'control_command_invalid',
       'コマンドが不正です。/araya か /loop を使ってください',
     )
   }
   if (first === undefined) {
-    throw new BridgeError('control_command_invalid', LOOP_COMMAND_USAGE)
+    throw createBridgeError('control_command_invalid', LOOP_COMMAND_USAGE)
   }
 
   const group = LOOP_GROUPS.has(first) ? first : null
   const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
   if (subcommand === undefined) {
-    throw new BridgeError('control_command_invalid', LOOP_COMMAND_USAGE)
+    throw createBridgeError('control_command_invalid', LOOP_COMMAND_USAGE)
   }
 
   const options = parseControlOptions(tokens)
@@ -396,7 +401,7 @@ function readBridgeResult(response: BridgeResponse) {
         ? response.error.message
         : undefined
 
-    throw new BridgeError(code, message)
+    throw createBridgeError(code, message)
   }
 
   return response.result
@@ -441,7 +446,7 @@ async function readHistory(
         ...(history.cursorReset === true ? { cursorReset: true } : {}),
       }
     } catch (error) {
-      if (error instanceof BridgeError && error.code === 'bridge_response_too_large' && limit > 1) {
+      if (isBridgeError(error) && error.code === 'bridge_response_too_large' && limit > 1) {
         limit = Math.max(1, Math.floor(limit / 2))
         continue
       }
@@ -469,7 +474,7 @@ async function replayFullHistory(
     if (page.hasMore === false) break
     const nextCursor = typeof page.cursor === 'string' ? page.cursor : null
     if (page.hasMore !== true || nextCursor === null || seenCursors.has(nextCursor)) {
-      throw new BridgeError('history_cursor_invalid')
+      throw createBridgeError('history_cursor_invalid')
     }
     seenCursors.add(nextCursor)
     cursor = nextCursor
@@ -527,7 +532,7 @@ async function requestBridge(
   timeoutMs = 5_000,
 ) {
   if (signal?.aborted) {
-    throw new BridgeError('bridge_request_aborted')
+    throw createBridgeError('bridge_request_aborted')
   }
 
   const id = randomUUID()
@@ -537,7 +542,7 @@ async function requestBridge(
   )
 
   if (frame.byteLength > MAX_BRIDGE_REQUEST_BYTES) {
-    throw new BridgeError('bridge_request_too_large')
+    throw createBridgeError('bridge_request_too_large')
   }
 
   return await new Promise<BridgeResponse>((resolve, reject) => {
@@ -545,7 +550,7 @@ async function requestBridge(
     let responseFrame = Buffer.alloc(0)
     let settled = false
     const timer = setTimeout(() => {
-      fail(new BridgeError('bridge_timeout'))
+      fail(createBridgeError('bridge_timeout'))
     }, timeoutMs)
 
     function cleanup() {
@@ -565,7 +570,7 @@ async function requestBridge(
     }
 
     function abort() {
-      fail(new BridgeError('bridge_request_aborted'))
+      fail(createBridgeError('bridge_request_aborted'))
     }
 
     signal?.addEventListener('abort', abort, { once: true })
@@ -586,12 +591,12 @@ async function requestBridge(
       try {
         parsed = JSON.parse(responseFrame.subarray(0, newlineIndex).toString('utf8'))
       } catch {
-        fail(new BridgeError('bridge_response_invalid'))
+        fail(createBridgeError('bridge_response_invalid'))
         return
       }
 
       if (!isBridgeResponse(parsed, id)) {
-        fail(new BridgeError('bridge_response_invalid'))
+        fail(createBridgeError('bridge_response_invalid'))
         return
       }
 
@@ -608,7 +613,7 @@ async function requestBridge(
           isRecord(parsed.error) && typeof parsed.error.message === 'string'
             ? parsed.error.message
             : undefined
-        fail(new BridgeError(code, message))
+        fail(createBridgeError(code, message))
         return
       }
 
@@ -618,10 +623,10 @@ async function requestBridge(
       resolve(parsed)
     })
     socket.once('end', () => {
-      fail(new BridgeError('bridge_connection_closed'))
+      fail(createBridgeError('bridge_connection_closed'))
     })
     socket.once('error', () => {
-      fail(new BridgeError('bridge_unavailable'))
+      fail(createBridgeError('bridge_unavailable'))
     })
   })
 }
@@ -686,13 +691,13 @@ function readPersistedBinding(
     !Array.isArray(value.data.userMessages) ||
     value.data.userMessages.length > MAX_RETAINED_TURNS
   ) {
-    throw new BridgeError('session_persistence_invalid')
+    throw createBridgeError('session_persistence_invalid')
   }
 
   const conversationId = value.data.conversationId
   const notificationCursor = value.version === 2 ? 0 : value.data.notificationCursor
   if (!isSafeInteger(notificationCursor) || notificationCursor < 0) {
-    throw new BridgeError('session_persistence_invalid')
+    throw createBridgeError('session_persistence_invalid')
   }
   const seenClientMessageIds = new Set<string>()
   const pendingTurns: PersistedTurn[] = []
@@ -713,7 +718,7 @@ function readPersistedBinding(
       typeof candidate.turnId !== 'string' ||
       !candidate.turnId.startsWith(`araya:${conversationId}:`)
     ) {
-      throw new BridgeError('session_persistence_invalid')
+      throw createBridgeError('session_persistence_invalid')
     }
 
     const submissionIdText = candidate.turnId.slice(`araya:${conversationId}:`.length)
@@ -724,7 +729,7 @@ function readPersistedBinding(
       submissionId < 1 ||
       candidate.turnId !== `araya:${conversationId}:${submissionId}`
     ) {
-      throw new BridgeError('session_persistence_invalid')
+      throw createBridgeError('session_persistence_invalid')
     }
 
     seenClientMessageIds.add(candidate.clientMessageId)
@@ -749,7 +754,7 @@ function readPersistedBinding(
       candidate.clientMessageId.length === 0 ||
       candidate.clientMessageId.length > 128
     ) {
-      throw new BridgeError('session_persistence_invalid')
+      throw createBridgeError('session_persistence_invalid')
     }
 
     seenUserItemIds.add(candidate.itemId)
@@ -774,7 +779,7 @@ function validatedSubmissionReceipt(value: unknown, requestId: string, conversat
     !isSafeInteger(candidate.submissionId) ||
     candidate.conversationId !== conversationId
   ) {
-    throw new BridgeError('bridge_receipt_invalid')
+    throw createBridgeError('bridge_receipt_invalid')
   }
 
   return {
@@ -1006,12 +1011,12 @@ export function createProvider() {
                 ),
               )
               if (result.status !== 'accepted') {
-                throw new BridgeError('bridge_receipt_invalid')
+                throw createBridgeError('bridge_receipt_invalid')
               }
 
               return validatedSubmissionReceipt(result, turn.requestId, session.conversationId)
             } catch (error) {
-              if (!(error instanceof BridgeError) || !transientErrors.has(error.code)) {
+              if (!(isBridgeError(error)) || !transientErrors.has(error.code)) {
                 throw error
               }
               sendSubmit = false
@@ -1031,7 +1036,7 @@ export function createProvider() {
             failures = 0
 
             if (status.requestId !== turn.requestId) {
-              throw new BridgeError('bridge_status_invalid')
+              throw createBridgeError('bridge_status_invalid')
             }
             if (status.status === 'unknown') {
               sendSubmit = true
@@ -1042,7 +1047,7 @@ export function createProvider() {
               continue
             }
             if (status.status === 'failed') {
-              throw new BridgeError(
+              throw createBridgeError(
                 typeof status.errorCode === 'string' ? status.errorCode : 'submission_failed',
               )
             }
@@ -1050,9 +1055,9 @@ export function createProvider() {
               return validatedSubmissionReceipt(status, turn.requestId, session.conversationId)
             }
 
-            throw new BridgeError('bridge_status_invalid')
+            throw createBridgeError('bridge_status_invalid')
           } catch (error) {
-            if (!(error instanceof BridgeError) || !transientErrors.has(error.code)) {
+            if (!(isBridgeError(error)) || !transientErrors.has(error.code)) {
               throw error
             }
             failures += 1
@@ -1063,11 +1068,11 @@ export function createProvider() {
             turn.controller.signal,
           )
           if (!shouldRetry) {
-            throw new BridgeError('bridge_request_aborted')
+            throw createBridgeError('bridge_request_aborted')
           }
         }
 
-        throw new BridgeError('bridge_request_aborted')
+        throw createBridgeError('bridge_request_aborted')
       }
 
       async function syncLoopHistory(session: ProviderSession) {
@@ -1079,10 +1084,10 @@ export function createProvider() {
             session.controller.signal,
           ),
         )
-        if (!Array.isArray(history.runs)) throw new BridgeError('loop_history_invalid')
+        if (!Array.isArray(history.runs)) throw createBridgeError('loop_history_invalid')
 
         for (const candidate of history.runs) {
-          if (!isRecord(candidate)) throw new BridgeError('loop_history_invalid')
+          if (!isRecord(candidate)) throw createBridgeError('loop_history_invalid')
           const {
             occurrenceKey,
             plannedAt,
@@ -1114,7 +1119,7 @@ export function createProvider() {
             Buffer.byteLength(reason, 'utf8') > 300 ||
             Buffer.byteLength(summary, 'utf8') > 700
           ) {
-            throw new BridgeError('loop_history_invalid')
+            throw createBridgeError('loop_history_invalid')
           }
           if (session.deliveredLoopRunKeys.has(occurrenceKey)) continue
 
@@ -1184,7 +1189,7 @@ export function createProvider() {
           history.conversationId !== session.conversationId ||
           history.instanceId !== session.instanceId
         ) {
-          throw new BridgeError('notification_history_identity_mismatch')
+          throw createBridgeError('notification_history_identity_mismatch')
         }
         if (
           !Array.isArray(history.events) ||
@@ -1195,12 +1200,12 @@ export function createProvider() {
           !isSafeInteger(history.droppedThrough) ||
           typeof history.reset !== 'boolean'
         ) {
-          throw new BridgeError('notification_history_invalid')
+          throw createBridgeError('notification_history_invalid')
         }
 
         const sourceItemIds = new Set<string>()
         for (const candidate of history.events) {
-          if (!isRecord(candidate)) throw new BridgeError('notification_history_invalid')
+          if (!isRecord(candidate)) throw createBridgeError('notification_history_invalid')
           if (candidate.sourceItemIds === undefined) continue
           if (
             !Array.isArray(candidate.sourceItemIds) ||
@@ -1211,7 +1216,7 @@ export function createProvider() {
             ) ||
             new Set(candidate.sourceItemIds).size !== candidate.sourceItemIds.length
           ) {
-            throw new BridgeError('notification_history_invalid')
+            throw createBridgeError('notification_history_invalid')
           }
           for (const itemId of candidate.sourceItemIds) sourceItemIds.add(itemId)
         }
@@ -1238,7 +1243,7 @@ export function createProvider() {
               !Array.isArray(transcript.items) ||
               transcript.items.length > HISTORY_REPLAY_ITEMS
             ) {
-              throw new BridgeError('conversation_history_invalid')
+              throw createBridgeError('conversation_history_invalid')
             }
             for (const item of transcript.items) {
               if (
@@ -1253,7 +1258,7 @@ export function createProvider() {
                 typeof item.text !== 'string' ||
                 !TRANSCRIPT_ITEM_ID_PATTERN.test(item.id)
               ) {
-                throw new BridgeError('conversation_history_invalid')
+                throw createBridgeError('conversation_history_invalid')
               }
               pendingProjectionItems.set(item.id, { id: item.id, role: item.role, text: item.text })
             }
@@ -1295,7 +1300,7 @@ export function createProvider() {
         }
         for (const candidate of history.events) {
           if (!isRecord(candidate)) {
-            throw new BridgeError('notification_history_invalid')
+            throw createBridgeError('notification_history_invalid')
           }
           const sequence = candidate.sequence
           const id = candidate.id
@@ -1317,7 +1322,7 @@ export function createProvider() {
             typeof body !== 'string' ||
             Buffer.byteLength(body, 'utf8') > 64 * 1024
           ) {
-            throw new BridgeError('notification_history_invalid')
+            throw createBridgeError('notification_history_invalid')
           }
           previousSequence = sequence
           if (sequence <= session.notificationCursor) continue
@@ -1458,7 +1463,7 @@ export function createProvider() {
             typeof attached.instanceId !== 'string' ||
             !INSTANCE_ID_PATTERN.test(attached.instanceId)
           ) {
-            throw new BridgeError('bridge_session_invalid')
+            throw createBridgeError('bridge_session_invalid')
           }
 
           const title = MODEL_LABEL
@@ -1509,7 +1514,7 @@ export function createProvider() {
           }
 
           const invalidIdentity =
-            error instanceof BridgeError && error.code === 'bridge_session_invalid'
+            isBridgeError(error) && error.code === 'bridge_session_invalid'
           emit(
             requestFailed(
               input.requestId,
@@ -1538,7 +1543,7 @@ export function createProvider() {
           const persistedBinding = readPersistedBinding(input.persistence, input.sessionId)
           const configuredSocketPath = readBridgeSocketPath(input.config.providerOptions)
           if (configuredSocketPath === undefined) {
-            throw new BridgeError('bridge_socket_not_configured')
+            throw createBridgeError('bridge_socket_not_configured')
           }
           socketPath = configuredSocketPath
           lastKnownSocketPath = socketPath
@@ -1553,7 +1558,7 @@ export function createProvider() {
             typeof attached.instanceId !== 'string' ||
             !INSTANCE_ID_PATTERN.test(attached.instanceId)
           ) {
-            throw new BridgeError('bridge_session_invalid')
+            throw createBridgeError('bridge_session_invalid')
           }
 
           if (
@@ -1562,7 +1567,7 @@ export function createProvider() {
               persistedBinding.conversationId !== attached.conversationId ||
               persistedBinding.instanceId !== attached.instanceId)
           ) {
-            throw new BridgeError('session_persistence_mismatch')
+            throw createBridgeError('session_persistence_mismatch')
           }
 
           const replay =
@@ -1667,7 +1672,7 @@ export function createProvider() {
         } catch (error) {
           if (!closed && !controller.signal.aborted) {
             const persistenceCode =
-              error instanceof BridgeError &&
+              isBridgeError(error) &&
               (error.code === 'session_persistence_invalid' ||
                 error.code === 'session_persistence_mismatch')
                 ? error.code
@@ -1726,7 +1731,7 @@ export function createProvider() {
             prompt.clientMessageId,
           )
         } catch (error) {
-          const guidance = error instanceof BridgeError ? error.message : 'control_failed'
+          const guidance = isBridgeError(error) ? error.message : 'control_failed'
           emitTimelineItem(session, {
             type: 'user_message',
             id: `paseo:control:${prompt.clientMessageId}:user`,
@@ -1751,7 +1756,7 @@ export function createProvider() {
           const result = readBridgeResult(
             await requestBridge(session.socketPath, control, session.controller.signal),
           )
-          if (typeof result.text !== 'string') throw new BridgeError('control_response_invalid')
+          if (typeof result.text !== 'string') throw createBridgeError('control_response_invalid')
           emitTimelineItem(session, {
             type: 'user_message',
             id: `paseo:control:${prompt.clientMessageId}:user`,
@@ -1784,8 +1789,8 @@ export function createProvider() {
             result: { type: 'completed' },
           })
         } catch (error) {
-          const code = error instanceof BridgeError ? error.code : 'control_failed'
-          const message = error instanceof BridgeError ? error.message : 'control_failed'
+          const code = isBridgeError(error) ? error.code : 'control_failed'
+          const message = isBridgeError(error) ? error.message : 'control_failed'
           emit(promptFailed(session.sessionId, prompt.clientMessageId, message, code))
         }
       }
@@ -1934,7 +1939,7 @@ export function createProvider() {
 
           turn.status = 'failed'
           turn.content = undefined
-          const code = error instanceof BridgeError ? error.code : 'bridge_request_failed'
+          const code = isBridgeError(error) ? error.code : 'bridge_request_failed'
           emit(
             promptFailed(
               session.sessionId,
@@ -1948,7 +1953,7 @@ export function createProvider() {
 
       async function resubmit(session: ProviderSession, turn: ProviderTurn) {
         if (turn.content === undefined) {
-          throw new BridgeError('bridge_submission_unknown')
+          throw createBridgeError('bridge_submission_unknown')
         }
 
         const result = readBridgeResult(
@@ -1969,7 +1974,7 @@ export function createProvider() {
           result.submissionId !== Number(turn.turnId.split(':').at(-1)) ||
           result.conversationId !== session.conversationId
         ) {
-          throw new BridgeError('bridge_receipt_changed')
+          throw createBridgeError('bridge_receipt_changed')
         }
       }
 
@@ -1990,7 +1995,7 @@ export function createProvider() {
             bridgeFailures = 0
 
             if (result.requestId !== turn.requestId) {
-              throw new BridgeError('bridge_status_invalid')
+              throw createBridgeError('bridge_status_invalid')
             }
 
             if (result.status === 'unknown') {
@@ -2033,7 +2038,7 @@ export function createProvider() {
               !TRANSCRIPT_ITEM_ID_PATTERN.test(resultItemId) ||
               typeof text !== 'string'
             ) {
-              throw new BridgeError('bridge_transcript_projection_invalid')
+              throw createBridgeError('bridge_transcript_projection_invalid')
             }
 
             validatedSubmissionReceipt(result, turn.requestId, session.conversationId)

@@ -8,8 +8,8 @@ import { createRedactor } from '../infrastructure/redaction.ts'
 import type { ArayaAgentSession } from '../agent/host.ts'
 import {
   createNotificationDispatcher,
+  createNotificationPersistenceError,
   isNotificationDeliveryIncomplete,
-  NotificationPersistenceError,
 } from '../notifications/delivery.ts'
 import { createLoopHost } from './host.ts'
 import { defaultState, defaultSettings } from './model.ts'
@@ -292,7 +292,7 @@ test('loop host: viewer 通知を永続受付できなかった notice は失敗
     // 履歴にも journal にも受け付けられない（NotificationPersistenceError）
     publishNotice: async (_text, eventId) => {
       publishAttempts.push(eventId)
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     },
     inject: async (input, reply) => {
       injections.push({ requestId: input.requestId })
@@ -334,5 +334,5 @@ test('loop host: viewer 通知を永続受付できなかった notice は失敗
   assert.deepEqual(pushed, [])
   assert.ok(logs.some((entry) => {return entry.type === 'loop_notice_publish_failed'}))
   assert.ok(logs.some((entry) => {return entry.type === 'loop_notice_failed'}))
-  assert.equal(isNotificationDeliveryIncomplete(new NotificationPersistenceError()), false)
+  assert.equal(isNotificationDeliveryIncomplete(createNotificationPersistenceError()), false)
 })

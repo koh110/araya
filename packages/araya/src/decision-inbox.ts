@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { readLoopState, updateLoopState } from './loop/store.ts'
+import { paseoHomeFromEnvironment } from './config/config.ts'
 import {
   MAX_PROPOSAL_ANSWERS_KEPT,
   MAX_PROPOSAL_ANSWER_TEXT_CHARS,
@@ -375,8 +376,7 @@ async function persistPaseoDecisionInboxArchiveEntry(
 
 function legacyAgentDecisionDirectory(legacyPaseoHome?: string): string {
   return path.join(
-    // oxlint-disable-next-line node/no-process-env -- legacy パスの解決境界で明示 home が無い場合のフォールバック
-    legacyPaseoHome ?? process.env.PASEO_HOME ?? path.join(os.homedir(), '.paseo'),
+    legacyPaseoHome ?? paseoHomeFromEnvironment(),
     'plugin-data',
     'confirmation-center',
     'agent-decisions',

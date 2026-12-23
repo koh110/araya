@@ -9,7 +9,7 @@ import type { DiscordGatewayHandlers } from '../discord/gateway.ts'
 import { frontendBridgeSocketPath, type FrontendBridge } from '../frontend/bridge.ts'
 import { readDiscordBotState } from '../discord/state.ts'
 import { main } from '../main.ts'
-import { NotificationPersistenceError } from './delivery.ts'
+import { createNotificationPersistenceError } from './delivery.ts'
 import { createNotificationFallbackJournal } from './fallback-store.ts'
 import { createNotificationStore } from './store.ts'
 
@@ -137,7 +137,7 @@ test('loop notice: 履歴にも journal にも受け付けられなかった通�
         return {
           ...real,
           append: async () => {
-            throw new NotificationPersistenceError()
+            throw createNotificationPersistenceError()
           },
         }
       },
@@ -198,7 +198,7 @@ test('fallback の未追跡配送で作る履歴行は、受付時の配送義�
         return {
           ...real,
           append: async () => {
-            throw new NotificationPersistenceError()
+            throw createNotificationPersistenceError()
           },
         }
       },
@@ -225,7 +225,7 @@ test('fallback の未追跡配送で作る履歴行は、受付時の配送義�
           ...real,
           append: async (...args: Parameters<typeof real.append>) => {
             appendCalls += 1
-            if (appendCalls === 1) throw new NotificationPersistenceError()
+            if (appendCalls === 1) throw createNotificationPersistenceError()
             return await real.append(...args)
           },
         }
@@ -264,7 +264,7 @@ test('fallback journal の最初の sink 失敗にも backoff（15 秒）を置�
         return {
           ...real,
           append: async () => {
-            throw new NotificationPersistenceError()
+            throw createNotificationPersistenceError()
           },
         }
       },

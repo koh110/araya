@@ -28,9 +28,10 @@ import {
 } from '../decision-inbox.ts'
 import {
   createNotificationDispatcher,
+  createNotificationPersistenceError,
   deliverWithPersistenceFallback,
   isNotificationDeliveryIncomplete,
-  NotificationPersistenceError,
+  isNotificationPersistenceError,
   notificationDeliveryFailureResult,
   truncateNotificationBody,
   truncateNotificationTitle,
@@ -559,7 +560,7 @@ export function createDiscordPlugin(
       kind: fallback.event.kind,
     })
     if (!(await persistFallbackJournal(eventId, fallback.event.kind))) {
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     }
     return true
   }
@@ -589,7 +590,7 @@ export function createDiscordPlugin(
     const bytes = fallbackEventBytes(adopted)
     const updatedTotal = pendingFallbackNotificationBytes - fallback.bytes + bytes
     if (updatedTotal > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES)
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     const previous = { event: fallback.event, bytes: fallback.bytes }
     fallback.event = adopted
     fallback.bytes = bytes
@@ -598,7 +599,7 @@ export function createDiscordPlugin(
       fallback.event = previous.event
       fallback.bytes = previous.bytes
       pendingFallbackNotificationBytes = pendingFallbackNotificationBytes - bytes + previous.bytes
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     }
   }
 
@@ -606,7 +607,7 @@ export function createDiscordPlugin(
     const store = notificationStore
     const dispatcher = notificationDispatcher
     if (store === undefined || dispatcher === undefined) {
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     }
     // 登録されている sink のうち、受付時に義務を負った sink だけが対象
     const allowed = new Set(
@@ -625,7 +626,7 @@ export function createDiscordPlugin(
       }
     }
     if (changed && !(await persistFallbackJournal(eventId, fallback.event.kind))) {
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     }
     try {
       await Promise.all([
@@ -658,7 +659,7 @@ export function createDiscordPlugin(
         }
       }
     } catch {
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     }
   }
 
@@ -807,7 +808,7 @@ export function createDiscordPlugin(
       return await withinTransportTimeout(operation, NOTIFICATION_SINK_TIMEOUT_MS)
     } catch (error) {
       if (error instanceof Error && error.message === 'notification_id_conflict') throw error
-      throw new NotificationPersistenceError()
+      throw createNotificationPersistenceError()
     }
   }
 
@@ -848,7 +849,7 @@ export function createDiscordPlugin(
     }
 
     const floorStore = reportFloorStore
-    if (retain && floorStore === undefined) throw new NotificationPersistenceError()
+    if (retain && floorStore === undefined) throw createNotificationPersistenceError()
     const floor =
       retain && floorStore !== undefined
         ? await withReportFloor(floorStore.get(redactedEvent.id))
@@ -912,13 +913,13 @@ export function createDiscordPlugin(
       const bytes = fallbackEventBytes(fallbackEvent)
       const updatedTotal = pendingFallbackNotificationBytes - existingFallback.bytes + bytes
       if (updatedTotal > MAX_PENDING_FALLBACK_NOTIFICATION_BYTES) {
-        throw new NotificationPersistenceError()
+        throw createNotificationPersistenceError()
       }
       pendingFallbackNotificationBytes = updatedTotal
       existingFallback.bytes = bytes
       existingFallback.event = fallbackEvent
       if (!(await persistFallbackJournal(redactedEvent.id, fallbackEvent.kind))) {
-        throw new NotificationPersistenceError()
+        throw createNotificationPersistenceError()
       }
     }
     await deliverWithPersistenceFallback(safeEvent, {
@@ -939,7 +940,7 @@ export function createDiscordPlugin(
       appendTimeoutMs: NOTIFICATION_SINK_TIMEOUT_MS,
       isPersistenceFailure: (error) => {
         return (
-          error instanceof NotificationPersistenceError ||
+          isNotificationPersistenceError(error) ||
           error instanceof SyntaxError ||
           (error instanceof Error && error.message === 'notification_store_invalid')
         )
@@ -990,7 +991,7 @@ export function createDiscordPlugin(
               fallback.unitPlanHashes.set(sinkId, planHash)
               fallback.completedUnitIndexes.set(sinkId, new Set())
               if (!(await persistFallbackJournal(eventToDeliver.id, fallback.event.kind))) {
-                throw new NotificationPersistenceError()
+                throw createNotificationPersistenceError()
               }
             }
             const completed = fallback.completedUnitIndexes.get(sinkId)
@@ -1006,7 +1007,7 @@ export function createDiscordPlugin(
             completed.add(unitIndex)
             fallback.completedUnitIndexes.set(sinkId, completed)
             if (!(await persistFallbackJournal(eventToDeliver.id, fallback.event.kind))) {
-              throw new NotificationPersistenceError()
+              throw createNotificationPersistenceError()
             }
           },
         }
@@ -1041,7 +1042,7 @@ export function createDiscordPlugin(
       },
       onPersistenceFailure: async () => {
         // journal を読めていない間は退避先がない。読めない journal を空の集合で上書きしない
-        if (!(await ensureFallbackJournalLoaded())) throw new NotificationPersistenceError()
+        if (!(await ensureFallbackJournalLoaded())) throw createNotificationPersistenceError()
         const existing = pendingFallbackNotifications.get(safeEvent.id)
         // この呼び出しで初めて fallback を登録した場合のみ記憶し、journal 保存失敗時に巻き戻せるようにする
         let addedFallback: PendingFallbackNotification | undefined
@@ -1094,7 +1095,7 @@ export function createDiscordPlugin(
           kind: safeEvent.kind,
         })
         if (!pendingFallbackNotifications.has(safeEvent.id)) {
-          throw new NotificationPersistenceError()
+          throw createNotificationPersistenceError()
         }
         if (!(await persistFallbackJournal(safeEvent.id, safeEvent.kind))) {
           // journal 保存が拒否されたら、追加したばかりの record を巻き戻す。集合に残したままにすると
@@ -1106,7 +1107,7 @@ export function createDiscordPlugin(
             pendingFallbackNotifications.delete(safeEvent.id)
             pendingFallbackNotificationBytes -= addedFallback.bytes
           }
-          throw new NotificationPersistenceError()
+          throw createNotificationPersistenceError()
         }
       },
       markFallbackDeliveries: (result) => {
