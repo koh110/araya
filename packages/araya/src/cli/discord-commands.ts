@@ -41,7 +41,8 @@ import {
   type DiscordAuthMode,
 } from '../discord/config.ts'
 import { discordStateFilePath, readDiscordBotState } from '../discord/state.ts'
-import { createMissionEntryFactory } from '../discord/mission-entry.ts'
+import type { DiscordChatMessage } from '../discord/chat.ts'
+import { createMissionEntryFactory } from '../core/mission-entry.ts'
 import { createMissionRuntimeOpener } from '../discord/mission-runtime-opener.ts'
 import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-status.ts'
 import {
@@ -1036,7 +1037,7 @@ function missionEntryOptionsFromEnv(env: Readonly<Record<string, string | undefi
   }
   const prefix = env.ARAYA_MISSION_PREFIX ?? '/mission '
   return {
-    missionEntryFactory: createMissionEntryFactory({
+    missionEntryFactory: createMissionEntryFactory<DiscordChatMessage>({
       config: {
         missionChannels,
         missionPrefix: prefix,

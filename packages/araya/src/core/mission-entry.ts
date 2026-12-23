@@ -6,13 +6,23 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import type { DiscordChatMessage, DiscordChatReply } from './chat.ts'
-import { ChordMissionStore } from '../core/chord-mission-store.ts'
-import { MissionIntake, type IntakeStore } from '../core/mission-intake.ts'
-import type { MissionTransition } from '../core/mission-reconciler.ts'
-import { MissionRuntime } from '../core/mission-runtime.ts'
-import type { RuntimePort } from '../core/runtime-port.ts'
+import { ChordMissionStore } from './chord-mission-store.ts'
+import { MissionIntake, type IntakeStore } from './mission-intake.ts'
+import type { MissionTransition } from './mission-reconciler.ts'
+import { MissionRuntime } from './mission-runtime.ts'
+import type { RuntimePort } from './runtime-port.ts'
 import { createMissionReconcileLoop } from './mission-reconcile.ts'
+
+// 入口の message は Discord 固有の型に依存させず、必要な field だけの構造型で受ける。
+// DiscordChatMessage はこの型に構造的に適合する。
+export type MissionEntryMessage = {
+  messageId: string
+  userId: string
+  channelId: string
+  content: string
+}
+
+export type MissionEntryReply = (content: string, nonce: string) => Promise<void>
 
 export type MissionRouteTarget = {
   targetKey: string
@@ -28,11 +38,11 @@ export type MissionEntryConfig = {
   prefixTarget?: MissionRouteTarget
 }
 
-export type DiscordMessageRoute =
+export type MissionMessageRoute =
   | { kind: 'chat' }
   | { kind: 'mission'; target: MissionRouteTarget; content: string }
 
-export function routeDiscordMessage(message: DiscordChatMessage, config: MissionEntryConfig): DiscordMessageRoute {
+export function routeMissionMessage(message: MissionEntryMessage, config: MissionEntryConfig): MissionMessageRoute {
   const channelTarget = config.missionChannels[message.channelId]
   if (channelTarget !== undefined) {
     return { kind: 'mission', target: channelTarget, content: message.content }
@@ -43,21 +53,23 @@ export function routeDiscordMessage(message: DiscordChatMessage, config: Mission
   return { kind: 'chat' }
 }
 
-export type MissionEntryDependencies = {
+export type MissionEntryDependencies<M extends MissionEntryMessage = MissionEntryMessage> = {
   config: MissionEntryConfig
   store: IntakeStore
   runtime: RuntimePort
   // chat へ回す側。省略すると chat 宛の message は無視する
-  chatHandle?: (message: DiscordChatMessage, reply: DiscordChatReply) => Promise<void>
+  chatHandle?: (message: M, reply: MissionEntryReply) => Promise<void>
   now(): string
   leaseExpiresAt(): string
 }
 
-export function createMissionEntryHandler(deps: MissionEntryDependencies) {
+export function createMissionEntryHandler<M extends MissionEntryMessage = MissionEntryMessage>(
+  deps: MissionEntryDependencies<M>,
+) {
   const intake = new MissionIntake(deps.store, new MissionRuntime(deps.store, deps.runtime))
   return {
-    async handle(message: DiscordChatMessage, reply: DiscordChatReply): Promise<void> {
-      const route = routeDiscordMessage(message, deps.config)
+    async handle(message: M, reply: MissionEntryReply): Promise<void> {
+      const route = routeMissionMessage(message, deps.config)
       if (route.kind === 'chat') {
         await deps.chatHandle?.(message, reply)
         return
@@ -84,13 +96,13 @@ export function createMissionEntryHandler(deps: MissionEntryDependencies) {
 
 // transport が起動時に呼ぶ factory。chatHandle は chatHandlerRef を late binding で読む
 // closure で渡すので、mission entry は chat handler の作成順に依存しない
-export type MissionEntryFactory = (input: {
+export type MissionEntryFactory<M extends MissionEntryMessage = MissionEntryMessage> = (input: {
   dataDir: string
   nowMs: () => number
-  chatHandle: (message: DiscordChatMessage, reply: DiscordChatReply) => Promise<void>
+  chatHandle: (message: M, reply: MissionEntryReply) => Promise<void>
 }) => Promise<
   | {
-      handler: ReturnType<typeof createMissionEntryHandler>
+      handler: ReturnType<typeof createMissionEntryHandler<M>>
       reconcileLoop: ReturnType<typeof createMissionReconcileLoop>
     }
   | null
@@ -103,14 +115,14 @@ export type MissionRuntimeOpener = (input: {
   nowMs: () => number
 }) => Promise<{ port: RuntimePort; close: () => Promise<void> } | null>
 
-export function createMissionEntryFactory(deps: {
+export function createMissionEntryFactory<M extends MissionEntryMessage = MissionEntryMessage>(deps: {
   config: MissionEntryConfig
   openRuntime: MissionRuntimeOpener
   leaseMs?: number
   reconcileIntervalMs?: number
   onMissionTransition?: (transition: MissionTransition) => Promise<void> | void
   log?: (entry: Record<string, unknown>) => void
-}): MissionEntryFactory {
+}): MissionEntryFactory<M> {
   return async ({ dataDir, nowMs, chatHandle }) => {
     const runtime = await deps.openRuntime({ dataDir, nowMs })
     if (runtime === null) {
