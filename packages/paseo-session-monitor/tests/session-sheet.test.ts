@@ -1,80 +1,80 @@
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { describe, it } from "vite-plus/test";
+import { assertTruthy } from './assert-truthy.ts'
+import { readFileSync } from 'node:fs'
+import { expect, test } from 'vite-plus/test'
 import {
   SESSION_SHEET_PEEK_HEIGHT,
   clampSessionSheetHeight,
   nearestSessionSheetSnap,
   nextSessionSheetSnap,
   sessionSheetHeight,
-} from "../client/session-sheet.ts";
+} from '../client/session-sheet.ts'
 
-const source = readFileSync(new URL("../client/araya-home.tsx", import.meta.url), "utf8");
-const sessionsViewStart = source.indexOf("function SessionsView({");
-const homeScreenStart = source.indexOf("export function ArayaHomeScreen(", sessionsViewStart);
-const sessionsView = source.slice(sessionsViewStart, homeScreenStart);
+const source = readFileSync(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
+const sessionsViewStart = source.indexOf('function SessionsView({')
+const homeScreenStart = source.indexOf('export function ArayaHomeScreen(', sessionsViewStart)
+const sessionsView = source.slice(sessionsViewStart, homeScreenStart)
 
-describe("セッション詳細シートのスナップ位置", () => {
-  it("peek はヘッダー高さ、half は半分、full はコンテナ全体になる", () => {
-    assert.equal(sessionSheetHeight("peek", 800), SESSION_SHEET_PEEK_HEIGHT);
-    assert.equal(sessionSheetHeight("half", 800), 400);
-    assert.equal(sessionSheetHeight("full", 800), 800);
-    assert.equal(sessionSheetHeight("peek", 40), 40);
-    assert.equal(sessionSheetHeight("full", 0), 0);
-    assert.equal(sessionSheetHeight("half", Number.NaN), 0);
-  });
+test('peek はヘッダー高さ、half は半分、full はコンテナ全体になる', () => {
+  expect(sessionSheetHeight('peek', 800)).toBe(SESSION_SHEET_PEEK_HEIGHT)
+  expect(sessionSheetHeight('half', 800)).toBe(400)
+  expect(sessionSheetHeight('full', 800)).toBe(800)
+  expect(sessionSheetHeight('peek', 40)).toBe(40)
+  expect(sessionSheetHeight('full', 0)).toBe(0)
+  expect(sessionSheetHeight('half', Number.NaN)).toBe(0)
+})
 
-  it("ドラッグ終了の高さから最も近いスナップを選ぶ", () => {
-    assert.equal(nearestSessionSheetSnap(10, 800), "peek");
-    assert.equal(nearestSessionSheetSnap(300, 800), "half");
-    assert.equal(nearestSessionSheetSnap(700, 800), "full");
-  });
+test('ドラッグ終了の高さから最も近いスナップを選ぶ', () => {
+  expect(nearestSessionSheetSnap(10, 800)).toBe('peek')
+  expect(nearestSessionSheetSnap(300, 800)).toBe('half')
+  expect(nearestSessionSheetSnap(700, 800)).toBe('full')
+})
 
-  it("ドラッグ中の高さは 0〜コンテナ全体に収める", () => {
-    assert.equal(clampSessionSheetHeight(400, 800), 400);
-    assert.equal(clampSessionSheetHeight(-10, 800), 0);
-    assert.equal(clampSessionSheetHeight(900, 800), 800);
-    assert.equal(clampSessionSheetHeight(400, 0), 0);
-    assert.equal(clampSessionSheetHeight(400, Number.NaN), 0);
-  });
+test('ドラッグ中の高さは 0〜コンテナ全体に収める', () => {
+  expect(clampSessionSheetHeight(400, 800)).toBe(400)
+  expect(clampSessionSheetHeight(-10, 800)).toBe(0)
+  expect(clampSessionSheetHeight(900, 800)).toBe(800)
+  expect(clampSessionSheetHeight(400, 0)).toBe(0)
+  expect(clampSessionSheetHeight(400, Number.NaN)).toBe(0)
+})
 
-  it("ハンドルタップは peek → half → full → half と遷移する", () => {
-    assert.equal(nextSessionSheetSnap("peek"), "half");
-    assert.equal(nextSessionSheetSnap("half"), "full");
-    assert.equal(nextSessionSheetSnap("full"), "half");
-  });
-});
+test('ハンドルタップは peek → half → full → half と遷移する', () => {
+  expect(nextSessionSheetSnap('peek')).toBe('half')
+  expect(nextSessionSheetSnap('half')).toBe('full')
+  expect(nextSessionSheetSnap('full')).toBe('half')
+})
 
-describe("セッション詳細シートの配線", () => {
-  it("画面下から引き上げるシートとして描画する", () => {
-    assert.ok(sessionsView.includes("<Animated.View"));
-    assert.ok(sessionsView.includes('position: "absolute"'));
-    assert.ok(sessionsView.includes("bottom: 0"));
-    assert.ok(sessionsView.includes("height: sheetHeight"));
-    assert.ok(sessionsView.includes("Animated.timing(sheetHeight"));
-    assert.ok(sessionsView.includes("PanResponder.create"));
-    assert.ok(sessionsView.includes("onPanResponderRelease"));
-    assert.ok(sessionsView.includes("nearestSessionSheetSnap"));
-    assert.ok(sessionsView.includes("nextSessionSheetSnap"));
-    assert.ok(sessionsView.includes("sessionSheetHeight"));
-    assert.ok(sessionsView.includes("clampSessionSheetHeight"));
-  });
+test('画面下から引き上げるシートとして描画する', () => {
+  assertTruthy(sessionsView.includes('<Animated.View'))
+  assertTruthy(sessionsView.includes('position: "absolute"'))
+  assertTruthy(sessionsView.includes('bottom: 0'))
+  assertTruthy(sessionsView.includes('height: sheetHeight'))
+  assertTruthy(sessionsView.includes('Animated.timing(sheetHeight'))
+  assertTruthy(sessionsView.includes('PanResponder.create'))
+  assertTruthy(sessionsView.includes('onPanResponderRelease'))
+  assertTruthy(sessionsView.includes('nearestSessionSheetSnap'))
+  assertTruthy(sessionsView.includes('nextSessionSheetSnap'))
+  assertTruthy(sessionsView.includes('sessionSheetHeight'))
+  assertTruthy(sessionsView.includes('clampSessionSheetHeight'))
+})
 
-  it("ドラッグはヘッダー全体で受け、計測値は ref で追跡する", () => {
-    assert.ok(sessionsView.includes("containerHeightRef"));
-    assert.ok(!sessionsView.includes("setContainerHeight"));
-    assert.ok(sessionsView.includes("onStartShouldSetPanResponder: () => {"));
-    assert.ok(sessionsView.includes("return false;"));
-    assert.ok(sessionsView.includes("Math.abs(gestureState.dy) > 8"));
-    assert.ok(sessionsView.includes("{...panResponder.panHandlers}"));
-    assert.ok(sessionsView.includes("height: 64, paddingTop: 4"));
-  });
+test('ドラッグはヘッダー全体で受け、計測値は ref で追跡する', () => {
+  assertTruthy(sessionsView.includes('containerHeightRef'))
+  assertTruthy(!sessionsView.includes('setContainerHeight'))
+  assertTruthy(sessionsView.includes('onStartShouldSetPanResponder: () => {'))
+  assertTruthy(sessionsView.includes('return false;'))
+  assertTruthy(sessionsView.includes('Math.abs(gestureState.dy) > 8'))
+  assertTruthy(sessionsView.includes('{...panResponder.panHandlers}'))
+  assertTruthy(sessionsView.includes('height: 64, paddingTop: 4'))
+})
 
-  it("一覧をシートで潰さず、背景タップで peek に戻す", () => {
-    assert.ok(!sessionsView.includes('<View style={{ flex: 1, gap: 8 }}>\n          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>\n            <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }}>\n              直近アクション'));
-    assert.ok(sessionsView.includes('snap !== "peek"'));
-    assert.ok(sessionsView.includes('animateToSnap("peek")'));
-    assert.ok(sessionsView.includes("セッション詳細を全画面に広げる"));
-    assert.ok(sessionsView.includes("セッション詳細を半分に縮める"));
-  });
-});
+test('一覧をシートで潰さず、背景タップで peek に戻す', () => {
+  assertTruthy(
+    !sessionsView.includes(
+      '<View style={{ flex: 1, gap: 8 }}>\n          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>\n            <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }}>\n              直近アクション',
+    ),
+  )
+  assertTruthy(sessionsView.includes('snap !== "peek"'))
+  assertTruthy(sessionsView.includes('animateToSnap("peek")'))
+  assertTruthy(sessionsView.includes('セッション詳細を全画面に広げる'))
+  assertTruthy(sessionsView.includes('セッション詳細を半分に縮める'))
+})

@@ -1,9 +1,9 @@
-import assert from 'node:assert/strict'
+import { assertTruthy } from './assert-truthy.ts'
 import { createServer } from 'node:net'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'vite-plus/test'
+import { expect, test } from 'vite-plus/test'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -44,11 +44,11 @@ test('session monitor sends decision inbox archive through the Araya Bridge', as
     })
     const module = await import('../server/core/decision-inbox.ts')
     const archive = Reflect.get(module, 'archiveDecisionInboxThroughBridge')
-    assert.equal(typeof archive, 'function')
+    expect(typeof archive).toBe('function')
     await Reflect.apply(archive, undefined, [socketPath, itemId])
-    assert.ok(isRecord(received))
-    assert.equal(received.op, 'decision.inbox.archive')
-    assert.equal(received.itemId, itemId)
+    assertTruthy(isRecord(received))
+    expect(received.op).toBe('decision.inbox.archive')
+    expect(received.itemId).toBe(itemId)
   } finally {
     await new Promise<void>((resolve, reject) => {
       bridge.close((error) => {
@@ -64,45 +64,45 @@ test('only stale decision cards expose the confirmed archive action', async () =
   const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
   const cardsStart = source.indexOf('items.map((item) =>')
   const cardsEnd = source.indexOf('{hasNextPage ? (', cardsStart)
-  assert.notEqual(cardsStart, -1)
-  assert.notEqual(cardsEnd, -1)
+  expect(cardsStart).not.toBe(-1)
+  expect(cardsEnd).not.toBe(-1)
   const cards = source.slice(cardsStart, cardsEnd)
   const actionStart = cards.indexOf('{decisionInboxItemCanArchive(item, now) ? (')
-  assert.notEqual(actionStart, -1)
+  expect(actionStart).not.toBe(-1)
   const staleAction = cards.slice(actionStart, cards.indexOf(': null}', actionStart))
-  assert.match(
-    staleAction,
+  expect(staleAction).toMatch(
     /accessibilityLabel=\{decisionInboxItemArchiveActionLabel\(item, now\)\}/u,
   )
-  assert.match(staleAction, /accessibilityHint=[\s\S]*アーカイブへ移動/u)
-  assert.match(staleAction, /decisionInboxItemCanArchive\(item, now\)/u)
-  assert.match(staleAction, /setItemToArchive\(item\)/u)
-  assert.match(source, /title="判断待ちをアーカイブへ移動"/u)
-  assert.match(source, /元の判断記録は保持されます/u)
-  assert.match(source, /archiveMutation\.mutate\(\{ itemId: itemToArchive\.id \}\)/u)
-  assert.match(source, /decisionInboxArchiveListRpc/u)
+  expect(staleAction).toMatch(/accessibilityHint=[\s\S]*アーカイブへ移動/u)
+  expect(staleAction).toMatch(/decisionInboxItemCanArchive\(item, now\)/u)
+  expect(staleAction).toMatch(/setItemToArchive\(item\)/u)
+  expect(source).toMatch(/title="判断待ちをアーカイブへ移動"/u)
+  expect(source).toMatch(/元の判断記録は保持されます/u)
+  expect(source).toMatch(/archiveMutation\.mutate\(\{ itemId: itemToArchive\.id \}\)/u)
+  expect(source).toMatch(/decisionInboxArchiveListRpc/u)
 })
 
 test('answered decisions are identified as answered in the archive', async () => {
   const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
-  assert.match(source, /entry\.item\.status === "answered" \? "回答済み · " : "アーカイブ済み · "/u)
+  expect(source).toMatch(
+    /entry\.item\.status === "answered" \? "回答済み · " : "アーカイブ済み · "/u,
+  )
 })
 
 test('decision inbox copy distinguishes expired from unanswerable stale items', async () => {
   const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
-  assert.match(source, /decisionInboxItemStatusLabel\(item, now\)/u)
-  assert.match(source, /decisionInboxItemArchiveActionLabel\(item, now\)/u)
-  assert.match(source, /title="判断待ちをアーカイブへ移動"/u)
-  assert.match(source, /回答可能な質問が復旧している場合/u)
-  assert.match(source, /toast\.show\("判断待ちをアーカイブへ移しました/u)
-  assert.doesNotMatch(source, /期限切れの判断待ちをアーカイブへ移動/u)
+  expect(source).toMatch(/decisionInboxItemStatusLabel\(item, now\)/u)
+  expect(source).toMatch(/decisionInboxItemArchiveActionLabel\(item, now\)/u)
+  expect(source).toMatch(/title="判断待ちをアーカイブへ移動"/u)
+  expect(source).toMatch(/回答可能な質問が復旧している場合/u)
+  expect(source).toMatch(/toast\.show\("判断待ちをアーカイブへ移しました/u)
+  expect(source).not.toMatch(/期限切れの判断待ちをアーカイブへ移動/u)
 })
 
 test('decision inbox shows why an item cannot be answered and what to do instead', async () => {
   const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
-  assert.match(source, /decisionInboxItemAnswerUnavailableGuidance\(item, now\)/u)
-  assert.match(
-    source,
+  expect(source).toMatch(/decisionInboxItemAnswerUnavailableGuidance\(item, now\)/u)
+  expect(source).toMatch(
     /<DecisionInboxAnswerUnavailableNote theme=\{theme\} item=\{item\} now=\{now\} \/>/u,
   )
 })

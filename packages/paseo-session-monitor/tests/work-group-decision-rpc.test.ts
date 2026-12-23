@@ -1,9 +1,9 @@
-import assert from 'node:assert/strict'
+import { assertTruthy } from './assert-truthy.ts'
 import { createServer } from 'node:net'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'vite-plus/test'
+import { expect, test } from 'vite-plus/test'
 import type { PluginServerContext } from '@getpaseo/plugin/server'
 import { registerMonitorHandlers } from '../server/monitor.ts'
 
@@ -137,8 +137,8 @@ test('Araya の判断待ち画面 RPC が作業グループを読み、一括回
     },
     async (handlers, received) => {
       const listHandler = handlers.get('session-monitor.decision-work-groups-list')
-      assert.ok(listHandler)
-      assert.deepEqual(await Promise.resolve(listHandler({})), {
+      assertTruthy(listHandler)
+      expect(await Promise.resolve(listHandler({}))).toEqual({
         available: true,
         items: [
           {
@@ -160,15 +160,15 @@ test('Araya の判断待ち画面 RPC が作業グループを読み、一括回
       })
 
       const answerHandler = handlers.get('session-monitor.decision-work-groups-answer')
-      assert.ok(answerHandler)
-      assert.deepEqual(await Promise.resolve(answerHandler(answerInput)), {
+      assertTruthy(answerHandler)
+      expect(await Promise.resolve(answerHandler(answerInput))).toEqual({
         answered: true,
         answerSetId: 'answer-set-1',
         created: true,
       })
-      assert.deepEqual(
+      expect(
         received.map((request) => {
-          assert.ok(isRecord(request))
+          assertTruthy(isRecord(request))
           return {
             op: request.op,
             workGroupId: request.workGroupId,
@@ -177,17 +177,16 @@ test('Araya の判断待ち画面 RPC が作業グループを読み、一括回
             answers: request.answers,
           }
         }),
-        [
-          {
-            op: 'decision.work-groups.list',
-            workGroupId: undefined,
-            expectedRevision: undefined,
-            answerRequestId: undefined,
-            answers: undefined,
-          },
-          { op: 'decision.work-groups.answer', ...answerInput },
-        ],
-      )
+      ).toEqual([
+        {
+          op: 'decision.work-groups.list',
+          workGroupId: undefined,
+          expectedRevision: undefined,
+          answerRequestId: undefined,
+          answers: undefined,
+        },
+        { op: 'decision.work-groups.answer', ...answerInput },
+      ])
     },
   )
 })
@@ -199,8 +198,8 @@ test('Araya の判断待ち画面は未対応の作業グループ一覧を0件�
     },
     async (handlers) => {
       const listHandler = handlers.get('session-monitor.decision-work-groups-list')
-      assert.ok(listHandler)
-      assert.deepEqual(await Promise.resolve(listHandler({})), {
+      assertTruthy(listHandler)
+      expect(await Promise.resolve(listHandler({}))).toEqual({
         available: false,
         items: [],
         warnings: ['Araya Bridgeが作業グループ操作に未対応です。Araya側を更新してください。'],
