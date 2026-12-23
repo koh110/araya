@@ -1,0 +1,7 @@
+# テスト用ダミー値の誤検出を抑制する（実 secret ではない）。
+# redact.test.ts の JWT 形フィクスチャは実行時に組み立てるダミー。
+# discord.test.ts の 123456789012345678 はプレースホルダ Discord ID。
+e4c758ce62170722c5b27a843b2925056b0540b9:packages/paseo-session-monitor/tests/redact.test.ts:jwt:30
+11a5a524344097476f010abae3d24ad61ac5ec60:packages/paseo-session-monitor/tests/redact.test.ts:jwt:32
+c7be0082872dfe57706be2b5464f9d1a90bc1c48:packages/araya/test/discord.test.ts:discord-client-id:120
+c7be0082872dfe57706be2b5464f9d1a90bc1c48:packages/araya/test/discord.test.ts:discord-client-id:147
