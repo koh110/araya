@@ -447,10 +447,10 @@ function projectToolResult(
 }
 
 function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTimelineItem[] {
-  const messages = entry.model ?? []
   const result: ProviderTimelineItem[] = []
 
   if (ToolResultEntry.is(entry)) {
+    const messages = entry.model ?? []
     messages.forEach((message, index) => {
       return result.push(...projectToolResult(session, entry, message, index))
     })
@@ -459,6 +459,7 @@ function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTim
 
   if (SystemEntry.is(entry)) return result
 
+  const messages = entry.model ?? []
   const isCompaction = CompactionEntry.is(entry)
   const isUser = UserEntry.is(entry) || ResetEntry.is(entry)
   const isAssistant = AssistantEntry.is(entry) || isCompaction
@@ -467,9 +468,10 @@ function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTim
   messages.forEach((message, index) => {
     if (!isRecord(message)) return
     const role = isCompaction ? 'assistant' : isUser ? 'user' : 'assistant'
-    if (message.role === 'user' || message.role === 'assistant') {
+    const messageRole: unknown = message.role
+    if (messageRole === 'user' || messageRole === 'assistant') {
       result.push(...projectMessage(session, entry, message, index, role))
-    } else if (message.role === 'toolResult') {
+    } else if (messageRole === 'toolResult') {
       result.push(...projectToolResult(session, entry, message, index))
     }
   })
