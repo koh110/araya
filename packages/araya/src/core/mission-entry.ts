@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
 import { ChordMissionStore } from './chord-mission-store.ts'
-import { MissionIntake, type IntakeStore } from './mission-intake.ts'
+import { MissionIntake, principalForAuthor, type IntakeStore } from './mission-intake.ts'
 import type { MissionTransition } from './mission-reconciler.ts'
 import { MissionRuntime } from './mission-runtime.ts'
 import type { RuntimePort } from './runtime-port.ts'
@@ -66,7 +66,9 @@ export type MissionEntryDependencies<M extends MissionEntryMessage = MissionEntr
 export function createMissionEntryHandler<M extends MissionEntryMessage = MissionEntryMessage>(
   deps: MissionEntryDependencies<M>,
 ) {
-  const intake = new MissionIntake(deps.store, new MissionRuntime(deps.store, deps.runtime))
+  const intake = new MissionIntake(deps.store, new MissionRuntime(deps.store, deps.runtime), (authorId) => {
+    return principalForAuthor(authorId, 'discord')
+  })
   return {
     async handle(message: M, reply: MissionEntryReply): Promise<void> {
       const route = routeMissionMessage(message, deps.config)

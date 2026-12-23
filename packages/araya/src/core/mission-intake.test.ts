@@ -37,7 +37,8 @@ describe('MissionIntake', () => {
   it('fingerprint は内容の決定的な hash、principal は author から作る', () => {
     assert.equal(fingerprintOf('同じ内容'), fingerprintOf('同じ内容'))
     assert.notEqual(fingerprintOf('a'), fingerprintOf('b'))
-    assert.deepEqual(principalForAuthor('user-1'), { id: 'discord:user-1', kind: 'human', scopes: [] })
+    assert.deepEqual(principalForAuthor('user-1'), { id: 'human:user-1', kind: 'human', scopes: [] })
+    assert.deepEqual(principalForAuthor('user-1', 'discord'), { id: 'discord:user-1', kind: 'human', scopes: [] })
   })
 
   it('message を Mission にして dispatch し、running と receipt を返す', async () => {
