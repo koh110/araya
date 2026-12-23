@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict'
-import { describe, it } from 'vite-plus/test'
+import { expect, test } from 'vite-plus/test'
 import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
@@ -33,53 +32,51 @@ async function openIntake(): Promise<{ intake: MissionIntake; store: ChordMissio
   return { intake: new MissionIntake(missions, new MissionRuntime(missions, fake)), store: missions, fake }
 }
 
-describe('MissionIntake', () => {
-  it('fingerprint は内容の決定的な hash、principal は author から作る', () => {
-    assert.equal(fingerprintOf('同じ内容'), fingerprintOf('同じ内容'))
-    assert.notEqual(fingerprintOf('a'), fingerprintOf('b'))
-    assert.deepEqual(principalForAuthor('user-1'), { id: 'human:user-1', kind: 'human', scopes: [] })
-    assert.deepEqual(principalForAuthor('user-1', 'discord'), { id: 'discord:user-1', kind: 'human', scopes: [] })
+test('MissionIntake: fingerprint は内容の決定的な hash、principal は author から作る', () => {
+  expect(fingerprintOf('同じ内容')).toBe(fingerprintOf('同じ内容'))
+  expect(fingerprintOf('a')).not.toBe(fingerprintOf('b'))
+  expect(principalForAuthor('user-1')).toEqual({ id: 'human:user-1', kind: 'human', scopes: [] })
+  expect(principalForAuthor('user-1', 'discord')).toEqual({ id: 'discord:user-1', kind: 'human', scopes: [] })
+})
+
+test('MissionIntake: message を Mission にして dispatch し、running と receipt を返す', async () => {
+  const { intake } = await openIntake()
+
+  const result = await intake.intake(makeMessage(), { now: NOW, leaseExpiresAt: LEASE })
+
+  expect(result.ok).toBe(true)
+  if (result.ok) {
+    expect(result.mission.id).toBe('mission:msg-1')
+    expect(result.mission.state).toBe('running')
+    expect(result.receipt.requestId).toBe('req:msg-1')
+  }
+})
+
+test('MissionIntake: 同じ message の再配信は既存 receipt を返し、新しい実行を作らない', async () => {
+  const { intake, store } = await openIntake()
+  const first = await intake.intake(makeMessage(), { now: NOW, leaseExpiresAt: LEASE })
+  const second = await intake.intake(makeMessage(), { now: LATER, leaseExpiresAt: LEASE })
+
+  expect(first.ok).toBe(true)
+  expect(second.ok).toBe(true)
+  if (first.ok && second.ok) {
+    expect(second.receipt).toEqual(first.receipt)
+  }
+  expect((await store.get('mission:msg-1'))?.revision).toBe(2)
+})
+
+test('MissionIntake: 異なる message は独立した Mission になる', async () => {
+  const { intake } = await openIntake()
+  const first = await intake.intake(makeMessage(), { now: NOW, leaseExpiresAt: LEASE })
+  const second = await intake.intake(makeMessage({ messageId: 'msg-2', content: '別件の作業' }), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
   })
 
-  it('message を Mission にして dispatch し、running と receipt を返す', async () => {
-    const { intake } = await openIntake()
-
-    const result = await intake.intake(makeMessage(), { now: NOW, leaseExpiresAt: LEASE })
-
-    assert.equal(result.ok, true)
-    if (result.ok) {
-      assert.equal(result.mission.id, 'mission:msg-1')
-      assert.equal(result.mission.state, 'running')
-      assert.equal(result.receipt.requestId, 'req:msg-1')
-    }
-  })
-
-  it('同じ message の再配信は既存 receipt を返し、新しい実行を作らない', async () => {
-    const { intake, store } = await openIntake()
-    const first = await intake.intake(makeMessage(), { now: NOW, leaseExpiresAt: LEASE })
-    const second = await intake.intake(makeMessage(), { now: LATER, leaseExpiresAt: LEASE })
-
-    assert.equal(first.ok, true)
-    assert.equal(second.ok, true)
-    if (first.ok && second.ok) {
-      assert.deepEqual(second.receipt, first.receipt)
-    }
-    assert.equal((await store.get('mission:msg-1'))?.revision, 2)
-  })
-
-  it('異なる message は独立した Mission になる', async () => {
-    const { intake } = await openIntake()
-    const first = await intake.intake(makeMessage(), { now: NOW, leaseExpiresAt: LEASE })
-    const second = await intake.intake(makeMessage({ messageId: 'msg-2', content: '別件の作業' }), {
-      now: NOW,
-      leaseExpiresAt: LEASE,
-    })
-
-    assert.equal(first.ok, true)
-    assert.equal(second.ok, true)
-    if (first.ok && second.ok) {
-      assert.notEqual(first.mission.id, second.mission.id)
-      assert.notEqual(first.receipt.requestId, second.receipt.requestId)
-    }
-  })
+  expect(first.ok).toBe(true)
+  expect(second.ok).toBe(true)
+  if (first.ok && second.ok) {
+    expect(first.mission.id).not.toBe(second.mission.id)
+    expect(first.receipt.requestId).not.toBe(second.receipt.requestId)
+  }
 })

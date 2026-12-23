@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict'
-import { describe, it } from 'vite-plus/test'
+import { expect, test } from 'vite-plus/test'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxProvider } from '@earendil-works/pi-ai'
 import { Harness, MemoryStorage, createRegistry } from '@earendil-works/pi-durable'
@@ -30,43 +29,41 @@ async function openBindings() {
   return new ChordMainBindingStore(store)
 }
 
-describe('Main binding', () => {
-  it('bindMain は初回に作り、2回目は既存 binding を返す', async () => {
-    const { harness, model } = await openHarness()
-    const bindings = await openBindings()
-    try {
-      const first = await bindMain(harness, bindings, { owner: 'frontend-1', model, now: NOW })
-      const second = await bindMain(harness, bindings, { owner: 'frontend-1', model, now: LATER })
-      assert.deepEqual(second, first)
-      assert.deepEqual(await bindings.get(), first)
-    } finally {
-      await harness.close(BACKGROUND_CONTEXT)
-    }
-  })
+test('Main binding: bindMain は初回に作り、2回目は既存 binding を返す', async () => {
+  const { harness, model } = await openHarness()
+  const bindings = await openBindings()
+  try {
+    const first = await bindMain(harness, bindings, { owner: 'frontend-1', model, now: NOW })
+    const second = await bindMain(harness, bindings, { owner: 'frontend-1', model, now: LATER })
+    expect(second).toEqual(first)
+    expect(await bindings.get()).toEqual(first)
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT)
+  }
+})
 
-  it('rebindMain は明示的に新しい conversation へ切り替える', async () => {
-    const { harness, model } = await openHarness()
-    const bindings = await openBindings()
-    try {
-      const first = await bindMain(harness, bindings, { owner: 'frontend-1', model, now: NOW })
-      const rebound = await rebindMain(harness, bindings, { owner: 'frontend-2', model, now: LATER })
-      assert.notEqual(rebound.conversationId, first.conversationId)
-      assert.equal(rebound.owner, 'frontend-2')
-      assert.deepEqual(await bindings.get(), rebound)
-    } finally {
-      await harness.close(BACKGROUND_CONTEXT)
-    }
-  })
+test('Main binding: rebindMain は明示的に新しい conversation へ切り替える', async () => {
+  const { harness, model } = await openHarness()
+  const bindings = await openBindings()
+  try {
+    const first = await bindMain(harness, bindings, { owner: 'frontend-1', model, now: NOW })
+    const rebound = await rebindMain(harness, bindings, { owner: 'frontend-2', model, now: LATER })
+    expect(rebound.conversationId).not.toBe(first.conversationId)
+    expect(rebound.owner).toBe('frontend-2')
+    expect(await bindings.get()).toEqual(rebound)
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT)
+  }
+})
 
-  it('unbind した後は binding が残らない', async () => {
-    const { harness, model } = await openHarness()
-    const bindings = await openBindings()
-    try {
-      await bindMain(harness, bindings, { owner: 'frontend-1', model, now: NOW })
-      await bindings.unbind()
-      assert.equal(await bindings.get(), undefined)
-    } finally {
-      await harness.close(BACKGROUND_CONTEXT)
-    }
-  })
+test('Main binding: unbind した後は binding が残らない', async () => {
+  const { harness, model } = await openHarness()
+  const bindings = await openBindings()
+  try {
+    await bindMain(harness, bindings, { owner: 'frontend-1', model, now: NOW })
+    await bindings.unbind()
+    expect(await bindings.get()).toBe(undefined)
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT)
+  }
 })
