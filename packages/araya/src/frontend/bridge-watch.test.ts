@@ -27,13 +27,13 @@ function nextFrame(
     const timer = setTimeout(() => {
       return finish(new Error('watch frame timed out'))
     }, 5_000)
-    const onLine = (line: string) => {
+    function onLine(line: string) {
       return finish(undefined, line)
     }
-    const onError = (error: Error) => {
+    function onError(error: Error) {
       return finish(error)
     }
-    const onClose = () => {
+    function onClose() {
       return finish(new Error('watch socket closed'))
     }
 

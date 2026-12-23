@@ -1477,7 +1477,7 @@ export function createDiscordPlugin(
     let gatewayConnected = false
     let gatewayConnectCompleted = false
     let shuttingDown = false
-    const stopExternalAdmission = () => {
+    function stopExternalAdmission() {
       shuttingDown = true
       // Bridge 側だけを先に閉じ、loop が停止する前の内部 inject は onQuiesce まで妨げない
       frontendBridge?.stopAccepting()
@@ -1531,7 +1531,7 @@ export function createDiscordPlugin(
               // coordination 用の generation は持たない
               try {
                 const registered = new Set(notificationDispatcher.sinkIds)
-                const isComplete = (sinkId: string) => {
+                function isComplete(sinkId: string) {
                   return fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)
                 }
 
@@ -1827,7 +1827,7 @@ export function createDiscordPlugin(
       let timeout: ReturnType<typeof setTimeout> | undefined
       let stopListener: (() => void) | undefined
       let bridgeCloseStarted = false
-      const closeAbandonedBridge = () => {
+      function closeAbandonedBridge() {
         if (bridgeCloseStarted) return
         bridgeCloseStarted = true
         void bridge.close().catch((error: unknown) => {
@@ -2455,7 +2455,7 @@ export function createDiscordPlugin(
       // closure 内での代入を TS の narrowing が追跡しないため、読み出しは明示的な
       // 戻り値型の getter 経由にする（直接読くと初期値 'pending' で narrowed され、
       // 'fulfilled' comparison が TS2367 になる）
-      const readOperationOutcome = (): OperationOutcome => {
+      function readOperationOutcome(): OperationOutcome {
         return operationOutcome
       }
 
@@ -2783,7 +2783,7 @@ export function createDiscordPlugin(
       // gateway を閉じる前に loop を止める（送信先の gateway が無くなった後の deliver を避ける）。
       // quiesce（viewer 側の shutdown 作業: handler drain・unfinished 保存・gateway close）は
       // Discord 固有なので port として core に渡す
-      const quiesceViewer = async () => {
+      async function quiesceViewer() {
         const chatHandler = chatHandlerRef.current
         chatHandler?.stopAccepting()
         const pending = chatHandler?.pendingCount() ?? {
@@ -2890,9 +2890,7 @@ export function createDiscordPlugin(
         }
 
         await Promise.all([closeGateway(), settleBridgeClose()])
-      }
-
-      const shutdownOutcome = await appHost.shutdown({
+      }  const shutdownOutcome = await appHost.shutdown({
         loopBudgetMs: waits.loopMs,
         sessionBudgetMs: waits.sessionMs,
         onQuiesce: quiesceViewer,

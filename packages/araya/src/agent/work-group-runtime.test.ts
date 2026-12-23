@@ -79,7 +79,7 @@ test('work-group runtime: 書き込み・複合・非 GET の bash は lease 無
 
 test('work-group runtime: gate は read-only bash を通し、書き込み系は lease 無しで拒否する', async () => {
   const calls: string[] = []
-  const fakeTool = (name: string) => {
+  function fakeTool(name: string) {
     return defineTool({
       name,
       description: 'test tool',
@@ -100,7 +100,7 @@ test('work-group runtime: gate は read-only bash を通し、書き込み系は
   }, '/repo')
   const api = { conversationId: 1 }
   const context = {}
-  const call = async (tool: ToolRegistration, args: Record<string, unknown>): Promise<{ output?: { type?: string }[] }> => {
+  async function call(tool: ToolRegistration, args: Record<string, unknown>): Promise<{ output?: { type?: string }[] }> {
     return Reflect.apply(tool.execute, tool, [args, api, context])
   }
   const readOnly = await call(gated[0]!, { command: 'gh pr view 270' })

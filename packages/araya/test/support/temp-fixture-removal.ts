@@ -78,7 +78,7 @@ async function remainingTree(root: string): Promise<string> {
   const lines: string[] = []
   let visited = 0
 
-  const visit = async (directory: string, prefix: string, depth: number): Promise<void> => {
+  async function visit(directory: string, prefix: string, depth: number): Promise<void> {
     let entries: import('node:fs').Dirent[]
 
     try {

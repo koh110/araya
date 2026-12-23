@@ -65,6 +65,7 @@ type DurablePersistence = {
   lastEntryId?: EntryId
 }
 
+// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
 class PiDurableProviderError extends Error {
   readonly code: string
 
@@ -75,212 +76,214 @@ class PiDurableProviderError extends Error {
   }
 }
 
-class PiDurableReadModel {
-  private readonly storage: ReadStorage
-  readonly databaseIdentity: string
-
-  private constructor(storage: ReadStorage, databaseIdentity: string) {
-    this.storage = storage
-    this.databaseIdentity = databaseIdentity
+async function identifyPiDurableDatabase(databasePath: string) {
+  if (!path.isAbsolute(databasePath)) {
+    throw new PiDurableProviderError(
+      'database_path_invalid',
+      'PI_DURABLE_DATABASE_PATH must be an absolute path to an existing database.',
+    )
   }
 
-  static async identify(databasePath: string) {
-    if (!path.isAbsolute(databasePath)) {
-      throw new PiDurableProviderError(
-        'database_path_invalid',
-        'PI_DURABLE_DATABASE_PATH must be an absolute path to an existing database.',
-      )
-    }
-
-    let resolvedPath: string
-    try {
-      resolvedPath = await fs.realpath(databasePath)
-    } catch {
-      throw new PiDurableProviderError(
-        'database_not_found',
-        'The configured Pi Durable database does not exist or is not accessible.',
-      )
-    }
-
-    let stat: Awaited<ReturnType<typeof fs.stat>>
-    try {
-      stat = await fs.stat(resolvedPath)
-    } catch {
-      throw new PiDurableProviderError(
-        'database_not_found',
-        'The configured Pi Durable database does not exist or is not accessible.',
-      )
-    }
-    if (!stat.isFile()) {
-      throw new PiDurableProviderError(
-        'database_not_found',
-        'The configured Pi Durable database must be an existing file.',
-      )
-    }
-
-    return createHash('sha256').update(`${resolvedPath}\0${stat.dev}\0${stat.ino}`).digest('hex')
+  let resolvedPath: string
+  try {
+    resolvedPath = await fs.realpath(databasePath)
+  } catch {
+    throw new PiDurableProviderError(
+      'database_not_found',
+      'The configured Pi Durable database does not exist or is not accessible.',
+    )
   }
 
-  static async open(databasePath: string) {
-    if (!path.isAbsolute(databasePath)) {
-      throw new PiDurableProviderError(
-        'database_path_invalid',
-        'PI_DURABLE_DATABASE_PATH must be an absolute path to an existing database.',
-      )
-    }
-
-    let resolvedPath: string
-    try {
-      resolvedPath = await fs.realpath(databasePath)
-    } catch {
-      throw new PiDurableProviderError(
-        'database_not_found',
-        'The configured Pi Durable database does not exist or is not accessible.',
-      )
-    }
-
-    let stat: Awaited<ReturnType<typeof fs.stat>>
-    try {
-      stat = await fs.stat(resolvedPath)
-    } catch {
-      throw new PiDurableProviderError(
-        'database_not_found',
-        'The configured Pi Durable database does not exist or is not accessible.',
-      )
-    }
-    if (!stat.isFile()) {
-      throw new PiDurableProviderError(
-        'database_not_found',
-        'The configured Pi Durable database must be an existing file.',
-      )
-    }
-
-    const databaseIdentity = createHash('sha256')
-      .update(`${resolvedPath}\0${stat.dev}\0${stat.ino}`)
-      .digest('hex')
-    let database: DatabaseSync
-    try {
-      database = new DatabaseSync(resolvedPath, { readOnly: true })
-    } catch {
-      throw new PiDurableProviderError(
-        'database_unreadable',
-        'The configured Pi Durable database could not be opened for schema validation.',
-      )
-    }
-
-    let schemaVersion: number | undefined
-    try {
-      const row: { version?: unknown } | undefined = database
-        .prepare('SELECT version FROM durable_schema WHERE singleton = 1')
-        .get()
-      schemaVersion = typeof row?.version === 'number' ? row.version : undefined
-    } catch {
-      throw new PiDurableProviderError(
-        'database_schema_invalid',
-        'The configured file does not contain a readable Pi Durable schema.',
-      )
-    } finally {
-      database.close()
-    }
-
-    if (schemaVersion !== CURRENT_SQLITE_SCHEMA_VERSION) {
-      throw new PiDurableProviderError(
-        'unsupported_database_schema',
-        'The Pi Durable database schema does not match the version supported by this provider.',
-      )
-    }
-
-    let storage: Awaited<ReturnType<typeof openNodeSqliteStorage>>
-    try {
-      storage = await openNodeSqliteStorage(resolvedPath, {
-        busyTimeoutMs: SQLITE_BUSY_TIMEOUT_MS,
-        walAutoCheckpointPages: SQLITE_WAL_AUTOCHECKPOINT_PAGES,
-      })
-    } catch {
-      throw new PiDurableProviderError(
-        'database_open_failed',
-        'The validated Pi Durable database could not be opened.',
-      )
-    }
-
-    return new PiDurableReadModel(storage, databaseIdentity)
+  let stat: Awaited<ReturnType<typeof fs.stat>>
+  try {
+    stat = await fs.stat(resolvedPath)
+  } catch {
+    throw new PiDurableProviderError(
+      'database_not_found',
+      'The configured Pi Durable database does not exist or is not accessible.',
+    )
+  }
+  if (!stat.isFile()) {
+    throw new PiDurableProviderError(
+      'database_not_found',
+      'The configured Pi Durable database must be an existing file.',
+    )
   }
 
-  async conversation(id: ConversationId) {
-    return await this.storage.conversation(id, BACKGROUND_CONTEXT)
+  return createHash('sha256').update(`${resolvedPath}\0${stat.dev}\0${stat.ino}`).digest('hex')
+}
+
+async function openPiDurableReadModel(databasePath: string) {
+  if (!path.isAbsolute(databasePath)) {
+    throw new PiDurableProviderError(
+      'database_path_invalid',
+      'PI_DURABLE_DATABASE_PATH must be an absolute path to an existing database.',
+    )
   }
 
-  async listConversations(limit: number, query?: string) {
-    const matching: ConversationRecord[] = []
-    let cursor: Cursor | undefined
-    let scanned = 0
-    const normalizedQuery = query?.trim().toLocaleLowerCase()
+  let resolvedPath: string
+  try {
+    resolvedPath = await fs.realpath(databasePath)
+  } catch {
+    throw new PiDurableProviderError(
+      'database_not_found',
+      'The configured Pi Durable database does not exist or is not accessible.',
+    )
+  }
 
-    do {
-      const pageLimit = Math.min(
-        PAGE_SIZE,
-        normalizedQuery ? MAX_CONVERSATION_SCAN - scanned : limit - matching.length,
-      )
-      if (pageLimit <= 0) break
-      const page = await this.storage.scanConversations(
-        { order: 'descending' },
-        pageLimit,
-        cursor,
-        BACKGROUND_CONTEXT,
-      )
-      scanned += page.items.length
-      for (const conversation of page.items) {
-        const searchableText = [
-          `Pi Durable ${conversation.id}`,
-          conversationDescription(conversation),
-          conversation.id,
-          conversation.parent?.conversationId,
-          conversation.owner?.conversationId,
-          conversation.owner?.taskId,
-        ]
-          .filter((value) => {
-            return value !== undefined
-          })
-          .join(' ')
-          .toLocaleLowerCase()
-        if (normalizedQuery !== undefined && !searchableText.includes(normalizedQuery)) {
-          continue
-        }
-        matching.push(conversation)
-        if (matching.length >= limit) break
+  let stat: Awaited<ReturnType<typeof fs.stat>>
+  try {
+    stat = await fs.stat(resolvedPath)
+  } catch {
+    throw new PiDurableProviderError(
+      'database_not_found',
+      'The configured Pi Durable database does not exist or is not accessible.',
+    )
+  }
+  if (!stat.isFile()) {
+    throw new PiDurableProviderError(
+      'database_not_found',
+      'The configured Pi Durable database must be an existing file.',
+    )
+  }
+
+  const databaseIdentity = createHash('sha256')
+    .update(`${resolvedPath}\0${stat.dev}\0${stat.ino}`)
+    .digest('hex')
+  let database: DatabaseSync
+  try {
+    database = new DatabaseSync(resolvedPath, { readOnly: true })
+  } catch {
+    throw new PiDurableProviderError(
+      'database_unreadable',
+      'The configured Pi Durable database could not be opened for schema validation.',
+    )
+  }
+
+  let schemaVersion: number | undefined
+  try {
+    const row: { version?: unknown } | undefined = database
+      .prepare('SELECT version FROM durable_schema WHERE singleton = 1')
+      .get()
+    schemaVersion = typeof row?.version === 'number' ? row.version : undefined
+  } catch {
+    throw new PiDurableProviderError(
+      'database_schema_invalid',
+      'The configured file does not contain a readable Pi Durable schema.',
+    )
+  } finally {
+    database.close()
+  }
+
+  if (schemaVersion !== CURRENT_SQLITE_SCHEMA_VERSION) {
+    throw new PiDurableProviderError(
+      'unsupported_database_schema',
+      'The Pi Durable database schema does not match the version supported by this provider.',
+    )
+  }
+
+  let storage: Awaited<ReturnType<typeof openNodeSqliteStorage>>
+  try {
+    storage = await openNodeSqliteStorage(resolvedPath, {
+      busyTimeoutMs: SQLITE_BUSY_TIMEOUT_MS,
+      walAutoCheckpointPages: SQLITE_WAL_AUTOCHECKPOINT_PAGES,
+    })
+  } catch {
+    throw new PiDurableProviderError(
+      'database_open_failed',
+      'The validated Pi Durable database could not be opened.',
+    )
+  }
+
+  return createPiDurableReadModel(storage, databaseIdentity)
+}
+
+function createPiDurableReadModel(storage: ReadStorage, databaseIdentity: string) {
+async function conversation(id: ConversationId) {
+  return await storage.conversation(id, BACKGROUND_CONTEXT)
+}
+
+async function listConversations(limit: number, query?: string) {
+  const matching: ConversationRecord[] = []
+  let cursor: Cursor | undefined
+  let scanned = 0
+  const normalizedQuery = query?.trim().toLocaleLowerCase()
+
+  do {
+    const pageLimit = Math.min(
+      PAGE_SIZE,
+      normalizedQuery ? MAX_CONVERSATION_SCAN - scanned : limit - matching.length,
+    )
+    if (pageLimit <= 0) break
+    const page = await storage.scanConversations(
+      { order: 'descending' },
+      pageLimit,
+      cursor,
+      BACKGROUND_CONTEXT,
+    )
+    scanned += page.items.length
+    for (const conversation of page.items) {
+      const searchableText = [
+        `Pi Durable ${conversation.id}`,
+        conversationDescription(conversation),
+        conversation.id,
+        conversation.parent?.conversationId,
+        conversation.owner?.conversationId,
+        conversation.owner?.taskId,
+      ]
+        .filter((value) => {
+          return value !== undefined
+        })
+        .join(' ')
+        .toLocaleLowerCase()
+      if (normalizedQuery !== undefined && !searchableText.includes(normalizedQuery)) {
+        continue
       }
-      cursor = page.next
-    } while (cursor !== undefined && matching.length < limit && scanned < MAX_CONVERSATION_SCAN)
+      matching.push(conversation)
+      if (matching.length >= limit) break
+    }
+    cursor = page.next
+  } while (cursor !== undefined && matching.length < limit && scanned < MAX_CONVERSATION_SCAN)
 
-    return matching
-  }
+  return matching
+}
 
-  async visibleEntry(conversationId: ConversationId, entryId: EntryId) {
-    return await this.storage.entry(conversationId, entryId, BACKGROUND_CONTEXT)
-  }
+async function visibleEntry(conversationId: ConversationId, entryId: EntryId) {
+  return await storage.entry(conversationId, entryId, BACKGROUND_CONTEXT)
+}
 
-  async *entries(conversationId: ConversationId, minEntryId?: EntryId) {
-    let cursor: Cursor | undefined
-    do {
-      const page = await this.storage.scanEntries(
-        {
-          conversationId,
-          order: 'ascending',
-          ...(minEntryId === undefined ? {} : { minEntryId }),
-        },
-        PAGE_SIZE,
-        cursor,
-        BACKGROUND_CONTEXT,
-      )
-      yield page.items
-      cursor = page.next
-    } while (cursor !== undefined)
-  }
+async function*entries(conversationId: ConversationId, minEntryId?: EntryId) {
+  let cursor: Cursor | undefined
+  do {
+    const page = await storage.scanEntries(
+      {
+        conversationId,
+        order: 'ascending',
+        ...(minEntryId === undefined ? {} : { minEntryId }),
+      },
+      PAGE_SIZE,
+      cursor,
+      BACKGROUND_CONTEXT,
+    )
+    yield page.items
+    cursor = page.next
+  } while (cursor !== undefined)
+}
 
-  async close() {
-    await this.storage.close(BACKGROUND_CONTEXT)
+async function close() {
+  await storage.close(BACKGROUND_CONTEXT)
+}
+  return {
+    databaseIdentity,
+    conversation,
+    listConversations,
+    visibleEntry,
+    entries,
+    close
   }
 }
+
+type PiDurableReadModel = ReturnType<typeof createPiDurableReadModel>
 
 type ProviderSession = {
   sessionId: string
@@ -398,9 +401,9 @@ function projectMessage(
     })
   }
 
-  blocks.forEach((block, blockIndex) => {
-    if (!isRecord(block) || block.type !== 'toolCall') return
-    if (typeof block.id !== 'string' || typeof block.name !== 'string') return
+  for (const [blockIndex, block] of blocks.entries()) {
+    if (!isRecord(block) || block.type !== 'toolCall') continue
+    if (typeof block.id !== 'string' || typeof block.name !== 'string') continue
     const id = timelineId(entry.id, `tool-${messageIndex}-${blockIndex}`)
     const input = safeJson(block.arguments)
     session.toolCalls.set(block.id, { id, name: block.name, input })
@@ -413,7 +416,7 @@ function projectMessage(
       error: null,
       type: 'tool_call',
     })
-  })
+  }
 
   return items
 }
@@ -451,9 +454,9 @@ function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTim
   const result: ProviderTimelineItem[] = []
 
   if (ToolResultEntry.is(entry)) {
-    messages.forEach((message, index) => {
-      return result.push(...projectToolResult(session, entry, message, index))
-    })
+    for (const [index, message] of messages.entries()) {
+      result.push(...projectToolResult(session, entry, message, index))
+    }
     return result
   }
 
@@ -464,15 +467,15 @@ function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTim
   const isAssistant = AssistantEntry.is(entry) || isCompaction
   if (!isUser && !isAssistant) return result
 
-  messages.forEach((message, index) => {
-    if (!isRecord(message)) return
+  for (const [index, message] of messages.entries()) {
+    if (!isRecord(message)) continue
     const role = isCompaction ? 'assistant' : isUser ? 'user' : 'assistant'
     if (message.role === 'user' || message.role === 'assistant') {
       result.push(...projectMessage(session, entry, message, index, role))
     } else if (message.role === 'toolResult') {
       result.push(...projectToolResult(session, entry, message, index))
     }
-  })
+  }
 
   return result
 }
@@ -517,6 +520,7 @@ function readDatabasePath(
   return (
     options.databasePath ??
     launchEnvironment?.PI_DURABLE_DATABASE_PATH ??
+    // oxlint-disable-next-line node/no-process-env -- launchEnvironment が無い場合の最終フォールバックとして環境変数を読む境界
     process.env.PI_DURABLE_DATABASE_PATH
   )
 }
@@ -575,7 +579,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
 
       function getReader() {
         if (readerPromise === undefined) {
-          readerPromise = PiDurableReadModel.open(getDatabasePath()).catch((error: unknown) => {
+          readerPromise = openPiDurableReadModel(getDatabasePath()).catch((error: unknown) => {
             readerPromise = undefined
             throw error
           })
@@ -618,7 +622,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
       async function waitForPoll(delayMs: number, signal: AbortSignal) {
         if (signal.aborted) return
         await new Promise<void>((resolve) => {
-          const finish = () => {
+          function finish() {
             clearTimeout(timer)
             signal.removeEventListener('abort', finish)
             resolve()
@@ -692,7 +696,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
         let session: ProviderSession | undefined
         try {
           const persisted = parsePersistence(input.persistence)
-          const databaseIdentity = await PiDurableReadModel.identify(getDatabasePath())
+          const databaseIdentity = await identifyPiDurableDatabase(getDatabasePath())
           if (persisted.databaseIdentity !== databaseIdentity) {
             throw new PiDurableProviderError(
               'database_identity_mismatch',

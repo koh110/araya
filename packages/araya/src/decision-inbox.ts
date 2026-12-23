@@ -375,6 +375,7 @@ async function persistPaseoDecisionInboxArchiveEntry(
 
 function legacyAgentDecisionDirectory(legacyPaseoHome?: string): string {
   return path.join(
+    // oxlint-disable-next-line node/no-process-env -- legacy パスの解決境界で明示 home が無い場合のフォールバック
     legacyPaseoHome ?? process.env.PASEO_HOME ?? path.join(os.homedir(), '.paseo'),
     'plugin-data',
     'confirmation-center',
@@ -1263,7 +1264,7 @@ function answerTargetOf(
   state: LoopState,
   input: DecisionInboxAnswerInput & { nowMs: number },
 ): AnswerTarget {
-  const recordOf = (item: DecisionInboxItem) => {
+  function recordOf(item: DecisionInboxItem) {
     return state.proposals.find((proposal) => {
       return proposal.key === item.sourceKey && proposal.createdAt === item.createdAt
     })

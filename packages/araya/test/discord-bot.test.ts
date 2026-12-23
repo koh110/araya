@@ -269,7 +269,7 @@ function makeSlashInteraction(
 }
 
 // 通知投稿の stub。bot テストが実 Discord REST へ行かないように共通で注入する
-const noticeStubFetch = async () => {
+async function noticeStubFetch() {
   return { ok: true } as const
 }
 
@@ -4377,7 +4377,7 @@ test('discord bot: backfill 実行中に live が受理した unfinished より�
     lastSeenMessageId: cursorBefore,
   })
 
-  const hang = () => {
+  function hang() {
     return new Promise<string>((resolve) => {
       releasePending.push(() => {
         resolve('release')

@@ -1101,7 +1101,7 @@ function LoopView({
       setEditingGoal(false);
     },
   });
-  const invalidateGoalDeletionQueries = async () => {
+  async function invalidateGoalDeletionQueries() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
       queryClient.invalidateQueries({
@@ -1134,7 +1134,7 @@ function LoopView({
       ]);
     },
   });
-  const handleGoalDeletionMutationError = async (error: unknown) => {
+  async function handleGoalDeletionMutationError(error: unknown) {
     setGoalDeletionPreview(null);
     setGoalDeletionError(error instanceof Error ? error.message : "Goalの状態を確認できませんでした。");
     await invalidateGoalDeletionQueries();
@@ -1860,7 +1860,7 @@ function SessionsView({
   const dragStartHeightRef = useRef(0);
   const closingRef = useRef(false);
 
-  const animateSheetTo = (height: number, onComplete?: () => void) => {
+  function animateSheetTo(height: number, onComplete?: () => void) {
     heightRef.current = height;
     sheetHeight.stopAnimation();
     Animated.timing(sheetHeight, {
@@ -1871,12 +1871,12 @@ function SessionsView({
     }).start(onComplete);
   };
 
-  const animateToSnap = (nextSnap: SessionSheetSnap) => {
+  function animateToSnap(nextSnap: SessionSheetSnap) {
     setSnap(nextSnap);
     animateSheetTo(sessionSheetHeight(nextSnap, containerHeightRef.current));
   };
 
-  const handleSelectConversation = (conversationId: number) => {
+  function handleSelectConversation(conversationId: number) {
     closingRef.current = false;
     onSelectConversation(conversationId);
     // 選択直後は半分まで引き上げる。コンテナ高さが未計測なら onLayout で補う。
@@ -1885,7 +1885,7 @@ function SessionsView({
     }
   };
 
-  const handleClose = () => {
+  function handleClose() {
     if (closingRef.current) {
       return;
     }
@@ -1895,7 +1895,7 @@ function SessionsView({
     });
   };
 
-  const handleLayout = (event: { nativeEvent: { layout: { height: number } } }) => {
+  function handleLayout(event: { nativeEvent: { layout: { height: number } } }) {
     const height = event.nativeEvent.layout.height;
     if (height > 0 && height !== containerHeightRef.current) {
       containerHeightRef.current = height;
@@ -3088,7 +3088,7 @@ function MainMessageComposer({
   // Enter 送信（blurOnSubmit）は物理キーボード前提の web だけで有効にする。
   // モバイルは Discord 同様、Return が常に改行で、送信は専用ボタンのみとする。
   const supportsEnterToSubmit = Platform.OS === "web";
-  const submitContent = async ({ content }: { content: string }) => {
+  async function submitContent({ content }: { content: string }) {
     if (content.trim() === "") return;
     setError(null);
     if (pendingRequest.current?.content !== content) {
@@ -3245,7 +3245,7 @@ function MainConversationView({
     if (Platform.OS !== "ios") {
       return;
     }
-    const animateWithKeyboard = (event: { duration: number; easing: keyof typeof LayoutAnimation.Types }) => {
+    function animateWithKeyboard(event: { duration: number; easing: keyof typeof LayoutAnimation.Types }) {
       LayoutAnimation.configureNext({
         duration: event.duration > 10 ? event.duration : 250,
         update: { duration: 100, type: LayoutAnimation.Types[event.easing] },

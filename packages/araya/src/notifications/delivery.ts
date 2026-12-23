@@ -85,6 +85,7 @@ export type NotificationSinkProgress = {
   markUnitDelivered(unitIndex: number): Promise<number>
 }
 
+// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
 export class NotificationPersistenceError extends Error {
   constructor() {
     super('notification_persistence_failed')
@@ -98,6 +99,7 @@ export function isNotificationDeliveryIncomplete(error: unknown): boolean {
   return error instanceof Error && error.message === 'notification_delivery_incomplete'
 }
 
+// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
 class NotificationAppendTimeoutError extends Error {
   constructor() {
     super('notification_append_timeout_ambiguous')
@@ -380,7 +382,7 @@ export function createNotificationDispatcher(input: {
           }
           return { sinkId: sink.id, status, alreadyCompleted: false as const }
         })
-        const releaseAttempt = () => {
+        function releaseAttempt() {
           void Promise.allSettled(trackerOperations).then(() => {return sinkAttempts.delete(attemptKey)})
         }
         let attemptSettled = false

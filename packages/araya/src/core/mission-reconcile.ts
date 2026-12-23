@@ -12,7 +12,7 @@ export function createMissionReconcileLoop(deps: {
   log?: (entry: Record<string, unknown>) => void
 }) {
   let timer: NodeJS.Timeout | undefined
-  const tick = async (): Promise<MissionTransition[]> => {
+  async function tick(): Promise<MissionTransition[]> {
     const transitions = await reconcileRunningMissions(deps.store, deps.runtime, deps.now())
     for (const transition of transitions) {
       deps.log?.({

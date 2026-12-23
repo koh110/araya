@@ -41,6 +41,7 @@ function isStringOrNull(value: unknown): value is string | null {
   return value === null || typeof value === 'string'
 }
 
+// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
 class AcpBridgeError extends Error {
   readonly code: string
 
@@ -70,7 +71,7 @@ async function requestBridge(
     const timer = setTimeout(() => {
       return fail(new AcpBridgeError('bridge_timeout'))
     }, timeoutMs)
-    const onAbort = () => {
+    function onAbort() {
       return fail(new AcpBridgeError('bridge_request_cancelled'))
     }
 
@@ -162,10 +163,10 @@ function openHistoryWatch(
     let terminalError: Error | undefined
     let handshakeTimer: ReturnType<typeof setTimeout> | undefined
 
-    const removeSignal = () => {
+    function removeSignal() {
       return signal?.removeEventListener('abort', onAbort)
     }
-    const onAbort = () => {
+    function onAbort() {
       return finish(new AcpBridgeError('bridge_request_cancelled'))
     }
 
@@ -309,7 +310,7 @@ function openHistoryWatch(
 function waitForRetry(delayMs: number, signal: AbortSignal) {
   if (signal.aborted) return Promise.resolve()
   return new Promise<void>((resolve) => {
-    const finish = () => {
+    function finish() {
       clearTimeout(timer)
       signal.removeEventListener('abort', finish)
       resolve()
@@ -328,11 +329,11 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
   if (signal.aborted) return Promise.reject(new AcpBridgeError('bridge_request_cancelled'))
 
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
+    function onAbort() {
       cleanup()
       reject(new AcpBridgeError('bridge_request_cancelled'))
     }
-    const cleanup = () => {
+    function cleanup() {
       return signal.removeEventListener('abort', onAbort)
     }
     signal.addEventListener('abort', onAbort, { once: true })
@@ -991,7 +992,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
       const content = textPrompt(params.prompt)
       const requestId = randomUUID()
       const cancellation = new AbortController()
-      const onRequestAbort = () => {
+      function onRequestAbort() {
         return cancellation.abort()
       }
       if (signal.aborted) cancellation.abort()

@@ -54,7 +54,7 @@ describe('Araya Main へのメッセージ送信', () => {
       'send button submits through submitContent',
     )
     assert.ok(
-      composer.includes('const submitContent = async ({ content }: { content: string }) => {'),
+      composer.includes('async function submitContent({ content }: { content: string }) {'),
       'submitContent is a single shared flow',
     )
     assert.ok(

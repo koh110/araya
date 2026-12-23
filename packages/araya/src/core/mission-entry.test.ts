@@ -82,7 +82,7 @@ async function openHandler() {
       return LEASE
     },
   })
-  const reply = async (content: string, nonce: string) => {
+  async function reply(content: string, nonce: string) {
     replies.push({ content, nonce })
   }
   return { handler, missions, replies, chatHandled, reply }

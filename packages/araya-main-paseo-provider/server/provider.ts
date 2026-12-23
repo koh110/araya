@@ -115,6 +115,7 @@ type PersistedBinding = {
   notificationCursor: number
 }
 
+// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
 class BridgeError extends Error {
   code: string
 
@@ -1277,7 +1278,7 @@ export function createProvider() {
         const droppedThrough = history.droppedThrough
         let previousSequence = 0
         let sequenceCursor = session.notificationCursor
-        const emitGap = (fromSequence: number, throughSequence: number) => {
+        function emitGap(fromSequence: number, throughSequence: number) {
           if (fromSequence > throughSequence) return
           emitTimelineItem(session, {
             type: 'plugin',
@@ -1524,7 +1525,7 @@ export function createProvider() {
       async function openSession(input: Extract<ProviderInput, { type: 'session.open' }>) {
         openingSessions.get(input.sessionId)?.abort()
         const controller = new AbortController()
-        const abortForConnectionClose = () => {
+        function abortForConnectionClose() {
           controller.abort()
         }
         openingSessions.set(input.sessionId, controller)

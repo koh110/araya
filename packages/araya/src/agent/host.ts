@@ -259,7 +259,7 @@ function waitUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
       resolve(false)
       return
     }
-    const onAbort = () => {
+    function onAbort() {
       clearTimeout(timer)
       resolve(false)
     }
@@ -285,7 +285,7 @@ export function createReporterTask(deps: {
   deliveryRetryMs: number
   log?: (entry: Record<string, unknown>) => void
 }) {
-  const completed = (report: string) => {
+  function completed(report: string) {
     return {
       status: 'terminal',
       outcome: { status: 'completed', result: { report } },
@@ -1267,7 +1267,7 @@ export async function openArayaAgentHost(
     // 判断 run ごとに作り替える使用量（tool 側は毎回これを読む）
     let readBudget = emptyConversationReadBudget()
 
-    const startLoopConversation = async () => {
+    async function startLoopConversation() {
       return await activeHarness.createConversation(
         {
           ownership: { kind: 'ownerless' },
@@ -1276,7 +1276,7 @@ export async function openArayaAgentHost(
       )
     }
 
-    const ensureLoopConversation = async (request: LoopDecideRequest) => {
+    async function ensureLoopConversation(request: LoopDecideRequest) {
       let conversation: Conversation
 
       if (request.conversationId === null) {
@@ -1539,7 +1539,7 @@ export async function openArayaAgentHost(
           }
 
           const unresolvedTargetToolCalls = new Set(targetToolCallKeys)
-          const scanToolEntries = (toolEntries: typeof page.items) => {
+          function scanToolEntries(toolEntries: typeof page.items) {
             for (const entry of [...toolEntries].sort((left, right) => {
               return Number(left.id) - Number(right.id)
             })) {

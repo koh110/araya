@@ -55,7 +55,7 @@ async function makeLoopCliFixture() {
   const dataDir = path.join(root, 'data')
   const lines: string[] = []
 
-  const run = async (args: string[]) => {
+  async function run(args: string[]) {
     lines.length = 0
 
     try {
@@ -423,7 +423,7 @@ test('loop cli: 同時の部分更新はstore lock内で最新Goalへmergeする
     }
 
     try {
-      const runUpdate = (args: string[]) => {
+      function runUpdate(args: string[]) {
         return runLoopCommand(args, {
           dataDir: fixture.dataDir,
           stdout: () => {

@@ -99,7 +99,7 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
   const models = await createFauxModels(fixture)
   const reports: { name: string; text: string }[] = []
 
-  const openHost = async () => {
+  async function openHost() {
     return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -643,7 +643,7 @@ test('agent host: run が model_error で失敗しても後ろに queued の inp
   const models = await createFauxModels(fixture)
   const startedPath = path.join(fixture.devRoot, 'stalled-tool-started')
   const releasePath = path.join(fixture.devRoot, 'stalled-tool-release')
-  const exists = async (target: string) => {
+  async function exists(target: string) {
     try {
       await fs.stat(target)
 
@@ -996,7 +996,7 @@ test('agent host: deliverReport 失敗後は durable state から同じ event ID
     sourceItemIds?: readonly string[]
   }[] = []
 
-  const openHost = async () => {
+  async function openHost() {
     return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -1416,7 +1416,7 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   )
 
   const failures: TempRemovalFailure[] = []
-  const onRetry = (failure: TempRemovalFailure) => {
+  function onRetry(failure: TempRemovalFailure) {
     failures.push(failure)
     stopRecreating = true
   }
@@ -1458,7 +1458,7 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
   let modelCalls = 0
   let firstHistoryJson = ''
 
-  const openHost = async () => {
+  async function openHost() {
     return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,

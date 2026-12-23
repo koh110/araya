@@ -74,6 +74,7 @@ import {
   type LoopObservationSnapshot,
   type LoopProposal,
   type LoopProposalContext,
+  type LoopProposalQuestion,
   type LoopRun,
   type LoopSettings,
   type LoopState,
@@ -531,7 +532,7 @@ test('loop store: 同じ occurrenceKey の run は書き込まず、記録は直
     assert.equal(state.loop.lastModelRunAt, '2026-11-19T00:00:01.000Z')
     assert.equal(state.runs[1]?.source, 'precheck')
 
-    const padded = (value: number) => {
+    function padded(value: number) {
       return String(value).padStart(4, '0')
     }
 
@@ -1165,7 +1166,7 @@ test('loop store: 質問が無効になった同じ key の proposal は、期�
   try {
     const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
     const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
-    const input = (hour: number, context: LoopProposalContext) => {
+    function input(hour: number, context: LoopProposalContext) {
       return {
         key,
         decision: 'investigate' as const,
@@ -1389,7 +1390,7 @@ test('loop store: 積み上がった同じ key の stale proposal がある場�
     try {
       const key = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
       const baseMs = Date.parse('2026-11-19T00:00:00.000Z')
-      const input = (hour: number) => {
+      function input(hour: number) {
         return {
           key,
           decision: 'investigate' as const,
@@ -1806,7 +1807,7 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
     await updateSettings(fixture.dataDir, { mode: 'active', autoDispatch: false, injectCooldownMinutes: 60 })
     await setGoal(fixture.dataDir, { key: 'quality', objective: 'o', scope: ['github:koh110/araya'] })
     await setGoal(fixture.dataDir, { key: 'ship', objective: 'o', scope: ['github:koh110/araya'] })
-    const keyOf = (goalKeys: string[]) => {
+    function keyOf(goalKeys: string[]) {
       return proposalKeyOf({ goalKeys, decision: 'dispatch' })
     }
     for (const goalKeys of [['quality'], ['ship'], ['quality', 'ship']]) {
@@ -1819,7 +1820,7 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
         nowMs: Date.parse('2026-11-20T00:00:00.000Z'),
       })
     }
-    const auto = (goalKeys: string[]) => {
+    function auto(goalKeys: string[]) {
       return enqueueLoopInject(fixture.dataDir, {
         proposalKey: keyOf(goalKeys),
         authorizedBy: 'mode_active',
@@ -1855,7 +1856,7 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
 
 test('loop store: goal の permission は保存・更新でき、省略した再 set で消えず、不正値の state は拒否する（Issue #243）', async () => {
   const fixture = await makeLoopFixture()
-  const permissionOf = async () => {
+  async function permissionOf() {
     return (await readLoopState(fixture.dataDir)).goals.find((goal) => {return goal.key === 'quality'})?.permission
   }
 
@@ -1957,7 +1958,7 @@ test('loop store: mode_active は人間が一部に回答した open な提案�
     goalKeys: ['quality'],
     context: { ...context, questions: [first, second] },
   })
-  const answer = async (question: typeof first, requestId: string, nowMs: number) => {
+  async function answer(question: LoopProposalQuestion, requestId: string, nowMs: number) {
     return await answerDecisionInboxQuestion(fixture.dataDir, {
       itemId: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
       questionId: proposalQuestionIdOf(question),
@@ -1968,7 +1969,7 @@ test('loop store: mode_active は人間が一部に回答した open な提案�
       nowMs,
     })
   }
-  const automatic = async (nowMs: number) => {
+  async function automatic(nowMs: number) {
     return await enqueueLoopInject(fixture.dataDir, {
       proposalKey,
       authorizedBy: 'mode_active',
@@ -2068,7 +2069,7 @@ test('loop store: 全質問に回答した investigate の提案は、同じ質�
   const context = proposalContextFixture()
   const [question] = context.questions
   assert.ok(question !== undefined)
-  const propose = async (nowMs: number) => {
+  async function propose(nowMs: number) {
     // helper は毎回同じ判断文脈（proposalContextFixture）を渡すので、同じ質問の再提案になる
     return await upsertProposal(fixture.dataDir, {
       key: proposalKey,
@@ -3506,7 +3507,7 @@ test('loop store evidence: delivery が参照している snapshot は window �
     })
   })
   const next = evidenceSnapshotFixture('2026-11-20T01:00:00.000Z', { issueNumbers: ['99'] })
-  const pinnedKeys = (count: number) => {
+  function pinnedKeys(count: number) {
     return new Set(
       all.slice(0, count).map((entry) => {
         return entry.occurrenceKey
@@ -4332,7 +4333,7 @@ test('loop store: upsertProposal は判断文脈を保存し、stale / resolved 
   const fixture = await makeLoopFixture()
 
   try {
-    const contextFor = (status: 'active' | 'stale' | 'resolved'): LoopProposalContext => {
+    function contextFor(status: 'active' | 'stale' | 'resolved'): LoopProposalContext {
       return {
         observedAt: '2026-11-19T08:00:00.000Z',
         checkedAt: '2026-11-19T08:30:00.000Z',

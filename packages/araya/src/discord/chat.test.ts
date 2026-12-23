@@ -556,7 +556,7 @@ test('discord chat: stop は受付済みで未開始のキュー内 message を�
     },
     log: () => {},
   })
-  const noopReply = async () => {}
+  async function noopReply() {}
 
   const first = handler.handle(
     { ...message, messageId: '92345678901234561', content: 'SLOW first' },
@@ -618,8 +618,8 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
       logs.push(entry)
     },
   })
-  const noopReply = async () => {}
-  const replyLog = async (content: string, nonce: string, sourceItemIds?: readonly string[]) => {
+  async function noopReply() {}
+  async function replyLog(content: string, nonce: string, sourceItemIds?: readonly string[]) {
     replies.push({ content, nonce, ...(sourceItemIds === undefined ? {} : { sourceItemIds }) })
   }
 
@@ -934,7 +934,7 @@ test('discord chat: araya stop は queued な Discord message を取り消し、
 })
 
 test('discord chat: session が無い / stop 後の loop inject は loop_inject_unavailable', async () => {
-  const replyLog = async () => {}
+  async function replyLog() {}
 
   const noSession = createDiscordChatHandler({
     config,

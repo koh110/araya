@@ -592,7 +592,7 @@ test('loop prompt: 全 goal の inject 文面と判断 prompt に、最小の段
 
 test('loop prompt: buildInjectPrompt は goal の permission を進め方に反映し、最も狭い指定に従う（Issue #243）', () => {
   const request = injectFixture(1, { status: 'pending', injectedAt: null })
-  const build = (...permissions: Array<LoopGoal['permission']>) => {
+  function build(...permissions: Array<LoopGoal['permission']>) {
     const goals = permissions.map((permission, index) => {
       return {
         ...goalFixture(),

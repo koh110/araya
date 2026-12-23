@@ -189,7 +189,7 @@ export function splitDiscordChatReplyWithFences(
   let currentLength = 0
   let fenceReopens = 0
 
-  const append = (line: string) => {
+  function append(line: string) {
     if (current.length > 0) {
       currentLength += 1
     }
@@ -198,7 +198,7 @@ export function splitDiscordChatReplyWithFences(
     currentLength += codeLength(line)
   }
 
-  const flush = () => {
+  function flush() {
     if (current.length > 0) {
       chunks.push(current.join('\n'))
     }
@@ -207,7 +207,7 @@ export function splitDiscordChatReplyWithFences(
     currentLength = 0
   }
 
-  const fitsLine = (line: string) => {
+  function fitsLine(line: string) {
     return currentLength + (current.length > 0 ? 1 : 0) + codeLength(line) <= limit
   }
 
@@ -291,7 +291,7 @@ export function splitDiscordChatReplyWithFences(
       const lines: string[] = []
       let length = 0
 
-      const pushLine = (value: string) => {
+      function pushLine(value: string) {
         if (lines.length > 0) {
           length += 1
         }
@@ -781,7 +781,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       throw new Error('conversation_identity_changed')
     }
 
-    const assertConversationIdentity = () => {
+    function assertConversationIdentity() {
       if (
         expectedConversationId !== undefined &&
         session?.describe?.().conversationId !== expectedConversationId

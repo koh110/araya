@@ -7,7 +7,7 @@ import { test } from 'vite-plus/test'
 import { main } from '../main.ts'
 import { createNotificationStore } from './store.ts'
 
-const discordEnv = (dataDir: string, extra: Record<string, string> = {}) => {return {
+function discordEnv(dataDir: string, extra: Record<string, string> = {}) {return {
   HOME: dataDir,
   ARAYA_DISCORD_BOT_TOKEN: 'synthetic-token',
   ARAYA_DISCORD_APPLICATION_ID: '12345678901234567',

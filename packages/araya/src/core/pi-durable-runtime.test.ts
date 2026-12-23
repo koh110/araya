@@ -57,7 +57,7 @@ test('PiDurableRuntime adapter (contract): 独立 session を作り、固定 req
 
 test('PiDurableRuntime adapter (contract): 再起動後も session index から同じ session を解決し、request を二重 submit しない', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'araya-restart-'))
-  const makeModels = () => {
+  function makeModels() {
     const faux = fauxProvider({ models: [{ id: 'faux-1' }] })
     faux.setResponses(
       Array.from({ length: 10 }, () => {
@@ -68,7 +68,7 @@ test('PiDurableRuntime adapter (contract): 再起動後も session index から�
     models.setProvider(faux.provider)
     return { models, provider: faux.models[0].provider }
   }
-  const openIndex = async () => {
+  async function openIndex() {
     const db = await openNodeSqliteDatabase(join(dir, 'index.sqlite'))
     const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
     return createChordSessionIndex(store)

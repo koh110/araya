@@ -196,7 +196,7 @@ async function makeLoopRunnerFixture(
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-tick-test-')))
   const dataDir = path.join(root, 'data')
   let currentMs = new Date(input.nowIso ?? '2026-11-19T09:00:00.000Z').getTime()
-  const nowMs = () => {
+  function nowMs() {
     return currentMs
   }
 

@@ -114,7 +114,7 @@ async function makeProbeLoopFixture(input: {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-probe-test-')))
   const dataDir = path.join(root, 'data')
   let currentMs = new Date('2026-12-01T09:00:00.000Z').getTime()
-  const nowMs = () => {
+  function nowMs() {
     return currentMs
   }
 
@@ -167,7 +167,7 @@ async function makeProbeLoopFixture(input: {
     },
   })
 
-  const advance = (minutes: number) => {
+  function advance(minutes: number) {
     currentMs += minutes * 60_000
   }
 

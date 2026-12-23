@@ -5,7 +5,7 @@ import { redactSecrets, truncate } from "../server/core/redact.ts";
 
 // GitHub push protection（secrets scanning）に弾かれないよう、
 // マスキング対象のダミー値は実行時に組み立ててから検証する。
-const fake = (...parts: string[]) => {
+function fake(...parts: string[]) {
   return parts.join("");
 };
 

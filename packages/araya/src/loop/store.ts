@@ -794,7 +794,7 @@ export async function purgeGoal(
       }),
     )
 
-    const referencesGoal = (goalKeys: readonly string[]) => {
+    function referencesGoal(goalKeys: readonly string[]) {
       return goalKeys.includes(wanted)
     }
 
@@ -952,7 +952,7 @@ export async function upsertProposal(
   return await updateLoopState(dataDir, (state) => {
     const nowIso = isoUtc(input.nowMs)
     const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
-    const statusFromContext = (context: LoopProposalContext): LoopProposal['status'] => {
+    function statusFromContext(context: LoopProposalContext): LoopProposal['status'] {
       return context.questions.length > 0 &&
         context.questions.every((question) => {
           return question.status === 'resolved'

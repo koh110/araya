@@ -89,7 +89,7 @@ async function requestBridge(
     let responseBytes = 0
     let settled = false
 
-    const fail = (message: string) => {
+    function fail(message: string) {
       if (settled) return
       settled = true
       socket.destroy()

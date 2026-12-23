@@ -1462,10 +1462,10 @@ test('Discord control command: /araya model は不正な model・thinking、sess
       log: () => {},
     })
 
-    const modelRequest = (
+    function modelRequest(
       interactionId: string,
       options: Record<string, string | number | boolean>,
-    ) => {
+    ) {
       return {
         interactionId,
         commandName: 'araya',
