@@ -73,3 +73,11 @@ export function createMissionEntryHandler(deps: MissionEntryDependencies) {
     },
   }
 }
+
+// transport が起動時に呼ぶ factory。chatHandle は chatHandlerRef を late binding で読む
+// closure で渡すので、mission entry は chat handler の作成順に依存しない
+export type MissionEntryFactory = (input: {
+  dataDir: string
+  nowMs: () => number
+  chatHandle: (message: DiscordChatMessage, reply: DiscordChatReply) => Promise<void>
+}) => Promise<ReturnType<typeof createMissionEntryHandler> | null>
