@@ -6,111 +6,111 @@
  * (server/core/agent-db.ts・server/core/loop-overview.ts) が返すデータを
  * ここに切り出してある。実行時 import は禁止。
  */
-import type { SessionState } from "./classify.ts";
+import type { SessionState } from './classify.ts'
 
 export type SessionSummary = {
-  readonly conversationId: number;
-  readonly role: "main" | "child";
+  readonly conversationId: number
+  readonly role: 'main' | 'child'
   /** child session の名前 (reporter task の input.name)。main は null。 */
-  readonly name: string | null;
+  readonly name: string | null
   /** child session の親 (main) conversation id。main は null。 */
-  readonly parentConversationId: number | null;
-  readonly state: SessionState;
+  readonly parentConversationId: number | null
+  readonly state: SessionState
   /** 最終 entry の書き込み時刻 (epoch ms)。entry が無ければ null。 */
-  readonly lastActivityAt: number | null;
-  readonly activeTaskCount: number;
-  readonly waitingTaskCount: number;
-  readonly terminalTaskCount: number;
+  readonly lastActivityAt: number | null
+  readonly activeTaskCount: number
+  readonly waitingTaskCount: number
+  readonly terminalTaskCount: number
 }
 
 export type TailEntryKind =
-  | "assistant"
-  | "user"
-  | "tool-result"
-  | "compaction"
-  | "reset"
-  | "system"
-  | "unknown";
+  | 'assistant'
+  | 'user'
+  | 'tool-result'
+  | 'compaction'
+  | 'reset'
+  | 'system'
+  | 'unknown'
 
 export type TailEntry = {
-  readonly entryId: number;
-  readonly conversationId: number;
-  readonly timestamp: number | null;
-  readonly kind: TailEntryKind;
+  readonly entryId: number
+  readonly conversationId: number
+  readonly timestamp: number | null
+  readonly kind: TailEntryKind
   /** redaction 済み・切り詰め済みの要約。 */
-  readonly summary: string;
-  readonly toolName: string | null;
-  readonly isError: boolean | null;
+  readonly summary: string
+  readonly toolName: string | null
+  readonly isError: boolean | null
 }
 
 export type LoopGoalSummary = {
-  readonly key: string;
-  readonly status: string;
-  readonly objective: string;
-  readonly scope: string[];
-  readonly constraints: string[];
-  readonly createdAt: string | null;
-  readonly updatedAt: string | null;
-  readonly reviewAt: string | null;
-  readonly lastPatrolAt: string | null;
+  readonly key: string
+  readonly status: string
+  readonly objective: string
+  readonly scope: string[]
+  readonly constraints: string[]
+  readonly createdAt: string | null
+  readonly updatedAt: string | null
+  readonly reviewAt: string | null
+  readonly lastPatrolAt: string | null
 }
 
 export type LoopProposalSummary = {
-  readonly key: string;
-  readonly decision: string;
-  readonly reason: string;
-  readonly goalKeys: string[];
-  readonly goals: LoopGoalSummary[];
-  readonly status: string;
-  readonly createdAt: string | null;
-  readonly updatedAt: string | null;
-  readonly lastReminderAt: string | null;
-  readonly reminders: number | null;
-  readonly expiresAt: string | null;
-  readonly evidenceOccurrenceKeys: string[];
+  readonly key: string
+  readonly decision: string
+  readonly reason: string
+  readonly goalKeys: string[]
+  readonly goals: LoopGoalSummary[]
+  readonly status: string
+  readonly createdAt: string | null
+  readonly updatedAt: string | null
+  readonly lastReminderAt: string | null
+  readonly reminders: number | null
+  readonly expiresAt: string | null
+  readonly evidenceOccurrenceKeys: string[]
 }
 
 export type LoopInjectSummary = {
-  readonly key: string;
-  readonly status: string;
-  readonly decision: string;
-  readonly injectedAt: string | null;
-  readonly proposalKey: string | null;
-  readonly patrolGoalKey: string | null;
-  readonly goalKeys: string[];
-  readonly authorizedBy: string | null;
-  readonly authorizedAt: string | null;
-  readonly requestId: string | null;
-  readonly createdAt: string | null;
-  readonly updatedAt: string | null;
-  readonly attempts: number | null;
-  readonly lastError: string | null;
-  readonly deliveredEvidenceKey: string | null;
-  readonly proposalReason: string | null;
-  readonly proposalEvidenceOccurrenceKeys: string[];
+  readonly key: string
+  readonly status: string
+  readonly decision: string
+  readonly injectedAt: string | null
+  readonly proposalKey: string | null
+  readonly patrolGoalKey: string | null
+  readonly goalKeys: string[]
+  readonly authorizedBy: string | null
+  readonly authorizedAt: string | null
+  readonly requestId: string | null
+  readonly createdAt: string | null
+  readonly updatedAt: string | null
+  readonly attempts: number | null
+  readonly lastError: string | null
+  readonly deliveredEvidenceKey: string | null
+  readonly proposalReason: string | null
+  readonly proposalEvidenceOccurrenceKeys: string[]
   /** requestの関連Goalと、別参照のpatrol Goalを重複なく含む全文とmetadata。 */
-  readonly goals: LoopGoalSummary[];
-  readonly patrolGoal: LoopGoalSummary | null;
+  readonly goals: LoopGoalSummary[]
+  readonly patrolGoal: LoopGoalSummary | null
 }
 
 export type LoopOverview = {
-  readonly statePath: string;
-  readonly available: boolean;
-  readonly goalEditingEnabled: boolean;
+  readonly statePath: string
+  readonly available: boolean
+  readonly goalEditingEnabled: boolean
   readonly settings: {
-    readonly enabled: boolean | null;
-    readonly mode: string | null;
-    readonly tickMinutes: number | null;
-    readonly maxRunsPerDay: number | null;
-  };
+    readonly enabled: boolean | null
+    readonly mode: string | null
+    readonly tickMinutes: number | null
+    readonly maxRunsPerDay: number | null
+  }
   readonly loop: {
-    readonly consecutiveFailures: number | null;
-    readonly failureCooldownUntil: number | null;
-    readonly observationCount: number;
-  };
-  readonly goals: LoopGoalSummary[];
-  readonly pendingProposals: LoopProposalSummary[];
-  readonly recentRuns: { readonly count: number; readonly lastRunAt: string | null };
-  readonly injectRequests: LoopInjectSummary[];
-  readonly warnings: string[];
+    readonly consecutiveFailures: number | null
+    readonly failureCooldownUntil: number | null
+    readonly observationCount: number
+  }
+  readonly goals: LoopGoalSummary[]
+  readonly pendingProposals: LoopProposalSummary[]
+  readonly recentRuns: { readonly count: number; readonly lastRunAt: string | null }
+  readonly injectRequests: LoopInjectSummary[]
+  readonly warnings: string[]
 }

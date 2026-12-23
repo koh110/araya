@@ -24,12 +24,18 @@ const result = await build({
 })
 
 const externalImports = Object.values(result.metafile.outputs)
-  .flatMap((output) => {return output.imports})
-  .filter((dependency) => {return dependency.external})
-  .map((dependency) => {return dependency.path})
-const unsupportedImports = [...new Set(externalImports)].filter(
-  (specifier) => {return !isBuiltin(specifier)},
-)
+  .flatMap((output) => {
+    return output.imports
+  })
+  .filter((dependency) => {
+    return dependency.external
+  })
+  .map((dependency) => {
+    return dependency.path
+  })
+const unsupportedImports = [...new Set(externalImports)].filter((specifier) => {
+  return !isBuiltin(specifier)
+})
 
 if (unsupportedImports.length > 0) {
   throw new Error(
@@ -37,9 +43,9 @@ if (unsupportedImports.length > 0) {
   )
 }
 
-const bundleOutput = result.outputFiles?.find(
-  (output) => {return path.resolve(output.path) === outputPath},
-)
+const bundleOutput = result.outputFiles?.find((output) => {
+  return path.resolve(output.path) === outputPath
+})
 if (bundleOutput === undefined) {
   throw new Error('Provider bundle output is missing')
 }

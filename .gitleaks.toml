@@ -17,10 +17,7 @@ regexes = ['''^\s*sourceKey\s*:''']
 [[rules.allowlists]]
 description = "既存のplugin-neutralテストfixture（特定コミット・ファイル・変数宣言のみ）"
 condition = "AND"
-commits = [
-  "4f9c6276783f7a9d009be2124e409360f034f9f6",
-  "8babfea7aa7a9a084b2ba004ba7ae4f2fd1e4e75",
-]
+commits = ["4f9c6276783f7a9d009be2124e409360f034f9f6", "8babfea7aa7a9a084b2ba004ba7ae4f2fd1e4e75"]
 paths = ['''^packages/araya/src/hoot/plugin-neutral\.test\.ts$''']
 regexTarget = "line"
 regexes = ['''^\s*const\s+(?:secret|replacementSecret)\s*=''']

@@ -30,7 +30,11 @@ export type RuntimePort = {
   // 既存 session を解決する。無ければ undefined
   resolveSession(missionId: string): Promise<RuntimeRef | undefined>
   // 固定 request ID で直接 submit する。受付成功は任務完了ではない
-  submit(input: { runtimeRef: RuntimeRef; requestId: string; content: string }): Promise<SubmitOutcome>
+  submit(input: {
+    runtimeRef: RuntimeRef
+    requestId: string
+    content: string
+  }): Promise<SubmitOutcome>
   // 受付 receipt を照合する。受付後切断・再起動後の照合に使う
   reconcile(input: { runtimeRef: RuntimeRef; requestId: string }): Promise<ReconcileOutcome>
   // bounded な観測を取得する。cursor があれば続きから読む

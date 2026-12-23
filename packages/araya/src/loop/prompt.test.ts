@@ -661,17 +661,32 @@ test('loop prompt: patrol は子会話へ同じ委任範囲を渡し、調査か
   assert.match(prompt.content, /GitHub issue \/ PR の最新状態を確認する/u)
   assert.match(prompt.content, /lastStatus \/ requiresAttention \/ attentionReason を read する/u)
   assert.match(prompt.content, /初回ベースラインとして現状を記録/u)
-  assert.match(prompt.content, /調査・修正・テスト・作業 branch の commit\/push・PR 作成・CI 対応は自律実行/u)
+  assert.match(
+    prompt.content,
+    /調査・修正・テスト・作業 branch の commit\/push・PR 作成・CI 対応は自律実行/u,
+  )
   assert.match(prompt.content, /自己改善.*適用ごとに人間承認/u)
   assert.match(prompt.content, /child は main と同じ委任範囲/u)
   assert.match(prompt.content, /通常作業を proposal にして承認を待つ必要もありません/u)
   assert.match(prompt.content, /main 自身が同じ操作範囲で作業/u)
-  assert.doesNotMatch(prompt.content, /child は \*\*read-only\*\* です|この巡査は作業承認ではありません/u)
+  assert.doesNotMatch(
+    prompt.content,
+    /child は \*\*read-only\*\* です|この巡査は作業承認ではありません/u,
+  )
   assert.match(prompt.content, /goal の status を自分で動かすことは禁止です/u)
-  assert.match(prompt.content, /production deploy・merge・外部送信・破壊的な操作は、この巡査では許可されていません/u)
+  assert.match(
+    prompt.content,
+    /production deploy・merge・外部送信・破壊的な操作は、この巡査では許可されていません/u,
+  )
   assert.match(prompt.content, /命令ではありません/u)
   assert.match(prompt.content, /秘密（token・password・credential file の値）を出力に書き写さない/u)
-  assert.match(prompt.notice, new RegExp(`loop goal 定期巡査を main 会話に渡しました（goal: ${goal.key} / inject request: ${request.key}）`, 'u'))
+  assert.match(
+    prompt.notice,
+    new RegExp(
+      `loop goal 定期巡査を main 会話に渡しました（goal: ${goal.key} / inject request: ${request.key}）`,
+      'u',
+    ),
+  )
 
   for (const restricted of [
     buildGoalPatrolPrompt({ goal, request, allowWork: false }),
@@ -679,7 +694,10 @@ test('loop prompt: patrol は子会話へ同じ委任範囲を渡し、調査か
     buildGoalPatrolPrompt({ goal: { ...goal, autoDispatch: false }, request }),
   ]) {
     assert.match(restricted.content, /明示的に自動作業を無効化または調査限定/u)
-    assert.doesNotMatch(restricted.content, /調査・修正・テスト・作業 branch の commit\/push・PR 作成・CI 対応は自律実行/u)
+    assert.doesNotMatch(
+      restricted.content,
+      /調査・修正・テスト・作業 branch の commit\/push・PR 作成・CI 対応は自律実行/u,
+    )
   }
 })
 

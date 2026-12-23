@@ -184,7 +184,9 @@ test('discord gateway: typing failure does not fail the chat response', async ()
           throw new Error('missing permission')
         },
       },
-      async () => {return 'chat response'},
+      async () => {
+        return 'chat response'
+      },
     ),
     'chat response',
   )
@@ -275,7 +277,9 @@ function makeFakeSlashCommandInteraction(options: {
       ...(payload.embeds === undefined
         ? {}
         : {
-            embeds: payload.embeds.map((embed) => {return embed.toJSON()}),
+            embeds: payload.embeds.map((embed) => {
+              return embed.toJSON()
+            }),
           }),
     })
   }
@@ -287,7 +291,9 @@ function makeFakeSlashCommandInteraction(options: {
     guildId: 'guild-1',
     channelId: 'channel-1',
     options: {
-      data: options.leafOptions.map((entry) => {return { type: 3, ...entry }}),
+      data: options.leafOptions.map((entry) => {
+        return { type: 3, ...entry }
+      }),
       getSubcommandGroup: (required = true) => {
         if (required) {
           throw new Error('subcommand group が無い interaction')
@@ -295,7 +301,9 @@ function makeFakeSlashCommandInteraction(options: {
 
         return null
       },
-      getSubcommand: () => {return options.subcommand},
+      getSubcommand: () => {
+        return options.subcommand
+      },
     },
     reply: async (payload: FakeCommandPayload) => {
       capture(payload)
@@ -365,13 +373,13 @@ test('discord gateway: onInteraction の reply は embeds を渡されると eph
   }
 
   const handlers: DiscordGatewayHandlers = {
-      onReady: () => {},
-      onMessage: () => {},
-      onError: () => {},
-      onInteraction: async (_request, reply) => {
-        await reply('', [{ title: '一覧', description: '```\nbody\n```' }])
-        await reply('2 回目')
-      },
+    onReady: () => {},
+    onMessage: () => {},
+    onError: () => {},
+    onInteraction: async (_request, reply) => {
+      await reply('', [{ title: '一覧', description: '```\nbody\n```' }])
+      await reply('2 回目')
+    },
   }
   wireSlashCommandInteractions(client, handlers)
 
@@ -418,22 +426,31 @@ function makeFakeMessageCreate(options: {
     system: options.isSystem ?? false,
     mentions: {
       users: {
-        has: () => {return false},
+        has: () => {
+          return false
+        },
       },
     },
     content: options.content ?? 'hello',
-    inGuild: () => {return true},
+    inGuild: () => {
+      return true
+    },
     channel: {
-      isTextBased: () => {return true},
+      isTextBased: () => {
+        return true
+      },
       sendTyping: async () => {},
     },
-    reply: async () => {return {}},
+    reply: async () => {
+      return {}
+    },
   }
 }
 
 const fakeTypingIndicator = {
-  run: async <T>(_target: DiscordTypingChannel, operation: () => Promise<T> | T): Promise<T> =>
-    {return await operation()},
+  run: async <T>(_target: DiscordTypingChannel, operation: () => Promise<T> | T): Promise<T> => {
+    return await operation()
+  },
   close: () => {},
 }
 

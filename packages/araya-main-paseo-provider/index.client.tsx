@@ -164,37 +164,41 @@ function ModelListCard({ item, theme }: PluginTimelineItemProps<ModelListCardDat
           {list.shown} 件を表示{list.overflow > 0 ? `・ほか ${list.overflow} 件` : ""}
         </Text>
       </View>
-      {list.groups.map((group) => {return (
-        <View key={group.provider} style={{ gap: 6 }}>
-          <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
-            {group.provider}（{group.models.length}）
-          </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {group.models.map((model) => {return (
-              <View
-                key={model.id}
-                style={{
-                  backgroundColor: model.current ? theme.colors.accent : theme.colors.surface2,
-                  borderRadius: 6,
-                  paddingHorizontal: 8,
-                  paddingVertical: 3,
-                }}
-              >
-                <Text
-                  selectable
-                  style={{
-                    color: model.current ? theme.colors.accentForeground : theme.colors.foreground,
-                    fontSize: 12,
-                  }}
-                >
-                  {model.id}
-                  {model.current ? "（current）" : ""}
-                </Text>
-              </View>
-            )})}
+      {list.groups.map((group) => {
+        return (
+          <View key={group.provider} style={{ gap: 6 }}>
+            <Text selectable style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+              {group.provider}（{group.models.length}）
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {group.models.map((model) => {
+                return (
+                  <View
+                    key={model.id}
+                    style={{
+                      backgroundColor: model.current ? theme.colors.accent : theme.colors.surface2,
+                      borderRadius: 6,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                    }}
+                  >
+                    <Text
+                      selectable
+                      style={{
+                        color: model.current ? theme.colors.accentForeground : theme.colors.foreground,
+                        fontSize: 12,
+                      }}
+                    >
+                      {model.id}
+                      {model.current ? "（current）" : ""}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
           </View>
-        </View>
-      )})}
+        );
+      })}
       <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         {list.hint}
       </Text>

@@ -90,17 +90,24 @@ test('work-group runtime: gate は read-only bash を通し、書き込み系は
       },
     })
   }
-  const gated = gateWriterTools([fakeTool('bash'), fakeTool('write')], {
-    getActiveExecutionForOwner: () => {
-      return undefined
+  const gated = gateWriterTools(
+    [fakeTool('bash'), fakeTool('write')],
+    {
+      getActiveExecutionForOwner: () => {
+        return undefined
+      },
+      updateExecutionHead: () => {
+        return false
+      },
     },
-    updateExecutionHead: () => {
-      return false
-    },
-  }, '/repo')
+    '/repo',
+  )
   const api = { conversationId: 1 }
   const context = {}
-  async function call(tool: ToolRegistration, args: Record<string, unknown>): Promise<{ output?: { type?: string }[] }> {
+  async function call(
+    tool: ToolRegistration,
+    args: Record<string, unknown>,
+  ): Promise<{ output?: { type?: string }[] }> {
     return Reflect.apply(tool.execute, tool, [args, api, context])
   }
   const readOnly = await call(gated[0]!, { command: 'gh pr view 270' })

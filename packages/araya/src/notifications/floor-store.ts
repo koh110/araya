@@ -52,7 +52,8 @@ function isFloorEntry(value: unknown): value is FloorEntry {
     NOTIFICATION_KINDS.has(value.kind) &&
     isNonNegativeSafeInteger(value.createdAtMs) &&
     isNonNegativeSafeInteger(value.updatedAtMs) &&
-    (value.title === null || (typeof value.title === 'string' && Buffer.byteLength(value.title, 'utf8') <= 1024)) &&
+    (value.title === null ||
+      (typeof value.title === 'string' && Buffer.byteLength(value.title, 'utf8') <= 1024)) &&
     typeof value.body === 'string' &&
     Buffer.byteLength(value.body, 'utf8') <= MAX_NOTIFICATION_BODY_BYTES
   )
@@ -63,7 +64,9 @@ function validateState(value: unknown): value is FloorState {
   const entries = Object.entries(value.floors)
   return (
     entries.length <= MAX_FLOOR_RECORDS &&
-    entries.every(([eventId, entry]) => {return NOTIFICATION_ID_PATTERN.test(eventId) && isFloorEntry(entry)})
+    entries.every(([eventId, entry]) => {
+      return NOTIFICATION_ID_PATTERN.test(eventId) && isFloorEntry(entry)
+    })
   )
 }
 
@@ -186,7 +189,8 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
           body: existing === undefined ? floor.body : stronger(existing.body, floor.body),
           updatedAtMs: existing?.updatedAtMs ?? nowMs(),
         }
-        const changed = existing === undefined || existing.title !== next.title || existing.body !== next.body
+        const changed =
+          existing === undefined || existing.title !== next.title || existing.body !== next.body
         if (changed) next.updatedAtMs = nowMs()
         if (changed || expired) {
           state.floors[eventId] = next

@@ -10,7 +10,11 @@ import {
   unitFilePath,
   type SystemdOps,
 } from '../infrastructure/systemd.ts'
-import { discordStateFilePath, readDiscordBotState, type DiscordBotState } from '../discord/state.ts'
+import {
+  discordStateFilePath,
+  readDiscordBotState,
+  type DiscordBotState,
+} from '../discord/state.ts'
 
 const STATUS_PROPERTIES = [
   'ActiveState',
@@ -87,7 +91,9 @@ export async function readDiscordUnitStatus(
     subState: properties['SubState'] ?? 'unknown',
     unitFileState: properties['UnitFileState'] ?? 'unknown',
     restarts: Number(properties['NRestarts'] ?? '0') || 0,
-    startedAt: nonEmpty(properties['ExecMainStartTimestamp']) ? String(properties['ExecMainStartTimestamp']) : null,
+    startedAt: nonEmpty(properties['ExecMainStartTimestamp'])
+      ? String(properties['ExecMainStartTimestamp'])
+      : null,
     lastReadyAt: state?.lastReadyAt ?? null,
     stateFile: discordStateFilePath(dataDir),
     unitFile: unitPath,
@@ -112,7 +118,9 @@ export function formatDiscordStatusReport(report: DiscordStatusReport): string {
   if (!report.installed) {
     lines.push('araya discord install をまだ実行していない可能性があります（unit file が無い）')
   } else if (report.activeState !== 'active') {
-    lines.push('unit が active ではありません。araya-discord-<hash>.service の log を確かめてください')
+    lines.push(
+      'unit が active ではありません。araya-discord-<hash>.service の log を確かめてください',
+    )
   }
 
   return lines.join('\n')

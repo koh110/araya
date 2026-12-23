@@ -5,7 +5,7 @@
  * 過去ページは新しい方から読めないためマージ対象外。
  */
 export type MainHistoryEntryLike = {
-  readonly entryId: number;
+  readonly entryId: number
 }
 
 export function appendMainConversationEntries<
@@ -13,20 +13,22 @@ export function appendMainConversationEntries<
   Page extends { readonly entries: ReadonlyArray<Entry> },
 >(pages: readonly Page[], incoming: readonly Entry[]): { pages: Page[]; appended: boolean } {
   if (pages.length === 0 || incoming.length === 0) {
-    return { pages: [...pages], appended: false };
+    return { pages: [...pages], appended: false }
   }
-  const knownEntryIds = new Set<number>();
+  const knownEntryIds = new Set<number>()
   for (const page of pages) {
     for (const entry of page.entries) {
-      knownEntryIds.add(entry.entryId);
+      knownEntryIds.add(entry.entryId)
     }
   }
-  const fresh = incoming.filter((entry) => {return !knownEntryIds.has(entry.entryId)});
+  const fresh = incoming.filter((entry) => {
+    return !knownEntryIds.has(entry.entryId)
+  })
   if (fresh.length === 0) {
-    return { pages: [...pages], appended: false };
+    return { pages: [...pages], appended: false }
   }
-  const nextPages = [...pages];
-  const latestPage = nextPages[0];
-  nextPages[0] = { ...latestPage, entries: [...latestPage.entries, ...fresh] };
-  return { pages: nextPages, appended: true };
+  const nextPages = [...pages]
+  const latestPage = nextPages[0]
+  nextPages[0] = { ...latestPage, entries: [...latestPage.entries, ...fresh] }
+  return { pages: nextPages, appended: true }
 }

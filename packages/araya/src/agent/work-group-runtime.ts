@@ -59,7 +59,11 @@ export function isReadOnlyBashCommand(command: unknown): boolean {
     return false
   }
   if (program === 'git') {
-    if (['status', 'log', 'diff', 'show', 'ls-files', 'describe', 'rev-parse'].includes(subcommand ?? '')) {
+    if (
+      ['status', 'log', 'diff', 'show', 'ls-files', 'describe', 'rev-parse'].includes(
+        subcommand ?? '',
+      )
+    ) {
       return true
     }
     if (subcommand === 'branch') return tokens.includes('--show-current') || tokens.includes('-l')

@@ -64,7 +64,11 @@ function contentText(content: Message['content']) {
     return content
   }
 
-  return content.flatMap((block) => {return (block.type === 'text' ? [block.text] : [])}).join('\n')
+  return content
+    .flatMap((block) => {
+      return block.type === 'text' ? [block.text] : []
+    })
+    .join('\n')
 }
 
 function truncate(text: string, maxChars: number) {
@@ -86,18 +90,20 @@ export function serializeCompactionConversation(messages: readonly Message[]) {
         parts.push(`[User]: ${text}`)
       }
     } else if (message.role === 'assistant') {
-      const text = message.content.flatMap((content) =>
-        {return content.type === 'text' ? [content.text] : []},
-      )
-      const calls = message.content.flatMap((content) =>
-        {return content.type === 'toolCall'
+      const text = message.content.flatMap((content) => {
+        return content.type === 'text' ? [content.text] : []
+      })
+      const calls = message.content.flatMap((content) => {
+        return content.type === 'toolCall'
           ? [
               `${content.name}(${Object.entries(content.arguments)
-                .map(([key, value]) => {return `${key}=${JSON.stringify(value)}`})
+                .map(([key, value]) => {
+                  return `${key}=${JSON.stringify(value)}`
+                })
                 .join(', ')})`,
             ]
-          : []},
-      )
+          : []
+      })
 
       if (text.length > 0) {
         parts.push(`[Assistant]: ${text.join('\n')}`)
@@ -124,15 +130,17 @@ function summaryText(message: {
 }) {
   if (
     message.stopReason !== 'stop' ||
-    message.content.some((content) => {return content.type === 'toolCall'})
+    message.content.some((content) => {
+      return content.type === 'toolCall'
+    })
   ) {
     return undefined
   }
 
   const text = message.content
-    .flatMap((content) =>
-      {return content.type === 'text' && content.text !== undefined ? [content.text] : []},
-    )
+    .flatMap((content) => {
+      return content.type === 'text' && content.text !== undefined ? [content.text] : []
+    })
     .join('\n')
     .trim()
 

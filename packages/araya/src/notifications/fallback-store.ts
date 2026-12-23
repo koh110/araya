@@ -68,9 +68,9 @@ function isFallbackRecord(value: unknown): value is NotificationFallbackRecord {
       (!Array.isArray(event.sourceItemIds) ||
         event.sourceItemIds.length < 1 ||
         event.sourceItemIds.length > 8 ||
-        !event.sourceItemIds.every(
-          (itemId) => {return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)},
-        ) ||
+        !event.sourceItemIds.every((itemId) => {
+          return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)
+        }) ||
         new Set(event.sourceItemIds).size !== event.sourceItemIds.length)) ||
     typeof event.body !== 'string' ||
     Buffer.byteLength(event.body, 'utf8') > MAX_NOTIFICATION_BODY_BYTES ||
@@ -78,36 +78,50 @@ function isFallbackRecord(value: unknown): value is NotificationFallbackRecord {
     (value.attempts !== undefined && !isNonNegativeSafeInteger(value.attempts)) ||
     (value.retryAtMs !== undefined && !isNonNegativeSafeInteger(value.retryAtMs)) ||
     !Array.isArray(requiredSinks) ||
-    !requiredSinks.every((sinkId) => {return typeof sinkId === 'string' && SINK_ID_PATTERN.test(sinkId)}) ||
+    !requiredSinks.every((sinkId) => {
+      return typeof sinkId === 'string' && SINK_ID_PATTERN.test(sinkId)
+    }) ||
     new Set(requiredSinks).size !== requiredSinks.length ||
     !Array.isArray(delivered) ||
-    !delivered.every((sinkId) => {return typeof sinkId === 'string' && SINK_ID_PATTERN.test(sinkId)}) ||
+    !delivered.every((sinkId) => {
+      return typeof sinkId === 'string' && SINK_ID_PATTERN.test(sinkId)
+    }) ||
     new Set(delivered).size !== delivered.length ||
-    delivered.some((sinkId) => {return !requiredSinks.includes(sinkId)}) ||
+    delivered.some((sinkId) => {
+      return !requiredSinks.includes(sinkId)
+    }) ||
     !Array.isArray(queued) ||
-    !queued.every((sinkId) => {return typeof sinkId === 'string' && SINK_ID_PATTERN.test(sinkId)}) ||
+    !queued.every((sinkId) => {
+      return typeof sinkId === 'string' && SINK_ID_PATTERN.test(sinkId)
+    }) ||
     new Set(queued).size !== queued.length ||
-    queued.some((sinkId) => {return !requiredSinks.includes(sinkId)}) ||
-    queued.some((sinkId) => {return delivered.includes(sinkId)}) ||
+    queued.some((sinkId) => {
+      return !requiredSinks.includes(sinkId)
+    }) ||
+    queued.some((sinkId) => {
+      return delivered.includes(sinkId)
+    }) ||
     !isRecord(unitPlanHashes) ||
-    !Object.entries(unitPlanHashes).every(
-      ([sinkId, hash]) =>
-        {return SINK_ID_PATTERN.test(sinkId) &&
+    !Object.entries(unitPlanHashes).every(([sinkId, hash]) => {
+      return (
+        SINK_ID_PATTERN.test(sinkId) &&
         requiredSinks.includes(sinkId) &&
         typeof hash === 'string' &&
-        UNIT_PLAN_HASH_PATTERN.test(hash)},
-    ) ||
+        UNIT_PLAN_HASH_PATTERN.test(hash)
+      )
+    }) ||
     !isRecord(completedUnitIndexes) ||
-    !Object.entries(completedUnitIndexes).every(
-      ([sinkId, indexes]) =>
-        {return SINK_ID_PATTERN.test(sinkId) &&
+    !Object.entries(completedUnitIndexes).every(([sinkId, indexes]) => {
+      return (
+        SINK_ID_PATTERN.test(sinkId) &&
         typeof unitPlanHashes[sinkId] === 'string' &&
         Array.isArray(indexes) &&
-        indexes.every(
-          (index) => {return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0},
-        ) &&
-        new Set(indexes).size === indexes.length},
-    )
+        indexes.every((index) => {
+          return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0
+        }) &&
+        new Set(indexes).size === indexes.length
+      )
+    })
   ) {
     return false
   }
@@ -122,19 +136,25 @@ function validateState(value: unknown): value is JournalState {
   if (!isRecord(value) || value.version !== 1 || !isFallbackRecordArray(value.records)) return false
   const records = value.records
   if (records.length > MAX_FALLBACK_RECORDS) return false
-  if (new Set(records.map((record) => {return record.event.id})).size !== records.length) return false
-  const eventBytes = records.reduce(
-    (total, record) =>
-      {return total +
+  if (
+    new Set(
+      records.map((record) => {
+        return record.event.id
+      }),
+    ).size !== records.length
+  )
+    return false
+  const eventBytes = records.reduce((total, record) => {
+    return (
+      total +
       Buffer.byteLength(record.event.id, 'utf8') +
       Buffer.byteLength(record.event.title ?? '', 'utf8') +
       Buffer.byteLength(record.event.body, 'utf8') +
-      (record.event.sourceItemIds ?? []).reduce(
-        (bytes, itemId) => {return bytes + Buffer.byteLength(itemId, 'utf8')},
-        0,
-      )},
-    0,
-  )
+      (record.event.sourceItemIds ?? []).reduce((bytes, itemId) => {
+        return bytes + Buffer.byteLength(itemId, 'utf8')
+      }, 0)
+    )
+  }, 0)
   return eventBytes <= MAX_FALLBACK_EVENT_BYTES
 }
 

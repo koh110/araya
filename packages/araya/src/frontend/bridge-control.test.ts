@@ -13,7 +13,9 @@ import { readLoopState } from '../loop/store.ts'
 import { updateLoopGoalThroughBridge } from '../../../paseo-session-monitor/server/core/loop-control.ts'
 
 const session = {
-  describe: () => {return { conversationId: 1 }},
+  describe: () => {
+    return { conversationId: 1 }
+  },
 }
 
 async function requestFrame(socketPath: string, frame: string) {
@@ -21,8 +23,12 @@ async function requestFrame(socketPath: string, frame: string) {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
 
-    socket.on('connect', () => {return socket.write(frame)})
-    socket.on('data', (chunk: Buffer) => {return chunks.push(chunk)})
+    socket.on('connect', () => {
+      return socket.write(frame)
+    })
+    socket.on('data', (chunk: Buffer) => {
+      return chunks.push(chunk)
+    })
     socket.once('end', () => {
       try {
         const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -32,7 +38,9 @@ async function requestFrame(socketPath: string, frame: string) {
       }
     })
     socket.once('error', reject)
-    socket.setTimeout(5_000, () => {return socket.destroy(new Error('bridge response timeout'))})
+    socket.setTimeout(5_000, () => {
+      return socket.destroy(new Error('bridge response timeout'))
+    })
   })
 }
 
@@ -120,8 +128,12 @@ test('frontend bridge: goal update accepts bounded full-length text and list opt
   )
   const socketPath = frontendBridgeSocketPath(dataDir)
   const objective = '🪴'.repeat(1_500)
-  const scope = Array.from({ length: 12 }, (_value, index) => {return `github:owner${index}/repo`})
-  const constraints = Array.from({ length: 12 }, (_value, index) => {return `${index}${'🌿'.repeat(299)}`})
+  const scope = Array.from({ length: 12 }, (_value, index) => {
+    return `github:owner${index}/repo`
+  })
+  const constraints = Array.from({ length: 12 }, (_value, index) => {
+    return `${index}${'🌿'.repeat(299)}`
+  })
   const options = {
     key: 'araya-quality',
     objective,
@@ -195,7 +207,9 @@ test('frontend bridge: passes a structured control card through to the response 
   const bridge = createFrontendBridge({
     dataDir,
     session,
-    control: async () => {return { text: '一覧', card }},
+    control: async () => {
+      return { text: '一覧', card }
+    },
   })
 
   try {
@@ -281,7 +295,9 @@ test('frontend bridge: plugin 形式の goal update を実 CLI に渡し、失�
   await runLoopCommand(['goal', 'add', '--key', 'bridge-goal', '--objective', 'before'], {
     dataDir,
     stdout: () => {},
-    nowMs: () => {return Date.parse('2026-12-11T00:00:00.000Z')},
+    nowMs: () => {
+      return Date.parse('2026-12-11T00:00:00.000Z')
+    },
   })
   const chatHandler = createDiscordChatHandler({
     config: {
@@ -295,17 +311,21 @@ test('frontend bridge: plugin 形式の goal update を実 CLI に渡し、失�
     dataDir,
     redactor: createRedactor([]),
     session: {
-      submit: async () => {return 'ok'},
+      submit: async () => {
+        return 'ok'
+      },
       reset: async () => {},
-      describe: () => {return { conversationId: 1 }},
+      describe: () => {
+        return { conversationId: 1 }
+      },
     },
     log: () => {},
   })
   const bridge = createFrontendBridge({
     dataDir,
     session,
-    control: async (input) =>
-      {return await chatHandler.runControl(
+    control: async (input) => {
+      return await chatHandler.runControl(
         {
           interactionId: input.requestId,
           commandName: input.commandName,
@@ -318,7 +338,8 @@ test('frontend bridge: plugin 形式の goal update を実 CLI に渡し、失�
         },
         input.conversationId,
         { propagateErrors: true },
-      )},
+      )
+    },
   })
 
   try {

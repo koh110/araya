@@ -1,6 +1,10 @@
 // Mission の reconcile を定期実行する loop。tick は 1 回分の照合で、
 // 遷移があれば onTransition に渡す。transport が start/stop を管理する。
-import { reconcileRunningMissions, type MissionTransition, type ReconcileStore } from './mission-reconciler.ts'
+import {
+  reconcileRunningMissions,
+  type MissionTransition,
+  type ReconcileStore,
+} from './mission-reconciler.ts'
 import type { RuntimePort } from './runtime-port.ts'
 
 export function createMissionReconcileLoop(deps: {
@@ -33,7 +37,10 @@ export function createMissionReconcileLoop(deps: {
       }
       timer = setInterval(() => {
         void tick().catch((error: unknown) => {
-          deps.log?.({ type: 'mission_reconcile_failed', error: error instanceof Error ? error.message : String(error) })
+          deps.log?.({
+            type: 'mission_reconcile_failed',
+            error: error instanceof Error ? error.message : String(error),
+          })
         })
       }, deps.intervalMs ?? 30_000)
       timer.unref()

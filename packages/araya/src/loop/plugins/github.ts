@@ -62,7 +62,12 @@ function gapText(error: unknown): string {
 // 展開済み repo の fingerprint から wildcard target 用の決定的 fingerprint を作る。
 // どれか 1 つでも null（観測壊れ）なら null に倒す（precheck を「変化あり」側に）
 function aggregateFingerprint(parts: readonly (string | null)[]): string | null {
-  if (parts.length === 0 || parts.some((part) => {return part === null})) {
+  if (
+    parts.length === 0 ||
+    parts.some((part) => {
+      return part === null
+    })
+  ) {
     return null
   }
 
@@ -79,7 +84,15 @@ async function listOwnerRepoNames(owner: string, deps: ObservationDependencies):
   const runCommand = deps.runCommand ?? runBoundedCommand
   const result = await runCommand(
     'gh',
-    ['repo', 'list', owner, '--limit', String(REPO_LIST_LIMIT), '--json', 'name,isPrivate,archivedAt'],
+    [
+      'repo',
+      'list',
+      owner,
+      '--limit',
+      String(REPO_LIST_LIMIT),
+      '--json',
+      'name,isPrivate,archivedAt',
+    ],
     {
       cwd: deps.cwd,
       env: deps.env,
@@ -90,7 +103,10 @@ async function listOwnerRepoNames(owner: string, deps: ObservationDependencies):
 
   if (result.exitCode !== 0) {
     throw new Error(
-      `gh repo list ${owner}: exit ${result.exitCode ?? 'null'}${result.terminationReason ? ` (${result.terminationReason})` : ''} ${result.stderr.split(/\r?\n/u)[0] ?? ''}`.slice(0, OBSERVATION_ERROR_CHARS),
+      `gh repo list ${owner}: exit ${result.exitCode ?? 'null'}${result.terminationReason ? ` (${result.terminationReason})` : ''} ${result.stderr.split(/\r?\n/u)[0] ?? ''}`.slice(
+        0,
+        OBSERVATION_ERROR_CHARS,
+      ),
     )
   }
 
@@ -188,13 +204,15 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<GitHubPluginData> {
       // wildcard は `owner/*` だけ受理（`a/b/c`・`owner/**`・`*/repo` は受理しない）
       return isObservationRepo(target) || isObservationWildcardRepo(target)
     },
-    secretValues: () => {return []},
+    secretValues: () => {
+      return []
+    },
     async collect(targets, ctx) {
       // grammar 上は通るが repo / wildcard 形でない target は retrofit 前と同じ扱い（観測対象にしない）。
       // observeRepo 側の invalid repo gap を経由させないことで、既存の無視挙動を保つ
-      const validTargets = targets.filter(
-        (target) => {return isObservationRepo(target) || isObservationWildcardRepo(target)},
-      )
+      const validTargets = targets.filter((target) => {
+        return isObservationRepo(target) || isObservationWildcardRepo(target)
+      })
 
       if (validTargets.length === 0) {
         return []
@@ -208,7 +226,12 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<GitHubPluginData> {
       // 実 repo 一覧: 明示指定を先に、続きに wildcard 採用分。dedupe して collectGitHubObservations に 1 回渡す
       const finalRepos: string[] = []
 
-      for (const repo of [...explicitTargets, ...expansions.flatMap((plan) => {return plan.repos})]) {
+      for (const repo of [
+        ...explicitTargets,
+        ...expansions.flatMap((plan) => {
+          return plan.repos
+        }),
+      ]) {
         if (!finalRepos.includes(repo)) {
           finalRepos.push(repo)
         }
@@ -221,7 +244,11 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<GitHubPluginData> {
         runCommand: ctx.runCommand,
         timeoutMs: ctx.timeoutMs,
       })
-      const observationOf = new Map(collected.repos.map((obs) => {return [obs.repo, obs]}))
+      const observationOf = new Map(
+        collected.repos.map((obs) => {
+          return [obs.repo, obs]
+        }),
+      )
       const result: PluginObservation<GitHubPluginData>[] = []
 
       // 明示指定 target は retrofit 前と同じ 1 target 1 observation（data は単一 repo observation）
@@ -289,8 +316,9 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<GitHubPluginData> {
 
       const observation: LoopObservation = {
         collectedAt:
-          observations.find((entry) => {return entry.observedAt !== undefined})?.observedAt ??
-          isoUtc(ctx.nowMs()),
+          observations.find((entry) => {
+            return entry.observedAt !== undefined
+          })?.observedAt ?? isoUtc(ctx.nowMs()),
         repos,
       }
 

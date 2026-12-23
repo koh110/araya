@@ -71,8 +71,12 @@ function makeDeps(command: (args: readonly string[]) => BoundedProcessResult) {
   return {
     cwd: process.cwd(),
     env: {},
-    nowMs: () => {return Date.parse('2026-11-19T09:00:00.000Z')},
-    runCommand: async (_command: string, args: readonly string[]) => {return command(args)},
+    nowMs: () => {
+      return Date.parse('2026-11-19T09:00:00.000Z')
+    },
+    runCommand: async (_command: string, args: readonly string[]) => {
+      return command(args)
+    },
   }
 }
 
@@ -134,21 +138,23 @@ test('loop observe: number list は bound で打ち切り、fingerprint は titl
 
   const withTitlesA = await collectGitHubObservations(
     ['koh110/araya'],
-    makeDeps((args) =>
-      {return args.includes('issue')
+    makeDeps((args) => {
+      return args.includes('issue')
         ? ghResult(issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10))
-        : ghResult(prNumbersPayload(2))},
-    ),
+        : ghResult(prNumbersPayload(2))
+    }),
   )
   const withTitlesB = await collectGitHubObservations(
     ['koh110/araya'],
     makeDeps((args) => {
       if (args.includes('issue')) {
         return ghResult(
-          issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10).map((entry, index) => {return {
-            ...entry,
-            title: `人間が書き直した title ${index}`,
-          }}),
+          issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10).map((entry, index) => {
+            return {
+              ...entry,
+              title: `人間が書き直した title ${index}`,
+            }
+          }),
         )
       }
 
@@ -192,17 +198,34 @@ test('loop observe: item に label と PR が閉じる issue を載せ、件数�
   }
 
   const observed = await collect(
-    [{ name: 'design' }, { name: 'x'.repeat(100) }, ...Array.from({ length: 8 }, (_v, n) => {
+    [
+      { name: 'design' },
+      { name: 'x'.repeat(100) },
+      ...Array.from({ length: 8 }, (_v, n) => {
         return { name: `l${n}` }
-      }), { id: 1 }, 'bad'],
-    [{ number: 7 }, { number: 'x' }, null, ...Array.from({ length: 8 }, (_v, n) => {
-      return { number: 100 + n }
-    })],
+      }),
+      { id: 1 },
+      'bad',
+    ],
+    [
+      { number: 7 },
+      { number: 'x' },
+      null,
+      ...Array.from({ length: 8 }, (_v, n) => {
+        return { number: 100 + n }
+      }),
+    ],
   )
   const items = observed.repos[0]?.items ?? []
 
-  assert.equal(items[0], 'pr #9 (draft) updated 2026-12-11 labels [bug] closes #7,#100,#101,#102,#103: fix')
-  assert.equal(items[1], `issue #7 updated 2026-12-10 labels [design, ${'x'.repeat(30)}, l0, l1, l2]: 設計が要る`)
+  assert.equal(
+    items[0],
+    'pr #9 (draft) updated 2026-12-11 labels [bug] closes #7,#100,#101,#102,#103: fix',
+  )
+  assert.equal(
+    items[1],
+    `issue #7 updated 2026-12-10 labels [design, ${'x'.repeat(30)}, l0, l1, l2]: 設計が要る`,
+  )
   assert.equal(items[2], 'issue #8 updated 2026-12-09: label なし')
 
   // label・参照の変化だけでは fingerprint を動かさない（更新時刻が変わらなければ precheck は noop のまま）
@@ -220,11 +243,11 @@ test('loop observe: item に label と PR が閉じる issue を載せ、件数�
 test('loop observe: 観測に gap がある repo は number list が空で fingerprint null（snapshot でも比較できない）', async () => {
   const observation = await collectGitHubObservations(
     ['koh110/araya'],
-    makeDeps((args) =>
-      {return args.includes('issue')
+    makeDeps((args) => {
+      return args.includes('issue')
         ? ghFailure('gh: API rate limit exceeded')
-        : ghResult(prNumbersPayload(1))},
-    ),
+        : ghResult(prNumbersPayload(1))
+    }),
   )
   const repo = observation.repos[0]
   assert.notEqual(repo, undefined)
@@ -242,15 +265,16 @@ test('loop observe: 観測に gap がある repo は number list が空で finge
 })
 
 test('loop observe: snapshot の repo 数と保持 occurrence 数に bound がある', async () => {
-  const repos = Array.from(
-    { length: OBSERVATION_REPOS_MAX + 3 },
-    (_entry, index) => {return `koh110/repo-${index}`},
-  )
+  const repos = Array.from({ length: OBSERVATION_REPOS_MAX + 3 }, (_entry, index) => {
+    return `koh110/repo-${index}`
+  })
   const observation = await collectGitHubObservations(
     repos,
-    makeDeps((args) =>
-      {return args.includes('issue') ? ghResult(issueNumbersPayload(1)) : ghResult(prNumbersPayload(1))},
-    ),
+    makeDeps((args) => {
+      return args.includes('issue')
+        ? ghResult(issueNumbersPayload(1))
+        : ghResult(prNumbersPayload(1))
+    }),
   )
 
   assert.equal(observation.repos.length, OBSERVATION_REPOS_MAX)

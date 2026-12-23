@@ -38,13 +38,21 @@ function sleepUnlessAborted(ms: number, signal: AbortSignal) {
 }
 
 // Discord Gateway を持たない Paseo-only の transport を prepare だけして、通知の port を返す
-async function preparePaseoOnly(input: { dataDir: string; nowMs?: () => number; options?: DiscordPluginOptions }) {
+async function preparePaseoOnly(input: {
+  dataDir: string
+  nowMs?: () => number
+  options?: DiscordPluginOptions
+}) {
   const controller = new AbortController()
   const ctx = {
     dataDir: input.dataDir,
     env: { HOME: input.dataDir, ARAYA_FRONTEND_BRIDGE_ENABLED: '1' },
     log: () => {},
-    nowMs: input.nowMs ?? (() => {return Date.now()}),
+    nowMs:
+      input.nowMs ??
+      (() => {
+        return Date.now()
+      }),
     sleep: sleepUnlessAborted,
     stopSignal: controller.signal,
   }
@@ -52,7 +60,12 @@ async function preparePaseoOnly(input: { dataDir: string; nowMs?: () => number; 
   const prepared = await plugin.prepare(ctx)
   assert.equal(prepared.ok, true)
   if (!prepared.ok) throw new Error('prepare failed')
-  return { core: prepared.core, stop: () => {return controller.abort('test complete')} }
+  return {
+    core: prepared.core,
+    stop: () => {
+      return controller.abort('test complete')
+    },
+  }
 }
 
 // Discord を有効にした transport を prepare だけして、通知の port を返す（Gateway へは接続しない）
@@ -70,7 +83,9 @@ async function prepareWithDiscord(input: { dataDir: string; options?: DiscordPlu
       ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
     },
     log: () => {},
-    nowMs: () => {return Date.now()},
+    nowMs: () => {
+      return Date.now()
+    },
     sleep: sleepUnlessAborted,
     stopSignal: controller.signal,
   }
@@ -78,7 +93,12 @@ async function prepareWithDiscord(input: { dataDir: string; options?: DiscordPlu
   const prepared = await plugin.prepare(ctx)
   assert.equal(prepared.ok, true)
   if (!prepared.ok) throw new Error('prepare failed')
-  return { core: prepared.core, stop: () => {return controller.abort('test complete')} }
+  return {
+    core: prepared.core,
+    stop: () => {
+      return controller.abort('test complete')
+    },
+  }
 }
 
 function fakeBridge(
@@ -120,7 +140,11 @@ test('loop notice: 履歴へ受け付けた通知は、sink 別の未配送が�
   try {
     await core.loop.publishNotice('loop の通知本文', 'loop-notice-accepted')
     const history = await createNotificationStore(dataDir).history(null, 100)
-    assert.ok(history.events.some((event) => {return event.id === 'loop-notice-accepted'}))
+    assert.ok(
+      history.events.some((event) => {
+        return event.id === 'loop-notice-accepted'
+      }),
+    )
   } finally {
     stop()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -160,7 +184,9 @@ test('loop notice: 履歴にも journal にも受け付けられなかった通�
     )
     const history = await createNotificationStore(dataDir).history(null, 100)
     assert.equal(
-      history.events.some((event) => {return event.id === 'loop-notice-rejected'}),
+      history.events.some((event) => {
+        return event.id === 'loop-notice-rejected'
+      }),
       false,
     )
   } finally {
@@ -178,9 +204,16 @@ test('journal を読めなくても、通知の履歴への受付は妨げない
   try {
     await core.transport.deliverProgress('進捗の本文', 'progress-journal-unreadable')
     const history = await createNotificationStore(dataDir).history(null, 100)
-    assert.ok(history.events.some((event) => {return event.id === 'progress-journal-unreadable'}))
+    assert.ok(
+      history.events.some((event) => {
+        return event.id === 'progress-journal-unreadable'
+      }),
+    )
     // 読めなかった journal は空の集合で上書きされない
-    assert.equal(await fs.readFile(path.join(dataDir, 'notifications', 'fallback.json'), 'utf8'), '{ invalid json')
+    assert.equal(
+      await fs.readFile(path.join(dataDir, 'notifications', 'fallback.json'), 'utf8'),
+      '{ invalid json',
+    )
   } finally {
     stop()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -206,7 +239,9 @@ test('fallback の未追跡配送で作る履歴行は、受付時の配送義�
   })
 
   try {
-    await assert.rejects(paseoOnly.core.transport.deliverProgress('進捗の本文', 'progress-obligation'))
+    await assert.rejects(
+      paseoOnly.core.transport.deliverProgress('進捗の本文', 'progress-obligation'),
+    )
   } finally {
     paseoOnly.stop()
   }
@@ -238,11 +273,15 @@ test('fallback の未追跡配送で作る履歴行は、受付時の配送義�
     const store = createNotificationStore(dataDir)
     const history = await store.history(null, 100)
     assert.ok(
-      history.events.some((event) => {return event.id === 'progress-obligation'}),
+      history.events.some((event) => {
+        return event.id === 'progress-obligation'
+      }),
       'Paseo の履歴へは受け付けられる',
     )
     assert.deepEqual(
-      (await store.pendingDeliveries('discord')).filter((event) => {return event.id === 'progress-obligation'}),
+      (await store.pendingDeliveries('discord')).filter((event) => {
+        return event.id === 'progress-obligation'
+      }),
       [],
       '受付時に義務のなかった Discord の未配送行を作らない',
     )
@@ -257,7 +296,9 @@ test('fallback journal の最初の sink 失敗にも backoff（15 秒）を置�
   const nowMs = 1_700_000_000_000
   const { core, stop } = await preparePaseoOnly({
     dataDir,
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
     options: {
       notificationStoreFactory: (dir, deps) => {
         const real = createNotificationStore(dir, deps)
@@ -274,7 +315,9 @@ test('fallback journal の最初の sink 失敗にも backoff（15 秒）を置�
   try {
     await assert.rejects(core.transport.deliverProgress('進捗の本文', 'progress-backoff'))
     const records = await createNotificationFallbackJournal(dataDir).load()
-    const record = records.find((candidate) => {return candidate.event.id === 'progress-backoff'})
+    const record = records.find((candidate) => {
+      return candidate.event.id === 'progress-backoff'
+    })
     assert.ok(record, '履歴へ受け付けられなかった通知は journal に残る')
     assert.equal(record.attempts, 1)
     assert.equal(record.retryAtMs, nowMs + 15_000)
@@ -286,7 +329,9 @@ test('fallback journal の最初の sink 失敗にも backoff（15 秒）を置�
 
 test('Bridge の公開では、伏せ直した title と body も provider の検証上限に収める', async () => {
   const dataDir = await tempDataDir()
-  const captured: { deps?: Parameters<NonNullable<DiscordPluginOptions['frontendBridgeFactory']>>[0] } = {}
+  const captured: {
+    deps?: Parameters<NonNullable<DiscordPluginOptions['frontendBridgeFactory']>>[0]
+  } = {}
   // 保存時は上限内でも、後から追加された秘密で伏せ直すと [REDACTED] の分だけ長くなる
   await createNotificationStore(dataDir).append(
     {
@@ -304,25 +349,39 @@ test('Bridge の公開では、伏せ直した title と body も provider の�
     dataDir,
     env: { HOME: dataDir, ARAYA_FRONTEND_BRIDGE_ENABLED: '1', ARAYA_ROTATED_SECRET: SHORT_SECRET },
     stopSignal: controller.signal,
-    createChatSession: async () => {return {
-      describe: () => {return { conversationId: 1 }},
-      async submit() {
-        return ''
-      },
-      async reset() {},
-      async close() {},
-    }},
-    log: (entry) => {return entries.push(entry)},
-    discord: { paseoOnly: true, verifyUnit: false, frontendBridgeFactory: fakeBridge(dataDir, captured) },
+    createChatSession: async () => {
+      return {
+        describe: () => {
+          return { conversationId: 1 }
+        },
+        async submit() {
+          return ''
+        },
+        async reset() {},
+        async close() {},
+      }
+    },
+    log: (entry) => {
+      return entries.push(entry)
+    },
+    discord: {
+      paseoOnly: true,
+      verifyUnit: false,
+      frontendBridgeFactory: fakeBridge(dataDir, captured),
+    },
   })
 
   try {
     for (let attempt = 0; attempt < 200 && captured.deps === undefined; attempt += 1) {
-      await new Promise((resolve) => {return setTimeout(resolve, 10)})
+      await new Promise((resolve) => {
+        return setTimeout(resolve, 10)
+      })
     }
     assert.ok(captured.deps?.notificationHistory, JSON.stringify(entries))
     const history = await captured.deps.notificationHistory(null, 100)
-    const event = history.events.find((candidate) => {return candidate.id === 'big-history'})
+    const event = history.events.find((candidate) => {
+      return candidate.id === 'big-history'
+    })
     assert.ok(event)
     assert.ok(Buffer.byteLength(event.body, 'utf8') <= 64 * 1024)
     assert.ok(Buffer.byteLength(event.title ?? '', 'utf8') <= 1024)
@@ -357,14 +416,18 @@ test('停止中の Gateway 待ちでは transport を ready にせず、loop を
       ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
     },
     stopSignal: controller.signal,
-    createChatSession: async () => {return {
-      describe: () => {return { conversationId: 1 }},
-      async submit() {
-        return ''
-      },
-      async reset() {},
-      async close() {},
-    }},
+    createChatSession: async () => {
+      return {
+        describe: () => {
+          return { conversationId: 1 }
+        },
+        async submit() {
+          return ''
+        },
+        async reset() {},
+        async close() {},
+      }
+    },
     log: (entry) => {
       entries.push(entry)
       if (entry.type === 'loop_state') readyResult = true
@@ -372,7 +435,9 @@ test('停止中の Gateway 待ちでは transport を ready にせず、loop を
     discord: {
       verifyUnit: false,
       pollMs: 10,
-      fetch: async () => {return new Response(null, { status: 200 })},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
       frontendBridgeFactory: fakeBridge(dataDir),
       // Gateway の生成が終わらないまま停止する
       createGateway: async () => {
@@ -389,7 +454,11 @@ test('停止中の Gateway 待ちでは transport を ready にせず、loop を
   assert.equal(
     readyResult,
     undefined,
-    `停止中に loop が起動した: ${JSON.stringify(entries.map((entry) => {return entry.type}))}`,
+    `停止中に loop が起動した: ${JSON.stringify(
+      entries.map((entry) => {
+        return entry.type
+      }),
+    )}`,
   )
 })
 
@@ -414,15 +483,21 @@ test('READY の後、connect の完了待ちで停止した場合は、起動完
       ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
     },
     stopSignal: controller.signal,
-    createChatSession: async () => {return {
-      describe: () => {return { conversationId: 1 }},
-      async submit() {
-        return ''
-      },
-      async reset() {},
-      async close() {},
-    }},
-    log: (entry) => {return entries.push(entry)},
+    createChatSession: async () => {
+      return {
+        describe: () => {
+          return { conversationId: 1 }
+        },
+        async submit() {
+          return ''
+        },
+        async reset() {},
+        async close() {},
+      }
+    },
+    log: (entry) => {
+      return entries.push(entry)
+    },
     discord: {
       verifyUnit: false,
       pollMs: 10,
@@ -432,34 +507,40 @@ test('READY の後、connect の完了待ちで停止した場合は、起動完
         return new Response(null, { status: 200 })
       },
       frontendBridgeFactory: fakeBridge(dataDir),
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          readyObserved()
-          // READY の後も connect は完了しない
-          await new Promise(() => {})
-        },
-        async sendText() {},
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            readyObserved()
+            // READY の後も connect は完了しない
+            await new Promise(() => {})
+          },
+          async sendText() {},
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
   try {
     await Promise.race([
       ready,
-      new Promise<never>((_resolve, reject) =>
-        {return setTimeout(() => {return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))}, 5_000)},
-      ),
+      new Promise<never>((_resolve, reject) => {
+        return setTimeout(() => {
+          return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
+        }, 5_000)
+      }),
     ])
     controller.abort('stop after READY while connect is pending')
     assert.equal(await task, 0)
     assert.equal(restPosts, 0, '停止の要求後は起動完了を投稿しない')
     assert.equal(
-      entries.some((entry) => {return entry.type === 'discord_restart_notice'}),
+      entries.some((entry) => {
+        return entry.type === 'discord_restart_notice'
+      }),
       false,
     )
   } finally {
@@ -498,16 +579,22 @@ test('Discord live message arriving after shutdown starts remains unfinished for
       ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
     },
     stopSignal: controller.signal,
-    createChatSession: async () => {return {
-      describe: () => {return { conversationId: 1 }},
-      async submit() {
-        submits += 1
-        return 'unexpected response'
-      },
-      async reset() {},
-      async close() {},
-    }},
-    log: (entry) => {return entries.push(entry)},
+    createChatSession: async () => {
+      return {
+        describe: () => {
+          return { conversationId: 1 }
+        },
+        async submit() {
+          submits += 1
+          return 'unexpected response'
+        },
+        async reset() {},
+        async close() {},
+      }
+    },
+    log: (entry) => {
+      return entries.push(entry)
+    },
     discord: {
       verifyUnit: false,
       pollMs: 10,
@@ -530,7 +617,9 @@ test('Discord live message arriving after shutdown starts remains unfinished for
           },
         }
       },
-      fetch: async () => {return new Response(null, { status: 200 })},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
       createGateway: async (_config, gatewayHandlers) => {
         handlers = gatewayHandlers
         return {
@@ -551,13 +640,17 @@ test('Discord live message arriving after shutdown starts remains unfinished for
   try {
     await Promise.race([
       ready,
-      new Promise<never>((_resolve, reject) =>
-        {return setTimeout(() => {return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))}, 5_000)},
-      ),
+      new Promise<never>((_resolve, reject) => {
+        return setTimeout(() => {
+          return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
+        }, 5_000)
+      }),
     ])
     await retryStarted
     controller.abort('test shutdown')
-    await new Promise((resolve) => {return setTimeout(resolve, 25)})
+    await new Promise((resolve) => {
+      return setTimeout(resolve, 25)
+    })
     const activeHandlers = handlers
     assert.ok(activeHandlers)
     await activeHandlers.onMessage(
@@ -577,8 +670,14 @@ test('Discord live message arriving after shutdown starts remains unfinished for
 
     assert.equal(submits, 0, 'shutdown must not start a new conversation turn')
     assert.ok(
-      entries.some((entry) => {return entry.type === 'discord_chat_ignored' && entry.reason === 'shutting_down'}),
-      `shutdown rejection was not logged: ${JSON.stringify(entries.map((entry) => {return entry.type}))}`,
+      entries.some((entry) => {
+        return entry.type === 'discord_chat_ignored' && entry.reason === 'shutting_down'
+      }),
+      `shutdown rejection was not logged: ${JSON.stringify(
+        entries.map((entry) => {
+          return entry.type
+        }),
+      )}`,
     )
     assert.ok(
       readDiscordBotState(dataDir)?.unfinishedMessageIds?.includes(messageId),

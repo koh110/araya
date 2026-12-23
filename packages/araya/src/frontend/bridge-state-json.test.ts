@@ -15,15 +15,23 @@ import {
   writeLoopState,
 } from '../loop/store.ts'
 
-const session = { describe: () => {return { conversationId: 1 }} }
+const session = {
+  describe: () => {
+    return { conversationId: 1 }
+  },
+}
 
 async function requestFrame(socketPath: string, request: Record<string, unknown>) {
   const frame = `${JSON.stringify(request)}\n`
   return await new Promise<unknown>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
-    socket.once('connect', () => {return socket.write(frame)})
-    socket.on('data', (chunk: Buffer) => {return chunks.push(chunk)})
+    socket.once('connect', () => {
+      return socket.write(frame)
+    })
+    socket.on('data', (chunk: Buffer) => {
+      return chunks.push(chunk)
+    })
     socket.once('end', () => {
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
@@ -32,7 +40,9 @@ async function requestFrame(socketPath: string, request: Record<string, unknown>
       }
     })
     socket.once('error', reject)
-    socket.setTimeout(5_000, () => {return socket.destroy(new Error('bridge response timeout'))})
+    socket.setTimeout(5_000, () => {
+      return socket.destroy(new Error('bridge response timeout'))
+    })
   })
 }
 
@@ -81,7 +91,11 @@ function parseBridgeStateResponse(value: unknown): BridgeStateResponse {
     }
   }
 
-  return { ok: value.ok, ...(result === undefined ? {} : { result }), ...(error === undefined ? {} : { error }) }
+  return {
+    ok: value.ok,
+    ...(result === undefined ? {} : { result }),
+    ...(error === undefined ? {} : { error }),
+  }
 }
 
 function requireStateJsonResult(response: BridgeStateResponse): { json: string; revision: string } {
@@ -103,8 +117,12 @@ test('frontend bridge: Loop state JSON is read and replaced through the locked o
     session,
     loopStateJson: {
       statePath,
-      read: () => {return readLoopStateJson(dataDir)},
-      write: ({ json, expectedRevision }) => {return replaceLoopStateJson(dataDir, json, expectedRevision)},
+      read: () => {
+        return readLoopStateJson(dataDir)
+      },
+      write: ({ json, expectedRevision }) => {
+        return replaceLoopStateJson(dataDir, json, expectedRevision)
+      },
     },
   })
 
@@ -118,12 +136,14 @@ test('frontend bridge: Loop state JSON is read and replaced through the locked o
       reviewAt: null,
     })
     await bridge.start()
-    const readResponse = parseBridgeStateResponse(await requestFrame(socketPath, {
-      version: 1,
-      id: 'read-state',
-      op: 'loop.state-json.read',
-      statePath,
-    }))
+    const readResponse = parseBridgeStateResponse(
+      await requestFrame(socketPath, {
+        version: 1,
+        id: 'read-state',
+        op: 'loop.state-json.read',
+        statePath,
+      }),
+    )
     assert.equal(readResponse.ok, true)
     const readResult = requireStateJsonResult(readResponse)
     const editedState = await readLoopState(dataDir)
@@ -131,40 +151,46 @@ test('frontend bridge: Loop state JSON is read and replaced through the locked o
     assert.equal(editedState.version, defaultState().version)
     editedState.settings.enabled = !editedState.settings.enabled
     const editedJson = `${JSON.stringify(editedState, null, 2)}\n${' '.repeat(48 * 1024)}`
-    const writeResponse = parseBridgeStateResponse(await requestFrame(socketPath, {
-      version: 1,
-      id: 'write-state',
-      op: 'loop.state-json.write',
-      statePath,
-      json: editedJson,
-      expectedRevision: readResult.revision,
-    }))
+    const writeResponse = parseBridgeStateResponse(
+      await requestFrame(socketPath, {
+        version: 1,
+        id: 'write-state',
+        op: 'loop.state-json.write',
+        statePath,
+        json: editedJson,
+        expectedRevision: readResult.revision,
+      }),
+    )
     assert.ok(Buffer.byteLength(editedJson, 'utf8') > 32 * 1024)
     assert.equal(writeResponse.ok, true)
     const writeRevision = requireRevision(writeResponse)
     assert.match(writeRevision, /^[0-9a-f]{64}$/u)
     assert.equal((await readLoopState(dataDir)).settings.enabled, editedState.settings.enabled)
 
-    const invalidJsonResponse = parseBridgeStateResponse(await requestFrame(socketPath, {
-      version: 1,
-      id: 'invalid-json',
-      op: 'loop.state-json.write',
-      statePath,
-      json: '{',
-      expectedRevision: writeRevision,
-    }))
+    const invalidJsonResponse = parseBridgeStateResponse(
+      await requestFrame(socketPath, {
+        version: 1,
+        id: 'invalid-json',
+        op: 'loop.state-json.write',
+        statePath,
+        json: '{',
+        expectedRevision: writeRevision,
+      }),
+    )
     assert.equal(invalidJsonResponse.ok, false)
     assert.match(invalidJsonResponse.error?.message ?? '', /有効なJSON/u)
     assert.equal((await readLoopState(dataDir)).settings.enabled, editedState.settings.enabled)
 
-    const staleWriteResponse = parseBridgeStateResponse(await requestFrame(socketPath, {
-      version: 1,
-      id: 'stale-write',
-      op: 'loop.state-json.write',
-      statePath,
-      json: editedJson,
-      expectedRevision: readResult.revision,
-    }))
+    const staleWriteResponse = parseBridgeStateResponse(
+      await requestFrame(socketPath, {
+        version: 1,
+        id: 'stale-write',
+        op: 'loop.state-json.write',
+        statePath,
+        json: editedJson,
+        expectedRevision: readResult.revision,
+      }),
+    )
     assert.equal(staleWriteResponse.ok, false)
     assert.match(staleWriteResponse.error?.message ?? '', /他の操作で更新/u)
 
@@ -175,30 +201,24 @@ test('frontend bridge: Loop state JSON is read and replaced through the locked o
     const identityGoal = identityEdited.goals[0]
     if (identityGoal === undefined) throw new Error('test fixture goal missing')
     identityGoal.identity = '00000000-0000-4000-8000-000000000001'
-    await assert.rejects(
-      () =>
-        {return replaceLoopStateJson(
-          dataDir,
-          JSON.stringify(identityEdited),
-          guardedSnapshot.revision,
-        )},
-      /Goal identity は変更できません/u,
-    )
+    await assert.rejects(() => {
+      return replaceLoopStateJson(dataDir, JSON.stringify(identityEdited), guardedSnapshot.revision)
+    }, /Goal identity は変更できません/u)
     const goalRemoved = structuredClone(guardedState)
     goalRemoved.goals = []
-    await assert.rejects(
-      () =>
-        {return replaceLoopStateJson(dataDir, JSON.stringify(goalRemoved), guardedSnapshot.revision)},
-      /専用の削除操作/u,
-    )
+    await assert.rejects(() => {
+      return replaceLoopStateJson(dataDir, JSON.stringify(goalRemoved), guardedSnapshot.revision)
+    }, /専用の削除操作/u)
     assert.equal((await readLoopState(dataDir)).goals[0]?.key, 'json-goal')
 
-    const mismatchedPathResponse = parseBridgeStateResponse(await requestFrame(socketPath, {
-      version: 1,
-      id: 'mismatched-path',
-      op: 'loop.state-json.read',
-      statePath: path.join(dataDir, 'other-state.json'),
-    }))
+    const mismatchedPathResponse = parseBridgeStateResponse(
+      await requestFrame(socketPath, {
+        version: 1,
+        id: 'mismatched-path',
+        op: 'loop.state-json.read',
+        statePath: path.join(dataDir, 'other-state.json'),
+      }),
+    )
     assert.equal(mismatchedPathResponse.ok, false)
     assert.equal(mismatchedPathResponse.error?.code, 'loop_state_path_mismatch')
   } finally {

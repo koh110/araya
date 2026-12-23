@@ -55,9 +55,9 @@ function isSourceItemIds(value: unknown): value is string[] {
     Array.isArray(value) &&
     value.length > 0 &&
     value.length <= 8 &&
-    value.every(
-      (itemId) => {return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)},
-    ) &&
+    value.every((itemId) => {
+      return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)
+    }) &&
     new Set(value).size === value.length
   )
 }
@@ -83,7 +83,12 @@ function isPositiveSafeInteger(value: unknown): value is number {
 }
 
 function isNotificationKind(value: unknown): value is NotificationKind {
-  return typeof value === 'string' && [...NOTIFICATION_KINDS].some((kind) => {return kind === value})
+  return (
+    typeof value === 'string' &&
+    [...NOTIFICATION_KINDS].some((kind) => {
+      return kind === value
+    })
+  )
 }
 
 function isDeliveryState(value: unknown): value is NotificationSinkDeliveryState {
@@ -95,9 +100,9 @@ function isDeliveryState(value: unknown): value is NotificationSinkDeliveryState
     (value.completedUnits === undefined || isNonNegativeSafeInteger(value.completedUnits)) &&
     (value.completedUnitIndexes === undefined ||
       (Array.isArray(value.completedUnitIndexes) &&
-        value.completedUnitIndexes.every(
-          (index) => {return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0},
-        ) &&
+        value.completedUnitIndexes.every((index) => {
+          return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0
+        }) &&
         new Set(value.completedUnitIndexes).size === value.completedUnitIndexes.length)) &&
     (value.unitPlanHash === undefined ||
       (typeof value.unitPlanHash === 'string' && /^[0-9a-f]{64}$/u.test(value.unitPlanHash)))
@@ -123,9 +128,9 @@ function isStoredNotification(value: unknown): value is StoredNotification {
     Buffer.byteLength(value.body, 'utf8') <= MAX_NOTIFICATION_BODY_BYTES &&
     (value.sourceItemIds === undefined || isSourceItemIds(value.sourceItemIds)) &&
     isRecord(deliveries) &&
-    Object.entries(deliveries).every(
-      ([sinkId, state]) => {return /^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId) && isDeliveryState(state)},
-    )
+    Object.entries(deliveries).every(([sinkId, state]) => {
+      return /^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId) && isDeliveryState(state)
+    })
   )
 }
 
@@ -183,7 +188,11 @@ function parseState(value: unknown, nowMs: () => number): NotificationState {
   }
 
   const events =
-    value.version === 1 ? value.events.map((event) => {return migrateV1Event(event, nowMs)}) : value.events
+    value.version === 1
+      ? value.events.map((event) => {
+          return migrateV1Event(event, nowMs)
+        })
+      : value.events
   const storedEvents = events.map((event) => {
     if (!isStoredNotification(event)) throw new Error('notification_store_invalid')
     return event
@@ -266,57 +275,80 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
   }
 
   function prune(state: NotificationState) {
-    const progress = state.events.filter((event) => {return event.kind === 'progress'})
-    const pendingProgress = progress.filter((event) =>
-      {return Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
-    )
+    const progress = state.events.filter((event) => {
+      return event.kind === 'progress'
+    })
+    const pendingProgress = progress.filter((event) => {
+      return Object.values(event.deliveries).some((delivery) => {
+        return delivery.status === 'pending'
+      })
+    })
     const retainedDeliveredProgress = progress
-      .filter(
-        (event) =>
-          {return !pendingProgress.includes(event) && nowMs() - event.storedAtMs <= PROGRESS_RETENTION_MS},
-      )
+      .filter((event) => {
+        return (
+          !pendingProgress.includes(event) && nowMs() - event.storedAtMs <= PROGRESS_RETENTION_MS
+        )
+      })
       .slice(-MAX_RETAINED_PROGRESS)
     const retainProgress = new Set(
-      [...pendingProgress, ...retainedDeliveredProgress].map((event) => {return event.sequence}),
+      [...pendingProgress, ...retainedDeliveredProgress].map((event) => {
+        return event.sequence
+      }),
     )
-    let retained = state.events.filter(
-      (event) => {return event.kind !== 'progress' || retainProgress.has(event.sequence)},
-    )
+    let retained = state.events.filter((event) => {
+      return event.kind !== 'progress' || retainProgress.has(event.sequence)
+    })
     retained = retained.filter((event) => {
-      const hasPendingDelivery = Object.values(event.deliveries).some(
-        (delivery) => {return delivery.status === 'pending'},
-      )
+      const hasPendingDelivery = Object.values(event.deliveries).some((delivery) => {
+        return delivery.status === 'pending'
+      })
       return (
         isPinned(event) ||
         nowMs() - event.storedAtMs <= NOTIFICATION_RETENTION_MS ||
         hasPendingDelivery
       )
     })
-    const pending = retained.filter((event) =>
-      {return Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
-    )
-    const pinned = retained.filter(
-      (event) =>
-        {return isPinned(event) &&
-        !Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
-    )
-    const completed = retained
-      .filter(
-        (event) =>
-          {return !isPinned(event) &&
-          !Object.values(event.deliveries).some((delivery) => {return delivery.status === 'pending'})},
+    const pending = retained.filter((event) => {
+      return Object.values(event.deliveries).some((delivery) => {
+        return delivery.status === 'pending'
+      })
+    })
+    const pinned = retained.filter((event) => {
+      return (
+        isPinned(event) &&
+        !Object.values(event.deliveries).some((delivery) => {
+          return delivery.status === 'pending'
+        })
       )
+    })
+    const completed = retained
+      .filter((event) => {
+        return (
+          !isPinned(event) &&
+          !Object.values(event.deliveries).some((delivery) => {
+            return delivery.status === 'pending'
+          })
+        )
+      })
       .slice(-MAX_RETAINED_NOTIFICATIONS)
-    retained = [...pending, ...pinned, ...completed].sort(
-      (left, right) => {return left.sequence - right.sequence},
-    )
+    retained = [...pending, ...pinned, ...completed].sort((left, right) => {
+      return left.sequence - right.sequence
+    })
     if (retained.length !== state.events.length) {
-      const retainedSequences = new Set(retained.map((event) => {return event.sequence}))
+      const retainedSequences = new Set(
+        retained.map((event) => {
+          return event.sequence
+        }),
+      )
       state.droppedThrough = Math.max(
         state.droppedThrough,
         ...state.events
-          .filter((event) => {return !retainedSequences.has(event.sequence)})
-          .map((event) => {return event.sequence}),
+          .filter((event) => {
+            return !retainedSequences.has(event.sequence)
+          })
+          .map((event) => {
+            return event.sequence
+          }),
       )
       state.events = retained
       return true
@@ -328,21 +360,28 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     const now = nowMs()
     const retainedProgress = new Set(
       state.events
-        .filter(
-          (event) => {return event.kind === 'progress' && now - event.storedAtMs <= PROGRESS_RETENTION_MS},
-        )
+        .filter((event) => {
+          return event.kind === 'progress' && now - event.storedAtMs <= PROGRESS_RETENTION_MS
+        })
         .slice(-MAX_RETAINED_PROGRESS)
-        .map((event) => {return event.sequence}),
+        .map((event) => {
+          return event.sequence
+        }),
     )
     const candidates = state.events
-      .filter(
-        (event) =>
-          {return event.historyVisible !== false &&
+      .filter((event) => {
+        return (
+          event.historyVisible !== false &&
           now - event.storedAtMs <= NOTIFICATION_RETENTION_MS &&
-          (event.kind !== 'progress' || retainedProgress.has(event.sequence))},
-      )
+          (event.kind !== 'progress' || retainedProgress.has(event.sequence))
+        )
+      })
       .slice(-MAX_RETAINED_NOTIFICATIONS)
-    const retainedSequences = new Set(candidates.map((event) => {return event.sequence}))
+    const retainedSequences = new Set(
+      candidates.map((event) => {
+        return event.sequence
+      }),
+    )
     let visibilityChanged = false
     for (const event of state.events) {
       if (event.historyVisible !== false && !retainedSequences.has(event.sequence)) {
@@ -371,7 +410,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         throw new Error('notification_invalid')
       }
       if (
-        sinkIds.some((sinkId) => {return !/^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId)}) ||
+        sinkIds.some((sinkId) => {
+          return !/^[a-z][a-z0-9_-]{0,31}$/u.test(sinkId)
+        }) ||
         new Set(sinkIds).size !== sinkIds.length
       ) {
         throw new Error('notification_sink_id_invalid')
@@ -385,7 +426,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
           if (isFileSystemError(error)) throw createNotificationPersistenceError()
           throw error
         }
-        const existing = state.events.find((candidate) => {return candidate.id === event.id})
+        const existing = state.events.find((candidate) => {
+          return candidate.id === event.id
+        })
 
         if (existing !== undefined) {
           if (
@@ -426,15 +469,17 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
           storedAtMs: nowMs(),
           ...(options.retainForRetry === true ? { retainForRetry: true } : {}),
           deliveries: Object.fromEntries(
-            sinkIds.map((sinkId) => {return [
-              sinkId,
-              {
-                status: 'pending' as const,
-                attempts: 0,
-                retryAtMs: event.createdAtMs,
-                completedUnits: 0,
-              },
-            ]}),
+            sinkIds.map((sinkId) => {
+              return [
+                sinkId,
+                {
+                  status: 'pending' as const,
+                  attempts: 0,
+                  retryAtMs: event.createdAtMs,
+                  completedUnits: 0,
+                },
+              ]
+            }),
           ),
         }
         state.nextSequence += 1
@@ -470,7 +515,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         } catch {
           return undefined
         }
-        const existing = state.events.find((candidate) => {return candidate.id === event.id})
+        const existing = state.events.find((candidate) => {
+          return candidate.id === event.id
+        })
         if (existing?.retainForRetry !== true) return undefined
         if (existing.kind !== event.kind) throw new Error('notification_id_conflict')
 
@@ -528,7 +575,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         } catch {
           return undefined
         }
-        const existing = state.events.find((candidate) => {return candidate.id === event.id})
+        const existing = state.events.find((candidate) => {
+          return candidate.id === event.id
+        })
         if (existing === undefined) return undefined
         if (existing.kind !== event.kind) throw new Error('notification_id_conflict')
 
@@ -584,30 +633,42 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         if (visibilityChanged) {
           await save(state)
         }
-        const retainedSequences = new Set(retainedEvents.map((event) => {return event.sequence}))
+        const retainedSequences = new Set(
+          retainedEvents.map((event) => {
+            return event.sequence
+          }),
+        )
         const droppedThrough = Math.max(
           state.droppedThrough,
           ...state.events
-            .filter((event) => {return !retainedSequences.has(event.sequence)})
-            .map((event) => {return event.sequence}),
+            .filter((event) => {
+              return !retainedSequences.has(event.sequence)
+            })
+            .map((event) => {
+              return event.sequence
+            }),
         )
         const oldestSequence = retainedEvents[0]?.sequence ?? state.nextSequence
         const effectiveCursor = cursor ?? 0
         const reset = effectiveCursor < droppedThrough
         const startCursor = reset ? Math.max(effectiveCursor, oldestSequence - 1) : effectiveCursor
         const storedEvents = retainedEvents
-          .filter((event) => {return event.sequence > startCursor})
+          .filter((event) => {
+            return event.sequence > startCursor
+          })
           .slice(0, limit)
         const events: NotificationHistoryEvent[] = storedEvents.map(
-          ({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) => {return {
-            sequence,
-            id,
-            kind,
-            createdAtMs,
-            title,
-            body,
-            ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
-          }},
+          ({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) => {
+            return {
+              sequence,
+              id,
+              kind,
+              createdAtMs,
+              title,
+              body,
+              ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
+            }
+          },
         )
         const lastSequence = events.at(-1)?.sequence ?? startCursor
         const nextCursor =
@@ -625,14 +686,18 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     async deliveryState(eventId: string, sinkId: string) {
       return await serialize(async () => {
         const state = await load()
-        return state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
+        return state.events.find((event) => {
+          return event.id === eventId
+        })?.deliveries[sinkId]
       })
     },
 
     async markDelivered(eventId: string, sinkId: string, status: 'delivered' | 'queued') {
       await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
+        const delivery = state.events.find((event) => {
+          return event.id === eventId
+        })?.deliveries[sinkId]
         if (
           delivery === undefined ||
           delivery.status === 'delivered' ||
@@ -652,7 +717,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
       }
       return await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
+        const delivery = state.events.find((event) => {
+          return event.id === eventId
+        })?.deliveries[sinkId]
         if (delivery === undefined || delivery.status !== 'pending') {
           return delivery?.completedUnits ?? 0
         }
@@ -663,9 +730,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         let nextCompletedUnits = completedUnits
         while (completedUnitIndexes.delete(nextCompletedUnits)) nextCompletedUnits += 1
         delivery.completedUnits = nextCompletedUnits
-        delivery.completedUnitIndexes = [...completedUnitIndexes].sort(
-          (left, right) => {return left - right},
-        )
+        delivery.completedUnitIndexes = [...completedUnitIndexes].sort((left, right) => {
+          return left - right
+        })
         await save(state)
         return delivery.completedUnits
       })
@@ -677,7 +744,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
       }
       return await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
+        const delivery = state.events.find((event) => {
+          return event.id === eventId
+        })?.deliveries[sinkId]
         if (delivery === undefined || delivery.status !== 'pending') {
           return delivery?.completedUnits ?? 0
         }
@@ -695,7 +764,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     async releaseForRetry(eventId: string) {
       await serialize(async () => {
         const state = await load()
-        const event = state.events.find((candidate) => {return candidate.id === eventId})
+        const event = state.events.find((candidate) => {
+          return candidate.id === eventId
+        })
         if (event?.retainForRetry !== true) return
         event.retainForRetry = false
         prune(state)
@@ -706,7 +777,9 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
     async markFailed(eventId: string, sinkId: string) {
       await serialize(async () => {
         const state = await load()
-        const delivery = state.events.find((event) => {return event.id === eventId})?.deliveries[sinkId]
+        const delivery = state.events.find((event) => {
+          return event.id === eventId
+        })?.deliveries[sinkId]
         if (delivery === undefined || delivery.status !== 'pending') return
         delivery.attempts += 1
         const retryDelayMs = Math.min(
@@ -737,9 +810,10 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
           })
           .slice(0, limit)
           .map(({ sequence, id, kind, createdAtMs, title, body, sourceItemIds }) =>
-            // sourceItemIds は transcript dedup key であり retry 後に同一イベントとして復元するために必須。
-            // 未定義のときだけ key を省き、内部状態（storedAtMs/deliveries/retainForRetry）は流さない
-            {return {
+          // sourceItemIds は transcript dedup key であり retry 後に同一イベントとして復元するために必須。
+          // 未定義のときだけ key を省き、内部状態（storedAtMs/deliveries/retainForRetry）は流さない
+          {
+            return {
               sequence,
               id,
               kind,
@@ -747,8 +821,8 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
               title,
               body,
               ...(sourceItemIds === undefined ? {} : { sourceItemIds: [...sourceItemIds] }),
-            }},
-          )
+            }
+          })
       })
     },
   }

@@ -11,7 +11,10 @@ test('agent instructions: 通常開発は自律実行し自己改善の適用の
     assert.match(instructions, /委任した範囲の通常開発（調査・編集・テスト/u)
     assert.match(instructions, /自分で判断して完了まで進めます/u)
     assert.match(instructions, /承認を取り直しません/u)
-    assert.match(instructions, /自己改善は候補の実装・検証・独立評価までは進め、実際の適用ごとに利用者の承認を得ます/u)
+    assert.match(
+      instructions,
+      /自己改善は候補の実装・検証・独立評価までは進め、実際の適用ごとに利用者の承認を得ます/u,
+    )
   }
 })
 
@@ -24,17 +27,20 @@ test('agent instructions: GitHub の item を報告・判断に載せるとき�
   // main agent session: URL を添える rule が秘密の non-disclosure と同じ developer instructions 層に載る
   assert.match(
     main,
-    /GitHub の item（issue・PR・branch・commit・Action の run\/job・issue comment）を報告や判断に載せるときは、必ず URL を添えます/u
+    /GitHub の item（issue・PR・branch・commit・Action の run\/job・issue comment）を報告や判断に載せるときは、必ず URL を添えます/u,
   )
   assert.match(main, /番号や key だけにはしません/u)
   assert.match(main, /URL 無しに結論だけ並べません/u)
   assert.ok(
     main.indexOf('必ず URL を添えます') > main.indexOf('応答や child への依頼文に書かない'),
-    'URL rule は秘密を書かない rule の直後に置く（同じ「出力の扱い」の block として読める順）'
+    'URL rule は秘密を書かない rule の直後に置く（同じ「出力の扱い」の block として読める順）',
   )
 
   // named child session（task worker）の報告にも同じ rule を載せる
-  assert.match(worker, /報告に GitHub の issue・PR・branch・commit・Action run\/job を書くときは URL を添えます/u)
+  assert.match(
+    worker,
+    /報告に GitHub の issue・PR・branch・commit・Action run\/job を書くときは URL を添えます/u,
+  )
   assert.match(worker, /番号や key だけに出さない/u)
 
   // devRoot は instructions に実値で入る（cwd を model に推測させない）
@@ -54,11 +60,15 @@ test('agent instructions: 報告では実行したコマンドと触った file 
   // コマンド全文と出力・実測値を対応する code block のペアで出す rule（2026-11-29 の利用者の指摘）
   assert.match(main, /コマンドは全文（環境変数の指定・pipe・リダイレクト・here document まで）を/u)
   assert.match(main, /その実行で得た出力・実測値はそれに対応する fenced code block に出します/u)
-  assert.match(main, /コマンドを省いて結果や要約だけ並べたり、実行していないコマンドを想定として書いたりしません/u)
+  assert.match(
+    main,
+    /コマンドを省いて結果や要約だけ並べたり、実行していないコマンドを想定として書いたりしません/u,
+  )
   // 同じ「出力の扱い」block として URL rule の直後に置く
   assert.ok(
-    main.indexOf('実行したコマンドと触った file をコードブロックに載せます') > main.indexOf('必ず URL を添えます'),
-    'concrete 報告の rule は URL rule の直後に置く（報告規約を並べて読む位置）'
+    main.indexOf('実行したコマンドと触った file をコードブロックに載せます') >
+      main.indexOf('必ず URL を添えます'),
+    'concrete 報告の rule は URL rule の直後に置く（報告規約を並べて読む位置）',
   )
 
   // named child session（task worker）の報告にも同じ rule を載せる
@@ -71,8 +81,9 @@ test('agent instructions: 報告では実行したコマンドと触った file 
   assert.match(main, /秘密の値はコードブロックにも載せません/u)
   assert.match(worker, /秘密の値はコードブロックにも載せません/u)
   assert.ok(
-    main.indexOf('秘密（token・password・credential file の値）は応答や child への依頼文に書かない') <
-      main.indexOf('必ず URL を添えます'),
-    'secret を出さない rule は報告規約より前にある（出力の扱いの前提）'
+    main.indexOf(
+      '秘密（token・password・credential file の値）は応答や child への依頼文に書かない',
+    ) < main.indexOf('必ず URL を添えます'),
+    'secret を出さない rule は報告規約より前にある（出力の扱いの前提）',
   )
 })

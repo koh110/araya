@@ -379,84 +379,86 @@ function ghResult(stdout: string, exitCode = 0): BoundedProcessResult {
     exitCode,
     signal: null,
     stdout,
-    stderr: exitCode === 0 ? "" : "network error",
+    stderr: exitCode === 0 ? '' : 'network error',
     stdoutBytes: 0,
     stderrBytes: 0,
     terminationReason: undefined,
     terminationConfirmed: true,
-  };
+  }
 }
 
 const openPr = JSON.stringify({
-  state: "OPEN",
+  state: 'OPEN',
   updatedAt,
-  mergeStateStatus: "CLEAN",
+  mergeStateStatus: 'CLEAN',
   mergedAt: null,
   isDraft: false,
-  url: "https://github.com/koh110/araya/pull/187",
-});
+  url: 'https://github.com/koh110/araya/pull/187',
+})
 
-test("gh の取得失敗は stale ではなく未検証として扱い、質問を無効にしない", async () => {
+test('gh の取得失敗は stale ではなく未検証として扱い、質問を無効にしない', async () => {
   async function failing() {
-    return ghResult("", 1);
-  };
+    return ghResult('', 1)
+  }
   async function working() {
-    return ghResult(openPr);
-  };
+    return ghResult(openPr)
+  }
   const initial = await captureProposalContext(
     contextInput,
-    { cwd: "/repo", runCommand: failing, redact: identityRedact },
+    { cwd: '/repo', runCommand: failing, redact: identityRedact },
     Date.parse(observedAt),
-  );
+  )
 
-  assert.equal(initial.questions[0]?.status, "active");
-  assert.equal(initial.questions[0]?.items[0]?.status, "active");
-  assert.equal(initial.questions[0]?.items[0]?.baselineKey, null);
-  assert.match(initial.questions[0]?.items[0]?.currentState ?? "", /未検証/u);
+  assert.equal(initial.questions[0]?.status, 'active')
+  assert.equal(initial.questions[0]?.items[0]?.status, 'active')
+  assert.equal(initial.questions[0]?.items[0]?.baselineKey, null)
+  assert.match(initial.questions[0]?.items[0]?.currentState ?? '', /未検証/u)
 
   // 基準の無い item は、取得が回復しても人間の確認前に新しい基準を採用しない
   const recovered = await refreshProposalContext(
     initial,
-    { cwd: "/repo", runCommand: working, redact: identityRedact },
+    { cwd: '/repo', runCommand: working, redact: identityRedact },
     Date.parse(observedAt) + 60_000,
-  );
-  assert.equal(recovered.questions[0]?.status, "active");
-  assert.equal(recovered.questions[0]?.items[0]?.baselineKey, null);
-  assert.equal(recovered.questions[0]?.items[0]?.verification.status, "review_required");
+  )
+  assert.equal(recovered.questions[0]?.status, 'active')
+  assert.equal(recovered.questions[0]?.items[0]?.baselineKey, null)
+  assert.equal(recovered.questions[0]?.items[0]?.verification.status, 'review_required')
 
   const acknowledged = await refreshProposalContext(
     recovered,
-    { cwd: "/repo", runCommand: working, redact: identityRedact },
+    { cwd: '/repo', runCommand: working, redact: identityRedact },
     Date.parse(observedAt) + 90_000,
     { acknowledgeUnverified: true },
-  );
-  assert.notEqual(acknowledged.questions[0]?.items[0]?.baselineKey, null);
-  assert.equal(acknowledged.questions[0]?.items[0]?.verification.status, "verified");
+  )
+  assert.notEqual(acknowledged.questions[0]?.items[0]?.baselineKey, null)
+  assert.equal(acknowledged.questions[0]?.items[0]?.verification.status, 'verified')
 
   // 基準を持つ active な item は、後続の取得失敗でも stale にならない
   const refreshedFailing = await refreshProposalContext(
     acknowledged,
-    { cwd: "/repo", runCommand: failing, redact: identityRedact },
+    { cwd: '/repo', runCommand: failing, redact: identityRedact },
     Date.parse(observedAt) + 120_000,
-  );
-  assert.equal(refreshedFailing.questions[0]?.status, "active");
+  )
+  assert.equal(refreshedFailing.questions[0]?.status, 'active')
   assert.equal(
     refreshedFailing.questions[0]?.items[0]?.baselineKey,
     acknowledged.questions[0]?.items[0]?.baselineKey,
-  );
+  )
 
   // 取得できて状態が変わっていれば、従来どおり stale になる
   const changed = await refreshProposalContext(
     acknowledged,
     {
-      cwd: "/repo",
+      cwd: '/repo',
       runCommand: async () => {
-        return ghResult(JSON.stringify({ ...JSON.parse(openPr), updatedAt: "2026-12-15T09:30:00.000Z" }));
+        return ghResult(
+          JSON.stringify({ ...JSON.parse(openPr), updatedAt: '2026-12-15T09:30:00.000Z' }),
+        )
       },
       redact: identityRedact,
     },
     Date.parse(observedAt) + 180_000,
-  );
+  )
   assert.equal(changed.questions[0]?.status, 'stale')
 })
 

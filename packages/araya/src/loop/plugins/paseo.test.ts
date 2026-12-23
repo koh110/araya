@@ -17,7 +17,9 @@ function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
   return {
     cwd: '/tmp',
     env: {},
-    nowMs: () => {return new Date('2026-12-01T09:00:00.000Z').getTime()},
+    nowMs: () => {
+      return new Date('2026-12-01T09:00:00.000Z').getTime()
+    },
     timeoutMs: 5_000,
     ...overrides,
   }
@@ -31,7 +33,12 @@ type PaseoAgentDataView = {
 }
 
 function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item): item is string => {return typeof item === 'string'})
+  return (
+    Array.isArray(value) &&
+    value.every((item): item is string => {
+      return typeof item === 'string'
+    })
+  )
 }
 
 function isPaseoAgentDataView(value: unknown): value is PaseoAgentDataView {
@@ -91,9 +98,12 @@ test('paseo: agent state を集計し attentionReason=finished は attention 扱
   assert.equal(plugin.acceptsTarget('araya'), true)
   assert.equal(plugin.acceptsTarget('../escape'), false)
 
-  const observations = await plugin.collect(['araya'], pluginCtx({
-    env: { ARAYA_PASEO_DIR: paseoDir },
-  }))
+  const observations = await plugin.collect(
+    ['araya'],
+    pluginCtx({
+      env: { ARAYA_PASEO_DIR: paseoDir },
+    }),
+  )
   const data = paseoAgentDataView(observations[0]?.data)
   assert.equal(observations[0]?.fingerprint === null, false)
   assert.equal(data.matchedDirs.length, 1)
@@ -122,7 +132,10 @@ test('paseo: 壊れた JSON は skip として数え、collect は成功する',
   await fs.writeFile(path.join(paseoDir, 'agents', 'dev-araya', 'bad.json'), '{{{', 'utf8')
 
   const plugin = paseoDiscoveryPlugin()
-  const observations = await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }))
+  const observations = await plugin.collect(
+    ['araya'],
+    pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }),
+  )
   const data = paseoAgentDataView(observations[0]?.data)
 
   assert.notEqual(observations[0]?.fingerprint, null)
@@ -136,7 +149,10 @@ test('paseo: 壊れた JSON は skip として数え、collect は成功する',
 test('paseo: agent dir 不在は空観測（gap にしない・fingerprint は安定）', async () => {
   const paseoDir = await makeTmpDir('araya-paseo-test-')
   const plugin = paseoDiscoveryPlugin()
-  const observations = await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }))
+  const observations = await plugin.collect(
+    ['araya'],
+    pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }),
+  )
   const data = paseoAgentDataView(observations[0]?.data)
 
   assert.deepEqual(observations[0]?.gaps, [])
@@ -152,7 +168,10 @@ test('paseo: dir 読み取りの予期しない失敗は gap + null fingerprint�
   await fs.writeFile(path.join(root, 'agents'), 'not a dir', 'utf8')
 
   const plugin = paseoDiscoveryPlugin()
-  const observations = await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: root } }))
+  const observations = await plugin.collect(
+    ['araya'],
+    pluginCtx({ env: { ARAYA_PASEO_DIR: root } }),
+  )
 
   assert.equal(observations[0]?.fingerprint, null)
   assert.equal(observations[0]?.gaps.length, 1)

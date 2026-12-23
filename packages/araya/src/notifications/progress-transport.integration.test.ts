@@ -20,15 +20,21 @@ function isRecordArray(value: unknown): value is Record<string, unknown>[] {
 }
 
 test('tool progress reaches the real Discord and Paseo adapters with one stable event identity', async () => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-progress-adapters-')))
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-progress-adapters-')),
+  )
   const stopController = new AbortController()
   const eventId = `araya-progress-${'b'.repeat(32)}`
   const body = 'integration tool progress'
   const abortEventId = `araya-abort-${'c'.repeat(32)}`
   const abortBody = 'task was interrupted'
   const discordMessages: { content: string; nonce: string }[] = []
-  let deliverReport: Parameters<typeof createDefaultArayaAgentSession>[0]['deliverReport'] | undefined
-  let deliverProgress: Parameters<typeof createDefaultArayaAgentSession>[0]['deliverProgress'] | undefined
+  let deliverReport:
+    | Parameters<typeof createDefaultArayaAgentSession>[0]['deliverReport']
+    | undefined
+  let deliverProgress:
+    | Parameters<typeof createDefaultArayaAgentSession>[0]['deliverProgress']
+    | undefined
   let resolveDelivered = () => {}
   let rejectDelivered = (_error: unknown) => {}
   const delivered = new Promise<void>((resolve, reject) => {
@@ -55,7 +61,9 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
         deliverReport = sessionInput.deliverReport
         deliverProgress = sessionInput.deliverProgress
         return {
-          describe: () => {return { conversationId: 3 }},
+          describe: () => {
+            return { conversationId: 3 }
+          },
           async submit() {
             return 'main response'
           },
@@ -67,33 +75,37 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
       discord: {
         verifyUnit: false,
         notificationRetryBackoffMs: 50,
-        fetch: async () => {return new Response(null, { status: 200 })},
-        createGateway: async (_config, handlers) => {return {
-          async connect() {
-            try {
-              await handlers.onReady('998877665544332211')
-              if (deliverProgress === undefined) {
-                throw new Error('tool progress transport unavailable')
+        fetch: async () => {
+          return new Response(null, { status: 200 })
+        },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              try {
+                await handlers.onReady('998877665544332211')
+                if (deliverProgress === undefined) {
+                  throw new Error('tool progress transport unavailable')
+                }
+                await deliverProgress(body, eventId)
+                if (deliverReport === undefined) {
+                  throw new Error('task report transport unavailable')
+                }
+                await deliverReport('worker', abortBody, abortEventId, 'task-abort')
+                resolveDelivered()
+              } catch (error) {
+                rejectDelivered(error)
+                throw error
               }
-              await deliverProgress(body, eventId)
-              if (deliverReport === undefined) {
-                throw new Error('task report transport unavailable')
-              }
-              await deliverReport('worker', abortBody, abortEventId, 'task-abort')
-              resolveDelivered()
-            } catch (error) {
-              rejectDelivered(error)
-              throw error
-            }
-          },
-          async sendText(content, nonce) {
-            discordMessages.push({ content, nonce })
-          },
-          async registerCommands() {
-            return 0
-          },
-          async close() {},
-        }},
+            },
+            async sendText(content, nonce) {
+              discordMessages.push({ content, nonce })
+            },
+            async registerCommands() {
+              return 0
+            },
+            async close() {},
+          }
+        },
       },
     })
 
@@ -101,7 +113,9 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
     const response = await new Promise<Record<string, unknown>>((resolve, reject) => {
       const socket = createConnection(frontendBridgeSocketPath(dataDir))
       let serialized = ''
-      socket.setTimeout(5_000, () => {return socket.destroy(new Error('frontend Bridge request timed out'))})
+      socket.setTimeout(5_000, () => {
+        return socket.destroy(new Error('frontend Bridge request timed out'))
+      })
       socket.once('connect', () => {
         socket.write(
           `${JSON.stringify({
@@ -136,14 +150,16 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
     const result = response.result
     assert.ok(isRecord(result))
     assert.ok(isRecordArray(result.events))
-    const event = result.events.find((candidate) => {return isRecord(candidate) && candidate.id === eventId})
+    const event = result.events.find((candidate) => {
+      return isRecord(candidate) && candidate.id === eventId
+    })
     assert.ok(isRecord(event))
     assert.equal(event?.id, eventId)
     assert.equal(event?.kind, 'progress')
     assert.equal(event?.body, body)
-    const abortEvent = result.events.find(
-      (candidate) => {return isRecord(candidate) && candidate.id === abortEventId},
-    )
+    const abortEvent = result.events.find((candidate) => {
+      return isRecord(candidate) && candidate.id === abortEventId
+    })
     assert.ok(isRecord(abortEvent))
     assert.equal(abortEvent?.id, abortEventId)
     assert.equal(abortEvent?.kind, 'task-abort')

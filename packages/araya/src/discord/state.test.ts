@@ -99,7 +99,9 @@ test('discord state: a future state version is rejected', async () => {
     })
 
     assert.throws(
-      () => {return readDiscordBotState(dataDir)},
+      () => {
+        return readDiscordBotState(dataDir)
+      },
       { code: 'discord_state_invalid' },
     )
   })
@@ -115,7 +117,9 @@ test('discord state: an invalid cursor id is rejected', async () => {
     })
 
     assert.throws(
-      () => {return readDiscordBotState(dataDir)},
+      () => {
+        return readDiscordBotState(dataDir)
+      },
       { code: 'discord_state_invalid' },
     )
   })
@@ -198,7 +202,9 @@ test('discord state: a malformed unfinished id list is rejected', async () => {
       })
 
       assert.throws(
-        () => {return readDiscordBotState(dataDir)},
+        () => {
+          return readDiscordBotState(dataDir)
+        },
         { code: 'discord_state_invalid' },
         `unfinishedMessageIds=${JSON.stringify(unfinishedMessageIds)}`,
       )

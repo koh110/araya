@@ -144,7 +144,9 @@ export function selectBackfillMessages(input: {
   }
 
   // fetch は新しい順。会話は古い順に続けるので並べ替え、上限を超えるときは新しい側を残す
-  candidates.sort((a, b) => {return (isDiscordMessageIdNewer(a.messageId, b.messageId) ? 1 : -1)})
+  candidates.sort((a, b) => {
+    return isDiscordMessageIdNewer(a.messageId, b.messageId) ? 1 : -1
+  })
 
   if (candidates.length > limit) {
     const overflow = candidates.length - limit

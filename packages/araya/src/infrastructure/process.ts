@@ -42,7 +42,10 @@ function isErrno(error: unknown, code: string) {
   return error instanceof Error && 'code' in error && error.code === code
 }
 
-function makeStrictCapture(limit: number, onFailure: (reason: 'output_overflow' | 'invalid_utf8') => void) {
+function makeStrictCapture(
+  limit: number,
+  onFailure: (reason: 'output_overflow' | 'invalid_utf8') => void,
+) {
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let text = ''
   let bytes = 0
@@ -89,7 +92,7 @@ function makeStrictCapture(limit: number, onFailure: (reason: 'output_overflow' 
     },
     get bytes() {
       return bytes
-    }
+    },
   }
 }
 
@@ -100,7 +103,10 @@ function makeTailCapture(limit: number) {
   function consume(chunk: Buffer) {
     bytes += chunk.byteLength
     const combined = Buffer.concat([tail, chunk])
-    tail = combined.byteLength > limit ? Buffer.from(combined.subarray(combined.byteLength - limit)) : combined
+    tail =
+      combined.byteLength > limit
+        ? Buffer.from(combined.subarray(combined.byteLength - limit))
+        : combined
   }
 
   function finish() {}
@@ -114,36 +120,51 @@ function makeTailCapture(limit: number) {
     },
     get bytes() {
       return bytes
-    }
+    },
   }
 }
 
-function makeCapture(options: OutputOptions, onFailure: (reason: 'output_overflow' | 'invalid_utf8') => void) {
+function makeCapture(
+  options: OutputOptions,
+  onFailure: (reason: 'output_overflow' | 'invalid_utf8') => void,
+) {
   if (!Number.isInteger(options.limitBytes) || options.limitBytes < 0) {
     throw new Error('output limit must be a non-negative integer')
   }
 
-  return options.mode === 'tail' ? makeTailCapture(options.limitBytes) : makeStrictCapture(options.limitBytes, onFailure)
+  return options.mode === 'tail'
+    ? makeTailCapture(options.limitBytes)
+    : makeStrictCapture(options.limitBytes, onFailure)
 }
 
 export async function runBoundedCommand(
   command: string,
   args: readonly string[],
-  options: BoundedCommandOptions
+  options: BoundedCommandOptions,
 ) {
   // process group で子孫ごと止めるため Windows は対象外
   if (process.platform === 'win32') {
     throw new Error('bounded process groups are not supported on Windows')
   }
 
-  if (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 60 * 60 * 1000) {
+  if (
+    !Number.isInteger(options.timeoutMs) ||
+    options.timeoutMs < 1000 ||
+    options.timeoutMs > 60 * 60 * 1000
+  ) {
     throw new Error('subprocess timeout must be between 1000 and 3600000 milliseconds')
   }
 
   const terminationGraceMs = options.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS
 
-  if (!Number.isInteger(terminationGraceMs) || terminationGraceMs < 0 || terminationGraceMs > MAX_TERMINATION_GRACE_MS) {
-    throw new Error(`termination grace must be between 0 and ${MAX_TERMINATION_GRACE_MS} milliseconds`)
+  if (
+    !Number.isInteger(terminationGraceMs) ||
+    terminationGraceMs < 0 ||
+    terminationGraceMs > MAX_TERMINATION_GRACE_MS
+  ) {
+    throw new Error(
+      `termination grace must be between 0 and ${MAX_TERMINATION_GRACE_MS} milliseconds`,
+    )
   }
 
   if (options.signal?.aborted === true) {
@@ -155,7 +176,7 @@ export async function runBoundedCommand(
       stdoutBytes: 0,
       stderrBytes: 0,
       terminationReason: 'aborted',
-      terminationConfirmed: true
+      terminationConfirmed: true,
     }
 
     return aborted
@@ -168,18 +189,24 @@ export async function runBoundedCommand(
   let timeoutTimer: NodeJS.Timeout | undefined
   let spawnError: Error | undefined
   let resolveResult: ((result: BoundedProcessResult) => void) | undefined
-  const stdoutCapture = makeCapture(options.stdout ?? { mode: 'strict', limitBytes: MAX_STDOUT_BYTES }, (reason) => {
-    requestTermination(reason)
-  })
-  const stderrCapture = makeCapture(options.stderr ?? { mode: 'strict', limitBytes: MAX_STDERR_BYTES }, (reason) => {
-    requestTermination(reason)
-  })
+  const stdoutCapture = makeCapture(
+    options.stdout ?? { mode: 'strict', limitBytes: MAX_STDOUT_BYTES },
+    (reason) => {
+      requestTermination(reason)
+    },
+  )
+  const stderrCapture = makeCapture(
+    options.stderr ?? { mode: 'strict', limitBytes: MAX_STDERR_BYTES },
+    (reason) => {
+      requestTermination(reason)
+    },
+  )
   const child = spawn(command, [...args], {
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     ...(options.env === undefined ? {} : { env: { ...options.env } }),
     detached: true,
     stdio: 'pipe',
-    windowsHide: true
+    windowsHide: true,
   })
 
   function killGroup(signal: NodeJS.Signals) {
@@ -243,7 +270,7 @@ export async function runBoundedCommand(
       stdoutBytes: stdoutCapture.bytes,
       stderrBytes: stderrCapture.bytes,
       terminationReason,
-      terminationConfirmed: false
+      terminationConfirmed: false,
     })
   }
 
@@ -284,7 +311,7 @@ export async function runBoundedCommand(
       stdoutBytes: stdoutCapture.bytes,
       stderrBytes: stderrCapture.bytes,
       terminationReason,
-      terminationConfirmed: true
+      terminationConfirmed: true,
     })
   })
   child.stdin.once('error', (error) => {
@@ -307,9 +334,12 @@ export async function runBoundedCommand(
   const result = await promise
 
   if (spawnError !== undefined) {
-    throw Object.assign(new Error(`subprocess could not be launched or its input pipe failed: ${spawnError.message}`), {
-      code: 'subprocess_launch_failed'
-    })
+    throw Object.assign(
+      new Error(`subprocess could not be launched or its input pipe failed: ${spawnError.message}`),
+      {
+        code: 'subprocess_launch_failed',
+      },
+    )
   }
 
   return result

@@ -52,8 +52,12 @@ export const SubagentsDoc = defineDoc<SubagentsState>({
   scope: 'conversation',
   history: 'latest',
   fork: 'current',
-  initial: () => {return { agents: {} }},
-  checkpointWhen: () => {return false},
+  initial: () => {
+    return { agents: {} }
+  },
+  checkpointWhen: () => {
+    return false
+  },
 })
 
 export const PROGRESS_OPERATION_LABELS: Record<ProgressOperation, string> = {

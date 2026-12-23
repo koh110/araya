@@ -11,13 +11,19 @@ export type Principal = {
   scopes: readonly string[]
 }
 
-export type Action = 'mission:dispatch' | 'mission:cancel' | 'decision:answer' | 'self-improvement:apply'
+export type Action =
+  | 'mission:dispatch'
+  | 'mission:cancel'
+  | 'decision:answer'
+  | 'self-improvement:apply'
 
-export type Authorization =
-  | { ok: true }
-  | { ok: false; reason: 'forbidden' | 'out_of_scope' }
+export type Authorization = { ok: true } | { ok: false; reason: 'forbidden' | 'out_of_scope' }
 
-export function authorizeAction(principal: Principal, action: Action, targetKey?: string): Authorization {
+export function authorizeAction(
+  principal: Principal,
+  action: Action,
+  targetKey?: string,
+): Authorization {
   switch (action) {
     case 'decision:answer':
     case 'self-improvement:apply':
@@ -30,9 +36,12 @@ export function authorizeAction(principal: Principal, action: Action, targetKey?
       if (principal.kind !== 'hoot') {
         return { ok: false, reason: 'forbidden' }
       }
-      if (targetKey !== undefined && !principal.scopes.some((scope) => {
-        return targetKey.startsWith(scope)
-      })) {
+      if (
+        targetKey !== undefined &&
+        !principal.scopes.some((scope) => {
+          return targetKey.startsWith(scope)
+        })
+      ) {
         return { ok: false, reason: 'out_of_scope' }
       }
       return { ok: true }

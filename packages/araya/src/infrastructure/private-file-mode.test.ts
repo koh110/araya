@@ -15,7 +15,9 @@ import {
 // exact assert で固定する。umask が絞って出来た緩い mode は、既存 file / 既存 directory を緩い値から渡す
 // case（0664・0755）で再現する
 async function makeRoot(name: string) {
-  return await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `araya-private-file-mode-${name}-`)))
+  return await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), `araya-private-file-mode-${name}-`)),
+  )
 }
 
 test('private log file: 無い file は 0600、無い親 directory は 0700 で作る（空にはしない）', async () => {
@@ -27,7 +29,7 @@ test('private log file: 無い file は 0600、無い親 directory は 0700 で�
     assert.deepEqual(await ensurePrivateLogFile(logFile), { ok: true, filePath: logFile })
     assert.equal((await fs.stat(logFile)).mode & 0o777, PRIVATE_LOG_FILE_MODE)
     assert.equal((await fs.stat(logFile)).mode & 0o777, 0o600)
-    assert.equal((await fs.readFile(logFile, 'utf8')), '')
+    assert.equal(await fs.readFile(logFile, 'utf8'), '')
     assert.equal((await fs.stat(path.dirname(logFile))).mode & 0o777, PRIVATE_LOG_DIRECTORY_MODE)
     assert.equal((await fs.stat(path.dirname(logFile))).mode & 0o777, 0o700)
     // 親の上位（tmp dir）は変更しない。整えるのは file の immediate parent だけ

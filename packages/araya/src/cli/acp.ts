@@ -645,11 +645,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
         }
         return history
       } catch (error) {
-        if (
-          !(isAcpBridgeError(error)) ||
-          error.code !== 'bridge_response_too_large' ||
-          limit === 1
-        ) {
+        if (!isAcpBridgeError(error) || error.code !== 'bridge_response_too_large' || limit === 1) {
           throw error
         }
         limit = Math.max(1, Math.floor(limit / 2))
@@ -1088,7 +1084,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
               if (cancellation.signal.aborted) return { stopReason: 'cancelled' }
               if (isAcpBridgeError(error) && error.code === 'conversation_identity_changed')
                 throw error
-              if (!(isAcpBridgeError(error))) throw error
+              if (!isAcpBridgeError(error)) throw error
               historySyncError = error
             }
             break

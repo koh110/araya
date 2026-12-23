@@ -515,9 +515,9 @@ export function createDiscordControlCommands(
     const { groups, shown } = modelListGroupings(models, current)
 
     const sections = groups.map((group) => {
-      const lines = group.models.map((model) =>
-        {return model.current ? `- ${model.id}（current）` : `- ${model.id}`},
-      )
+      const lines = group.models.map((model) => {
+        return model.current ? `- ${model.id}（current）` : `- ${model.id}`
+      })
 
       return `### ${group.provider}（${String(group.models.length)} 件）\n\`\`\`\n${lines.join('\n')}\n\`\`\``
     })
@@ -562,7 +562,9 @@ export function createDiscordControlCommands(
 
         const models = await context.listModels()
         // （current） mark は best-effort: 設定ファイルが壊れていても一覧だけは成功させる
-        const currentConfig = await loadConfigFile(configPath).catch(() => {return null})
+        const currentConfig = await loadConfigFile(configPath).catch(() => {
+          return null
+        })
         const current = currentConfig?.agentModel ?? null
 
         deps.log({
@@ -685,7 +687,9 @@ export function createDiscordControlCommands(
       // guild に古い /araya task ... の定義が残っている人へは、打った subcommand を示す撤去案内を返す
       if (
         (request.subcommandGroup ?? '').toLowerCase() === 'task' ||
-        REMOVED_TASK_SUBCOMMANDS.some((removed) => {return removed === subcommand})
+        REMOVED_TASK_SUBCOMMANDS.some((removed) => {
+          return removed === subcommand
+        })
       ) {
         deps.log({ type: 'discord_control_command', command: `araya (removed) ${subcommand}` })
         await context.send(REMOVED_COMMAND_REPLY)

@@ -2534,21 +2534,49 @@ test('loop cli: goal update は --constraint の全置換で外れた制約を�
 
   try {
     const added = await fixture.run([
-      'goal', 'add', '--key', 'quality', '--objective', '品質を上げる', '--constraint', '制約A,制約B',
+      'goal',
+      'add',
+      '--key',
+      'quality',
+      '--objective',
+      '品質を上げる',
+      '--constraint',
+      '制約A,制約B',
     ])
     assert.equal(added.ok, true, added.message)
 
-    const appended = await fixture.run(['goal', 'update', '--key', 'quality', '--constraint-append', '制約B,制約C'])
+    const appended = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'quality',
+      '--constraint-append',
+      '制約B,制約C',
+    ])
     assert.equal(appended.ok, true, appended.message)
     assert.match(appended.output, /constraints: 制約A \/ 制約B → 制約A \/ 制約B \/ 制約C/u)
     assert.doesNotMatch(appended.output, /外れました/u)
 
-    const replaced = await fixture.run(['goal', 'update', '--key', 'quality', '--constraint', '制約X'])
+    const replaced = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'quality',
+      '--constraint',
+      '制約X',
+    ])
     assert.equal(replaced.ok, true, replaced.message)
     assert.match(replaced.output, /⚠ constraints 3 件が外れました/u)
 
     const both = await fixture.run([
-      'goal', 'update', '--key', 'quality', '--constraint', 'x', '--constraint-append', 'y',
+      'goal',
+      'update',
+      '--key',
+      'quality',
+      '--constraint',
+      'x',
+      '--constraint-append',
+      'y',
     ])
     assert.equal(both.ok, false)
     assert.match(both.message, /同時に指定できません/u)
@@ -2561,14 +2589,37 @@ test('loop cli: goal の --auto-dispatch は add・update で指定でき、inhe
   const fixture = await makeLoopCliFixture()
 
   try {
-    const added = await fixture.run(['goal', 'add', '--key', 'quality', '--objective', '品質', '--auto-dispatch', 'true'])
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'quality',
+      '--objective',
+      '品質',
+      '--auto-dispatch',
+      'true',
+    ])
     assert.equal(added.ok, true, added.message)
     assert.match(added.output, /autoDispatch: true/u)
 
-    const off = await fixture.run(['goal', 'update', '--key', 'quality', '--auto-dispatch', 'false'])
+    const off = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'quality',
+      '--auto-dispatch',
+      'false',
+    ])
     assert.match(off.output, /autoDispatch: true → false/u)
 
-    const inherit = await fixture.run(['goal', 'update', '--key', 'quality', '--auto-dispatch', 'inherit'])
+    const inherit = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'quality',
+      '--auto-dispatch',
+      'inherit',
+    ])
     assert.match(inherit.output, /autoDispatch: false → inherit/u)
     assert.match(inherit.output, /全体設定を継ぐ/u)
 
@@ -2584,14 +2635,37 @@ test('loop cli: goal の --permission は add・update で指定でき、inherit
   const fixture = await makeLoopCliFixture()
 
   try {
-    const added = await fixture.run(['goal', 'add', '--key', 'quality', '--objective', '品質', '--permission', 'read'])
+    const added = await fixture.run([
+      'goal',
+      'add',
+      '--key',
+      'quality',
+      '--objective',
+      '品質',
+      '--permission',
+      'read',
+    ])
     assert.equal(added.ok, true, added.message)
     assert.match(added.output, /permission: read/u)
 
-    const widened = await fixture.run(['goal', 'update', '--key', 'quality', '--permission', 'branch_pr'])
+    const widened = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'quality',
+      '--permission',
+      'branch_pr',
+    ])
     assert.match(widened.output, /permission: read → branch_pr/u)
 
-    const inherit = await fixture.run(['goal', 'update', '--key', 'quality', '--permission', 'inherit'])
+    const inherit = await fixture.run([
+      'goal',
+      'update',
+      '--key',
+      'quality',
+      '--permission',
+      'inherit',
+    ])
     assert.match(inherit.output, /permission: branch_pr → inherit/u)
     assert.match(inherit.output, /未指定（作業可・merge\/deploy 不可）/u)
 

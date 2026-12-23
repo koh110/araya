@@ -36,7 +36,11 @@ export type CliControlLoop = {
 
 export function createCliControlLoop(deps: CliControlLoopDependencies): CliControlLoop {
   const pollMs = deps.pollMs ?? CLI_CONTROL_POLL_MS
-  const redact = deps.redact ?? ((text: string) => {return text})
+  const redact =
+    deps.redact ??
+    ((text: string) => {
+      return text
+    })
   let timer: ReturnType<typeof setInterval> | undefined
   let ticking = false
 

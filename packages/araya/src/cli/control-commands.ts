@@ -40,16 +40,13 @@ function sleep(ms: number) {
 async function loopStatusText(dataDir: string, deps: CliControlCommandDependencies) {
   const lines: string[] = []
 
-  await runLoopCommand(
-    ['status'],
-    {
-      dataDir,
-      stdout: (text) => {
-        lines.push(text)
-      },
-      nowMs: deps.nowMs,
+  await runLoopCommand(['status'], {
+    dataDir,
+    stdout: (text) => {
+      lines.push(text)
     },
-  )
+    nowMs: deps.nowMs,
+  })
 
   return lines.join('\n')
 }
