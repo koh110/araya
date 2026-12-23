@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'vite-plus/test'
 import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -7,7 +10,13 @@ import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import { ChordMissionStore } from '../core/chord-mission-store.ts'
 import { FakeRuntime } from '../core/fake-runtime.ts'
 import type { DiscordChatMessage } from './chat.ts'
-import { createMissionEntryHandler, routeDiscordMessage, type MissionEntryConfig, type MissionRouteTarget } from './mission-entry.ts'
+import {
+  createMissionEntryFactory,
+  createMissionEntryHandler,
+  routeDiscordMessage,
+  type MissionEntryConfig,
+  type MissionRouteTarget,
+} from './mission-entry.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
 const LEASE = '2026-12-22T14:00:00.000Z'
@@ -100,5 +109,56 @@ describe('createMissionEntryHandler', () => {
     await handler.handle(makeMessage(), reply)
 
     assert.deepEqual(chatHandled, ['msg-1'])
+  })
+})
+
+describe('createMissionEntryFactory', () => {
+  it('file-backed の mission store で mission channel の message を dispatch する', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'araya-mission-entry-'))
+    const factory = createMissionEntryFactory({
+      config: CONFIG,
+      openRuntime: async () => {
+        return { port: new FakeRuntime(), close: async () => {} }
+      },
+    })
+    const chatHandled: string[] = []
+    const handler = await factory({
+      dataDir: dir,
+      nowMs: () => {
+        return Date.parse(NOW)
+      },
+      chatHandle: async (message) => {
+        chatHandled.push(message.messageId)
+      },
+    })
+    assert.notEqual(handler, null)
+    const replies: string[] = []
+    await handler?.handle(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), async (content) => {
+      replies.push(content)
+    })
+    assert.deepEqual(chatHandled, [])
+    assert.equal(replies.length, 1)
+    assert.match(replies[0] ?? '', /Mission を受付しました/)
+    const missions = new ChordMissionStore(
+      await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dir, 'missions.sqlite'))), BACKGROUND_CONTEXT),
+    )
+    assert.equal((await missions.get('mission:msg-1'))?.state, 'running')
+  })
+
+  it('opener が null を返したら handler も null になる', async () => {
+    const factory = createMissionEntryFactory({
+      config: CONFIG,
+      openRuntime: async () => {
+        return null
+      },
+    })
+    const handler = await factory({
+      dataDir: await mkdtemp(join(tmpdir(), 'araya-mission-entry-')),
+      nowMs: () => {
+        return Date.parse(NOW)
+      },
+      chatHandle: async () => {},
+    })
+    assert.equal(handler, null)
   })
 })

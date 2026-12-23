@@ -1,7 +1,13 @@
 // Discord message を Main 会話と Mission のどちらへ送るか決める routing と、
 // Mission へ送る側の handler。Main の会話は従来どおり chat handler が担い、
 // HOOT の入口はここで分離する。routing は純粋関数で、channel / prefix の設定だけを見る。
+import { join } from 'node:path'
+import { openStore, sqliteBackend } from '@earendil-works/chord'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
+
 import type { DiscordChatMessage, DiscordChatReply } from './chat.ts'
+import { ChordMissionStore } from '../core/chord-mission-store.ts'
 import { MissionIntake, type IntakeStore } from '../core/mission-intake.ts'
 import { MissionRuntime } from '../core/mission-runtime.ts'
 import type { RuntimePort } from '../core/runtime-port.ts'
@@ -81,3 +87,39 @@ export type MissionEntryFactory = (input: {
   nowMs: () => number
   chatHandle: (message: DiscordChatMessage, reply: DiscordChatReply) => Promise<void>
 }) => Promise<ReturnType<typeof createMissionEntryHandler> | null>
+
+// Pi Durable runtime の組み立て（model 解決・storage・session index）は opener に委ねる。
+// mission store の Chord 開きだけ factory 側で担う
+export type MissionRuntimeOpener = (input: {
+  dataDir: string
+  nowMs: () => number
+}) => Promise<{ port: RuntimePort; close: () => Promise<void> } | null>
+
+export function createMissionEntryFactory(deps: {
+  config: MissionEntryConfig
+  openRuntime: MissionRuntimeOpener
+  leaseMs?: number
+}): MissionEntryFactory {
+  return async ({ dataDir, nowMs, chatHandle }) => {
+    const runtime = await deps.openRuntime({ dataDir, nowMs })
+    if (runtime === null) {
+      return null
+    }
+    const missions = new ChordMissionStore(
+      await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'missions.sqlite'))), BACKGROUND_CONTEXT),
+    )
+    const leaseMs = deps.leaseMs ?? 30 * 60 * 1000
+    return createMissionEntryHandler({
+      config: deps.config,
+      store: missions,
+      runtime: runtime.port,
+      chatHandle,
+      now: () => {
+        return new Date(nowMs()).toISOString()
+      },
+      leaseExpiresAt: () => {
+        return new Date(nowMs() + leaseMs).toISOString()
+      },
+    })
+  }
+}
