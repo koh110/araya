@@ -9,7 +9,7 @@ import { test } from 'vite-plus/test'
 import type { createDefaultArayaAgentSession } from '../agent/host.ts'
 import { main } from '../main.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
-import { NotificationPersistenceError } from './delivery.ts'
+import { createNotificationPersistenceError } from './delivery.ts'
 import { createNotificationFallbackJournal } from './fallback-store.ts'
 import { createNotificationStore } from './store.ts'
 import { setGoal, updateSettings } from '../loop/store.ts'
@@ -126,11 +126,11 @@ test('loop notice reaches the real Discord and Paseo adapters with the same even
             async append(event, sinkIds, appendOptions) {
               if (event.id === reportEventId && simulatedReportAppendFailures > 0) {
                 simulatedReportAppendFailures -= 1
-                throw new NotificationPersistenceError()
+                throw createNotificationPersistenceError()
               }
               if (simulatedAppendFailures > 0) {
                 simulatedAppendFailures -= 1
-                throw new NotificationPersistenceError()
+                throw createNotificationPersistenceError()
               }
               return await store.append(event, sinkIds, appendOptions)
             },
@@ -347,7 +347,7 @@ test('notification fallback progress survives repeated delivery and restart befo
             ...store,
             async append(event, sinkIds, appendOptions) {
               if (event.id === eventId && rejectReportPersistence) {
-                throw new NotificationPersistenceError()
+                throw createNotificationPersistenceError()
               }
               return await store.append(event, sinkIds, appendOptions)
             },
@@ -491,7 +491,7 @@ test('retryable report reuses cached event identity and completed sinks after a 
           ...store,
           async append(event, sinkIds, appendOptions) {
             if (event.id === eventId && rejectReportHistory)
-              throw new NotificationPersistenceError()
+              throw createNotificationPersistenceError()
             return await store.append(event, sinkIds, appendOptions)
           },
         }
@@ -618,7 +618,7 @@ test('a late fallback sink success is journaled before the next retry can start'
           ...store,
           async append(event, sinkIds, appendOptions) {
             if (event.id === eventId && rejectReportHistory)
-              throw new NotificationPersistenceError()
+              throw createNotificationPersistenceError()
             return await store.append(event, sinkIds, appendOptions)
           },
         }
@@ -747,7 +747,7 @@ test('reissuing a report while its attempt is hung keeps the delayed success in 
           ...store,
           async append(event, sinkIds, appendOptions) {
             if (event.id === eventId && rejectReportHistory)
-              throw new NotificationPersistenceError()
+              throw createNotificationPersistenceError()
             return await store.append(event, sinkIds, appendOptions)
           },
         }
@@ -1092,7 +1092,7 @@ test('a hung Discord attempt does not block Paseo fallback retry', async () => {
           ...actual,
           async append(event, sinkIds, appendOptions) {
             if (event.id === eventId && rejectPersistence) {
-              throw new NotificationPersistenceError()
+              throw createNotificationPersistenceError()
             }
             return await actual.append(event, sinkIds, appendOptions)
           },
@@ -1212,7 +1212,7 @@ test('notification delivery stops when both history and fallback persistence fai
         return {
           ...store,
           async append(event, sinkIds, appendOptions) {
-            if (event.id === eventId) throw new NotificationPersistenceError()
+            if (event.id === eventId) throw createNotificationPersistenceError()
             return await store.append(event, sinkIds, appendOptions)
           },
         }

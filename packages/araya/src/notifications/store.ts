@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { countRedactionMarkers } from '../infrastructure/redaction.ts'
-import { MAX_NOTIFICATION_BODY_BYTES, NotificationPersistenceError } from './delivery.ts'
+import { MAX_NOTIFICATION_BODY_BYTES, createNotificationPersistenceError } from './delivery.ts'
 
 import type {
   NotificationEvent,
@@ -382,7 +382,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         try {
           state = await load()
         } catch (error) {
-          if (isFileSystemError(error)) throw new NotificationPersistenceError()
+          if (isFileSystemError(error)) throw createNotificationPersistenceError()
           throw error
         }
         const existing = state.events.find((candidate) => {return candidate.id === event.id})
@@ -413,7 +413,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
             try {
               await save(state)
             } catch (error) {
-              if (isFileSystemError(error)) throw new NotificationPersistenceError()
+              if (isFileSystemError(error)) throw createNotificationPersistenceError()
               throw error
             }
           }
@@ -443,7 +443,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         try {
           await save(state)
         } catch (error) {
-          if (isFileSystemError(error)) throw new NotificationPersistenceError()
+          if (isFileSystemError(error)) throw createNotificationPersistenceError()
           throw error
         }
         return stored
@@ -501,7 +501,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         try {
           await save(state)
         } catch (error) {
-          if (isFileSystemError(error)) throw new NotificationPersistenceError()
+          if (isFileSystemError(error)) throw createNotificationPersistenceError()
           throw error
         }
         return existing
@@ -558,7 +558,7 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
         try {
           await save(state)
         } catch (error) {
-          if (isFileSystemError(error)) throw new NotificationPersistenceError()
+          if (isFileSystemError(error)) throw createNotificationPersistenceError()
           throw error
         }
         return existing

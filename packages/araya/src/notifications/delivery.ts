@@ -85,12 +85,19 @@ export type NotificationSinkProgress = {
   markUnitDelivered(unitIndex: number): Promise<number>
 }
 
-// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
-export class NotificationPersistenceError extends Error {
-  constructor() {
-    super('notification_persistence_failed')
-    this.name = 'NotificationPersistenceError'
-  }
+export type NotificationPersistenceError = Error & { kind: 'NotificationPersistenceError' }
+
+export function createNotificationPersistenceError(): NotificationPersistenceError {
+  const error: NotificationPersistenceError = Object.assign(
+    new Error('notification_persistence_failed'),
+    { kind: 'NotificationPersistenceError' as const },
+  )
+  error.name = 'NotificationPersistenceError'
+  return error
+}
+
+export function isNotificationPersistenceError(error: unknown): error is NotificationPersistenceError {
+  return error instanceof Error && 'kind' in error && error.kind === 'NotificationPersistenceError'
 }
 
 // 履歴または fallback journal へ永続受付済みで、一部の sink の配送だけが未完了（再試行対象）の失敗。
@@ -99,12 +106,19 @@ export function isNotificationDeliveryIncomplete(error: unknown): boolean {
   return error instanceof Error && error.message === 'notification_delivery_incomplete'
 }
 
-// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
-class NotificationAppendTimeoutError extends Error {
-  constructor() {
-    super('notification_append_timeout_ambiguous')
-    this.name = 'NotificationAppendTimeoutError'
-  }
+type NotificationAppendTimeoutError = Error & { kind: 'NotificationAppendTimeoutError' }
+
+function createNotificationAppendTimeoutError(): NotificationAppendTimeoutError {
+  const error: NotificationAppendTimeoutError = Object.assign(
+    new Error('notification_append_timeout_ambiguous'),
+    { kind: 'NotificationAppendTimeoutError' as const },
+  )
+  error.name = 'NotificationAppendTimeoutError'
+  return error
+}
+
+function isNotificationAppendTimeoutError(error: unknown): error is NotificationAppendTimeoutError {
+  return error instanceof Error && 'kind' in error && error.kind === 'NotificationAppendTimeoutError'
 }
 
 const DEFAULT_SINK_TIMEOUT_MS = 30_000
@@ -204,11 +218,11 @@ export async function deliverWithPersistenceFallback(
     const appended = await withinTimeout(
       append,
       input.appendTimeoutMs ?? DEFAULT_SINK_TIMEOUT_MS,
-      () => {return new NotificationAppendTimeoutError()},
+      () => {return createNotificationAppendTimeoutError()},
     )
     if (appended !== undefined) persistedEvent = appended
   } catch (error) {
-    if (error instanceof NotificationAppendTimeoutError) {
+    if (isNotificationAppendTimeoutError(error)) {
       void recoverTimedOutAppend(append, event, input).catch(() => {})
       throw error
     }

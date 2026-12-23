@@ -3,8 +3,9 @@ import { test } from 'vite-plus/test'
 
 import {
   createNotificationDispatcher,
+  createNotificationPersistenceError,
   deliverWithPersistenceFallback,
-  NotificationPersistenceError,
+  isNotificationPersistenceError,
   notificationDeliveryFailureResult,
   type NotificationEvent,
 } from './delivery.ts'
@@ -219,7 +220,7 @@ test('notification append timeout is ambiguous and does not fall back to deliver
       {
         append: () => {return new Promise(() => {})},
         appendTimeoutMs: 5,
-        isPersistenceFailure: (error) => {return error instanceof NotificationPersistenceError},
+        isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
         deliver: async () => {
           deliveryInvoked = true
           return { delivered: [], queued: [], failed: [] }
@@ -260,7 +261,7 @@ test('a late append failure is reconciled into durable fallback delivery', async
     deliverWithPersistenceFallback(event, {
       append: () => {return append},
       appendTimeoutMs: 5,
-      isPersistenceFailure: (error) => {return error instanceof NotificationPersistenceError},
+      isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
       deliver: async (_event, track) => {
         deliveredTrack = track
         return { delivered: ['paseo'], queued: [], failed: [] }
@@ -273,7 +274,7 @@ test('a late append failure is reconciled into durable fallback delivery', async
     /notification_append_timeout_ambiguous/u,
   )
 
-  rejectAppend(new NotificationPersistenceError())
+  rejectAppend(createNotificationPersistenceError())
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([
     recovered,
@@ -310,7 +311,7 @@ test('a late append success resumes tracked delivery without activating fallback
     deliverWithPersistenceFallback(event, {
       append: () => {return append},
       appendTimeoutMs: 5,
-      isPersistenceFailure: (error) => {return error instanceof NotificationPersistenceError},
+      isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
       deliver: async (_event, track) => {
         deliveredTrack = track
         resolveRecovery()
@@ -354,7 +355,7 @@ test('notification ID conflicts do not bypass persistence through the fallback p
         append: async () => {
           throw new Error('notification_id_conflict')
         },
-        isPersistenceFailure: (error) => {return error instanceof NotificationPersistenceError},
+        isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
         deliver: async () => {
           deliveryInvoked = true
           return { delivered: [], queued: [], failed: [] }

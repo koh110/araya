@@ -3,6 +3,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
+import { databasePathFromEnvironment } from './config.ts'
+
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   AssistantEntry,
@@ -65,20 +67,24 @@ type DurablePersistence = {
   lastEntryId?: EntryId
 }
 
-// oxlint-disable-next-line js-skill/no-class -- Error サブクラスは instanceof で判別するため class を維持する
-class PiDurableProviderError extends Error {
-  readonly code: string
+type PiDurableProviderError = Error & { code: string; kind: 'PiDurableProviderError' }
 
-  constructor(code: string, message: string) {
-    super(message)
-    this.name = 'PiDurableProviderError'
-    this.code = code
-  }
+function createPiDurableProviderError(code: string, message: string): PiDurableProviderError {
+  const error: PiDurableProviderError = Object.assign(new Error(message), {
+    code,
+    kind: 'PiDurableProviderError' as const,
+  })
+  error.name = 'PiDurableProviderError'
+  return error
+}
+
+function isPiDurableProviderError(error: unknown): error is PiDurableProviderError {
+  return error instanceof Error && 'kind' in error && error.kind === 'PiDurableProviderError'
 }
 
 async function identifyPiDurableDatabase(databasePath: string) {
   if (!path.isAbsolute(databasePath)) {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_path_invalid',
       'PI_DURABLE_DATABASE_PATH must be an absolute path to an existing database.',
     )
@@ -88,7 +94,7 @@ async function identifyPiDurableDatabase(databasePath: string) {
   try {
     resolvedPath = await fs.realpath(databasePath)
   } catch {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_not_found',
       'The configured Pi Durable database does not exist or is not accessible.',
     )
@@ -98,13 +104,13 @@ async function identifyPiDurableDatabase(databasePath: string) {
   try {
     stat = await fs.stat(resolvedPath)
   } catch {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_not_found',
       'The configured Pi Durable database does not exist or is not accessible.',
     )
   }
   if (!stat.isFile()) {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_not_found',
       'The configured Pi Durable database must be an existing file.',
     )
@@ -115,7 +121,7 @@ async function identifyPiDurableDatabase(databasePath: string) {
 
 async function openPiDurableReadModel(databasePath: string) {
   if (!path.isAbsolute(databasePath)) {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_path_invalid',
       'PI_DURABLE_DATABASE_PATH must be an absolute path to an existing database.',
     )
@@ -125,7 +131,7 @@ async function openPiDurableReadModel(databasePath: string) {
   try {
     resolvedPath = await fs.realpath(databasePath)
   } catch {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_not_found',
       'The configured Pi Durable database does not exist or is not accessible.',
     )
@@ -135,13 +141,13 @@ async function openPiDurableReadModel(databasePath: string) {
   try {
     stat = await fs.stat(resolvedPath)
   } catch {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_not_found',
       'The configured Pi Durable database does not exist or is not accessible.',
     )
   }
   if (!stat.isFile()) {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_not_found',
       'The configured Pi Durable database must be an existing file.',
     )
@@ -154,7 +160,7 @@ async function openPiDurableReadModel(databasePath: string) {
   try {
     database = new DatabaseSync(resolvedPath, { readOnly: true })
   } catch {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_unreadable',
       'The configured Pi Durable database could not be opened for schema validation.',
     )
@@ -167,7 +173,7 @@ async function openPiDurableReadModel(databasePath: string) {
       .get()
     schemaVersion = typeof row?.version === 'number' ? row.version : undefined
   } catch {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_schema_invalid',
       'The configured file does not contain a readable Pi Durable schema.',
     )
@@ -176,7 +182,7 @@ async function openPiDurableReadModel(databasePath: string) {
   }
 
   if (schemaVersion !== CURRENT_SQLITE_SCHEMA_VERSION) {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'unsupported_database_schema',
       'The Pi Durable database schema does not match the version supported by this provider.',
     )
@@ -189,7 +195,7 @@ async function openPiDurableReadModel(databasePath: string) {
       walAutoCheckpointPages: SQLITE_WAL_AUTOCHECKPOINT_PAGES,
     })
   } catch {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'database_open_failed',
       'The validated Pi Durable database could not be opened.',
     )
@@ -309,7 +315,7 @@ function persistenceFor(session: ProviderSession): ProviderPersistence {
 function parsePersistence(persistence: ProviderPersistence | undefined): DurablePersistence {
   const data = persistence?.data
   if (persistence?.version !== PERSISTENCE_VERSION || !isRecord(data)) {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'persistence_invalid',
       'This is not a valid Pi Durable session reference. Re-import the conversation from the session list.',
     )
@@ -324,7 +330,7 @@ function parsePersistence(persistence: ProviderPersistence | undefined): Durable
     !isDurableId<ConversationId>(conversationId) ||
     (lastEntryId !== undefined && !isDurableId<EntryId>(lastEntryId))
   ) {
-    throw new PiDurableProviderError(
+    throw createPiDurableProviderError(
       'persistence_invalid',
       'This is not a valid Pi Durable session reference. Re-import the conversation from the session list.',
     )
@@ -520,13 +526,12 @@ function readDatabasePath(
   return (
     options.databasePath ??
     launchEnvironment?.PI_DURABLE_DATABASE_PATH ??
-    // oxlint-disable-next-line node/no-process-env -- launchEnvironment が無い場合の最終フォールバックとして環境変数を読む境界
-    process.env.PI_DURABLE_DATABASE_PATH
+    databasePathFromEnvironment()
   )
 }
 
 function providerError(error: unknown) {
-  if (error instanceof PiDurableProviderError) {
+  if (isPiDurableProviderError(error)) {
     return { code: error.code, message: error.message }
   }
   return {
@@ -558,7 +563,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
       function getDatabasePath() {
         const databasePath = readDatabasePath(options, request.launch?.env)
         if (databasePath === undefined || databasePath === '') {
-          throw new PiDurableProviderError(
+          throw createPiDurableProviderError(
             'database_path_not_configured',
             'Set PI_DURABLE_DATABASE_PATH to an existing Pi Durable database file.',
           )
@@ -698,14 +703,14 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
           const persisted = parsePersistence(input.persistence)
           const databaseIdentity = await identifyPiDurableDatabase(getDatabasePath())
           if (persisted.databaseIdentity !== databaseIdentity) {
-            throw new PiDurableProviderError(
+            throw createPiDurableProviderError(
               'database_identity_mismatch',
               'This session reference belongs to a different Pi Durable database. Re-import it from the current database.',
             )
           }
           const reader = await getReader()
           if (databaseIdentity !== reader.databaseIdentity) {
-            throw new PiDurableProviderError(
+            throw createPiDurableProviderError(
               'database_identity_mismatch',
               'This session reference belongs to a different Pi Durable database. Re-import it from the current database.',
             )
@@ -714,7 +719,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
           const conversationId = persisted.conversationId
           const conversation = await reader.conversation(conversationId)
           if (conversation === undefined) {
-            throw new PiDurableProviderError(
+            throw createPiDurableProviderError(
               'conversation_not_found',
               'The referenced Pi Durable conversation no longer exists.',
             )
@@ -728,7 +733,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
             lastEntryId !== undefined &&
             (await reader.visibleEntry(conversationId, lastEntryId)) === undefined
           ) {
-            throw new PiDurableProviderError(
+            throw createPiDurableProviderError(
               'persistence_cursor_invalid',
               'The saved history cursor is not visible in this Pi Durable conversation. Re-import the conversation.',
             )
