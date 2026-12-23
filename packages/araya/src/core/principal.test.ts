@@ -11,13 +11,22 @@ test('authorizeAction: 承認と自己改善の適用は人間だけ', () => {
   expect(authorizeAction(HUMAN, 'decision:answer')).toEqual({ ok: true })
   expect(authorizeAction(HOOT, 'decision:answer')).toEqual({ ok: false, reason: 'forbidden' })
   expect(authorizeAction(HUMAN, 'self-improvement:apply')).toEqual({ ok: true })
-  expect(authorizeAction(HOOT, 'self-improvement:apply')).toEqual({ ok: false, reason: 'forbidden' })
+  expect(authorizeAction(HOOT, 'self-improvement:apply')).toEqual({
+    ok: false,
+    reason: 'forbidden',
+  })
 })
 
 test('authorizeAction: hoot の dispatch は委任 scope 内の targetKey のみ', () => {
   expect(authorizeAction(HOOT, 'mission:dispatch', 'repo:araya')).toEqual({ ok: true })
-  expect(authorizeAction(HOOT, 'mission:dispatch', 'repo:other')).toEqual({ ok: false, reason: 'out_of_scope' })
-  expect(authorizeAction(SYSTEM, 'mission:dispatch', 'repo:araya')).toEqual({ ok: false, reason: 'forbidden' })
+  expect(authorizeAction(HOOT, 'mission:dispatch', 'repo:other')).toEqual({
+    ok: false,
+    reason: 'out_of_scope',
+  })
+  expect(authorizeAction(SYSTEM, 'mission:dispatch', 'repo:araya')).toEqual({
+    ok: false,
+    reason: 'forbidden',
+  })
   expect(authorizeAction(HUMAN, 'mission:dispatch', 'repo:other')).toEqual({ ok: true })
 })
 

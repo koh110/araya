@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test'
 
-import { FakeRuntime } from './fake-runtime.ts'
+import { createFakeRuntime } from './fake-runtime.ts'
 import {
   acceptIntent,
   applyReconcile,
@@ -64,7 +64,11 @@ test('claimMission: 未期限 lease の競合を拒否する', () => {
 })
 
 test('claimMission: 期限切れ lease は再取得できる', () => {
-  const expired = makeMission({ state: 'running', revision: 2, leaseExpiresAt: '2026-12-22T11:00:00.000Z' })
+  const expired = makeMission({
+    state: 'running',
+    revision: 2,
+    leaseExpiresAt: '2026-12-22T11:00:00.000Z',
+  })
   expect(claimMission(expired, { now: NOW, leaseExpiresAt: LATER }, 2).ok).toBe(true)
 })
 
@@ -76,17 +80,32 @@ test('claimMission: 古い revision は拒否する', () => {
 })
 
 test('claimMission: terminal な Mission は claim できない', () => {
-  expect(claimMission(makeMission({ state: 'completed', revision: 3 }), { now: NOW, leaseExpiresAt: LATER }, 3)).toEqual({
+  expect(
+    claimMission(
+      makeMission({ state: 'completed', revision: 3 }),
+      { now: NOW, leaseExpiresAt: LATER },
+      3,
+    ),
+  ).toEqual({
     ok: false,
     reason: 'terminal',
   })
 })
 
 test('claimMission: isTerminalMission は terminal state だけを true にする', () => {
-  const states: MissionState[] = ['queued', 'running', 'completed', 'cancelled', 'failed', 'unknown']
-  expect(states.map((state) => {
+  const states: MissionState[] = [
+    'queued',
+    'running',
+    'completed',
+    'cancelled',
+    'failed',
+    'unknown',
+  ]
+  expect(
+    states.map((state) => {
       return isTerminalMission(makeMission({ state }))
-    })).toEqual([false, false, true, true, true, false])
+    }),
+  ).toEqual([false, false, true, true, true, false])
 })
 
 test('acceptIntent: 同一 request ID の再送は冪等に受理する', () => {
@@ -99,7 +118,13 @@ test('acceptIntent: 同一 request ID の再送は冪等に受理する', () => 
 })
 
 test('acceptIntent: unknown 状態への再送は止める', () => {
-  expect(acceptIntent(makeMission({ state: 'unknown', revision: 2 }), makeIntent({ expectedRevision: 2, requestId: 'req-2' }), NOW)).toEqual({
+  expect(
+    acceptIntent(
+      makeMission({ state: 'unknown', revision: 2 }),
+      makeIntent({ expectedRevision: 2, requestId: 'req-2' }),
+      NOW,
+    ),
+  ).toEqual({
     ok: false,
     reason: 'unknown_receipt',
   })
@@ -113,7 +138,9 @@ test('acceptIntent: 古い revision の intent は拒否する', () => {
 })
 
 test('applyReconcile / cancelMission: settled は completed にする', () => {
-  expect(applyReconcile(makeMission(), { kind: 'settled', settledAt: LATER }, LATER).state).toBe('completed')
+  expect(applyReconcile(makeMission(), { kind: 'settled', settledAt: LATER }, LATER).state).toBe(
+    'completed',
+  )
 })
 
 test('applyReconcile / cancelMission: unknown は state を unknown にする', () => {
@@ -125,14 +152,16 @@ test('applyReconcile / cancelMission: cancel は terminal にする', () => {
 })
 
 test('FakeRuntime 経由の Main 非依存 dispatch: Main を介さず create → submit → reconcile → observe できる', async () => {
-  const runtime = new FakeRuntime()
+  const runtime = createFakeRuntime()
   const ref = await runtime.createSession('mission-1')
   expect(await runtime.resolveSession('mission-1')).toBe(ref)
   expect(await runtime.submit({ runtimeRef: ref, requestId: 'req-1', content: '作業' })).toEqual({
     kind: 'accepted',
     runtimeRef: ref,
   })
-  expect(await runtime.reconcile({ runtimeRef: ref, requestId: 'req-1' })).toEqual({ kind: 'accepted' })
+  expect(await runtime.reconcile({ runtimeRef: ref, requestId: 'req-1' })).toEqual({
+    kind: 'accepted',
+  })
   runtime.settle('req-1', LATER)
   expect(await runtime.reconcile({ runtimeRef: ref, requestId: 'req-1' })).toEqual({
     kind: 'settled',
@@ -142,7 +171,7 @@ test('FakeRuntime 経由の Main 非依存 dispatch: Main を介さず create �
 })
 
 test('FakeRuntime 経由の Main 非依存 dispatch: 同一 request ID の再送は新しい受付を作らない', async () => {
-  const runtime = new FakeRuntime()
+  const runtime = createFakeRuntime()
   const ref = await runtime.createSession('mission-1')
   await runtime.submit({ runtimeRef: ref, requestId: 'req-1', content: '作業' })
   await runtime.submit({ runtimeRef: ref, requestId: 'req-1', content: '作業' })
@@ -150,9 +179,13 @@ test('FakeRuntime 経由の Main 非依存 dispatch: 同一 request ID の再送
 })
 
 test('FakeRuntime 経由の Main 非依存 dispatch: unknown の submit は reconcile で unknown のまま残る', async () => {
-  const runtime = new FakeRuntime()
+  const runtime = createFakeRuntime()
   runtime.failNextSubmitUnknown = true
   const ref = await runtime.createSession('mission-1')
-  expect(await runtime.submit({ runtimeRef: ref, requestId: 'req-1', content: '作業' })).toEqual({ kind: 'unknown' })
-  expect(await runtime.reconcile({ runtimeRef: ref, requestId: 'req-1' })).toEqual({ kind: 'unknown' })
+  expect(await runtime.submit({ runtimeRef: ref, requestId: 'req-1', content: '作業' })).toEqual({
+    kind: 'unknown',
+  })
+  expect(await runtime.reconcile({ runtimeRef: ref, requestId: 'req-1' })).toEqual({
+    kind: 'unknown',
+  })
 })

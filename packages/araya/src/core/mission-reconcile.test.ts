@@ -3,9 +3,9 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMissionStore } from './chord-mission-store.ts'
-import { FakeRuntime } from './fake-runtime.ts'
-import { MissionRuntime } from './mission-runtime.ts'
+import { createChordMissionStore } from './chord-mission-store.ts'
+import { createFakeRuntime } from './fake-runtime.ts'
+import { createMissionRuntime } from './mission-runtime.ts'
 import type { Mission } from './mission.ts'
 import type { Principal } from './principal.ts'
 import { createMissionReconcileLoop } from './mission-reconcile.ts'
@@ -16,9 +16,11 @@ const LEASE = '2026-12-22T14:00:00.000Z'
 const HOOT: Principal = { id: 'hoot-1', kind: 'hoot', scopes: ['repo:araya'] }
 
 test('createMissionReconcileLoop: tick で settled な Mission の遷移を onTransition に渡す', async () => {
-  const store = new ChordMissionStore(await openStore(sqliteBackend(await openNodeSqliteDatabase(':memory:')), BACKGROUND_CONTEXT))
-  const runtime = new FakeRuntime()
-  const missions = new MissionRuntime(store, runtime)
+  const store = createChordMissionStore(
+    await openStore(sqliteBackend(await openNodeSqliteDatabase(':memory:')), BACKGROUND_CONTEXT),
+  )
+  const runtime = createFakeRuntime()
+  const missions = createMissionRuntime(store, runtime)
   await store.create({
     id: 'mission-1',
     goalId: 'goal-1',

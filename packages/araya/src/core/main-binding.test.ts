@@ -6,7 +6,7 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMainBindingStore, bindMain, rebindMain } from './main-binding.ts'
+import { createChordMainBindingStore, bindMain, rebindMain } from './main-binding.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
 const LATER = '2026-12-22T13:00:00.000Z'
@@ -26,7 +26,7 @@ async function openHarness() {
 async function openBindings() {
   const db = await openNodeSqliteDatabase(':memory:')
   const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
-  return new ChordMainBindingStore(store)
+  return createChordMainBindingStore(store)
 }
 
 test('Main binding: bindMain は初回に作り、2回目は既存 binding を返す', async () => {

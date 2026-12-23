@@ -2,7 +2,15 @@
 // Main 非依存の dispatch orchestration。intent を受理し、対象 claim を atomic に取得してから
 // 独立 session へ直接 submit し、receipt を永続化する。受付後 crash・再起動は reconcile で照合し、
 // unknown のままの Mission へは盲目的に再送しない。
-import { acceptIntent, applyReconcile, cancelMission, type ClaimResult, type Intent, type Mission, type Receipt } from './mission.ts'
+import {
+  acceptIntent,
+  applyReconcile,
+  cancelMission,
+  type ClaimResult,
+  type Intent,
+  type Mission,
+  type Receipt,
+} from './mission.ts'
 import { authorizeAction, type Principal } from './principal.ts'
 import type { RuntimePort } from './runtime-port.ts'
 
@@ -18,26 +26,31 @@ export type MissionStore = {
 
 export type DispatchResult =
   | { ok: true; mission: Mission; receipt: Receipt }
-  | { ok: false; reason: 'not_found' | 'stale_revision' | 'unknown_receipt' | 'terminal' | 'already_claimed' | 'rejected' | 'unknown' | 'forbidden' | 'out_of_scope' | 'conflict' }
+  | {
+      ok: false
+      reason:
+        | 'not_found'
+        | 'stale_revision'
+        | 'unknown_receipt'
+        | 'terminal'
+        | 'already_claimed'
+        | 'rejected'
+        | 'unknown'
+        | 'forbidden'
+        | 'out_of_scope'
+        | 'conflict'
+    }
 
 export type ReconcileResult =
   | { ok: true; mission: Mission }
   | { ok: false; reason: 'not_found' | 'no_receipt' | 'conflict' }
 
-export class MissionRuntime {
-  private readonly store: MissionStore
-  private readonly runtime: RuntimePort
-
-  constructor(store: MissionStore, runtime: RuntimePort) {
-    this.store = store
-    this.runtime = runtime
-  }
-
-  async dispatch(
+export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) {
+  async function dispatch(
     intent: Intent,
     input: { now: string; leaseExpiresAt: string; principal: Principal },
   ): Promise<DispatchResult> {
-    const mission = await this.store.get(intent.missionId)
+    const mission = await store.get(intent.missionId)
     if (mission === undefined) {
       return { ok: false, reason: 'not_found' }
     }
@@ -54,7 +67,7 @@ export class MissionRuntime {
     if (!accepted.ok) {
       return { ok: false, reason: accepted.reason }
     }
-    const claimed = await this.store.claim(intent.missionId, {
+    const claimed = await store.claim(intent.missionId, {
       now: input.now,
       leaseExpiresAt: input.leaseExpiresAt,
       expectedRevision: mission.revision,
@@ -62,8 +75,14 @@ export class MissionRuntime {
     if (!claimed.ok) {
       return { ok: false, reason: claimed.reason }
     }
-    const runtimeRef = (await this.runtime.resolveSession(intent.missionId)) ?? (await this.runtime.createSession(intent.missionId))
-    const outcome = await this.runtime.submit({ runtimeRef, requestId: intent.requestId, content: intent.content })
+    const runtimeRef =
+      (await runtime.resolveSession(intent.missionId)) ??
+      (await runtime.createSession(intent.missionId))
+    const outcome = await runtime.submit({
+      runtimeRef,
+      requestId: intent.requestId,
+      content: intent.content,
+    })
     if (outcome.kind === 'accepted') {
       const receipt: Receipt = { requestId: intent.requestId, runtimeRef, acceptedAt: input.now }
       const updated: Mission = {
@@ -72,7 +91,7 @@ export class MissionRuntime {
         revision: claimed.mission.revision + 1,
         updatedAt: input.now,
       }
-      const written = await this.store.transition(updated, claimed.mission.revision)
+      const written = await store.transition(updated, claimed.mission.revision)
       if (!written) {
         return { ok: false, reason: 'conflict' }
       }
@@ -81,39 +100,45 @@ export class MissionRuntime {
     // rejected / unknown は reconcile の意味論で反映し、unknown は再送を止める
     const reconciled = applyReconcile(
       claimed.mission,
-      outcome.kind === 'rejected' ? { kind: 'rejected', reason: outcome.reason } : { kind: 'unknown' },
+      outcome.kind === 'rejected'
+        ? { kind: 'rejected', reason: outcome.reason }
+        : { kind: 'unknown' },
       input.now,
     )
-    const written = await this.store.transition(reconciled, claimed.mission.revision)
+    const written = await store.transition(reconciled, claimed.mission.revision)
     if (!written) {
       return { ok: false, reason: 'conflict' }
     }
     return { ok: false, reason: outcome.kind === 'rejected' ? 'rejected' : 'unknown' }
   }
 
-  async reconcileMission(missionId: string, requestId: string, now: string): Promise<ReconcileResult> {
-    const mission = await this.store.get(missionId)
+  async function reconcileMission(
+    missionId: string,
+    requestId: string,
+    now: string,
+  ): Promise<ReconcileResult> {
+    const mission = await store.get(missionId)
     if (mission === undefined) {
       return { ok: false, reason: 'not_found' }
     }
     if (mission.receipt === null || mission.receipt.requestId !== requestId) {
       return { ok: false, reason: 'no_receipt' }
     }
-    const runtimeRef = await this.runtime.resolveSession(missionId)
+    const runtimeRef = await runtime.resolveSession(missionId)
     if (runtimeRef === undefined) {
       return { ok: false, reason: 'no_receipt' }
     }
-    const outcome = await this.runtime.reconcile({ runtimeRef, requestId })
+    const outcome = await runtime.reconcile({ runtimeRef, requestId })
     const updated = applyReconcile(mission, outcome, now)
-    const written = await this.store.transition(updated, mission.revision)
+    const written = await store.transition(updated, mission.revision)
     if (!written) {
       return { ok: false, reason: 'conflict' }
     }
     return { ok: true, mission: updated }
   }
 
-  async cancel(missionId: string, now: string): Promise<ReconcileResult> {
-    const mission = await this.store.get(missionId)
+  async function cancel(missionId: string, now: string): Promise<ReconcileResult> {
+    const mission = await store.get(missionId)
     if (mission === undefined) {
       return { ok: false, reason: 'not_found' }
     }
@@ -121,10 +146,17 @@ export class MissionRuntime {
     if (updated === mission) {
       return { ok: true, mission }
     }
-    const written = await this.store.transition(updated, mission.revision)
+    const written = await store.transition(updated, mission.revision)
     if (!written) {
       return { ok: false, reason: 'conflict' }
     }
     return { ok: true, mission: updated }
   }
+  return {
+    dispatch,
+    reconcileMission,
+    cancel,
+  }
 }
+
+export type MissionRuntime = ReturnType<typeof createMissionRuntime>

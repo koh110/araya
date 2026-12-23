@@ -20,21 +20,17 @@ const FENCE = {
   adopt: (): void => {},
 }
 
-export class ChordMainIdentityStore {
-  private readonly store: ChordStore
-  private readonly context: Context
-  private ensured = false
+export function createChordMainIdentityStore(
+  store: ChordStore,
+  context: Context = BACKGROUND_CONTEXT,
+) {
+  let ensured = false
 
-  constructor(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
-    this.store = store
-    this.context = context
-  }
-
-  private async ensure(): Promise<void> {
-    if (this.ensured) {
+  async function ensure(): Promise<void> {
+    if (ensured) {
       return
     }
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -47,22 +43,19 @@ export class ChordMainIdentityStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
-    this.ensured = true
+    ensured = true
   }
 
-  async get(): Promise<MainIdentity | undefined> {
-    await this.ensure()
-    const row = await this.store.read(
-      (executor) => {
-        return executor.get<{ id: string; display_name: string; created_at: string }>(
-          `SELECT id, display_name, created_at FROM ${TABLE} WHERE key = ?`,
-          IDENTITY_KEY,
-        )
-      },
-      this.context,
-    )
+  async function get(): Promise<MainIdentity | undefined> {
+    await ensure()
+    const row = await store.read((executor) => {
+      return executor.get<{ id: string; display_name: string; created_at: string }>(
+        `SELECT id, display_name, created_at FROM ${TABLE} WHERE key = ?`,
+        IDENTITY_KEY,
+      )
+    }, context)
     if (row === undefined) {
       return undefined
     }
@@ -70,13 +63,14 @@ export class ChordMainIdentityStore {
   }
 
   // 明示登録のみ。既に登録済みなら既存を返し、作り直さない
-  async register(identity: MainIdentity): Promise<MainIdentity> {
-    const existing = await this.get()
+
+  async function register(identity: MainIdentity): Promise<MainIdentity> {
+    const existing = await get()
     if (existing !== undefined) {
       return existing
     }
-    await this.ensure()
-    await this.store.commit(
+    await ensure()
+    await store.commit(
       [
         {
           order: 'write',
@@ -93,8 +87,14 @@ export class ChordMainIdentityStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
-    return (await this.get()) ?? identity
+    return (await get()) ?? identity
+  }
+  return {
+    get,
+    register,
   }
 }
+
+export type ChordMainIdentityStore = ReturnType<typeof createChordMainIdentityStore>

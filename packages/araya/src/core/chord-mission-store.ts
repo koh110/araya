@@ -33,7 +33,9 @@ function toMission(row: MissionRow): Mission {
     targetKey: row.target_key,
     leaseExpiresAt: row.lease_expires_at,
     receipt:
-      row.receipt_request_id === null || row.receipt_runtime_ref === null || row.receipt_accepted_at === null
+      row.receipt_request_id === null ||
+      row.receipt_runtime_ref === null ||
+      row.receipt_accepted_at === null
         ? null
         : {
             requestId: row.receipt_request_id,
@@ -84,22 +86,15 @@ const FENCE = {
   adopt: (): void => {},
 }
 
-export class ChordMissionStore {
-  private readonly store: ChordStore
-  private readonly context: Context
-  private ensured = false
-
-  constructor(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
-    this.store = store
-    this.context = context
-  }
+export function createChordMissionStore(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
+  let ensured = false
 
   // テーブルが無ければ作る。何度呼んでも安全。
-  async ensure(): Promise<void> {
-    if (this.ensured) {
+  async function ensure(): Promise<void> {
+    if (ensured) {
       return
     }
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -110,15 +105,15 @@ export class ChordMissionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
-    this.ensured = true
+    ensured = true
   }
 
-  async create(mission: Mission): Promise<void> {
-    await this.ensure()
+  async function create(mission: Mission): Promise<void> {
+    await ensure()
     const row = toRow(mission)
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -143,50 +138,45 @@ export class ChordMissionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
   }
 
-  async get(id: string): Promise<Mission | undefined> {
-    await this.ensure()
-    const row = await this.store.read(
-      (executor) => {
-        return executor.get<MissionRow>(`SELECT * FROM ${TABLE} WHERE id = ?`, id)
-      },
-      this.context,
-    )
+  async function get(id: string): Promise<Mission | undefined> {
+    await ensure()
+    const row = await store.read((executor) => {
+      return executor.get<MissionRow>(`SELECT * FROM ${TABLE} WHERE id = ?`, id)
+    }, context)
     return row === undefined ? undefined : toMission(row)
   }
 
-  async list(): Promise<Mission[]> {
-    await this.ensure()
-    const rows = await this.store.read(
-      (executor) => {
-        return executor.all<MissionRow>(`SELECT * FROM ${TABLE} ORDER BY created_at ASC, id ASC`)
-      },
-      this.context,
-    )
+  async function list(): Promise<Mission[]> {
+    await ensure()
+    const rows = await store.read((executor) => {
+      return executor.all<MissionRow>(`SELECT * FROM ${TABLE} ORDER BY created_at ASC, id ASC`)
+    }, context)
     return rows.map(toMission)
   }
 
   // 単一の条件付き UPDATE で claim する。queued・lease 未設定または期限切れ・
   // revision が期待値と一致する場合のみ 1 行更新され、競合する claim は 0 行で負ける。
-  async claim(
+
+  async function claim(
     id: string,
     input: { now: string; leaseExpiresAt: string; expectedRevision: number },
   ): Promise<ClaimResult> {
-    await this.ensure()
+    await ensure()
     let claimed = false
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
           apply: async (step) => {
             const changed = await step.runCounted(
               `UPDATE ${TABLE} SET state = 'running', revision = revision + 1, lease_expires_at = ?, updated_at = ?
-               WHERE id = ? AND revision = ?
-                 AND ((state = 'queued' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))
-                      OR (state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))`,
+             WHERE id = ? AND revision = ?
+               AND ((state = 'queued' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))
+                    OR (state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))`,
               input.leaseExpiresAt,
               input.now,
               id,
@@ -200,19 +190,23 @@ export class ChordMissionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
     if (claimed) {
-      const mission = await this.get(id)
+      const mission = await get(id)
       if (mission !== undefined) {
         return { ok: true, mission }
       }
     }
-    const current = await this.get(id)
+    const current = await get(id)
     if (current === undefined) {
       return { ok: false, reason: 'stale_revision' }
     }
-    if (current.state === 'completed' || current.state === 'failed' || current.state === 'cancelled') {
+    if (
+      current.state === 'completed' ||
+      current.state === 'failed' ||
+      current.state === 'cancelled'
+    ) {
       return { ok: false, reason: 'terminal' }
     }
     if (current.revision !== input.expectedRevision) {
@@ -222,18 +216,19 @@ export class ChordMissionStore {
   }
 
   // 期待 revision と一致する場合のみ書き込む。0 行なら stale として false。
-  async transition(mission: Mission, expectedRevision: number): Promise<boolean> {
-    await this.ensure()
+
+  async function transition(mission: Mission, expectedRevision: number): Promise<boolean> {
+    await ensure()
     const row = toRow(mission)
     let written = false
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
           apply: async (step) => {
             const changed = await step.runCounted(
               `UPDATE ${TABLE} SET goal_id = ?, objective = ?, state = ?, revision = ?, target_key = ?, lease_expires_at = ?, receipt_request_id = ?, receipt_runtime_ref = ?, receipt_accepted_at = ?, created_at = ?, updated_at = ?
-               WHERE id = ? AND revision = ?`,
+             WHERE id = ? AND revision = ?`,
               row.goal_id,
               row.objective,
               row.state,
@@ -254,8 +249,18 @@ export class ChordMissionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
     return written
   }
+  return {
+    ensure,
+    create,
+    get,
+    list,
+    claim,
+    transition,
+  }
 }
+
+export type ChordMissionStore = ReturnType<typeof createChordMissionStore>

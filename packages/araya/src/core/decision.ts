@@ -28,7 +28,12 @@ export type AnswerResult =
 
 export function answerDecision(
   decision: Decision,
-  input: { answer: 'approved' | 'rejected'; answeredBy: string; targetRevision: number; now: string },
+  input: {
+    answer: 'approved' | 'rejected'
+    answeredBy: string
+    targetRevision: number
+    now: string
+  },
 ): AnswerResult {
   if (decision.status === 'cancelled') {
     return { ok: false, reason: 'cancelled' }
@@ -106,21 +111,14 @@ function fromRow(row: DecisionRow): Decision {
   }
 }
 
-export class ChordDecisionStore {
-  private readonly store: ChordStore
-  private readonly context: Context
-  private ensured = false
+export function createChordDecisionStore(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
+  let ensured = false
 
-  constructor(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
-    this.store = store
-    this.context = context
-  }
-
-  private async ensure(): Promise<void> {
-    if (this.ensured) {
+  async function ensure(): Promise<void> {
+    if (ensured) {
       return
     }
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -133,15 +131,15 @@ export class ChordDecisionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
-    this.ensured = true
+    ensured = true
   }
 
-  async create(decision: Decision): Promise<void> {
-    await this.ensure()
+  async function create(decision: Decision): Promise<void> {
+    await ensure()
     const row = toRow(decision)
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -163,29 +161,32 @@ export class ChordDecisionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
   }
 
-  async get(id: string): Promise<Decision | undefined> {
-    await this.ensure()
-    const row = await this.store.read(
-      (executor) => {
-        return executor.get<DecisionRow>(`SELECT * FROM ${TABLE} WHERE id = ?`, id)
-      },
-      this.context,
-    )
+  async function get(id: string): Promise<Decision | undefined> {
+    await ensure()
+    const row = await store.read((executor) => {
+      return executor.get<DecisionRow>(`SELECT * FROM ${TABLE} WHERE id = ?`, id)
+    }, context)
     return row === undefined ? undefined : fromRow(row)
   }
 
   // pending かつ targetRevision 一致のときだけ回答する。0 行なら現在の状態から理由を返す
-  async answer(
+
+  async function answer(
     id: string,
-    input: { answer: 'approved' | 'rejected'; answeredBy: string; targetRevision: number; now: string },
+    input: {
+      answer: 'approved' | 'rejected'
+      answeredBy: string
+      targetRevision: number
+      now: string
+    },
   ): Promise<AnswerResult> {
-    await this.ensure()
+    await ensure()
     let answered = false
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -204,15 +205,15 @@ export class ChordDecisionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
     if (answered) {
-      const decision = await this.get(id)
+      const decision = await get(id)
       if (decision !== undefined) {
         return { ok: true, decision }
       }
     }
-    const current = await this.get(id)
+    const current = await get(id)
     if (current === undefined) {
       return { ok: false, reason: 'already_answered' }
     }
@@ -225,9 +226,9 @@ export class ChordDecisionStore {
     return { ok: false, reason: 'already_answered' }
   }
 
-  async cancel(id: string, now: string): Promise<Decision | undefined> {
-    await this.ensure()
-    await this.store.commit(
+  async function cancel(id: string, now: string): Promise<Decision | undefined> {
+    await ensure()
+    await store.commit(
       [
         {
           order: 'write',
@@ -242,8 +243,16 @@ export class ChordDecisionStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
-    return this.get(id)
+    return get(id)
+  }
+  return {
+    create,
+    get,
+    answer,
+    cancel,
   }
 }
+
+export type ChordDecisionStore = ReturnType<typeof createChordDecisionStore>

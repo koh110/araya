@@ -6,10 +6,10 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMissionStore } from './chord-mission-store.ts'
-import { MissionIntake, principalForAuthor, type IntakeStore } from './mission-intake.ts'
+import { createChordMissionStore } from './chord-mission-store.ts'
+import { createMissionIntake, principalForAuthor, type IntakeStore } from './mission-intake.ts'
 import type { MissionTransition } from './mission-reconciler.ts'
-import { MissionRuntime } from './mission-runtime.ts'
+import { createMissionRuntime } from './mission-runtime.ts'
 import type { RuntimePort } from './runtime-port.ts'
 import { createMissionReconcileLoop } from './mission-reconcile.ts'
 
@@ -42,13 +42,24 @@ export type MissionMessageRoute =
   | { kind: 'chat' }
   | { kind: 'mission'; target: MissionRouteTarget; content: string }
 
-export function routeMissionMessage(message: MissionEntryMessage, config: MissionEntryConfig): MissionMessageRoute {
+export function routeMissionMessage(
+  message: MissionEntryMessage,
+  config: MissionEntryConfig,
+): MissionMessageRoute {
   const channelTarget = config.missionChannels[message.channelId]
   if (channelTarget !== undefined) {
     return { kind: 'mission', target: channelTarget, content: message.content }
   }
-  if (config.missionPrefix !== undefined && config.prefixTarget !== undefined && message.content.startsWith(config.missionPrefix)) {
-    return { kind: 'mission', target: config.prefixTarget, content: message.content.slice(config.missionPrefix.length) }
+  if (
+    config.missionPrefix !== undefined &&
+    config.prefixTarget !== undefined &&
+    message.content.startsWith(config.missionPrefix)
+  ) {
+    return {
+      kind: 'mission',
+      target: config.prefixTarget,
+      content: message.content.slice(config.missionPrefix.length),
+    }
   }
   return { kind: 'chat' }
 }
@@ -66,9 +77,13 @@ export type MissionEntryDependencies<M extends MissionEntryMessage = MissionEntr
 export function createMissionEntryHandler<M extends MissionEntryMessage = MissionEntryMessage>(
   deps: MissionEntryDependencies<M>,
 ) {
-  const intake = new MissionIntake(deps.store, new MissionRuntime(deps.store, deps.runtime), (authorId) => {
-    return principalForAuthor(authorId, 'discord')
-  })
+  const intake = createMissionIntake(
+    deps.store,
+    createMissionRuntime(deps.store, deps.runtime),
+    (authorId) => {
+      return principalForAuthor(authorId, 'discord')
+    },
+  )
   return {
     async handle(message: M, reply: MissionEntryReply): Promise<void> {
       const route = routeMissionMessage(message, deps.config)
@@ -88,7 +103,10 @@ export function createMissionEntryHandler<M extends MissionEntryMessage = Missio
         { now: deps.now(), leaseExpiresAt: deps.leaseExpiresAt() },
       )
       if (result.ok) {
-        await reply(`Mission を受付しました（${result.mission.id}）。実行を開始します。`, message.messageId)
+        await reply(
+          `Mission を受付しました（${result.mission.id}）。実行を開始します。`,
+          message.messageId,
+        )
         return
       }
       await reply(`Mission を受付できませんでした（${result.reason}）。`, message.messageId)
@@ -102,13 +120,10 @@ export type MissionEntryFactory<M extends MissionEntryMessage = MissionEntryMess
   dataDir: string
   nowMs: () => number
   chatHandle: (message: M, reply: MissionEntryReply) => Promise<void>
-}) => Promise<
-  | {
-      handler: ReturnType<typeof createMissionEntryHandler<M>>
-      reconcileLoop: ReturnType<typeof createMissionReconcileLoop>
-    }
-  | null
->
+}) => Promise<{
+  handler: ReturnType<typeof createMissionEntryHandler<M>>
+  reconcileLoop: ReturnType<typeof createMissionReconcileLoop>
+} | null>
 
 // Pi Durable runtime の組み立て（model 解決・storage・session index）は opener に委ねる。
 // mission store の Chord 開きだけ factory 側で担う
@@ -117,7 +132,9 @@ export type MissionRuntimeOpener = (input: {
   nowMs: () => number
 }) => Promise<{ port: RuntimePort; close: () => Promise<void> } | null>
 
-export function createMissionEntryFactory<M extends MissionEntryMessage = MissionEntryMessage>(deps: {
+export function createMissionEntryFactory<
+  M extends MissionEntryMessage = MissionEntryMessage,
+>(deps: {
   config: MissionEntryConfig
   openRuntime: MissionRuntimeOpener
   leaseMs?: number
@@ -130,8 +147,11 @@ export function createMissionEntryFactory<M extends MissionEntryMessage = Missio
     if (runtime === null) {
       return null
     }
-    const missions = new ChordMissionStore(
-      await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'missions.sqlite'))), BACKGROUND_CONTEXT),
+    const missions = createChordMissionStore(
+      await openStore(
+        sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'missions.sqlite'))),
+        BACKGROUND_CONTEXT,
+      ),
     )
     const leaseMs = deps.leaseMs ?? 30 * 60 * 1000
     const handler = createMissionEntryHandler({

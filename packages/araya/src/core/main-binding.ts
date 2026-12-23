@@ -24,21 +24,17 @@ const FENCE = {
   adopt: (): void => {},
 }
 
-export class ChordMainBindingStore {
-  private readonly store: ChordStore
-  private readonly context: Context
-  private ensured = false
+export function createChordMainBindingStore(
+  store: ChordStore,
+  context: Context = BACKGROUND_CONTEXT,
+) {
+  let ensured = false
 
-  constructor(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
-    this.store = store
-    this.context = context
-  }
-
-  private async ensure(): Promise<void> {
-    if (this.ensured) {
+  async function ensure(): Promise<void> {
+    if (ensured) {
       return
     }
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -51,31 +47,28 @@ export class ChordMainBindingStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
-    this.ensured = true
+    ensured = true
   }
 
-  async get(): Promise<MainBinding | undefined> {
-    await this.ensure()
-    const row = await this.store.read(
-      (executor) => {
-        return executor.get<{ conversation_id: string; owner: string; bound_at: string }>(
-          `SELECT conversation_id, owner, bound_at FROM ${TABLE} WHERE key = ?`,
-          BINDING_KEY,
-        )
-      },
-      this.context,
-    )
+  async function get(): Promise<MainBinding | undefined> {
+    await ensure()
+    const row = await store.read((executor) => {
+      return executor.get<{ conversation_id: string; owner: string; bound_at: string }>(
+        `SELECT conversation_id, owner, bound_at FROM ${TABLE} WHERE key = ?`,
+        BINDING_KEY,
+      )
+    }, context)
     if (row === undefined) {
       return undefined
     }
     return { conversationId: row.conversation_id, owner: row.owner, boundAt: row.bound_at }
   }
 
-  async bind(binding: MainBinding): Promise<void> {
-    await this.ensure()
-    await this.store.commit(
+  async function bind(binding: MainBinding): Promise<void> {
+    await ensure()
+    await store.commit(
       [
         {
           order: 'write',
@@ -92,13 +85,13 @@ export class ChordMainBindingStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
   }
 
-  async unbind(): Promise<void> {
-    await this.ensure()
-    await this.store.commit(
+  async function unbind(): Promise<void> {
+    await ensure()
+    await store.commit(
       [
         {
           order: 'write',
@@ -109,10 +102,17 @@ export class ChordMainBindingStore {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
   }
+  return {
+    get,
+    bind,
+    unbind,
+  }
 }
+
+export type ChordMainBindingStore = ReturnType<typeof createChordMainBindingStore>
 
 // 既存 binding が解決できればそれを返し、無ければ新しい Main conversation を作って bind する。
 // Main の不在・切断は HOOT を止めないため、ここは Main 専用の入口として分離する。
@@ -123,7 +123,10 @@ export async function bindMain(
 ): Promise<MainBinding> {
   const existing = await bindings.get()
   if (existing !== undefined) {
-    const conversation = await harness.conversation(JSON.parse(existing.conversationId), BACKGROUND_CONTEXT)
+    const conversation = await harness.conversation(
+      JSON.parse(existing.conversationId),
+      BACKGROUND_CONTEXT,
+    )
     if (conversation !== undefined) {
       return existing
     }

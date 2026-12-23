@@ -6,8 +6,8 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMissionStore } from './chord-mission-store.ts'
-import { FakeRuntime } from './fake-runtime.ts'
+import { createChordMissionStore } from './chord-mission-store.ts'
+import { createFakeRuntime } from './fake-runtime.ts'
 import {
   createMissionEntryFactory,
   createMissionEntryHandler,
@@ -38,7 +38,12 @@ function makeMessage(overrides: Partial<MissionEntryMessage> = {}): MissionEntry
 }
 
 test('routeMissionMessage: mission channel の message は本文そのまま Mission になる', () => {
-  expect(routeMissionMessage(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), CONFIG)).toEqual({
+  expect(
+    routeMissionMessage(
+      makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }),
+      CONFIG,
+    ),
+  ).toEqual({
     kind: 'mission',
     target: HOOT_TARGET,
     content: 'テストを直して',
@@ -60,13 +65,13 @@ test('routeMissionMessage: それ以外は chat になる', () => {
 async function openHandler() {
   const db = await openNodeSqliteDatabase(':memory:')
   const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
-  const missions = new ChordMissionStore(store)
+  const missions = createChordMissionStore(store)
   const replies: { content: string; nonce: string }[] = []
   const chatHandled: string[] = []
   const handler = createMissionEntryHandler({
     config: CONFIG,
     store: missions,
-    runtime: new FakeRuntime(),
+    runtime: createFakeRuntime(),
     chatHandle: async (message) => {
       chatHandled.push(message.messageId)
     },
@@ -107,7 +112,7 @@ test('createMissionEntryFactory: file-backed の mission store で mission chann
   const factory = createMissionEntryFactory({
     config: CONFIG,
     openRuntime: async () => {
-      return { port: new FakeRuntime(), close: async () => {} }
+      return { port: createFakeRuntime(), close: async () => {} }
     },
   })
   const chatHandled: string[] = []
@@ -122,14 +127,20 @@ test('createMissionEntryFactory: file-backed の mission store で mission chann
   })
   expect(handler).not.toBeNull()
   const replies: string[] = []
-  await handler?.handler.handle(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), async (content: string) => {
-    replies.push(content)
-  })
+  await handler?.handler.handle(
+    makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }),
+    async (content: string) => {
+      replies.push(content)
+    },
+  )
   expect(chatHandled).toEqual([])
   expect(replies).toHaveLength(1)
   expect(replies[0] ?? '').toMatch(/Mission を受付しました/)
-  const missions = new ChordMissionStore(
-    await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dir, 'missions.sqlite'))), BACKGROUND_CONTEXT),
+  const missions = createChordMissionStore(
+    await openStore(
+      sqliteBackend(await openNodeSqliteDatabase(join(dir, 'missions.sqlite'))),
+      BACKGROUND_CONTEXT,
+    ),
   )
   expect((await missions.get('mission:msg-1'))?.state).toBe('running')
 })

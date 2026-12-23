@@ -3,14 +3,22 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMainIdentityStore, type MainIdentity } from './identity.ts'
+import {
+  createChordMainIdentityStore,
+  type ChordMainIdentityStore,
+  type MainIdentity,
+} from './identity.ts'
 
-const IDENTITY: MainIdentity = { id: 'main-1', displayName: 'Main', createdAt: '2026-12-22T12:00:00.000Z' }
+const IDENTITY: MainIdentity = {
+  id: 'main-1',
+  displayName: 'Main',
+  createdAt: '2026-12-22T12:00:00.000Z',
+}
 
 async function openIdentityStore(): Promise<ChordMainIdentityStore> {
   const db = await openNodeSqliteDatabase(':memory:')
   const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
-  return new ChordMainIdentityStore(store)
+  return createChordMainIdentityStore(store)
 }
 
 test('ChordMainIdentityStore: 未登録なら undefined、登録後は取得できる', async () => {

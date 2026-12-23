@@ -3,12 +3,20 @@
 // runtimeRef は conversation の不透明な ID 文字列。Mission との対応は session index に
 // 永続化し、再起動後は harness.conversation(id) で同じ session を解決する。
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { Harness, createRegistry, type Conversation, type ConversationId, type Storage, type Submission, type SubmissionId } from '@earendil-works/pi-durable'
+import {
+  Harness,
+  createRegistry,
+  type Conversation,
+  type ConversationId,
+  type Storage,
+  type Submission,
+  type SubmissionId,
+} from '@earendil-works/pi-durable'
 import type { JsonValue } from '@earendil-works/chord/json'
 import type { Models } from '@earendil-works/pi-ai/models'
 
 import type { Observation, RuntimePort, RuntimeRef, SubmitOutcome } from './runtime-port.ts'
-import { MemorySessionIndex, type RuntimeSessionIndex } from './session-index.ts'
+import { createMemorySessionIndex, type RuntimeSessionIndex } from './session-index.ts'
 
 // index に保存した不透明な ID 文字列を SDK の branded ID へ戻す
 // branded ID は実行時に number であり、JSON.parse の any 経由で型を付ける
@@ -38,7 +46,7 @@ export async function openPiDurableRuntime(
     { models: options.models, registry: createRegistry() },
     BACKGROUND_CONTEXT,
   )
-  const index = options.sessionIndex ?? new MemorySessionIndex()
+  const index = options.sessionIndex ?? createMemorySessionIndex()
   const conversations = new Map<RuntimeRef, Conversation>()
   const submissions = new Map<string, Submission>()
 
@@ -47,7 +55,10 @@ export async function openPiDurableRuntime(
     if (cached !== undefined) {
       return cached
     }
-    const conversation = await harness.conversation(toConversationId(runtimeRef), BACKGROUND_CONTEXT)
+    const conversation = await harness.conversation(
+      toConversationId(runtimeRef),
+      BACKGROUND_CONTEXT,
+    )
     if (conversation === undefined) {
       throw new Error(`unknown runtime ref: ${runtimeRef}`)
     }
@@ -78,7 +89,10 @@ export async function openPiDurableRuntime(
       if (existingId === undefined) {
         return undefined
       }
-      const conversation = await harness.conversation(toConversationId(existingId), BACKGROUND_CONTEXT)
+      const conversation = await harness.conversation(
+        toConversationId(existingId),
+        BACKGROUND_CONTEXT,
+      )
       if (conversation === undefined) {
         return undefined
       }

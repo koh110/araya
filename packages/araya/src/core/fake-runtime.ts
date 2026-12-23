@@ -1,5 +1,5 @@
 // RuntimePort の in-memory fake。domain test で Main の有無に依存しない dispatch を検証する。
-import type { Observation, RuntimePort, RuntimeRef, SubmitOutcome } from './runtime-port.ts'
+import type { Observation, RuntimeRef, SubmitOutcome } from './runtime-port.ts'
 
 type FakeSubmission = {
   requestId: string
@@ -7,46 +7,60 @@ type FakeSubmission = {
   settledAt: string | null
 }
 
-export class FakeRuntime implements RuntimePort {
-  private readonly sessions = new Map<string, RuntimeRef>()
-  private readonly submissions = new Map<string, FakeSubmission>()
-  private readonly entryCounts = new Map<string, number>()
-  private sequence = 0
-  // 次の submit を unknown にする（受付後切断の模擬）
-  failNextSubmitUnknown = false
-
-  async createSession(missionId: string): Promise<RuntimeRef> {
-    const existing = this.sessions.get(missionId)
+export function createFakeRuntime() {
+  let sessions = new Map<string, RuntimeRef>()
+  let submissions = new Map<string, FakeSubmission>()
+  let entryCounts = new Map<string, number>()
+  let sequence = 0
+  let failNextSubmitUnknown = false
+  async function createSession(missionId: string): Promise<RuntimeRef> {
+    const existing = sessions.get(missionId)
     if (existing !== undefined) {
       return existing
     }
-    this.sequence += 1
-    const ref = `fake-session-${this.sequence}`
-    this.sessions.set(missionId, ref)
+    sequence += 1
+    const ref = `fake-session-${sequence}`
+    sessions.set(missionId, ref)
     return ref
   }
 
-  async resolveSession(missionId: string): Promise<RuntimeRef | undefined> {
-    return this.sessions.get(missionId)
+  async function resolveSession(missionId: string): Promise<RuntimeRef | undefined> {
+    return sessions.get(missionId)
   }
 
-  async submit(input: { runtimeRef: RuntimeRef; requestId: string; content: string }): Promise<SubmitOutcome> {
-    if (this.failNextSubmitUnknown) {
-      this.failNextSubmitUnknown = false
+  async function submit(input: {
+    runtimeRef: RuntimeRef
+    requestId: string
+    content: string
+  }): Promise<SubmitOutcome> {
+    if (failNextSubmitUnknown) {
+      failNextSubmitUnknown = false
       return { kind: 'unknown' }
     }
-    const existing = this.submissions.get(input.requestId)
+    const existing = submissions.get(input.requestId)
     if (existing !== undefined) {
       // 同一 request ID の再送は既存受付を返す
       return { kind: 'accepted', runtimeRef: input.runtimeRef }
     }
-    this.submissions.set(input.requestId, { requestId: input.requestId, content: input.content, settledAt: null })
-    this.entryCounts.set(input.runtimeRef, (this.entryCounts.get(input.runtimeRef) ?? 0) + 1)
+    submissions.set(input.requestId, {
+      requestId: input.requestId,
+      content: input.content,
+      settledAt: null,
+    })
+    entryCounts.set(input.runtimeRef, (entryCounts.get(input.runtimeRef) ?? 0) + 1)
     return { kind: 'accepted', runtimeRef: input.runtimeRef }
   }
 
-  async reconcile(input: { runtimeRef: RuntimeRef; requestId: string }): Promise<{ kind: 'accepted' } | { kind: 'settled'; settledAt: string } | { kind: 'rejected'; reason: string } | { kind: 'unknown' }> {
-    const submission = this.submissions.get(input.requestId)
+  async function reconcile(input: {
+    runtimeRef: RuntimeRef
+    requestId: string
+  }): Promise<
+    | { kind: 'accepted' }
+    | { kind: 'settled'; settledAt: string }
+    | { kind: 'rejected'; reason: string }
+    | { kind: 'unknown' }
+  > {
+    const submission = submissions.get(input.requestId)
     if (submission === undefined) {
       return { kind: 'unknown' }
     }
@@ -56,20 +70,37 @@ export class FakeRuntime implements RuntimePort {
     return { kind: 'accepted' }
   }
 
-  async observe(input: { runtimeRef: RuntimeRef }): Promise<Observation> {
+  async function observe(input: { runtimeRef: RuntimeRef }): Promise<Observation> {
     return {
-      accepted: this.entryCounts.has(input.runtimeRef),
+      accepted: entryCounts.has(input.runtimeRef),
       settledAt: null,
-      entryCount: this.entryCounts.get(input.runtimeRef) ?? 0,
+      entryCount: entryCounts.get(input.runtimeRef) ?? 0,
       cursor: null,
     }
   }
 
   // test 用: 受付済み submission を settled にする
-  settle(requestId: string, settledAt: string): void {
-    const submission = this.submissions.get(requestId)
+
+  function settle(requestId: string, settledAt: string): void {
+    const submission = submissions.get(requestId)
     if (submission !== undefined) {
       submission.settledAt = settledAt
     }
   }
+  return {
+    get failNextSubmitUnknown() {
+      return failNextSubmitUnknown
+    },
+    set failNextSubmitUnknown(value: boolean) {
+      failNextSubmitUnknown = value
+    },
+    createSession,
+    resolveSession,
+    submit,
+    reconcile,
+    observe,
+    settle,
+  }
 }
+
+export type FakeRuntime = ReturnType<typeof createFakeRuntime>

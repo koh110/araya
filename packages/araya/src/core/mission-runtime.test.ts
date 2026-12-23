@@ -3,10 +3,10 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMissionStore } from './chord-mission-store.ts'
-import { FakeRuntime } from './fake-runtime.ts'
+import { createChordMissionStore, type ChordMissionStore } from './chord-mission-store.ts'
+import { createFakeRuntime, type FakeRuntime } from './fake-runtime.ts'
 import type { Intent, Mission } from './mission.ts'
-import { MissionRuntime } from './mission-runtime.ts'
+import { createMissionRuntime, type MissionRuntime } from './mission-runtime.ts'
 import type { Principal } from './principal.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
@@ -43,19 +43,27 @@ function makeIntent(overrides: Partial<Intent> = {}): Intent {
   }
 }
 
-async function openRuntime(): Promise<{ runtime: MissionRuntime; store: ChordMissionStore; fake: FakeRuntime }> {
+async function openRuntime(): Promise<{
+  runtime: MissionRuntime
+  store: ChordMissionStore
+  fake: FakeRuntime
+}> {
   const db = await openNodeSqliteDatabase(':memory:')
   const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
-  const missionStore = new ChordMissionStore(store)
-  const fake = new FakeRuntime()
-  return { runtime: new MissionRuntime(missionStore, fake), store: missionStore, fake }
+  const missionStore = createChordMissionStore(store)
+  const fake = createFakeRuntime()
+  return { runtime: createMissionRuntime(missionStore, fake), store: missionStore, fake }
 }
 
 test('MissionRuntime: dispatch は claim → submit → receipt 永続化まで行い、running になる', async () => {
   const { runtime, store } = await openRuntime()
   await store.create(makeMission())
 
-  const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const result = await runtime.dispatch(makeIntent(), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
+    principal: HOOT,
+  })
 
   expect(result.ok).toBe(true)
   if (result.ok) {
@@ -69,10 +77,18 @@ test('MissionRuntime: dispatch は claim → submit → receipt 永続化まで�
 test('MissionRuntime: 同一 request ID の再送は既存 receipt を返し、二重 submit しない', async () => {
   const { runtime, store } = await openRuntime()
   await store.create(makeMission())
-  const first = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const first = await runtime.dispatch(makeIntent(), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
+    principal: HOOT,
+  })
   expect(first.ok).toBe(true)
 
-  const second = await runtime.dispatch(makeIntent(), { now: LATER, leaseExpiresAt: LEASE, principal: HOOT })
+  const second = await runtime.dispatch(makeIntent(), {
+    now: LATER,
+    leaseExpiresAt: LEASE,
+    principal: HOOT,
+  })
 
   expect(second.ok).toBe(true)
   if (second.ok && first.ok) {
@@ -85,15 +101,22 @@ test('MissionRuntime: submit が unknown のときは state を unknown にし�
   await store.create(makeMission())
   fake.failNextSubmitUnknown = true
 
-  const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
-
-  expect(result).toEqual({ ok: false, reason: 'unknown' })
-  expect((await store.get('mission-1'))?.state).toBe('unknown')
-  const retry = await runtime.dispatch(makeIntent({ id: 'intent-2', requestId: 'req-2', expectedRevision: 2 }), {
-    now: LATER,
+  const result = await runtime.dispatch(makeIntent(), {
+    now: NOW,
     leaseExpiresAt: LEASE,
     principal: HOOT,
   })
+
+  expect(result).toEqual({ ok: false, reason: 'unknown' })
+  expect((await store.get('mission-1'))?.state).toBe('unknown')
+  const retry = await runtime.dispatch(
+    makeIntent({ id: 'intent-2', requestId: 'req-2', expectedRevision: 2 }),
+    {
+      now: LATER,
+      leaseExpiresAt: LEASE,
+      principal: HOOT,
+    },
+  )
   expect(retry).toEqual({ ok: false, reason: 'unknown_receipt' })
 })
 
@@ -128,7 +151,11 @@ test('MissionRuntime: 委任 scope 外の targetKey は claim の前に out_of_s
   const { runtime, store } = await openRuntime()
   await store.create(makeMission({ targetKey: 'repo:other' }))
 
-  const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const result = await runtime.dispatch(makeIntent(), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
+    principal: HOOT,
+  })
 
   expect(result).toEqual({ ok: false, reason: 'out_of_scope' })
   expect((await store.get('mission-1'))?.state).toBe('queued')
