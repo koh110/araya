@@ -3,7 +3,8 @@ import { describe, it } from 'vite-plus/test'
 
 import { authorizeAction, type Principal, type PrincipalKind } from './principal.ts'
 
-const HUMAN: Principal = { id: 'human-1', kind: 'human' as PrincipalKind, scopes: [] }
+const HUMAN_KIND: PrincipalKind = 'human'
+const HUMAN: Principal = { id: 'human-1', kind: HUMAN_KIND, scopes: [] }
 const HOOT: Principal = { id: 'hoot-1', kind: 'hoot', scopes: ['repo:araya'] }
 const SYSTEM: Principal = { id: 'system-1', kind: 'system', scopes: [] }
 
