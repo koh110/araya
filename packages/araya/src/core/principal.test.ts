@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vite-plus/test'
 
-import { authorizeAction, type Principal } from './principal.ts'
+import { authorizeAction, type Principal, type PrincipalKind } from './principal.ts'
 
-const HUMAN: Principal = { id: 'human-1', kind: 'human', scopes: [] }
+const HUMAN: Principal = { id: 'human-1', kind: 'human' as PrincipalKind, scopes: [] }
 const HOOT: Principal = { id: 'hoot-1', kind: 'hoot', scopes: ['repo:araya'] }
 const SYSTEM: Principal = { id: 'system-1', kind: 'system', scopes: [] }
 

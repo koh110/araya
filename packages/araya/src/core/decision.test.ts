@@ -4,7 +4,7 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { answerDecision, cancelDecision, ChordDecisionStore, type Decision } from './decision.ts'
+import { answerDecision, cancelDecision, ChordDecisionStore, type Decision, type DecisionStatus } from './decision.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
 const LATER = '2026-12-22T13:00:00.000Z'
@@ -56,7 +56,8 @@ describe('answerDecision', () => {
   })
 
   it('cancelDecision は pending のみ取消し、回答済みは変えない', () => {
-    assert.equal(cancelDecision(makeDecision(), LATER).status, 'cancelled')
+    const pending: DecisionStatus = 'pending'
+    assert.equal(cancelDecision(makeDecision({ status: pending }), LATER).status, 'cancelled')
     assert.equal(cancelDecision(makeDecision({ status: 'approved' }), LATER).status, 'approved')
   })
 })
