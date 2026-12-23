@@ -54,6 +54,7 @@ import {
   splitDiscordChatReply,
 } from './chat.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
+import type { MissionEntryFactory } from './mission-entry.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
 import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
@@ -208,6 +209,8 @@ export type DiscordPluginOptions = {
   notificationStoreFactory?: typeof createNotificationStore
   notificationFallbackJournalFactory?: typeof createNotificationFallbackJournal
   reportFloorStoreFactory?: typeof createReportFloorStore
+  // Mission の入口（HOOT 専用 routing）。未設定なら全 message が Main 会話へ行く従来の挙動
+  missionEntryFactory?: MissionEntryFactory
   createGateway?: (
     config: DiscordConfig,
     handlers: DiscordGatewayHandlers,
@@ -348,6 +351,9 @@ export function createDiscordPlugin(
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS
 
   const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = {
+    current: null,
+  }
+  const missionEntryRef: { current: ReturnType<MissionEntryFactory> extends Promise<infer T> ? T : never } = {
     current: null,
   }
   // report の deliver は gateway 作成後でないと送れないので、late binding で参照する。
@@ -1442,6 +1448,22 @@ export function createDiscordPlugin(
         redactor,
         log: logSafe,
       })
+      if (options.missionEntryFactory !== undefined) {
+        try {
+          missionEntryRef.current = await options.missionEntryFactory({
+            dataDir,
+            nowMs,
+            chatHandle: async (message, reply) => {
+              const handler = chatHandlerRef.current
+              if (handler !== null) {
+                await handler.handle(message, reply)
+              }
+            },
+          })
+        } catch (error) {
+          logError('discord_mission_entry_unavailable', error)
+        }
+      }
     }
 
     // 起動通知を「再起動しました」「起動しました」に分ける基準。onReady が state を更新する前の値を使う
@@ -1957,6 +1979,7 @@ export function createDiscordPlugin(
           logError('paseo_only_session_close_failed', shutdownOutcome.sessionError)
         }
         chatHandlerRef.current = null
+        missionEntryRef.current = null
       }
 
       return runtimeExitCode
@@ -2351,7 +2374,9 @@ export function createDiscordPlugin(
         let answerChunks = 0
 
         try {
-          await chatHandler.handle(message, async (content, nonce) => {
+          const missionEntry = missionEntryRef.current
+          const handle = missionEntry !== null ? missionEntry.handle : chatHandler.handle
+          await handle(message, async (content, nonce) => {
             if (
               content !== CHAT_SHUTDOWN_UNPROCESSED_REPLY &&
               content !== CHAT_SHUTDOWN_ABANDONED_REPLY &&
