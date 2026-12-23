@@ -41,6 +41,8 @@ import {
   type DiscordAuthMode,
 } from '../discord/config.ts'
 import { discordStateFilePath, readDiscordBotState } from '../discord/state.ts'
+import { createMissionEntryFactory } from '../discord/mission-entry.ts'
+import { createMissionRuntimeOpener } from '../discord/mission-runtime-opener.ts'
 import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-status.ts'
 import {
   RESTART_STOPPING_TEXT,
@@ -1011,6 +1013,40 @@ async function uninstallDiscord(
   return { unit, removed, stateFile: discordStateFilePath(config.dataDir) }
 }
 
+// Mission の入口を env から組み立てる。channel ID・target・goal が揃わなければ
+// factory を付けず、従来どおり全 message が Main 会話へ行く
+function missionEntryOptionsFromEnv(env: Readonly<Record<string, string | undefined>>) {
+  const targetKey = env.ARAYA_MISSION_TARGET_KEY ?? ''
+  const goalId = env.ARAYA_MISSION_GOAL_ID ?? ''
+  if (targetKey === '' || goalId === '') {
+    return undefined
+  }
+  const target = { targetKey, goalId }
+  const channelIds = (env.ARAYA_MISSION_CHANNEL_IDS ?? '')
+    .split(',')
+    .map((value) => {
+      return value.trim()
+    })
+    .filter((value) => {
+      return value !== ''
+    })
+  const missionChannels: Record<string, { targetKey: string; goalId: string }> = {}
+  for (const channelId of channelIds) {
+    missionChannels[channelId] = target
+  }
+  const prefix = env.ARAYA_MISSION_PREFIX ?? '/mission '
+  return {
+    missionEntryFactory: createMissionEntryFactory({
+      config: {
+        missionChannels,
+        missionPrefix: prefix,
+        prefixTarget: target,
+      },
+      openRuntime: createMissionRuntimeOpener({ env }),
+    }),
+  }
+}
+
 async function runForeground(config: CliCommandConfig, deps: DiscordCommandDependencies) {
   await loadConfiguredOrThrow(config, deps)
   const controller = new AbortController()
@@ -1026,7 +1062,7 @@ async function runForeground(config: CliCommandConfig, deps: DiscordCommandDepen
       dataDir: config.dataDir,
       env: deps.env,
       stopSignal: controller.signal,
-      discord: { verifyUnit: false },
+      discord: { verifyUnit: false, ...missionEntryOptionsFromEnv(deps.env) },
     })
 
     if (code !== 0) {
