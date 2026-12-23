@@ -3,6 +3,7 @@
 // 独立 session へ直接 submit し、receipt を永続化する。受付後 crash・再起動は reconcile で照合し、
 // unknown のままの Mission へは盲目的に再送しない。
 import { acceptIntent, applyReconcile, cancelMission, type ClaimResult, type Intent, type Mission, type Receipt } from './mission.ts'
+import { authorizeAction, type Principal } from './principal.ts'
 import type { RuntimePort } from './runtime-port.ts'
 
 // ChordMissionStore が満たす最小の永続化境界。Core は Chord の具体型に依存しない
@@ -17,7 +18,7 @@ export type MissionStore = {
 
 export type DispatchResult =
   | { ok: true; mission: Mission; receipt: Receipt }
-  | { ok: false; reason: 'not_found' | 'stale_revision' | 'unknown_receipt' | 'terminal' | 'already_claimed' | 'rejected' | 'unknown' | 'conflict' }
+  | { ok: false; reason: 'not_found' | 'stale_revision' | 'unknown_receipt' | 'terminal' | 'already_claimed' | 'rejected' | 'unknown' | 'forbidden' | 'out_of_scope' | 'conflict' }
 
 export type ReconcileResult =
   | { ok: true; mission: Mission }
@@ -34,11 +35,16 @@ export class MissionRuntime {
 
   async dispatch(
     intent: Intent,
-    input: { now: string; leaseExpiresAt: string },
+    input: { now: string; leaseExpiresAt: string; principal: Principal },
   ): Promise<DispatchResult> {
     const mission = await this.store.get(intent.missionId)
     if (mission === undefined) {
       return { ok: false, reason: 'not_found' }
+    }
+    // I/O entry で principal に結び付けて認可する。委任外の targetKey は claim の前に拒否する
+    const authorized = authorizeAction(input.principal, 'mission:dispatch', mission.targetKey)
+    if (!authorized.ok) {
+      return { ok: false, reason: authorized.reason }
     }
     // 同一 request ID の再送は既存 receipt を指し、新しい実行を作らない
     if (mission.receipt !== null && mission.receipt.requestId === intent.requestId) {

@@ -8,10 +8,12 @@ import { ChordMissionStore } from './chord-mission-store.ts'
 import { FakeRuntime } from './fake-runtime.ts'
 import type { Intent, Mission } from './mission.ts'
 import { MissionRuntime } from './mission-runtime.ts'
+import type { Principal } from './principal.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
 const LATER = '2026-12-22T13:00:00.000Z'
 const LEASE = '2026-12-22T14:00:00.000Z'
+const HOOT: Principal = { id: 'hoot-1', kind: 'hoot', scopes: ['repo:araya'] }
 
 function makeMission(overrides: Partial<Mission> = {}): Mission {
   return {
@@ -55,7 +57,7 @@ describe('MissionRuntime', () => {
     const { runtime, store } = await openRuntime()
     await store.create(makeMission())
 
-    const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE })
+    const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
 
     assert.equal(result.ok, true)
     if (result.ok) {
@@ -69,10 +71,10 @@ describe('MissionRuntime', () => {
   it('同一 request ID の再送は既存 receipt を返し、二重 submit しない', async () => {
     const { runtime, store } = await openRuntime()
     await store.create(makeMission())
-    const first = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE })
+    const first = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
     assert.equal(first.ok, true)
 
-    const second = await runtime.dispatch(makeIntent(), { now: LATER, leaseExpiresAt: LEASE })
+    const second = await runtime.dispatch(makeIntent(), { now: LATER, leaseExpiresAt: LEASE, principal: HOOT })
 
     assert.equal(second.ok, true)
     if (second.ok && first.ok) {
@@ -85,13 +87,14 @@ describe('MissionRuntime', () => {
     await store.create(makeMission())
     fake.failNextSubmitUnknown = true
 
-    const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE })
+    const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
 
     assert.deepEqual(result, { ok: false, reason: 'unknown' })
     assert.equal((await store.get('mission-1'))?.state, 'unknown')
     const retry = await runtime.dispatch(makeIntent({ id: 'intent-2', requestId: 'req-2', expectedRevision: 2 }), {
       now: LATER,
       leaseExpiresAt: LEASE,
+      principal: HOOT,
     })
     assert.deepEqual(retry, { ok: false, reason: 'unknown_receipt' })
   })
@@ -99,7 +102,7 @@ describe('MissionRuntime', () => {
   it('reconcileMission は settled を completed に反映する', async () => {
     const { runtime, store, fake } = await openRuntime()
     await store.create(makeMission())
-    await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE })
+    await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
     fake.settle('req-1', LATER)
 
     const result = await runtime.reconcileMission('mission-1', 'req-1', LATER)
@@ -121,5 +124,15 @@ describe('MissionRuntime', () => {
     if (result.ok) {
       assert.equal(result.mission.state, 'cancelled')
     }
+  })
+
+  it('委任 scope 外の targetKey は claim の前に out_of_scope で拒否する', async () => {
+    const { runtime, store } = await openRuntime()
+    await store.create(makeMission({ targetKey: 'repo:other' }))
+
+    const result = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+
+    assert.deepEqual(result, { ok: false, reason: 'out_of_scope' })
+    assert.equal((await store.get('mission-1'))?.state, 'queued')
   })
 })
