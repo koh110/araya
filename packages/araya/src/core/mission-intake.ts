@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 
 import type { Intent, Mission } from './mission.ts'
-import { MissionRuntime, type MissionStore } from './mission-runtime.ts'
+import { type MissionRuntime, type MissionStore } from './mission-runtime.ts'
 import type { Principal } from './principal.ts'
 
 export type IntakeStore = MissionStore & {
@@ -32,26 +32,16 @@ export function principalForAuthor(authorId: string, namespace = 'human'): Princ
   return { id: `${namespace}:${authorId}`, kind: 'human', scopes: [] }
 }
 
-export class MissionIntake {
-  private readonly store: IntakeStore
-  private readonly runtime: MissionRuntime
-  private readonly principalForAuthor: (authorId: string) => Principal
-
-  constructor(
-    store: IntakeStore,
-    runtime: MissionRuntime,
-    resolvePrincipal: (authorId: string) => Principal = principalForAuthor,
-  ) {
-    this.store = store
-    this.runtime = runtime
-    this.principalForAuthor = resolvePrincipal
-  }
-
-  async intake(message: IntakeMessage, input: { now: string; leaseExpiresAt: string }) {
+export function createMissionIntake(
+  store: IntakeStore,
+  runtime: MissionRuntime,
+  resolvePrincipal: (authorId: string) => Principal = principalForAuthor,
+) {
+  async function intake(message: IntakeMessage, input: { now: string; leaseExpiresAt: string }) {
     const missionId = `mission:${message.messageId}`
-    const existing = await this.store.get(missionId)
+    const existing = await store.get(missionId)
     if (existing === undefined) {
-      await this.store.create({
+      await store.create({
         id: missionId,
         goalId: message.goalId,
         objective: message.content,
@@ -64,7 +54,7 @@ export class MissionIntake {
         updatedAt: input.now,
       })
     }
-    const current = existing ?? (await this.store.get(missionId))
+    const current = existing ?? (await store.get(missionId))
     if (current === undefined) {
       return { ok: false as const, reason: 'not_found' as const }
     }
@@ -77,10 +67,15 @@ export class MissionIntake {
       content: message.content,
       createdAt: input.now,
     }
-    return this.runtime.dispatch(intent, {
+    return runtime.dispatch(intent, {
       now: input.now,
       leaseExpiresAt: input.leaseExpiresAt,
-      principal: this.principalForAuthor(message.authorId),
+      principal: resolvePrincipal(message.authorId),
     })
   }
+  return {
+    intake,
+  }
 }
+
+export type MissionIntake = ReturnType<typeof createMissionIntake>

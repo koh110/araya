@@ -11,24 +11,29 @@ export type RuntimeSessionIndex = {
   setSubmissionId(requestId: string, submissionId: string): Promise<void>
 }
 
-export class MemorySessionIndex implements RuntimeSessionIndex {
-  private readonly conversations = new Map<string, string>()
-  private readonly submissions = new Map<string, string>()
-
-  async getConversationId(missionId: string): Promise<string | undefined> {
-    return this.conversations.get(missionId)
+export function createMemorySessionIndex() {
+  let conversations = new Map<string, string>()
+  let submissions = new Map<string, string>()
+  async function getConversationId(missionId: string): Promise<string | undefined> {
+    return conversations.get(missionId)
   }
 
-  async setConversationId(missionId: string, conversationId: string): Promise<void> {
-    this.conversations.set(missionId, conversationId)
+  async function setConversationId(missionId: string, conversationId: string): Promise<void> {
+    conversations.set(missionId, conversationId)
   }
 
-  async getSubmissionId(requestId: string): Promise<string | undefined> {
-    return this.submissions.get(requestId)
+  async function getSubmissionId(requestId: string): Promise<string | undefined> {
+    return submissions.get(requestId)
   }
 
-  async setSubmissionId(requestId: string, submissionId: string): Promise<void> {
-    this.submissions.set(requestId, submissionId)
+  async function setSubmissionId(requestId: string, submissionId: string): Promise<void> {
+    submissions.set(requestId, submissionId)
+  }
+  return {
+    getConversationId,
+    setConversationId,
+    getSubmissionId,
+    setSubmissionId,
   }
 }
 
@@ -41,21 +46,14 @@ const FENCE = {
   adopt: (): void => {},
 }
 
-export class ChordSessionIndex implements RuntimeSessionIndex {
-  private readonly store: ChordStore
-  private readonly context: Context
-  private ensured = false
+export function createChordSessionIndex(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
+  let ensured = false
 
-  constructor(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {
-    this.store = store
-    this.context = context
-  }
-
-  private async ensure(): Promise<void> {
-    if (this.ensured) {
+  async function ensure(): Promise<void> {
+    if (ensured) {
       return
     }
-    await this.store.commit(
+    await store.commit(
       [
         {
           order: 'write',
@@ -68,25 +66,26 @@ export class ChordSessionIndex implements RuntimeSessionIndex {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
-    this.ensured = true
+    ensured = true
   }
 
-  private async get(kind: string, key: string): Promise<string | undefined> {
-    await this.ensure()
-    const row = await this.store.read(
-      (executor) => {
-        return executor.get<{ value: string }>(`SELECT value FROM ${TABLE} WHERE kind = ? AND key = ?`, kind, key)
-      },
-      this.context,
-    )
+  async function get(kind: string, key: string): Promise<string | undefined> {
+    await ensure()
+    const row = await store.read((executor) => {
+      return executor.get<{ value: string }>(
+        `SELECT value FROM ${TABLE} WHERE kind = ? AND key = ?`,
+        kind,
+        key,
+      )
+    }, context)
     return row?.value
   }
 
-  private async set(kind: string, key: string, value: string): Promise<void> {
-    await this.ensure()
-    await this.store.commit(
+  async function set(kind: string, key: string, value: string): Promise<void> {
+    await ensure()
+    await store.commit(
       [
         {
           order: 'write',
@@ -102,23 +101,29 @@ export class ChordSessionIndex implements RuntimeSessionIndex {
         },
       ],
       FENCE,
-      this.context,
+      context,
     )
   }
 
-  async getConversationId(missionId: string): Promise<string | undefined> {
-    return this.get('conversation', missionId)
+  async function getConversationId(missionId: string): Promise<string | undefined> {
+    return get('conversation', missionId)
   }
 
-  async setConversationId(missionId: string, conversationId: string): Promise<void> {
-    return this.set('conversation', missionId, conversationId)
+  async function setConversationId(missionId: string, conversationId: string): Promise<void> {
+    return set('conversation', missionId, conversationId)
   }
 
-  async getSubmissionId(requestId: string): Promise<string | undefined> {
-    return this.get('submission', requestId)
+  async function getSubmissionId(requestId: string): Promise<string | undefined> {
+    return get('submission', requestId)
   }
 
-  async setSubmissionId(requestId: string, submissionId: string): Promise<void> {
-    return this.set('submission', requestId, submissionId)
+  async function setSubmissionId(requestId: string, submissionId: string): Promise<void> {
+    return set('submission', requestId, submissionId)
+  }
+  return {
+    getConversationId,
+    setConversationId,
+    getSubmissionId,
+    setSubmissionId,
   }
 }

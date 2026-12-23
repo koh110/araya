@@ -3,10 +3,16 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMissionStore } from './chord-mission-store.ts'
-import { FakeRuntime } from './fake-runtime.ts'
-import { MissionIntake, fingerprintOf, principalForAuthor, type IntakeMessage } from './mission-intake.ts'
-import { MissionRuntime } from './mission-runtime.ts'
+import { createChordMissionStore, type ChordMissionStore } from './chord-mission-store.ts'
+import { createFakeRuntime, type FakeRuntime } from './fake-runtime.ts'
+import {
+  createMissionIntake,
+  type MissionIntake,
+  fingerprintOf,
+  principalForAuthor,
+  type IntakeMessage,
+} from './mission-intake.ts'
+import { createMissionRuntime } from './mission-runtime.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
 const LATER = '2026-12-22T13:00:00.000Z'
@@ -24,19 +30,31 @@ function makeMessage(overrides: Partial<IntakeMessage> = {}): IntakeMessage {
   }
 }
 
-async function openIntake(): Promise<{ intake: MissionIntake; store: ChordMissionStore; fake: FakeRuntime }> {
+async function openIntake(): Promise<{
+  intake: MissionIntake
+  store: ChordMissionStore
+  fake: FakeRuntime
+}> {
   const db = await openNodeSqliteDatabase(':memory:')
   const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
-  const missions = new ChordMissionStore(store)
-  const fake = new FakeRuntime()
-  return { intake: new MissionIntake(missions, new MissionRuntime(missions, fake)), store: missions, fake }
+  const missions = createChordMissionStore(store)
+  const fake = createFakeRuntime()
+  return {
+    intake: createMissionIntake(missions, createMissionRuntime(missions, fake)),
+    store: missions,
+    fake,
+  }
 }
 
 test('MissionIntake: fingerprint は内容の決定的な hash、principal は author から作る', () => {
   expect(fingerprintOf('同じ内容')).toBe(fingerprintOf('同じ内容'))
   expect(fingerprintOf('a')).not.toBe(fingerprintOf('b'))
   expect(principalForAuthor('user-1')).toEqual({ id: 'human:user-1', kind: 'human', scopes: [] })
-  expect(principalForAuthor('user-1', 'discord')).toEqual({ id: 'discord:user-1', kind: 'human', scopes: [] })
+  expect(principalForAuthor('user-1', 'discord')).toEqual({
+    id: 'discord:user-1',
+    kind: 'human',
+    scopes: [],
+  })
 })
 
 test('MissionIntake: message を Mission にして dispatch し、running と receipt を返す', async () => {

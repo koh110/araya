@@ -8,10 +8,14 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 
-import { createModelRuntime, createPiModelSettings, resolveAgentModelChain } from '../agent/model.ts'
+import {
+  createModelRuntime,
+  createPiModelSettings,
+  resolveAgentModelChain,
+} from '../agent/model.ts'
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile } from '../config/file.ts'
-import { ChordSessionIndex } from '../core/session-index.ts'
+import { createChordSessionIndex } from '../core/session-index.ts'
 import { openPiDurableRuntime, type PiDurableRuntimeOptions } from '../core/pi-durable-runtime.ts'
 import type { MissionRuntimeOpener } from '../core/mission-entry.ts'
 
@@ -39,7 +43,12 @@ function createProductionMissionModelResolver(): MissionModelResolver {
     })
     const fallbackCandidates =
       ('fallbackModels' in agentConfig ? agentConfig.fallbackModels : undefined) ?? []
-    const resolved = resolveAgentModelChain(runtime, agentConfig.agentModel, fallbackCandidates, piSettings)
+    const resolved = resolveAgentModelChain(
+      runtime,
+      agentConfig.agentModel,
+      fallbackCandidates,
+      piSettings,
+    )
     if (!resolved.ok) {
       return null
     }
@@ -65,8 +74,11 @@ export function createMissionRuntimeOpener(deps: {
       storage: await openNodeSqliteStorage(join(dataDir, 'mission-runtime.sqlite')),
       models: resolution.models,
       model: resolution.model,
-      sessionIndex: new ChordSessionIndex(
-        await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'mission-index.sqlite'))), BACKGROUND_CONTEXT),
+      sessionIndex: createChordSessionIndex(
+        await openStore(
+          sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'mission-index.sqlite'))),
+          BACKGROUND_CONTEXT,
+        ),
       ),
     })
   }

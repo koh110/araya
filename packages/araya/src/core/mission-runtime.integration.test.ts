@@ -9,12 +9,12 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMissionStore } from './chord-mission-store.ts'
-import { MissionRuntime } from './mission-runtime.ts'
+import { createChordMissionStore } from './chord-mission-store.ts'
+import { createMissionRuntime } from './mission-runtime.ts'
 import type { Intent, Mission } from './mission.ts'
 import { openPiDurableRuntime } from './pi-durable-runtime.ts'
 import type { Principal } from './principal.ts'
-import { ChordSessionIndex } from './session-index.ts'
+import { createChordSessionIndex } from './session-index.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
 const LATER = '2026-12-22T13:00:00.000Z'
@@ -70,7 +70,7 @@ async function openChordStore(dir: string, file: string) {
 test('MissionRuntime + PiDurableRuntime 統合: dispatch → reconcile で completed になり、再起動後も同じ session で照合できる', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'araya-mission-integration-'))
   const openMissionStore = async () => {
-    return new ChordMissionStore(await openChordStore(dir, 'missions.sqlite'))
+    return createChordMissionStore(await openChordStore(dir, 'missions.sqlite'))
   }
   const openRuntime = async () => {
     const { models, provider } = makeModels()
@@ -78,15 +78,19 @@ test('MissionRuntime + PiDurableRuntime 統合: dispatch → reconcile で compl
       storage: await openNodeSqliteStorage(join(dir, 'runtime.sqlite')),
       models,
       model: { provider, modelId: 'faux-1' },
-      sessionIndex: new ChordSessionIndex(await openChordStore(dir, 'index.sqlite')),
+      sessionIndex: createChordSessionIndex(await openChordStore(dir, 'index.sqlite')),
     })
   }
 
   const missions = await openMissionStore()
   await missions.create(makeMission())
   const first = await openRuntime()
-  const runtime = new MissionRuntime(missions, first.port)
-  const dispatched = await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const runtime = createMissionRuntime(missions, first.port)
+  const dispatched = await runtime.dispatch(makeIntent(), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
+    principal: HOOT,
+  })
   expect(dispatched.ok).toBe(true)
   if (dispatched.ok) {
     expect(dispatched.mission.state).toBe('running')
@@ -95,7 +99,11 @@ test('MissionRuntime + PiDurableRuntime 統合: dispatch → reconcile で compl
 
   // settled になるまで reconcile を繰り返す
   let reconciled = await runtime.reconcileMission('mission-1', 'req-1', LATER)
-  for (let attempt = 0; attempt < 50 && reconciled.ok && reconciled.mission.state !== 'completed'; attempt += 1) {
+  for (
+    let attempt = 0;
+    attempt < 50 && reconciled.ok && reconciled.mission.state !== 'completed';
+    attempt += 1
+  ) {
     await new Promise((resolve) => {
       setTimeout(resolve, 100)
     })
@@ -111,8 +119,10 @@ test('MissionRuntime + PiDurableRuntime 統合: dispatch → reconcile で compl
   // 同一 request ID の再送は既存 receipt を返して二重 submit しない
   const second = await openRuntime()
   try {
-    const reopened = new MissionRuntime(await openMissionStore(), second.port)
-    expect(await second.port.resolveSession('mission-1')).toBe(dispatched.ok ? dispatched.receipt.runtimeRef : undefined)
+    const reopened = createMissionRuntime(await openMissionStore(), second.port)
+    expect(await second.port.resolveSession('mission-1')).toBe(
+      dispatched.ok ? dispatched.receipt.runtimeRef : undefined,
+    )
     const redispatch = await reopened.dispatch(makeIntent({ expectedRevision: 2 }), {
       now: LATER,
       leaseExpiresAt: LEASE,

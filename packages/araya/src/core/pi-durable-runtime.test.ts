@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
 import { openPiDurableRuntime } from './pi-durable-runtime.ts'
-import { ChordSessionIndex } from './session-index.ts'
+import { createChordSessionIndex } from './session-index.ts'
 import type { OpaqueCursor } from './runtime-port.ts'
 
 test('PiDurableRuntime adapter (contract): 独立 session を作り、固定 request ID で submit → reconcile → observe できる', async () => {
@@ -31,10 +31,12 @@ test('PiDurableRuntime adapter (contract): 独立 session を作り、固定 req
   try {
     const ref = await port.createSession('mission-1')
     expect(await port.resolveSession('mission-1')).toBe(ref)
-    expect(await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'P1 probe' })).toEqual({
-      kind: 'accepted',
-      runtimeRef: ref,
-    })
+    expect(await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'P1 probe' })).toEqual(
+      {
+        kind: 'accepted',
+        runtimeRef: ref,
+      },
+    )
     // 受付直後は accepted。settled になるまで待つ
     let outcome = await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
     for (let attempt = 0; attempt < 50 && outcome.kind !== 'settled'; attempt += 1) {
@@ -69,7 +71,7 @@ test('PiDurableRuntime adapter (contract): 再起動後も session index から�
   const openIndex = async () => {
     const db = await openNodeSqliteDatabase(join(dir, 'index.sqlite'))
     const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
-    return new ChordSessionIndex(store)
+    return createChordSessionIndex(store)
   }
 
   const first = makeModels()
@@ -80,7 +82,9 @@ test('PiDurableRuntime adapter (contract): 再起動後も session index から�
     sessionIndex: await openIndex(),
   })
   const ref = await firstRuntime.port.createSession('mission-1')
-  expect(await firstRuntime.port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'P1 probe' })).toEqual({
+  expect(
+    await firstRuntime.port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'P1 probe' }),
+  ).toEqual({
     kind: 'accepted',
     runtimeRef: ref,
   })
@@ -120,7 +124,9 @@ test('PiDurableRuntime adapter (contract): 未受付の request ID は reconcile
   })
   try {
     const ref = await port.createSession('mission-1')
-    expect(await port.reconcile({ runtimeRef: ref, requestId: 'never-sent' })).toEqual({ kind: 'unknown' })
+    expect(await port.reconcile({ runtimeRef: ref, requestId: 'never-sent' })).toEqual({
+      kind: 'unknown',
+    })
   } finally {
     await close()
   }

@@ -1,7 +1,7 @@
 // running な Mission を Runtime の状態と照合し、状態遷移を返す。
 // dispatch しただけでは完了しないので、定期 reconcile が Mission の終端を確定する。
 import type { Mission, MissionState } from './mission.ts'
-import { MissionRuntime, type MissionStore } from './mission-runtime.ts'
+import { createMissionRuntime, type MissionStore } from './mission-runtime.ts'
 import type { RuntimePort } from './runtime-port.ts'
 
 export type ReconcileStore = MissionStore & {
@@ -19,7 +19,7 @@ export async function reconcileRunningMissions(
   now: string,
 ): Promise<MissionTransition[]> {
   const missions = await store.list()
-  const runtimePort = new MissionRuntime(store, runtime)
+  const runtimePort = createMissionRuntime(store, runtime)
   const transitions: MissionTransition[] = []
   for (const mission of missions) {
     if (mission.state !== 'running' || mission.receipt === null) {

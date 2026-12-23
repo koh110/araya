@@ -3,9 +3,9 @@ import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
-import { ChordMissionStore } from './chord-mission-store.ts'
-import { FakeRuntime } from './fake-runtime.ts'
-import { MissionRuntime } from './mission-runtime.ts'
+import { createChordMissionStore } from './chord-mission-store.ts'
+import { createFakeRuntime } from './fake-runtime.ts'
+import { createMissionRuntime } from './mission-runtime.ts'
 import { reconcileRunningMissions } from './mission-reconciler.ts'
 import type { Intent, Mission } from './mission.ts'
 import type { Principal } from './principal.ts'
@@ -45,15 +45,21 @@ function makeIntent(overrides: Partial<Intent> = {}): Intent {
 }
 
 async function openStoreAndRuntime() {
-  const store = new ChordMissionStore(await openStore(sqliteBackend(await openNodeSqliteDatabase(':memory:')), BACKGROUND_CONTEXT))
-  const runtime = new FakeRuntime()
-  return { store, runtime, missions: new MissionRuntime(store, runtime) }
+  const store = createChordMissionStore(
+    await openStore(sqliteBackend(await openNodeSqliteDatabase(':memory:')), BACKGROUND_CONTEXT),
+  )
+  const runtime = createFakeRuntime()
+  return { store, runtime, missions: createMissionRuntime(store, runtime) }
 }
 
 test('reconcileRunningMissions: settled になった running Mission を completed に遷移させる', async () => {
   const { store, runtime, missions } = await openStoreAndRuntime()
   await store.create(makeMission())
-  const dispatched = await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const dispatched = await missions.dispatch(makeIntent(), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
+    principal: HOOT,
+  })
   expect(dispatched.ok).toBe(true)
   runtime.settle('req-1', LATER)
 
