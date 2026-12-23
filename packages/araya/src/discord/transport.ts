@@ -52,9 +52,10 @@ import {
   CHAT_UNAVAILABLE_REPLY,
   createDiscordChatHandler,
   splitDiscordChatReply,
+  type DiscordChatMessage,
 } from './chat.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
-import type { MissionEntryFactory } from './mission-entry.ts'
+import type { MissionEntryFactory } from '../core/mission-entry.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
 import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
@@ -210,7 +211,7 @@ export type DiscordPluginOptions = {
   notificationFallbackJournalFactory?: typeof createNotificationFallbackJournal
   reportFloorStoreFactory?: typeof createReportFloorStore
   // Mission の入口（HOOT 専用 routing）。未設定なら全 message が Main 会話へ行く従来の挙動
-  missionEntryFactory?: MissionEntryFactory
+  missionEntryFactory?: MissionEntryFactory<DiscordChatMessage>
   createGateway?: (
     config: DiscordConfig,
     handlers: DiscordGatewayHandlers,

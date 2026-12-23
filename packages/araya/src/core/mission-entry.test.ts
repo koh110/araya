@@ -1,0 +1,152 @@
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test } from 'vite-plus/test'
+import { openStore, sqliteBackend } from '@earendil-works/chord'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
+
+import { ChordMissionStore } from './chord-mission-store.ts'
+import { FakeRuntime } from './fake-runtime.ts'
+import {
+  createMissionEntryFactory,
+  createMissionEntryHandler,
+  routeMissionMessage,
+  type MissionEntryConfig,
+  type MissionEntryMessage,
+  type MissionRouteTarget,
+} from './mission-entry.ts'
+
+const NOW = '2026-12-22T12:00:00.000Z'
+const LEASE = '2026-12-22T14:00:00.000Z'
+
+const CONFIG: MissionEntryConfig = {
+  missionChannels: { 'channel-hoot': { targetKey: 'repo:araya', goalId: 'goal-1' } },
+  missionPrefix: '/mission ',
+  prefixTarget: { targetKey: 'repo:araya', goalId: 'goal-1' },
+}
+const HOOT_TARGET: MissionRouteTarget = { targetKey: 'repo:araya', goalId: 'goal-1' }
+
+function makeMessage(overrides: Partial<MissionEntryMessage> = {}): MissionEntryMessage {
+  return {
+    channelId: 'channel-chat',
+    userId: 'user-1',
+    messageId: 'msg-1',
+    content: 'こんにちは',
+    ...overrides,
+  }
+}
+
+test('routeMissionMessage: mission channel の message は本文そのまま Mission になる', () => {
+  expect(routeMissionMessage(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), CONFIG)).toEqual({
+    kind: 'mission',
+    target: HOOT_TARGET,
+    content: 'テストを直して',
+  })
+})
+
+test('routeMissionMessage: prefix が付いた message は prefix を除いて Mission になる', () => {
+  expect(routeMissionMessage(makeMessage({ content: '/mission テストを直して' }), CONFIG)).toEqual({
+    kind: 'mission',
+    target: HOOT_TARGET,
+    content: 'テストを直して',
+  })
+})
+
+test('routeMissionMessage: それ以外は chat になる', () => {
+  expect(routeMissionMessage(makeMessage(), CONFIG)).toEqual({ kind: 'chat' })
+})
+
+async function openHandler() {
+  const db = await openNodeSqliteDatabase(':memory:')
+  const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
+  const missions = new ChordMissionStore(store)
+  const replies: { content: string; nonce: string }[] = []
+  const chatHandled: string[] = []
+  const handler = createMissionEntryHandler({
+    config: CONFIG,
+    store: missions,
+    runtime: new FakeRuntime(),
+    chatHandle: async (message) => {
+      chatHandled.push(message.messageId)
+    },
+    now: () => {
+      return NOW
+    },
+    leaseExpiresAt: () => {
+      return LEASE
+    },
+  })
+  const reply = async (content: string, nonce: string) => {
+    replies.push({ content, nonce })
+  }
+  return { handler, missions, replies, chatHandled, reply }
+}
+
+test('createMissionEntryHandler: mission channel の message は Mission を作り、受付を reply する', async () => {
+  const { handler, missions, replies, chatHandled, reply } = await openHandler()
+
+  await handler.handle(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), reply)
+
+  expect(chatHandled).toEqual([])
+  expect(replies).toHaveLength(1)
+  expect(replies[0]?.content ?? '').toMatch(/Mission を受付しました/)
+  expect((await missions.get('mission:msg-1'))?.state).toBe('running')
+})
+
+test('createMissionEntryHandler: chat 宛の message は chat handler へ回す', async () => {
+  const { handler, chatHandled, reply } = await openHandler()
+
+  await handler.handle(makeMessage(), reply)
+
+  expect(chatHandled).toEqual(['msg-1'])
+})
+
+test('createMissionEntryFactory: file-backed の mission store で mission channel の message を dispatch する', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'araya-mission-entry-'))
+  const factory = createMissionEntryFactory({
+    config: CONFIG,
+    openRuntime: async () => {
+      return { port: new FakeRuntime(), close: async () => {} }
+    },
+  })
+  const chatHandled: string[] = []
+  const handler = await factory({
+    dataDir: dir,
+    nowMs: () => {
+      return Date.parse(NOW)
+    },
+    chatHandle: async (message) => {
+      chatHandled.push(message.messageId)
+    },
+  })
+  expect(handler).not.toBeNull()
+  const replies: string[] = []
+  await handler?.handler.handle(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), async (content: string) => {
+    replies.push(content)
+  })
+  expect(chatHandled).toEqual([])
+  expect(replies).toHaveLength(1)
+  expect(replies[0] ?? '').toMatch(/Mission を受付しました/)
+  const missions = new ChordMissionStore(
+    await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dir, 'missions.sqlite'))), BACKGROUND_CONTEXT),
+  )
+  expect((await missions.get('mission:msg-1'))?.state).toBe('running')
+})
+
+test('createMissionEntryFactory: opener が null を返したら handler も null になる', async () => {
+  const factory = createMissionEntryFactory({
+    config: CONFIG,
+    openRuntime: async () => {
+      return null
+    },
+  })
+  const handler = await factory({
+    dataDir: await mkdtemp(join(tmpdir(), 'araya-mission-entry-')),
+    nowMs: () => {
+      return Date.parse(NOW)
+    },
+    chatHandle: async () => {},
+  })
+  expect(handler).toBeNull()
+})

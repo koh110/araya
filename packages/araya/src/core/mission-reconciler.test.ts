@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict'
-import { describe, it } from 'vite-plus/test'
+import { expect, test } from 'vite-plus/test'
 import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
@@ -51,30 +50,28 @@ async function openStoreAndRuntime() {
   return { store, runtime, missions: new MissionRuntime(store, runtime) }
 }
 
-describe('reconcileRunningMissions', () => {
-  it('settled になった running Mission を completed に遷移させる', async () => {
-    const { store, runtime, missions } = await openStoreAndRuntime()
-    await store.create(makeMission())
-    const dispatched = await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
-    assert.equal(dispatched.ok, true)
-    runtime.settle('req-1', LATER)
+test('reconcileRunningMissions: settled になった running Mission を completed に遷移させる', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  const dispatched = await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  expect(dispatched.ok).toBe(true)
+  runtime.settle('req-1', LATER)
 
-    const transitions = await reconcileRunningMissions(store, runtime, LATER)
+  const transitions = await reconcileRunningMissions(store, runtime, LATER)
 
-    assert.equal(transitions.length, 1)
-    assert.equal(transitions[0]?.previousState, 'running')
-    assert.equal(transitions[0]?.mission.state, 'completed')
-    assert.equal((await store.get('mission-1'))?.state, 'completed')
-  })
+  expect(transitions).toHaveLength(1)
+  expect(transitions[0]?.previousState).toBe('running')
+  expect(transitions[0]?.mission.state).toBe('completed')
+  expect((await store.get('mission-1'))?.state).toBe('completed')
+})
 
-  it('まだ accepted の Mission は遷移しない', async () => {
-    const { store, runtime, missions } = await openStoreAndRuntime()
-    await store.create(makeMission())
-    await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+test('reconcileRunningMissions: まだ accepted の Mission は遷移しない', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
 
-    const transitions = await reconcileRunningMissions(store, runtime, LATER)
+  const transitions = await reconcileRunningMissions(store, runtime, LATER)
 
-    assert.deepEqual(transitions, [])
-    assert.equal((await store.get('mission-1'))?.state, 'running')
-  })
+  expect(transitions).toEqual([])
+  expect((await store.get('mission-1'))?.state).toBe('running')
 })

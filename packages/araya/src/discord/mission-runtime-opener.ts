@@ -13,7 +13,7 @@ import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile } from '../config/file.ts'
 import { ChordSessionIndex } from '../core/session-index.ts'
 import { openPiDurableRuntime, type PiDurableRuntimeOptions } from '../core/pi-durable-runtime.ts'
-import type { MissionRuntimeOpener } from './mission-entry.ts'
+import type { MissionRuntimeOpener } from '../core/mission-entry.ts'
 
 type MissionModelResolution = {
   models: PiDurableRuntimeOptions['models']
