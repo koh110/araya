@@ -3122,7 +3122,7 @@ function MainMessageComposer({
           name="content"
           render={({ field }) => {
             return (
-              // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
+              // RN Web の multiline TextInput は submitBehavior で Enter の submit/newline を
               // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
               // web での Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
               <PaseoTextInput
@@ -3134,7 +3134,7 @@ function MainMessageComposer({
                   setSent(false);
                 }}
                 multiline
-                blurOnSubmit={supportsEnterToSubmit}
+                submitBehavior={supportsEnterToSubmit ? "blurAndSubmit" : "newline"}
                 onSubmitEditing={
                   supportsEnterToSubmit && !disabled
                     ? () => {

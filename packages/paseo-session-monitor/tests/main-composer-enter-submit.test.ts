@@ -15,7 +15,7 @@ describe('Araya Main へのメッセージ送信', () => {
   it('web では Enter で送信し、Shift+Enter と IME 変換確定は改行のまま残す', () => {
     assert.notEqual(composerStart, -1, 'MainMessageComposer exists')
     assert.ok(composerEnd > composerStart, 'MainConversationView follows MainMessageComposer')
-    // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を submit とみなす。
+    // RN Web の multiline TextInput は submitBehavior で Enter の submit/newline を切り替える。
     // IME 変換確定（isComposing / keyCode 229）と Shift+Enter は内部で除外されるため、
     // この配線でも日本語入力の改行は壊れない。
     assert.ok(
@@ -23,8 +23,10 @@ describe('Araya Main へのメッセージ送信', () => {
       "Enter-to-submit is gated to web, where a physical keyboard's Shift modifier is available",
     )
     assert.ok(
-      normalized.includes('multiline blurOnSubmit={supportsEnterToSubmit}'),
-      'blurOnSubmit only enables Enter-as-submit when supportsEnterToSubmit is true',
+      normalized.includes(
+        'multiline submitBehavior={supportsEnterToSubmit ? "blurAndSubmit" : "newline"}',
+      ),
+      'submitBehavior only enables Enter-as-submit when supportsEnterToSubmit is true',
     )
     const onSubmitEditingStart = normalized.indexOf('onSubmitEditing={')
     const onSubmitEditingEnd = normalized.indexOf(': undefined', onSubmitEditingStart)
