@@ -28,17 +28,23 @@ export function fingerprintOf(content: string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
-export function principalForAuthor(authorId: string): Principal {
-  return { id: `discord:${authorId}`, kind: 'human', scopes: [] }
+export function principalForAuthor(authorId: string, namespace = 'human'): Principal {
+  return { id: `${namespace}:${authorId}`, kind: 'human', scopes: [] }
 }
 
 export class MissionIntake {
   private readonly store: IntakeStore
   private readonly runtime: MissionRuntime
+  private readonly principalForAuthor: (authorId: string) => Principal
 
-  constructor(store: IntakeStore, runtime: MissionRuntime) {
+  constructor(
+    store: IntakeStore,
+    runtime: MissionRuntime,
+    resolvePrincipal: (authorId: string) => Principal = principalForAuthor,
+  ) {
     this.store = store
     this.runtime = runtime
+    this.principalForAuthor = resolvePrincipal
   }
 
   async intake(message: IntakeMessage, input: { now: string; leaseExpiresAt: string }) {
@@ -74,7 +80,7 @@ export class MissionIntake {
     return this.runtime.dispatch(intent, {
       now: input.now,
       leaseExpiresAt: input.leaseExpiresAt,
-      principal: principalForAuthor(message.authorId),
+      principal: this.principalForAuthor(message.authorId),
     })
   }
 }
