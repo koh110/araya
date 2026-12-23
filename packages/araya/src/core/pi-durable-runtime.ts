@@ -1,16 +1,33 @@
 // Pi Durable を直接利用する RuntimePort adapter。Main の session は使わず、
 // Mission ごとに ownerless な独立 conversation を作る。SDK の具体型はこのファイルに閉じ込める。
+// runtimeRef は conversation の不透明な ID 文字列。Mission との対応は session index に
+// 永続化し、再起動後は harness.conversation(id) で同じ session を解決する。
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { Harness, createRegistry, type Conversation, type Storage, type Submission } from '@earendil-works/pi-durable'
+import { Harness, createRegistry, type Conversation, type ConversationId, type Storage, type Submission, type SubmissionId } from '@earendil-works/pi-durable'
 import type { JsonValue } from '@earendil-works/chord/json'
 import type { Models } from '@earendil-works/pi-ai/models'
 
 import type { Observation, RuntimePort, RuntimeRef, SubmitOutcome } from './runtime-port.ts'
+import { MemorySessionIndex, type RuntimeSessionIndex } from './session-index.ts'
+
+// index に保存した不透明な ID 文字列を SDK の branded ID へ戻す
+// branded ID は実行時に number であり、JSON.parse の any 経由で型を付ける
+function toConversationId(value: string): ConversationId {
+  const id: ConversationId = JSON.parse(value)
+  return id
+}
+
+function toSubmissionId(value: string): SubmissionId {
+  const id: SubmissionId = JSON.parse(value)
+  return id
+}
 
 export type PiDurableRuntimeOptions = {
   storage: Storage
   models: Models
   model: { provider: string; modelId: string }
+  // 省略時は in-memory。永続化する場合は ChordSessionIndex を渡す
+  sessionIndex?: RuntimeSessionIndex
 }
 
 export async function openPiDurableRuntime(
@@ -21,43 +38,63 @@ export async function openPiDurableRuntime(
     { models: options.models, registry: createRegistry() },
     BACKGROUND_CONTEXT,
   )
-  const conversations = new Map<string, Conversation>()
+  const index = options.sessionIndex ?? new MemorySessionIndex()
+  const conversations = new Map<RuntimeRef, Conversation>()
   const submissions = new Map<string, Submission>()
 
-  const conversationOf = (runtimeRef: RuntimeRef): Conversation => {
-    const conversation = conversations.get(runtimeRef)
+  const conversationOf = async (runtimeRef: RuntimeRef): Promise<Conversation> => {
+    const cached = conversations.get(runtimeRef)
+    if (cached !== undefined) {
+      return cached
+    }
+    const conversation = await harness.conversation(toConversationId(runtimeRef), BACKGROUND_CONTEXT)
     if (conversation === undefined) {
       throw new Error(`unknown runtime ref: ${runtimeRef}`)
     }
+    conversations.set(runtimeRef, conversation)
     return conversation
   }
 
   const port: RuntimePort = {
     async createSession(missionId) {
-      const existing = conversations.get(missionId)
-      if (existing !== undefined) {
-        return missionId
+      const existingId = await index.getConversationId(missionId)
+      if (existingId !== undefined) {
+        // 再起動後でも既存 session を作り直さない
+        await conversationOf(existingId)
+        return existingId
       }
       const conversation = await harness.createConversation(
         { ownership: { kind: 'ownerless' }, agent: { model: options.model } },
         BACKGROUND_CONTEXT,
       )
-      conversations.set(missionId, conversation)
-      return missionId
+      const ref = String(conversation.id)
+      conversations.set(ref, conversation)
+      await index.setConversationId(missionId, ref)
+      return ref
     },
 
     async resolveSession(missionId) {
-      return conversations.has(missionId) ? missionId : undefined
+      const existingId = await index.getConversationId(missionId)
+      if (existingId === undefined) {
+        return undefined
+      }
+      const conversation = await harness.conversation(toConversationId(existingId), BACKGROUND_CONTEXT)
+      if (conversation === undefined) {
+        return undefined
+      }
+      conversations.set(existingId, conversation)
+      return existingId
     },
 
     async submit(input): Promise<SubmitOutcome> {
       try {
-        const conversation = conversationOf(input.runtimeRef)
+        const conversation = await conversationOf(input.runtimeRef)
         const submission = await conversation.submit(
           { type: 'input', content: input.content, requestId: input.requestId },
           BACKGROUND_CONTEXT,
         )
         submissions.set(input.requestId, submission)
+        await index.setSubmissionId(input.requestId, String(submission.id))
         return { kind: 'accepted', runtimeRef: input.runtimeRef }
       } catch (error) {
         return { kind: 'rejected', reason: error instanceof Error ? error.message : String(error) }
@@ -65,7 +102,14 @@ export async function openPiDurableRuntime(
     },
 
     async reconcile(input) {
-      const submission = submissions.get(input.requestId)
+      const cached = submissions.get(input.requestId)
+      let submission = cached
+      if (submission === undefined) {
+        const id = await index.getSubmissionId(input.requestId)
+        if (id !== undefined) {
+          submission = await harness.submission(toSubmissionId(id), BACKGROUND_CONTEXT)
+        }
+      }
       if (submission === undefined) {
         return { kind: 'unknown' }
       }
@@ -73,11 +117,13 @@ export async function openPiDurableRuntime(
       if (record.status === 'done' || record.status === 'unanswered') {
         return { kind: 'settled', settledAt: new Date().toISOString() }
       }
-      return { kind: 'accepted' }
+      // status は読み取り専用で、再起動後の未完了 submission は wait() で再開・完了させる
+      await submission.wait(BACKGROUND_CONTEXT)
+      return { kind: 'settled', settledAt: new Date().toISOString() }
     },
 
     async observe(input): Promise<Observation> {
-      const conversation = conversationOf(input.runtimeRef)
+      const conversation = await conversationOf(input.runtimeRef)
       const cursor: Record<string, JsonValue> | undefined =
         input.cursor === undefined ? undefined : JSON.parse(input.cursor)
       const page = await conversation.entries({}, 50, cursor, BACKGROUND_CONTEXT)
