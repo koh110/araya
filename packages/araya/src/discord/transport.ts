@@ -1460,6 +1460,7 @@ export function createDiscordPlugin(
               }
             },
           })
+          missionEntryRef.current?.reconcileLoop.start()
         } catch (error) {
           logError('discord_mission_entry_unavailable', error)
         }
@@ -1979,6 +1980,7 @@ export function createDiscordPlugin(
           logError('paseo_only_session_close_failed', shutdownOutcome.sessionError)
         }
         chatHandlerRef.current = null
+        missionEntryRef.current?.reconcileLoop.stop()
         missionEntryRef.current = null
       }
 
@@ -2375,7 +2377,7 @@ export function createDiscordPlugin(
 
         try {
           const missionEntry = missionEntryRef.current
-          const handle = missionEntry !== null ? missionEntry.handle : chatHandler.handle
+          const handle = missionEntry !== null ? missionEntry.handler.handle : chatHandler.handle
           await handle(message, async (content, nonce) => {
             if (
               content !== CHAT_SHUTDOWN_UNPROCESSED_REPLY &&

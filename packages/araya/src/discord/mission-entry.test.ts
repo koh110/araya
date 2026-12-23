@@ -133,7 +133,7 @@ describe('createMissionEntryFactory', () => {
     })
     assert.notEqual(handler, null)
     const replies: string[] = []
-    await handler?.handle(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), async (content) => {
+    await handler?.handler.handle(makeMessage({ channelId: 'channel-hoot', content: 'テストを直して' }), async (content) => {
       replies.push(content)
     })
     assert.deepEqual(chatHandled, [])

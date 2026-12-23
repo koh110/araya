@@ -9,8 +9,10 @@ import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import type { DiscordChatMessage, DiscordChatReply } from './chat.ts'
 import { ChordMissionStore } from '../core/chord-mission-store.ts'
 import { MissionIntake, type IntakeStore } from '../core/mission-intake.ts'
+import type { MissionTransition } from '../core/mission-reconciler.ts'
 import { MissionRuntime } from '../core/mission-runtime.ts'
 import type { RuntimePort } from '../core/runtime-port.ts'
+import { createMissionReconcileLoop } from './mission-reconcile.ts'
 
 export type MissionRouteTarget = {
   targetKey: string
@@ -86,7 +88,13 @@ export type MissionEntryFactory = (input: {
   dataDir: string
   nowMs: () => number
   chatHandle: (message: DiscordChatMessage, reply: DiscordChatReply) => Promise<void>
-}) => Promise<ReturnType<typeof createMissionEntryHandler> | null>
+}) => Promise<
+  | {
+      handler: ReturnType<typeof createMissionEntryHandler>
+      reconcileLoop: ReturnType<typeof createMissionReconcileLoop>
+    }
+  | null
+>
 
 // Pi Durable runtime の組み立て（model 解決・storage・session index）は opener に委ねる。
 // mission store の Chord 開きだけ factory 側で担う
@@ -99,6 +107,9 @@ export function createMissionEntryFactory(deps: {
   config: MissionEntryConfig
   openRuntime: MissionRuntimeOpener
   leaseMs?: number
+  reconcileIntervalMs?: number
+  onMissionTransition?: (transition: MissionTransition) => Promise<void> | void
+  log?: (entry: Record<string, unknown>) => void
 }): MissionEntryFactory {
   return async ({ dataDir, nowMs, chatHandle }) => {
     const runtime = await deps.openRuntime({ dataDir, nowMs })
@@ -109,7 +120,7 @@ export function createMissionEntryFactory(deps: {
       await openStore(sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'missions.sqlite'))), BACKGROUND_CONTEXT),
     )
     const leaseMs = deps.leaseMs ?? 30 * 60 * 1000
-    return createMissionEntryHandler({
+    const handler = createMissionEntryHandler({
       config: deps.config,
       store: missions,
       runtime: runtime.port,
@@ -121,5 +132,16 @@ export function createMissionEntryFactory(deps: {
         return new Date(nowMs() + leaseMs).toISOString()
       },
     })
+    const reconcileLoop = createMissionReconcileLoop({
+      store: missions,
+      runtime: runtime.port,
+      now: () => {
+        return new Date(nowMs()).toISOString()
+      },
+      intervalMs: deps.reconcileIntervalMs,
+      onTransition: deps.onMissionTransition ?? (() => {}),
+      log: deps.log,
+    })
+    return { handler, reconcileLoop }
   }
 }
