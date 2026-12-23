@@ -100,7 +100,9 @@ export function acceptIntent(
   mission: Mission,
   intent: Intent,
   now: string,
-): { ok: true; mission: Mission } | { ok: false; reason: 'stale_revision' | 'unknown_receipt' | 'terminal' } {
+):
+  | { ok: true; mission: Mission }
+  | { ok: false; reason: 'stale_revision' | 'unknown_receipt' | 'terminal' } {
   if (isTerminalMission(mission)) {
     return { ok: false, reason: 'terminal' }
   }
@@ -127,9 +129,21 @@ export function applyReconcile(mission: Mission, outcome: ReconcileOutcome, now:
     case 'accepted':
       return { ...mission, state: 'running', revision: mission.revision + 1, updatedAt: now }
     case 'settled':
-      return { ...mission, state: 'completed', revision: mission.revision + 1, leaseExpiresAt: null, updatedAt: now }
+      return {
+        ...mission,
+        state: 'completed',
+        revision: mission.revision + 1,
+        leaseExpiresAt: null,
+        updatedAt: now,
+      }
     case 'rejected':
-      return { ...mission, state: 'failed', revision: mission.revision + 1, leaseExpiresAt: null, updatedAt: now }
+      return {
+        ...mission,
+        state: 'failed',
+        revision: mission.revision + 1,
+        leaseExpiresAt: null,
+        updatedAt: now,
+      }
     case 'unknown':
       return { ...mission, state: 'unknown', revision: mission.revision + 1, updatedAt: now }
   }
@@ -139,5 +153,11 @@ export function cancelMission(mission: Mission, now: string): Mission {
   if (isTerminalMission(mission)) {
     return mission
   }
-  return { ...mission, state: 'cancelled', revision: mission.revision + 1, leaseExpiresAt: null, updatedAt: now }
+  return {
+    ...mission,
+    state: 'cancelled',
+    revision: mission.revision + 1,
+    leaseExpiresAt: null,
+    updatedAt: now,
+  }
 }

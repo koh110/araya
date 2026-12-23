@@ -478,7 +478,8 @@ export function buildGoalPatrolPrompt(input: GoalPatrolPromptInput): {
   notice: string
 } {
   const { goal, request } = input
-  const allowWork = (input.allowWork ?? true) && goal.permission !== 'read' && goal.autoDispatch !== false
+  const allowWork =
+    (input.allowWork ?? true) && goal.permission !== 'read' && goal.autoDispatch !== false
   const workGuidance = allowWork
     ? '通常の Goal 内の調査・修正・テスト・作業 branch の commit/push・PR 作成・CI 対応は自律実行し、提案だけで終わらず完了まで進めてください。Araya 自身の自己改善は候補の実装・テスト・評価まで自律、適用ごとに人間承認を得ます。 必要な作業があれば委任範囲内で着手します。'
     : 'この goal は明示的に自動作業を無効化または調査限定にしています。観測・報告に留め、新しい変更を起こしません。'

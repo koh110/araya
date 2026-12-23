@@ -223,7 +223,12 @@ function tokenizeControlArguments(value: string) {
     throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   if (started) tokens.push(token)
-  if (tokens.length > 64 || tokens.some((part) => {return Buffer.byteLength(part, 'utf8') > 1_000})) {
+  if (
+    tokens.length > 64 ||
+    tokens.some((part) => {
+      return Buffer.byteLength(part, 'utf8') > 1_000
+    })
+  ) {
     throw createBridgeError('control_arguments_invalid', CONTROL_ARGUMENTS_USAGE)
   }
   return tokens
@@ -369,12 +374,11 @@ function isSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value)
 }
 
-function isNotificationKind(value: unknown): value is 'task-report' | 'task-abort' | 'progress' | 'loop' {
+function isNotificationKind(
+  value: unknown,
+): value is 'task-report' | 'task-abort' | 'progress' | 'loop' {
   return (
-    value === 'task-report' ||
-    value === 'task-abort' ||
-    value === 'progress' ||
-    value === 'loop'
+    value === 'task-report' || value === 'task-abort' || value === 'progress' || value === 'loop'
   )
 }
 
@@ -668,20 +672,21 @@ function readPersistedBinding(
 
   if (
     !isRecord(value) ||
-    Object.keys(value).some((key) => {return !['version', 'data'].includes(key)}) ||
+    Object.keys(value).some((key) => {
+      return !['version', 'data'].includes(key)
+    }) ||
     (value.version !== 2 && value.version !== 3) ||
     !isRecord(value.data) ||
-    Object.keys(value.data).some(
-      (key) =>
-        {return ![
-          'sessionId',
-          'conversationId',
-          'instanceId',
-          'pendingTurns',
-          'userMessages',
-          ...(value.version === 3 ? ['notificationCursor'] : []),
-        ].includes(key)},
-    ) ||
+    Object.keys(value.data).some((key) => {
+      return ![
+        'sessionId',
+        'conversationId',
+        'instanceId',
+        'pendingTurns',
+        'userMessages',
+        ...(value.version === 3 ? ['notificationCursor'] : []),
+      ].includes(key)
+    }) ||
     value.data.sessionId !== 'araya:main' ||
     !isSafeInteger(value.data.conversationId) ||
     typeof value.data.instanceId !== 'string' ||
@@ -705,9 +710,9 @@ function readPersistedBinding(
   for (const candidate of value.data.pendingTurns) {
     if (
       !isRecord(candidate) ||
-      Object.keys(candidate).some(
-        (key) => {return !['clientMessageId', 'requestId', 'contentDigest', 'turnId'].includes(key)},
-      ) ||
+      Object.keys(candidate).some((key) => {
+        return !['clientMessageId', 'requestId', 'contentDigest', 'turnId'].includes(key)
+      }) ||
       typeof candidate.clientMessageId !== 'string' ||
       candidate.clientMessageId.length === 0 ||
       candidate.clientMessageId.length > 128 ||
@@ -746,7 +751,9 @@ function readPersistedBinding(
   for (const candidate of value.data.userMessages) {
     if (
       !isRecord(candidate) ||
-      Object.keys(candidate).some((key) => {return !['itemId', 'clientMessageId'].includes(key)}) ||
+      Object.keys(candidate).some((key) => {
+        return !['itemId', 'clientMessageId'].includes(key)
+      }) ||
       typeof candidate.itemId !== 'string' ||
       !TRANSCRIPT_ITEM_ID_PATTERN.test(candidate.itemId) ||
       seenUserItemIds.has(candidate.itemId) ||
@@ -821,9 +828,9 @@ export function createProvider() {
         throw new Error('araya_provider_protocol_unsupported')
       }
 
-      const capabilities = SUPPORTED_CAPABILITIES.filter((capability) =>
-        {return request.capabilities.includes(capability)},
-      )
+      const capabilities = SUPPORTED_CAPABILITIES.filter((capability) => {
+        return request.capabilities.includes(capability)
+      })
       const sessions = new Map<string, ProviderSession>()
       const openingSessions = new Map<string, AbortController>()
       const listeners = new Set<(event: ProviderEvent) => void>()
@@ -846,14 +853,14 @@ export function createProvider() {
       }
 
       function activeTurnCount() {
-        return [...sessions.values()].reduce(
-          (count, session) =>
-            {return count +
-            [...session.turns.values()].filter(
-              (turn) => {return turn.status === 'submitting' || turn.status === 'accepted'},
-            ).length},
-          0,
-        )
+        return [...sessions.values()].reduce((count, session) => {
+          return (
+            count +
+            [...session.turns.values()].filter((turn) => {
+              return turn.status === 'submitting' || turn.status === 'accepted'
+            }).length
+          )
+        }, 0)
       }
 
       function persistenceFor(session: ProviderSession) {
@@ -864,17 +871,23 @@ export function createProvider() {
             conversationId: session.conversationId,
             instanceId: session.instanceId,
             pendingTurns: [...session.turns.values()]
-              .filter((turn) => {return turn.status === 'accepted'})
-              .map((turn) => {return {
-                clientMessageId: turn.clientMessageId,
-                requestId: turn.requestId,
-                contentDigest: turn.contentDigest,
-                turnId: turn.turnId,
-              }}),
-            userMessages: [...session.recentUserMessages].map(([itemId, clientMessageId]) => {return {
-              itemId,
-              clientMessageId,
-            }}),
+              .filter((turn) => {
+                return turn.status === 'accepted'
+              })
+              .map((turn) => {
+                return {
+                  clientMessageId: turn.clientMessageId,
+                  requestId: turn.requestId,
+                  contentDigest: turn.contentDigest,
+                  turnId: turn.turnId,
+                }
+              }),
+            userMessages: [...session.recentUserMessages].map(([itemId, clientMessageId]) => {
+              return {
+                itemId,
+                clientMessageId,
+              }
+            }),
             notificationCursor: session.notificationCursor,
           },
         }
@@ -1016,7 +1029,7 @@ export function createProvider() {
 
               return validatedSubmissionReceipt(result, turn.requestId, session.conversationId)
             } catch (error) {
-              if (!(isBridgeError(error)) || !transientErrors.has(error.code)) {
+              if (!isBridgeError(error) || !transientErrors.has(error.code)) {
                 throw error
               }
               sendSubmit = false
@@ -1057,7 +1070,7 @@ export function createProvider() {
 
             throw createBridgeError('bridge_status_invalid')
           } catch (error) {
-            if (!(isBridgeError(error)) || !transientErrors.has(error.code)) {
+            if (!isBridgeError(error) || !transientErrors.has(error.code)) {
               throw error
             }
             failures += 1
@@ -1111,7 +1124,9 @@ export function createProvider() {
             typeof summary !== 'string' ||
             !Array.isArray(goalKeys) ||
             goalKeys.length > 20 ||
-            !goalKeys.every((key) => {return typeof key === 'string' && key.length <= 64}) ||
+            !goalKeys.every((key) => {
+              return typeof key === 'string' && key.length <= 64
+            }) ||
             typeof missedOccurrences !== 'number' ||
             !Number.isSafeInteger(missedOccurrences) ||
             missedOccurrences < 0 ||
@@ -1211,9 +1226,9 @@ export function createProvider() {
             !Array.isArray(candidate.sourceItemIds) ||
             candidate.sourceItemIds.length < 1 ||
             candidate.sourceItemIds.length > MAX_NOTIFICATION_SOURCE_ITEM_IDS ||
-            !candidate.sourceItemIds.every(
-              (itemId) => {return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)},
-            ) ||
+            !candidate.sourceItemIds.every((itemId) => {
+              return typeof itemId === 'string' && TRANSCRIPT_ITEM_ID_PATTERN.test(itemId)
+            }) ||
             new Set(candidate.sourceItemIds).size !== candidate.sourceItemIds.length
           ) {
             throw createBridgeError('notification_history_invalid')
@@ -1222,7 +1237,9 @@ export function createProvider() {
         }
 
         const missingSourceItemIds = new Set(
-          [...sourceItemIds].filter((itemId) => {return !hasTranscriptItem(session, itemId)}),
+          [...sourceItemIds].filter((itemId) => {
+            return !hasTranscriptItem(session, itemId)
+          }),
         )
         // source transcript の投影候補。lookup で収集し、sequence scan で参照元 card の位置に
         // 実 emit する。scan 前に即投影すると全 notification card より先に映り順序が壊れる
@@ -1347,10 +1364,9 @@ export function createProvider() {
           }
           if (
             Array.isArray(candidate.sourceItemIds) &&
-            candidate.sourceItemIds.some(
-              (itemId: unknown) =>
-                {return typeof itemId === 'string' && hasTranscriptItem(session, itemId)},
-            )
+            candidate.sourceItemIds.some((itemId: unknown) => {
+              return typeof itemId === 'string' && hasTranscriptItem(session, itemId)
+            })
           ) {
             rememberDeliveredNotificationId(session, id)
             continue
@@ -1375,10 +1391,7 @@ export function createProvider() {
         }
 
         if (history.events.length < 100) {
-          emitGap(
-            sequenceCursor + 1,
-            Math.min(nextCursor, droppedThrough),
-          )
+          emitGap(sequenceCursor + 1, Math.min(nextCursor, droppedThrough))
         }
 
         const cursorChanged = nextCursor !== session.notificationCursor
@@ -1513,8 +1526,7 @@ export function createProvider() {
             return
           }
 
-          const invalidIdentity =
-            isBridgeError(error) && error.code === 'bridge_session_invalid'
+          const invalidIdentity = isBridgeError(error) && error.code === 'bridge_session_invalid'
           emit(
             requestFailed(
               input.requestId,
@@ -1588,15 +1600,17 @@ export function createProvider() {
             closed: false,
             controller: new AbortController(),
             turns: new Map(
-              (persistedBinding?.pendingTurns ?? []).map((turn) => {return [
-                turn.clientMessageId,
-                {
-                  ...turn,
-                  content: undefined,
-                  status: 'accepted' as const,
-                  controller: new AbortController(),
-                },
-              ]}),
+              (persistedBinding?.pendingTurns ?? []).map((turn) => {
+                return [
+                  turn.clientMessageId,
+                  {
+                    ...turn,
+                    content: undefined,
+                    status: 'accepted' as const,
+                    controller: new AbortController(),
+                  },
+                ]
+              }),
             ),
             deliveredItemIds: new Set(),
             deliveredLoopRunKeys: new Set(),
@@ -1605,10 +1619,9 @@ export function createProvider() {
             transcriptItemIds: new Set(),
             replayedTranscriptItemIds: new Set(),
             recentUserMessages: new Map(
-              (persistedBinding?.userMessages ?? []).map(({ itemId, clientMessageId }) => {return [
-                itemId,
-                clientMessageId,
-              ]}),
+              (persistedBinding?.userMessages ?? []).map(({ itemId, clientMessageId }) => {
+                return [itemId, clientMessageId]
+              }),
             ),
           }
 
@@ -1655,7 +1668,9 @@ export function createProvider() {
             emit({
               type: 'session.commands',
               sessionId: input.sessionId,
-              commands: PASEO_COMMANDS.map((command) => {return { ...command, kind: 'command' }}),
+              commands: PASEO_COMMANDS.map((command) => {
+                return { ...command, kind: 'command' }
+              }),
             })
           }
           void loopHistoryLoop(providerSession)
@@ -1822,7 +1837,11 @@ export function createProvider() {
           return
         }
 
-        if (!prompt.input.content.every((part) => {return part.type === 'text'})) {
+        if (
+          !prompt.input.content.every((part) => {
+            return part.type === 'text'
+          })
+        ) {
           emit(
             promptFailed(
               session.sessionId,
@@ -1835,7 +1854,9 @@ export function createProvider() {
         }
 
         const content = prompt.input.content
-          .map((part) => {return part.text})
+          .map((part) => {
+            return part.text
+          })
           .join('\n')
           .trim()
 
@@ -1883,10 +1904,9 @@ export function createProvider() {
 
         const requestId = stableRequestId(session.sessionId, prompt.clientMessageId)
         if (session.turns.size >= MAX_RETAINED_TURNS) {
-          const oldestFinished = [...session.turns].find(
-            ([, existingTurn]) =>
-              {return existingTurn.status === 'done' || existingTurn.status === 'failed'},
-          )
+          const oldestFinished = [...session.turns].find(([, existingTurn]) => {
+            return existingTurn.status === 'done' || existingTurn.status === 'failed'
+          })
           if (oldestFinished !== undefined) {
             session.turns.delete(oldestFinished[0])
           }

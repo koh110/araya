@@ -26,8 +26,12 @@ async function requestBridge(socketPath: string, request: Record<string, unknown
   return await new Promise<Record<string, unknown>>((resolve, reject) => {
     const socket = createConnection(socketPath)
     let response = ''
-    socket.setTimeout(5_000, () => {return socket.destroy(new Error('frontend Bridge request timed out'))})
-    socket.once('connect', () => {return socket.write(`${JSON.stringify(request)}\n`)})
+    socket.setTimeout(5_000, () => {
+      return socket.destroy(new Error('frontend Bridge request timed out'))
+    })
+    socket.once('connect', () => {
+      return socket.write(`${JSON.stringify(request)}\n`)
+    })
     socket.on('data', (chunk) => {
       response += chunk.toString('utf8')
       const newline = response.indexOf('\n')
@@ -51,7 +55,9 @@ async function requestBridge(socketPath: string, request: Record<string, unknown
 async function waitUntil(predicate: () => boolean, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs
   while (!predicate() && Date.now() < deadline) {
-    await new Promise((resolve) => {return setTimeout(resolve, 20)})
+    await new Promise((resolve) => {
+      return setTimeout(resolve, 20)
+    })
   }
   return predicate()
 }
@@ -98,7 +104,9 @@ test('loop notice reaches the real Discord and Paseo adapters with the same even
       createChatSession: async (sessionInput) => {
         deliverReport = sessionInput.deliverReport
         return {
-          describe: () => {return { conversationId: 3 }},
+          describe: () => {
+            return { conversationId: 3 }
+          },
           async submit(content, requestId) {
             submissions.push({ content, requestId })
             return 'loop answer'
@@ -136,65 +144,77 @@ test('loop notice reaches the real Discord and Paseo adapters with the same even
             },
           }
         },
-        fetch: async () => {return new Response(null, { status: 200 })},
-        loopRunCommand: async () => {return {
-          exitCode: 0,
-          signal: null,
-          stdout: '[]',
-          stderr: '',
-          stdoutBytes: 2,
-          stderrBytes: 0,
-          terminationReason: undefined,
-          terminationConfirmed: true,
-        }},
-        createGateway: async (_config, handlers) => {return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            assert.ok(
-              await waitUntil(() => {return discordMessages.length >= 2}, 10_000),
-              'loop notice and main-session answer did not reach Discord',
-            )
-            loopRequestId = submissions.find((submission) =>
-              {return submission.content.includes('loop 判断')},
-            )?.requestId
-            assert.ok(
-              deliverReport !== undefined,
-              'task report transport was not wired to the shared session',
-            )
-            await assert.rejects(
-              deliverReport('integration', reportText, reportEventId, 'task-report'),
-              /notification_delivery_incomplete/u,
-            )
-          },
-          async sendText(content, nonce) {
-            if (nonce === reportEventId || nonce.startsWith(`${reportEventId}-`)) {
-              const attempts = (reportSendAttempts.get(nonce) ?? 0) + 1
-              reportSendAttempts.set(nonce, attempts)
-              if (nonce === `${reportEventId}-1` && attempts === 1) {
-                throw new Error('synthetic report chunk failure')
+        fetch: async () => {
+          return new Response(null, { status: 200 })
+        },
+        loopRunCommand: async () => {
+          return {
+            exitCode: 0,
+            signal: null,
+            stdout: '[]',
+            stderr: '',
+            stdoutBytes: 2,
+            stderrBytes: 0,
+            terminationReason: undefined,
+            terminationConfirmed: true,
+          }
+        },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              assert.ok(
+                await waitUntil(() => {
+                  return discordMessages.length >= 2
+                }, 10_000),
+                'loop notice and main-session answer did not reach Discord',
+              )
+              loopRequestId = submissions.find((submission) => {
+                return submission.content.includes('loop 判断')
+              })?.requestId
+              assert.ok(
+                deliverReport !== undefined,
+                'task report transport was not wired to the shared session',
+              )
+              await assert.rejects(
+                deliverReport('integration', reportText, reportEventId, 'task-report'),
+                /notification_delivery_incomplete/u,
+              )
+            },
+            async sendText(content, nonce) {
+              if (nonce === reportEventId || nonce.startsWith(`${reportEventId}-`)) {
+                const attempts = (reportSendAttempts.get(nonce) ?? 0) + 1
+                reportSendAttempts.set(nonce, attempts)
+                if (nonce === `${reportEventId}-1` && attempts === 1) {
+                  throw new Error('synthetic report chunk failure')
+                }
               }
-            }
-            discordMessages.push({ content, nonce })
-          },
-          async registerCommands() {
-            return 0
-          },
-          async close() {},
-        }},
+              discordMessages.push({ content, nonce })
+            },
+            async registerCommands() {
+              return 0
+            },
+            async close() {},
+          }
+        },
       },
     })
 
     const historyDeadline = Date.now() + 5_000
     while (
       (loopRequestId === undefined ||
-        !paseoEvents.some((event) => {return event.id === loopRequestId}) ||
-        !paseoEvents.some((event) => {return event.id === reportEventId}) ||
+        !paseoEvents.some((event) => {
+          return event.id === loopRequestId
+        }) ||
+        !paseoEvents.some((event) => {
+          return event.id === reportEventId
+        }) ||
         reportSendAttempts.get(`${reportEventId}-1`) !== 2) &&
       Date.now() < historyDeadline
     ) {
-      loopRequestId ??= submissions.find((submission) =>
-        {return submission.content.includes('loop 判断')},
-      )?.requestId
+      loopRequestId ??= submissions.find((submission) => {
+        return submission.content.includes('loop 判断')
+      })?.requestId
       if (loopRequestId !== undefined) {
         try {
           const response = await requestBridge(frontendBridgeSocketPath(dataDir), {
@@ -223,27 +243,36 @@ test('loop notice reaches the real Discord and Paseo adapters with the same even
           // Bridge startup may race the main process; retry the read only.
         }
       }
-      if (loopRequestId === undefined || !paseoEvents.some((event) => {return event.id === loopRequestId})) {
-        await new Promise((resolve) => {return setTimeout(resolve, 20)})
+      if (
+        loopRequestId === undefined ||
+        !paseoEvents.some((event) => {
+          return event.id === loopRequestId
+        })
+      ) {
+        await new Promise((resolve) => {
+          return setTimeout(resolve, 20)
+        })
       }
     }
     stopController.abort('integration complete')
 
     assert.equal(await mainTask, 0)
-    const loopSubmission = submissions.find((submission) =>
-      {return submission.content.includes('loop 判断')},
-    )
+    const loopSubmission = submissions.find((submission) => {
+      return submission.content.includes('loop 判断')
+    })
     assert.ok(
       loopSubmission !== undefined,
       'loop notice was not injected into the shared main conversation',
     )
-    const loopEvent = paseoEvents.find((event) => {return event.id === loopSubmission?.requestId})
+    const loopEvent = paseoEvents.find((event) => {
+      return event.id === loopSubmission?.requestId
+    })
     assert.ok(loopEvent !== undefined, 'Paseo history did not receive the loop notification')
     assert.equal(loopEvent?.kind, 'loop')
     assert.equal(loopEvent?.id, loopSubmission.requestId)
-    const loopDiscordMessages = discordMessages.filter(
-      (message) => {return message.content === loopEvent?.body},
-    )
+    const loopDiscordMessages = discordMessages.filter((message) => {
+      return message.content === loopEvent?.body
+    })
     assert.equal(
       loopDiscordMessages.length,
       1,
@@ -251,7 +280,9 @@ test('loop notice reaches the real Discord and Paseo adapters with the same even
     )
     assert.equal(simulatedAppendFailures, 0)
     assert.equal(simulatedReportAppendFailures, 0)
-    const reportEvent = paseoEvents.find((event) => {return event.id === reportEventId})
+    const reportEvent = paseoEvents.find((event) => {
+      return event.id === reportEventId
+    })
     assert.ok(reportEvent !== undefined, 'Paseo history did not recover the task report')
     assert.equal(reportEvent?.kind, 'task-report')
     assert.equal(reportEvent?.body, reportText)
@@ -321,7 +352,9 @@ test('notification fallback progress survives repeated delivery and restart befo
       createChatSession: async (sessionInput) => {
         deliverReport = sessionInput.deliverReport
         return {
-          describe: () => {return { conversationId: 3 }},
+          describe: () => {
+            return { conversationId: 3 }
+          },
           async submit() {
             return 'restart test'
           },
@@ -353,34 +386,38 @@ test('notification fallback progress survives repeated delivery and restart befo
             },
           }
         },
-        fetch: async () => {return new Response(null, { status: 200 })},
-        createGateway: async (_config, handlers) => {return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            if (deliverReport === undefined) {
-              resolveReportAttempt(new Error('report transport unavailable'))
-              return
-            }
-            const errors: unknown[] = []
-            const attempts = repeatReport ? 2 : 1
-            for (let attempt = 0; attempt < attempts; attempt += 1) {
-              try {
-                await deliverReport('restart', reportText, eventId, 'task-report')
-                errors.push(null)
-              } catch (error) {
-                errors.push(error)
+        fetch: async () => {
+          return new Response(null, { status: 200 })
+        },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              if (deliverReport === undefined) {
+                resolveReportAttempt(new Error('report transport unavailable'))
+                return
               }
-            }
-            resolveReportAttempt(repeatReport ? errors : errors[0])
-          },
-          async sendText(_content, nonce) {
-            if (nonce === eventId || nonce.startsWith(`${eventId}-`)) reportNonces.push(nonce)
-          },
-          async registerCommands() {
-            return 0
-          },
-          async close() {},
-        }},
+              const errors: unknown[] = []
+              const attempts = repeatReport ? 2 : 1
+              for (let attempt = 0; attempt < attempts; attempt += 1) {
+                try {
+                  await deliverReport('restart', reportText, eventId, 'task-report')
+                  errors.push(null)
+                } catch (error) {
+                  errors.push(error)
+                }
+              }
+              resolveReportAttempt(repeatReport ? errors : errors[0])
+            },
+            async sendText(_content, nonce) {
+              if (nonce === eventId || nonce.startsWith(`${eventId}-`)) reportNonces.push(nonce)
+            },
+            async registerCommands() {
+              return 0
+            },
+            async close() {},
+          }
+        },
       },
     })
     activeProcess = { stopController, task }
@@ -394,15 +431,16 @@ test('notification fallback progress survives repeated delivery and restart befo
     assert.ok(Array.isArray(firstErrors))
     assert.equal(firstErrors.length, 2)
     assert.ok(
-      firstErrors.every(
-        (error) =>
-          {return error instanceof Error && /notification_delivery_incomplete/u.test(error.message)},
-      ),
+      firstErrors.every((error) => {
+        return error instanceof Error && /notification_delivery_incomplete/u.test(error.message)
+      }),
     )
     assert.deepEqual(reportNonces, [eventId])
 
     const journalRecord = (await createNotificationFallbackJournal(dataDir).load()).find(
-      (record) => {return record.event.id === eventId},
+      (record) => {
+        return record.event.id === eventId
+      },
     )
     assert.ok(journalRecord !== undefined, 'fallback event was not persisted before restart')
     const canonicalCreatedAtMs = journalRecord.event.createdAtMs
@@ -423,7 +461,9 @@ test('notification fallback progress survives repeated delivery and restart befo
 
     assert.deepEqual(reportNonces, [eventId], 'a completed Discord delivery must not be replayed')
     const history = await createNotificationStore(dataDir).history(null, 100)
-    const recovered = history.events.find((event) => {return event.id === eventId})
+    const recovered = history.events.find((event) => {
+      return event.id === eventId
+    })
     assert.equal(recovered?.body, reportText)
     assert.equal(recovered?.createdAtMs, canonicalCreatedAtMs)
   } finally {
@@ -462,11 +502,15 @@ test('retryable report reuses cached event identity and completed sinks after a 
       HOME: dataDir,
     },
     stopSignal: stopController.signal,
-    nowMs: () => {return currentTimeMs},
+    nowMs: () => {
+      return currentTimeMs
+    },
     createChatSession: async (sessionInput) => {
       deliverReport = sessionInput.deliverReport
       return {
-        describe: () => {return { conversationId: 3 }},
+        describe: () => {
+          return { conversationId: 3 }
+        },
         async submit() {
           return 'cached report identity test'
         },
@@ -496,40 +540,48 @@ test('retryable report reuses cached event identity and completed sinks after a 
           },
         }
       },
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          try {
-            if (deliverReport === undefined) throw new Error('report transport unavailable')
-            await deliverReport('cached', reportText, eventId, 'task-report')
-            const history = await createNotificationStore(dataDir, {
-              nowMs: () => {return currentTimeMs},
-            }).history(null, 100)
-            const existing = history.events.find((event) => {return event.id === eventId})
-            if (existing === undefined) throw new Error('initial report was not persisted')
-
-            currentTimeMs += 60_000
-            rejectReportHistory = true
-            let secondError: unknown = null
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
             try {
+              if (deliverReport === undefined) throw new Error('report transport unavailable')
               await deliverReport('cached', reportText, eventId, 'task-report')
+              const history = await createNotificationStore(dataDir, {
+                nowMs: () => {
+                  return currentTimeMs
+                },
+              }).history(null, 100)
+              const existing = history.events.find((event) => {
+                return event.id === eventId
+              })
+              if (existing === undefined) throw new Error('initial report was not persisted')
+
+              currentTimeMs += 60_000
+              rejectReportHistory = true
+              let secondError: unknown = null
+              try {
+                await deliverReport('cached', reportText, eventId, 'task-report')
+              } catch (error) {
+                secondError = error
+              }
+              resolveAttempt({ createdAtMs: existing.createdAtMs, secondError })
             } catch (error) {
-              secondError = error
+              resolveAttempt({ createdAtMs: -1, secondError: error })
             }
-            resolveAttempt({ createdAtMs: existing.createdAtMs, secondError })
-          } catch (error) {
-            resolveAttempt({ createdAtMs: -1, secondError: error })
-          }
-        },
-        async sendText(_content, nonce) {
-          if (nonce === eventId || nonce.startsWith(`${eventId}-`)) reportNonces.push(nonce)
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+          },
+          async sendText(_content, nonce) {
+            if (nonce === eventId || nonce.startsWith(`${eventId}-`)) reportNonces.push(nonce)
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
@@ -543,7 +595,9 @@ test('retryable report reuses cached event identity and completed sinks after a 
       'a known completed Discord delivery must not be repeated',
     )
     const fallbackRecord = (await createNotificationFallbackJournal(dataDir).load()).find(
-      (record) => {return record.event.id === eventId},
+      (record) => {
+        return record.event.id === eventId
+      },
     )
     assert.ok(fallbackRecord !== undefined)
     assert.equal(fallbackRecord.event.createdAtMs, result.createdAtMs)
@@ -592,7 +646,9 @@ test('a late fallback sink success is journaled before the next retry can start'
     createChatSession: async (sessionInput) => {
       deliverReport = sessionInput.deliverReport
       return {
-        describe: () => {return { conversationId: 3 }},
+        describe: () => {
+          return { conversationId: 3 }
+        },
         async submit() {
           return 'late fallback test'
         },
@@ -623,37 +679,46 @@ test('a late fallback sink success is journaled before the next retry can start'
           },
         }
       },
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          if (deliverReport === undefined) {
-            resolveReportAttempt(new Error('report transport unavailable'))
-            return
-          }
-          try {
-            await deliverReport('late', reportText, eventId, 'task-report')
-            resolveReportAttempt(null)
-          } catch (error) {
-            resolveReportAttempt(error)
-          }
-        },
-        async sendText(_content, nonce) {
-          if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
-            reportNonces.push(nonce)
-            await sendGate
-          }
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            if (deliverReport === undefined) {
+              resolveReportAttempt(new Error('report transport unavailable'))
+              return
+            }
+            try {
+              await deliverReport('late', reportText, eventId, 'task-report')
+              resolveReportAttempt(null)
+            } catch (error) {
+              resolveReportAttempt(error)
+            }
+          },
+          async sendText(_content, nonce) {
+            if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
+              reportNonces.push(nonce)
+              await sendGate
+            }
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
   try {
-    assert.ok(await waitUntil(() => {return reportNonces.length > 0}, 10_000), 'Discord send did not start')
+    assert.ok(
+      await waitUntil(() => {
+        return reportNonces.length > 0
+      }, 10_000),
+      'Discord send did not start',
+    )
     const firstError = await reportAttempt
     assert.ok(firstError instanceof Error)
     assert.equal(firstError.message, 'notification_delivery_incomplete')
@@ -664,11 +729,13 @@ test('a late fallback sink success is journaled before the next retry can start'
       | undefined
     const deadline = Date.now() + 2_000
     while (Date.now() < deadline) {
-      record = (await createNotificationFallbackJournal(dataDir).load()).find(
-        (candidate) => {return candidate.event.id === eventId},
-      )
+      record = (await createNotificationFallbackJournal(dataDir).load()).find((candidate) => {
+        return candidate.event.id === eventId
+      })
       if (record?.delivered.includes('discord') === true) break
-      await new Promise((resolve) => {return setTimeout(resolve, 20)})
+      await new Promise((resolve) => {
+        return setTimeout(resolve, 20)
+      })
     }
     assert.deepEqual(record?.delivered, ['discord'])
     assert.deepEqual(record?.completedUnitIndexes.discord, [0])
@@ -721,7 +788,9 @@ test('reissuing a report while its attempt is hung keeps the delayed success in 
     createChatSession: async (sessionInput) => {
       deliverReport = sessionInput.deliverReport
       return {
-        describe: () => {return { conversationId: 3 }},
+        describe: () => {
+          return { conversationId: 3 }
+        },
         async submit() {
           return 'overlap retry test'
         },
@@ -752,37 +821,46 @@ test('reissuing a report while its attempt is hung keeps the delayed success in 
           },
         }
       },
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          if (deliverReport === undefined) {
-            resolveReportAttempt(new Error('report transport unavailable'))
-            return
-          }
-          try {
-            await deliverReport('overlap', reportText, eventId, 'task-report')
-            resolveReportAttempt(null)
-          } catch (error) {
-            resolveReportAttempt(error)
-          }
-        },
-        async sendText(_content, nonce) {
-          if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
-            reportNonces.push(nonce)
-            await sendGate
-          }
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            if (deliverReport === undefined) {
+              resolveReportAttempt(new Error('report transport unavailable'))
+              return
+            }
+            try {
+              await deliverReport('overlap', reportText, eventId, 'task-report')
+              resolveReportAttempt(null)
+            } catch (error) {
+              resolveReportAttempt(error)
+            }
+          },
+          async sendText(_content, nonce) {
+            if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
+              reportNonces.push(nonce)
+              await sendGate
+            }
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
   try {
-    assert.ok(await waitUntil(() => {return reportNonces.length > 0}, 10_000), 'Discord send did not start')
+    assert.ok(
+      await waitUntil(() => {
+        return reportNonces.length > 0
+      }, 10_000),
+      'Discord send did not start',
+    )
     const firstError = await reportAttempt
     assert.ok(firstError instanceof Error)
     assert.equal(firstError.message, 'notification_delivery_incomplete')
@@ -803,11 +881,13 @@ test('reissuing a report while its attempt is hung keeps the delayed success in 
       | undefined
     const deadline = Date.now() + 2_000
     while (Date.now() < deadline) {
-      record = (await createNotificationFallbackJournal(dataDir).load()).find(
-        (candidate) => {return candidate.event.id === eventId},
-      )
+      record = (await createNotificationFallbackJournal(dataDir).load()).find((candidate) => {
+        return candidate.event.id === eventId
+      })
       if (record?.delivered.includes('discord') === true) break
-      await new Promise((resolve) => {return setTimeout(resolve, 20)})
+      await new Promise((resolve) => {
+        return setTimeout(resolve, 20)
+      })
     }
     assert.ok(
       record?.delivered.includes('discord') === true,
@@ -866,21 +946,25 @@ test('a transient fallback journal read failure is retried before outbox deliver
       HOME: dataDir,
     },
     stopSignal: stopController.signal,
-    createChatSession: async () => {return {
-      describe: () => {return { conversationId: 3 }},
-      async submit() {
-        return 'journal reload test'
-      },
-      async reset() {},
-      async close() {},
-      async loopDecide() {
-        return {
-          text: 'DECISION: wait\nREASON: journal reload test',
-          conversationId: 42,
-          conversationReads: { calls: 0, entries: 0, chars: 0 },
-        }
-      },
-    }},
+    createChatSession: async () => {
+      return {
+        describe: () => {
+          return { conversationId: 3 }
+        },
+        async submit() {
+          return 'journal reload test'
+        },
+        async reset() {},
+        async close() {},
+        async loopDecide() {
+          return {
+            text: 'DECISION: wait\nREASON: journal reload test',
+            conversationId: 42,
+            conversationReads: { calls: 0, entries: 0, chars: 0 },
+          }
+        },
+      }
+    },
     log: () => {},
     discord: {
       verifyUnit: false,
@@ -896,28 +980,39 @@ test('a transient fallback journal read failure is retried before outbox deliver
           },
         }
       },
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-        },
-        async sendText(_content, nonce) {
-          if (nonce === event.id || nonce.startsWith(`${event.id}-`)) sentNonces.push(nonce)
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+          },
+          async sendText(_content, nonce) {
+            if (nonce === event.id || nonce.startsWith(`${event.id}-`)) sentNonces.push(nonce)
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
   try {
-    assert.ok(await waitUntil(() => {return loadCalls >= 2}, 3_000), 'fallback journal was not reloaded')
+    assert.ok(
+      await waitUntil(() => {
+        return loadCalls >= 2
+      }, 3_000),
+      'fallback journal was not reloaded',
+    )
     const deadline = Date.now() + 5_000
     while (Date.now() < deadline) {
       if ((await store.deliveryState(event.id, 'paseo'))?.status === 'queued') break
-      await new Promise((resolve) => {return setTimeout(resolve, 20)})
+      await new Promise((resolve) => {
+        return setTimeout(resolve, 20)
+      })
     }
     assert.equal((await store.deliveryState(event.id, 'paseo'))?.status, 'queued')
     assert.deepEqual(sentNonces, [], 'a sink already recorded as delivered must not be sent again')
@@ -967,39 +1062,47 @@ test('completed fallback progress is restored into the history row before the jo
       HOME: dataDir,
     },
     stopSignal: stopController.signal,
-    createChatSession: async () => {return {
-      describe: () => {return { conversationId: 3 }},
-      async submit() {
-        return 'restore test'
-      },
-      async reset() {},
-      async close() {},
-      async loopDecide() {
-        return {
-          text: 'DECISION: wait\nREASON: restore test',
-          conversationId: 42,
-          conversationReads: { calls: 0, entries: 0, chars: 0 },
-        }
-      },
-    }},
+    createChatSession: async () => {
+      return {
+        describe: () => {
+          return { conversationId: 3 }
+        },
+        async submit() {
+          return 'restore test'
+        },
+        async reset() {},
+        async close() {},
+        async loopDecide() {
+          return {
+            text: 'DECISION: wait\nREASON: restore test',
+            conversationId: 42,
+            conversationReads: { calls: 0, entries: 0, chars: 0 },
+          }
+        },
+      }
+    },
     log: () => {},
     discord: {
       verifyUnit: false,
       notificationRetryBackoffMs: 50,
       shutdownWaits: { notificationRetryMs: 100 },
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-        },
-        async sendText(_content, nonce) {
-          if (nonce === event.id || nonce.startsWith(`${event.id}-`)) sentNonces.push(nonce)
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+          },
+          async sendText(_content, nonce) {
+            if (nonce === event.id || nonce.startsWith(`${event.id}-`)) sentNonces.push(nonce)
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
@@ -1015,7 +1118,9 @@ test('completed fallback progress is restored into the history row before the jo
         journalEmptiedAt ??= Date.now()
         if (Date.now() - journalEmptiedAt >= 2_500) break
       }
-      await new Promise((resolve) => {return setTimeout(resolve, 20)})
+      await new Promise((resolve) => {
+        return setTimeout(resolve, 20)
+      })
     }
     assert.deepEqual(
       sentNonces,
@@ -1066,7 +1171,9 @@ test('a hung Discord attempt does not block Paseo fallback retry', async () => {
     createChatSession: async (sessionInput) => {
       deliverReport = sessionInput.deliverReport
       return {
-        describe: () => {return { conversationId: 3 }},
+        describe: () => {
+          return { conversationId: 3 }
+        },
         async submit() {
           return 'hung sink test'
         },
@@ -1098,42 +1205,48 @@ test('a hung Discord attempt does not block Paseo fallback retry', async () => {
           },
         }
       },
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          // gateway connect を hang 付き配送で塞がない: retry worker は connect 完了後に始まるため、
-          // 配送は background で走らせて worker を起動させる
-          void (async () => {
-            if (deliverReport === undefined) {
-              resolveReportAttempt(new Error('report transport unavailable'))
-              return
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            // gateway connect を hang 付き配送で塞がない: retry worker は connect 完了後に始まるため、
+            // 配送は background で走らせて worker を起動させる
+            void (async () => {
+              if (deliverReport === undefined) {
+                resolveReportAttempt(new Error('report transport unavailable'))
+                return
+              }
+              try {
+                await deliverReport('hung', reportText, eventId, 'task-report')
+                resolveReportAttempt(
+                  new Error('expected the hung attempt to make delivery incomplete'),
+                )
+              } catch (error) {
+                resolveReportAttempt(error)
+              }
+              // dispatcher の sink timeout が発火して retry worker が attempt 終了を観測できる余裕を置き、
+              // そのあとで history store を復旧させる
+              await new Promise((resolve) => {
+                return setTimeout(resolve, 1_000)
+              })
+              rejectPersistence = false
+            })()
+          },
+          async sendText(_content, nonce) {
+            if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
+              // ハングする Discord send: attempt は決して settle しない
+              await new Promise(() => {})
             }
-            try {
-              await deliverReport('hung', reportText, eventId, 'task-report')
-              resolveReportAttempt(
-                new Error('expected the hung attempt to make delivery incomplete'),
-              )
-            } catch (error) {
-              resolveReportAttempt(error)
-            }
-            // dispatcher の sink timeout が発火して retry worker が attempt 終了を観測できる余裕を置き、
-            // そのあとで history store を復旧させる
-            await new Promise((resolve) => {return setTimeout(resolve, 1_000)})
-            rejectPersistence = false
-          })()
-        },
-        async sendText(_content, nonce) {
-          if (nonce === eventId || nonce.startsWith(`${eventId}-`)) {
-            // ハングする Discord send: attempt は決して settle しない
-            await new Promise(() => {})
-          }
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
@@ -1144,7 +1257,9 @@ test('a hung Discord attempt does not block Paseo fallback retry', async () => {
     const deadline = Date.now() + 15_000
     while (Date.now() < deadline) {
       if ((await observerStore.deliveryState(eventId, 'paseo'))?.status === 'queued') break
-      await new Promise((resolve) => {return setTimeout(resolve, 20)})
+      await new Promise((resolve) => {
+        return setTimeout(resolve, 20)
+      })
     }
     assert.equal(
       (await observerStore.deliveryState(eventId, 'paseo'))?.status,
@@ -1188,7 +1303,9 @@ test('notification delivery stops when both history and fallback persistence fai
     createChatSession: async (sessionInput) => {
       deliverReport = sessionInput.deliverReport
       return {
-        describe: () => {return { conversationId: 3 }},
+        describe: () => {
+          return { conversationId: 3 }
+        },
         async submit() {
           return 'fallback write failure test'
         },
@@ -1217,29 +1334,33 @@ test('notification delivery stops when both history and fallback persistence fai
           },
         }
       },
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          try {
-            await fs.mkdir(path.join(dataDir, 'notifications', 'fallback.json'), {
-              recursive: true,
-            })
-            if (deliverReport === undefined) throw new Error('report transport unavailable')
-            await deliverReport('failure', 'must not be sent', eventId, 'task-report')
-            resolveReportAttempt(null)
-          } catch (error) {
-            resolveReportAttempt(error)
-          }
-        },
-        async sendText(content) {
-          sentMessages.push(content)
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            try {
+              await fs.mkdir(path.join(dataDir, 'notifications', 'fallback.json'), {
+                recursive: true,
+              })
+              if (deliverReport === undefined) throw new Error('report transport unavailable')
+              await deliverReport('failure', 'must not be sent', eventId, 'task-report')
+              resolveReportAttempt(null)
+            } catch (error) {
+              resolveReportAttempt(error)
+            }
+          },
+          async sendText(content) {
+            sentMessages.push(content)
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
@@ -1290,7 +1411,9 @@ test('corrupt notification history is preserved and new sink deliveries use the 
     createChatSession: async (sessionInput) => {
       deliverReport = sessionInput.deliverReport
       return {
-        describe: () => {return { conversationId: 3 }},
+        describe: () => {
+          return { conversationId: 3 }
+        },
         async submit() {
           return 'corrupt history fallback test'
         },
@@ -1309,26 +1432,30 @@ test('corrupt notification history is preserved and new sink deliveries use the 
     discord: {
       verifyUnit: false,
       notificationRetryBackoffMs: 50,
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          try {
-            if (deliverReport === undefined) throw new Error('report transport unavailable')
-            await deliverReport('corrupt-history', reportText, eventId, 'task-report')
-            resolveReportAttempt(null)
-          } catch (error) {
-            resolveReportAttempt(error)
-          }
-        },
-        async sendText(content) {
-          sentMessages.push(content)
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            try {
+              if (deliverReport === undefined) throw new Error('report transport unavailable')
+              await deliverReport('corrupt-history', reportText, eventId, 'task-report')
+              resolveReportAttempt(null)
+            } catch (error) {
+              resolveReportAttempt(error)
+            }
+          },
+          async sendText(content) {
+            sentMessages.push(content)
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
@@ -1338,9 +1465,9 @@ test('corrupt notification history is preserved and new sink deliveries use the 
     assert.ok(error instanceof Error)
     assert.equal(error.message, 'notification_delivery_incomplete')
     assert.deepEqual(sentMessages, [`task[corrupt-history] の報告\n${reportText}`])
-    const fallback = (await createNotificationFallbackJournal(dataDir).load()).find(
-      (record) => {return record.event.id === eventId},
-    )
+    const fallback = (await createNotificationFallbackJournal(dataDir).load()).find((record) => {
+      return record.event.id === eventId
+    })
     assert.ok(fallback !== undefined, 'fallback must be durable before Discord delivery')
     assert.deepEqual(fallback?.delivered, ['discord'])
   } finally {

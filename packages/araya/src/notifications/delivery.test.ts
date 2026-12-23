@@ -30,7 +30,9 @@ test('notification dispatcher: fan-out isolates sink failure and reports per-sin
         },
       },
     ],
-    log: (entry) => {return logs.push(entry)},
+    log: (entry) => {
+      return logs.push(entry)
+    },
   })
 
   await assert.rejects(
@@ -55,7 +57,9 @@ test('notification dispatcher: fan-out isolates sink failure and reports per-sin
   assert.deepEqual(received, ['discord:event-1'])
   assert.equal(JSON.stringify(logs).includes('private transport error'), false)
   assert.deepEqual(
-    logs.map((entry) => {return [entry['type'], entry['sink']]}),
+    logs.map((entry) => {
+      return [entry['type'], entry['sink']]
+    }),
     [
       ['notification_delivered', 'discord'],
       ['notification_delivery_failed', 'paseo'],
@@ -65,20 +69,36 @@ test('notification dispatcher: fan-out isolates sink failure and reports per-sin
 
 test('notification delivery failure details accept only string arrays', () => {
   assert.deepEqual(
-    notificationDeliveryFailureResult({ delivered: ['discord', 1], queued: 'invalid', failed: ['paseo'] }),
+    notificationDeliveryFailureResult({
+      delivered: ['discord', 1],
+      queued: 'invalid',
+      failed: ['paseo'],
+    }),
     { delivered: ['discord'], queued: [], failed: ['paseo'] },
   )
-  assert.deepEqual(notificationDeliveryFailureResult(null), { delivered: [], queued: [], failed: [] })
+  assert.deepEqual(notificationDeliveryFailureResult(null), {
+    delivered: [],
+    queued: [],
+    failed: [],
+  })
 })
 
 test('notification dispatcher forwards excluded event ids before limiting pending deliveries', async () => {
   let observedExcludedIds: ReadonlySet<string> | undefined
   const tracker = {
-    deliveryState: async () => {return undefined},
+    deliveryState: async () => {
+      return undefined
+    },
     markDelivered: async () => {},
-    markUnitDelivered: async () => {return 0},
+    markUnitDelivered: async () => {
+      return 0
+    },
     markFailed: async () => {},
-    pendingDeliveries: async (_sinkId: string, limit: number, excludedIds?: ReadonlySet<string>) => {
+    pendingDeliveries: async (
+      _sinkId: string,
+      limit: number,
+      excludedIds?: ReadonlySet<string>,
+    ) => {
       observedExcludedIds = excludedIds
       return [
         {
@@ -98,7 +118,9 @@ test('notification dispatcher forwards excluded event ids before limiting pendin
           sequence: 2,
         },
       ]
-        .filter((event) => {return !excludedIds?.has(event.id)})
+        .filter((event) => {
+          return !excludedIds?.has(event.id)
+        })
         .slice(0, limit)
     },
   }
@@ -108,7 +130,9 @@ test('notification dispatcher forwards excluded event ids before limiting pendin
   })
 
   assert.deepEqual(
-    (await dispatcher.pending(1, new Set(['fallback-first']))).map(({ id }) => {return id}),
+    (await dispatcher.pending(1, new Set(['fallback-first']))).map(({ id }) => {
+      return id
+    }),
     ['regular-next'],
   )
   assert.equal(observedExcludedIds?.has('fallback-first'), true)
@@ -182,7 +206,9 @@ test('notification dispatcher resumes untracked sink units from fallback progres
     {
       track: false,
       progressObserver: {
-        onUnitPlan: async () => {return 2},
+        onUnitPlan: async () => {
+          return 2
+        },
         onUnitDelivered: async () => {},
       },
     },
@@ -192,16 +218,14 @@ test('notification dispatcher resumes untracked sink units from fallback progres
 })
 
 test('notification dispatcher: rejects duplicate or empty adapter names', () => {
-  assert.throws(
-    () =>
-      {return createNotificationDispatcher({
-        sinks: [
-          { id: 'discord', delivery: 'immediate', deliver: async () => {} },
-          { id: 'discord', delivery: 'immediate', deliver: async () => {} },
-        ],
-      })},
-    /notification_sink_id_invalid/u,
-  )
+  assert.throws(() => {
+    return createNotificationDispatcher({
+      sinks: [
+        { id: 'discord', delivery: 'immediate', deliver: async () => {} },
+        { id: 'discord', delivery: 'immediate', deliver: async () => {} },
+      ],
+    })
+  }, /notification_sink_id_invalid/u)
 })
 
 test('notification append timeout is ambiguous and does not fall back to delivery', async () => {
@@ -218,9 +242,13 @@ test('notification append timeout is ambiguous and does not fall back to deliver
         body: 'bounded fallback',
       },
       {
-        append: () => {return new Promise(() => {})},
+        append: () => {
+          return new Promise(() => {})
+        },
         appendTimeoutMs: 5,
-        isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
+        isPersistenceFailure: (error) => {
+          return isNotificationPersistenceError(error)
+        },
         deliver: async () => {
           deliveryInvoked = true
           return { delivered: [], queued: [], failed: [] }
@@ -259,9 +287,13 @@ test('a late append failure is reconciled into durable fallback delivery', async
 
   await assert.rejects(
     deliverWithPersistenceFallback(event, {
-      append: () => {return append},
+      append: () => {
+        return append
+      },
       appendTimeoutMs: 5,
-      isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
+      isPersistenceFailure: (error) => {
+        return isNotificationPersistenceError(error)
+      },
       deliver: async (_event, track) => {
         deliveredTrack = track
         return { delivered: ['paseo'], queued: [], failed: [] }
@@ -269,7 +301,9 @@ test('a late append failure is reconciled into durable fallback delivery', async
       onPersistenceFailure: () => {
         fallbackInvoked = true
       },
-      markFallbackDeliveries: async () => {return resolveRecovery()},
+      markFallbackDeliveries: async () => {
+        return resolveRecovery()
+      },
     }),
     /notification_append_timeout_ambiguous/u,
   )
@@ -279,7 +313,9 @@ test('a late append failure is reconciled into durable fallback delivery', async
   await Promise.race([
     recovered,
     new Promise<never>((_resolve, reject) => {
-      recoveryTimer = setTimeout(() => {return reject(new Error('late append recovery did not finish'))}, 250)
+      recoveryTimer = setTimeout(() => {
+        return reject(new Error('late append recovery did not finish'))
+      }, 250)
     }),
   ]).finally(() => {
     if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
@@ -309,9 +345,13 @@ test('a late append success resumes tracked delivery without activating fallback
 
   await assert.rejects(
     deliverWithPersistenceFallback(event, {
-      append: () => {return append},
+      append: () => {
+        return append
+      },
       appendTimeoutMs: 5,
-      isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
+      isPersistenceFailure: (error) => {
+        return isNotificationPersistenceError(error)
+      },
       deliver: async (_event, track) => {
         deliveredTrack = track
         resolveRecovery()
@@ -330,7 +370,9 @@ test('a late append success resumes tracked delivery without activating fallback
   await Promise.race([
     recovered,
     new Promise<never>((_resolve, reject) => {
-      recoveryTimer = setTimeout(() => {return reject(new Error('late append success was not delivered'))}, 250)
+      recoveryTimer = setTimeout(() => {
+        return reject(new Error('late append success was not delivered'))
+      }, 250)
     }),
   ]).finally(() => {
     if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
@@ -355,7 +397,9 @@ test('notification ID conflicts do not bypass persistence through the fallback p
         append: async () => {
           throw new Error('notification_id_conflict')
         },
-        isPersistenceFailure: (error) => {return isNotificationPersistenceError(error)},
+        isPersistenceFailure: (error) => {
+          return isNotificationPersistenceError(error)
+        },
         deliver: async () => {
           deliveryInvoked = true
           return { delivered: [], queued: [], failed: [] }
@@ -374,16 +418,22 @@ test('notification ID conflicts do not bypass persistence through the fallback p
 })
 
 test('notification dispatcher bounds tracker waits before dispatch and during shutdown-related state updates', async () => {
-  function pendingForever() {return new Promise<never>(() => {})}
+  function pendingForever() {
+    return new Promise<never>(() => {})
+  }
   const tracker = {
-    deliveryState: async () => {return {
-      status: 'pending' as const,
-      attempts: 0,
-      retryAtMs: 0,
-      completedUnits: 0,
-    }},
+    deliveryState: async () => {
+      return {
+        status: 'pending' as const,
+        attempts: 0,
+        retryAtMs: 0,
+        completedUnits: 0,
+      }
+    },
     markDelivered: pendingForever,
-    markUnitDelivered: async () => {return 0},
+    markUnitDelivered: async () => {
+      return 0
+    },
     markFailed: pendingForever,
     pendingDeliveries: pendingForever,
   }

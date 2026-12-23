@@ -11,7 +11,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-
 export type ProcessLockOwner = {
   pid: number
   starttime: string | null
@@ -59,7 +58,10 @@ export function discordLockOwnerPath(dataDir: string): string {
 function procStarttime(pid: number): string | null {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
-    const fields = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)
+    const fields = stat
+      .slice(stat.lastIndexOf(')') + 1)
+      .trim()
+      .split(/\s+/)
 
     return fields[19] ?? null
   } catch {
@@ -86,13 +88,20 @@ export async function writeProcessLockOwner(
   owner: ProcessLockOwner,
 ): Promise<void> {
   try {
-    await fs.promises.writeFile(processLockOwnerFilePath(dataDir, name), `${JSON.stringify(owner)}\n`, { mode: 0o600 })
+    await fs.promises.writeFile(
+      processLockOwnerFilePath(dataDir, name),
+      `${JSON.stringify(owner)}\n`,
+      { mode: 0o600 },
+    )
   } catch {
     // owner record を書けないだけで起動は止めない。その場合は proper-lockfile の stale 側で回復する
   }
 }
 
-export async function writeDiscordLockOwner(dataDir: string, owner: ProcessLockOwner): Promise<void> {
+export async function writeDiscordLockOwner(
+  dataDir: string,
+  owner: ProcessLockOwner,
+): Promise<void> {
   await writeProcessLockOwner(dataDir, 'discord', owner)
 }
 
@@ -104,12 +113,14 @@ export async function removeProcessLockOwner(dataDir: string, name: string): Pro
   }
 }
 
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function readProcessLockOwner(dataDir: string, name: string): Promise<ProcessLockOwner | null> {
+async function readProcessLockOwner(
+  dataDir: string,
+  name: string,
+): Promise<ProcessLockOwner | null> {
   let parsed: unknown
 
   try {
@@ -184,30 +195,60 @@ export async function reclaimDeadProcessLock(
 
   if (owner === null) {
     // owner record を書かない古い build の残留。従来どおり proper-lockfile の stale 判定に任せる
-    return { reason: 'no_owner_record', reclaimed: false, ownerPid: null, ownerStatus: null, lockAgeMs }
+    return {
+      reason: 'no_owner_record',
+      reclaimed: false,
+      ownerPid: null,
+      ownerStatus: null,
+      lockAgeMs,
+    }
   }
 
   const status = processLockOwnerStatus(owner)
 
   if (status === 'alive') {
-    return { reason: 'owner_alive', reclaimed: false, ownerPid: owner.pid, ownerStatus: status, lockAgeMs }
+    return {
+      reason: 'owner_alive',
+      reclaimed: false,
+      ownerPid: owner.pid,
+      ownerStatus: status,
+      lockAgeMs,
+    }
   }
 
   if (lockAgeMs < deps.minLockAgeMs) {
     // holder が死んでしばらく経っていない。systemd の RestartSec=1s の次の試行なら回収できるので
     // 今回は拒否する
-    return { reason: 'lock_fresh', reclaimed: false, ownerPid: owner.pid, ownerStatus: status, lockAgeMs }
+    return {
+      reason: 'lock_fresh',
+      reclaimed: false,
+      ownerPid: owner.pid,
+      ownerStatus: status,
+      lockAgeMs,
+    }
   }
 
   try {
     await fs.promises.rm(lockPath, { recursive: true, force: true })
   } catch {
-    return { reason: 'reclaim_failed', reclaimed: false, ownerPid: owner.pid, ownerStatus: status, lockAgeMs }
+    return {
+      reason: 'reclaim_failed',
+      reclaimed: false,
+      ownerPid: owner.pid,
+      ownerStatus: status,
+      lockAgeMs,
+    }
   }
 
   await removeProcessLockOwner(dataDir, name)
 
-  return { reason: 'reclaimed', reclaimed: true, ownerPid: owner.pid, ownerStatus: status, lockAgeMs }
+  return {
+    reason: 'reclaimed',
+    reclaimed: true,
+    ownerPid: owner.pid,
+    ownerStatus: status,
+    lockAgeMs,
+  }
 }
 
 export async function reclaimDeadDiscordProcessLock(

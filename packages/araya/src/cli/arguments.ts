@@ -7,10 +7,10 @@ export function parseCliArguments(args: string[]) {
       help: {
         type: 'boolean',
         short: 'h',
-        default: false
-      }
+        default: false,
+      },
     },
-    allowPositionals: true
+    allowPositionals: true,
   })
 
   return { help: values.help, positionals }

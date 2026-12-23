@@ -8,7 +8,11 @@ import { test } from 'vite-plus/test'
 import { createFrontendBridge, frontendBridgeSocketPath } from './bridge.ts'
 import { readLoopState, setGoal } from '../loop/store.ts'
 
-const session = { describe: () => {return { conversationId: 1 }} }
+const session = {
+  describe: () => {
+    return { conversationId: 1 }
+  },
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -18,8 +22,12 @@ async function requestFrame(socketPath: string, request: Record<string, unknown>
   return await new Promise<unknown>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
-    socket.once('connect', () => {return socket.write(`${JSON.stringify(request)}\n`)})
-    socket.on('data', (chunk: Buffer) => {return chunks.push(chunk)})
+    socket.once('connect', () => {
+      return socket.write(`${JSON.stringify(request)}\n`)
+    })
+    socket.on('data', (chunk: Buffer) => {
+      return chunks.push(chunk)
+    })
     socket.once('end', () => {
       try {
         const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -29,12 +37,16 @@ async function requestFrame(socketPath: string, request: Record<string, unknown>
       }
     })
     socket.once('error', reject)
-    socket.setTimeout(5_000, () => {return socket.destroy(new Error('bridge response timeout'))})
+    socket.setTimeout(5_000, () => {
+      return socket.destroy(new Error('bridge response timeout'))
+    })
   })
 }
 
 test('frontend Bridge exposes identity-fenced Goal retirement and purge through the owner store', async () => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-goal-delete-')))
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-goal-delete-')),
+  )
   const bridge = createFrontendBridge({ dataDir, session })
   const socketPath = frontendBridgeSocketPath(dataDir)
   const capability = 'loop.goal.delete.receipt.v1'

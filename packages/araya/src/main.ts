@@ -26,11 +26,7 @@ import {
   type ProcessLockReclaim,
 } from './discord/process-lock.ts'
 import { createDiscordPlugin, type DiscordPluginOptions } from './discord/transport.ts'
-import {
-  collectSecretValues,
-  createRedactor,
-  type Redactor,
-} from './infrastructure/redaction.ts'
+import { collectSecretValues, createRedactor, type Redactor } from './infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from './infrastructure/private-file-mode.ts'
 
 // process 実行中の共通値。transport plugin の prepare / run はこの context 経由でのみ
@@ -184,7 +180,9 @@ async function acquireProcessLock(
   }
 
   const reclaim = await reclaimDeadProcessLock(canonicalDataDir, name, {
-    nowMs: (): number => {return Date.now()},
+    nowMs: (): number => {
+      return Date.now()
+    },
     minLockAgeMs: PROCESS_LOCK_MIN_RECLAIM_AGE_MS,
   })
 
@@ -311,7 +309,8 @@ export async function main(deps: MainDependencies): Promise<number> {
   }
 
   const shutdown = new AbortController()
-  const stopSignals = deps.stopSignal === undefined ? [lockLost.signal] : [deps.stopSignal, lockLost.signal]
+  const stopSignals =
+    deps.stopSignal === undefined ? [lockLost.signal] : [deps.stopSignal, lockLost.signal]
 
   for (const signal of stopSignals) {
     if (signal.aborted) {
@@ -334,7 +333,11 @@ export async function main(deps: MainDependencies): Promise<number> {
       dataDir: deps.dataDir,
       env: deps.env,
       log,
-      nowMs: deps.nowMs ?? (() => {return Date.now()}),
+      nowMs:
+        deps.nowMs ??
+        (() => {
+          return Date.now()
+        }),
       sleep: deps.sleep ?? defaultSleep,
       stopSignal: shutdown.signal,
     }

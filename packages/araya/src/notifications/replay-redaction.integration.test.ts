@@ -25,45 +25,65 @@ function paseoOnlyTransport(options: {
       ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       [secretEnvName]: secret,
     },
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
     stopSignal: controller.signal,
-    log: (entry) => {return entries.push(entry)},
-    createChatSession: async () => {return {
-      async submit(content, requestId, onAccepted) {
-        onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
-        return 'Paseo response'
-      },
-      describe: () => {return { conversationId: 1 }},
-      async reset() {},
-      async close() {},
-    }},
+    log: (entry) => {
+      return entries.push(entry)
+    },
+    createChatSession: async () => {
+      return {
+        async submit(content, requestId, onAccepted) {
+          onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
+          return 'Paseo response'
+        },
+        describe: () => {
+          return { conversationId: 1 }
+        },
+        async reset() {},
+        async close() {},
+      }
+    },
     discord: {
       paseoOnly: true,
       verifyUnit: false,
       // 起動通知の REST は外部の Discord へ送らない
-      fetch: async () => {return new Response(null, { status: 200 })},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
       notificationRetryBackoffMs: 50,
       createGateway: async () => {
         throw new Error('Paseo-only mode must not create a Discord gateway')
       },
-      frontendBridgeFactory: (dependencies) => {return createFrontendBridge(dependencies)},
+      frontendBridgeFactory: (dependencies) => {
+        return createFrontendBridge(dependencies)
+      },
     },
   })
 }
 
 async function waitForQueuedDelivery(dataDir: string, eventId: string, nowMs: number) {
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const deadline = Date.now() + 10_000
   let state = await store.deliveryState(eventId, 'paseo')
   while (state?.status !== 'queued' && Date.now() < deadline) {
-    await new Promise((resolve) => {return setTimeout(resolve, 20)})
+    await new Promise((resolve) => {
+      return setTimeout(resolve, 20)
+    })
     state = await store.deliveryState(eventId, 'paseo')
   }
   return state
 }
 
 test('fallback journal replay re-redacts a stored event with the currently configured secret', async () => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-replay-fallback-')))
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-replay-fallback-')),
+  )
   const nowMs = Date.now()
   const secret = 'replay-secret-value'
   const secretEnvName = 'ARAYA_REPLAY_SECRET'
@@ -103,7 +123,11 @@ test('fallback journal replay re-redacts a stored event with the currently confi
 
     try {
       const state = await waitForQueuedDelivery(dataDir, eventId, nowMs)
-      assert.equal(state?.status, 'queued', 'the retry worker must replay the seeded fallback record')
+      assert.equal(
+        state?.status,
+        'queued',
+        'the retry worker must replay the seeded fallback record',
+      )
       controller.abort('test run complete')
       await mainTask
     } finally {
@@ -112,8 +136,14 @@ test('fallback journal replay re-redacts a stored event with the currently confi
     }
 
     // durable row を直接読む。replay は設定済みの秘密を store へ書き込んではいけない
-    const stored = await createNotificationStore(dataDir, { nowMs: () => {return nowMs} }).history(null, 100)
-    const event = stored.events.find((candidate) => {return candidate.id === eventId})
+    const stored = await createNotificationStore(dataDir, {
+      nowMs: () => {
+        return nowMs
+      },
+    }).history(null, 100)
+    const event = stored.events.find((candidate) => {
+      return candidate.id === eventId
+    })
     assert.ok(event, 'the replayed notification must be persisted')
     assert.equal(event.title, '[REDACTED] summary')
     assert.equal(event.body, 'task result contains [REDACTED]')
@@ -123,7 +153,9 @@ test('fallback journal replay re-redacts a stored event with the currently confi
 })
 
 test('outbox replay re-redacts a pending stored event with the currently configured secret', async () => {
-  const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-replay-outbox-')))
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-replay-outbox-')),
+  )
   const nowMs = Date.now()
   const secret = 'outbox-secret-value'
   const secretEnvName = 'ARAYA_OUTBOX_SECRET'
@@ -131,7 +163,11 @@ test('outbox replay re-redacts a pending stored event with the currently configu
 
   try {
     // 秘密が設定される前に pending 配送として残った durable row を再現する。本文にはまだ秘密の値が残る
-    await createNotificationStore(dataDir, { nowMs: () => {return nowMs} }).append(
+    await createNotificationStore(dataDir, {
+      nowMs: () => {
+        return nowMs
+      },
+    }).append(
       {
         id: eventId,
         kind: 'task-report',
@@ -156,7 +192,11 @@ test('outbox replay re-redacts a pending stored event with the currently configu
 
     try {
       const state = await waitForQueuedDelivery(dataDir, eventId, nowMs)
-      assert.equal(state?.status, 'queued', 'the retry worker must drain the pending outbox delivery')
+      assert.equal(
+        state?.status,
+        'queued',
+        'the retry worker must drain the pending outbox delivery',
+      )
       controller.abort('test run complete')
       await mainTask
     } finally {
@@ -165,8 +205,14 @@ test('outbox replay re-redacts a pending stored event with the currently configu
     }
 
     // durable row を直接読む。outbox replay は設定済みの秘密を store へ残してはいけない
-    const stored = await createNotificationStore(dataDir, { nowMs: () => {return nowMs} }).history(null, 100)
-    const event = stored.events.find((candidate) => {return candidate.id === eventId})
+    const stored = await createNotificationStore(dataDir, {
+      nowMs: () => {
+        return nowMs
+      },
+    }).history(null, 100)
+    const event = stored.events.find((candidate) => {
+      return candidate.id === eventId
+    })
     assert.ok(event, 'the notification must be persisted')
     assert.equal(event.title, '[REDACTED] summary')
     assert.equal(event.body, 'task result contains [REDACTED]')

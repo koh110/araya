@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { createConnection } from "node:net";
-import { isAbsolute } from "node:path";
+import { randomUUID } from 'node:crypto'
+import { createConnection } from 'node:net'
+import { isAbsolute } from 'node:path'
 import {
   loopGoalDeletionPreviewSchema,
   loopGoalDeletePurgeRpc,
@@ -8,19 +8,19 @@ import {
   type LoopGoalDeleteExpectation,
   type LoopGoalDeletionPreview,
   type LoopGoalUpdateInput,
-} from "../../shared/monitor.ts";
+} from '../../shared/monitor.ts'
 
-const BRIDGE_PROTOCOL_VERSION = 1;
-const LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY = "loop.goal.update.receipt.v1";
-const LOOP_GOAL_DELETE_RECEIPT_CAPABILITY = "loop.goal.delete.receipt.v1";
-const MAX_BRIDGE_REQUEST_BYTES = 32 * 1024;
-const MAX_BRIDGE_OPTION_BYTES = 16 * 1024;
-const MAX_BRIDGE_RESPONSE_BYTES = 64 * 1024;
-const MAX_BRIDGE_SOCKET_PATH_BYTES = 100;
-const BRIDGE_TIMEOUT_MS = 15_000;
+const BRIDGE_PROTOCOL_VERSION = 1
+const LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY = 'loop.goal.update.receipt.v1'
+const LOOP_GOAL_DELETE_RECEIPT_CAPABILITY = 'loop.goal.delete.receipt.v1'
+const MAX_BRIDGE_REQUEST_BYTES = 32 * 1024
+const MAX_BRIDGE_OPTION_BYTES = 16 * 1024
+const MAX_BRIDGE_RESPONSE_BYTES = 64 * 1024
+const MAX_BRIDGE_SOCKET_PATH_BYTES = 100
+const BRIDGE_TIMEOUT_MS = 15_000
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 export async function updateLoopGoalThroughBridge(
@@ -29,263 +29,276 @@ export async function updateLoopGoalThroughBridge(
 ): Promise<void> {
   if (
     !isAbsolute(socketPath) ||
-    Buffer.byteLength(socketPath, "utf8") > MAX_BRIDGE_SOCKET_PATH_BYTES
+    Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES
   ) {
-    throw new Error("Araya Bridge の socket path が不正です");
+    throw new Error('Araya Bridge の socket path が不正です')
   }
 
-  const requestId = randomUUID();
-  const options: Record<string, string> = { key: input.key };
+  const requestId = randomUUID()
+  const options: Record<string, string> = { key: input.key }
   if (input.objective !== undefined) {
-    options.objective = input.objective;
+    options.objective = input.objective
   }
   if (input.scope !== undefined) {
-    options.scope = JSON.stringify(input.scope);
+    options.scope = JSON.stringify(input.scope)
   }
   if (input.constraints !== undefined) {
-    options.constraint = JSON.stringify(input.constraints);
+    options.constraint = JSON.stringify(input.constraints)
   }
   if (input.reviewAt !== undefined) {
-    options["review-at"] = input.reviewAt ?? "none";
+    options['review-at'] = input.reviewAt ?? 'none'
   }
   if (Object.keys(options).length === 1) {
-    throw new Error("更新する Loop goal 項目がありません");
+    throw new Error('更新する Loop goal 項目がありません')
   }
   for (const [name, value] of Object.entries(options)) {
-    if (Buffer.byteLength(value, "utf8") > MAX_BRIDGE_OPTION_BYTES) {
-      throw new Error(`Loop goal の ${name} option が Araya Bridge の16 KiB上限を超えています`);
+    if (Buffer.byteLength(value, 'utf8') > MAX_BRIDGE_OPTION_BYTES) {
+      throw new Error(`Loop goal の ${name} option が Araya Bridge の16 KiB上限を超えています`)
     }
   }
   const request = {
     version: BRIDGE_PROTOCOL_VERSION,
     id: requestId,
-    op: "control.execute",
+    op: 'control.execute',
     requestId,
-    commandName: "loop",
-    subcommandGroup: "goal",
-    subcommand: "update",
+    commandName: 'loop',
+    subcommandGroup: 'goal',
+    subcommand: 'update',
     // Legacy Bridges reject this unknown field during validation, before dispatching the CLI.
     requiredCapability: LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY,
     options,
-  };
-  const frame = `${JSON.stringify(request)}\n`;
-  if (Buffer.byteLength(frame, "utf8") > MAX_BRIDGE_REQUEST_BYTES) {
-    throw new Error("Loop goal の更新内容が Araya Bridge の上限を超えています");
+  }
+  const frame = `${JSON.stringify(request)}\n`
+  if (Buffer.byteLength(frame, 'utf8') > MAX_BRIDGE_REQUEST_BYTES) {
+    throw new Error('Loop goal の更新内容が Araya Bridge の上限を超えています')
   }
 
   await new Promise<void>((resolve, reject) => {
-    const socket = createConnection(socketPath);
-    const chunks: Buffer[] = [];
-    let responseBytes = 0;
-    let settled = false;
+    const socket = createConnection(socketPath)
+    const chunks: Buffer[] = []
+    let responseBytes = 0
+    let settled = false
 
     function fail(message: string) {
       if (settled) {
-        return;
+        return
       }
-      settled = true;
-      socket.destroy();
-      reject(new Error(message));
-    };
+      settled = true
+      socket.destroy()
+      reject(new Error(message))
+    }
 
     socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {
-      fail("Araya Bridge の応答がタイムアウトしました");
-    });
-    socket.once("connect", () => {
-      socket.write(frame);
-    });
-    socket.on("data", (chunk: Buffer) => {
-      responseBytes += chunk.byteLength;
+      fail('Araya Bridge の応答がタイムアウトしました')
+    })
+    socket.once('connect', () => {
+      socket.write(frame)
+    })
+    socket.on('data', (chunk: Buffer) => {
+      responseBytes += chunk.byteLength
       if (responseBytes > MAX_BRIDGE_RESPONSE_BYTES) {
-        fail("Araya Bridge の応答が上限を超えています");
-        return;
+        fail('Araya Bridge の応答が上限を超えています')
+        return
       }
-      chunks.push(chunk);
-    });
-    socket.once("end", () => {
+      chunks.push(chunk)
+    })
+    socket.once('end', () => {
       if (settled) {
-        return;
+        return
       }
 
-      let response: unknown;
+      let response: unknown
       try {
-        response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        response = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       } catch {
-        fail("Araya Bridge の応答を読み取れませんでした");
-        return;
+        fail('Araya Bridge の応答を読み取れませんでした')
+        return
       }
 
       if (
         !isRecord(response) ||
         response.version !== BRIDGE_PROTOCOL_VERSION ||
         response.id !== requestId ||
-        typeof response.ok !== "boolean"
+        typeof response.ok !== 'boolean'
       ) {
-        fail("Araya Bridge の応答形式が不正です");
-        return;
+        fail('Araya Bridge の応答形式が不正です')
+        return
       }
 
       if (!response.ok) {
-        const error = isRecord(response.error) ? response.error : {};
+        const error = isRecord(response.error) ? response.error : {}
         const message =
-          typeof error.message === "string"
+          typeof error.message === 'string'
             ? error.message
-            : typeof error.code === "string"
+            : typeof error.code === 'string'
               ? error.code
-              : "Loop goal を更新できませんでした";
-        fail(message.slice(0, 1_000));
-        return;
+              : 'Loop goal を更新できませんでした'
+        fail(message.slice(0, 1_000))
+        return
       }
 
-      if (!isRecord(response.result) || typeof response.result.text !== "string") {
-        fail("Araya Bridge の応答形式が不正です");
-        return;
+      if (!isRecord(response.result) || typeof response.result.text !== 'string') {
+        fail('Araya Bridge の応答形式が不正です')
+        return
       }
 
       if (response.result.goalUpdatePersisted !== true) {
-        fail("Araya Bridge は Loop goal の永続化確認に対応していません");
-        return;
+        fail('Araya Bridge は Loop goal の永続化確認に対応していません')
+        return
       }
 
-      settled = true;
-      resolve();
-    });
-    socket.once("error", () => {
-      fail("Araya Bridge に接続できませんでした");
-    });
-    socket.once("close", () => {
-      fail("Araya Bridge が応答前に接続を閉じました");
-    });
-  });
+      settled = true
+      resolve()
+    })
+    socket.once('error', () => {
+      fail('Araya Bridge に接続できませんでした')
+    })
+    socket.once('close', () => {
+      fail('Araya Bridge が応答前に接続を閉じました')
+    })
+  })
 }
 
 const LOOP_GOAL_DELETE_OPERATIONS = [
-  "loop.goal.delete.prepare",
-  "loop.goal.delete.retire",
-  "loop.goal.delete.purge",
-] as const;
-type LoopGoalDeleteOperation = (typeof LOOP_GOAL_DELETE_OPERATIONS)[number];
+  'loop.goal.delete.prepare',
+  'loop.goal.delete.retire',
+  'loop.goal.delete.purge',
+] as const
+type LoopGoalDeleteOperation = (typeof LOOP_GOAL_DELETE_OPERATIONS)[number]
 
 async function requestLoopGoalDeletionBridge(
   socketPath: string,
   operation: LoopGoalDeleteOperation,
   fields: Record<string, string>,
 ): Promise<Record<string, unknown>> {
-  if (!isAbsolute(socketPath) || Buffer.byteLength(socketPath, "utf8") > MAX_BRIDGE_SOCKET_PATH_BYTES) {
-    throw new Error("Araya Bridge の socket path が不正です");
+  if (
+    !isAbsolute(socketPath) ||
+    Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES
+  ) {
+    throw new Error('Araya Bridge の socket path が不正です')
   }
-  const requestId = randomUUID();
+  const requestId = randomUUID()
   const frame = `${JSON.stringify({
     version: BRIDGE_PROTOCOL_VERSION,
     id: requestId,
     op: operation,
     requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
     ...fields,
-  })}\n`;
-  if (Buffer.byteLength(frame, "utf8") > MAX_BRIDGE_REQUEST_BYTES) {
-    throw new Error("Loop goal の削除要求が Araya Bridge の上限を超えています");
+  })}\n`
+  if (Buffer.byteLength(frame, 'utf8') > MAX_BRIDGE_REQUEST_BYTES) {
+    throw new Error('Loop goal の削除要求が Araya Bridge の上限を超えています')
   }
 
   return await new Promise<Record<string, unknown>>((resolve, reject) => {
-    const socket = createConnection(socketPath);
-    const chunks: Buffer[] = [];
-    let responseBytes = 0;
-    let settled = false;
+    const socket = createConnection(socketPath)
+    const chunks: Buffer[] = []
+    let responseBytes = 0
+    let settled = false
     function fail(message: string) {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      reject(new Error(message));
-    };
-    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {return fail("Araya Bridge の応答がタイムアウトしました")});
-    socket.once("connect", () => {return socket.write(frame)});
-    socket.on("data", (chunk: Buffer) => {
-      responseBytes += chunk.byteLength;
+      if (settled) return
+      settled = true
+      socket.destroy()
+      reject(new Error(message))
+    }
+    socket.setTimeout(BRIDGE_TIMEOUT_MS, () => {
+      return fail('Araya Bridge の応答がタイムアウトしました')
+    })
+    socket.once('connect', () => {
+      return socket.write(frame)
+    })
+    socket.on('data', (chunk: Buffer) => {
+      responseBytes += chunk.byteLength
       if (responseBytes > MAX_BRIDGE_RESPONSE_BYTES) {
-        fail("Araya Bridge の応答が上限を超えています");
-        return;
+        fail('Araya Bridge の応答が上限を超えています')
+        return
       }
-      chunks.push(chunk);
-    });
-    socket.once("error", () => {return fail("Araya Bridge に接続できませんでした")});
-    socket.once("close", () => {return fail("Araya Bridge が応答前に接続を閉じました")});
-    socket.once("end", () => {
-      if (settled) return;
-      let response: unknown;
+      chunks.push(chunk)
+    })
+    socket.once('error', () => {
+      return fail('Araya Bridge に接続できませんでした')
+    })
+    socket.once('close', () => {
+      return fail('Araya Bridge が応答前に接続を閉じました')
+    })
+    socket.once('end', () => {
+      if (settled) return
+      let response: unknown
       try {
-        response = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        response = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       } catch {
-        fail("Araya Bridge の応答を読み取れませんでした");
-        return;
+        fail('Araya Bridge の応答を読み取れませんでした')
+        return
       }
       if (
         !isRecord(response) ||
         response.version !== BRIDGE_PROTOCOL_VERSION ||
         response.id !== requestId ||
-        typeof response.ok !== "boolean"
+        typeof response.ok !== 'boolean'
       ) {
-        fail("Araya Bridge の応答形式が不正です");
-        return;
+        fail('Araya Bridge の応答形式が不正です')
+        return
       }
       if (!response.ok) {
-        const error = isRecord(response.error) ? response.error : {};
+        const error = isRecord(response.error) ? response.error : {}
         const message =
-          typeof error.message === "string"
+          typeof error.message === 'string'
             ? error.message
-            : typeof error.code === "string"
+            : typeof error.code === 'string'
               ? error.code
-              : "Loop goal の削除操作に失敗しました";
-        fail(message.slice(0, 1_000));
-        return;
+              : 'Loop goal の削除操作に失敗しました'
+        fail(message.slice(0, 1_000))
+        return
       }
       if (!isRecord(response.result)) {
-        fail("Araya Bridge の応答形式が不正です");
-        return;
+        fail('Araya Bridge の応答形式が不正です')
+        return
       }
-      settled = true;
-      resolve(response.result);
-    });
-  });
+      settled = true
+      resolve(response.result)
+    })
+  })
 }
 
 export async function prepareLoopGoalDeletionThroughBridge(
   socketPath: string,
   key: string,
 ): Promise<LoopGoalDeletionPreview> {
-  const result = await requestLoopGoalDeletionBridge(socketPath, "loop.goal.delete.prepare", { key });
-  return loopGoalDeletionPreviewSchema.parse(result);
+  const result = await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.prepare', {
+    key,
+  })
+  return loopGoalDeletionPreviewSchema.parse(result)
 }
 
 export async function retireLoopGoalThroughBridge(
   socketPath: string,
   input: LoopGoalDeleteExpectation,
 ): Promise<{ retired: true }> {
-  const result = await requestLoopGoalDeletionBridge(socketPath, "loop.goal.delete.retire", input);
+  const result = await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.retire', input)
   if (
     result.goalRetiredPersisted !== true ||
     result.key !== input.key ||
     result.identity !== input.identity
   ) {
-    throw new Error("Araya Bridge は Loop goal の退役確認に対応していません");
+    throw new Error('Araya Bridge は Loop goal の退役確認に対応していません')
   }
-  return loopGoalDeleteRetireRpc.output.parse({ retired: true });
+  return loopGoalDeleteRetireRpc.output.parse({ retired: true })
 }
 
 export async function purgeLoopGoalThroughBridge(
   socketPath: string,
   input: LoopGoalDeleteExpectation,
 ) {
-  const result = await requestLoopGoalDeletionBridge(socketPath, "loop.goal.delete.purge", input);
+  const result = await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.purge', input)
   if (
     result.goalPurgedPersisted !== true ||
     result.key !== input.key ||
     result.identity !== input.identity ||
     !isRecord(result.purge)
   ) {
-    throw new Error("Araya Bridge は Loop goal の削除確認に対応していません");
+    throw new Error('Araya Bridge は Loop goal の削除確認に対応していません')
   }
   return loopGoalDeletePurgeRpc.output.parse({
     purged: true,
     references: result.purge.references,
-  });
+  })
 }

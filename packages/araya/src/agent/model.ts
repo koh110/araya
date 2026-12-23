@@ -67,9 +67,9 @@ function lookupUsableModel(models: ModelLookup, provider: string, id: string): U
 
   const usable =
     models.hasConfiguredAuth(provider) ||
-    models
-      .getAvailableSnapshot()
-      .some((candidate) => {return candidate.provider === provider && candidate.id === id})
+    models.getAvailableSnapshot().some((candidate) => {
+      return candidate.provider === provider && candidate.id === id
+    })
 
   if (!usable) {
     return {
@@ -195,11 +195,11 @@ export function resolveAgentModelChain(
   const remainingFallbacks =
     primaryReference.provider === undefined || primaryReference.id === undefined
       ? fallbacks
-      : fallbacks.filter(
-          (candidate) =>
-            {return candidate.provider !== primaryReference.provider ||
-            candidate.id !== primaryReference.id},
-        )
+      : fallbacks.filter((candidate) => {
+          return (
+            candidate.provider !== primaryReference.provider || candidate.id !== primaryReference.id
+          )
+        })
 
   if (primary.ok) {
     return {
@@ -271,9 +271,9 @@ export function withAgentModelFallbacks(
   candidates: readonly ConfigModelReference[],
   resolveThinkingLevel?: (candidate: ConfigModelReference) => PiThinkingLevel | undefined,
 ) {
-  const chain = candidates.filter(
-    (candidate) => {return models.getModel(candidate.provider, candidate.id) !== undefined},
-  )
+  const chain = candidates.filter((candidate) => {
+    return models.getModel(candidate.provider, candidate.id) !== undefined
+  })
   const originalStream = models.stream.bind(models)
   const originalStreamSimple = models.streamSimple.bind(models)
   function streamWith(
@@ -283,9 +283,9 @@ export function withAgentModelFallbacks(
     startStream: ModelRuntime['stream'] = originalStream,
     applyFallbackReasoning = false,
   ) {
-    const firstIndex = chain.findIndex(
-      (candidate) => {return candidate.provider === model.provider && candidate.id === model.id},
-    )
+    const firstIndex = chain.findIndex((candidate) => {
+      return candidate.provider === model.provider && candidate.id === model.id
+    })
 
     if (firstIndex < 0) {
       try {
@@ -325,11 +325,9 @@ export function withAgentModelFallbacks(
         if (
           index > firstIndex &&
           !models.hasConfiguredAuth(target.provider) &&
-          !models
-            .getAvailableSnapshot()
-            .some(
-              (candidate) => {return candidate.provider === target.provider && candidate.id === target.id},
-            )
+          !models.getAvailableSnapshot().some((candidate) => {
+            return candidate.provider === target.provider && candidate.id === target.id
+          })
         ) {
           continue
         }
@@ -491,15 +489,17 @@ export function withAgentModelFallbacks(
           model: Parameters<ModelRuntime['stream']>[0],
           context: Parameters<ModelRuntime['stream']>[1],
           options: Parameters<ModelRuntime['stream']>[2],
-        ) => {return streamWith(model, context, options, originalStream)}
+        ) => {
+          return streamWith(model, context, options, originalStream)
+        }
       }
       if (property === 'streamSimple') {
         return (
           model: Parameters<ModelRuntime['streamSimple']>[0],
           context: Parameters<ModelRuntime['streamSimple']>[1],
           options: Parameters<ModelRuntime['streamSimple']>[2],
-        ) =>
-          {return streamWith(
+        ) => {
+          return streamWith(
             model,
             context,
             options,
@@ -511,7 +511,8 @@ export function withAgentModelFallbacks(
               })
             },
             true,
-          )}
+          )
+        }
       }
 
       const value: unknown = Reflect.get(target, property, target)

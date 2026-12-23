@@ -1,13 +1,14 @@
 // discord.js との接続。型Importだけにして discord.js の実行時 import は関内に行う（CLI 起動や test で load しない）
 // gateway interface を関数にすることで transport.ts の loop を fake で test できる
 
-import type {
-  GuildTextBasedChannel,
-  Interaction,
-  MessageFlags,
-} from 'discord.js'
+import type { GuildTextBasedChannel, Interaction, MessageFlags } from 'discord.js'
 import { type DiscordConfig } from './config.ts'
-import { discordChatAdmissionFailures, type DiscordChatAdmissionFailure, type DiscordChatMessage, type DiscordChatMessageMetadata } from './chat.ts'
+import {
+  discordChatAdmissionFailures,
+  type DiscordChatAdmissionFailure,
+  type DiscordChatMessage,
+  type DiscordChatMessageMetadata,
+} from './chat.ts'
 import { isArayaCommandName, REMOVED_COMMAND_REPLY, type SlashCommand } from './slash.ts'
 
 // slash command の interaction を handler に渡すための形（command 名は slash.ts の ARAYA_COMMAND_NAMES）
@@ -36,7 +37,10 @@ type DiscordIgnoredMessage = DiscordChatMessageMetadata & { messageId: string }
 
 // 起動時に channel から読み戻す history message。live の messageCreate と同じ形にしておくと
 // backfill 側で同じ admission gate を通せる
-export type DiscordHistoryMessage = DiscordChatMessageMetadata & { messageId: string; content: string }
+export type DiscordHistoryMessage = DiscordChatMessageMetadata & {
+  messageId: string
+  content: string
+}
 
 export type DiscordGatewayHandlers = {
   onReady(botUserId?: string): Promise<void> | void
@@ -260,9 +264,9 @@ export async function routeSlashCommandInteraction(
     // 1 回目だけ reply、2 回目以降は followUp。payload は inline で渡す（const に切り出すと
     // flags の enum が widened して discord.js の option 型に入らない）
     if (embeds !== undefined && embeds.length > 0) {
-      const embedsPayload = embeds.map((embed) =>
-        {return new discord.EmbedBuilder().setTitle(embed.title).setDescription(embed.description)},
-      )
+      const embedsPayload = embeds.map((embed) => {
+        return new discord.EmbedBuilder().setTitle(embed.title).setDescription(embed.description)
+      })
 
       if (!replied) {
         replied = true
@@ -381,7 +385,9 @@ export function handleDiscordMessageCreate(
   // Araya 自身の echo は会話入力にしない。ただし取りこぼし追跡のため
   // messageId と破棄理由（is_bot / self_message）だけは必ず記録する。
   if (botUserId !== undefined && message.author.id === botUserId) {
-    const selfFailures: DiscordChatAdmissionFailure[] = failures.includes('is_bot') ? ['is_bot'] : ['self_message']
+    const selfFailures: DiscordChatAdmissionFailure[] = failures.includes('is_bot')
+      ? ['is_bot']
+      : ['self_message']
     handlers.onIgnored?.({ ...metadata, messageId: message.id }, selfFailures)
 
     return
@@ -513,13 +519,12 @@ export async function createDiscordGateway(
     // client.application が null（ready 前）なら error。呼び出し側で log して会話機能は続ける
     registerCommands: async (commands) => {
       if (client.application === null) {
-        throw new Error('discord_application_unavailable: client.application がありません（ready 後に登録してください）')
+        throw new Error(
+          'discord_application_unavailable: client.application がありません（ready 後に登録してください）',
+        )
       }
 
-      const registered = await client.application.commands.set(
-        commands,
-        config.guildId,
-      )
+      const registered = await client.application.commands.set(commands, config.guildId)
 
       return registered.size
     },

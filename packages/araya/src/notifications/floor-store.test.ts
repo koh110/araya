@@ -23,20 +23,33 @@ async function seedFullFloorFile(dataDir: string) {
   }
   const directory = path.join(dataDir, 'notifications')
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  await fs.writeFile(path.join(directory, 'report-floors.json'), `${JSON.stringify({ version: 1, floors })}\n`, {
-    mode: 0o600,
-  })
+  await fs.writeFile(
+    path.join(directory, 'report-floors.json'),
+    `${JSON.stringify({ version: 1, floors })}\n`,
+    {
+      mode: 0o600,
+    },
+  )
 }
 
 test('report floor store refuses a new ID at capacity and keeps the file readable', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-report-floor-capacity-'))
-  const store = createReportFloorStore(dataDir, { nowMs: () => {return NOW_MS} })
+  const store = createReportFloorStore(dataDir, {
+    nowMs: () => {
+      return NOW_MS
+    },
+  })
 
   try {
     await seedFullFloorFile(dataDir)
 
     await assert.rejects(
-      store.raise('overflow-report', { kind: 'task-report', createdAtMs: NOW_MS, title: null, body: 'new report' }),
+      store.raise('overflow-report', {
+        kind: 'task-report',
+        createdAtMs: NOW_MS,
+        title: null,
+        body: 'new report',
+      }),
       { message: 'notification_report_floor_full' },
     )
 
@@ -58,12 +71,21 @@ test('report floor store refuses a new ID at capacity and keeps the file readabl
 
 test('report floor store accepts a new ID again once a floor is released', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-report-floor-release-'))
-  const store = createReportFloorStore(dataDir, { nowMs: () => {return NOW_MS} })
+  const store = createReportFloorStore(dataDir, {
+    nowMs: () => {
+      return NOW_MS
+    },
+  })
 
   try {
     await seedFullFloorFile(dataDir)
     await assert.rejects(
-      store.raise('overflow-report', { kind: 'task-report', createdAtMs: NOW_MS, title: null, body: 'new report' }),
+      store.raise('overflow-report', {
+        kind: 'task-report',
+        createdAtMs: NOW_MS,
+        title: null,
+        body: 'new report',
+      }),
       { message: 'notification_report_floor_full' },
     )
 

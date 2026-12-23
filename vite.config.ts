@@ -6,7 +6,9 @@ export default defineConfig({
     singleQuote: true,
     semi: false,
     trailingComma: 'all',
-    overrides: [{ files: ['**/*.tsx'], options: { singleQuote: false, semi: true, printWidth: 120 } }],
+    overrides: [
+      { files: ['**/*.tsx'], options: { singleQuote: false, semi: true, printWidth: 120 } },
+    ],
   },
   lint: {
     ignorePatterns: ['**/dist/**', '**/src/generated/**'],
@@ -33,7 +35,8 @@ export default defineConfig({
             {
               name: 'vitest',
               importNames: ['describe'],
-              message: 'describeを使わずtestをファイルのルートレベルに書く。グルーピングはテストファイルの分離で行う',
+              message:
+                'describeを使わずtestをファイルのルートレベルに書く。グルーピングはテストファイルの分離で行う',
             },
             { name: 'commander', message: '引数解析はnode:utilのparseArgsを使う' },
             { name: 'yargs', message: '引数解析はnode:utilのparseArgsを使う' },
@@ -47,7 +50,8 @@ export default defineConfig({
         'error',
         {
           name: 'describe',
-          message: 'describeを使わずtestをファイルのルートレベルに書く。グルーピングはテストファイルの分離で行う',
+          message:
+            'describeを使わずtestをファイルのルートレベルに書く。グルーピングはテストファイルの分離で行う',
         },
       ],
     },

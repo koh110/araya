@@ -23,6 +23,8 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: Format check
+        run: npm run format:check
       - name: Lint
         # skill ルールの一部は段階導入（warn）のため --deny-warnings は付けない。
         # error レベルのルール（no-class 等）でゲートする。

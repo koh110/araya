@@ -52,11 +52,13 @@ type RepoListEntry = {
 }
 
 function repoListPayload(entries: readonly RepoListEntry[]) {
-  return entries.map((entry) => {return {
-    name: entry.name,
-    isPrivate: entry.isPrivate,
-    archivedAt: entry.archivedAt,
-  }})
+  return entries.map((entry) => {
+    return {
+      name: entry.name,
+      isPrivate: entry.isPrivate,
+      archivedAt: entry.archivedAt,
+    }
+  })
 }
 
 function emptyItemsPayload() {
@@ -82,7 +84,9 @@ function testGoal(scope: string[]): LoopGoal {
 function ctxFixture(extra: Partial<PluginContext> = {}): PluginContext {
   return {
     cwd: process.cwd(),
-    nowMs: () => {return Date.UTC(2026, 11, 1, 9, 0, 0)},
+    nowMs: () => {
+      return Date.UTC(2026, 11, 1, 9, 0, 0)
+    },
     ...extra,
   }
 }
@@ -90,7 +94,9 @@ function ctxFixture(extra: Partial<PluginContext> = {}): PluginContext {
 // gh repo list / issue list / pr list を runCommand で捌く fixture
 function makeCtx(run: (args: readonly string[]) => BoundedProcessResult): PluginContext {
   return ctxFixture({
-    runCommand: async (_command: string, args: readonly string[]) => {return run(args)},
+    runCommand: async (_command: string, args: readonly string[]) => {
+      return run(args)
+    },
   })
 }
 
@@ -152,14 +158,18 @@ test('wildcard: gh repo list は archived を除き repo 名昇順で決定的�
   assert.ok(Array.isArray(first.data))
   // archived・grammar 外 name を除き名前昇順
   assert.deepEqual(
-    first.data.map((repo) => {return repo.repo}),
+    first.data.map((repo) => {
+      return repo.repo
+    }),
     ['koh110/alpha', 'koh110/beta', 'koh110/zeta'],
   )
   // expansion fingerprint は決定的（16 hex）。repo list の args 形も固定
   assert.equal(typeof first.fingerprint, 'string')
   assert.equal(first.fingerprint?.length, 16)
   assert.deepEqual(first?.gaps, [])
-  const listArgs = seenArgs.find((args) => {return repoListArgsOf(args)})
+  const listArgs = seenArgs.find((args) => {
+    return repoListArgsOf(args)
+  })
   assert.deepEqual(listArgs, [
     'repo',
     'list',
@@ -203,7 +213,9 @@ test('wildcard: 明示指定 repo を優先し、残り枠まで採用。重複�
   )
 
   assert.deepEqual(
-    observations.map((obs) => {return obs.target}),
+    observations.map((obs) => {
+      return obs.target
+    }),
     [
       'koh110/explicit-one',
       'koh110/explicit-two',
@@ -216,13 +228,15 @@ test('wildcard: 明示指定 repo を優先し、残り枠まで採用。重複�
   assert.ok(wildcard)
   assert.ok(Array.isArray(wildcard.data))
   assert.deepEqual(
-    wildcard.data.map((repo) => {return repo.repo}),
+    wildcard.data.map((repo) => {
+      return repo.repo
+    }),
     ['koh110/alpha', 'koh110/beta'],
   )
   assert.equal(
-    (wildcard?.gaps ?? []).some(
-      (gap) => {return gap.includes('expansion truncated') && gap.includes('6 repos')},
-    ),
+    (wildcard?.gaps ?? []).some((gap) => {
+      return gap.includes('expansion truncated') && gap.includes('6 repos')
+    }),
     true,
   )
 })
@@ -238,8 +252,12 @@ test('wildcard: gh repo list の失敗は gap になり、観測全体は失敗�
   })
 
   const observations = await plugin.collect(['koh110/*', 'koh110/ok-repo'], ctx)
-  const wildcard = observations.find((obs) => {return obs.target === 'koh110/*'})
-  const explicit = observations.find((obs) => {return obs.target === 'koh110/ok-repo'})
+  const wildcard = observations.find((obs) => {
+    return obs.target === 'koh110/*'
+  })
+  const explicit = observations.find((obs) => {
+    return obs.target === 'koh110/ok-repo'
+  })
 
   // 明示指定 repo は従来どおり観測される（展開失敗が波及しない）
   assert.notEqual(explicit, undefined)
@@ -249,9 +267,9 @@ test('wildcard: gh repo list の失敗は gap になり、観測全体は失敗�
   assert.deepEqual(wildcard?.data, [])
   assert.equal(wildcard?.fingerprint, null)
   assert.equal(
-    (wildcard?.gaps ?? []).some(
-      (gap) => {return gap.startsWith('expansion failed:') && gap.includes('gh repo list koh110')},
-    ),
+    (wildcard?.gaps ?? []).some((gap) => {
+      return gap.startsWith('expansion failed:') && gap.includes('gh repo list koh110')
+    }),
     true,
   )
 })
@@ -281,7 +299,9 @@ test('wildcard: 展開済み repo が observation・snapshot に載る（title �
 
   // 展開済み repo が observation に載る（repo 単位の観測。wildcard target 名は repo にならない）
   assert.deepEqual(
-    view.observation.repos.map((repo) => {return repo.repo}),
+    view.observation.repos.map((repo) => {
+      return repo.repo
+    }),
     ['koh110/araya'],
   )
   assert.equal(view.observation.repos[0]?.openIssues, 1)
@@ -289,7 +309,9 @@ test('wildcard: 展開済み repo が observation・snapshot に載る（title �
   // snapshot は repo 形（owner/repo）だけ。wildcard target は snapshot に現れない
   assert.ok(view.snapshot !== null)
   assert.deepEqual(
-    view.snapshot.repos.map((repo) => {return repo.repo}),
+    view.snapshot.repos.map((repo) => {
+      return repo.repo
+    }),
     ['koh110/araya'],
   )
   assert.deepEqual(view.snapshot.repos[0]?.issueNumbers, ['5'])
@@ -322,7 +344,9 @@ test('wildcard: 展開済み repo に gap（観測壊れ）がある場合、集
   assert.equal(wildcard?.fingerprint, null)
   // repo 単位の gap が wildcard target の gap に repo 名付きで載る
   assert.equal(
-    (wildcard?.gaps ?? []).some((gap) => {return gap.startsWith('koh110/broken: ')}),
+    (wildcard?.gaps ?? []).some((gap) => {
+      return gap.startsWith('koh110/broken: ')
+    }),
     true,
   )
 })

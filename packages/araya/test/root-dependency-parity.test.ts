@@ -38,7 +38,9 @@ test('root manifest declares all runtime dependencies of packages/araya', async 
   const ws = await readPackageManifest(path.join(REPO_ROOT, 'packages/araya/package.json'))
   const rootDeps = root.dependencies ?? {}
   const mismatches = Object.entries(ws.dependencies ?? {})
-    .filter(([name, version]) => {return rootDeps[name] !== version})
+    .filter(([name, version]) => {
+      return rootDeps[name] !== version
+    })
     .map(([name, version]) => {
       return `${name}: workspace=${version} root=${rootDeps[name] ?? '(missing)'}`
     })

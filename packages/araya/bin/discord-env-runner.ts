@@ -19,7 +19,6 @@ import {
   stderrLineWriter,
 } from '../src/infrastructure/child-launcher.ts'
 
-
 function runnerError(message: string) {
   return new Error(message)
 }

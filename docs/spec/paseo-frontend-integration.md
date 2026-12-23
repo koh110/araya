@@ -53,7 +53,7 @@ Discord notifications remain available independently.
 
 **Phase 1:** Keep the existing Discord bot process as the single Harness owner. Add a **disabled-by-default** local Bridge inside that process. Reuse the current queue semantics by extracting the shared queue from the Discord-specific handler; do not create a second queue that can submit concurrently.
 
-**Phase 2:** After both transports pass regression tests, move session ownership and loop lifecycle into an independent `Araya Core` service, leaving Discord as an adapter. This is *not* required for the first working Paseo prototype and must not be bundled into it.
+**Phase 2:** After both transports pass regression tests, move session ownership and loop lifecycle into an independent `Araya Core` service, leaving Discord as an adapter. This is _not_ required for the first working Paseo prototype and must not be bundled into it.
 
 If bot startup currently fails before the Harness is ready, Bridge must remain unavailable without interfering with Discord's established error behavior.
 
@@ -62,7 +62,7 @@ If bot startup currently fails before the Harness is ready, Bridge must remain u
 The **wire contract is proposed** here; names below are not current Araya CLI/API operations.
 
 - Transport: owner-restricted Unix domain socket on the same host. No TCP listener by default. Socket is created only after an explicit `frontend.bridge.enabled` setting; socket path remains inside a private directory.
-- Separate permissions for read/status and mutation operations. Prefer a dedicated Paseo OS user and narrow socket group/ACL in production. Same-UID Paseo plugins are *unsandboxed* and cannot be treated as an independent security boundary.
+- Separate permissions for read/status and mutation operations. Prefer a dedicated Paseo OS user and narrow socket group/ACL in production. Same-UID Paseo plugins are _unsandboxed_ and cannot be treated as an independent security boundary.
 - Framing: length-delimited JSON or NDJSON with a hard maximum frame size, request IDs, protocol version, and bounded per-subscriber backlog. Reject malformed/oversized requests.
 - All user-controlled values validated. Authenticated principal resolved at the Bridge; do not accept an untrusted user ID or `source` string as authorization evidence.
 - No stack traces, tokens, command output or raw Pi Durable transcript in wire-level errors/logs.
@@ -70,16 +70,16 @@ The **wire contract is proposed** here; names below are not current Araya CLI/AP
 
 Proposed logical operations:
 
-| Operation | Request | Result / behavior |
-| --- | --- | --- |
-| `bridge.status` | no args | availability, protocol version, sanitized state, main conversation ID |
-| `conversation.attach` | `araya:main` + last cursor | attach subscriber, return conversation identity and replay boundary |
-| `conversation.history` | cursor, limit | redacted timeline projection, stable event IDs |
-| `conversation.subscribe` | cursor | ordered state/progress/turn updates with reconnect catch-up |
-| `conversation.submit` | `clientRequestId`, text | accepted/duplicate receipt; main turn queued via **shared** queue |
-| `conversation.cancel` | explicit turn ID | cancel **only** when supported safely; never conflate with socket closure |
-| `loop.summary` | no args | sanitized read-only summary |
-| `loop.proposals` | cursor, limit | sanitized read-only list |
+| Operation                | Request                    | Result / behavior                                                         |
+| ------------------------ | -------------------------- | ------------------------------------------------------------------------- |
+| `bridge.status`          | no args                    | availability, protocol version, sanitized state, main conversation ID     |
+| `conversation.attach`    | `araya:main` + last cursor | attach subscriber, return conversation identity and replay boundary       |
+| `conversation.history`   | cursor, limit              | redacted timeline projection, stable event IDs                            |
+| `conversation.subscribe` | cursor                     | ordered state/progress/turn updates with reconnect catch-up               |
+| `conversation.submit`    | `clientRequestId`, text    | accepted/duplicate receipt; main turn queued via **shared** queue         |
+| `conversation.cancel`    | explicit turn ID           | cancel **only** when supported safely; never conflate with socket closure |
+| `loop.summary`           | no args                    | sanitized read-only summary                                               |
+| `loop.proposals`         | cursor, limit              | sanitized read-only list                                                  |
 
 `reset`, loop approval, configuration mutation, arbitrary shell, raw transcript export, and agent process management are explicitly **out of scope for the first release**.
 
@@ -94,6 +94,7 @@ Proposed logical operations:
 ### Timeline projection
 
 Publish stable IDs derived from durable conversation/entry/turn/tool IDs; never invent new IDs each time a client replays. Track monotonic replay cursor and avoid double-rendering the same turn across Discord/loop/Paseo. The projection should:
+
 - show user/assistant messages and safe tool state; map run lifecycle to started/completed/failed/canceled;
 - omit compaction summaries (`pi.compaction` entries): they carry role `user` only as model context and nobody said them;
 - include sanitized progress from LiveDoc, optionally add child session references in a later milestone;
@@ -110,18 +111,18 @@ Official docs: https://paseo.sh/docs/plugins/providers (the direct `ProviderRegi
 
 Suggested mapping:
 
-| Paseo | Araya Bridge |
-| --- | --- |
-| `catalog` | Report an Araya singleton provider, with supported configuration only |
-| `session.open` | Attach to `araya:main`; replay if requested; advertise only implemented capabilities |
-| `session.prompt` | Forward text with stable `clientMessageId` → durable request ID |
-| `session.prompt_result` | Emit one result per client message after acceptance |
-| `timeline.item` / `session.turn` | Project sanitized events with stable IDs |
-| `session.persistence` | Store opaque Araya instance/conversation identity; validate on restore |
-| `session.close` / provider `close()` | **Detach only** and clean subscriptions |
-| plugin reload / Paseo idle cleanup | Must not stop or reset Araya |
-| `session.configure` | Reject unsupported controls; do not mutate active main model |
-| file rewind / conversation rewind / steering | Do not advertise in MVP |
+| Paseo                                        | Araya Bridge                                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `catalog`                                    | Report an Araya singleton provider, with supported configuration only                |
+| `session.open`                               | Attach to `araya:main`; replay if requested; advertise only implemented capabilities |
+| `session.prompt`                             | Forward text with stable `clientMessageId` → durable request ID                      |
+| `session.prompt_result`                      | Emit one result per client message after acceptance                                  |
+| `timeline.item` / `session.turn`             | Project sanitized events with stable IDs                                             |
+| `session.persistence`                        | Store opaque Araya instance/conversation identity; validate on restore               |
+| `session.close` / provider `close()`         | **Detach only** and clean subscriptions                                              |
+| plugin reload / Paseo idle cleanup           | Must not stop or reset Araya                                                         |
+| `session.configure`                          | Reject unsupported controls; do not mutate active main model                         |
+| file rewind / conversation rewind / steering | Do not advertise in MVP                                                              |
 
 The native provider should support only a single logical main conversation initially. If Paseo can open duplicate agents for one provider, either intentionally attach to the same conversation with one shared event subscription or return a clear error; do not create another root conversation.
 
@@ -135,12 +136,12 @@ The existing Cloudflare Tunnel and Access setup is retained. Paseo's web UI over
 
 Validation matrix:
 
-| Path | Criterion |
-| --- | --- |
-| Safari → Tunnel + Access → Paseo Daemon | Access authentication, web UI, WebSocket reconnect |
-| iOS native → Tunnel + Access → Paseo Daemon | Native authentication / session establishment and reconnect |
-| iOS native via Cloudflare WARP/private route | Candidate fallback without opening the daemon publicly |
-| Local Paseo Plugin → Araya Unix socket | Owner/ACL permissions, no public listener, clear failure if Araya offline |
+| Path                                         | Criterion                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------- |
+| Safari → Tunnel + Access → Paseo Daemon      | Access authentication, web UI, WebSocket reconnect                        |
+| iOS native → Tunnel + Access → Paseo Daemon  | Native authentication / session establishment and reconnect               |
+| iOS native via Cloudflare WARP/private route | Candidate fallback without opening the daemon publicly                    |
+| Local Paseo Plugin → Araya Unix socket       | Owner/ACL permissions, no public listener, clear failure if Araya offline |
 
 Do **not** disable Access or add unauthenticated bypass rules as a workaround. Do not store Cloudflare service tokens in the user-visible UI/plugin client state.
 

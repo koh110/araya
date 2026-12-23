@@ -23,7 +23,9 @@ async function removeStoreFixture(
   store: ReturnType<typeof createNotificationStore>,
   dataDir: string,
 ) {
-  await store.deliveryState('fixture-drain-barrier', 'discord').catch(() => {return undefined})
+  await store.deliveryState('fixture-drain-barrier', 'discord').catch(() => {
+    return undefined
+  })
   await removeTempFixture({ root: dataDir })
 }
 
@@ -39,7 +41,9 @@ test('notification dispatcher: three sinks persist independent retries without r
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fanout-'))
   let nowMs = 1_700_000_000_000
   const store = createNotificationStore(dataDir, {
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
   })
   const calls = { discord: 0, paseo: 0, third: 0 }
   const received: Record<string, Array<{ id: string; body: string }>> = {
@@ -85,7 +89,9 @@ test('notification dispatcher: three sinks persist independent retries without r
       },
     ],
     tracker: store,
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
   })
   const first = {
     id: 'three-sink-first',
@@ -102,7 +108,9 @@ test('notification dispatcher: three sinks persist independent retries without r
   assert.deepEqual(received.third, [{ id: first.id, body: first.body }])
   nowMs += 15_000
   assert.deepEqual(
-    (await dispatcher.pending()).map((event) => {return event.id}),
+    (await dispatcher.pending()).map((event) => {
+      return event.id
+    }),
     [first.id],
   )
   await dispatcher.deliver(first)
@@ -125,11 +133,14 @@ test('notification dispatcher: Discord chunk retry resumes after the last durabl
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-chunk-retry-'))
   let nowMs = 1_700_000_000_000
   const store = createNotificationStore(dataDir, {
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
   })
   const sent: string[] = []
   let failAtSecondChunk = true
-  function createDispatcher(tracker: ReturnType<typeof createNotificationStore>) {return createNotificationDispatcher({
+  function createDispatcher(tracker: ReturnType<typeof createNotificationStore>) {
+    return createNotificationDispatcher({
       sinks: [
         {
           id: 'discord',
@@ -148,8 +159,11 @@ test('notification dispatcher: Discord chunk retry resumes after the last durabl
         },
       ],
       tracker,
-      nowMs: () => {return nowMs},
-    })}
+      nowMs: () => {
+        return nowMs
+      },
+    })
+  }
 
   let dispatcher = createDispatcher(store)
   const event = {
@@ -167,7 +181,9 @@ test('notification dispatcher: Discord chunk retry resumes after the last durabl
     assert.equal((await store.deliveryState(event.id, 'discord'))?.completedUnits, 1)
 
     const restartedStore = createNotificationStore(dataDir, {
-      nowMs: () => {return nowMs},
+      nowMs: () => {
+        return nowMs
+      },
     })
     dispatcher = createDispatcher(restartedStore)
     nowMs += 15_000
@@ -344,9 +360,12 @@ test('notification delivery: outbox failure still attempts every independent sin
       append: async () => {
         throw new Error('outbox unavailable')
       },
-      isPersistenceFailure: (error: unknown) =>
-        {return error instanceof Error && error.message === 'outbox unavailable'},
-      deliver: (notice, track) => {return dispatcher.deliver(notice, { track })},
+      isPersistenceFailure: (error: unknown) => {
+        return error instanceof Error && error.message === 'outbox unavailable'
+      },
+      deliver: (notice, track) => {
+        return dispatcher.deliver(notice, { track })
+      },
       onPersistenceFailure: () => {
         persistenceFailureLogged = true
       },
@@ -378,13 +397,19 @@ test('notification delivery: tracked fan-out uses the canonical event returned b
   let delivered: { createdAtMs: number; body: string } | undefined
 
   await deliverWithPersistenceFallback(event, {
-    append: async () => {return canonical},
-    isPersistenceFailure: () => {return false},
+    append: async () => {
+      return canonical
+    },
+    isPersistenceFailure: () => {
+      return false
+    },
     deliver: async (persisted) => {
       delivered = { createdAtMs: persisted.createdAtMs, body: persisted.body }
       return { delivered: ['discord'], queued: [], failed: [] }
     },
-    onPersistenceFailure: () => {return assert.fail('persistence unexpectedly failed')},
+    onPersistenceFailure: () => {
+      return assert.fail('persistence unexpectedly failed')
+    },
     markFallbackDeliveries: async () => {},
   })
 
@@ -409,12 +434,16 @@ test('notification delivery: ID conflict does not use persistence fallback', asy
       append: async () => {
         throw new Error('notification_id_conflict')
       },
-      isPersistenceFailure: () => {return false},
+      isPersistenceFailure: () => {
+        return false
+      },
       deliver: async () => {
         delivered = true
         return { delivered: ['discord'], queued: [], failed: [] }
       },
-      onPersistenceFailure: () => {return assert.fail('ID conflict was treated as persistence failure')},
+      onPersistenceFailure: () => {
+        return assert.fail('ID conflict was treated as persistence failure')
+      },
       markFallbackDeliveries: async () => {},
     }),
     /notification_id_conflict/u,
@@ -430,7 +459,9 @@ test('notification dispatcher: a hung sink times out without blocking other or l
       {
         id: 'hung',
         delivery: 'immediate',
-        deliver: async () => {return await new Promise<void>(() => {})},
+        deliver: async () => {
+          return await new Promise<void>(() => {})
+        },
       },
       {
         id: 'healthy',
@@ -449,14 +480,14 @@ test('notification dispatcher: a hung sink times out without blocking other or l
     body: 'first',
   }
 
-  await assert.rejects(
-    dispatcher.deliver(first),
-    (error: unknown) =>
-      {return error instanceof Error &&
+  await assert.rejects(dispatcher.deliver(first), (error: unknown) => {
+    return (
+      error instanceof Error &&
       'failed' in error &&
       Array.isArray(error.failed) &&
-      error.failed.includes('hung')},
-  )
+      error.failed.includes('hung')
+    )
+  })
   await assert.rejects(
     dispatcher.deliver({ ...first, id: 'timeout-second', body: 'second' }),
     /notification_delivery_incomplete/u,
@@ -468,7 +499,9 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-late-unit-'))
   let nowMs = 1_700_000_000_000
   const store = createNotificationStore(dataDir, {
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
   })
   let releaseFirstChunk: (() => void) | undefined
   const firstChunk = new Promise<void>((resolve) => {
@@ -490,7 +523,9 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
   const dispatcher = createNotificationDispatcher({
     sinkTimeoutMs: STORE_BACKED_SINK_TIMEOUT_MS,
     tracker: store,
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
     sinks: [
       {
         id: 'discord',
@@ -552,17 +587,23 @@ test('notification dispatcher: hung attempts do not starve later pending events'
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-starve-'))
   let nowMs = 1_700_000_000_000
   const store = createNotificationStore(dataDir, {
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
   })
   const dispatcher = createNotificationDispatcher({
     sinkTimeoutMs: STORE_BACKED_SINK_TIMEOUT_MS,
     tracker: store,
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
     sinks: [
       {
         id: 'discord',
         delivery: 'immediate',
-        deliver: async () => {return await new Promise<void>(() => {})},
+        deliver: async () => {
+          return await new Promise<void>(() => {})
+        },
       },
     ],
   })
@@ -583,14 +624,22 @@ test('notification dispatcher: hung attempts do not starve later pending events'
     assert.equal(firstBatch.length, 25)
     // 全 event の discord attempt が hang する。timeout 後は markFailed で backoff するが
     // attempt 自体は非 settle のまま sinkAttempts に残り続ける
-    await Promise.allSettled(firstBatch.map((event) => {return dispatcher.deliver(event)}))
+    await Promise.allSettled(
+      firstBatch.map((event) => {
+        return dispatcher.deliver(event)
+      }),
+    )
     nowMs += 15_000
     const secondBatch = await dispatcher.pending(25)
     // 修正前: in-flight な先頭25件が再び返り、26件目以降が恒久的に starve する
     // 修正後: in-flight な event×sink は limit 適用前に除外され、後続 event が選ばれる
     assert.deepEqual(
-      secondBatch.map((event) => {return event.id}),
-      Array.from({ length: 5 }, (_, offset) => {return `starve-event-${25 + offset}`}),
+      secondBatch.map((event) => {
+        return event.id
+      }),
+      Array.from({ length: 5 }, (_, offset) => {
+        return `starve-event-${25 + offset}`
+      }),
     )
   } finally {
     await removeStoreFixture(store, dataDir)

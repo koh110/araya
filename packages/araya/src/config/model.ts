@@ -51,7 +51,9 @@ export const MODEL_REFERENCE_RULE = `a "<provider>/<model id>" string of at most
 export const THINKING_LEVEL_RULE = `one of ${THINKING_LEVELS.join(', ')}`
 
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {
-  return THINKING_LEVELS.some((level) => {return level === value})
+  return THINKING_LEVELS.some((level) => {
+    return level === value
+  })
 }
 
 // provider は最初の / より前なので / を含めない。model id は / を含めてよい

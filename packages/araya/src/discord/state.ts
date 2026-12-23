@@ -108,7 +108,9 @@ function isDiscordMessageIdList(value: unknown) {
     return false
   }
 
-  return value.every((entry) => {return typeof entry === 'string' && isDiscordMessageId(entry)})
+  return value.every((entry) => {
+    return typeof entry === 'string' && isDiscordMessageId(entry)
+  })
 }
 
 // state file に在ってよい key。#29（task 機構撤去）で無くなった通知配送 retry 用の `cursor`（number）と
@@ -174,7 +176,9 @@ export function readDiscordBotState(dataDir: string, onExtraKeys?: (keys: string
     )
   }
 
-  const extraKeys = Object.keys(value).filter((key) => {return !DISCORD_STATE_KEYS.has(key)})
+  const extraKeys = Object.keys(value).filter((key) => {
+    return !DISCORD_STATE_KEYS.has(key)
+  })
 
   if (extraKeys.length > 0) {
     onExtraKeys?.(extraKeys)

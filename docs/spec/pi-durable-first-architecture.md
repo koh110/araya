@@ -54,14 +54,14 @@ Araya Host が composition root として Harness、storage、models、tools、C
 
 Pi Durable を Session/Conversation/Submission/Task の唯一の owner とし、Pi AI と既存 Pi provider/model 設定を最大限利用する。Harness.open、root、submit、Submission.wait、Harness.submission、watch/entries、task graph、hooks、Code Mode 等は upstream の実際の公開 API と版を P0 で確認して利用する。Roam 経由の API/DB は不要。子会話・Task の報告は native 能力を優先し、Araya 固有の Mission 状態や報告義務とは分ける。
 
-| 操作 | Core 側に必要な意味論 |
-|---|---|
-| create / resolve | runtime namespace + opaque instance/session/conversation ID、stable Main binding / creation intent |
+| 操作               | Core 側に必要な意味論                                                                                                             |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| create / resolve   | runtime namespace + opaque instance/session/conversation ID、stable Main binding / creation intent                                |
 | submit / reconcile | fixed target、caller、stable request ID と fingerprint、accepted/rejected/unknown、submission の照合。settled と Mission 達成は別 |
-| inspect / observe | bounded snapshot/event/cursor、再接続、欠落・重複・unknown、revision |
-| history | ページングされた read-only projection。原文は Runtime が正本 |
-| stop / continue | 対象・観測 revision・最新の人間指示を再確認。停止競合を防げない場合は自動 stop unsupported |
-| capabilities | instance/version/target ごとの実測済み機能・保証、未対応/未確認を区別 |
+| inspect / observe  | bounded snapshot/event/cursor、再接続、欠落・重複・unknown、revision                                                              |
+| history            | ページングされた read-only projection。原文は Runtime が正本                                                                      |
+| stop / continue    | 対象・観測 revision・最新の人間指示を再確認。停止競合を防げない場合は自動 stop unsupported                                        |
+| capabilities       | instance/version/target ごとの実測済み機能・保証、未対応/未確認を区別                                                             |
 
 最小 P1 は新 Main 作成、参照、送信、観測、再起動時の同じ binding、短期委譲。追加 capability（replay、guarded stop、steering、structured output、usage/cache、model selection、Code Mode など）は必要に応じ native に利用。DSH 互換のために最小公倍数に落とさない。wait の cancellation や通信断は実行停止を意味しない。副作用の結果が不明なら新 ID で盲目的に再送しない。外部 effect の exactly-once を仮定しない。
 
@@ -73,13 +73,13 @@ Chord docs の createHost/defineFacet/openStore/defineTable、documents/transact
 
 Job key は未完了仕事の重複抑止であり、完了済み任務の恒久的冪等性とは区別する。Core は Goal/occurrence/dispatch action の unique claim、revision、cancel と fence を管理。transaction 内で外部 LLM/tool を待たず intent を保存→effect→reconcile/finish。再起動後は永続 state を照合。Chord Job が cron/periodic の要件をすべて満たすとは仮定しない。必要な場合は狭い wake source（既存運用の timer 等）を評価し、#15–#17 の汎用独自 scheduler は不足が実測されるまで保留。
 
-| データ | 正本 |
-|---|---|
-| native session/conversation/entry/task/run/tool call/result | Pi Durable |
-| provider/auth/model connection・provider usage | Pi AI / upstream Pi 設定と Runtime |
-| Araya identity、logical Main refs、Goal、Mission、Decision/approval、scope/budget、intent/action、lease/revision | Araya Core の domain store（Chord） |
-| Memory、Evidence、Evaluation、改善実験・結果、通知義務 | Araya Core の domain store（Chord） |
-| UI timeline/metrics/overview | native + domain の bounded read projection（再生成可能） |
+| データ                                                                                                           | 正本                                                     |
+| ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| native session/conversation/entry/task/run/tool call/result                                                      | Pi Durable                                               |
+| provider/auth/model connection・provider usage                                                                   | Pi AI / upstream Pi 設定と Runtime                       |
+| Araya identity、logical Main refs、Goal、Mission、Decision/approval、scope/budget、intent/action、lease/revision | Araya Core の domain store（Chord）                      |
+| Memory、Evidence、Evaluation、改善実験・結果、通知義務                                                           | Araya Core の domain store（Chord）                      |
+| UI timeline/metrics/overview                                                                                     | native + domain の bounded read projection（再生成可能） |
 
 Mission は goal/mission ID、目的・達成条件・revision、許可 scope/budget、停止条件、runtime refs、証拠参照を保持する。**共有 Mission 状態は Session の間をつなぐ意味的な正本**とし、担当/対象（repository・issue/PR・checkout など必要な衝突キー）、intent/action ID、進捗・次の条件、結果/評価参照を最小限保持する。native task 台帳/全 transcript を複製しない。Memory は source/scope/freshness/revocation/access/provenance 付きで検索し、raw history の写しや untrusted text を命令にしない。新 schema の version/backup/restore は設計・実測する。旧 session DB は開かず、必要な Goal/Identity 等は明示登録し旧承認を自動継承しない。
 
@@ -142,37 +142,37 @@ Main 依存の静的照合（[main 2681867](https://github.com/koh110/araya/tree
 
 基準: [Araya fa0dd06](https://github.com/koh110/araya/tree/fa0dd0690065d32b159f2e206707c342012559cf)。現行 package.json は Pi Durable/Chord/Pi AI 等 1.8.0。agent/host.ts が Harness.open/root.submit/watch 等を直接使用する。frontend/bridge.ts や loop/store.ts の削減余地は大きいが代替の機能同等性は P0/P1/P2 で実測する。削除は #284 の gate 以後。以下は packages/araya/src 以下（別 package は明記）。
 
-| 既存ファイル / 関数 | 次世代での処遇 |
-|---|---|
-| agent/host.ts: openArayaAgentHost/createTaskTool/createReporterTask/submit/history/subscribeHistory/stopChildConversation | native Harness/Submission/Task/Events を直接活用する薄い owner へ。mainInstructions/workerInstructions は選択移植 |
-| agent/conversation-queue.ts | native input admission/queue と重複検証。新規独自 queue を先行しない |
-| app/host.ts、frontend/bridge.ts、infrastructure/child-launcher.ts/control-bus.ts | Chord Host/RPC/Workers/lifecycle で代替できる部分を撤去。認証付き最小 frontend adapter と composition root は必要 |
-| agent/progress.ts | native watcher/events を直接投影。redaction/意味的進捗/Evidence を #217/#229 へ |
-| agent/work-groups.ts/work-group-runtime.ts | 汎用台帳の再実装を避ける。approval/checkout target+revision/lease を domain 契約として維持 |
-| agent/model.ts/compaction-model.ts | Pi AI/provider/auth/compaction 標準優先、必要な route policy/health/fallback のみ #216 |
-| loop/model.ts/plugin.ts/observe.ts/prompt.ts/reference-guard.ts/plugins | 純粋な判断、観測・根拠確認、GitHub/GH Project/Paseo 観測を選択移植 |
-| loop/tick.ts / loop/host.ts | Discovery/Decision/Goal patrol を Core、wakeup/job/lifecycle を Chord、Main 非依存の Mission 直接 dispatch を Pi Durable に。旧 injectOnce/deliverAnswerOnce・notice inject は撤去候補 |
-| loop/store.ts | Chord domain repository/transaction/intent claim へ。旧 JSON store 互換なし |
-| decision-inbox.ts | domain decision と UI projection として維持。対象 Mission/改善 action に回答を結び付け、Main turn にしない |
-| notifications/* / discord/chat.ts | sink/retry/redaction/nonce を維持。第二の Main owner は撤去候補 |
-| cli/acp.ts / cli/resume.ts / cli/main.ts | 同一 Main の再開 UX を維持。旧 protocol の互換不要 |
-| packages/araya-main-paseo-provider | native UX を維持、最小 Chord/Host contract transport を検証 |
-| packages/pi-durable-paseo-provider | raw DB read を廃止候補。唯一の owner 経由の provider に統合 |
-| packages/paseo-session-monitor | ArayaHomeScreen/LoopView/DecisionInboxView の UX を維持。agent-db.ts 等の raw read は projection へ |
+| 既存ファイル / 関数                                                                                                       | 次世代での処遇                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| agent/host.ts: openArayaAgentHost/createTaskTool/createReporterTask/submit/history/subscribeHistory/stopChildConversation | native Harness/Submission/Task/Events を直接活用する薄い owner へ。mainInstructions/workerInstructions は選択移植                                                                      |
+| agent/conversation-queue.ts                                                                                               | native input admission/queue と重複検証。新規独自 queue を先行しない                                                                                                                   |
+| app/host.ts、frontend/bridge.ts、infrastructure/child-launcher.ts/control-bus.ts                                          | Chord Host/RPC/Workers/lifecycle で代替できる部分を撤去。認証付き最小 frontend adapter と composition root は必要                                                                      |
+| agent/progress.ts                                                                                                         | native watcher/events を直接投影。redaction/意味的進捗/Evidence を #217/#229 へ                                                                                                        |
+| agent/work-groups.ts/work-group-runtime.ts                                                                                | 汎用台帳の再実装を避ける。approval/checkout target+revision/lease を domain 契約として維持                                                                                             |
+| agent/model.ts/compaction-model.ts                                                                                        | Pi AI/provider/auth/compaction 標準優先、必要な route policy/health/fallback のみ #216                                                                                                 |
+| loop/model.ts/plugin.ts/observe.ts/prompt.ts/reference-guard.ts/plugins                                                   | 純粋な判断、観測・根拠確認、GitHub/GH Project/Paseo 観測を選択移植                                                                                                                     |
+| loop/tick.ts / loop/host.ts                                                                                               | Discovery/Decision/Goal patrol を Core、wakeup/job/lifecycle を Chord、Main 非依存の Mission 直接 dispatch を Pi Durable に。旧 injectOnce/deliverAnswerOnce・notice inject は撤去候補 |
+| loop/store.ts                                                                                                             | Chord domain repository/transaction/intent claim へ。旧 JSON store 互換なし                                                                                                            |
+| decision-inbox.ts                                                                                                         | domain decision と UI projection として維持。対象 Mission/改善 action に回答を結び付け、Main turn にしない                                                                             |
+| notifications/* / discord/chat.ts                                                                                         | sink/retry/redaction/nonce を維持。第二の Main owner は撤去候補                                                                                                                        |
+| cli/acp.ts / cli/resume.ts / cli/main.ts                                                                                  | 同一 Main の再開 UX を維持。旧 protocol の互換不要                                                                                                                                     |
+| packages/araya-main-paseo-provider                                                                                        | native UX を維持、最小 Chord/Host contract transport を検証                                                                                                                            |
+| packages/pi-durable-paseo-provider                                                                                        | raw DB read を廃止候補。唯一の owner 経由の provider に統合                                                                                                                            |
+| packages/paseo-session-monitor                                                                                            | ArayaHomeScreen/LoopView/DecisionInboxView の UX を維持。agent-db.ts 等の raw read は projection へ                                                                                    |
 
 ## 9. Roam から学ぶもの / 根拠
 
 基準 upstream [44c44ee](https://github.com/earendil-works/pi/tree/44c44ee2188c2ff9de33e815408415327e336918)（Pi Durable/Chord 1.11.0、静的調査）。Roam の API を Araya の依存契約にはしない。
 
-| 根拠 | 設計への利用 |
-|---|---|
-| [Pi Durable README](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/durable/README.md), [Harness implementation](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/durable/src/harness/harness.ts), [Code Mode](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/durable/src/codemode/codemode.ts) | ライブラリ直接利用、submission/observe/replay/child tasks |
-| [Chord README](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/chord/README.md), [jobs](https://github.com/earendil-works/pi/tree/44c44ee2188c2ff9de33e815408415327e336918/packages/chord/src/jobs), [routines](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/chord/src/host/routines.ts) | 独立 Host/Store/Job/RPC/Worker/Plugin、claim/restart の境界 |
-| [Roam SessionControl](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/sessions/session-control.ts), [harness runtime](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/harness/runtime.ts) | 直接ライブラリ採用理由、Host との組合せ・起動/終了の参考 |
-| [Cache warming](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/providers/cache-warming.ts) | Main の cache 維持候補。native hook/費用/idle/reload の扱い |
-| [Subagent tasks](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/subagents/tasks.ts), [wakeups](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/harness/wakeups.ts) | native task/報告、run resume と HOOT wake の区別 |
-| [Plugin guide](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/docs/plugins.md), [role-at](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/src/things/role-at.ts) | 拡張・認可設計の参考。Roam 独自 API は必須でない |
-| [現行 agent/host.ts](https://github.com/koh110/araya/blob/fa0dd0690065d32b159f2e206707c342012559cf/packages/araya/src/agent/host.ts), [package.json](https://github.com/koh110/araya/blob/fa0dd0690065d32b159f2e206707c342012559cf/package.json), [loop/store.ts](https://github.com/koh110/araya/blob/fa0dd0690065d32b159f2e206707c342012559cf/packages/araya/src/loop/store.ts) | 既存直接利用と独自層の整理の起点 |
+| 根拠                                                                                                                                                                                                                                                                                                                                                                                                                                | 設計への利用                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| [Pi Durable README](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/durable/README.md), [Harness implementation](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/durable/src/harness/harness.ts), [Code Mode](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/durable/src/codemode/codemode.ts) | ライブラリ直接利用、submission/observe/replay/child tasks   |
+| [Chord README](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/chord/README.md), [jobs](https://github.com/earendil-works/pi/tree/44c44ee2188c2ff9de33e815408415327e336918/packages/chord/src/jobs), [routines](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/packages/chord/src/host/routines.ts)                                                 | 独立 Host/Store/Job/RPC/Worker/Plugin、claim/restart の境界 |
+| [Roam SessionControl](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/sessions/session-control.ts), [harness runtime](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/harness/runtime.ts)                                                                                                                                 | 直接ライブラリ採用理由、Host との組合せ・起動/終了の参考    |
+| [Cache warming](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/providers/cache-warming.ts)                                                                                                                                                                                                                                                                                    | Main の cache 維持候補。native hook/費用/idle/reload の扱い |
+| [Subagent tasks](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/subagents/tasks.ts), [wakeups](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/plugins/harness/wakeups.ts)                                                                                                                                                       | native task/報告、run resume と HOOT wake の区別            |
+| [Plugin guide](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/docs/plugins.md), [role-at](https://github.com/earendil-works/pi/blob/44c44ee2188c2ff9de33e815408415327e336918/apps/roam/src/things/role-at.ts)                                                                                                                                                                         | 拡張・認可設計の参考。Roam 独自 API は必須でない            |
+| [現行 agent/host.ts](https://github.com/koh110/araya/blob/fa0dd0690065d32b159f2e206707c342012559cf/packages/araya/src/agent/host.ts), [package.json](https://github.com/koh110/araya/blob/fa0dd0690065d32b159f2e206707c342012559cf/package.json), [loop/store.ts](https://github.com/koh110/araya/blob/fa0dd0690065d32b159f2e206707c342012559cf/packages/araya/src/loop/store.ts)                                                   | 既存直接利用と独自層の整理の起点                            |
 
 Roam Web UI、Roam API/SessionControl、agent-to-agent/plugin contracts、未マージ upstream MCP PR を P0 の必須条件にしない。Roam の機能をそのまま移植するのでなく、必要性と公開ライブラリでの代替を #281 で評価する。
 

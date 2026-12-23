@@ -4,7 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
-import { createNotificationFallbackJournal, type NotificationFallbackRecord } from './fallback-store.ts'
+import {
+  createNotificationFallbackJournal,
+  type NotificationFallbackRecord,
+} from './fallback-store.ts'
 
 test('notification fallback journal survives restart with per-sink and chunk delivery progress', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fallback-'))

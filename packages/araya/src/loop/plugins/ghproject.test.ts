@@ -14,7 +14,9 @@ function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
   return {
     cwd: '/tmp',
     env: {},
-    nowMs: () => {return new Date('2026-12-01T09:00:00.000Z').getTime()},
+    nowMs: () => {
+      return new Date('2026-12-01T09:00:00.000Z').getTime()
+    },
     timeoutMs: 5_000,
     ...overrides,
   }
@@ -42,8 +44,9 @@ function fakeRunCommand(
     _command: string,
     _args: readonly string[],
     _options: BoundedCommandOptions,
-  ): Promise<BoundedProcessResult> =>
-    {return typeof result === 'function' ? result(_command, _args) : result}
+  ): Promise<BoundedProcessResult> => {
+    return typeof result === 'function' ? result(_command, _args) : result
+  }
 }
 
 const BOARD_JSON = JSON.stringify({
@@ -165,10 +168,16 @@ test('ghproject: status 名は制御文字除去・60 字 cut・空なら unknow
   )
   const data = observations[0]?.data
   assert.ok(isGhProjectBoardData(data))
-  const names = data.statusCounts.map((status) => {return status.name})
+  const names = data.statusCounts.map((status) => {
+    return status.name
+  })
 
   assert.ok(names.includes('To​do list'))
-  assert.ok(names.some((name) => {return name === 'x'.repeat(60)}))
+  assert.ok(
+    names.some((name) => {
+      return name === 'x'.repeat(60)
+    }),
+  )
   assert.ok(names.includes('unknown'))
   for (const name of names) {
     assert.match(name, /^[\x20-\x7e\u00a0-\uffff]{1,60}$/u)
@@ -186,15 +195,16 @@ function isGhProjectBoardData(value: unknown): value is GhProjectBoardData {
     typeof value.totalCount === 'number' &&
     'statusCounts' in value &&
     Array.isArray(value.statusCounts) &&
-    value.statusCounts.every(
-      (status: unknown) =>
-        {return typeof status === 'object' &&
+    value.statusCounts.every((status: unknown) => {
+      return (
+        typeof status === 'object' &&
         status !== null &&
         !Array.isArray(status) &&
         'name' in status &&
         typeof status.name === 'string' &&
         'count' in status &&
-        typeof status.count === 'number'},
-    )
+        typeof status.count === 'number'
+      )
+    })
   )
 }

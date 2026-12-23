@@ -5,7 +5,18 @@ import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } f
 import type { InfiniteData } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { Activity, useEffect, useRef, useState } from "react";
-import { Animated, Easing, Keyboard, LayoutAnimation, PanResponder, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import {
+  Animated,
+  Easing,
+  Keyboard,
+  LayoutAnimation,
+  PanResponder,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+} from "react-native";
 import {
   clampSessionSheetHeight,
   nextSessionSheetSnap,
@@ -1111,7 +1122,7 @@ function LoopView({
         queryKey: ["session-monitor", "decision-inbox"],
       }),
     ]);
-  };
+  }
   const goalDeletionPrepareMutation = useMutation({
     mutationFn: prepareLoopGoalDeletion,
     onSuccess: async (preview) => {
@@ -1138,7 +1149,7 @@ function LoopView({
     setGoalDeletionPreview(null);
     setGoalDeletionError(error instanceof Error ? error.message : "Goalの状態を確認できませんでした。");
     await invalidateGoalDeletionQueries();
-  };
+  }
   const goalDeletionRetireMutation = useMutation({
     mutationFn: retireLoopGoal,
     onSuccess: async () => {
@@ -1869,12 +1880,12 @@ function SessionsView({
       easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     }).start(onComplete);
-  };
+  }
 
   function animateToSnap(nextSnap: SessionSheetSnap) {
     setSnap(nextSnap);
     animateSheetTo(sessionSheetHeight(nextSnap, containerHeightRef.current));
-  };
+  }
 
   function handleSelectConversation(conversationId: number) {
     closingRef.current = false;
@@ -1883,7 +1894,7 @@ function SessionsView({
     if (containerHeightRef.current > 0) {
       animateToSnap("half");
     }
-  };
+  }
 
   function handleClose() {
     if (closingRef.current) {
@@ -1893,7 +1904,7 @@ function SessionsView({
     animateSheetTo(0, () => {
       return onClearSelection();
     });
-  };
+  }
 
   function handleLayout(event: { nativeEvent: { layout: { height: number } } }) {
     const height = event.nativeEvent.layout.height;
@@ -1903,7 +1914,7 @@ function SessionsView({
         animateSheetTo(sessionSheetHeight("half", height));
       }
     }
-  };
+  }
 
   const panResponder = useRef(
     PanResponder.create({
@@ -2054,7 +2065,9 @@ function SessionsView({
                 </Text>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={snap === "full" ? "セッション詳細を半分に縮める" : "セッション詳細を全画面に広げる"}
+                  accessibilityLabel={
+                    snap === "full" ? "セッション詳細を半分に縮める" : "セッション詳細を全画面に広げる"
+                  }
                   onPress={() => {
                     return animateToSnap(nextSessionSheetSnap(snap));
                   }}
@@ -2086,64 +2099,67 @@ function SessionsView({
                 </Pressable>
               </View>
             </View>
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 4, paddingHorizontal: 10, paddingBottom: 12 }}>
-            {tailWarnings.map((warning, index) => {
-              return (
-                <Text key={`${index}-${warning}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-                  {warning}
-                </Text>
-              );
-            })}
-            {tailEntries.map((entry) => {
-              const quietLabel = quietEntryLabel(entry);
-              if (quietLabel !== null) {
-                const loadFullText = isToolExecutionEntry(entry)
-                  ? () => {
-                      return loadEntryText(entry);
-                    }
-                  : undefined;
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ gap: 4, paddingHorizontal: 10, paddingBottom: 12 }}
+            >
+              {tailWarnings.map((warning, index) => {
                 return (
-                  <QuietEntryRow
-                    key={entry.entryId}
-                    theme={theme}
-                    label={quietLabel}
-                    entry={entry}
-                    loadFullText={loadFullText}
-                  />
-                );
-              }
-              return (
-                <View key={entry.entryId} style={{ gap: 2 }}>
-                  <Text
-                    style={{
-                      color: entry.isError === true ? theme.colors.statusDanger : theme.colors.foregroundMuted,
-                      fontSize: 11,
-                    }}
-                  >
-                    {formatClock(entry.timestamp)} · {entry.kind}
-                    {entry.toolName !== null ? ` · ${entry.toolName}` : ""}
+                  <Text key={`${index}-${warning}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
+                    {warning}
                   </Text>
-                  <ExpandableText
-                    theme={theme}
-                    text={entry.summary}
-                    lines={3}
-                    loadFullText={() => {
-                      return loadEntryText(entry);
-                    }}
-                    color={entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground}
-                  />
-                </View>
-              );
-            })}
-            {tailEntries.length === 0 && !tailIsLoading && !tailIsError ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>直近アクションはありません。</Text>
-            ) : null}
-            {tailIsLoading && tailEntries.length === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>読み込み中…</Text>
-            ) : null}
-            {tailIsError ? (
-              <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>entry を読み込めませんでした。</Text>
-            ) : null}
+                );
+              })}
+              {tailEntries.map((entry) => {
+                const quietLabel = quietEntryLabel(entry);
+                if (quietLabel !== null) {
+                  const loadFullText = isToolExecutionEntry(entry)
+                    ? () => {
+                        return loadEntryText(entry);
+                      }
+                    : undefined;
+                  return (
+                    <QuietEntryRow
+                      key={entry.entryId}
+                      theme={theme}
+                      label={quietLabel}
+                      entry={entry}
+                      loadFullText={loadFullText}
+                    />
+                  );
+                }
+                return (
+                  <View key={entry.entryId} style={{ gap: 2 }}>
+                    <Text
+                      style={{
+                        color: entry.isError === true ? theme.colors.statusDanger : theme.colors.foregroundMuted,
+                        fontSize: 11,
+                      }}
+                    >
+                      {formatClock(entry.timestamp)} · {entry.kind}
+                      {entry.toolName !== null ? ` · ${entry.toolName}` : ""}
+                    </Text>
+                    <ExpandableText
+                      theme={theme}
+                      text={entry.summary}
+                      lines={3}
+                      loadFullText={() => {
+                        return loadEntryText(entry);
+                      }}
+                      color={entry.isError === true ? theme.colors.statusDanger : theme.colors.foreground}
+                    />
+                  </View>
+                );
+              })}
+              {tailEntries.length === 0 && !tailIsLoading && !tailIsError ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>直近アクションはありません。</Text>
+              ) : null}
+              {tailIsLoading && tailEntries.length === 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>読み込み中…</Text>
+              ) : null}
+              {tailIsError ? (
+                <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>entry を読み込めませんでした。</Text>
+              ) : null}
             </ScrollView>
           </Animated.View>
         </>
@@ -3108,7 +3124,7 @@ function MainMessageComposer({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "メッセージを送信できませんでした");
     }
-  };
+  }
   return (
     <View style={{ gap: 8 }}>
       {error !== null ? <Text style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
@@ -3250,7 +3266,7 @@ function MainConversationView({
         duration: event.duration > 10 ? event.duration : 250,
         update: { duration: 100, type: LayoutAnimation.Types[event.easing] },
       });
-    };
+    }
     const show = Keyboard.addListener("keyboardWillShow", (event) => {
       animateWithKeyboard(event);
       setKeyboardInset(event.endCoordinates.height);

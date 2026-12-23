@@ -153,7 +153,13 @@ const GOAL_ADD_HELP = [
 const SETTINGS_SET_HELP = [
   'araya loop settings set --<項目名> <値> ...',
   '  項目名は kebab-case のみ受け付けます（camelCase・位置引数・JSON 引数は受け付けません）。',
-  `  使える項目: ${SETTINGS_SET_OPTIONS.filter((name) => {return name !== 'data-dir'}).map((name) => {return `--${name}`}).join(' ')}`,
+  `  使える項目: ${SETTINGS_SET_OPTIONS.filter((name) => {
+    return name !== 'data-dir'
+  })
+    .map((name) => {
+      return `--${name}`
+    })
+    .join(' ')}`,
   '  各項目の意味と現在値は araya loop settings show で確認できます。',
   '例:',
   '  araya loop settings set --proposal-ttl-hours 720',
@@ -161,7 +167,9 @@ const SETTINGS_SET_HELP = [
 
 /** --help が指す subcommand 単位のヘルプ。該当がなければ null（呼び出し側が全体ヘルプを出す） */
 export function loopSubcommandHelp(args: readonly string[]): string | null {
-  const positionals = args.filter((arg) => {return !arg.startsWith('-')})
+  const positionals = args.filter((arg) => {
+    return !arg.startsWith('-')
+  })
 
   if (positionals[0] === 'goal' && positionals[1] === 'update') {
     return GOAL_UPDATE_HELP
@@ -179,17 +187,25 @@ export function loopSubcommandHelp(args: readonly string[]): string | null {
 }
 
 function camelToKebab(name: string) {
-  return name.replace(/[A-Z]/gu, (char) => {return `-${char.toLowerCase()}`})
+  return name.replace(/[A-Z]/gu, (char) => {
+    return `-${char.toLowerCase()}`
+  })
 }
 
-function assertKnownOptions(options: Record<string, string>, known: readonly string[], help: string) {
+function assertKnownOptions(
+  options: Record<string, string>,
+  known: readonly string[],
+  help: string,
+) {
   for (const name of Object.keys(options)) {
     if (known.includes(name)) {
       continue
     }
 
     const candidates = [camelToKebab(name), name.replace(/s$/u, '')]
-    const suggestion = candidates.find((candidate) => {return candidate !== name && known.includes(candidate)})
+    const suggestion = candidates.find((candidate) => {
+      return candidate !== name && known.includes(candidate)
+    })
     throw new Error(
       `loop_invalid_argument: 不明な option --${name} です${suggestion === undefined ? '' : `（--${suggestion} のことですか）`}\n${help}`,
     )
@@ -524,7 +540,9 @@ function proposalLine(state: LoopState, proposal: LoopProposal, nowMs = Date.now
       ? proposal.status === 'open'
         ? []
         : ['  closed: 記録なし（closure を記録する前に閉じた proposal）']
-      : [`  closed: ${proposal.closure.at} / by: ${proposal.closure.by} / ${proposal.closure.reason}`]),
+      : [
+          `  closed: ${proposal.closure.at} / by: ${proposal.closure.by} / ${proposal.closure.reason}`,
+        ]),
   ].join('\n')
 }
 
@@ -739,7 +757,9 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
   }
 
   const lines: string[] = []
-  function show(values: readonly string[]) {return values.length === 0 ? '（なし）' : values.join(' / ')}
+  function show(values: readonly string[]) {
+    return values.length === 0 ? '（なし）' : values.join(' / ')
+  }
 
   if (before.objective !== after.objective) {
     lines.push(`  objective: ${before.objective} → ${after.objective}`)
@@ -750,11 +770,15 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
   }
 
   if (before.constraints.join('\n') !== after.constraints.join('\n')) {
-    const removed = before.constraints.filter((entry) => {return !after.constraints.includes(entry)})
+    const removed = before.constraints.filter((entry) => {
+      return !after.constraints.includes(entry)
+    })
     lines.push(`  constraints: ${show(before.constraints)} → ${show(after.constraints)}`)
 
     if (removed.length > 0) {
-      lines.push(`  ⚠ constraints ${removed.length} 件が外れました（追記は --constraint-append）: ${removed.join(' / ')}`)
+      lines.push(
+        `  ⚠ constraints ${removed.length} 件が外れました（追記は --constraint-append）: ${removed.join(' / ')}`,
+      )
     }
   }
 
@@ -805,7 +829,11 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     }
 
     if (subcommand === 'add' || subcommand === 'update') {
-      assertKnownOptions(options, GOAL_WRITE_OPTIONS, subcommand === 'add' ? GOAL_ADD_HELP : GOAL_UPDATE_HELP)
+      assertKnownOptions(
+        options,
+        GOAL_WRITE_OPTIONS,
+        subcommand === 'add' ? GOAL_ADD_HELP : GOAL_UPDATE_HELP,
+      )
 
       if (subcommand === 'add' && options['constraint-append'] !== undefined) {
         throw new Error('loop_invalid_argument: --constraint-append は goal update だけで使えます')
@@ -872,7 +900,9 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         )
       }
 
-      const before = (await readLoopState(dataDir)).goals.find((goal) => {return goal.key === key.trim()})
+      const before = (await readLoopState(dataDir)).goals.find((goal) => {
+        return goal.key === key.trim()
+      })
       const appended = goalListOf(options['constraint-append'])
       const patch: LoopGoalUpdatePatch = {
         ...(requestedObjective !== undefined ? { objective: requestedObjective } : {}),
@@ -884,7 +914,9 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
           ? {
               constraints: [
                 ...before.constraints,
-                ...appended.filter((entry) => {return !before.constraints.includes(entry)}),
+                ...appended.filter((entry) => {
+                  return !before.constraints.includes(entry)
+                }),
               ],
             }
           : {}),
@@ -950,8 +982,14 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     if (subcommand === 'set') {
       assertKnownOptions(options, SETTINGS_SET_OPTIONS, SETTINGS_SET_HELP)
 
-      if (Object.keys(options).every((name) => {return name === 'data-dir'})) {
-        throw new Error(`loop_invalid_argument: settings set では変更する項目を指定してください\n${SETTINGS_SET_HELP}`)
+      if (
+        Object.keys(options).every((name) => {
+          return name === 'data-dir'
+        })
+      ) {
+        throw new Error(
+          `loop_invalid_argument: settings set では変更する項目を指定してください\n${SETTINGS_SET_HELP}`,
+        )
       }
 
       const mode = options.mode

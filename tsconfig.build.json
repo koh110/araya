@@ -6,11 +6,6 @@
     "rootDir": "packages/araya",
     "rewriteRelativeImportExtensions": true
   },
-  "include": [
-    "packages/araya/bin/**/*.ts",
-    "packages/araya/src/**/*.ts"
-  ],
-  "exclude": [
-    "packages/araya/src/**/*.test.ts"
-  ]
+  "include": ["packages/araya/bin/**/*.ts", "packages/araya/src/**/*.ts"],
+  "exclude": ["packages/araya/src/**/*.test.ts"]
 }

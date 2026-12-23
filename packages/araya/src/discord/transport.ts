@@ -355,7 +355,9 @@ export function createDiscordPlugin(
   const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = {
     current: null,
   }
-  const missionEntryRef: { current: ReturnType<MissionEntryFactory> extends Promise<infer T> ? T : never } = {
+  const missionEntryRef: {
+    current: ReturnType<MissionEntryFactory> extends Promise<infer T> ? T : never
+  } = {
     current: null,
   }
   // report の deliver は gateway 作成後でないと送れないので、late binding で参照する。
@@ -2891,7 +2893,8 @@ export function createDiscordPlugin(
         }
 
         await Promise.all([closeGateway(), settleBridgeClose()])
-      }  const shutdownOutcome = await appHost.shutdown({
+      }
+      const shutdownOutcome = await appHost.shutdown({
         loopBudgetMs: waits.loopMs,
         sessionBudgetMs: waits.sessionMs,
         onQuiesce: quiesceViewer,

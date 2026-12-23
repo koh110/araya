@@ -44,7 +44,9 @@ export function isSecretEnvName(name: string) {
     return false
   }
 
-  return SECRET_NAME_PARTS.some((part) => {return upper.includes(part)})
+  return SECRET_NAME_PARTS.some((part) => {
+    return upper.includes(part)
+  })
 }
 
 // 秘密とみなす環境変数の値を、重複を除いて長い順に返す。短い値は普通の語と重なりやすいので置き換えない
@@ -57,7 +59,9 @@ export function collectSecretValues(env: Readonly<Record<string, string | undefi
     }
   }
 
-  return [...values].sort((left, right) => {return right.length - left.length})
+  return [...values].sort((left, right) => {
+    return right.length - left.length
+  })
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -159,7 +163,9 @@ export type Redactor = ReturnType<typeof createRedactor>
 
 // 置き換えた回数を数える。値は長い順に置き換え、最後に URL の userinfo を置き換える
 export function createRedactor(secretValues: readonly string[]) {
-  const values = [...secretValues].sort((left, right) => {return right.length - left.length})
+  const values = [...secretValues].sort((left, right) => {
+    return right.length - left.length
+  })
   let count = 0
 
   function redact(text: string) {
@@ -269,7 +275,9 @@ export function createRedactor(secretValues: readonly string[]) {
     }
 
     if (Array.isArray(value)) {
-      return value.map((item) => {return redactDeep(item)})
+      return value.map((item) => {
+        return redactDeep(item)
+      })
     }
 
     if (isPlainObject(value)) {
@@ -280,7 +288,11 @@ export function createRedactor(secretValues: readonly string[]) {
   }
 
   function redactRecord(value: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => {return [key, redactDeep(item)]}))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => {
+        return [key, redactDeep(item)]
+      }),
+    )
   }
 
   return {

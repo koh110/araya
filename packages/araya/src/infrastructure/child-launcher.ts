@@ -112,12 +112,13 @@ export async function launchChildAndWait(options: {
 }): Promise<ChildStopOutcome> {
   const spawnChild =
     options.spawnChild ??
-    ((input) =>
-      {return spawn(input.command, input.args, {
+    ((input) => {
+      return spawn(input.command, input.args, {
         env: input.env,
         shell: false,
         stdio: ['ignore', 'ignore', 'pipe'],
-      })})
+      })
+    })
   let child: ChildProcess
 
   try {

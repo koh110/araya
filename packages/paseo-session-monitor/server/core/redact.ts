@@ -7,7 +7,7 @@
  * 秘密らしき値をパターンでマスクする。
  */
 
-const REDACTED = "[REDACTED]";
+const REDACTED = '[REDACTED]'
 
 const PATTERNS: ReadonlyArray<{ pattern: RegExp; replace: string }> = [
   // OpenAI / Anthropic 風 API key
@@ -30,19 +30,19 @@ const PATTERNS: ReadonlyArray<{ pattern: RegExp; replace: string }> = [
   },
   // URL の userinfo (user:password@host)
   { pattern: /\/\/([^/\s@]+)@/g, replace: `//${REDACTED}@` },
-];
+]
 
 export function redactSecrets(text: string): string {
-  let out = text;
+  let out = text
   for (const { pattern, replace } of PATTERNS) {
-    out = out.replace(pattern, replace);
+    out = out.replace(pattern, replace)
   }
-  return out;
+  return out
 }
 
 export function truncate(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
-    return text;
+    return text
   }
-  return `${text.slice(0, Math.max(0, maxLength - 1))}…`;
+  return `${text.slice(0, Math.max(0, maxLength - 1))}…`
 }

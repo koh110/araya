@@ -45,7 +45,9 @@ function makeConversationWatch(value: ConversationView) {
       start: (next) => {
         listener = next
       },
-      stop: async () => {return stopped},
+      stop: async () => {
+        return stopped
+      },
       closed: Promise.resolve(stopped),
     } satisfies ConversationWatch,
     update: async (next: ConversationView) => {
@@ -187,7 +189,9 @@ function makeProgressFixture(
     start: (listener) => {
       graphListener = listener
     },
-    stop: async () => {return stopped},
+    stop: async () => {
+      return stopped
+    },
     closed: Promise.resolve(stopped),
   }
   const rootWatch = makeConversationWatch(input.rootView ?? liveView({}))
@@ -208,26 +212,35 @@ function makeProgressFixture(
 
           return {
             id,
-            watch: async () =>
-              {return makeConversationWatch(input.childView ?? childView(childWatchCount)).watch},
+            watch: async () => {
+              return makeConversationWatch(input.childView ?? childView(childWatchCount)).watch
+            },
           }
         },
-        getTask: async <Result>(id: TaskId<Result>) => {return {
-          id,
-          conversationId: ROOT_CONVERSATION_ID,
-          kind: 'araya-task-report',
-          version: 1,
-          input: { childConversationId: CHILD_CONVERSATION_ID },
-          background: true,
-          abortRequested: false,
-          state: { status: 'running' as const, checkpoint: { phase: 'deliver' } },
-        }},
-        watchDoc: async () => {return undefined},
-        watchTaskGraph: async () => {return graphWatch},
+        getTask: async <Result>(id: TaskId<Result>) => {
+          return {
+            id,
+            conversationId: ROOT_CONVERSATION_ID,
+            kind: 'araya-task-report',
+            version: 1,
+            input: { childConversationId: CHILD_CONVERSATION_ID },
+            background: true,
+            abortRequested: false,
+            state: { status: 'running' as const, checkpoint: { phase: 'deliver' } },
+          }
+        },
+        watchDoc: async () => {
+          return undefined
+        },
+        watchTaskGraph: async () => {
+          return graphWatch
+        },
       },
       root: {
         id: ROOT_CONVERSATION_ID,
-        watch: async () => {return rootWatch.watch},
+        watch: async () => {
+          return rootWatch.watch
+        },
       },
       context: BACKGROUND_CONTEXT,
       redactor: input.redactor,
@@ -244,7 +257,9 @@ function makeProgressFixture(
     }),
     delivered,
     logs,
-    childWatchCount: () => {return childWatchCount},
+    childWatchCount: () => {
+      return childWatchCount
+    },
     updateGraph: async (graph: TaskGraph) => {
       if (graphListener === undefined) {
         throw new Error('Task graph watcher is not ready')
@@ -272,29 +287,45 @@ test('progress monitor: watch 開始時点ですでに進行中なら経過時�
     start: (listener) => {
       rootListener = listener
     },
-    stop: async () => {return stopped},
+    stop: async () => {
+      return stopped
+    },
     closed: Promise.resolve(stopped),
   }
   const graphWatch: TaskGraphWatch = {
     value: { tasks: {} },
     start: () => {},
-    stop: async () => {return stopped},
+    stop: async () => {
+      return stopped
+    },
     closed: Promise.resolve(stopped),
   }
   const delivered: string[] = []
   const monitor = await createArayaProgressMonitor({
     harness: {
-      conversation: async () => {return undefined},
-      getTask: async () => {return undefined},
-      watchDoc: async () => {return undefined},
-      watchTaskGraph: async () => {return graphWatch},
+      conversation: async () => {
+        return undefined
+      },
+      getTask: async () => {
+        return undefined
+      },
+      watchDoc: async () => {
+        return undefined
+      },
+      watchTaskGraph: async () => {
+        return graphWatch
+      },
     },
     root: {
       id: ROOT_CONVERSATION_ID,
-      watch: async () => {return rootWatch},
+      watch: async () => {
+        return rootWatch
+      },
     },
     context: BACKGROUND_CONTEXT,
-    nowMs: () => {return 123_456},
+    nowMs: () => {
+      return 123_456
+    },
     deliverProgress: async (text) => {
       delivered.push(text)
     },
@@ -462,12 +493,16 @@ test('progress monitor: 同じ conversation の工程通知を作業順に直列
     })
     assert.equal(deliveryCalls, 2)
     assert.deepEqual(
-      fixture.delivered.map((text) => {return text.match(/(?:コマンドを実行中|ファイルを編集中)/u)?.[0]}),
+      fixture.delivered.map((text) => {
+        return text.match(/(?:コマンドを実行中|ファイルを編集中)/u)?.[0]
+      }),
       ['コマンドを実行中', 'ファイルを編集中'],
     )
   } finally {
     firstDelivery.resolve()
-    await fixture.monitorPromise.then((monitor) => {return monitor.close()})
+    await fixture.monitorPromise.then((monitor) => {
+      return monitor.close()
+    })
   }
 })
 
@@ -592,9 +627,9 @@ test('progress monitor: command 要約は 120 字を超えたら … で切る',
   const monitor = await fixture.monitorPromise
 
   try {
-    const command = `echo ${Array.from({ length: 40 }, (_, index) => {return `arg${index.toString()}`}).join(
-      ' ',
-    )}`
+    const command = `echo ${Array.from({ length: 40 }, (_, index) => {
+      return `arg${index.toString()}`
+    }).join(' ')}`
     await fixture.updateRoot(
       callView(
         {
@@ -644,9 +679,9 @@ test('progress monitor: 同一 run の通知は 8 通で打ち切り、log に�
     assert.equal(fixture.delivered.length, 8)
     assert.equal(fixture.delivered[0], 'コマンドを実行中\n```bash\necho 0\n```')
 
-    const capped = fixture.logs.filter(
-      (entry) => {return entry['type'] === 'discord_progress_notice_capped'},
-    )
+    const capped = fixture.logs.filter((entry) => {
+      return entry['type'] === 'discord_progress_notice_capped'
+    })
     assert.equal(capped.length, 1)
     assert.equal(capped[0]?.['cap'], 8)
     assert.deepEqual(Object.keys(capped[0] ?? {}).sort(), [
@@ -667,18 +702,21 @@ test('progress monitor: 自動進捗は 10 秒 window 内の複数の tool call 
   const fixture = makeProgressFixture({
     rootView: liveView({ run: { inputs: ['main-run'] } }),
     noticeMinIntervalMs: 10_000,
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
   })
   const monitor = await fixture.monitorPromise
 
-  const bashView = (callId: string, command: string) =>
-    {return callView(
+  const bashView = (callId: string, command: string) => {
+    return callView(
       {
         run: { inputs: ['main-run'] },
         tools: [{ status: 'running', name: 'bash', callId }],
       },
       { id: callId, name: 'bash', arguments: { command } },
-    )}
+    )
+  }
 
   try {
     // window を開ける initial signal（t0）
@@ -758,10 +796,9 @@ test('progress monitor: bash 実行中 notice の command は 600 字を超え�
   const monitor = await fixture.monitorPromise
 
   try {
-    const command = `echo ${Array.from(
-      { length: 150 },
-      (_, index) => {return `arg${index.toString().padStart(3, '0')}`},
-    ).join(' ')}`
+    const command = `echo ${Array.from({ length: 150 }, (_, index) => {
+      return `arg${index.toString().padStart(3, '0')}`
+    }).join(' ')}`
     assert.ok(command.length > 600)
     await fixture.updateRoot(
       callView(
@@ -882,7 +919,9 @@ test('progress monitor: bash が完了しても tool 結果の本文はどの no
       'FAILED-TOOL-RESULT-6b18',
     ]) {
       assert.equal(
-        fixture.delivered.filter((text) => {return text.includes(marker)}).length,
+        fixture.delivered.filter((text) => {
+          return text.includes(marker)
+        }).length,
         0,
         `tool 結果の本文 ${marker} が notice に混ざった: ${fixture.delivered.join(' | ')}`,
       )
@@ -1004,13 +1043,23 @@ test('progress monitor: tool 結果が混ざっても実行中 notice の per-ru
 
     // 実行中 notice 8 通だけ。tool 結果の通知は足されない（tool_output 用の cap も必要ない）
     assert.equal(fixture.delivered.length, 8)
-    assert.equal(fixture.delivered.filter((text) => {return text.startsWith('コマンドを実行中')}).length, 8)
-    assert.equal(fixture.delivered[0], 'コマンドを実行中\n```bash\necho 0\n```')
-    assert.equal(fixture.delivered.filter((text) => {return text.includes('-marker')}).length, 0)
-
-    const capped = fixture.logs.filter(
-      (entry) => {return entry['type'] === 'discord_progress_notice_capped'},
+    assert.equal(
+      fixture.delivered.filter((text) => {
+        return text.startsWith('コマンドを実行中')
+      }).length,
+      8,
     )
+    assert.equal(fixture.delivered[0], 'コマンドを実行中\n```bash\necho 0\n```')
+    assert.equal(
+      fixture.delivered.filter((text) => {
+        return text.includes('-marker')
+      }).length,
+      0,
+    )
+
+    const capped = fixture.logs.filter((entry) => {
+      return entry['type'] === 'discord_progress_notice_capped'
+    })
     assert.equal(capped.length, 1)
     assert.equal(capped[0]?.['cap'], 8)
     assert.deepEqual(Object.keys(capped[0] ?? {}).sort(), [
@@ -1031,25 +1080,29 @@ test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 wind
   const fixture = makeProgressFixture({
     rootView: liveView({ run: { inputs: ['main-run'] } }),
     noticeMinIntervalMs: 10_000,
-    nowMs: () => {return nowMs},
+    nowMs: () => {
+      return nowMs
+    },
   })
   const monitor = await fixture.monitorPromise
 
-  const bashView = (callId: string, command: string) =>
-    {return callView(
+  const bashView = (callId: string, command: string) => {
+    return callView(
       {
         run: { inputs: ['main-run'] },
         tools: [{ status: 'running', name: 'bash', callId }],
       },
       { id: callId, name: 'bash', arguments: { command } },
-    )}
+    )
+  }
 
-  const completedView = (callId: string, command: string) =>
-    {return completedCallView(
+  const completedView = (callId: string, command: string) => {
+    return completedCallView(
       nextGenerationLiveDoc(),
       { id: callId, name: 'bash', arguments: { command } },
       { text: `tool-result-${callId}-marker` },
-    )}
+    )
+  }
 
   try {
     // window を開ける initial signal（t0）
@@ -1073,7 +1126,12 @@ test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 wind
       'コマンドを実行中\n```bash\necho first\n```',
       'コマンドを実行中\n```bash\necho third\n```',
     ])
-    assert.equal(fixture.delivered.filter((text) => {return text.includes('-marker')}).length, 0)
+    assert.equal(
+      fixture.delivered.filter((text) => {
+        return text.includes('-marker')
+      }).length,
+      0,
+    )
 
     const status = monitor.snapshot()
     assert.equal(status.main?.operation, 'generation')
@@ -1147,13 +1205,17 @@ test('progress monitor: git 実行の bare 40 / 64 字 16 進 object id は noti
     ])
     // 送出成功の log 仕様（type / operation / kind / hasDetail）は変えない
     assert.deepEqual(
-      fixture.logs.filter((entry) => {return entry['type'] === 'progress_delivered'}),
-      commands.map(() => {return {
-        type: 'progress_delivered',
-        operation: 'bash',
-        kind: 'main',
-        hasDetail: true,
-      }}),
+      fixture.logs.filter((entry) => {
+        return entry['type'] === 'progress_delivered'
+      }),
+      commands.map(() => {
+        return {
+          type: 'progress_delivered',
+          operation: 'bash',
+          kind: 'main',
+          hasDetail: true,
+        }
+      }),
     )
     // log に command 本文・object id を残さない
     assert.doesNotMatch(

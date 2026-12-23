@@ -19,9 +19,18 @@ const ARAYA_COMMAND_NAMES = ['araya', 'loop'] as const
 export const SESSION_COMMAND_NAME = 'araya'
 export const LOOP_COMMAND_NAME = 'loop'
 
-type SlashStringOption = Extract<APIApplicationCommandOption, { type: ApplicationCommandOptionType.String }>
-type SlashIntegerOption = Extract<APIApplicationCommandOption, { type: ApplicationCommandOptionType.Integer }>
-type SlashBooleanOption = Extract<APIApplicationCommandOption, { type: ApplicationCommandOptionType.Boolean }>
+type SlashStringOption = Extract<
+  APIApplicationCommandOption,
+  { type: ApplicationCommandOptionType.String }
+>
+type SlashIntegerOption = Extract<
+  APIApplicationCommandOption,
+  { type: ApplicationCommandOptionType.Integer }
+>
+type SlashBooleanOption = Extract<
+  APIApplicationCommandOption,
+  { type: ApplicationCommandOptionType.Boolean }
+>
 type SlashOption = SlashStringOption | SlashIntegerOption | SlashBooleanOption
 
 export type SlashSubCommand = {
@@ -63,13 +72,20 @@ function subcommand(name: string, description: string, options?: SlashOption[]):
 }
 
 // Discord の subcommand は 2 段まで（group -> subcommand）。loop goal add は group 'goal' 配下にする
-function group(name: string, description: string, options: SlashSubCommand[]): SlashSubCommandGroup {
+function group(
+  name: string,
+  description: string,
+  options: SlashSubCommand[],
+): SlashSubCommandGroup {
   return { type: SLASH_SUB_COMMAND_GROUP_TYPE, name, description, options }
 }
 
 const GOAL_KEY_OPTION = stringOption('key', 'goal key（araya loop goal list で見られる key）', true)
 const GOAL_OBJECTIVE_OPTION = stringOption('objective', '目的（1 文。goal の objective）')
-const GOAL_SCOPE_OPTION = stringOption('scope', '対象 scope。複数あるときは , で並べる（例: github:koh110/araya）')
+const GOAL_SCOPE_OPTION = stringOption(
+  'scope',
+  '対象 scope。複数あるときは , で並べる（例: github:koh110/araya）',
+)
 const GOAL_CONSTRAINT_OPTION = stringOption('constraint', '制約。複数あるときは , で並べる')
 const GOAL_CONSTRAINT_APPEND_OPTION = stringOption(
   'constraint-append',
@@ -99,19 +115,25 @@ const SETTINGS_SET_OPTIONS: SlashOption[] = [
   },
   integerOption('tick-minutes', 'poll 間隔（分）'),
   integerOption('max-runs-per-day', '1 UTC 日の model 判断 run 上限'),
-  stringOption('notify-decisions', '即時通知する decision。, で並べる（noop,wait,investigate,dispatch,request_human,invalid）'),
+  stringOption(
+    'notify-decisions',
+    '即時通知する decision。, で並べる（noop,wait,investigate,dispatch,request_human,invalid）',
+  ),
   booleanOption('precheck', '観測 fingerprint が同じ occurrence で model を呼ばない precheck'),
   integerOption('watchdog-hours', 'この時間内に 1 回 model で全体を見る（watchdog）'),
   stringOption('digest-hour-utc', 'digest を送る UTC 時（0-23）、出さないなら none'),
   integerOption('reset-conversation-after-runs', 'この回数 run を重ねた会話 session を作り直す'),
   integerOption('goal-review-days', '新しい goal の review 期限（日）'),
-  integerOption('goal-patrol-minutes', 'active goal の定期巡査間隔（分。0 で巡査なし、30 で 30 分間隔）'),
+  integerOption(
+    'goal-patrol-minutes',
+    'active goal の定期巡査間隔（分。0 で巡査なし、30 で 30 分間隔）',
+  ),
   integerOption('proposal-ttl-hours', 'open proposal の期限（時間）'),
   integerOption('max-proposal-reminders', 'open proposal の再提醒の上限（回）'),
   booleanOption('auto-dispatch', 'mode=active のとき dispatch を自動 inject する'),
   booleanOption(
     'conversation-read',
-    'true で loop 判断 run に main 会話 transcript を読む read-only tool が入る（既定 false）'
+    'true で loop 判断 run に main 会話 transcript を読む read-only tool が入る（既定 false）',
   ),
   integerOption('max-injects-per-day', '1 UTC 日の inject 上限（人間の承認も含む）'),
   integerOption('inject-cooldown-minutes', 'inject 同士の間隔（分）'),
@@ -124,16 +146,26 @@ const SESSION_COMMAND: SlashCommand = {
     subcommand('status', '会話 session と loop の状態を 1 画面で返す'),
     subcommand('stop', '実行中の submit と実行待ちの依頼へ中止を要求する'),
     subcommand('reset', 'この channel の会話 session を作り直す（inject 済みの文脈も切れる）'),
-    subcommand('model', 'main conversation の model を切り替える（引数なしなら選択できる model の一覧。設定ファイルにも書き戻す）', [
-      stringOption('model', 'model reference <provider>/<model id>（例: anthropic/claude-sonnet-4-5）。省略すると選択できる model の一覧', false),
-      {
-        name: 'thinking',
-        description: 'thinking level（省略時は設定ファイルの値を保つ）',
-        type: SLASH_STRING_TYPE,
-        required: false,
-        choices: THINKING_LEVELS.map((level) => {return { name: level, value: level }}),
-      },
-    ]),
+    subcommand(
+      'model',
+      'main conversation の model を切り替える（引数なしなら選択できる model の一覧。設定ファイルにも書き戻す）',
+      [
+        stringOption(
+          'model',
+          'model reference <provider>/<model id>（例: anthropic/claude-sonnet-4-5）。省略すると選択できる model の一覧',
+          false,
+        ),
+        {
+          name: 'thinking',
+          description: 'thinking level（省略時は設定ファイルの値を保つ）',
+          type: SLASH_STRING_TYPE,
+          required: false,
+          choices: THINKING_LEVELS.map((level) => {
+            return { name: level, value: level }
+          }),
+        },
+      ],
+    ),
     subcommand('help', 'command 一覧と loop の使い方を返す'),
   ],
 }
@@ -190,7 +222,10 @@ export const LOOP_COMMAND: SlashCommand = {
         stringOption('key', 'proposal key', true),
       ]),
     ]),
-    subcommand('reset-schedule', 'schedule だけ戻す（run 記録・settings・proposals・inject request は保つ）'),
+    subcommand(
+      'reset-schedule',
+      'schedule だけ戻す（run 記録・settings・proposals・inject request は保つ）',
+    ),
   ],
 }
 
@@ -201,11 +236,22 @@ export const REMOVED_COMMAND_REPLY =
   'araya の task 機構（/araya task ...）は撤去しました。会話は channel の message で、操作は /araya status・/araya stop・/araya reset・/loop ... の slash command でお願いします'
 
 // 撤去済みの subcommand 名（guild に古い定義が残っている場合に分かる形での案内を返す）
-export const REMOVED_TASK_SUBCOMMANDS = ['task', 'spawn', 'watch', 'submit', 'cancel', 'retry', 'list', 'show'] as const
+export const REMOVED_TASK_SUBCOMMANDS = [
+  'task',
+  'spawn',
+  'watch',
+  'submit',
+  'cancel',
+  'retry',
+  'list',
+  'show',
+] as const
 
 // 登録済み command 名かどうか（未知の name の interaction は無視する）
 export function isArayaCommandName(name: string) {
-  return ARAYA_COMMAND_NAMES.some((commandName) => {return commandName === name.toLowerCase()})
+  return ARAYA_COMMAND_NAMES.some((commandName) => {
+    return commandName === name.toLowerCase()
+  })
 }
 
 // Discord の subcommand name は `[a-z0-9_-]{1,32}`。定義が壊れていない startup 時に確かめる
@@ -241,7 +287,11 @@ export function validateArayaSlashCommands(commands: readonly SlashCommand[]): s
             problems.push(`${command.name} ${entry.name} の下に subcommand 以外があります`)
           }
 
-          validateOptions(`${command.name} ${entry.name} ${option.name}`, option.options ?? [], problems)
+          validateOptions(
+            `${command.name} ${entry.name} ${option.name}`,
+            option.options ?? [],
+            problems,
+          )
         }
 
         continue
@@ -272,7 +322,11 @@ function validateOptions(where: string, options: readonly SlashOption[], problem
       problems.push(`option description が不正: ${where} ${option.name}`)
     }
 
-    if (optionType !== SLASH_STRING_TYPE && optionType !== SLASH_INTEGER_TYPE && optionType !== SLASH_BOOLEAN_TYPE) {
+    if (
+      optionType !== SLASH_STRING_TYPE &&
+      optionType !== SLASH_INTEGER_TYPE &&
+      optionType !== SLASH_BOOLEAN_TYPE
+    ) {
       problems.push(`option type が不正: ${where} ${option.name}`)
     }
   }

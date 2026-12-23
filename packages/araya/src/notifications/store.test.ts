@@ -13,7 +13,11 @@ async function makeDataDir() {
 test('notification store: append is durable, ordered, cursor-paginated, and idempotent', async () => {
   const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const event = {
     id: 'stable-event-1',
     kind: 'task-report' as const,
@@ -31,7 +35,11 @@ test('notification store: append is durable, ordered, cursor-paginated, and idem
   assert.deepEqual(duplicate, first)
   await assert.rejects(store.append({ ...event, body: '別内容' }), /notification_id_conflict/u)
 
-  const restartedStore = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const restartedStore = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const history = await restartedStore.history(null, 10)
 
   assert.deepEqual(history.events, [{ ...event, sequence: 1 }])
@@ -48,7 +56,9 @@ test('notification store: append is durable, ordered, cursor-paginated, and idem
 
   assert.equal(next.sequence, 2)
   assert.deepEqual(
-    page.events.map((candidate) => {return candidate.id}),
+    page.events.map((candidate) => {
+      return candidate.id
+    }),
     [next.id],
   )
   assert.equal(page.nextCursor, 2)
@@ -57,7 +67,11 @@ test('notification store: append is durable, ordered, cursor-paginated, and idem
 test('notification store: expires and bounds only progress history, then signals cursor reset', async () => {
   const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
 
   await store.append({
     id: 'task-keep',
@@ -77,7 +91,9 @@ test('notification store: expires and bounds only progress history, then signals
   const history = await store.history(0, 10)
 
   assert.deepEqual(
-    history.events.map((event) => {return event.id}),
+    history.events.map((event) => {
+      return event.id
+    }),
     ['task-keep'],
   )
   assert.equal(history.reset, true)
@@ -97,22 +113,28 @@ test('notification store: progress replay retention does not prune pending sink 
       version: 2,
       nextSequence: 503,
       droppedThrough: 0,
-      events: Array.from({ length: 502 }, (_, index) => {return {
-        id: `progress-${index + 1}`,
-        kind: 'progress',
-        createdAtMs: nowMs,
-        title: null,
-        body: `progress ${index + 1}`,
-        sequence: index + 1,
-        storedAtMs: nowMs,
-        deliveries: {
-          discord: { status: 'pending', attempts: 0, retryAtMs: nowMs },
-          paseo: { status: 'queued', attempts: 0, retryAtMs: 0 },
-        },
-      }}),
+      events: Array.from({ length: 502 }, (_, index) => {
+        return {
+          id: `progress-${index + 1}`,
+          kind: 'progress',
+          createdAtMs: nowMs,
+          title: null,
+          body: `progress ${index + 1}`,
+          sequence: index + 1,
+          storedAtMs: nowMs,
+          deliveries: {
+            discord: { status: 'pending', attempts: 0, retryAtMs: nowMs },
+            paseo: { status: 'queued', attempts: 0, retryAtMs: 0 },
+          },
+        }
+      }),
     }),
   )
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const historyEvents = []
   let cursor = 0
 
@@ -142,22 +164,28 @@ test('notification store: history cap preserves pending report identity for retr
       version: 2,
       nextSequence: 1_003,
       droppedThrough: 0,
-      events: Array.from({ length: 1_002 }, (_, index) => {return {
-        id: `report-${index + 1}`,
-        kind: 'task-report',
-        createdAtMs: nowMs,
-        title: null,
-        body: `report ${index + 1}`,
-        sequence: index + 1,
-        storedAtMs: nowMs,
-        deliveries: {
-          discord: { status: 'pending', attempts: 1, retryAtMs: nowMs },
-          paseo: { status: 'queued', attempts: 0, retryAtMs: 0 },
-        },
-      }}),
+      events: Array.from({ length: 1_002 }, (_, index) => {
+        return {
+          id: `report-${index + 1}`,
+          kind: 'task-report',
+          createdAtMs: nowMs,
+          title: null,
+          body: `report ${index + 1}`,
+          sequence: index + 1,
+          storedAtMs: nowMs,
+          deliveries: {
+            discord: { status: 'pending', attempts: 1, retryAtMs: nowMs },
+            paseo: { status: 'queued', attempts: 0, retryAtMs: 0 },
+          },
+        }
+      }),
     }),
   )
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const firstPage = await store.history(0, 100)
   const retried = await store.append(
     {
@@ -180,15 +208,27 @@ test('notification store: history cap preserves pending report identity for retr
 test('notification store excludes fallback events before applying the pending page limit', async () => {
   const dataDir = await makeDataDir()
   const nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
-  const excludedIds = new Set(Array.from({ length: 25 }, (_, index) => {return `fallback-${index + 1}`}))
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
+  const excludedIds = new Set(
+    Array.from({ length: 25 }, (_, index) => {
+      return `fallback-${index + 1}`
+    }),
+  )
 
   for (const id of [...excludedIds, 'regular-1', 'regular-2']) {
-    await store.append({ id, kind: 'task-report', createdAtMs: nowMs, title: null, body: id }, ['discord'])
+    await store.append({ id, kind: 'task-report', createdAtMs: nowMs, title: null, body: id }, [
+      'discord',
+    ])
   }
 
   assert.deepEqual(
-    (await store.pendingDeliveries('discord', 2, excludedIds)).map(({ id }) => {return id}),
+    (await store.pendingDeliveries('discord', 2, excludedIds)).map(({ id }) => {
+      return id
+    }),
     ['regular-1', 'regular-2'],
   )
 })
@@ -219,7 +259,11 @@ test('notification store: tracks each configured sink independently and migrates
     }),
   )
   let nowMs = 1_700_000_010_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
 
   assert.deepEqual(await store.pendingDeliveries('discord', 10), [])
   assert.deepEqual(await store.deliveryState('legacy-1', 'discord'), {
@@ -253,7 +297,9 @@ test('notification store: tracks each configured sink independently and migrates
   assert.deepEqual(await store.pendingDeliveries('test-sink', 10), [])
   nowMs += 15_000
   assert.deepEqual(
-    (await store.pendingDeliveries('test-sink', 10)).map((event) => {return event.id}),
+    (await store.pendingDeliveries('test-sink', 10)).map((event) => {
+      return event.id
+    }),
     ['new-1'],
   )
 })
@@ -263,18 +309,27 @@ test('notification store: bounds important history and replays from a retention 
   let nowMs = 1_700_000_000_000
   const historyPath = path.join(dataDir, 'notifications', 'history.json')
   await fs.mkdir(path.dirname(historyPath), { recursive: true })
-  const events = Array.from({ length: 1_002 }, (_, index) => {return {
-    id: `retained-${index + 1}`,
-    kind: 'task-report',
-    createdAtMs: nowMs,
-    title: null,
-    body: 'retained',
-    sequence: index + 1,
-    storedAtMs: index === 0 ? nowMs - 90 * 24 * 60 * 60 * 1000 - 1 : nowMs,
-    deliveries: {},
-  }})
-  await fs.writeFile(historyPath, JSON.stringify({ version: 2, nextSequence: 1_003, droppedThrough: 0, events }))
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const events = Array.from({ length: 1_002 }, (_, index) => {
+    return {
+      id: `retained-${index + 1}`,
+      kind: 'task-report',
+      createdAtMs: nowMs,
+      title: null,
+      body: 'retained',
+      sequence: index + 1,
+      storedAtMs: index === 0 ? nowMs - 90 * 24 * 60 * 60 * 1000 - 1 : nowMs,
+      deliveries: {},
+    }
+  })
+  await fs.writeFile(
+    historyPath,
+    JSON.stringify({ version: 2, nextSequence: 1_003, droppedThrough: 0, events }),
+  )
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
 
   try {
     const pages = []
@@ -293,7 +348,14 @@ test('notification store: bounds important history and replays from a retention 
     assert.equal(pages.length, 1_000)
     assert.equal(pages[0]?.sequence, 3)
     assert.equal(pages.at(-1)?.sequence, 1_002)
-    assert.equal(new Set(pages.map((event) => {return event.sequence})).size, 1_000)
+    assert.equal(
+      new Set(
+        pages.map((event) => {
+          return event.sequence
+        }),
+      ).size,
+      1_000,
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
@@ -304,18 +366,27 @@ test('notification store: advances pages after sparse retention pruning', async 
   const nowMs = 1_700_000_000_000
   const historyPath = path.join(dataDir, 'notifications', 'history.json')
   await fs.mkdir(path.dirname(historyPath), { recursive: true })
-  const events = Array.from({ length: 102 }, (_, index) => {return {
-    id: `sparse-${index + 1}`,
-    kind: index === 100 ? 'progress' : 'task-report',
-    createdAtMs: nowMs,
-    title: null,
-    body: 'event',
-    sequence: index + 1,
-    storedAtMs: index === 100 ? nowMs - 24 * 60 * 60 * 1000 - 1 : nowMs,
-    deliveries: {},
-  }})
-  await fs.writeFile(historyPath, JSON.stringify({ version: 2, nextSequence: 103, droppedThrough: 0, events }))
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const events = Array.from({ length: 102 }, (_, index) => {
+    return {
+      id: `sparse-${index + 1}`,
+      kind: index === 100 ? 'progress' : 'task-report',
+      createdAtMs: nowMs,
+      title: null,
+      body: 'event',
+      sequence: index + 1,
+      storedAtMs: index === 100 ? nowMs - 24 * 60 * 60 * 1000 - 1 : nowMs,
+      deliveries: {},
+    }
+  })
+  await fs.writeFile(
+    historyPath,
+    JSON.stringify({ version: 2, nextSequence: 103, droppedThrough: 0, events }),
+  )
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
 
   try {
     const firstPage = await store.history(0, 100)
@@ -324,7 +395,9 @@ test('notification store: advances pages after sparse retention pruning', async 
     const secondPage = await store.history(firstPage.nextCursor, 100)
 
     assert.deepEqual(
-      secondPage.events.map((event) => {return event.sequence}),
+      secondPage.events.map((event) => {
+        return event.sequence
+      }),
       [102],
     )
     assert.equal(secondPage.nextCursor, 102)
@@ -363,7 +436,11 @@ test('notification store: limits page size and rejects invalid values', async ()
 test('notification store: pins report identity across replay retention until task completion', async () => {
   const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const event = {
     id: 'durable-task-report',
     kind: 'task-report' as const,
@@ -391,7 +468,11 @@ test('notification store: pins report identity across replay retention until tas
 test('notification store: reconcilePinnedReport keeps a stored redaction when the incoming content is weaker', async () => {
   const dataDir = await makeDataDir()
   const nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const event = {
     id: 'redaction-monotonic',
     kind: 'task-report' as const,
@@ -419,7 +500,10 @@ test('notification store: reconcilePinnedReport keeps a stored redaction when th
   assert.equal(stronger.body, 'task result contains [REDACTED] and [REDACTED]')
 
   // 同一内容の reconcile は no-change のまま
-  const same = await store.reconcilePinnedReport({ ...event, body: 'task result contains [REDACTED] and [REDACTED]' })
+  const same = await store.reconcilePinnedReport({
+    ...event,
+    body: 'task result contains [REDACTED] and [REDACTED]',
+  })
   assert.ok(same)
   assert.equal(same.sequence, stronger.sequence)
 
@@ -435,17 +519,19 @@ test('notification store: reconcilePinnedReport keeps a stored redaction when th
 test('notification store: an event excluded from bounded history never reappears after progress expires', async () => {
   const dataDir = await makeDataDir()
   const nowMs = 1_700_000_000_000
-  const events = Array.from({ length: 1_000 }, (_, index) => {return {
-    id: `pinned-report-${index + 1}`,
-    kind: 'task-report',
-    createdAtMs: nowMs,
-    title: null,
-    body: `report ${index + 1}`,
-    sequence: index + 1,
-    storedAtMs: nowMs,
-    retainForRetry: true,
-    deliveries: {},
-  }})
+  const events = Array.from({ length: 1_000 }, (_, index) => {
+    return {
+      id: `pinned-report-${index + 1}`,
+      kind: 'task-report',
+      createdAtMs: nowMs,
+      title: null,
+      body: `report ${index + 1}`,
+      sequence: index + 1,
+      storedAtMs: nowMs,
+      retainForRetry: true,
+      deliveries: {},
+    }
+  })
 
   events.push({
     id: 'recent-progress',
@@ -466,19 +552,27 @@ test('notification store: an event excluded from bounded history never reappears
   )
 
   let clock = nowMs
-  const store = createNotificationStore(dataDir, { nowMs: () => {return clock} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return clock
+    },
+  })
 
   try {
     const initial = await store.history(0, 100)
     assert.equal(
-      initial.events.some((event) => {return event.id === 'pinned-report-1'}),
+      initial.events.some((event) => {
+        return event.id === 'pinned-report-1'
+      }),
       false,
     )
 
     clock += 24 * 60 * 60 * 1_000 + 1
     const afterProgressExpiry = await store.history(0, 100)
     assert.equal(
-      afterProgressExpiry.events.some((event) => {return event.id === 'pinned-report-1'}),
+      afterProgressExpiry.events.some((event) => {
+        return event.id === 'pinned-report-1'
+      }),
       false,
     )
   } finally {
@@ -488,7 +582,11 @@ test('notification store: an event excluded from bounded history never reappears
 
 test('notification store: idempotent append keeps the sink obligations decided at acceptance', async () => {
   const dataDir = await makeDataDir()
-  const store = createNotificationStore(dataDir, { nowMs: () => {return 1_700_000_000_000} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return 1_700_000_000_000
+    },
+  })
   const event = {
     id: 'fallback-sink-expansion',
     kind: 'task-report' as const,
@@ -515,7 +613,11 @@ test('notification store: idempotent append keeps the sink obligations decided a
 test('notification store: a report pin that was never released expires after its maximum age', async () => {
   const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   const event = {
     id: 'stale-report-pin',
     kind: 'task-report' as const,
@@ -531,7 +633,10 @@ test('notification store: a report pin that was never released expires after its
     // 履歴の保持期間を越えても、上限までは pin が同じ identity を守る
     nowMs += 90 * 24 * 60 * 60 * 1000 + 1
     await store.history(0, 10)
-    assert.equal((await store.append(event, ['discord'], { retainForRetry: true })).sequence, first.sequence)
+    assert.equal(
+      (await store.append(event, ['discord'], { retainForRetry: true })).sequence,
+      first.sequence,
+    )
 
     // 解除が失敗したまま上限を過ぎた pin は回収され、行も通常の保持規則に従って消える
     nowMs += 90 * 24 * 60 * 60 * 1000
@@ -546,7 +651,11 @@ test('notification store: a report pin that was never released expires after its
 test('notification store: a progress failure after acceptance stays retryable and survives progress pruning', async () => {
   const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, { nowMs: () => {return nowMs} })
+  const store = createNotificationStore(dataDir, {
+    nowMs: () => {
+      return nowMs
+    },
+  })
   // 実物の progress monitor が作る event ID と同じ形（araya-progress-<32桁>）
   const event = {
     id: `araya-progress-${'b'.repeat(32)}`,
@@ -572,7 +681,9 @@ test('notification store: a progress failure after acceptance stays retryable an
 
   // history を read-back しても、ID・種別・本文が同じ event として返る
   const history = await store.history(0, 100)
-  const replayed = history.events.find((candidate) => {return candidate.id === event.id})
+  const replayed = history.events.find((candidate) => {
+    return candidate.id === event.id
+  })
   assert.equal(replayed?.kind, 'progress')
   assert.equal(replayed?.body, event.body)
 
@@ -580,7 +691,9 @@ test('notification store: a progress failure after acceptance stays retryable an
   nowMs += 25 * 60 * 60 * 1000
   const pruned = await store.history(0, 100)
   assert.equal(
-    pruned.events.some((candidate) => {return candidate.id === event.id}),
+    pruned.events.some((candidate) => {
+      return candidate.id === event.id
+    }),
     false,
   )
   const stillPending = (await store.pendingDeliveries('discord', 100))[0]

@@ -44,6 +44,7 @@ Paseo の custom Provider として、既存の Pi Durable SQLite にある conv
 - [x] root の `npm pack` artifact に Provider の runtime files と事前 bundle (`server/dist/index.server.js` / `.d.ts`) を含め、plugin 配下の `node_modules` は含めない。
 
 Paseo server entrypoint は事前 bundle を再 export する。Araya の postbuild は Pi Durable runtime dependencies を esbuild で事前 bundle し、Node builtin 以外の external import が残らないことを確認する。これにより Paseo の plugin import scanner が upstream dependency の型宣言 fallback imports を解決しようとして起動を拒否する問題を回避する。
+
 - [x] plugin typecheck/test と `git diff --check` が pass する。
 
 ## Assumptions

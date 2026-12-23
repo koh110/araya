@@ -8,15 +8,15 @@
 
 ## 結果サマリ
 
-| 検証 | 1.8.0（現行） | 1.11.0（upstream 固定版相当） |
-|---|---|---|
-| Chord `createHost` / `defineFacet` / `local` contract の greet | PASS | PASS |
-| Chord `openStore`（SQLite backend）open / close / 再 open | PASS（`lastSeq` 保持） | PASS |
-| Pi Durable `Harness.open` / `root` / `submit` / `wait` → `done` | PASS | PASS |
-| `root.commit` で AssistantEntry を記録 | PASS | PASS |
-| `root.entries`（ページング）で履歴取得 | PASS（2 件） | PASS |
-| `wait` の cancel が実行を止めない（再 `wait` で `done`） | PASS | PASS |
-| muse 実 provider 経由の submit → 回答・usage 取得 | PASS（下記） | 未実施（1.8.0 のみ） |
+| 検証                                                            | 1.8.0（現行）          | 1.11.0（upstream 固定版相当） |
+| --------------------------------------------------------------- | ---------------------- | ----------------------------- |
+| Chord `createHost` / `defineFacet` / `local` contract の greet  | PASS                   | PASS                          |
+| Chord `openStore`（SQLite backend）open / close / 再 open       | PASS（`lastSeq` 保持） | PASS                          |
+| Pi Durable `Harness.open` / `root` / `submit` / `wait` → `done` | PASS                   | PASS                          |
+| `root.commit` で AssistantEntry を記録                          | PASS                   | PASS                          |
+| `root.entries`（ページング）で履歴取得                          | PASS（2 件）           | PASS                          |
+| `wait` の cancel が実行を止めない（再 `wait` で `done`）        | PASS                   | PASS                          |
+| muse 実 provider 経由の submit → 回答・usage 取得               | PASS（下記）           | 未実施（1.8.0 のみ）          |
 
 ## muse 実測（1.8.0）
 
@@ -27,18 +27,18 @@
 
 ## Capability matrix（実測範囲のみ）
 
-| capability | 状態 | 根拠 |
-|---|---|---|
-| Pi Durable: root/submit/wait/commit/entries | supported（1.8.0 / 1.11.0） | probe 8/8 |
-| Pi Durable: wait cancel ≠ run cancel | supported | probe |
-| Chord: facet/contract、SQLite store の再 open | supported | probe |
-| Chord: Job / Worker / RPC / Plugin / reload | unknown | 未実施 |
-| Chord: Job の restart resume / claim / cancel | unknown | 未実施 |
-| Pi Durable: child conversation / task graph / Code Mode / hooks | unknown | 未実施 |
-| Pi Durable: SQLite storage での restart 復旧 | unknown | MemoryStorage のみ |
-| Provider cache read/write、compaction、parallel | unknown | muse は cacheRead 0 のみ観測 |
-| Paseo 接続（認証付き contract） | unknown | 未実施 |
-| 1.11.0 への依存 lock 更新 | 未実施 | `min-release-age=2` で 1.11.0 はブロック。scratch のみ `--min-release-age=0` で取得 |
+| capability                                                      | 状態                        | 根拠                                                                                |
+| --------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------- |
+| Pi Durable: root/submit/wait/commit/entries                     | supported（1.8.0 / 1.11.0） | probe 8/8                                                                           |
+| Pi Durable: wait cancel ≠ run cancel                            | supported                   | probe                                                                               |
+| Chord: facet/contract、SQLite store の再 open                   | supported                   | probe                                                                               |
+| Chord: Job / Worker / RPC / Plugin / reload                     | unknown                     | 未実施                                                                              |
+| Chord: Job の restart resume / claim / cancel                   | unknown                     | 未実施                                                                              |
+| Pi Durable: child conversation / task graph / Code Mode / hooks | unknown                     | 未実施                                                                              |
+| Pi Durable: SQLite storage での restart 復旧                    | unknown                     | MemoryStorage のみ                                                                  |
+| Provider cache read/write、compaction、parallel                 | unknown                     | muse は cacheRead 0 のみ観測                                                        |
+| Paseo 接続（認証付き contract）                                 | unknown                     | 未実施                                                                              |
+| 1.11.0 への依存 lock 更新                                       | 未実施                      | `min-release-age=2` で 1.11.0 はブロック。scratch のみ `--min-release-age=0` で取得 |
 
 ## 未検証・注意
 

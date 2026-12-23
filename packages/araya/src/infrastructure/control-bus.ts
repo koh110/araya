@@ -35,7 +35,9 @@ const CONTROL_RESULT_TTL_MS = 10 * 60 * 1000
 const CONTROL_MAX_FILES = 40
 
 export function isControlCommandName(value: string): value is ControlCommandName {
-  return CONTROL_COMMANDS.some((command) => {return command === value})
+  return CONTROL_COMMANDS.some((command) => {
+    return command === value
+  })
 }
 
 function controlRoot(dataDir: string) {
@@ -206,7 +208,9 @@ export async function readPendingControlRequests(dataDir: string): Promise<Contr
     }
   }
 
-  return requests.sort((left, right) => {return left.createdAt.localeCompare(right.createdAt)})
+  return requests.sort((left, right) => {
+    return left.createdAt.localeCompare(right.createdAt)
+  })
 }
 
 export async function finishControlRequest(
@@ -243,7 +247,7 @@ export async function readControlResult(
       command:
         typeof parsed.command === 'string' && isControlCommandName(parsed.command)
           ? parsed.command
-        : 'status',
+          : 'status',
       ok: parsed.ok === true,
       output,
       finishedAt: typeof parsed.finishedAt === 'string' ? parsed.finishedAt : '',
@@ -319,13 +323,19 @@ export async function pruneControlFiles(dataDir: string, nowMs: number): Promise
       results.push({ name: name, mtimeMs: (await fs.stat(filePath)).mtimeMs })
     }
 
-    results.sort((left, right) => {return left.mtimeMs - right.mtimeMs})
+    results.sort((left, right) => {
+      return left.mtimeMs - right.mtimeMs
+    })
 
-    const expired = results.filter((entry) => {return entry.mtimeMs < resultCutoffMs})
+    const expired = results.filter((entry) => {
+      return entry.mtimeMs < resultCutoffMs
+    })
     // 期限切れ以外も、max を超える分は古い順に捨てる
     const overflowCount = Math.max(0, results.length - expired.length - CONTROL_MAX_FILES)
     const overflow = results
-      .filter((entry) => {return entry.mtimeMs >= resultCutoffMs})
+      .filter((entry) => {
+        return entry.mtimeMs >= resultCutoffMs
+      })
       .slice(0, overflowCount)
 
     for (const entry of [...expired, ...overflow]) {

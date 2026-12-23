@@ -24,7 +24,9 @@ function isFrontendBridgeResponse(value: unknown): value is FrontendBridgeRespon
     return (
       isRecord(value.result) &&
       Array.isArray(value.result.items) &&
-      value.result.items.every((item) => {return isRecord(item) && typeof item.id === 'string' && typeof item.text === 'string'}) &&
+      value.result.items.every((item) => {
+        return isRecord(item) && typeof item.id === 'string' && typeof item.text === 'string'
+      }) &&
       typeof value.result.hasMore === 'boolean'
     )
   }
@@ -67,21 +69,30 @@ async function createStubHistoryBridge(itemTextBytes: number) {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-frontend-bridge-history-')),
   )
-  const items: ArayaAgentTranscriptItem[] = Array.from({ length: 10 }, (_unused, index) => {return {
+  const items: ArayaAgentTranscriptItem[] = Array.from({ length: 10 }, (_unused, index) => {
+    return {
       id: `${1_000 + index}:0`,
       entryId: 1_000 + index,
       role: index % 2 === 0 ? 'user' : 'assistant',
       text: `${'x'.repeat(itemTextBytes)}-${index}`,
-    }})
+    }
+  })
   const historyLimits: number[] = []
   const session = {
-    describe: () => {return { conversationId: 741 }},
-    history: async (_request: { cursor: string | null; limit: number }): Promise<ArayaAgentHistory> => {
+    describe: () => {
+      return { conversationId: 741 }
+    },
+    history: async (_request: {
+      cursor: string | null
+      limit: number
+    }): Promise<ArayaAgentHistory> => {
       historyLimits.push(_request.limit)
       const taken = items.slice(Math.max(0, items.length - _request.limit))
       return { items: taken, cursor: taken.at(-1)?.id ?? null, hasMore: false }
     },
-    submissionStatus: async () => {return { status: 'unknown' as const }},
+    submissionStatus: async () => {
+      return { status: 'unknown' as const }
+    },
   }
   const bridge = createFrontendBridge({ dataDir, session })
   await bridge.start()
@@ -155,12 +166,20 @@ test('frontend bridge history: 大きなresponseでも履歴itemを全件その�
     if (!response.ok) throw new Error('expected a successful history response')
     assert.equal(response.result.hasMore, false)
     assert.deepEqual(
-      response.result.items.map((item) => {return item.id}),
-      Array.from({ length: 10 }, (_unused, index) => {return `${1_000 + index}:0`}),
+      response.result.items.map((item) => {
+        return item.id
+      }),
+      Array.from({ length: 10 }, (_unused, index) => {
+        return `${1_000 + index}:0`
+      }),
     )
     assert.deepEqual(
-      response.result.items.map((item) => {return item.text}),
-      Array.from({ length: 10 }, (_unused, index) => {return `${'x'.repeat(itemTextBytes)}-${index}`}),
+      response.result.items.map((item) => {
+        return item.text
+      }),
+      Array.from({ length: 10 }, (_unused, index) => {
+        return `${'x'.repeat(itemTextBytes)}-${index}`
+      }),
     )
     assert.ok(Buffer.byteLength(JSON.stringify(response), 'utf8') > 128 * 1024)
   } finally {

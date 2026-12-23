@@ -1804,8 +1804,16 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
   const nowMs = Date.parse('2026-11-20T01:00:00.000Z')
 
   try {
-    await updateSettings(fixture.dataDir, { mode: 'active', autoDispatch: false, injectCooldownMinutes: 60 })
-    await setGoal(fixture.dataDir, { key: 'quality', objective: 'o', scope: ['github:koh110/araya'] })
+    await updateSettings(fixture.dataDir, {
+      mode: 'active',
+      autoDispatch: false,
+      injectCooldownMinutes: 60,
+    })
+    await setGoal(fixture.dataDir, {
+      key: 'quality',
+      objective: 'o',
+      scope: ['github:koh110/araya'],
+    })
     await setGoal(fixture.dataDir, { key: 'ship', objective: 'o', scope: ['github:koh110/araya'] })
     function keyOf(goalKeys: string[]) {
       return proposalKeyOf({ goalKeys, decision: 'dispatch' })
@@ -1842,13 +1850,27 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
     await updateGoal(fixture.dataDir, 'ship', { autoDispatch: false })
     assert.equal((await auto(['ship'])).skipped, 'auto_dispatch_off')
     await updateGoal(fixture.dataDir, 'ship', { autoDispatch: null })
-    assert.equal((await readLoopState(fixture.dataDir)).goals.find((goal) => {return goal.key === 'ship'})?.autoDispatch, undefined)
+    assert.equal(
+      (await readLoopState(fixture.dataDir)).goals.find((goal) => {
+        return goal.key === 'ship'
+      })?.autoDispatch,
+      undefined,
+    )
     // 上限・cooldown は全体で数える: 先の quality の承認が cooldown 中なので、goal 別の許可があっても越えられない
     assert.equal((await auto(['ship'])).skipped, 'cooldown')
 
     // 値を省いた goal の再 set で保存済みの指定を消さない
-    await setGoal(fixture.dataDir, { key: 'quality', objective: 'o2', scope: ['github:koh110/araya'] })
-    assert.equal((await readLoopState(fixture.dataDir)).goals.find((goal) => {return goal.key === 'quality'})?.autoDispatch, true)
+    await setGoal(fixture.dataDir, {
+      key: 'quality',
+      objective: 'o2',
+      scope: ['github:koh110/araya'],
+    })
+    assert.equal(
+      (await readLoopState(fixture.dataDir)).goals.find((goal) => {
+        return goal.key === 'quality'
+      })?.autoDispatch,
+      true,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1857,7 +1879,9 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
 test('loop store: goal の permission は保存・更新でき、省略した再 set で消えず、不正値の state は拒否する（Issue #243）', async () => {
   const fixture = await makeLoopFixture()
   async function permissionOf() {
-    return (await readLoopState(fixture.dataDir)).goals.find((goal) => {return goal.key === 'quality'})?.permission
+    return (await readLoopState(fixture.dataDir)).goals.find((goal) => {
+      return goal.key === 'quality'
+    })?.permission
   }
 
   try {
@@ -2146,7 +2170,11 @@ test('loop store: investigate proposal も inject request になる（人間の�
       })
     }
 
-    await updateSettings(fixture.dataDir, { mode: 'dry_run', autoDispatch: false, maxInjectsPerDay: 2 })
+    await updateSettings(fixture.dataDir, {
+      mode: 'dry_run',
+      autoDispatch: false,
+      maxInjectsPerDay: 2,
+    })
     // dry_run では investigate でも request を作らない
     await assert.rejects(() => {
       return enqueueLoopInject(fixture.dataDir, {
@@ -2221,7 +2249,11 @@ test('loop store: inject request は mode gate・cooldown・daily limit・pendin
       })
     }
 
-    await updateSettings(fixture.dataDir, { mode: 'dry_run', autoDispatch: false, maxInjectsPerDay: 2 })
+    await updateSettings(fixture.dataDir, {
+      mode: 'dry_run',
+      autoDispatch: false,
+      maxInjectsPerDay: 2,
+    })
     // dry_run では request さえ作らない（mode=active のときだけ inject を考える）
     await assert.rejects(() => {
       return enqueueLoopInject(fixture.dataDir, {
@@ -4143,7 +4175,11 @@ test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
       scope: ['github:koh110/araya'],
     })
 
-    await updateSettings(fixture.dataDir, { mode: 'dry_run', autoDispatch: false, maxInjectsPerDay: 2 })
+    await updateSettings(fixture.dataDir, {
+      mode: 'dry_run',
+      autoDispatch: false,
+      maxInjectsPerDay: 2,
+    })
     // dry_run では request を一切作らない（patrol も mode gate を通る）
     await assert.rejects(() => {
       return enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
@@ -4423,7 +4459,10 @@ test('loop store: closure は不正な形を拒否し、記録のない過去の
       closure: { at: '2026-11-19T09:00:00.000Z', by: 'inject_delivered', reason: '届いた' },
     })
     await writeLoopState(fixture.dataDir, { ...defaultState(), proposals: [withClosure] })
-    assert.equal((await readLoopState(fixture.dataDir)).proposals[0]?.closure?.by, 'inject_delivered')
+    assert.equal(
+      (await readLoopState(fixture.dataDir)).proposals[0]?.closure?.by,
+      'inject_delivered',
+    )
 
     // 型では作れない不正な by は、state の JSON を直接書き換えた場合を想定して検証する
     const badState = JSON.parse(JSON.stringify({ ...defaultState(), proposals: [withClosure] }))

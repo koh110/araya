@@ -11,19 +11,26 @@ import { createNotificationStore } from './store.ts'
 
 const SECRET = 'rotated-secret-value'
 
-function discordEnv(dataDir: string, extra: Record<string, string> = {}) {return {
-  HOME: dataDir,
-  ARAYA_DISCORD_BOT_TOKEN: 'synthetic-token',
-  ARAYA_DISCORD_APPLICATION_ID: '12345678901234567',
-  ARAYA_DISCORD_GUILD_ID: '22345678901234567',
-  ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
-  ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-  ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
-  ...extra,
-}}
+function discordEnv(dataDir: string, extra: Record<string, string> = {}) {
+  return {
+    HOME: dataDir,
+    ARAYA_DISCORD_BOT_TOKEN: 'synthetic-token',
+    ARAYA_DISCORD_APPLICATION_ID: '12345678901234567',
+    ARAYA_DISCORD_GUILD_ID: '22345678901234567',
+    ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
+    ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
+    ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
+    ...extra,
+  }
+}
 
 type ReportApi = {
-  deliverReport: (name: string, text: string, id: string, kind: 'task-report' | 'task-abort') => Promise<void>
+  deliverReport: (
+    name: string,
+    text: string,
+    id: string,
+    kind: 'task-report' | 'task-abort',
+  ) => Promise<void>
   releaseReport: (id: string) => Promise<void>
 }
 
@@ -55,7 +62,9 @@ async function runBot<T>(input: {
         },
       }
       return {
-        describe: () => {return { conversationId: 1 }},
+        describe: () => {
+          return { conversationId: 1 }
+        },
         async submit(_content, requestId, onAccepted) {
           onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
           return 'report floor test'
@@ -71,33 +80,41 @@ async function runBot<T>(input: {
         },
       }
     },
-    log: (entry) => {return entries.push(entry)},
+    log: (entry) => {
+      return entries.push(entry)
+    },
     discord: {
       verifyUnit: false,
       notificationRetryBackoffMs: 50,
-      fetch: async () => {return new Response(null, { status: 200 })},
-      createGateway: async (_config, handlers) => {return {
-        async connect() {
-          await handlers.onReady('998877665544332211')
-          resolveReady()
-        },
-        async sendText(content) {
-          input.sendText(content)
-        },
-        async registerCommands() {
-          return 0
-        },
-        async close() {},
-      }},
+      fetch: async () => {
+        return new Response(null, { status: 200 })
+      },
+      createGateway: async (_config, handlers) => {
+        return {
+          async connect() {
+            await handlers.onReady('998877665544332211')
+            resolveReady()
+          },
+          async sendText(content) {
+            input.sendText(content)
+          },
+          async registerCommands() {
+            return 0
+          },
+          async close() {},
+        }
+      },
     },
   })
 
   try {
     await Promise.race([
       ready,
-      new Promise<never>((_resolve, reject) =>
-        {return setTimeout(() => {return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))}, 5_000)},
-      ),
+      new Promise<never>((_resolve, reject) => {
+        return setTimeout(() => {
+          return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
+        }, 5_000)
+      }),
     ])
     assert.ok(api)
     return await input.body(api)
@@ -118,7 +135,9 @@ test('a retry in the same process after the secret was removed does not conflict
   const discordMessages: string[] = []
   let failDiscord = true
   let now = Date.now()
-  function nowMs() {return now}
+  function nowMs() {
+    return now
+  }
 
   try {
     // run 1: 秘密設定あり。Discord 配送を失敗させて report を保持する
@@ -130,7 +149,9 @@ test('a retry in the same process after the secret was removed does not conflict
         sendText: () => {
           throw new Error('discord send failed')
         },
-        body: async (api) => {return await api.deliverReport('floor', reportText, eventId, 'task-report')},
+        body: async (api) => {
+          return await api.deliverReport('floor', reportText, eventId, 'task-report')
+        },
       }),
       /notification_delivery/u,
     )
@@ -144,7 +165,10 @@ test('a retry in the same process after the secret was removed does not conflict
         discordMessages.push(content)
       },
       body: async (api) => {
-        await assert.rejects(api.deliverReport('floor', reportText, eventId, 'task-report'), /notification_delivery/u)
+        await assert.rejects(
+          api.deliverReport('floor', reportText, eventId, 'task-report'),
+          /notification_delivery/u,
+        )
         failDiscord = false
         // 失敗した sink の backoff（15 秒）が明けてから、同じ process で再試行する
         now += 60_000
@@ -154,9 +178,14 @@ test('a retry in the same process after the secret was removed does not conflict
 
     assert.equal(discordMessages.length, 1)
     assert.ok(discordMessages[0]?.includes('[REDACTED]'))
-    assert.ok(!discordMessages[0]?.includes(SECRET), 'a removed secret must not be restored on retry')
+    assert.ok(
+      !discordMessages[0]?.includes(SECRET),
+      'a removed secret must not be restored on retry',
+    )
     const event = (await createNotificationStore(dataDir).history(null, 100)).events.find(
-      (candidate) => {return candidate.id === eventId},
+      (candidate) => {
+        return candidate.id === eventId
+      },
     )
     assert.ok(event)
     assert.equal(event.body, 'task result contains [REDACTED]')
@@ -170,7 +199,9 @@ test('an unreadable history cannot weaken a published redaction through the fall
   const eventId = 'floor-history-unreadable'
   const reportText = `task result contains ${SECRET}`
   const discordMessages: string[] = []
-  function nowMs() {return Date.now()}
+  function nowMs() {
+    return Date.now()
+  }
 
   try {
     // run 1: 秘密設定あり。Discord 失敗で pin と redaction の下限を残す
@@ -182,7 +213,9 @@ test('an unreadable history cannot weaken a published redaction through the fall
         sendText: () => {
           throw new Error('discord send failed')
         },
-        body: async (api) => {return await api.deliverReport('floor', reportText, eventId, 'task-report')},
+        body: async (api) => {
+          return await api.deliverReport('floor', reportText, eventId, 'task-report')
+        },
       }),
       /notification_delivery/u,
     )
@@ -190,7 +223,11 @@ test('an unreadable history cannot weaken a published redaction through the fall
     assert.equal(floor?.body, 'task result contains [REDACTED]')
 
     // history が読めない状態で、秘密設定を削除して再試行する
-    await fs.writeFile(path.join(dataDir, 'notifications', 'history.json'), '{ invalid json', 'utf8')
+    await fs.writeFile(
+      path.join(dataDir, 'notifications', 'history.json'),
+      '{ invalid json',
+      'utf8',
+    )
     await runBot({
       dataDir,
       nowMs,
@@ -198,18 +235,24 @@ test('an unreadable history cannot weaken a published redaction through the fall
         discordMessages.push(content)
       },
       // history を読めない間は Paseo の queue へ入れられないので、配送は未完了として失敗する
-      body: async (api) =>
-        {return await assert.rejects(
+      body: async (api) => {
+        return await assert.rejects(
           api.deliverReport('floor', reportText, eventId, 'task-report'),
           /notification_delivery_incomplete/u,
-        )},
+        )
+      },
     })
 
     assert.equal(discordMessages.length, 1)
     assert.ok(discordMessages[0]?.includes('[REDACTED]'))
-    assert.ok(!discordMessages[0]?.includes(SECRET), 'the weaker re-redaction must not reach Discord')
+    assert.ok(
+      !discordMessages[0]?.includes(SECRET),
+      'the weaker re-redaction must not reach Discord',
+    )
     const journal = await createNotificationFallbackJournal(dataDir).load()
-    const record = journal.find((candidate) => {return candidate.event.id === eventId})
+    const record = journal.find((candidate) => {
+      return candidate.event.id === eventId
+    })
     assert.ok(record, 'the report must be kept in the fallback journal while history is unreadable')
     assert.ok(!record.event.body.includes(SECRET))
   } finally {
@@ -221,11 +264,17 @@ test('an unreadable redaction floor stops report delivery instead of publishing 
   const dataDir = await tempDataDir()
   const eventId = 'floor-store-unreadable'
   const discordMessages: string[] = []
-  function nowMs() {return Date.now()}
+  function nowMs() {
+    return Date.now()
+  }
 
   try {
     await fs.mkdir(path.join(dataDir, 'notifications'), { recursive: true })
-    await fs.writeFile(path.join(dataDir, 'notifications', 'report-floors.json'), '{ invalid json', 'utf8')
+    await fs.writeFile(
+      path.join(dataDir, 'notifications', 'report-floors.json'),
+      '{ invalid json',
+      'utf8',
+    )
     await runBot({
       dataDir,
       nowMs,
@@ -242,7 +291,9 @@ test('an unreadable redaction floor stops report delivery instead of publishing 
     assert.deepEqual(discordMessages, [])
     const history = await createNotificationStore(dataDir).history(null, 100)
     assert.equal(
-      history.events.some((event) => {return event.id === eventId}),
+      history.events.some((event) => {
+        return event.id === eventId
+      }),
       false,
     )
   } finally {
@@ -253,7 +304,9 @@ test('an unreadable redaction floor stops report delivery instead of publishing 
 test('releasing a report removes its pin and redaction floor', async () => {
   const dataDir = await tempDataDir()
   const eventId = 'floor-release'
-  function nowMs() {return Date.now()}
+  function nowMs() {
+    return Date.now()
+  }
 
   try {
     await runBot({
