@@ -205,87 +205,87 @@ async function openPiDurableReadModel(databasePath: string) {
 }
 
 function createPiDurableReadModel(storage: ReadStorage, databaseIdentity: string) {
-async function conversation(id: ConversationId) {
-  return await storage.conversation(id, BACKGROUND_CONTEXT)
-}
+  async function conversation(id: ConversationId) {
+    return await storage.conversation(id, BACKGROUND_CONTEXT)
+  }
 
-async function listConversations(limit: number, query?: string) {
-  const matching: ConversationRecord[] = []
-  let cursor: Cursor | undefined
-  let scanned = 0
-  const normalizedQuery = query?.trim().toLocaleLowerCase()
+  async function listConversations(limit: number, query?: string) {
+    const matching: ConversationRecord[] = []
+    let cursor: Cursor | undefined
+    let scanned = 0
+    const normalizedQuery = query?.trim().toLocaleLowerCase()
 
-  do {
-    const pageLimit = Math.min(
-      PAGE_SIZE,
-      normalizedQuery ? MAX_CONVERSATION_SCAN - scanned : limit - matching.length,
-    )
-    if (pageLimit <= 0) break
-    const page = await storage.scanConversations(
-      { order: 'descending' },
-      pageLimit,
-      cursor,
-      BACKGROUND_CONTEXT,
-    )
-    scanned += page.items.length
-    for (const conversation of page.items) {
-      const searchableText = [
-        `Pi Durable ${conversation.id}`,
-        conversationDescription(conversation),
-        conversation.id,
-        conversation.parent?.conversationId,
-        conversation.owner?.conversationId,
-        conversation.owner?.taskId,
-      ]
-        .filter((value) => {
-          return value !== undefined
-        })
-        .join(' ')
-        .toLocaleLowerCase()
-      if (normalizedQuery !== undefined && !searchableText.includes(normalizedQuery)) {
-        continue
+    do {
+      const pageLimit = Math.min(
+        PAGE_SIZE,
+        normalizedQuery ? MAX_CONVERSATION_SCAN - scanned : limit - matching.length,
+      )
+      if (pageLimit <= 0) break
+      const page = await storage.scanConversations(
+        { order: 'descending' },
+        pageLimit,
+        cursor,
+        BACKGROUND_CONTEXT,
+      )
+      scanned += page.items.length
+      for (const conversation of page.items) {
+        const searchableText = [
+          `Pi Durable ${conversation.id}`,
+          conversationDescription(conversation),
+          conversation.id,
+          conversation.parent?.conversationId,
+          conversation.owner?.conversationId,
+          conversation.owner?.taskId,
+        ]
+          .filter((value) => {
+            return value !== undefined
+          })
+          .join(' ')
+          .toLocaleLowerCase()
+        if (normalizedQuery !== undefined && !searchableText.includes(normalizedQuery)) {
+          continue
+        }
+        matching.push(conversation)
+        if (matching.length >= limit) break
       }
-      matching.push(conversation)
-      if (matching.length >= limit) break
-    }
-    cursor = page.next
-  } while (cursor !== undefined && matching.length < limit && scanned < MAX_CONVERSATION_SCAN)
+      cursor = page.next
+    } while (cursor !== undefined && matching.length < limit && scanned < MAX_CONVERSATION_SCAN)
 
-  return matching
-}
+    return matching
+  }
 
-async function visibleEntry(conversationId: ConversationId, entryId: EntryId) {
-  return await storage.entry(conversationId, entryId, BACKGROUND_CONTEXT)
-}
+  async function visibleEntry(conversationId: ConversationId, entryId: EntryId) {
+    return await storage.entry(conversationId, entryId, BACKGROUND_CONTEXT)
+  }
 
-async function*entries(conversationId: ConversationId, minEntryId?: EntryId) {
-  let cursor: Cursor | undefined
-  do {
-    const page = await storage.scanEntries(
-      {
-        conversationId,
-        order: 'ascending',
-        ...(minEntryId === undefined ? {} : { minEntryId }),
-      },
-      PAGE_SIZE,
-      cursor,
-      BACKGROUND_CONTEXT,
-    )
-    yield page.items
-    cursor = page.next
-  } while (cursor !== undefined)
-}
+  async function* entries(conversationId: ConversationId, minEntryId?: EntryId) {
+    let cursor: Cursor | undefined
+    do {
+      const page = await storage.scanEntries(
+        {
+          conversationId,
+          order: 'ascending',
+          ...(minEntryId === undefined ? {} : { minEntryId }),
+        },
+        PAGE_SIZE,
+        cursor,
+        BACKGROUND_CONTEXT,
+      )
+      yield page.items
+      cursor = page.next
+    } while (cursor !== undefined)
+  }
 
-async function close() {
-  await storage.close(BACKGROUND_CONTEXT)
-}
+  async function close() {
+    await storage.close(BACKGROUND_CONTEXT)
+  }
   return {
     databaseIdentity,
     conversation,
     listConversations,
     visibleEntry,
     entries,
-    close
+    close,
   }
 }
 
@@ -360,14 +360,16 @@ function safeJson(value: unknown): JsonValue {
   }
 }
 
+function isTextBlock(block: unknown): block is { type: 'text'; text: string } {
+  return isRecord(block) && block.type === 'text' && typeof block.text === 'string'
+}
+
 function textContent(message: unknown) {
   if (!isRecord(message)) return ''
   if (typeof message.content === 'string') return message.content
   if (!Array.isArray(message.content)) return ''
   return message.content
-    .filter((block): block is { type: 'text'; text: string } => {
-      return isRecord(block) && block.type === 'text' && typeof block.text === 'string'
-    })
+    .filter(isTextBlock)
     .map((block) => {
       return block.text
     })

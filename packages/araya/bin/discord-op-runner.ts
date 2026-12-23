@@ -637,13 +637,14 @@ async function main() {
     const { envFilePath, secretKeys } = await validateDataDir(dataDir)
     const token = await readServiceAccountToken(process.env.CREDENTIALS_DIRECTORY)
     const snapshot = await resolveEnvironment(opPath, envFilePath, token)
+    const isNonEmptyString = (value: unknown): value is string => {
+      return typeof value === 'string' && value !== ''
+    }
     const secretValues = secretKeys
       .map((key) => {
         return snapshot[key]
       })
-      .filter((value): value is string => {
-        return typeof value === 'string' && value !== ''
-      })
+      .filter(isNonEmptyString)
     const outcome = await runBot(dataDir, botEnvironmentFromSnapshot(snapshot), secretValues)
     process.exitCode = outcome.exitCode
   } catch (error) {

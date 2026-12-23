@@ -96,7 +96,9 @@ export function createNotificationPersistenceError(): NotificationPersistenceErr
   return error
 }
 
-export function isNotificationPersistenceError(error: unknown): error is NotificationPersistenceError {
+export function isNotificationPersistenceError(
+  error: unknown,
+): error is NotificationPersistenceError {
   return error instanceof Error && 'kind' in error && error.kind === 'NotificationPersistenceError'
 }
 
@@ -118,7 +120,9 @@ function createNotificationAppendTimeoutError(): NotificationAppendTimeoutError 
 }
 
 function isNotificationAppendTimeoutError(error: unknown): error is NotificationAppendTimeoutError {
-  return error instanceof Error && 'kind' in error && error.kind === 'NotificationAppendTimeoutError'
+  return (
+    error instanceof Error && 'kind' in error && error.kind === 'NotificationAppendTimeoutError'
+  )
 }
 
 const DEFAULT_SINK_TIMEOUT_MS = 30_000
@@ -126,11 +130,15 @@ const DEFAULT_SINK_TIMEOUT_MS = 30_000
 function withinTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
-  timeoutError: () => Error = () => {return new Error('notification_sink_timeout')},
+  timeoutError: () => Error = () => {
+    return new Error('notification_sink_timeout')
+  },
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<T>((_resolve, reject) => {
-    timer = setTimeout(() => {return reject(timeoutError())}, timeoutMs)
+    timer = setTimeout(() => {
+      return reject(timeoutError())
+    }, timeoutMs)
   })
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer)
@@ -147,10 +155,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isString(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
 function stringArray(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => {return typeof item === 'string'})
-    : []
+  return Array.isArray(value) ? value.filter(isString) : []
 }
 
 export function notificationDeliveryFailureResult(error: unknown): NotificationDeliveryResult {
@@ -218,7 +228,9 @@ export async function deliverWithPersistenceFallback(
     const appended = await withinTimeout(
       append,
       input.appendTimeoutMs ?? DEFAULT_SINK_TIMEOUT_MS,
-      () => {return createNotificationAppendTimeoutError()},
+      () => {
+        return createNotificationAppendTimeoutError()
+      },
     )
     if (appended !== undefined) persistedEvent = appended
   } catch (error) {
@@ -281,7 +293,9 @@ export function createNotificationDispatcher(input: {
   const sinkAttempts = new Map<string, { eventId: string; sinkId: string }>()
 
   function withTrackerTimeout<T>(promise: Promise<T>): Promise<T> {
-    return withinTimeout(promise, sinkTimeoutMs, () => {return new Error('notification_tracker_timeout')})
+    return withinTimeout(promise, sinkTimeoutMs, () => {
+      return new Error('notification_tracker_timeout')
+    })
   }
 
   async function deliverOnce(
@@ -296,7 +310,9 @@ export function createNotificationDispatcher(input: {
     const targetSinks =
       obligatedSinkIds === undefined
         ? input.sinks
-        : input.sinks.filter((sink) => {return obligatedSinkIds.has(sink.id)})
+        : input.sinks.filter((sink) => {
+            return obligatedSinkIds.has(sink.id)
+          })
     const results = await Promise.allSettled(
       targetSinks.map(async (sink) => {
         const completedStatus = completedSinks?.get(sink.id)
@@ -314,11 +330,9 @@ export function createNotificationDispatcher(input: {
         function withAttemptTrackerTimeout<T>(promise: Promise<T>): Promise<T> {
           const operation = Promise.resolve(promise)
           trackerOperations.push(operation)
-          return withinTimeout(
-            operation,
-            sinkTimeoutMs,
-            () => {return new Error('notification_tracker_timeout')},
-          )
+          return withinTimeout(operation, sinkTimeoutMs, () => {
+            return new Error('notification_tracker_timeout')
+          })
         }
 
         const attempt = Promise.resolve().then(async () => {
@@ -397,7 +411,9 @@ export function createNotificationDispatcher(input: {
           return { sinkId: sink.id, status, alreadyCompleted: false as const }
         })
         function releaseAttempt() {
-          void Promise.allSettled(trackerOperations).then(() => {return sinkAttempts.delete(attemptKey)})
+          void Promise.allSettled(trackerOperations).then(() => {
+            return sinkAttempts.delete(attemptKey)
+          })
         }
         let attemptSettled = false
         void attempt.then(
@@ -533,9 +549,13 @@ export function createNotificationDispatcher(input: {
         }
       }
       return [...events.values()]
-        .sort((left, right) => {return left.sequence - right.sequence})
+        .sort((left, right) => {
+          return left.sequence - right.sequence
+        })
         .slice(0, limit)
-        .map(({ sequence: _sequence, ...event }) => {return event})
+        .map(({ sequence: _sequence, ...event }) => {
+          return event
+        })
     },
     async deliver(
       event: NotificationEvent,
@@ -551,9 +571,9 @@ export function createNotificationDispatcher(input: {
       const track = options.track !== false
       const publicEvent = projectNotificationEvent(event)
       const completedSignature = JSON.stringify(
-        [...(options.completedSinks ?? new Map())].sort(([left], [right]) =>
-          {return left < right ? -1 : left > right ? 1 : 0},
-        ),
+        [...(options.completedSinks ?? new Map())].sort(([left], [right]) => {
+          return left < right ? -1 : left > right ? 1 : 0
+        }),
       )
       const sinkSignature = JSON.stringify([...(options.sinkIds ?? [])].sort())
       const key = `${publicEvent.id}:${track ? 'tracked' : 'untracked'}:${completedSignature}:${sinkSignature}`
