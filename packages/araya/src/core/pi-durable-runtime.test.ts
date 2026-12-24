@@ -238,3 +238,50 @@ test('PiDurableRuntime adapter (contract): stop は実行中の run を中断し
     await close()
   }
 })
+
+test('PiDurableRuntime adapter (contract): 実行中に再起動しても reconcile で再開して settled になる', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'araya-midrun-'))
+  async function open(respond: Parameters<typeof openFauxRuntime>[0]) {
+    const faux = fauxProvider({ models: [{ id: 'faux-1' }] })
+    faux.setResponses(respond)
+    const models = createModels()
+    models.setProvider(faux.provider)
+    const db = await openNodeSqliteDatabase(join(dir, 'index.sqlite'))
+    return openPiDurableRuntime({
+      storage: await openNodeSqliteStorage(join(dir, 'runtime.sqlite')),
+      models,
+      model: { provider: faux.models[0].provider, modelId: 'faux-1' },
+      sessionIndex: createChordSessionIndex(await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)),
+    })
+  }
+  const started = Promise.withResolvers<void>()
+  const first = await open([
+    async (_context, options) => {
+      const gate = Promise.withResolvers<void>()
+      options?.signal?.addEventListener('abort', () => {
+        gate.resolve()
+      })
+      started.resolve()
+      await gate.promise
+      return fauxAssistantMessage('', { stopReason: 'aborted' })
+    },
+  ])
+  const ref = await first.port.createSession('mission-1')
+  await first.port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'probe' })
+  await started.promise
+  await first.close()
+
+  const second = await open([fauxAssistantMessage('resumed')])
+  try {
+    let outcome = await second.port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
+    for (let attempt = 0; attempt < 50 && outcome.kind === 'accepted'; attempt += 1) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100)
+      })
+      outcome = await second.port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
+    }
+    expect(outcome.kind).toBe('settled')
+  } finally {
+    await second.close()
+  }
+})
