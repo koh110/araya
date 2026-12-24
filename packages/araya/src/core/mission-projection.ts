@@ -82,9 +82,9 @@ export function projectMissionList(
   input: ProjectMissionInput,
   limit: number,
 ): MissionProjectionList {
-  const projected = missions.map((mission) =>
-    projectMission(mission, observations.get(mission.id), input),
-  )
+  const projected = missions.map((mission) => {
+    return projectMission(mission, observations.get(mission.id), input)
+  })
   return {
     items: projected.slice(0, limit),
     total: projected.length,

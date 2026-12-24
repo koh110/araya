@@ -132,7 +132,11 @@ test('一覧投影は limit で切り捨て、truncated を示す', () => {
   const list = projectMissionList(missions, observations, INPUT, 2)
   expect(list.total).toBe(3)
   expect(list.truncated).toBe(true)
-  expect(list.items.map((item) => item.id)).toEqual(['m-1', 'm-2'])
+  expect(
+    list.items.map((item) => {
+      return item.id
+    }),
+  ).toEqual(['m-1', 'm-2'])
   expect(list.items[1]?.entryCount).toBe(3)
   expect(list.items[0]?.entryCount).toBeNull()
 })
