@@ -130,6 +130,10 @@ export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) 
     }
     const outcome = await runtime.reconcile({ runtimeRef, requestId })
     const updated = applyReconcile(mission, outcome, now)
+    // 状態が変わらない照合では書き込まない（定期照合のたびに revision が進むと intent が stale になる）
+    if (updated.state === mission.state) {
+      return { ok: true, mission }
+    }
     const written = await store.transition(updated, mission.revision)
     if (!written) {
       return { ok: false, reason: 'conflict' }

@@ -81,3 +81,32 @@ test('reconcileRunningMissions: まだ accepted の Mission は遷移しない',
   expect(transitions).toEqual([])
   expect((await store.get('mission-1'))?.state).toBe('running')
 })
+
+test('reconcileRunningMissions: unknown になった Mission は再接続後に自動で completed へ確定する', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  runtime.disconnect()
+  await reconcileRunningMissions(store, runtime, LATER)
+  expect((await store.get('mission-1'))?.state).toBe('unknown')
+
+  runtime.reconnect()
+  runtime.settle('req-1', LATER)
+  const transitions = await reconcileRunningMissions(store, runtime, LATER)
+
+  expect(transitions).toHaveLength(1)
+  expect(transitions[0]?.previousState).toBe('unknown')
+  expect((await store.get('mission-1'))?.state).toBe('completed')
+})
+
+test('reconcileRunningMissions: 状態が変わらない照合では revision を進めない', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const before = await store.get('mission-1')
+
+  await reconcileRunningMissions(store, runtime, LATER)
+  await reconcileRunningMissions(store, runtime, LATER)
+
+  expect((await store.get('mission-1'))?.revision).toBe(before?.revision)
+})
