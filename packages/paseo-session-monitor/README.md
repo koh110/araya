@@ -59,16 +59,17 @@ session の「最終活動」は `entries.record` 内の `$.model[0].timestamp` 
 
 ```bash
 # 1. build (依存解決 + 実行チェック)
+# lockfile は repo root の package-lock.json 1 本だけ。packages/* で npm install しない。
 ARAYA_ROOT="$(git rev-parse --show-toplevel)"
 PLUGIN_DIR="$ARAYA_ROOT/packages/paseo-session-monitor"
-cd "$PLUGIN_DIR"
-npm install
-npm test
-npm run typecheck
+cd "$ARAYA_ROOT"
+npm ci
+npm test --workspace=paseo-session-monitor
+npm run typecheck --workspace=paseo-session-monitor
 
 # 2. plugin 本体を install 先へ copy
 mkdir -p ~/.paseo/plugins/session-monitor
-cp -r "$PLUGIN_DIR"/{paseo-plugin.json,package.json,package-lock.json,index.client.tsx,index.server.ts,client,server,shared} ~/.paseo/plugins/session-monitor/
+cp -r "$PLUGIN_DIR"/{paseo-plugin.json,package.json,index.client.tsx,index.server.ts,client,server,shared} ~/.paseo/plugins/session-monitor/
 cd ~/.paseo/plugins/session-monitor && npm install --omit=dev
 
 # 3. Paseo daemon を再起動 (手動で。この worktree の作業では実行しない)

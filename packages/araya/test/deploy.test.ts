@@ -886,7 +886,6 @@ test('deploy: root の npm pack 用 manifest が Discord bot の runtime depende
   assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/index.client.tsx'))
   assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/index.server.ts'))
   assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/package.json'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/package-lock.json'))
   assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/tsconfig.json'))
   assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/server'))
 })
@@ -1002,7 +1001,6 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
       'packages/araya-main-paseo-provider/index.client.tsx',
       'packages/araya-main-paseo-provider/index.server.ts',
       'packages/araya-main-paseo-provider/package.json',
-      'packages/araya-main-paseo-provider/package-lock.json',
       'packages/araya-main-paseo-provider/tsconfig.json',
       'packages/araya-main-paseo-provider/server/provider.ts',
       'scripts/migrate-loop-state-v11.mjs',
