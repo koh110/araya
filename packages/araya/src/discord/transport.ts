@@ -1,3 +1,4 @@
+import { startResidentCliControl, startResidentFrontendBridge } from '../app/resident-edges.ts'
 // Discord を 1 つの transport adapter として実装する file。process の組み立て
 // （prepare → createAppHost → start → runtime の呼び出し順）は src/main.ts（composition root）
 // が所有し、ここは Discord 固有の prepare（config・unit・state の検証と core port の
@@ -15,13 +16,6 @@ import { collectSecretValues, createRedactor } from '../infrastructure/redaction
 import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
-import { openWorkGroupStore } from '../agent/work-groups.ts'
-import {
-  answerDecisionInboxQuestion,
-  archiveDecisionInboxItem,
-  listPaseoDecisionInbox,
-  listPaseoDecisionInboxArchive,
-} from '../decision-inbox.ts'
 import { type NotificationEvent, type NotificationSinkProgress } from '../notifications/delivery.ts'
 import { createNotificationFallbackJournal } from '../notifications/fallback-store.ts'
 import { createReportFloorStore } from '../notifications/floor-store.ts'
@@ -36,24 +30,12 @@ import {
 } from '../app/chat.ts'
 import {
   createNotificationService,
-  NOTIFICATION_SINK_TIMEOUT_MS,
   withinTransportTimeout,
   type NotificationService,
 } from '../notifications/service.ts'
-import {
-  ARAYA_SLASH_COMMANDS,
-  SESSION_COMMAND_NAME,
-  validateArayaSlashCommands,
-} from '../app/command-definitions.ts'
-import { CLI_CONTROL_POLL_MS, createCliControlLoop } from '../app/cli-control.ts'
+import { ARAYA_SLASH_COMMANDS, validateArayaSlashCommands } from '../app/command-definitions.ts'
 import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
-import {
-  loopStateFilePath,
-  readLoopState,
-  readLoopStateJson,
-  replaceLoopStateJson,
-} from '../loop/store.ts'
 import {
   createDiscordGateway,
   type DiscordGateway,
@@ -77,7 +59,6 @@ import {
 } from './restart-notice.ts'
 
 const DEFAULT_POLL_MS = 5_000
-const FRONTEND_BRIDGE_START_TIMEOUT_MS = 5_000
 // durable task report の event ID（agent/host.ts の reportEventId）。32 桁の 16 進数を持つ
 const REPORT_EVENT_ID_PATTERN = /^araya-report-([0-9a-f]{32})$/u
 // #36: shutdown は budget 付きで進める。unit の TimeoutStopSec=30 に収まる合計にする（越えた分は SIGKILL になり、
@@ -161,7 +142,6 @@ export function decideChatDrainWait(
 }
 
 // CLI の control request を bot 内部で処理するときの user 識別子（Discord の user ではない。log と session に残す name）
-const CLI_CONTROL_USER = 'cli'
 
 // main の deps（dataDir・env・log・nowMs・sleep・stopSignal・createChatSession）之外の
 // Discord 固有 knobs。plugin options として main に渡され、createDiscordPlugin が受け取る。
@@ -597,214 +577,26 @@ export function createDiscordPlugin(
         return false
       }
 
-      const chatSession = appHost.session()
-
-      if (chatSession === null) {
-        logSafe({ type: 'frontend_bridge_skipped', reason: 'chat_session_unavailable' })
-
-        return false
-      }
-
-      const bridge = (options.frontendBridgeFactory ?? createFrontendBridge)({
+      frontendBridge = await startResidentFrontendBridge({
         dataDir,
-        session: chatSession,
-        loopHistory: async () => {
-          return (await readLoopState(dataDir)).runs
+        session: appHost.session(),
+        chatHandler: () => {
+          return chatHandlerRef.current
         },
-        loopStateJson: {
-          statePath: loopStateFilePath(dataDir),
-          read: () => {
-            return readLoopStateJson(dataDir)
-          },
-          write: ({ json, expectedRevision }) => {
-            return replaceLoopStateJson(dataDir, json, expectedRevision)
-          },
-        },
-        decisionInbox: async ({ cursor, limit }) => {
-          return await listPaseoDecisionInbox(dataDir, { nowMs: Date.now(), cursor, limit })
-        },
-        decisionInboxArchive: async ({ itemId }) => {
-          return await archiveDecisionInboxItem(dataDir, itemId)
-        },
-        // 回答の自由記述は source に記録する前に秘密を伏せる（Main 会話へ渡すときも伏せ直す）
-        decisionInboxAnswer: async (input) => {
-          return await answerDecisionInboxQuestion(dataDir, {
-            ...input,
-            text: redactor.redact(input.text),
-            nowMs: Date.now(),
-          })
-        },
-        workGroupDecisionList: async () => {
-          const store = await openWorkGroupStore(
-            path.join(dataDir, 'decision-inbox', 'work-groups.sqlite'),
-          )
-          try {
-            return store.listPendingDecisions().map((group) => {
-              return {
-                ...group,
-                questions: group.questions.map((question) => {
-                  return {
-                    ...question,
-                    question: redactor.redact(question.question),
-                    context: redactor.redact(question.context),
-                    choices: question.choices.map((choice) => {
-                      return {
-                        ...choice,
-                        label: redactor.redact(choice.label),
-                        meaning: redactor.redact(choice.meaning),
-                      }
-                    }),
-                  }
-                }),
-              }
-            })
-          } finally {
-            store.close()
-          }
-        },
-        workGroupDecisionAnswer: async (input) => {
-          const store = await openWorkGroupStore(
-            path.join(dataDir, 'decision-inbox', 'work-groups.sqlite'),
-          )
-          try {
-            const result = store.answer({
-              groupId: input.workGroupId,
-              expectedRevision: input.expectedRevision,
-              answerRequestId: input.answerRequestId,
-              answers: input.answers.map((answer) => {
-                return {
-                  ...answer,
-                  text: answer.text === null ? null : redactor.redact(answer.text),
-                }
-              }),
-              now: Date.now(),
-            })
-            return { answerSetId: result.answerSet.id, created: result.created }
-          } finally {
-            store.close()
-          }
-        },
-        decisionInboxArchiveList: async ({ cursor, limit }) => {
-          return await listPaseoDecisionInboxArchive(dataDir, { nowMs: Date.now(), cursor, limit })
-        },
+        redactor,
+        log: logSafe,
+        stopSignal: ctx.stopSignal,
         notificationHistory: async (cursor, limit) => {
           if (notifications === undefined) {
             throw new Error('notification_store_unavailable')
           }
           return await notifications.history(cursor, limit)
         },
-        control: async (input) => {
-          const chatHandler = chatHandlerRef.current
-
-          if (chatHandler === null) {
-            throw new Error('frontend_bridge_control_unavailable')
-          }
-
-          return await chatHandler.runControl(
-            {
-              interactionId: input.requestId,
-              commandName: input.commandName,
-              userId: 'paseo-local',
-              guildId: null,
-              channelId: null,
-              subcommandGroup: input.subcommandGroup,
-              subcommand: input.subcommand,
-              options: input.options,
-            },
-            input.conversationId,
-            { propagateErrors: true },
-          )
-        },
-        submit: (input, onAccepted, onCompleted) => {
-          const chatHandler = chatHandlerRef.current
-
-          if (chatHandler === null) {
-            return Promise.reject(new Error('frontend_bridge_chat_handler_unavailable'))
-          }
-
-          return chatHandler.submitExternal(input, onAccepted, onCompleted)
-        },
-        onError: (code) => {
-          logSafe({ type: 'frontend_bridge_runtime_error', code })
-        },
+        factory: options.frontendBridgeFactory,
+        startTimeoutMs: options.frontendBridgeStartTimeoutMs,
       })
-
-      const startController = new AbortController()
-      const configuredTimeoutMs = options.frontendBridgeStartTimeoutMs
-      const timeoutMs =
-        configuredTimeoutMs !== undefined &&
-        Number.isSafeInteger(configuredTimeoutMs) &&
-        configuredTimeoutMs > 0
-          ? configuredTimeoutMs
-          : FRONTEND_BRIDGE_START_TIMEOUT_MS
-      let timeout: ReturnType<typeof setTimeout> | undefined
-      let stopListener: (() => void) | undefined
-      let bridgeCloseStarted = false
-      function closeAbandonedBridge() {
-        if (bridgeCloseStarted) return
-        bridgeCloseStarted = true
-        void bridge.close().catch((error: unknown) => {
-          logSafe({ type: 'frontend_bridge_close_failed', code: frontendBridgeErrorCode(error) })
-        })
-      }
-      const stopped = new Promise<never>((_resolve, reject) => {
-        stopListener = () => {
-          const error = Object.assign(new Error('frontend_bridge_start_stopped'), {
-            code: 'FRONTEND_BRIDGE_START_STOPPED',
-          })
-          startController.abort(error)
-          reject(error)
-        }
-        if (ctx.stopSignal.aborted) {
-          stopListener()
-        } else {
-          ctx.stopSignal.addEventListener('abort', stopListener, { once: true })
-        }
-      })
-      const timedOut = new Promise<never>((_resolve, reject) => {
-        timeout = setTimeout(() => {
-          const error = Object.assign(new Error('frontend_bridge_start_timeout'), {
-            code: 'FRONTEND_BRIDGE_START_TIMEOUT',
-          })
-          startController.abort(error)
-          reject(error)
-        }, timeoutMs)
-      })
-      const starting = Promise.resolve().then(() => {
-        return bridge.start(startController.signal)
-      })
-      let abandoned = false
-      void starting.then(
-        () => {
-          if (abandoned) closeAbandonedBridge()
-        },
-        () => {
-          return undefined
-        },
-      )
-
-      try {
-        await Promise.race([starting, stopped, timedOut])
-        if (ctx.stopSignal.aborted) {
-          throw Object.assign(new Error('frontend_bridge_start_stopped'), {
-            code: 'FRONTEND_BRIDGE_START_STOPPED',
-          })
-        }
-        frontendBridge = bridge
-        paseoBridgeReady = true
-        logSafe({ type: 'frontend_bridge_started' })
-        return true
-      } catch (error) {
-        abandoned = true
-        startController.abort(error)
-        closeAbandonedBridge()
-        paseoBridgeReady = false
-        logSafe({ type: 'frontend_bridge_start_failed', code: frontendBridgeErrorCode(error) })
-        return false
-      } finally {
-        if (timeout !== undefined) clearTimeout(timeout)
-        if (stopListener !== undefined) ctx.stopSignal.removeEventListener('abort', stopListener)
-      }
+      paseoBridgeReady = frontendBridge !== undefined
+      return paseoBridgeReady
     }
 
     if (paseoOnlyMode) {
@@ -1494,52 +1286,18 @@ export function createDiscordPlugin(
 
     // CLI からの control request（`araya status・stop・reset`）。slash command と同じ chat handler の runControl を
     // 呼ぶので operation は Discord 側と 1:1。local file を書ける OS user が許可の境界（Discord の allowlist は通さない）
-    let cliControl: ReturnType<typeof createCliControlLoop> | undefined
-
-    try {
-      cliControl = createCliControlLoop({
-        dataDir,
-        nowMs,
-        log: logSafe,
-        pollMs: options.cliControlPollMs,
-        redact: (text) => {
-          return redactor.redact(text)
-        },
-        run: async (command, requestId) => {
-          const chatHandler = chatHandlerRef.current
-
-          if (chatHandler === null) {
-            if (command === 'status') {
-              // 読み取りの status だけは startup 中でも答える（session が無いので会話の状態は出せない）
-              return '会話 session はまだ ready ではありません（bot の startup 中）。unit の稼働は araya discord status で確かめてください'
-            }
-
-            throw new Error('chat_session_unavailable: 会話 session がまだ ready ではありません')
-          }
-
-          const result = await chatHandler.runControl({
-            interactionId: requestId,
-            commandName: SESSION_COMMAND_NAME,
-            userId: CLI_CONTROL_USER,
-            guildId: config.guildId,
-            channelId: config.channelId,
-            subcommandGroup: null,
-            subcommand: command,
-            options: {},
-          })
-
-          // CLI は text 契約のみを使う（card は Paseo などの構造化 edge 向け）
-          return result.text
-        },
-      })
-      cliControl.start()
-      logSafe({
-        type: 'discord_cli_control_started',
-        pollMs: options.cliControlPollMs ?? CLI_CONTROL_POLL_MS,
-      })
-    } catch (error) {
-      logError('discord_cli_control_failed', error)
-    }
+    const cliControl = startResidentCliControl({
+      dataDir,
+      nowMs,
+      log: logSafe,
+      pollMs: options.cliControlPollMs,
+      redactor,
+      chatHandler: () => {
+        return chatHandlerRef.current
+      },
+      guildId: config.guildId,
+      channelId: config.channelId,
+    })
 
     async function closeGatewayForRetry(staleGateway: DiscordGateway) {
       try {

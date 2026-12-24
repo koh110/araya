@@ -39,7 +39,7 @@ export function withinTransportTimeout<T>(
   })
 }
 
-export const NOTIFICATION_SINK_TIMEOUT_MS = 5_000
+const NOTIFICATION_SINK_TIMEOUT_MS = 5_000
 const MAX_PENDING_FALLBACK_NOTIFICATION_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_FALLBACK_NOTIFICATION_COUNT = 10_000
 // 登録されない sink（縮退起動・設定削除）の配送義務を fallback journal に保持する期間
