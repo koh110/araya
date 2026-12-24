@@ -731,3 +731,28 @@ test('saveAgentModel: 不正な model・thinkingLevel、壊れた既存 file、6
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test('config file: loop.maxConcurrentWorkers を読み、範囲外と未知の key は拒否する', async () => {
+  const root = await makeTempDir()
+  const configPath = path.join(root, 'config.json')
+  const write = async (loop: unknown) => {
+    await fs.writeFile(configPath, JSON.stringify({ loop }))
+  }
+
+  try {
+    await write({ maxConcurrentWorkers: 4 })
+    assert.equal((await loadConfigFile(configPath)).maxConcurrentWorkers, 4)
+    // /araya model の書き戻しは loop の指定を消さない
+    await saveAgentModel(configPath, { provider: 'p', id: 'm', thinkingLevel: null })
+    assert.equal((await loadConfigFile(configPath)).maxConcurrentWorkers, 4)
+
+    for (const invalid of [{ maxConcurrentWorkers: 0 }, { maxConcurrentWorkers: 9 }, { x: 1 }]) {
+      await write(invalid)
+      await assert.rejects(async () => {
+        await loadConfigFile(configPath)
+      }, /loop/u)
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})

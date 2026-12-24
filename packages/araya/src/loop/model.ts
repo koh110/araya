@@ -688,8 +688,6 @@ export type LoopSettings = {
   maxInjectsPerDay: number
   // 前の inject request からの cooldown（分）。0 で無効
   injectCooldownMinutes: number
-  // 同時に動かす作業 session の数。未指定は DEFAULT_MAX_CONCURRENT_WORKERS
-  maxConcurrentWorkers?: number
 }
 
 export type LoopRun = {
@@ -1119,7 +1117,6 @@ export function defaultSettings(): LoopSettings {
     conversationRead: DEFAULT_CONVERSATION_READ,
     maxInjectsPerDay: DEFAULT_MAX_INJECTS_PER_DAY,
     injectCooldownMinutes: DEFAULT_INJECT_COOLDOWN_MINUTES,
-    maxConcurrentWorkers: DEFAULT_MAX_CONCURRENT_WORKERS,
   }
 }
 
@@ -1526,12 +1523,6 @@ function isSettingsShapeBase(value: unknown): value is Record<string, unknown> {
     (value.conversationRead === undefined || typeof value.conversationRead === 'boolean') &&
     (value.maxInjectsPerDay === undefined ||
       isBoundedInt(value.maxInjectsPerDay, MAX_INJECTS_PER_DAY_MIN, MAX_INJECTS_PER_DAY_MAX)) &&
-    (value.maxConcurrentWorkers === undefined ||
-      isBoundedInt(
-        value.maxConcurrentWorkers,
-        MAX_CONCURRENT_WORKERS_MIN,
-        MAX_CONCURRENT_WORKERS_MAX,
-      )) &&
     (value.injectCooldownMinutes === undefined ||
       isBoundedInt(
         value.injectCooldownMinutes,

@@ -170,6 +170,8 @@ export type LoopTickDeps = {
   nowMs: () => number
   env?: Readonly<Record<string, string | undefined>>
   pollMs?: number
+  // 同時に動かす作業 session の数（config.json の loop.maxConcurrentWorkers）
+  maxConcurrentWorkers?: number
   // deadline ベース sleep の上限（既定 LOOP_SLEEP_MAX_MS）。watch が使えない環境では pollMs に
   // フォールバックする。test では短い値を渡して loop の再評価間隔を制御できる
   sleepMaxMs?: number
@@ -1938,7 +1940,7 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const now = deps.nowMs()
-    const taken = await takePendingInject(deps.dataDir, now, inFlight)
+    const taken = await takePendingInject(deps.dataDir, now, inFlight, deps.maxConcurrentWorkers)
 
     if (taken === null) {
       return { kind: 'nothing' }
@@ -2933,7 +2935,7 @@ export function createLoop(deps: LoopTickDeps) {
         try {
           const state = await readLoopState(deps.dataDir)
           const now = deps.nowMs()
-          delayMs = nextWakeDelayMs(state, now, inFlight)
+          delayMs = nextWakeDelayMs(state, now, inFlight, deps.maxConcurrentWorkers)
 
           // 回答の配送待ちは loop の enabled に関係なく期限に含める（配送 port を持つ process だけ）
           const answerDelayMs =
@@ -2989,14 +2991,13 @@ export function nextWakeDelayMs(
   state: LoopState,
   nowMs: number,
   running: ReadonlySet<string> = new Set(),
+  limit: number = DEFAULT_MAX_CONCURRENT_WORKERS,
 ): number {
   if (!state.settings.enabled) {
     return LOOP_SLEEP_MAX_MS
   }
 
   // 今すぐ始められる request があれば即 wake。上限や同じ goal で待つ分は完了時の wake に任せる
-  const limit = state.settings.maxConcurrentWorkers ?? DEFAULT_MAX_CONCURRENT_WORKERS
-
   if (nextQueued(state.injectRequests, running, limit) !== null) {
     return 0
   }

@@ -106,7 +106,7 @@ function printHelp() {
     動作設定の表示・変更。set は [--enabled true|false] [--tick-minutes N] [--max-runs-per-day N] [--notify-decisions a,b,c]
     [--precheck true|false] [--watchdog-hours N] [--digest-hour-utc N|none] [--reset-conversation-after-runs N]
     [--goal-review-days N] [--goal-patrol-minutes N] [--proposal-ttl-hours N] [--max-proposal-reminders N]
-    [--auto-dispatch true|false] [--max-injects-per-day N] [--inject-cooldown-minutes N] [--max-concurrent-workers N]
+    [--auto-dispatch true|false] [--max-injects-per-day N] [--inject-cooldown-minutes N]
     [--conversation-read true|false]（true で loop 判断 run にメイン会話の transcript を読む read-only tool が入る。既定 false）
     mode は既定 dry_run（判断の記録だけ。作業は実行しない）。mode=active は「承認済みの dispatch proposal をメイン会話へ
     inject してよい」という gate で、autoDispatch（既定 false）を true にしたときだけ loop 自身の判断で inject します。
@@ -147,7 +147,7 @@ function printHelp() {
 
 設定ファイル:
   <ARAYA_DATA_DIR>/config.json（既定: ~/.araya/config.json）
-    agent session の model と thinking level を指定する。起動時に 1 回読む。
+    agent session の model と thinking level、loop.maxConcurrentWorkers（作業 session の並列数、1〜8、既定 2）を指定する。起動時に 1 回読む。
 
 内蔵 Pi の設定:
   <ARAYA_DATA_DIR>/pi（既定: ~/.araya/pi）に settings.json・auth.json・models.json・models-store.json・sessions/・Pi SDK が管理する bin/ を置く。

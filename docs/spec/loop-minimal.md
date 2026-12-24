@@ -379,7 +379,7 @@ inject は loop 判断 run の model 呼び出しではない（main 会話の `
 ## 作業 queue と作業 session
 
 - `injectRequests` の `pending` が待ち行列。承認した提案と定期巡査は main 会話を経由せず、依頼ごとの作業 session（child conversation）で実行する。loop は完了を待たない。
-- 同時実行は `maxConcurrentWorkers`（既定 2、1〜8）まで。同じ goal の作業は重ねない。
+- 同時実行は `config.json` の `loop.maxConcurrentWorkers`（既定 2、1〜8、起動時に読む）まで。同じ goal の作業は重ねない。
 - 取り出し順は、中断した実行の再開、人が承認した提案、自動承認の提案、定期巡査。同じ順位は古い順（`loop/queue.ts`）。
 - 再起動後は同じ `requestId` の作業に繋ぎ直す。完了報告は `task` tool の報告と同じく main 会話に届く。
 - 保持上限で削るのは終了した履歴だけで、待ちが上限に達したら `queue_full` で積まない。

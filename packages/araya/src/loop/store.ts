@@ -22,8 +22,6 @@ import {
   INJECT_COOLDOWN_MINUTES_MAX,
   INJECT_COOLDOWN_MINUTES_MIN,
   DEFAULT_MAX_CONCURRENT_WORKERS,
-  MAX_CONCURRENT_WORKERS_MAX,
-  MAX_CONCURRENT_WORKERS_MIN,
   MAX_GOALS,
   MAX_GOAL_EVIDENCE_DELIVERIES,
   MAX_INJECTS_KEPT,
@@ -459,16 +457,6 @@ export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings
       'maxInjectsPerDay',
     )
     next.maxInjectsPerDay = patch.maxInjectsPerDay
-  }
-
-  if (patch.maxConcurrentWorkers !== undefined) {
-    assertBoundedInt(
-      patch.maxConcurrentWorkers,
-      MAX_CONCURRENT_WORKERS_MIN,
-      MAX_CONCURRENT_WORKERS_MAX,
-      'maxConcurrentWorkers',
-    )
-    next.maxConcurrentWorkers = patch.maxConcurrentWorkers
   }
 
   if (patch.injectCooldownMinutes !== undefined) {
@@ -1632,13 +1620,10 @@ export async function takePendingInject(
   nowMs: number,
   // 実行中の request key。取り出した key は lock 内で加える
   running: Set<string> = new Set(),
+  limit: number = DEFAULT_MAX_CONCURRENT_WORKERS,
 ) {
   return await updateLoopState(dataDir, (state) => {
-    const candidate = nextQueued(
-      state.injectRequests,
-      running,
-      state.settings.maxConcurrentWorkers ?? DEFAULT_MAX_CONCURRENT_WORKERS,
-    )
+    const candidate = nextQueued(state.injectRequests, running, limit)
 
     if (candidate === null) {
       return null

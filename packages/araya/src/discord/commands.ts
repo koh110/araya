@@ -136,7 +136,6 @@ const LOOP_SETTINGS_FLAGS = [
   'conversation-read',
   'max-injects-per-day',
   'inject-cooldown-minutes',
-  'max-concurrent-workers',
 ] as const
 
 const MAX_CONTROL_ARGUMENT_CHARS = 4_000
