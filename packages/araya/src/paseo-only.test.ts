@@ -1,3 +1,4 @@
+import { runControlCommand } from './cli/control-commands.ts'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -134,6 +135,22 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
       content: 'continue the main conversation',
     })
     assert.equal(response.ok, true)
+
+    // CLI の control も Discord なしで受け付ける
+    const outputs: string[] = []
+    await runControlCommand(['reset'], {
+      dataDir,
+      env: {},
+      stdout: (text) => {
+        outputs.push(text)
+      },
+      nowMs: () => {
+        return Date.now()
+      },
+      waitMs: 5_000,
+      pollMs: 20,
+    })
+    assert.notEqual(outputs.join(''), '')
     assert.equal(gatewayCreated, false)
     assert.deepEqual(submitted, ['Paseo user said:\ncontinue the main conversation'])
     assert.ok(

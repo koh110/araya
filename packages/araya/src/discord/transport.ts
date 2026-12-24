@@ -1,3 +1,11 @@
+import { type ShutdownWaits } from '../app/resident.ts'
+import {
+  createResidentLoopPorts,
+  createResidentPlugin,
+  SHUTDOWN_BUDGET_TOTAL_MS,
+  SHUTDOWN_WAIT_MS,
+} from '../app/resident.ts'
+export { SHUTDOWN_BUDGET_TOTAL_MS, SHUTDOWN_WAIT_MS }
 import { startResidentCliControl, startResidentFrontendBridge } from '../app/resident-edges.ts'
 // Discord を 1 つの transport adapter として実装する file。process の組み立て
 // （prepare → createAppHost → start → runtime の呼び出し順）は src/main.ts（composition root）
@@ -61,33 +69,6 @@ import {
 const DEFAULT_POLL_MS = 5_000
 // durable task report の event ID（agent/host.ts の reportEventId）。32 桁の 16 進数を持つ
 const REPORT_EVENT_ID_PATTERN = /^araya-report-([0-9a-f]{32})$/u
-// #36: shutdown は budget 付きで進める。unit の TimeoutStopSec=30 に収まる合計にする（越えた分は SIGKILL になり、
-// 残留 lock（#37）と message を受信できない時間を増やす）。drain を無制限に待つことが 67 s の取りこぼしの一方の要因だった
-export const SHUTDOWN_WAIT_MS = {
-  // loop 判断 run。判断 state は durable なので、待てなくても次の tick で resume する
-  loopMs: 5_000,
-  // notification retry worker は gateway/store I/O を含むため、短い budget で待って先へ進む
-  notificationRetryMs: 1_000,
-  // 受理済みの conversation turn と reply 送信
-  drainMs: 10_000,
-  // drain を待たずに置き去りにすると決めたとき、置き去り notice の送信を待つ上限（gateway を閉じる前に送る）
-  drainNoticeMs: 2_000,
-  // gateway close
-  gatewayMs: 5_000,
-  // agent session close
-  sessionMs: 5_000,
-} as const
-// drain の待ちと置き去り notice は同じ shutdown で両方は走らない（待つ / 待たない のどちらか一方）。
-// だから total は drain と drainNotice の max。unit の TimeoutStopSec と launcher の stop wait はこの total に
-// 締めている（infrastructure/child-launcher.test.ts の invariant）
-export const SHUTDOWN_BUDGET_TOTAL_MS =
-  SHUTDOWN_WAIT_MS.loopMs +
-  SHUTDOWN_WAIT_MS.notificationRetryMs +
-  Math.max(SHUTDOWN_WAIT_MS.drainMs, SHUTDOWN_WAIT_MS.drainNoticeMs) +
-  SHUTDOWN_WAIT_MS.gatewayMs +
-  SHUTDOWN_WAIT_MS.sessionMs
-type DiscordShutdownWaits = { [key in keyof typeof SHUTDOWN_WAIT_MS]: number }
-
 // #69: 実行中の conversation turn を drain budget だけ待って救えるのは「終わりかけの turn」だけ。
 // production の discord.log で置き去りにした turn の経過時間は 2026-11-24〜11-29 の 14 件で
 // 5,705〜60,684 s（中央値 5,753 s）で、budget を延らせても終われない。これ以上続いている turn は
@@ -166,7 +147,7 @@ export type DiscordPluginOptions = {
     handlers: DiscordGatewayHandlers,
   ) => Promise<DiscordGateway>
   // test で shutdown budget を短くする。既定は SHUTDOWN_WAIT_MS（production 値）
-  shutdownWaits?: Partial<DiscordShutdownWaits>
+  shutdownWaits?: Partial<ShutdownWaits>
   // loop の poll 間隔（test で短くする）。既定 60000
   loopPollMs?: number
   // CLI の control request を拾う poll 間隔（test で短くする）。既定 1000
@@ -234,7 +215,8 @@ export function createDiscordPlugin(
   let processCtx: ProcessContext
   let config: DiscordConfig
   let state: DiscordBotState
-  let paseoOnlyMode = options.paseoOnly === true
+  // Discord を使わないと判断した場合の実行部
+  let resident: TransportPlugin | undefined
   let unit = ''
   let readyId = ''
   let redactor = createRedactor(collectSecretValues(ctx.env))
@@ -244,7 +226,7 @@ export function createDiscordPlugin(
     resolveTransportReady = resolve
   })
   let paseoBridgeReady = false
-  const waits: DiscordShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...options.shutdownWaits }
+  const waits: ShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...options.shutdownWaits }
   const shutdownPolicy = shutdownDrainGiveUpAfterMs(ctx.env)
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS
 
@@ -271,6 +253,13 @@ export function createDiscordPlugin(
 
   function logError(type: string, error: unknown, extra: Record<string, unknown> = {}) {
     logSafe({ type, ...extra, message: redactor.redact(errorMessage(error)).slice(0, 500) })
+  }
+
+  async function verifyUnitOfDataDir(ctx: ProcessContext) {
+    if (options.verifyUnit === false) return
+
+    const dataHash = dataDirHash(await fs.promises.realpath(ctx.dataDir))
+    await verifyDiscordUnit(discordUnitName(dataHash), ctx.env)
   }
 
   function discordNonce(eventId: string, chunkIndex: number) {
@@ -318,24 +307,23 @@ export function createDiscordPlugin(
     }
   }
 
+  async function prepareWithoutDiscord(ctx: ProcessContext, secrets: string[] = []) {
+    resident = createResidentPlugin(ctx, {
+      ...options,
+      secrets,
+      verifyProcess: verifyUnitOfDataDir,
+    })
+
+    return await resident.prepare(ctx)
+  }
+
   async function prepare(ctx: ProcessContext): Promise<PreparedProcess> {
     processCtx = ctx
     const dataDir = ctx.dataDir
-    let paseoOnly = paseoOnlyMode
+    let paseoOnly = options.paseoOnly === true
     const bridgeEnabled = isFrontendBridgeEnabled(ctx.env)
-    const disabledConfig: DiscordConfig = {
-      botToken: '',
-      applicationId: '',
-      guildId: '',
-      channelId: '',
-      allowedUserIds: [],
-    }
 
-    if (paseoOnly) {
-      // Discord専用handlerの共通queue/control codeを再利用するための無効な値。
-      // Paseo-only modeではDiscord Gatewayを生成せず、Discord message admissionも呼ばない。
-      config = disabledConfig
-    } else {
+    if (!paseoOnly) {
       let source: Awaited<ReturnType<typeof loadDiscordConfig>> | undefined
       try {
         source = await loadDiscordConfig(dataDir, ctx.env)
@@ -352,8 +340,6 @@ export function createDiscordPlugin(
       }
 
       if (paseoOnly) {
-        config = disabledConfig
-        paseoOnlyMode = true
         logSafe({
           type: 'discord_degraded',
           reason: 'discord_configuration_unavailable',
@@ -364,6 +350,10 @@ export function createDiscordPlugin(
       } else {
         return { ok: false, exitCode: 1 }
       }
+    }
+
+    if (paseoOnly) {
+      return await prepareWithoutDiscord(ctx)
     }
 
     // .env から読んだ bot token も ledger、reply、notification の全経路で伏せる
@@ -380,7 +370,7 @@ export function createDiscordPlugin(
     // shutdown budget の実効値を起動ごとに残す。#69 の drain 判定は env で絞れるので、
     // 「今この process が何秒待つつもりか」を log から読めるようにする
     logSafe({
-      type: paseoOnly ? 'paseo_only_shutdown_budget' : 'discord_shutdown_budget',
+      type: 'discord_shutdown_budget',
       notificationRetryMs: waits.notificationRetryMs,
       drainMs: waits.drainMs,
       drainNoticeMs: waits.drainNoticeMs,
@@ -389,42 +379,33 @@ export function createDiscordPlugin(
       totalMs: SHUTDOWN_BUDGET_TOTAL_MS,
     })
 
-    if (options.verifyUnit !== false) {
-      try {
-        await verifyDiscordUnit(unit, ctx.env)
-      } catch (error) {
-        logError('discord_unit_unverified', error)
+    try {
+      await verifyUnitOfDataDir(ctx)
+    } catch (error) {
+      logError('discord_unit_unverified', error)
 
-        return { ok: false, exitCode: 1 }
-      }
+      return { ok: false, exitCode: 1 }
     }
 
-    if (paseoOnly) {
-      state = newState()
-    } else {
-      try {
-        // 旧 version が残した既知 key 以外（通知 retry 用の cursor・backoff など）は state へ引き込まない。
-        // ここで log に出すので、次の state 書き込みで file から消える（unknown key を理由に起動は止めない）
-        state =
-          readDiscordBotState(dataDir, (keys) => {
-            logSafe({ type: 'discord_state_extra_keys', keys })
-          }) ?? newState()
-      } catch (error) {
-        logError('discord_state_failed', error)
-        if (!bridgeEnabled) return { ok: false, exitCode: 1 }
-        paseoOnly = true
-        paseoOnlyMode = true
-        state = newState()
-        logSafe({
-          type: 'discord_degraded',
-          reason: 'discord_state_unavailable',
-          paseoBridge: 'configured',
-        })
-      }
+    try {
+      // 旧 version が残した既知 key 以外（通知 retry 用の cursor・backoff など）は state へ引き込まない。
+      // ここで log に出すので、次の state 書き込みで file から消える（unknown key を理由に起動は止めない）
+      state =
+        readDiscordBotState(dataDir, (keys) => {
+          logSafe({ type: 'discord_state_extra_keys', keys })
+        }) ?? newState()
+    } catch (error) {
+      logError('discord_state_failed', error)
+      if (!bridgeEnabled) return { ok: false, exitCode: 1 }
+      logSafe({
+        type: 'discord_degraded',
+        reason: 'discord_state_unavailable',
+        paseoBridge: 'configured',
+      })
+      return await prepareWithoutDiscord(ctx, [config.botToken])
     }
 
-    // State読み込み後にsinkを確定する。Discord state破損時はPaseo-onlyへ縮退するため、
-    // その状態にDiscord sinkを残すと全通知が存在しないGatewayへ配送されて失敗する。
+    // Discord を使うと確定してから sink を足す（使えないときは resident 側が sink なしで組み立てる）
     notifications = await createNotificationService({
       dataDir,
       redactor,
@@ -432,18 +413,16 @@ export function createDiscordPlugin(
       nowMs: ctx.nowMs,
       sleep: ctx.sleep,
       stopSignal: ctx.stopSignal,
-      sinks: paseoOnly
-        ? []
-        : [
-            {
-              id: 'discord',
-              delivery: 'immediate' as const,
-              deliver: deliverDiscordNotification,
-              planHash: (event: NotificationEvent) => {
-                return discordNotificationPlan(event).planHash
-              },
-            },
-          ],
+      sinks: [
+        {
+          id: 'discord',
+          delivery: 'immediate' as const,
+          deliver: deliverDiscordNotification,
+          planHash: (event: NotificationEvent) => {
+            return discordNotificationPlan(event).planHash
+          },
+        },
+      ],
       retryBackoffMs: options.notificationRetryBackoffMs,
       storeFactory: options.notificationStoreFactory,
       fallbackJournalFactory: options.notificationFallbackJournalFactory,
@@ -464,43 +443,22 @@ export function createDiscordPlugin(
           return await transportReady
         },
         loop: {
-          inject: async (input, reply) => {
-            const handler = chatHandlerRef.current
+          ...createResidentLoopPorts({
+            chatHandler: () => {
+              return chatHandlerRef.current
+            },
+            publishNotice: deliverLoopNotice,
+            // Bridge が無いときは、Discord の接続を待ってから main 会話へ入れる
+            beforeInject: async () => {
+              if (paseoBridgeReady) return
 
-            if (handler === null) {
-              throw new Error(
-                input.purpose === 'notice'
-                  ? 'loop_notice_unavailable: chat handler がまだ ready ではありません'
-                  : 'loop_inject_unavailable: chat handler がまだ ready ではありません',
-              )
-            }
-
-            if (!paseoOnly && !paseoBridgeReady) {
               const settlement = await gatewayReady
 
               if (!settlement.ok) {
                 throw settlement.error
               }
-            }
-
-            return await handler.inject(
-              {
-                content: input.content,
-                notice: input.notice,
-                requestId: input.requestId,
-                purpose: input.purpose,
-              },
-              async (answerText, answerNonce, sourceItemIds) => {
-                await reply(answerText, answerNonce, sourceItemIds)
-              },
-            )
-          },
-          pushToViewer: async (text, eventId, sourceItemIds) => {
-            // sourceItemIds を落とすと provider 側で transcript item と notification card の
-            // 二重投影になる。安定 ID はそのまま伝搬する
-            await deliverLoopNotice(text, eventId, sourceItemIds)
-          },
-          publishNotice: deliverLoopNotice,
+            },
+          }),
           pollMs: options.loopPollMs,
           runCommand: options.loopRunCommand,
           observationTimeoutMs: options.loopObservationTimeoutMs,
@@ -511,6 +469,11 @@ export function createDiscordPlugin(
 
   async function run(ctx: ProcessContext, runtime: ProcessRuntime) {
     processCtx = ctx
+
+    if (resident !== undefined) {
+      return await resident.run(ctx, runtime)
+    }
+
     const { appHost, started } = runtime
     const dataDir = ctx.dataDir
     const nowMs = ctx.nowMs
@@ -522,7 +485,7 @@ export function createDiscordPlugin(
       logError('discord_chat_unavailable', started.error)
     }
 
-    if (!paseoOnlyMode && started.ok) {
+    if (started.ok) {
       chatHandlerRef.current = createChatHandler({
         config,
         botUserId: '',
@@ -597,98 +560,6 @@ export function createDiscordPlugin(
       })
       paseoBridgeReady = frontendBridge !== undefined
       return paseoBridgeReady
-    }
-
-    if (paseoOnlyMode) {
-      let runtimeExitCode = 0
-      let chatHandler: ReturnType<typeof createChatHandler> | undefined
-
-      try {
-        if (!started.ok) {
-          logError('paseo_only_session_unavailable', started.error)
-          runtimeExitCode = 1
-          return runtimeExitCode
-        }
-
-        chatHandler = createChatHandler({
-          config,
-          botUserId: 'paseo-local',
-          session: started.session,
-          dataDir,
-          nowMs,
-          redactor,
-          log: logSafe,
-        })
-        chatHandlerRef.current = chatHandler
-
-        if (!(await startFrontendBridge(true))) {
-          resolveTransportReady(false)
-          runtimeExitCode = ctx.stopSignal.aborted ? 0 : 1
-          return runtimeExitCode
-        }
-
-        logSafe({ type: 'paseo_only_ready' })
-        resolveTransportReady(true)
-        startNotificationRetryWorker()
-
-        while (!ctx.stopSignal.aborted) {
-          await sleep(options.pollMs ?? DEFAULT_POLL_MS, ctx.stopSignal)
-        }
-      } catch (error) {
-        if (ctx.stopSignal.aborted) {
-          logSafe({ type: 'paseo_only_stopping', reason: ctx.stopSignal.reason ?? 'signal' })
-        } else {
-          logError('paseo_only_runtime_failed', error)
-          runtimeExitCode = 1
-        }
-      } finally {
-        stopExternalAdmission()
-        ctx.stopSignal.removeEventListener('abort', stopExternalAdmission)
-        resolveTransportReady(false)
-        await settleNotificationRetryTask()
-        const shutdownOutcome = await appHost.shutdown({
-          loopBudgetMs: waits.loopMs,
-          sessionBudgetMs: waits.sessionMs,
-          onQuiesce: async () => {
-            chatHandler?.stopAccepting()
-            if (chatHandler !== undefined) {
-              const drained = await waitWithBudget(chatHandler.drain(), waits.drainMs)
-              if (drained.outcome === 'timeout') {
-                logSafe({ type: 'paseo_only_chat_drain_timeout', budgetMs: waits.drainMs })
-              } else if (drained.outcome === 'failed') {
-                logError('paseo_only_chat_drain_failed', drained.error)
-              }
-            }
-            if (frontendBridge !== undefined) {
-              // Paseo-only は Gateway を持たないので、Gateway close 用の budget を Bridge close に充てる
-              const bridgeClosed = await waitWithBudget(frontendBridge.close(), waits.gatewayMs)
-              if (bridgeClosed.outcome === 'timeout') {
-                logSafe({
-                  type: 'paseo_only_shutdown_timeout',
-                  step: 'frontend_bridge_close',
-                  budgetMs: waits.gatewayMs,
-                })
-              } else if (bridgeClosed.outcome === 'failed') {
-                logError('paseo_only_frontend_bridge_close_failed', bridgeClosed.error)
-              }
-            }
-          },
-        })
-        if (shutdownOutcome.loop === 'timeout') {
-          logSafe({ type: 'paseo_only_shutdown_timeout', step: 'loop_run' })
-        }
-        if (shutdownOutcome.session === 'timeout') {
-          logSafe({ type: 'paseo_only_shutdown_timeout', step: 'agent_session_close' })
-        } else if (
-          shutdownOutcome.sessionError !== null &&
-          shutdownOutcome.sessionError !== undefined
-        ) {
-          logError('paseo_only_session_close_failed', shutdownOutcome.sessionError)
-        }
-        chatHandlerRef.current = null
-      }
-
-      return runtimeExitCode
     }
 
     // #36: この process が処理を終えた (turn を完走・破棄した / backfill が処理を始めた) message id。
