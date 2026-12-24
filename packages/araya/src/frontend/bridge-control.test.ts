@@ -6,7 +6,7 @@ import path from 'node:path'
 import { test } from 'vite-plus/test'
 
 import { runLoopCommand } from '../cli/loop-commands.ts'
-import { createDiscordChatHandler } from '../discord/chat.ts'
+import { createChatHandler } from '../app/chat.ts'
 import { createFrontendBridge, frontendBridgeSocketPath } from './bridge.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { readLoopState } from '../loop/store.ts'
@@ -299,10 +299,8 @@ test('frontend bridge: plugin 形式の goal update を実 CLI に渡し、失�
       return Date.parse('2026-12-11T00:00:00.000Z')
     },
   })
-  const chatHandler = createDiscordChatHandler({
+  const chatHandler = createChatHandler({
     config: {
-      botToken: 'synthetic-token',
-      applicationId: '12345678901234567',
       guildId: '22345678901234567',
       channelId: '32345678901234567',
       allowedUserIds: ['42345678901234567'],

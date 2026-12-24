@@ -14,11 +14,11 @@ import {
   runDiscordRestartBackfill,
   selectBackfillMessages,
 } from './backfill.ts'
-import { CHAT_UNAVAILABLE_REPLY, discordChatReplyNonce } from './chat.ts'
+import { CHAT_UNAVAILABLE_REPLY, discordChatReplyNonce } from '../app/chat.ts'
 import { newState, noteDiscordSeenMessageId } from './state.ts'
 import type { DiscordConfig } from './config.ts'
 import type { DiscordGateway, DiscordHistoryMessage } from './gateway.ts'
-import type { DiscordChatHandler, DiscordChatMessage } from './chat.ts'
+import type { ChatHandler, DiscordChatMessage } from '../app/chat.ts'
 import type { DiscordBotState } from './state.ts'
 
 const BOT_TOKEN = 'synthetic-token'
@@ -182,7 +182,7 @@ type BackfillHarness = {
   // transport.ts が live で受理して turn を実行中にしている ids を模する Set。backfill と共有する object
   liveProcessingMessageIds: Set<string>
   gateway: DiscordGateway
-  chatHandler: DiscordChatHandler
+  chatHandler: ChatHandler
 }
 
 function createBackfillHarness(
@@ -224,7 +224,7 @@ function createBackfillHarness(
     async close() {},
   }
 
-  const chatHandler: DiscordChatHandler = {
+  const chatHandler: ChatHandler = {
     async handle(message: DiscordChatMessage, reply) {
       const record: BackfillHarness['handled'][number] = {
         messageId: message.messageId,
@@ -1064,7 +1064,7 @@ test('backfill: 取り直しの複数 chunk に live と違う nonce が順に�
   const replayId = messageIdAtAge(60_000)
   const harness = createBackfillHarness([historyMessage(replayId), historyMessage(cursor)])
   // chatHandler 側が live の answer と同じ nonce（chunk index 順）を渡す想定
-  const chatHandler: DiscordChatHandler = {
+  const chatHandler: ChatHandler = {
     ...harness.chatHandler,
     async handle(message, reply) {
       for (const [index, chunk] of ['1 chunk 目', '2 chunk 目', '3 chunk 目'].entries()) {

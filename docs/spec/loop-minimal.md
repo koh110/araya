@@ -177,7 +177,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 
 ## メイン会話への inject（dispatch の実行経路 / 1A）
 
-`dispatch` を実行するのはメイン会話（channel ごとの main agent session）だけ。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を main 会話の input として流す（`investigate` は file 変更・commit・deploy・merge をしない read-only 調査）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/discord/bot.ts` の `dispatchInject` → `src/discord/chat.ts` の `inject()`（main 会話の `session.submit`）。
+`dispatch` を実行するのはメイン会話（channel ごとの main agent session）だけ。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を main 会話の input として流す（`investigate` は file 変更・commit・deploy・merge をしない read-only 調査）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/discord/bot.ts` の `dispatchInject` → `src/app/chat.ts` の `inject()`（main 会話の `session.submit`）。
 
 ### request を作るのは「承認」だけ（`enqueueLoopInject`）
 
@@ -311,7 +311,7 @@ araya loop <command> ... [--data-dir <path>]
 
 ### Discord から打つ loop 操作（slash command / Issue #33）
 
-channel からの操作は Discord の slash command に統一する。CLI 側にも同じ operation 名を置いている（`araya loop ...`、`araya status`・`araya stop`・`araya reset`。後者は file の control bus 経由で bot process の同じ kernel を呼ぶ。境界と file の扱いは `docs/spec/discord-persistent-chat.md`）。command 定義は `src/discord/slash.ts`（`/araya` と `/loop`）、処理は `src/discord/commands.ts`。Discord の option を **CLI と同じ引数列**へ変換して `runLoopCommand` を bot process 内で呼ぶ（`src/cli/loop-commands.ts` を chat 側から呼ぶ。model には渡さない）。text message の `loop ...` / `status` / `stop` / `reset` は予約をやめ、会話として model に渡る。
+channel からの操作は Discord の slash command に統一する。CLI 側にも同じ operation 名を置いている（`araya loop ...`、`araya status`・`araya stop`・`araya reset`。後者は file の control bus 経由で bot process の同じ kernel を呼ぶ。境界と file の扱いは `docs/spec/discord-persistent-chat.md`）。command 定義は `src/app/command-definitions.ts`（`/araya` と `/loop`）、処理は `src/app/control-commands.ts`。Discord の option を **CLI と同じ引数列**へ変換して `runLoopCommand` を bot process 内で呼ぶ（`src/cli/loop-commands.ts` を chat 側から呼ぶ。model には渡さない）。text message の `loop ...` / `status` / `stop` / `reset` は予約をやめ、会話として model に渡る。
 
 - 会話側の command は `/araya status`（main conversation の durable id・実行中・待ち + loop の `status` 出力） / `/araya stop` / `/araya reset` / `/araya model` / `/araya help`。loop 側は `/loop status` / `/loop dispatch key:<proposal key>` / `/loop runs` / `/loop evidence`（delivery 前後の観測差。CLI の `araya loop evidence` と同じ read-only 表示） / `/loop reset-schedule` / `/loop inject list` / `/loop goal list・add・update・pause・resume・retire・purge`（purge は `key:<goal key>` 必須。retire 済みだけ除ける） / `/loop settings show・set` / `/loop proposal list・history・resolve`。queue の外で処理するので実行中でも効き、応答は ephemeral（`docs/spec/discord-persistent-chat.md`）
 - option から CLI 引数列への変換は `loopArgumentsOf`。boolean は `true` / `false`、integer は文字列にして CLI の parser と option 名（`goal` / `settings` の alias 解決ではなく正式名）をそのまま通す。`key` のような必須 option が無ければ `loop_invalid_argument`、未知の subcommand も `loop_invalid_argument`

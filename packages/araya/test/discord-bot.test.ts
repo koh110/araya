@@ -24,7 +24,7 @@ import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
   CHAT_UNAVAILABLE_REPLY,
-} from '../src/discord/chat.ts'
+} from '../src/app/chat.ts'
 import { OBSOLETE_COMMAND_REPLY, routeSlashCommandInteraction } from '../src/discord/gateway.ts'
 import { newState, readDiscordBotState, writeDiscordBotState } from '../src/discord/state.ts'
 import { BOT_STARTED_TEXT, RESTART_STARTED_TEXT } from '../src/discord/restart-notice.ts'

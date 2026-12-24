@@ -11,8 +11,8 @@ import {
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
   CHAT_UNAVAILABLE_REPLY,
   discordChatAdmissionFailures,
-  type DiscordChatHandler,
-} from './chat.ts'
+  type ChatHandler,
+} from '../app/chat.ts'
 import type { DiscordConfig } from './config.ts'
 import type { DiscordGateway, DiscordHistoryMessage } from './gateway.ts'
 import {
@@ -214,7 +214,7 @@ export type DiscordBackfillDependencies = {
   config: DiscordConfig
   botUserId: string
   gateway: DiscordGateway
-  chatHandler: DiscordChatHandler
+  chatHandler: ChatHandler
   log(entry: Record<string, unknown>): void
   nowMs(): number
   // 起動時 state（cursor の floor）。transport.ts は memory の state を渡す

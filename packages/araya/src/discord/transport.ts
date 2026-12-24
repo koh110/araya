@@ -31,16 +31,20 @@ import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
   CHAT_UNAVAILABLE_REPLY,
-  createDiscordChatHandler,
+  createChatHandler,
   splitDiscordChatReply,
-} from './chat.ts'
+} from '../app/chat.ts'
 import {
   createNotificationService,
   NOTIFICATION_SINK_TIMEOUT_MS,
   withinTransportTimeout,
   type NotificationService,
 } from '../notifications/service.ts'
-import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
+import {
+  ARAYA_SLASH_COMMANDS,
+  SESSION_COMMAND_NAME,
+  validateArayaSlashCommands,
+} from '../app/command-definitions.ts'
 import { CLI_CONTROL_POLL_MS, createCliControlLoop } from '../app/cli-control.ts'
 import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
@@ -264,7 +268,7 @@ export function createDiscordPlugin(
   const shutdownPolicy = shutdownDrainGiveUpAfterMs(ctx.env)
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS
 
-  const chatHandlerRef: { current: ReturnType<typeof createDiscordChatHandler> | null } = {
+  const chatHandlerRef: { current: ReturnType<typeof createChatHandler> | null } = {
     current: null,
   }
   // report の deliver は gateway 作成後でないと送れないので、late binding で参照する。
@@ -539,7 +543,7 @@ export function createDiscordPlugin(
     }
 
     if (!paseoOnlyMode && started.ok) {
-      chatHandlerRef.current = createDiscordChatHandler({
+      chatHandlerRef.current = createChatHandler({
         config,
         botUserId: '',
         session: started.session,
@@ -805,7 +809,7 @@ export function createDiscordPlugin(
 
     if (paseoOnlyMode) {
       let runtimeExitCode = 0
-      let chatHandler: ReturnType<typeof createDiscordChatHandler> | undefined
+      let chatHandler: ReturnType<typeof createChatHandler> | undefined
 
       try {
         if (!started.ok) {
@@ -814,7 +818,7 @@ export function createDiscordPlugin(
           return runtimeExitCode
         }
 
-        chatHandler = createDiscordChatHandler({
+        chatHandler = createChatHandler({
           config,
           botUserId: 'paseo-local',
           session: started.session,
@@ -1091,7 +1095,7 @@ export function createDiscordPlugin(
         discordReady = true
         const currentHandler = chatHandlerRef.current
         if (currentHandler === null) {
-          chatHandlerRef.current = createDiscordChatHandler({
+          chatHandlerRef.current = createChatHandler({
             config,
             botUserId: botUserId ?? '',
             session: appHost.session(),

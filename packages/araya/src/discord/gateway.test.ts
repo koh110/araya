@@ -21,7 +21,7 @@ import {
   discordChatReplyNonce,
   type DiscordChatMessage,
   type DiscordChatMessageMetadata,
-} from './chat.ts'
+} from '../app/chat.ts'
 import type { DiscordConfig } from './config.ts'
 
 afterEach(() => {
