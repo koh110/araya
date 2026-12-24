@@ -41,7 +41,7 @@ import {
   type NotificationService,
 } from '../notifications/service.ts'
 import { ARAYA_SLASH_COMMANDS, SESSION_COMMAND_NAME, validateArayaSlashCommands } from './slash.ts'
-import { CLI_CONTROL_POLL_MS, createCliControlLoop } from './cli-control.ts'
+import { CLI_CONTROL_POLL_MS, createCliControlLoop } from '../app/cli-control.ts'
 import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
 import {

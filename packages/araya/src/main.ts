@@ -24,7 +24,7 @@ import {
   removeProcessLockOwner,
   writeProcessLockOwner,
   type ProcessLockReclaim,
-} from './discord/process-lock.ts'
+} from './app/process-lock.ts'
 import { createDiscordPlugin, type DiscordPluginOptions } from './discord/transport.ts'
 import { collectSecretValues, createRedactor, type Redactor } from './infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from './infrastructure/private-file-mode.ts'
