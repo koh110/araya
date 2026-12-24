@@ -1,6 +1,7 @@
 // discord.js との接続。型Importだけにして discord.js の実行時 import は関内に行う（CLI 起動や test で load しない）
 // gateway interface を関数にすることで transport.ts の loop を fake で test できる
 
+import { type CommandEmbed, type CommandRequest } from '../app/command-types.ts'
 import type { GuildTextBasedChannel, Interaction, MessageFlags } from 'discord.js'
 import { type DiscordConfig } from './config.ts'
 import {
@@ -8,28 +9,15 @@ import {
   type DiscordChatAdmissionFailure,
   type DiscordChatMessage,
   type DiscordChatMessageMetadata,
-} from './chat.ts'
-import { isArayaCommandName, REMOVED_COMMAND_REPLY, type SlashCommand } from './slash.ts'
+} from '../app/chat.ts'
+import {
+  isArayaCommandName,
+  REMOVED_COMMAND_REPLY,
+  type SlashCommand,
+} from '../app/command-definitions.ts'
 
 // slash command の interaction を handler に渡すための形（command 名は slash.ts の ARAYA_COMMAND_NAMES）
-export type DiscordCommandRequest = {
-  interactionId: string
-  commandName: string
-  userId: string
-  guildId: string | null
-  channelId: string | null
-  subcommandGroup: string | null
-  subcommand: string
-  options: Record<string, string | number | boolean | undefined>
-}
-
-// command reply の embed。description はコードブロック（等幅）の本文。上限は Discord の 4096 字
-export type DiscordCommandEmbed = { title: string; description: string }
-export const DISCORD_EMBED_DESCRIPTION_MAX_CHARS = 4096
-type DiscordCommandReplyFn = (
-  content: string,
-  embeds?: readonly DiscordCommandEmbed[],
-) => Promise<void>
+type DiscordCommandReplyFn = (content: string, embeds?: readonly CommandEmbed[]) => Promise<void>
 type DiscordMessageReplyFn = (content: string, nonce: string) => Promise<void>
 
 // 許可条件に落ちて session に渡らなかった message の証跡（IDs のみ・本文を含めない）
@@ -45,7 +33,7 @@ export type DiscordHistoryMessage = DiscordChatMessageMetadata & {
 export type DiscordGatewayHandlers = {
   onReady(botUserId?: string): Promise<void> | void
   // slash command を扱う handler。省略されたら interaction は「撤去済み」の ephemeral reply で返す
-  onInteraction?(request: DiscordCommandRequest, reply: DiscordCommandReplyFn): Promise<void> | void
+  onInteraction?(request: CommandRequest, reply: DiscordCommandReplyFn): Promise<void> | void
   onMessage(message: DiscordChatMessage, reply: DiscordMessageReplyFn): Promise<void> | void
   onError(message: string): void
   // 取りこぼし診断。許可条件の失敗理由を IDs 付きで受け取る（本文は渡さない）
@@ -201,7 +189,7 @@ export function flattenDiscordCommandOptions(entries: readonly InteractionOption
 }
 
 // task 機構の撤去後に返す案内（slash.ts の 1 つの text を共有する）。routeSlashCommandInteraction の実経路で test する
-export { REMOVED_COMMAND_REPLY as OBSOLETE_COMMAND_REPLY } from './slash.ts'
+export { REMOVED_COMMAND_REPLY as OBSOLETE_COMMAND_REPLY } from '../app/command-definitions.ts'
 
 // slash command interaction の実処理。createDiscordGateway の client.on('interactionCreate') は
 // この function を呼ぶだけ。handler 不在時は ephemeral の撤去案内を返し、throw しない
@@ -259,7 +247,7 @@ export async function routeSlashCommandInteraction(
 
   // group と subcommand を再帰的に除き、実際に指定された option だけを渡す
   let replied = false
-  async function reply(content: string, embeds?: readonly DiscordCommandEmbed[]) {
+  async function reply(content: string, embeds?: readonly CommandEmbed[]) {
     // embeds があれば 1 message（description ≤4096）として送る。無ければ ephemeral text。
     // 1 回目だけ reply、2 回目以降は followUp。payload は inline で渡す（const に切り出すと
     // flags の enum が widened して discord.js の option 型に入らない）

@@ -41,7 +41,7 @@ import {
   type DiscordAuthMode,
 } from '../discord/config.ts'
 import { discordStateFilePath, readDiscordBotState } from '../discord/state.ts'
-import type { DiscordChatMessage } from '../discord/chat.ts'
+import type { DiscordChatMessage } from '../app/chat.ts'
 import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-status.ts'
 import {
   RESTART_STOPPING_TEXT,

@@ -6,19 +6,19 @@ import { test } from 'vite-plus/test'
 import {
   DISCORD_CONTROL_USAGE,
   MODEL_LIST_USAGE_HINT,
-  createDiscordControlCommands,
+  createControlCommands,
   loopArgumentsOf,
   type ControlCardPayload,
-  type DiscordControlContext,
-} from './commands.ts'
+  type ControlContext,
+} from './control-commands.ts'
 import {
   ARAYA_SLASH_COMMANDS,
   LOOP_COMMAND,
   SLASH_SUB_COMMAND_GROUP_TYPE,
   validateArayaSlashCommands,
   type SlashSubCommand,
-} from './slash.ts'
-import type { DiscordCommandEmbed } from './gateway.ts'
+} from './command-definitions.ts'
+import type { CommandEmbed } from './command-types.ts'
 import {
   readLoopState,
   setGoal,
@@ -71,16 +71,16 @@ function proposalContextFixture(): LoopProposalContext {
 function fakeContext(
   options: {
     dataDir?: string
-    setModel?: DiscordControlContext['setModel']
-    listModels?: DiscordControlContext['listModels']
+    setModel?: ControlContext['setModel']
+    listModels?: ControlContext['listModels']
   } = {},
 ) {
   const sends: string[] = []
-  const embedSends: DiscordCommandEmbed[][] = []
+  const embedSends: CommandEmbed[][] = []
   const cardSends: ControlCardPayload[] = []
-  const context: DiscordControlContext & {
+  const context: ControlContext & {
     sends: string[]
-    embedSends: DiscordCommandEmbed[][]
+    embedSends: CommandEmbed[][]
     cardSends: ControlCardPayload[]
   } = {
     conversationId: 41,
@@ -411,7 +411,7 @@ test('Discord control command: /araya の help・status・stop・reset', async (
 
   try {
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -505,7 +505,7 @@ test('Discord control command: /araya status は実行中詳細が未取得な�
       progress: null,
     }
 
-    await createDiscordControlCommands({
+    await createControlCommands({
       dataDir,
       nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -558,7 +558,7 @@ test('Discord control command: /araya status は現在の処理と background ta
       },
     }
 
-    await createDiscordControlCommands({
+    await createControlCommands({
       dataDir,
       nowMs: () => {
         return nowMs
@@ -608,7 +608,7 @@ test('Discord control command: /araya status は汎用準備待ちを background
   }
 
   try {
-    await createDiscordControlCommands({
+    await createControlCommands({
       dataDir,
       nowMs: () => {
         return nowMs
@@ -640,7 +640,7 @@ test('Discord control command: 知らない subcommand はエラー応答と dis
 
   try {
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -691,7 +691,7 @@ test('Discord control command: /loop dispatch は bot process の dataDir で in
 
   try {
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -755,7 +755,7 @@ test('/loop status・inject list・runs は bot process の dataDir を読む（
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-control-'))
 
   try {
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -809,7 +809,7 @@ test('Discord control command: /loop proposal list・history と /loop evidence 
 
   try {
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -908,7 +908,7 @@ test('Discord control command: /loop proposal の未知の subcommand は epheme
 
   try {
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -958,7 +958,7 @@ test('Discord control command: /araya status は実行中の turn の経過時�
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-turn-elapsed-'))
 
   try {
-    const commands = createDiscordControlCommands({
+    const commands = createControlCommands({
       dataDir,
       nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -1020,7 +1020,7 @@ test('Discord control command: /loop goal purge は retired 済み goal だけ�
 
   try {
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -1122,7 +1122,7 @@ test('Discord control command: /araya model は model を切り替え、config.j
     )
 
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -1204,7 +1204,7 @@ test('Discord control command: /araya model 引数なしは選択できる model
     )
 
     const logs: Record<string, unknown>[] = []
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -1300,7 +1300,7 @@ test('Discord control command: /araya model 引数なしは session が一覧未
   )
 
   try {
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -1346,7 +1346,7 @@ test('Discord control command: /araya model 引数なしで一覧が空のとき
   )
 
   try {
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -1400,7 +1400,7 @@ test('Discord control command: /araya model は thinking 指定が無いとき�
       'utf8',
     )
 
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')
@@ -1454,7 +1454,7 @@ test('Discord control command: /araya model は不正な model・thinking、sess
   )
 
   try {
-    const control = createDiscordControlCommands({
+    const control = createControlCommands({
       dataDir,
       nowMs: (): number => {
         return Date.parse('2026-06-30T09:00:00.000Z')

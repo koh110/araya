@@ -21,8 +21,8 @@ import {
   REMOVED_COMMAND_REPLY,
   REMOVED_TASK_SUBCOMMANDS,
   SESSION_COMMAND_NAME,
-} from './slash.ts'
-import type { DiscordCommandEmbed, DiscordCommandRequest } from './gateway.ts'
+} from './command-definitions.ts'
+import type { CommandEmbed, CommandRequest } from './command-types.ts'
 
 // bridge（Paseo）向けの構造化 timeline card。text / embeds が基本契約で、card は追加 payload。
 // host 側 renderer（plugin client）が kind に応じて描画し、巨大な text blob を避ける
@@ -45,11 +45,11 @@ export const MODEL_LIST_USAGE_HINT =
 // 送信 edge が表現を選ぶ: Discord edge は embeds、bridge edge は content（markdown）+ card
 type DiscordControlSend = (
   content: string,
-  embeds?: readonly DiscordCommandEmbed[],
+  embeds?: readonly CommandEmbed[],
   card?: ControlCardPayload,
 ) => Promise<void>
 
-export type DiscordControlContext = {
+export type ControlContext = {
   // main conversation の durable id（session が未開なら null）
   conversationId: number | null
   runningCount: number
@@ -73,14 +73,14 @@ export type DiscordControlContext = {
   listModels?(): Promise<readonly ModelReference[]>
 }
 
-export type DiscordControlDependencies = {
+export type ControlDependencies = {
   dataDir: string
   nowMs(): number
   log(entry: Record<string, unknown>): void
 }
 
-export type DiscordControlCommands = {
-  handle(request: DiscordCommandRequest, context: DiscordControlContext): Promise<void>
+export type ControlCommands = {
+  handle(request: CommandRequest, context: ControlContext): Promise<void>
 }
 
 export const DISCORD_CONTROL_USAGE = [
@@ -244,7 +244,7 @@ function invalid(message: string) {
   return new Error(`loop_invalid_argument: ${message}`)
 }
 
-function optionValue(options: DiscordCommandRequest['options'], name: string) {
+function optionValue(options: CommandRequest['options'], name: string) {
   const value = options[name]
 
   if (value === undefined) {
@@ -258,11 +258,7 @@ function optionValue(options: DiscordCommandRequest['options'], name: string) {
   return String(value)
 }
 
-function requiredOptionValue(
-  options: DiscordCommandRequest['options'],
-  name: string,
-  where: string,
-) {
+function requiredOptionValue(options: CommandRequest['options'], name: string, where: string) {
   const value = optionValue(options, name)
 
   if (value === undefined || value.trim() === '') {
@@ -272,7 +268,7 @@ function requiredOptionValue(
   return value
 }
 
-function pushFlag(args: string[], options: DiscordCommandRequest['options'], name: string) {
+function pushFlag(args: string[], options: CommandRequest['options'], name: string) {
   const value = optionValue(options, name)
 
   if (value === undefined) {
@@ -284,7 +280,7 @@ function pushFlag(args: string[], options: DiscordCommandRequest['options'], nam
 
 // Discord の option を `araya loop` と同じ引数列にする。--data-dir は Discord からは渡れない
 // （option 定義に無いが、万一来ても拒否して bot process の dataDir を正とする）
-export function loopArgumentsOf(request: DiscordCommandRequest): string[] {
+export function loopArgumentsOf(request: CommandRequest): string[] {
   const options = request.options ?? {}
 
   if (optionValue(options, 'data-dir') !== undefined) {
@@ -390,9 +386,7 @@ export function loopArgumentsOf(request: DiscordCommandRequest): string[] {
   throw invalid(`/loop ${group} は知りません（/araya help で一覧）`)
 }
 
-export function createDiscordControlCommands(
-  deps: DiscordControlDependencies,
-): DiscordControlCommands {
+export function createControlCommands(deps: ControlDependencies): ControlCommands {
   // /araya model の書き戻し先。config.ts の loadConfig と同じ位置の file とする
   const configPath = path.join(deps.dataDir, 'config.json')
 
@@ -410,7 +404,7 @@ export function createDiscordControlCommands(
     return lines.join('\n')
   }
 
-  function commandLabel(request: DiscordCommandRequest) {
+  function commandLabel(request: CommandRequest) {
     const group = request.subcommandGroup ?? ''
     const subcommand = request.subcommand ?? ''
 
@@ -447,7 +441,7 @@ export function createDiscordControlCommands(
   function formatModelListEmbed(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ): DiscordCommandEmbed {
+  ): CommandEmbed {
     return {
       title: `選択できる model（${String(models.length)}）`,
       description: '```\n' + modelListLines(models, current).join('\n') + '\n```',
@@ -535,7 +529,7 @@ export function createDiscordControlCommands(
   // 実行中の turn は前の model のまま残り、次の submit から新しい model を使う。切り替えた model は
   // config.json へ書き戻す（agent.compaction などの既存 key はそのまま保つ）。
   // 引数なしのときは選択できる model の一覧を出す（切り替えないし、書き戻しもしない）
-  async function handleModel(request: DiscordCommandRequest, context: DiscordControlContext) {
+  async function handleModel(request: CommandRequest, context: ControlContext) {
     const options = request.options ?? {}
     let model: ConfigModel
 
@@ -679,7 +673,7 @@ export function createDiscordControlCommands(
     )
   }
 
-  async function handle(request: DiscordCommandRequest, context: DiscordControlContext) {
+  async function handle(request: CommandRequest, context: ControlContext) {
     const commandName = (request.commandName ?? '').toLowerCase()
     const subcommand = (request.subcommand ?? '').toLowerCase()
 

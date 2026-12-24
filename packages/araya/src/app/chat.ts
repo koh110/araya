@@ -5,17 +5,23 @@ import type { ConfigModel, ModelReference, SessionModel } from '../config/model.
 import { createArayaInputQueue, type ArayaInputQueue } from '../agent/conversation-queue.ts'
 import type { ArayaAgentSubmissionProjection, ArayaAgentSubmissionReceipt } from '../agent/host.ts'
 import {
-  createDiscordControlCommands,
+  createControlCommands,
   MODEL_SWITCH_UNSUPPORTED,
   type ControlCardPayload,
-  type DiscordControlCommands,
-} from './commands.ts'
-import type { DiscordConfig } from './config.ts'
+  type ControlCommands,
+} from './control-commands.ts'
 import {
-  DISCORD_EMBED_DESCRIPTION_MAX_CHARS,
-  type DiscordCommandEmbed,
-  type DiscordCommandRequest,
-} from './gateway.ts'
+  EMBED_DESCRIPTION_MAX_CHARS,
+  type CommandEmbed,
+  type CommandRequest,
+} from './command-types.ts'
+
+// message を会話に受け付ける条件。接続口の設定がこの形を満たす
+export type ChatAdmission = {
+  guildId: string
+  channelId: string
+  allowedUserIds: readonly string[]
+}
 
 export type DiscordChatMessageMetadata = {
   guildId: string | null
@@ -398,7 +404,7 @@ export type DiscordChatAdmissionFailure =
 
 export function discordChatAdmissionFailures(
   message: DiscordChatMessageMetadata,
-  config: DiscordConfig,
+  config: ChatAdmission,
 ): DiscordChatAdmissionFailure[] {
   const failures: DiscordChatAdmissionFailure[] = []
 
@@ -431,7 +437,7 @@ export function discordChatAdmissionFailures(
 
 export function isDiscordChatMessageAllowed(
   message: DiscordChatMessageMetadata,
-  config: DiscordConfig,
+  config: ChatAdmission,
 ) {
   return discordChatAdmissionFailures(message, config).length === 0
 }
@@ -472,7 +478,7 @@ type DiscordChatInjectionResult = {
 // slash command の応答（ephemeral）。nonce は不要なので本文だけ渡す
 export type DiscordCommandReply = (
   content: string,
-  embeds?: readonly DiscordCommandEmbed[],
+  embeds?: readonly CommandEmbed[],
 ) => Promise<void>
 
 // loop が承認済みの dispatch を main 会話へ流すための input（Issue #31）。
@@ -487,7 +493,7 @@ export type DiscordChatInjection = {
 }
 
 export type DiscordChatHandlerDependencies = {
-  config: DiscordConfig
+  config: ChatAdmission
   botUserId: string
   session: DiscordChatSession | null
   redactor: Redactor
@@ -495,8 +501,8 @@ export type DiscordChatHandlerDependencies = {
   // control command（status / loop ...）が読む state file の位置
   dataDir: string
   nowMs?(): number
-  // 省略すると createDiscordControlCommands を使う（test で差し替え可能）
-  control?: DiscordControlCommands
+  // 省略すると createControlCommands を使う（test で差し替え可能）
+  control?: ControlCommands
   // Discord / loop / frontend の main conversation input を同じ FIFO に通す
   inputQueue?: ArayaInputQueue
 }
@@ -512,13 +518,13 @@ export type DiscordControlRunOptions = {
   propagateErrors?: boolean
 }
 
-export type DiscordChatHandler = {
+export type ChatHandler = {
   handle(message: DiscordChatMessage, reply: DiscordChatReply): Promise<void>
   // slash command（/araya ... / /loop ...）を queue の外で処理する。会話の実行中でも効く
-  handleCommand(request: DiscordCommandRequest, reply: DiscordCommandReply): Promise<void>
+  handleCommand(request: CommandRequest, reply: DiscordCommandReply): Promise<void>
   // CLI の control request を slash command と同じ kernel で処理し、reply text（と card）を返す（Discord へは送らない）
   runControl(
-    request: DiscordCommandRequest,
+    request: CommandRequest,
     expectedConversationId?: number,
     options?: DiscordControlRunOptions,
   ): Promise<DiscordControlRunResult>
@@ -563,7 +569,7 @@ function errorName(error: unknown) {
   return error instanceof Error ? error.name : 'unknown'
 }
 
-export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
+export function createChatHandler(deps: DiscordChatHandlerDependencies) {
   let accepting = true
   let botUserId = deps.botUserId
   const inputQueue = deps.inputQueue ?? createArayaInputQueue()
@@ -591,7 +597,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     })
   const control =
     deps.control ??
-    createDiscordControlCommands({
+    createControlCommands({
       dataDir: deps.dataDir,
       nowMs,
       log: deps.log,
@@ -762,10 +768,10 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
   // slash command は queue の外で処理する（会話の実行中・待ちでも常に効く制御系）。
   // send だけ差し替え可能にして、Discord の ephemeral reply と CLI の control request で同じ kernel を通す
   async function runCommand(
-    request: DiscordCommandRequest,
+    request: CommandRequest,
     send: (
       text: string,
-      embeds?: readonly DiscordCommandEmbed[],
+      embeds?: readonly CommandEmbed[],
       card?: ControlCardPayload,
     ) => Promise<void>,
     expectedConversationId?: number,
@@ -855,7 +861,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
       botUserId = value
     },
     // slash command の interaction。allowlist 検証と redaction は chat と同じ規則にする
-    handleCommand: async (request: DiscordCommandRequest, reply: DiscordCommandReply) => {
+    handleCommand: async (request: CommandRequest, reply: DiscordCommandReply) => {
       // allowlist 判定は message と同じ規則。拒否したときは落とした条件（guild / channel / user など）を
       // log に残して、事後に「どの境界で弾かれたか」特定できるようにする。
       // log に載せるのは IDs と拒否理由だけで、command の option 値・ユーザー入力・token は載せない
@@ -899,7 +905,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
         try {
           if (embeds !== undefined && embeds.length > 0) {
             const fits = embeds.every((embed) => {
-              return embed.description.length <= DISCORD_EMBED_DESCRIPTION_MAX_CHARS
+              return embed.description.length <= EMBED_DESCRIPTION_MAX_CHARS
             })
 
             if (fits) {
@@ -942,7 +948,7 @@ export function createDiscordChatHandler(deps: DiscordChatHandlerDependencies) {
     // control.execute を slash command と同じ operation で走らせる。Discord へは送らず、ephemeral reply と
     // 同じ規則で redact した text（と command が渡した card）を返す
     runControl: async (
-      request: DiscordCommandRequest,
+      request: CommandRequest,
       expectedConversationId?: number,
       options?: DiscordControlRunOptions,
     ): Promise<DiscordControlRunResult> => {

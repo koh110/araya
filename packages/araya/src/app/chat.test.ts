@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  createDiscordChatHandler,
+  createChatHandler,
   CHAT_SHUTDOWN_ABANDONED_REPLY,
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
   CHAT_STALL_WARN_MS,
@@ -15,12 +15,12 @@ import {
   splitDiscordChatReplyWithFences,
   stripDiscordBotMention,
   type DiscordChatMessageMetadata,
+  type ChatAdmission,
 } from './chat.ts'
-import type { DiscordCommandEmbed } from './gateway.ts'
+import type { CommandEmbed } from './command-types.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { readLoopState, upsertProposal } from '../loop/store.ts'
 import type { LoopProposalContext } from '../loop/model.ts'
-import type { DiscordConfig } from './config.ts'
 
 // control command は state file を読むので deps に dataDir が必要（この test の既存ケースは
 // loop を触らないので、存在しなくて readLoopState は default state を返すだけ）
@@ -74,9 +74,7 @@ function proposalContextFixture(): LoopProposalContext {
   }
 }
 
-const config: DiscordConfig = {
-  botToken: 'synthetic-token',
-  applicationId: '12345678901234567',
+const config: ChatAdmission = {
   guildId: '22345678901234567',
   channelId: '32345678901234567',
   allowedUserIds: ['42345678901234567'],
@@ -250,7 +248,7 @@ ${'後続の説明です。 '.repeat(40)}`
 test('discord chat: 複数 message に割れた reply は本文を出さず境界の数値だけを log に残す', async () => {
   const logs: Record<string, unknown>[] = []
   const sent: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -321,7 +319,7 @@ test('discord chat: reply nonce は同じ message/chunk で安定し、25文字�
 test('discord chat: 許可 channel の mention なし message を redaction 後に submit する', async () => {
   const submitted: { content: string; requestId: string }[] = []
   const replies: { content: string; nonce: string }[] = []
-  await createDiscordChatHandler({
+  await createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -365,7 +363,7 @@ test('discord chat: 許可 channel の mention なし message を redaction 後�
 test('discord chat: mention なしの空本文は無視し、mention だけなら入力を促す', async () => {
   const submitted: string[] = []
   const replies: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -402,7 +400,7 @@ test('discord chat: reset command は Pi session を reset し model には送�
   const resetRequestIds: Array<string | undefined> = []
   let submitCount = 0
   const replies: string[] = []
-  await createDiscordChatHandler({
+  await createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -436,7 +434,7 @@ test('discord chat: 会話ターンは到着順に直列化する', async () => 
   const firstGate = new Promise<void>((resolve) => {
     releaseFirst = resolve
   })
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -489,7 +487,7 @@ test('discord chat: stopAccepting は受付を止めても進行中のturnをdra
   })
   const submitted: string[] = []
   const replies: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -532,7 +530,7 @@ test('discord chat: stopAccepting は受付を止めても進行中のturnをdra
 test('discord chat: stop は受付済みで未開始のキュー内 message を実行せず破棄する', async () => {
   const submitted: string[] = []
   let stopCalls = 0
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -590,7 +588,7 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
     releaseHuman = resolve
   })
 
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -681,7 +679,7 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
 test('discord chat: viewer 通知を永続受付できなかった dispatch は失敗として返し、配送詳細を log へ出さない', async () => {
   const calls: { content: string; eventId: string }[] = []
   const logs: Record<string, unknown>[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -745,7 +743,7 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
     releaseHuman = resolve
   })
 
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -819,7 +817,7 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
 test('discord chat: Paseo submit は受理時に conversation identity の変化を拒否する', async () => {
   const submittedRequestIds: string[] = []
   let conversationId = 742
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -863,7 +861,7 @@ test('discord chat: araya stop は queued な Discord message を取り消し、
     releaseHuman = resolve
   })
 
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -936,7 +934,7 @@ test('discord chat: araya stop は queued な Discord message を取り消し、
 test('discord chat: session が無い / stop 後の loop inject は loop_inject_unavailable', async () => {
   async function replyLog() {}
 
-  const noSession = createDiscordChatHandler({
+  const noSession = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -953,7 +951,7 @@ test('discord chat: session が無い / stop 後の loop inject は loop_inject_
   }, /loop_inject_unavailable/u)
 
   let submitted = 0
-  const stopped = createDiscordChatHandler({
+  const stopped = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -982,7 +980,7 @@ test('discord chat: session が無い / stop 後の loop inject は loop_inject_
 test('discord chat: loop inject の submit が失敗しても queue は止まらず次の message を処理する', async () => {
   const submitted: string[] = []
   const replies: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1065,7 +1063,7 @@ test('discord chat: /araya status は実行中のターンを待たずに応答�
       children: [],
     },
   }
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1120,7 +1118,7 @@ test('discord chat: status や loop ... という text message は会話とし�
   const submitted: string[] = []
   const resetRequestIds: string[] = []
   const replies: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1169,7 +1167,7 @@ test('discord chat: /araya reset は interaction id で session を reset し mo
   const commandReplies: string[] = []
   let submitCount = 0
 
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1199,7 +1197,7 @@ test('discord chat: /araya reset は interaction id で session を reset し mo
   assert.match(commandReplies.join('\n'), /会話をリセットしました/u)
 
   // session が無ければ reset できない旨を返す
-  const offline = createDiscordChatHandler({
+  const offline = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1222,7 +1220,7 @@ test('discord chat: /araya stop は queue 内の message を取り消して sess
   const firstGate = new Promise<void>((resolve) => {
     releaseFirst = resolve
   })
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1277,7 +1275,7 @@ test('discord chat: /araya stop は queue 内の message を取り消して sess
 test('discord chat: 許可外の user / channel の slash command は拒否して log に残す', async () => {
   const logs: Record<string, unknown>[] = []
   const replies: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1347,12 +1345,12 @@ test('discord chat: 許可外の user / channel の slash command は拒否し�
   // log は IDs と拒否理由だけ（command の option 値・token を載せない）
   const denialText = JSON.stringify(denied)
   assert.equal(denialText.includes('synthetic-option-value'), false)
-  assert.equal(denialText.includes(config.botToken), false)
+  assert.equal(denialText.includes('synthetic-token'), false)
 })
 
 test('discord chat: 別 guild / channel 無し interaction の拒否も理由と IDs を log に載せる', async () => {
   const logs: Record<string, unknown>[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1412,7 +1410,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
   const dataDir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'araya-chat-loop-test-')))
   const commandReplies: string[] = []
   const submitted: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir,
@@ -1478,7 +1476,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
   assert.equal(submitted.length, 0, 'slash command は model に渡さない')
 
   // session が無ても loop の操作は効く
-  const offline = createDiscordChatHandler({
+  const offline = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir,
@@ -1500,7 +1498,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
 
 test('discord chat: 受理した message は messageId 付きの received log を残し本文を書かない', async () => {
   const logs: Record<string, unknown>[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1538,7 +1536,7 @@ test('discord chat: 受理した message は messageId 付きの received log �
 test('discord chat: mention なし空本文の message は ignored log に messageId と理由を残す', async () => {
   const logs: Record<string, unknown>[] = []
   const submitted: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1573,7 +1571,7 @@ test('discord chat: mention なし空本文の message は ignored log に messa
 test('discord chat: stopAccepting 後の message は ignored log に not_accepting を残す', async () => {
   const logs: Record<string, unknown>[] = []
   let submitCount = 0
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1609,7 +1607,7 @@ test('discord chat: stopAccepting 後の message は ignored log に not_accepti
 test('discord chat: 許可外 message は handle でも ignored log に failures を残す', async () => {
   const logs: Record<string, unknown>[] = []
   let submitCount = 0
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1653,7 +1651,7 @@ test('discord chat: 許可外 message は handle でも ignored log に failures
 test('discord chat: 会話 turn 失敗の log に messageId を残す', async () => {
   const logs: Record<string, unknown>[] = []
   const replies: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1686,7 +1684,7 @@ test('discord chat: 会話 turn 失敗の log に messageId を残す', async ()
 
 test('discord chat: 返信失敗の log に messageId を残す', async () => {
   const logs: Record<string, unknown>[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1720,7 +1718,7 @@ test('discord chat: runControl は CLI の control request を slash command と
   const logs: Record<string, unknown>[] = []
   const resetRequestIds: (string | undefined)[] = []
   let stopCalls = 0
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1795,7 +1793,7 @@ test('discord chat: runControl は CLI の control request を slash command と
 })
 
 test('discord chat: runControl は Discord の allowlist を要求しない（CLI 入口の guard と file 権限が境界）', async () => {
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1831,7 +1829,7 @@ test('discord chat: runControl は Discord の allowlist を要求しない（CL
 test('discord chat: runControl は会話切替を検出し stale conversation への stop を拒否する', async () => {
   let describeCalls = 0
   let stopCalls = 0
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1864,7 +1862,7 @@ test('メイン会話: 実行中の turn が CHAT_STALL_WARN_MS を超えたら 
   let clockMs = 1_000_000
   let releaseTurn: (() => void) | undefined
   let submitCount = 0
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1949,7 +1947,7 @@ test('メイン会話: loop inject の停滞も main_conversation_turn_stalled �
   const logs: Record<string, unknown>[] = []
   let clockMs = 1_000_000
   let releaseTurn: (() => void) | undefined
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -2000,7 +1998,7 @@ test('discord chat: abandon は実行中の turn を待たずに置き去りを�
   })
   const logs: Record<string, unknown>[] = []
   const replies: { content: string; nonce: string }[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -2071,7 +2069,7 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
   })
   const logs: Record<string, unknown>[] = []
   const replies: string[] = []
-  const handler = createDiscordChatHandler({
+  const handler = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -2144,8 +2142,8 @@ test('discord chat: handleCommand の model 一覧は embed を 1 回の reply �
       'utf8',
     )
 
-    const replies: { content: string; embeds?: readonly DiscordCommandEmbed[] }[] = []
-    const handler = createDiscordChatHandler({
+    const replies: { content: string; embeds?: readonly CommandEmbed[] }[] = []
+    const handler = createChatHandler({
       config,
       botUserId: '12345678901234567',
       dataDir,
