@@ -37,6 +37,8 @@ export type RuntimePort = {
   }): Promise<SubmitOutcome>
   // 受付 receipt を照合する。受付後切断・再起動後の照合に使う
   reconcile(input: { runtimeRef: RuntimeRef; requestId: string }): Promise<ReconcileOutcome>
+  // settled になった request の回答本文。通知に使う。無ければ undefined
+  answer?(input: { runtimeRef: RuntimeRef; requestId: string }): Promise<string | undefined>
   // session の実行を停止する。停止を確認できた場合だけ stopped。照合の待機をやめることとは別
   stop(input: { runtimeRef: RuntimeRef }): Promise<'stopped' | 'unknown'>
   // bounded な観測を取得する。cursor があれば続きから読む
