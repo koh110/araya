@@ -11,7 +11,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
 import { openPiDurableRuntime } from './pi-durable-runtime.ts'
-import { createChordSessionIndex } from './session-index.ts'
+import { createChordSessionIndex, createMemorySessionIndex } from './session-index.ts'
 import type { OpaqueCursor } from './runtime-port.ts'
 
 test('PiDurableRuntime adapter (contract): 独立 session を作り、固定 request ID で submit → reconcile → observe できる', async () => {
@@ -183,6 +183,36 @@ test('PiDurableRuntime adapter (contract): 実行中の reconcile は block せ�
     expect(outcome).toEqual({ kind: 'accepted' })
   } finally {
     gate.resolve()
+    await close()
+  }
+})
+
+test('PiDurableRuntime adapter (contract): 受付後の例外は rejected にせず、request ID で照合できる', async () => {
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] })
+  faux.setResponses([fauxAssistantMessage('done')])
+  const models = createModels()
+  models.setProvider(faux.provider)
+  const index = createMemorySessionIndex()
+  const { port, close } = await openPiDurableRuntime({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.models[0].provider, modelId: 'faux-1' },
+    sessionIndex: {
+      ...index,
+      async setSubmissionId() {
+        throw new Error('index write failed')
+      },
+    },
+  })
+  try {
+    const ref = await port.createSession('mission-1')
+    expect(await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'probe' })).toEqual({
+      kind: 'accepted',
+      runtimeRef: ref,
+    })
+    const outcome = await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
+    expect(outcome.kind === 'accepted' || outcome.kind === 'settled').toBe(true)
+  } finally {
     await close()
   }
 })

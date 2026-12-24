@@ -79,6 +79,9 @@ const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS ${TABLE} (
   updated_at TEXT NOT NULL
 )`
 
+// submit の前に固定 request ID を残す。receipt 保存前に落ちても照合できるようにする
+const REQUEST_TABLE = 'araya_mission_requests'
+
 const FENCE = {
   admit: (): boolean => {
     return true
@@ -100,6 +103,9 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
           order: 'write',
           apply: async (step) => {
             await step.run(CREATE_TABLE_SQL)
+            await step.run(
+              `CREATE TABLE IF NOT EXISTS ${REQUEST_TABLE} (mission_id TEXT PRIMARY KEY, request_id TEXT NOT NULL)`,
+            )
             return []
           },
         },
@@ -148,6 +154,38 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
       return executor.get<MissionRow>(`SELECT * FROM ${TABLE} WHERE id = ?`, id)
     }, context)
     return row === undefined ? undefined : toMission(row)
+  }
+
+  async function recordRequest(missionId: string, requestId: string): Promise<void> {
+    await ensure()
+    await store.commit(
+      [
+        {
+          order: 'write',
+          apply: async (step) => {
+            await step.run(
+              `INSERT OR REPLACE INTO ${REQUEST_TABLE} (mission_id, request_id) VALUES (?, ?)`,
+              missionId,
+              requestId,
+            )
+            return []
+          },
+        },
+      ],
+      FENCE,
+      context,
+    )
+  }
+
+  async function pendingRequestId(missionId: string): Promise<string | undefined> {
+    await ensure()
+    const row = await store.read((executor) => {
+      return executor.get<{ request_id: string }>(
+        `SELECT request_id FROM ${REQUEST_TABLE} WHERE mission_id = ?`,
+        missionId,
+      )
+    }, context)
+    return row?.request_id
   }
 
   async function list(): Promise<Mission[]> {
@@ -256,6 +294,8 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
   return {
     ensure,
     create,
+    recordRequest,
+    pendingRequestId,
     get,
     list,
     claim,
