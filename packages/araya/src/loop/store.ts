@@ -49,6 +49,7 @@ import {
   goalPatrolKeyOf,
   loopError,
   injectKeyOf,
+  lastInjectAtOf,
   isLoopStateShape,
   isLoopProposalExpired,
   isLoopProposalFullyAnswered,
@@ -1405,20 +1406,13 @@ export async function enqueueLoopInject(
     const cooldownMinutes = state.settings.injectCooldownMinutes
 
     if (cooldownMinutes > 0) {
-      const createdAts = state.injectRequests
-        .map((entry) => {
-          return parseIso(entry.createdAt)
-        })
-        .filter((entry) => {
-          return entry !== null
-        })
+      const lastAt = lastInjectAtOf(state.injectRequests, {
+        goalKeys: proposal.goalKeys,
+        proposalKey: proposal.key,
+      })
 
-      if (createdAts.length > 0) {
-        const lastAt = Math.max(...createdAts)
-
-        if (lastAt + cooldownMinutes * 60_000 > input.nowMs) {
-          return { request: null, skipped: 'cooldown' }
-        }
+      if (lastAt !== null && lastAt + cooldownMinutes * 60_000 > input.nowMs) {
+        return { request: null, skipped: 'cooldown' }
       }
     }
 
@@ -1536,20 +1530,10 @@ export async function enqueueGoalPatrolInject(
     const cooldownMinutes = state.settings.injectCooldownMinutes
 
     if (cooldownMinutes > 0) {
-      const createdAts = state.injectRequests
-        .map((entry) => {
-          return parseIso(entry.createdAt)
-        })
-        .filter((entry) => {
-          return entry !== null
-        })
+      const lastAt = lastInjectAtOf(state.injectRequests, { goalKeys: [goal.key] })
 
-      if (createdAts.length > 0) {
-        const lastAt = Math.max(...createdAts)
-
-        if (lastAt + cooldownMinutes * 60_000 > nowMs) {
-          return { request: null, skipped: 'cooldown' }
-        }
+      if (lastAt !== null && lastAt + cooldownMinutes * 60_000 > nowMs) {
+        return { request: null, skipped: 'cooldown' }
       }
     }
 

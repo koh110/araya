@@ -1372,6 +1372,25 @@ export function goalPatrolIntervalMs(settings: LoopSettings) {
 
 // goal の巡査期限到着かどうか。goalPatrolMinutes=0 では never。基準時刻は lastPatrolAt → updatedAt →
 // createdAt の順で最初に解析できるものを使う（一度も patrol していない goal は updatedAt から数える）
+// cooldown は作業の流れ（goal・proposal）ごとに数える。別の goal の依頼は待たせない
+export function lastInjectAtOf(
+  requests: readonly LoopInjectRequest[],
+  line: { goalKeys: readonly string[]; proposalKey?: string },
+) {
+  const createdAts = requests.flatMap((entry) => {
+    const same =
+      (line.proposalKey !== undefined && entry.proposalKey === line.proposalKey) ||
+      entry.goalKeys.some((goalKey) => {
+        return line.goalKeys.includes(goalKey)
+      })
+    const createdAt = same ? parseIso(entry.createdAt) : null
+
+    return createdAt === null ? [] : [createdAt]
+  })
+
+  return createdAts.length === 0 ? null : Math.max(...createdAts)
+}
+
 export function goalPatrolDue(goal: LoopGoal, settings: LoopSettings, nowMs: number) {
   if (settings.goalPatrolMinutes === 0) {
     return false
