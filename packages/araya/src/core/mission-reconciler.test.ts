@@ -110,3 +110,82 @@ test('reconcileRunningMissions: 状態が変わらない照合では revision �
 
   expect((await store.get('mission-1'))?.revision).toBe(before?.revision)
 })
+
+// 受付後、receipt を保存する前に process が落ちた状況を作る
+function crashAfterSubmit(runtime: ReturnType<typeof createFakeRuntime>) {
+  return {
+    ...runtime,
+    async submit(input: Parameters<typeof runtime.submit>[0]): Promise<never> {
+      await runtime.submit(input)
+      throw new Error('crash after submit')
+    },
+  }
+}
+
+test('reconcileRunningMissions: receipt 保存前に crash した Mission は固定 request ID で照合して回復する', async () => {
+  const { store, runtime } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  const crashing = createMissionRuntime(store, crashAfterSubmit(runtime))
+  await expect(
+    crashing.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT }),
+  ).rejects.toThrow('crash after submit')
+  expect((await store.get('mission-1'))?.receipt).toBe(null)
+
+  runtime.settle('req-1', LATER)
+  await reconcileRunningMissions(store, runtime, LATER)
+
+  const stored = await store.get('mission-1')
+  expect(stored?.state).toBe('completed')
+  expect(stored?.receipt?.requestId).toBe('req-1')
+})
+
+test('reconcileRunningMissions: 受付を確認できない receipt なしの Mission は書き換えない', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  runtime.disconnect()
+  await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const before = await store.get('mission-1')
+
+  await reconcileRunningMissions(store, runtime, LATER)
+
+  expect(await store.get('mission-1')).toEqual(before)
+})
+
+test('reconcileMission: cancel 済みの Mission は照合で completed に上書きしない', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  await missions.cancel('mission-1', NOW)
+  runtime.settle('req-1', LATER)
+
+  await missions.reconcileMission('mission-1', 'req-1', LATER)
+
+  expect((await store.get('mission-1'))?.state).toBe('cancelled')
+})
+
+test('reconcileRunningMissions: 1 件の照合エラーは他の Mission の照合を止めない', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  await store.create(makeMission({ id: 'mission-2', targetKey: 'repo:araya#2' }))
+  const input = { now: NOW, leaseExpiresAt: LEASE, principal: HOOT }
+  await missions.dispatch(makeIntent(), input)
+  await missions.dispatch(makeIntent({ missionId: 'mission-2', requestId: 'req-2' }), input)
+  runtime.settle('req-2', LATER)
+  const failing = {
+    ...runtime,
+    async reconcile(input: Parameters<typeof runtime.reconcile>[0]) {
+      if (input.requestId === 'req-1') {
+        throw new Error('broken session')
+      }
+      return runtime.reconcile(input)
+    },
+  }
+  const errors: string[] = []
+
+  await reconcileRunningMissions(store, failing, LATER, (missionId) => {
+    errors.push(missionId)
+  })
+
+  expect(errors).toEqual(['mission-1'])
+  expect((await store.get('mission-2'))?.state).toBe('completed')
+})

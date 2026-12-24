@@ -17,7 +17,18 @@ export function createMissionReconcileLoop(deps: {
 }) {
   let timer: NodeJS.Timeout | undefined
   async function tick(): Promise<MissionTransition[]> {
-    const transitions = await reconcileRunningMissions(deps.store, deps.runtime, deps.now())
+    const transitions = await reconcileRunningMissions(
+      deps.store,
+      deps.runtime,
+      deps.now(),
+      (missionId, error) => {
+        deps.log?.({
+          type: 'mission_reconcile_failed',
+          missionId,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      },
+    )
     for (const transition of transitions) {
       deps.log?.({
         type: 'mission_transition',

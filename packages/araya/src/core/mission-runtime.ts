@@ -6,6 +6,7 @@ import {
   acceptIntent,
   applyReconcile,
   cancelMission,
+  isTerminalMission,
   type ClaimResult,
   type Intent,
   type Mission,
@@ -22,6 +23,9 @@ export type MissionStore = {
     input: { now: string; leaseExpiresAt: string; expectedRevision: number },
   ): Promise<ClaimResult>
   transition(mission: Mission, expectedRevision: number): Promise<boolean>
+  // submit 前に固定 request ID を残し、receipt がない Mission を後から照合できるようにする
+  recordRequest(missionId: string, requestId: string): Promise<void>
+  pendingRequestId(missionId: string): Promise<string | undefined>
 }
 
 export type DispatchResult =
@@ -78,6 +82,7 @@ export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) 
     const runtimeRef =
       (await runtime.resolveSession(intent.missionId)) ??
       (await runtime.createSession(intent.missionId))
+    await store.recordRequest(intent.missionId, intent.requestId)
     const outcome = await runtime.submit({
       runtimeRef,
       requestId: intent.requestId,
@@ -93,6 +98,11 @@ export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) 
       }
       const written = await store.transition(updated, claimed.mission.revision)
       if (!written) {
+        // 並行する照合が先に同じ receipt を回復していれば受付済み
+        const current = await store.get(intent.missionId)
+        if (current?.receipt?.requestId === intent.requestId) {
+          return { ok: true, mission: current, receipt: current.receipt }
+        }
         return { ok: false, reason: 'conflict' }
       }
       return { ok: true, mission: updated, receipt }
@@ -121,18 +131,31 @@ export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) 
     if (mission === undefined) {
       return { ok: false, reason: 'not_found' }
     }
-    if (mission.receipt === null || mission.receipt.requestId !== requestId) {
+    const known = mission.receipt?.requestId ?? (await store.pendingRequestId(missionId))
+    if (known !== requestId) {
       return { ok: false, reason: 'no_receipt' }
+    }
+    // 終端の状態は実行側の結果で上書きしない
+    if (isTerminalMission(mission)) {
+      return { ok: true, mission }
     }
     const runtimeRef = await runtime.resolveSession(missionId)
     if (runtimeRef === undefined) {
       return { ok: false, reason: 'no_receipt' }
     }
     const outcome = await runtime.reconcile({ runtimeRef, requestId })
-    const updated = applyReconcile(mission, outcome, now)
-    // 状態が変わらない照合では書き込まない（定期照合のたびに revision が進むと intent が stale になる）
-    if (updated.state === mission.state) {
+    // receipt がない間は、受付を確認できるまで何も書かない
+    if (mission.receipt === null && outcome.kind === 'unknown') {
       return { ok: true, mission }
+    }
+    const reconciled = applyReconcile(mission, outcome, now)
+    // 状態が変わらない照合では書き込まない（定期照合のたびに revision が進むと intent が stale になる）
+    if (mission.receipt !== null && reconciled.state === mission.state) {
+      return { ok: true, mission }
+    }
+    const updated: Mission = {
+      ...reconciled,
+      receipt: mission.receipt ?? { requestId, runtimeRef, acceptedAt: now },
     }
     const written = await store.transition(updated, mission.revision)
     if (!written) {

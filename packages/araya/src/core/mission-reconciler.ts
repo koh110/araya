@@ -17,18 +17,28 @@ export async function reconcileRunningMissions(
   store: ReconcileStore,
   runtime: RuntimePort,
   now: string,
+  onError?: (missionId: string, error: unknown) => void,
 ): Promise<MissionTransition[]> {
   const missions = await store.list()
   const runtimePort = createMissionRuntime(store, runtime)
   const transitions: MissionTransition[] = []
   for (const mission of missions) {
     // unknown も照合し続ける（切断が復旧した後に自動で確定できるようにする）
-    if ((mission.state !== 'running' && mission.state !== 'unknown') || mission.receipt === null) {
+    if (mission.state !== 'running' && mission.state !== 'unknown') {
       continue
     }
-    const result = await runtimePort.reconcileMission(mission.id, mission.receipt.requestId, now)
-    if (result.ok && result.mission.state !== mission.state) {
-      transitions.push({ mission: result.mission, previousState: mission.state })
+    try {
+      const requestId = mission.receipt?.requestId ?? (await store.pendingRequestId(mission.id))
+      if (requestId === undefined) {
+        continue
+      }
+      const result = await runtimePort.reconcileMission(mission.id, requestId, now)
+      if (result.ok && result.mission.state !== mission.state) {
+        transitions.push({ mission: result.mission, previousState: mission.state })
+      }
+    } catch (error) {
+      // 1 件の壊れた session で他の Mission の照合を止めない
+      onError?.(mission.id, error)
     }
   }
   return transitions

@@ -82,6 +82,29 @@ export async function openPiDurableRuntime(
       })
   }
 
+  // index への保存前に失敗していても、admission の request ID dedupe から受付を引き直す
+  async function findSubmission(
+    runtimeRef: RuntimeRef,
+    requestId: string,
+  ): Promise<Submission | undefined> {
+    const cached = submissions.get(requestId)
+    if (cached !== undefined) {
+      return cached
+    }
+    let id: SubmissionId | undefined
+    const indexed = await index.getSubmissionId(requestId)
+    if (indexed !== undefined) {
+      id = toSubmissionId(indexed)
+    } else {
+      const conversation = await conversationOf(runtimeRef)
+      const record = await conversation.commit((tx) => {
+        return tx.submissionByRequest(conversation.id, requestId)
+      }, BACKGROUND_CONTEXT)
+      id = record?.id
+    }
+    return id === undefined ? undefined : harness.submission(id, BACKGROUND_CONTEXT)
+  }
+
   const port: RuntimePort = {
     async createSession(missionId) {
       const existingId = await index.getConversationId(missionId)
@@ -117,8 +140,13 @@ export async function openPiDurableRuntime(
     },
 
     async submit(input): Promise<SubmitOutcome> {
+      let conversation: Conversation
       try {
-        const conversation = await conversationOf(input.runtimeRef)
+        conversation = await conversationOf(input.runtimeRef)
+      } catch (error) {
+        return { kind: 'rejected', reason: error instanceof Error ? error.message : String(error) }
+      }
+      try {
         const submission = await conversation.submit(
           { type: 'input', content: input.content, requestId: input.requestId },
           BACKGROUND_CONTEXT,
@@ -127,19 +155,20 @@ export async function openPiDurableRuntime(
         await index.setSubmissionId(input.requestId, String(submission.id))
         return { kind: 'accepted', runtimeRef: input.runtimeRef }
       } catch (error) {
+        // 例外は未受付を意味しない。受付を照合できた場合は accepted、照合もできなければ unknown
+        try {
+          if ((await findSubmission(input.runtimeRef, input.requestId)) !== undefined) {
+            return { kind: 'accepted', runtimeRef: input.runtimeRef }
+          }
+        } catch {
+          return { kind: 'unknown' }
+        }
         return { kind: 'rejected', reason: error instanceof Error ? error.message : String(error) }
       }
     },
 
     async reconcile(input) {
-      const cached = submissions.get(input.requestId)
-      let submission = cached
-      if (submission === undefined) {
-        const id = await index.getSubmissionId(input.requestId)
-        if (id !== undefined) {
-          submission = await harness.submission(toSubmissionId(id), BACKGROUND_CONTEXT)
-        }
-      }
+      const submission = await findSubmission(input.runtimeRef, input.requestId)
       if (submission === undefined) {
         return { kind: 'unknown' }
       }
