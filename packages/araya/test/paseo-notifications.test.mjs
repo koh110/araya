@@ -1095,7 +1095,7 @@ test('Paseo-only main conversation accepts a prompt through the real Provider an
     const deadline = Date.now() + 5_000
     while (
       !entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }) &&
       Date.now() < deadline
     ) {
@@ -1105,7 +1105,7 @@ test('Paseo-only main conversation accepts a prompt through the real Provider an
     }
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
     )
     await fs.access(socketPath)

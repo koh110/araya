@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const opRunnerSource = path.join(packageRoot, 'bin', 'discord-op-runner.ts')
 const discordConfigSource = path.join(packageRoot, 'src', 'discord', 'config.ts')
+const serviceContractSource = path.join(packageRoot, 'src', 'infrastructure', 'service-contract.ts')
 const childLauncherSource = path.join(packageRoot, 'src', 'infrastructure', 'child-launcher.ts')
 const asciiControlsSource = path.join(packageRoot, 'src', 'infrastructure', 'ascii-controls.ts')
 const TEST_SERVICE_TOKEN = 'synthetic-service-account-token'
@@ -132,7 +133,7 @@ async function makeFixture(botScript?: string, opDelayMs = 0) {
   const credentialsDirectory = path.join(root, 'credentials')
   const opPath = path.join(root, 'bin', 'op')
   const opRunnerPath = path.join(packageBinDir, 'discord-op-runner.ts')
-  const botPath = path.join(packageBinDir, 'discord-bot.ts')
+  const botPath = path.join(packageBinDir, 'araya-resident.ts')
   const credentialPath = path.join(credentialsDirectory, 'op-service-account-token')
   const opRecordPath = path.join(root, 'op-record.json')
   const botRecordPath = path.join(root, 'bot-record.json')
@@ -148,6 +149,10 @@ async function makeFixture(botScript?: string, opDelayMs = 0) {
   await fs.copyFile(discordConfigSource, path.join(packageConfigDir, 'config.ts'))
   await fs.copyFile(childLauncherSource, path.join(packageInfrastructureDir, 'child-launcher.ts'))
   await fs.copyFile(asciiControlsSource, path.join(packageInfrastructureDir, 'ascii-controls.ts'))
+  await fs.copyFile(
+    serviceContractSource,
+    path.join(packageInfrastructureDir, 'service-contract.ts'),
+  )
   await fs.writeFile(botPath, botScript ?? fakeBotScript(botRecordPath), 'utf8')
   await fs.writeFile(opPath, fakeOpScript(opRecordPath, opDelayMs), { mode: 0o700 })
   await fs.writeFile(credentialPath, `${TEST_SERVICE_TOKEN}\n`, { mode: 0o400 })

@@ -52,19 +52,20 @@ function printHelp() {
 
   araya discord init
     <ARAYA_DATA_DIR>/.env（既定: ~/.araya/.env）を mode 0600 で作る。既存 file は上書きしない。
-  araya discord install [--auth-mode env-file|1password]
-    Discord bot を常駐の process（araya-discord-<hash>.service）として入れる。unit file を書き、有効にして起動し直す。
+  araya service install [--auth-mode env-file|1password]
+    Araya を常駐の process（araya-<hash>.service）として入れる。unit file を書き、有効にして起動し直す。.env が無ければ Discord なしで入れる。
+    以前の araya-discord-<hash>.service は止めて消す。
     既定は平文 .env mode で、1Password CLI は使わない。1Password Service Account launcher を使う場合は --auth-mode 1password を明示する。
     Bot token は unit file・Environment=・bot process の起動引数に書かない。linger は変えない（無効なら bot が止まる）。
-  araya discord uninstall
-    Discord bot の unit を止めて無効にし、unit file を消す。state.json と agent session の SQLite（<ARAYA_DATA_DIR>/agent/）は残す。
+  araya service uninstall
+    Araya の unit を止めて無効にし、unit file を消す。state.json と agent session の SQLite（<ARAYA_DATA_DIR>/agent/）は残す。
     Discord 側の slash command 定義は残る（Discord 側で削除する）。
-  araya discord run
-    unit 稼働の確かめをせず、foreground で Discord bot を 1 度動かす（試験起動）。Ctrl+C で止める。
+  araya service run
+    unit 稼働の確かめをせず、foreground で常駐 process を 1 度動かす（試験起動）。Ctrl+C で止める。
     1Password の op:// 参照を使う場合は op run で設定を解決してから実行する。
   araya paseo run
     Discord の設定なしで、同じ main conversation を Paseo Bridge のみで foreground 稼働する。Ctrl+C で止める。
-  araya discord status
+  araya service status
     unit の稼働状態を読むだけ（unit file の有無・ActiveState / SubState・restart 回数・last ready・state file の path）。
     token は読みません。bot が応答しないときの最初の確かめに使う。
 
@@ -72,7 +73,7 @@ function printHelp() {
     Discord の slash command /araya status・stop・reset と同じ operation（bot process 内の同じ kernel を呼ぶ）。
     会話 session を操作できるのは稼働中の bot だけなので、要求は <ARAYA_DATA_DIR>/control/requests/ に書き、
     bot が次の poll（既定 1 秒）で実行して <ARAYA_DATA_DIR>/control/results/ に応答を書く。
-    [--wait-seconds N]（既定 30、上限 120）。bot が応答しないときは araya discord status で稼働を確かめる。
+    [--wait-seconds N]（既定 30、上限 120）。bot が応答しないときは araya service status で稼働を確かめる。
     境界は <ARAYA_DATA_DIR> の control dir を書ける OS user（bot process と同じ user なら agent の shell からも叩ける）。
 
   Discord slash command と CLI の対応（loop は subcommand・option 名まで同じ。slash 側は -- を使わない）:
@@ -84,7 +85,7 @@ function printHelp() {
     /loop goal list・add・update・pause・resume・retire・purge  = araya loop goal …（--key --objective --scope --constraint --review-at）
     /loop settings show・set                           = araya loop settings show・set（16 の field 名が同じ）
     /loop proposal list・history・resolve key:<key> = araya loop proposal list・history・resolve --key <key>
-    araya discord init・install・uninstall・run・status は CLI 専用（unit・token を触る操作を Discord からは叩かない）
+    araya discord init と araya service install・uninstall・run・status は CLI 専用（unit・token を触る操作を Discord からは叩かない）
     /loop evidence                                   = araya loop evidence（delivery 前後の観測差。read-only）
     --data-dir は CLI だけ（Discord 側は bot process の dataDir だけを正とする）
 
@@ -92,7 +93,7 @@ function printHelp() {
   設定 channel へ届くまで再送される。task ledger・runner・/araya task slash command は撤去済み。
   古い slash command 定義が残っている guild では、実行すると「撤去されました」の応答だけ返る。Discord 側で削除してください。
 
-  araya discord は Linux と systemd（254 以降）の user manager が必要。
+  araya service は Linux と systemd（254 以降）の user manager が必要。
 
   araya loop status
     loop の goal・settings・schedule・直近の判断 run・open な proposal を表示する。
@@ -259,7 +260,7 @@ export async function runCli(
   }
 
   // Discord の command は独自の option を持つので、共通の引数の解析より先に振り分ける
-  if (args[0] === 'discord') {
+  if (args[0] === 'discord' || args[0] === 'service') {
     if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
       printHelp()
 
@@ -288,7 +289,7 @@ export async function runCli(
         }),
     }
 
-    await runDiscordCommand(args.slice(1), config, deps)
+    await runDiscordCommand(args[0], args.slice(1), config, deps)
 
     return
   }

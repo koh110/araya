@@ -156,13 +156,13 @@ test('cli control loop: request を拾って run を呼び、result と log を�
   const result = await readControlResult(dataDir, id)
   assert.equal(result?.ok, true)
   assert.match(result?.output ?? '', /リセットしました/)
-  assert.equal(logs[0]?.type, 'discord_control_cli')
+  assert.equal(logs[0]?.type, 'control_cli')
   assert.equal(logs[0]?.command, 'reset')
   // 2 周目は空（claim 済みなので再実行しない）
   assert.equal(await loop.drainOnce(), 0)
 })
 
-test('cli control loop: run が失敗したら result を ok:false で閉じ、discord_control_cli_failed に log する', async () => {
+test('cli control loop: run が失敗したら result を ok:false で閉じ、control_cli_failed に log する', async () => {
   const dataDir = await tempDataDir('araya-cli-control-loop-failed-')
   const createdAt = Date.now()
   const id = controlRequestId(createdAt, 'stop:failed')
@@ -187,7 +187,7 @@ test('cli control loop: run が失敗したら result を ok:false で閉じ、d
   const result = await readControlResult(dataDir, id)
   assert.equal(result?.ok, false)
   assert.match(result?.error ?? '', /chat_session_unavailable/)
-  assert.equal(logs[0]?.type, 'discord_control_cli_failed')
+  assert.equal(logs[0]?.type, 'control_cli_failed')
 })
 
 // bot の poll 役：溜まっている request を拾って応答を書く
@@ -273,7 +273,7 @@ test('bot が応答しないとき: stop / reset は araya_control_unavailable�
   assert.match(text, /enabled/u)
   assert.match(
     text,
-    /bot から会話 session の状態応答がありませんでした。bot unit の稼働状態は araya discord status で確認できます/u,
+    /bot から会話 session の状態応答がありませんでした。bot unit の稼働状態は araya service status で確認できます/u,
   )
   // 待ち切れにした要求は bot が後で実行しないよう消えている（status 分も消す）
   assert.equal((await readPendingControlRequests(dataDir)).length, 0)

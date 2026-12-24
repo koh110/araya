@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { installShutdownSignals } from './shutdown-signals.ts'
 
 const SRC_DIR = path.resolve(fileURLToPath(import.meta.url), '../../')
-const SIGNAL_HELPER_PATH = path.join(SRC_DIR, 'discord/shutdown-signals.ts')
+const SIGNAL_HELPER_PATH = path.join(SRC_DIR, 'app/shutdown-signals.ts')
 const CHILD_LAUNCHER_PATH = path.join(SRC_DIR, 'infrastructure/child-launcher.ts')
 
 test('shutdown signals: listener を張り続け、同じ signal が 2 回届いても abort は 1 回だけ', () => {

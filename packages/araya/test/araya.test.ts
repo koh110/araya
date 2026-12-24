@@ -179,9 +179,9 @@ test('CLI: help は現行 command を案内する', async () => {
 
   for (const command of [
     'araya discord init',
-    'araya discord install [--auth-mode env-file|1password]',
-    'araya discord uninstall',
-    'araya discord run',
+    'araya service install [--auth-mode env-file|1password]',
+    'araya service uninstall',
+    'araya service run',
   ]) {
     assert.ok(help.includes(`\n  ${command}\n`), command)
   }
@@ -250,8 +250,8 @@ test('CLI: 引数なし、pi、help は設定ファイルを読まない', async
     })
 
     assert.deepEqual(started, [['--version']])
-    assert.match(help, /araya discord install/u)
-    assert.match(help, /araya discord uninstall/u)
+    assert.match(help, /araya service install/u)
+    assert.match(help, /araya service uninstall/u)
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
@@ -270,7 +270,7 @@ test('CLI: discord command は config.json を読まない（config file を読�
   const env = { ARAYA_DATA_DIR: dataDir }
   const fake = createFakeSystemd({})
   const lines = await captureConsoleLog(async () => {
-    await runCli(['discord', 'uninstall'], async () => {}, env, {
+    await runCli(['service', 'uninstall'], async () => {}, env, {
       platform: 'linux',
       createSystemdOps: async () => {
         return fake.ops
@@ -278,7 +278,7 @@ test('CLI: discord command は config.json を読まない（config file を読�
     })
   })
 
-  assert.match(lines, /"unit": "araya-discord-/u)
+  assert.match(lines, /"unit": "araya-/u)
   assert.deepEqual(await fs.readdir(dataDir), ['config.json'])
   await fs.rm(dataDir, { recursive: true, force: true })
 })
@@ -292,7 +292,7 @@ test('CLI: 設定が無い discord run は exit code 1 で discord_not_configure
   const cliPath = fileURLToPath(new URL('../bin/cli.ts', import.meta.url))
 
   try {
-    const child = spawn(process.execPath, [cliPath, 'discord', 'run'], {
+    const child = spawn(process.execPath, [cliPath, 'service', 'run'], {
       env: { PATH: readProcessEnvironment('PATH'), HOME: dataDir, ARAYA_DATA_DIR: dataDir },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -339,7 +339,7 @@ test('araya status: 稼働中の bot が居ないとき loop の状態と unit �
   )
   assert.equal(result.code, 0, `status: ${stdout}${stderr}`)
   assert.match(stdout, /enabled: false/)
-  assert.match(stdout, /araya discord status/)
+  assert.match(stdout, /araya service status/)
   // 待ち切れた要求は残さない（bot が後で実行しない）
   assert.deepEqual(
     await fs.readdir(path.join(dir, 'control', 'requests')).catch(() => {

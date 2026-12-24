@@ -1264,7 +1264,7 @@ test('backfill: live 処理中の unfinished が history に届いていない�
 test('backfill: 案内だけ送った turn は answered に記録しない（notice の送信記録で再応答を止めない）', async () => {
   // chat.ts が送る CHAT_UNAVAILABLE_REPLY は「会話機能を走らせなかった」という送信結果。これを answered に
   // すると、notice が届いたかどうかで取り直しが決まる（2026-11-24 の incident では notice 自体が
-  // discord_chat_reply_failed で Discord に届いていない）。turn を終えた id は unfinished から出すので、
+  // chat_reply_failed で Discord に届いていない）。turn を終えた id は unfinished から出すので、
   // cursor が恒久的に止まるのも防ぐ
   const cursor = messageIdAtAge(60_000)
   const noticeId = messageIdAtAge(20_000)

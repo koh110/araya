@@ -18,7 +18,7 @@ import {
   SHUTDOWN_WAIT_MS,
   shutdownDrainGiveUpAfterMs,
 } from '../src/discord/transport.ts'
-import { discordUnitSections } from '../src/infrastructure/systemd.ts'
+import { serviceUnitSections } from '../src/infrastructure/systemd.ts'
 import { DEFAULT_LAUNCHER_STOP_WAIT_MS } from '../src/infrastructure/child-launcher.ts'
 import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
@@ -330,7 +330,7 @@ test('discord bot: 別 process が同じ dataDir を使用中なら2つ目は起
     assert.equal(gatewayCreations, 0, '2つ目は gateway を作らずに終了する')
     // #37: 拒否した理由（生存 holder の PID と lock age）を log に残す
     const blocked = lockLog.filter((entry) => {
-      return entry.type === 'discord_already_running'
+      return entry.type === 'already_running'
     })
     assert.equal(blocked.length, 1)
     assert.equal(blocked[0]?.lockReason, 'owner_alive')
@@ -351,7 +351,7 @@ test('discord bot: 別 process が同じ dataDir を使用中なら2つ目は起
       }
     }
 
-    await assert.rejects(fs.access(path.join(dataDir, '.discord-bot.lock')), { code: 'ENOENT' })
+    await assert.rejects(fs.access(path.join(dataDir, '.araya.lock')), { code: 'ENOENT' })
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
@@ -360,7 +360,7 @@ test('discord bot: crash 後に残った stale process lock を回収する', as
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-stale-lock-test-')),
   )
-  const lockPath = path.join(dataDir, '.discord-bot.lock')
+  const lockPath = path.join(dataDir, '.araya.lock')
   const stopController = new AbortController()
 
   await fs.mkdir(lockPath)
@@ -406,15 +406,15 @@ test('discord bot: crash 後に残った stale process lock を回収する', as
   }
 })
 
-// #13 の受け入れ検証で <dataDir>/logs/discord.log は 0664 だった（fs.appendFileSync は file を作る mode を
-// 決めず、既存 file の mode はそのまま残る）。bot は起動時に logs を 0700・discord.log を 0600 に整えてから
+// #13 の受け入れ検証で <dataDir>/logs/araya.log は 0664 だった（fs.appendFileSync は file を作る mode を
+// 決めず、既存 file の mode はそのまま残る）。bot は起動時に logs を 0700・araya.log を 0600 に整えてから
 // append することを実側で固定する（mode 以外の挙動・既存の log 本文は変えない）
-test('discord bot: 0664 の既存 discord.log を 0600 に整えて追記し、logs dir を 0700 にする', async () => {
+test('discord bot: 0664 の既存 araya.log を 0600 に整えて追記し、logs dir を 0700 にする', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-log-mode-test-')),
   )
   const logsDir = path.join(dataDir, 'logs')
-  const logFile = path.join(logsDir, 'discord.log')
+  const logFile = path.join(logsDir, 'araya.log')
   const stopController = new AbortController()
 
   await fs.mkdir(logsDir, { mode: 0o755 })
@@ -469,7 +469,7 @@ test('discord bot: 0664 の既存 discord.log を 0600 に整えて追記し、l
 
     assert.ok(types.includes('discord_started'), types.join(','))
     // mode を整えられたので診断は出ない
-    assert.ok(!types.includes('discord_log_mode_failed'), types.join(','))
+    assert.ok(!types.includes('log_mode_failed'), types.join(','))
   } finally {
     stopController.abort()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -497,7 +497,7 @@ test('discord bot: SIGKILL 後の残留 lock を stale 待ちなく起動直後�
     await once(child, 'exit', { signal: AbortSignal.timeout(5_000) })
 
     // 死んだ holder は lock の refresh を止める。実測に合わせて mtime を 20 s 前に戻す（stale 30 s には届いていない）
-    const lockPath = path.join(dataDir, '.discord-bot.lock')
+    const lockPath = path.join(dataDir, '.araya.lock')
     const backdated = new Date(Date.now() - 20_000)
     await fs.utimes(lockPath, backdated, backdated)
 
@@ -537,23 +537,23 @@ test('discord bot: SIGKILL 後の残留 lock を stale 待ちなく起動直後�
 
     assert.equal(exitCode, 0, '残留 lock を回収して起動できる')
     const reclaimed = entries.filter((entry) => {
-      return entry.type === 'discord_lock_reclaimed'
+      return entry.type === 'lock_reclaimed'
     })
     assert.equal(reclaimed.length, 1)
     assert.equal(reclaimed[0]?.ownerPid, child.pid)
     assert.equal(reclaimed[0]?.ownerStatus, 'dead')
     assert.equal(
       entries.some((entry) => {
-        return entry.type === 'discord_already_running'
+        return entry.type === 'already_running'
       }),
       false,
       'stale 待ちの起動失敗を挟まない',
     )
     // 回収した側が owner record を引き継ぎ、exit で消している
-    await assert.rejects(fs.access(path.join(dataDir, '.discord-bot.lock-owner.json')), {
+    await assert.rejects(fs.access(path.join(dataDir, '.araya.lock-owner.json')), {
       code: 'ENOENT',
     })
-    await assert.rejects(fs.access(path.join(dataDir, '.discord-bot.lock')), { code: 'ENOENT' })
+    await assert.rejects(fs.access(path.join(dataDir, '.araya.lock')), { code: 'ENOENT' })
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
@@ -1162,7 +1162,7 @@ test('discord bot: shutdown は drain budget で打ち切って gateway と sess
 
 // shutdown budget は unit の TimeoutStopSec に収まっていなければならない（#36 と #37 の跨 file 不変条件）
 test('discord bot: shutdown budget は unit の TimeoutStopSec 以内に収まる', () => {
-  const sections = discordUnitSections({
+  const sections = serviceUnitSections({
     authMode: 'env-file',
     dataDir: '/tmp/araya-shutdown-budget-invariant',
     nodePath: '/usr/bin/node',
@@ -1886,7 +1886,7 @@ test('discord bot: Discord の /loop dispatch 承認を同じ process の poll �
 
     assert.equal(exitCode, 0)
     const dump = JSON.stringify(logs)
-    assert.match(dump, /"type":"discord_control_command"/u)
+    assert.match(dump, /"type":"control_command"/u)
     assert.match(dump, /"type":"loop_inject_delivered"/u)
 
     // 承認は state に human として残る
@@ -2000,14 +2000,14 @@ test('discord bot: gateway の onIgnored は discord_message_ignored を message
   }
 })
 
-test('discord bot: discord.log の各行は ts timestamp を持つ', async () => {
+test('discord bot: araya.log の各行は ts timestamp を持つ', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-ts-test-')),
   )
   const stopController = new AbortController()
 
   try {
-    // log を inject しない → production の fileLogger が dataDir/logs/discord.log へ書く
+    // log を inject しない → production の fileLogger が dataDir/logs/araya.log へ書く
     const exitCode = await main({
       dataDir,
       env: {
@@ -2040,7 +2040,7 @@ test('discord bot: discord.log の各行は ts timestamp を持つ', async () =>
     })
 
     assert.equal(exitCode, 0)
-    const raw = await fs.readFile(path.join(dataDir, 'logs', 'discord.log'), 'utf8')
+    const raw = await fs.readFile(path.join(dataDir, 'logs', 'araya.log'), 'utf8')
     const entries = raw
       .trim()
       .split('\n')
@@ -2050,7 +2050,7 @@ test('discord bot: discord.log の各行は ts timestamp を持つ', async () =>
       .map((line) => {
         return JSON.parse(line)
       })
-    assert.ok(entries.length > 0, 'discord.log に entry が書かれている')
+    assert.ok(entries.length > 0, 'araya.log に entry が書かれている')
 
     for (const entry of entries) {
       assert.equal(typeof entry.ts, 'string')
@@ -2336,11 +2336,11 @@ test('discord bot: CLI の control request（araya reset）を startup 後の po
     )
     assert.ok(
       logs.some((entry) => {
-        return entry.type === 'discord_cli_control_started'
+        return entry.type === 'cli_control_started'
       }),
     )
     const cliLog = logs.find((entry) => {
-      return entry.type === 'discord_control_cli'
+      return entry.type === 'control_cli'
     })
     assert.equal(cliLog?.command, 'reset')
     // CLI 側の要求 file は claim 後に消える（残った request が後で実行されない）
@@ -3231,7 +3231,7 @@ test('discord bot: 応答を送った message を restart 後の backfill で二
 
 test('discord bot: live で処理中の message を backfill は reason:"live_processing" で飛ばす（live と backfill の排他）', async () => {
   // ready 直後に live で受信した message は backfill の history にも出てくる。backfill がそこに turn を
-  // 走らせると応答が二重になる。live gate は「受理した事実」ではなく「実行中」なので、discord.log の
+  // 走らせると応答が二重になる。live gate は「受理した事実」ではなく「実行中」なので、araya.log の
   // reason でどちらで止まったか確かめる（受理の事実だけで飛ばすと unfinished が取り直せなくなる）
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-live-processing-test-')),
@@ -3376,7 +3376,7 @@ test('discord bot: live で処理中の message を backfill は reason:"live_pr
 test('discord bot: 会話機能不可の案内だけ送った message は answered に記録せず、cursor が届いていなければ restart 後に再処理する', async () => {
   // CHAT_UNAVAILABLE_REPLY は「会話機能を走らせなかった」という送信結果。これを answered にすると notice が
   // 届いたかどうかで再応答を止めることになる（2026-11-24 の incident では self notice 自体が
-  // discord_chat_reply_failed で Discord に届いていない）。turn を終えた id は unfinished から出すので、
+  // chat_reply_failed で Discord に届いていない）。turn を終えた id は unfinished から出すので、
   // cursor がその id を越えた場合は取り直さない（恒久的な stop を防ぐ）
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-notice-only-test-')),
@@ -4660,8 +4660,8 @@ test('discord bot: backfill 実行中に live が受理した unfinished より�
 
 test('discord bot: chatHandler が無い状態で受け取った message は log に出て unfinished に残る', async () => {
   // onReady より前に messageCreate が届くと chatHandler が無い。turn を走らせていないのに「処理終えた」扱いに
-  // すると、 unfinished にも answered にも入らないまま cursor だけが進む（discord_chat_received にも
-  // discord_chat_ignored にも載らない）。受理したが未処理なので unfinished に書き、cursor は進めない
+  // すると、 unfinished にも answered にも入らないまま cursor だけが進む（chat_received にも
+  // chat_ignored にも載らない）。受理したが未処理なので unfinished に書き、cursor は進めない
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-handler-not-ready-test-')),
   )
@@ -4741,7 +4741,7 @@ test('discord bot: chatHandler が無い状態で受け取った message は log
     assert.ok(
       logs.some((entry) => {
         return (
-          entry.type === 'discord_chat_ignored' &&
+          entry.type === 'chat_ignored' &&
           entry.reason === 'handler_not_ready' &&
           entry.messageId === earlyId
         )
@@ -4769,7 +4769,7 @@ test('discord bot: chatHandler が無い状態で受け取った message は log
 })
 
 test('discord bot: 実応答の send に失敗した message は answered に記録して取り直さない（attempted send である）', async () => {
-  // chat.ts は Discord への send 失敗を discord_chat_reply_failed として握る（turn 自体は完走している）。
+  // chat.ts は Discord への send 失敗を chat_reply_failed として握る（turn 自体は完走している）。
   // bot は reply の chunk を数えて answered に記録するので、この message は restart 後の取り直し対象にならない。
   // 会話 input は既に consume 済みで、turn を再実行すると会話を二重に処理する（reply だけの再送は別 issue）
   const dataDir = await fs.realpath(
@@ -4859,7 +4859,7 @@ test('discord bot: 実応答の send に失敗した message は answered に記
     assert.deepEqual(submits, [failedId], '会話は走っている（consume 済み）')
     assert.ok(
       firstLogs.some((entry) => {
-        return entry.type === 'discord_chat_reply_failed' && entry.messageId === failedId
+        return entry.type === 'chat_reply_failed' && entry.messageId === failedId
       }),
       JSON.stringify(firstLogs),
     )
@@ -4951,7 +4951,7 @@ test('discord bot: 実応答の send に失敗した message は answered に記
 })
 
 test('discord bot: 実行中の turn が give-up 基準まで続いていれば drain を待たず、置き去りを伝えて閉じる（#69）', async () => {
-  // production の discord.log で 16 回出た discord_shutdown_timeout (step=chat_drain) は、置き去りにした
+  // production の araya.log で 16 回出た discord_shutdown_timeout (step=chat_drain) は、置き去りにした
   // turn が 5,705〜60,684 s 続いていたケース。budget を延らせても終われないので、待たずに閉じる側へ寄せる
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-drain-give-up-test-')),
@@ -5107,7 +5107,7 @@ test('discord bot: 実行中の turn が give-up 基準まで続いていれば 
     )
     assert.ok(
       firstLogs.some((entry) => {
-        return entry.type === 'discord_chat_turn_failed' && entry.messageId === stuckId
+        return entry.type === 'chat_turn_failed' && entry.messageId === stuckId
       }),
       JSON.stringify(firstLogs),
     )
@@ -5299,7 +5299,7 @@ test('discord bot: shutdown budget は notification retry と drain の長い方
     SHUTDOWN_BUDGET_TOTAL_MS < DEFAULT_LAUNCHER_STOP_WAIT_MS,
     `bot の shutdown ${String(SHUTDOWN_BUDGET_TOTAL_MS)} ms が launcher の待ち ${String(DEFAULT_LAUNCHER_STOP_WAIT_MS)} ms 内`,
   )
-  const sections = discordUnitSections({
+  const sections = serviceUnitSections({
     authMode: 'env-file',
     dataDir: '/tmp/araya-shutdown-give-up-invariant',
     nodePath: '/usr/bin/node',

@@ -2815,7 +2815,7 @@ export function createLoop(deps: LoopTickDeps) {
       // 同じ streak の通知を 1 回にする（durable な連続失敗数の 3 件目で 1 件送る）
       if (consecutiveFailures === LOOP_FAILURE_NOTICE_AFTER) {
         await notify(
-          `loop 判断 run が ${consecutiveFailures} 回続けて失敗しました。araya loop status と discord.log を確認してください`,
+          `loop 判断 run が ${consecutiveFailures} 回続けて失敗しました。araya loop status と araya.log を確認してください`,
           noticeEventId(`${occurrenceKey}:failure:${consecutiveFailures}`),
         )
       }

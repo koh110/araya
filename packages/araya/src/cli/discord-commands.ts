@@ -1,3 +1,8 @@
+import {
+  FRONTEND_BRIDGE_ENABLED_ENV_NAME,
+  isFrontendBridgeEnabled,
+} from '../infrastructure/service-contract.ts'
+import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
 // araya discord <init|install|uninstall|run|status>。
 // init: 標準の設定 file（<dataDir>/.env）を作る（既存 file は上書きしない）。
 // install: 平文 .env を既定にし、明示 option で1Password launcherを選ぶ。
@@ -16,19 +21,21 @@ import { parseArgs, promisify } from 'node:util'
 import { collectSecretValues, createRedactor, type Redactor } from '../infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from '../infrastructure/private-file-mode.ts'
 import {
-  buildDiscordUnitFile,
+  buildServiceUnitFile,
   commandSucceeded,
   dataDirHash,
   discordOpServiceAccountTokenFilePath,
-  DISCORD_LAUNCHER_LOG_NAME,
+  LAUNCHER_LOG_NAME,
   encryptSystemdCredential,
   legacyDiscordOpServiceAccountTokenFilePath,
-  discordUnitName,
+  serviceUnitName,
   resolveDiscordEnvRunnerEntrypoint,
   resolveDiscordOpRunnerEntrypoint,
   resolveOpCliPath,
   selectUnitEnvironment,
   unitFilePath,
+  legacyServiceUnitName,
+  resolveResidentEntrypoint,
   type SystemdCredentialEncryptor,
   type SystemdOps,
 } from '../infrastructure/systemd.ts'
@@ -100,7 +107,13 @@ const UNIT_NOT_LOADED_PATTERN = /not loaded/iu
 const LEGACY_RUNNER_UNIT_NAME_PATTERN = /^araya-runner-[0-9a-f]{12}\.service$/
 const LEGACY_RUNNER_UNIT_LIST_ARG = 'araya-runner-*.service'
 
-const DISCORD_SUBCOMMANDS = ['init', 'install', 'uninstall', 'run', 'status'] as const
+// araya discord は Discord の設定だけ。常駐 process の操作は araya service
+const SUBCOMMANDS = {
+  discord: ['init'],
+  service: ['install', 'uninstall', 'run', 'status'],
+} as const
+
+type DiscordInstallSettings = { botToken: string; channelId: string }
 
 export type DiscordCommandDependencies = CliCommandDependencies & {
   // test 用に差し替える。既定は実際の bot 実行（composition root の main を直接呼ぶ）
@@ -593,11 +606,11 @@ async function writeEncryptedOpServiceAccountCredential(
   }
 }
 
-async function installDiscord(
+async function installService(
   config: CliCommandConfig,
   deps: DiscordCommandDependencies,
   redactor: Redactor,
-  authMode: DiscordAuthMode,
+  authMode: DiscordAuthMode | 'none',
 ) {
   const systemdEnvironment = { ...deps.env }
   delete systemdEnvironment[OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME]
@@ -631,21 +644,30 @@ async function installDiscord(
   await fs.mkdir(path.join(config.dataDir, 'logs'), { recursive: true, mode: 0o700 })
   const dataDirReal = await fs.realpath(config.dataDir)
   const envFile = discordEnvFilePath(dataDirReal)
-  const source = await loadDiscordConfig(dataDirReal, deps.env, {
-    forPersistentService: true,
-    authMode,
-  })
+  let discord: DiscordInstallSettings | null = null
 
-  if (source.enabled !== true || !source.fromFile) {
-    throw commandError(
-      'discord_env_file_required',
-      `常駐の service は設定を ${envFile} から読みます。araya discord init で作成してください（mode 0600）`,
-    )
+  if (authMode !== 'none') {
+    const source = await loadDiscordConfig(dataDirReal, deps.env, {
+      forPersistentService: true,
+      authMode,
+    })
+
+    if (source.enabled !== true || !source.fromFile) {
+      throw commandError(
+        'discord_env_file_required',
+        `常駐の service は設定を ${envFile} から読みます。araya discord init で作成してください（mode 0600）`,
+      )
+    }
+
+    discord = source.config
   }
 
-  const unit = discordUnitName(dataDirHash(dataDirReal))
+  const unit = serviceUnitName(dataDirHash(dataDirReal))
   const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
-  const environment = selectUnitEnvironment(deps.env, {
+  // Discord なしの接続口は Paseo bridge だけなので有効にする
+  const unitEnv =
+    authMode === 'none' ? { ...deps.env, [FRONTEND_BRIDGE_ENABLED_ENV_NAME]: '1' } : deps.env
+  const environment = selectUnitEnvironment(unitEnv, {
     dataDir: config.dataDir,
     devRoot: config.devRoot,
     piAgentDir: config.piAgentDir,
@@ -655,7 +677,15 @@ async function installDiscord(
   let legacyOpCredential: LegacyOpCredentialIdentity | null = null
   let opCredentialReused = false
 
-  if (authMode === '1password') {
+  if (authMode === 'none') {
+    content = buildServiceUnitFile({
+      authMode,
+      dataDir: dataDirReal,
+      nodePath: deps.nodePath,
+      botEntrypoint: resolveResidentEntrypoint(),
+      environment,
+    })
+  } else if (authMode === '1password') {
     // 3a. install の環境変数を systemd-creds に渡し、ciphertext だけを ~/.araya に保存する
     opCredentialFile = discordOpServiceAccountTokenFilePath(deps.env, deps.homeDir)
     const legacyPath = legacyDiscordOpServiceAccountTokenFilePath(deps.env, deps.homeDir)
@@ -684,7 +714,7 @@ async function installDiscord(
 
     legacyOpCredential = await findLegacyOpServiceAccountCredential(legacyPath, deps.uid)
 
-    content = buildDiscordUnitFile({
+    content = buildServiceUnitFile({
       authMode: '1password',
       dataDir: dataDirReal,
       nodePath: deps.nodePath,
@@ -733,7 +763,7 @@ async function installDiscord(
     const envRunnerEntrypoint = await (
       deps.resolveDiscordEnvRunnerEntrypoint ?? resolveDiscordEnvRunnerEntrypoint
     )()
-    content = buildDiscordUnitFile({
+    content = buildServiceUnitFile({
       authMode: 'env-file',
       dataDir: dataDirReal,
       nodePath: deps.nodePath,
@@ -748,15 +778,18 @@ async function installDiscord(
   // systemd は file が無いとき process の umask を引いた mode で作り（実測 0664）、既に有る file の mode は変えない
   // ので、unit を書いて bot を起動し直す前に install 側で 0600 に整える（unit の path と同一の file を狙うため
   // dataDirReal を使う）。整えられなくても install は止めず warning だけ出す
-  const launcherLog = await ensurePrivateLogFile(
-    path.join(dataDirReal, 'logs', DISCORD_LAUNCHER_LOG_NAME),
-  )
+  const launcherLog = await ensurePrivateLogFile(path.join(dataDirReal, 'logs', LAUNCHER_LOG_NAME))
 
   if (!launcherLog.ok) {
     deps.stderr(
       `warning: launcher log を mode 0600 にできませんでした（${redactor.redact(launcherLog.message)}）。service の restart は続行します`,
     )
   }
+
+  // 名前を変える前の unit を止めて消してから入れる（同じ dataDir で 2 つ動かさない）
+  const legacyUnit = legacyServiceUnitName(dataDirHash(dataDirReal))
+  const removedLegacyUnit =
+    (await isUnitInstalled(deps, legacyUnit)) && (await removeUnit(ops, deps, redactor, legacyUnit))
 
   await writeUnitFile(unitPath, content)
   await runSystemctl(ops, ['--user', 'daemon-reload'], SYSTEMCTL_TIMEOUT_MS, redactor)
@@ -783,7 +816,7 @@ async function installDiscord(
   try {
     const previousState = readDiscordBotState(config.dataDir)
 
-    if (previousState?.unit === unit) {
+    if (previousState?.unit === unit || previousState?.unit === legacyUnit) {
       previousReadyId = previousState.readyId ?? null
     }
   } catch {
@@ -792,10 +825,10 @@ async function installDiscord(
 
   // #36: 常駐の再起動前に停止通知を出す（再起動の間 message を受信できないことをユーザーへ可視化）。
   // 前回の ready が無い初めての install では送らない。投稿失敗で restart は止めない
-  if (previousReadyId !== null) {
+  if (discord !== null && previousReadyId !== null) {
     const noticeSent = await postDiscordRestartNotice({
-      botToken: source.config.botToken,
-      channelId: source.config.channelId,
+      botToken: discord.botToken,
+      channelId: discord.channelId,
       text: RESTART_STOPPING_TEXT,
       fetchImpl: deps.fetch,
     })
@@ -825,6 +858,12 @@ async function installDiscord(
   let ready = false
 
   for (;;) {
+    // Discord なしは ready の記録が無いので、unit と Bridge の socket で確かめる
+    if (authMode === 'none' && (await isServiceServing(ops, unit, dataDirReal))) {
+      ready = true
+      break
+    }
+
     let state
 
     try {
@@ -856,21 +895,22 @@ async function installDiscord(
 
   if (linger === false) {
     deps.stderr(
-      'logout すると Discord bot が止まります。logout の後も動かすには、loginctl enable-linger で linger を有効にしてください',
+      'logout すると Araya が止まります。logout の後も動かすには、loginctl enable-linger で linger を有効にしてください',
     )
   }
 
   if (!ready) {
     deps.stderr(
-      `warning: ${unit} の起動が確認できませんでした。${path.join(config.dataDir, 'logs', 'discord.log')}、${path.join(config.dataDir, 'logs', DISCORD_LAUNCHER_LOG_NAME)} と systemctl --user status ${unit} を確認してください`,
+      `warning: ${unit} の起動が確認できませんでした。${path.join(config.dataDir, 'logs', 'araya.log')}、${path.join(config.dataDir, 'logs', LAUNCHER_LOG_NAME)} と systemctl --user status ${unit} を確認してください`,
     )
   }
 
   return {
     unit,
     unitPath,
-    envFile,
+    ...(authMode === 'none' ? {} : { envFile }),
     authMode,
+    ...(removedLegacyUnit ? { removedLegacyUnit: legacyUnit } : {}),
     ...(opCredentialFile === undefined ? {} : { opCredentialFile }),
     ...(opCredentialReused ? { opCredentialReused: true } : {}),
     ...(removedLegacyRunnerUnits.length === 0 ? {} : { removedLegacyRunnerUnits }),
@@ -884,7 +924,18 @@ async function detectInstalledAuthMode(
   config: CliCommandConfig,
   deps: DiscordCommandDependencies,
 ): Promise<DiscordAuthMode | null> {
-  const unit = discordUnitName(dataDirHash(await realpathOrResolved(config.dataDir)))
+  const hash = dataDirHash(await realpathOrResolved(config.dataDir))
+
+  return (
+    (await authModeOfUnit(deps, serviceUnitName(hash))) ??
+    (await authModeOfUnit(deps, legacyServiceUnitName(hash)))
+  )
+}
+
+async function authModeOfUnit(
+  deps: DiscordCommandDependencies,
+  unit: string,
+): Promise<DiscordAuthMode | null> {
   const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
   let content: string
 
@@ -907,6 +958,36 @@ async function detectInstalledAuthMode(
   }
 
   return null
+}
+
+async function isUnitInstalled(deps: DiscordCommandDependencies, unit: string) {
+  try {
+    await fs.lstat(unitFilePath(deps.env, deps.homeDir, unit))
+
+    return true
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return false
+    }
+
+    throw error
+  }
+}
+
+async function isServiceServing(ops: SystemdOps, unit: string, dataDir: string) {
+  const active = await ops.systemctl(['--user', 'is-active', unit], SYSTEMCTL_TIMEOUT_MS)
+
+  if (active.stdout.trim() !== 'active') {
+    return false
+  }
+
+  try {
+    await fs.stat(frontendBridgeSocketPath(dataDir))
+
+    return true
+  } catch {
+    return false
+  }
 }
 
 // 旧 version の install が残した runner unit を止め・無効化して、unit file を消す。
@@ -967,13 +1048,13 @@ async function removeLegacyRunnerUnits(
   return removed
 }
 
-async function uninstallDiscord(
-  config: CliCommandConfig,
+// unit を止めて無効にし、unit file を消す。unit が無ければ何もせず false
+async function removeUnit(
+  ops: SystemdOps,
   deps: DiscordCommandDependencies,
   redactor: Redactor,
+  unit: string,
 ) {
-  const ops = await deps.createSystemdOps(deps.env)
-  const unit = discordUnitName(dataDirHash(await realpathOrResolved(config.dataDir)))
   const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
   const disableArgs = ['--user', 'disable', '--now', unit]
   const disabled = await ops.systemctl(disableArgs, SYSTEMCTL_RESTART_TIMEOUT_MS)
@@ -1008,12 +1089,54 @@ async function uninstallDiscord(
 
   await runSystemctl(ops, ['--user', 'daemon-reload'], SYSTEMCTL_TIMEOUT_MS, redactor)
 
+  return removed
+}
+
+async function uninstallService(
+  config: CliCommandConfig,
+  deps: DiscordCommandDependencies,
+  redactor: Redactor,
+) {
+  const ops = await deps.createSystemdOps(deps.env)
+  const hash = dataDirHash(await realpathOrResolved(config.dataDir))
+  const unit = serviceUnitName(hash)
+  const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
+  const removedLegacyUnit = await removeUnit(ops, deps, redactor, legacyServiceUnitName(hash))
+  const removed = await removeUnit(ops, deps, redactor, unit)
+
   // state.json と台帳は残す（入れ直すと続きから進む）
   return { unit, removed, stateFile: discordStateFilePath(config.dataDir) }
 }
 
+// .env か ARAYA_DISCORD_* があれば Discord を使う意図とみなす
+async function wantsDiscord(dataDir: string, env: Readonly<Record<string, string | undefined>>) {
+  const fromEnv = Object.entries(env).some(([name, value]) => {
+    return name.startsWith('ARAYA_DISCORD_') && value !== undefined && value !== ''
+  })
+
+  return fromEnv || (await hasEnvFile(dataDir))
+}
+
+async function hasEnvFile(dataDir: string) {
+  try {
+    await fs.lstat(discordEnvFilePath(dataDir))
+
+    return true
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return false
+    }
+
+    throw error
+  }
+}
+
 async function runForeground(config: CliCommandConfig, deps: DiscordCommandDependencies) {
-  await loadConfiguredOrThrow(config, deps)
+  // Paseo bridge が有効なら Discord の設定は無くてよい
+  if (!isFrontendBridgeEnabled(deps.env)) {
+    await loadConfiguredOrThrow(config, deps)
+  }
+
   const controller = new AbortController()
   function onSignal() {
     controller.abort()
@@ -1032,8 +1155,8 @@ async function runForeground(config: CliCommandConfig, deps: DiscordCommandDepen
 
     if (code !== 0) {
       throw commandError(
-        'discord_run_failed',
-        `Discord bot の foreground 実行は終了 code ${code} で終わりました`,
+        'service_run_failed',
+        `Araya の foreground 実行は終了 code ${code} で終わりました`,
       )
     }
   } finally {
@@ -1045,6 +1168,7 @@ async function runForeground(config: CliCommandConfig, deps: DiscordCommandDepen
 }
 
 export async function runDiscordCommand(
+  group: keyof typeof SUBCOMMANDS,
   args: string[],
   config: CliCommandConfig,
   deps: DiscordCommandDependencies,
@@ -1058,14 +1182,14 @@ export async function runDiscordCommand(
     })
   })
   const { positionals } = parsed
-  const subcommand = DISCORD_SUBCOMMANDS.find((candidate) => {
+  const subcommand = SUBCOMMANDS[group].find((candidate) => {
     return candidate === positionals[0]
   })
 
   if (subcommand === undefined || positionals.length !== 1) {
     throw commandError(
       'invalid_arguments',
-      `不明な discord の command: ${positionals.join(' ') || '（なし）'}。${DISCORD_SUBCOMMANDS.join('・')} のどれかを指定してください`,
+      `不明な ${group} の command: ${positionals.join(' ') || '（なし）'}。${SUBCOMMANDS[group].join('・')} のどれかを指定してください`,
     )
   }
 
@@ -1083,7 +1207,7 @@ export async function runDiscordCommand(
   }
 
   if (subcommand !== 'install' && requestedAuthMode !== undefined) {
-    throw commandError('invalid_arguments', '--auth-mode は discord install でのみ指定できます')
+    throw commandError('invalid_arguments', '--auth-mode は service install でのみ指定できます')
   }
 
   const redactor = createRedactor(collectSecretValues(deps.env))
@@ -1094,16 +1218,18 @@ export async function runDiscordCommand(
       body = await initDiscord(config)
       break
     case 'install':
-      // 既存 unit の mode を保つ。unit が無いときは env-file
-      body = await installDiscord(
+      // 既存 unit の mode を保つ。unit が無いときは、.env があれば env-file、無ければ Discord なし
+      body = await installService(
         config,
         deps,
         redactor,
-        requestedAuthMode ?? (await detectInstalledAuthMode(config, deps)) ?? 'env-file',
+        requestedAuthMode ??
+          (await detectInstalledAuthMode(config, deps)) ??
+          ((await wantsDiscord(config.dataDir, deps.env)) ? 'env-file' : 'none'),
       )
       break
     case 'uninstall':
-      body = await uninstallDiscord(config, deps, redactor)
+      body = await uninstallService(config, deps, redactor)
       break
     case 'run':
       body = await runForeground(config, deps)

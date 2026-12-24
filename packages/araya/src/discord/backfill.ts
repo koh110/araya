@@ -531,7 +531,7 @@ export async function runDiscordRestartBackfill(
       handled: handled.length,
       skipped: selection.skipped.length,
       cursor,
-      // 取り直しを終えた位置の cursor。unfinished が残っている間はここが進んでいないことを discord.log から
+      // 取り直しを終えた位置の cursor。unfinished が残っている間はここが進んでいないことを araya.log から
       // 確かめる（cursor は取り直し開始前の位置）
       cursorAfter: current.lastSeenMessageId ?? null,
       // cursor から history の最新 id までの Discord 側の時間差（message を受信できていなかった期間の実測用）

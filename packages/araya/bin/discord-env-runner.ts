@@ -120,7 +120,7 @@ async function runDiscordBotProcess(
   const modulePath = fileURLToPath(import.meta.url)
   const botEntrypoint = path.join(
     path.dirname(modulePath),
-    `discord-bot${path.extname(modulePath)}`,
+    `araya-resident${path.extname(modulePath)}`,
   )
   const outcome = await launchChildAndWait({
     command: process.execPath,

@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { dataDirHash, serviceUnitName } from '../infrastructure/systemd.ts'
 import type { ChatHandler } from './chat.ts'
 import type { AppHostLoopPorts } from './host.ts'
 import { startResidentCliControl, startResidentFrontendBridge } from './resident-edges.ts'
@@ -59,8 +62,54 @@ export type ResidentOptions = {
   reportFloorStoreFactory?: typeof createReportFloorStore
   // 環境変数の他に伏せる値
   secrets?: string[]
-  // 起動してよい process か確かめる。だめなら throw
-  verifyProcess?: (ctx: ProcessContext) => Promise<void>
+  // false なら systemd の unit の確認をしない（foreground 実行・test）
+  verifyUnit?: boolean
+}
+
+async function verifyUnitName(
+  expectedUnit: string,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const invocationId = env.INVOCATION_ID ?? ''
+
+  if (invocationId === '') {
+    throw Object.assign(
+      new Error(
+        'service_unit_unverified: INVOCATION_ID がありません。systemd の unit として起動するか、foreground では araya service run を使ってください',
+      ),
+      { code: 'service_unit_unverified' },
+    )
+  }
+
+  const cgroup = await fs.promises.readFile('/proc/self/cgroup', 'utf8')
+  const lines = cgroup.trim().split(/\r?\n/u)
+  const unitPathValue =
+    lines
+      .map((line) => {
+        return line.split(':').at(-1) ?? ''
+      })
+      .filter((value) => {
+        return value !== ''
+      })
+      .at(-1) ?? ''
+  const unitName = path.posix.basename(unitPathValue)
+
+  if (unitName !== expectedUnit) {
+    throw Object.assign(
+      new Error(`service_unit_unverified: unit の名前が一致しません（期待 ${expectedUnit}）`),
+      {
+        code: 'service_unit_unverified',
+      },
+    )
+  }
+}
+
+// systemd の unit として起動してよいか確かめる。foreground 実行は verify: false
+export async function verifyServiceUnit(ctx: ProcessContext, verify: boolean | undefined) {
+  if (verify === false) return
+
+  const dataHash = dataDirHash(await fs.promises.realpath(ctx.dataDir))
+  await verifyUnitName(serviceUnitName(dataHash), ctx.env)
 }
 
 export type ResidentLoopPortDependencies = {
@@ -132,16 +181,16 @@ export function createResidentPlugin(
       ),
     )
     ctx.log({
-      type: 'paseo_only_shutdown_budget',
+      type: 'resident_shutdown_budget',
       notificationRetryMs: waits.notificationRetryMs,
       drainMs: waits.drainMs,
       totalMs: SHUTDOWN_BUDGET_TOTAL_MS,
     })
 
     try {
-      await options.verifyProcess?.(ctx)
+      await verifyServiceUnit(ctx, options.verifyUnit)
     } catch (error) {
-      logError(ctx.log, 'discord_unit_unverified', error)
+      logError(ctx.log, 'unit_unverified', error)
 
       return { ok: false, exitCode: 1 }
     }
@@ -200,7 +249,7 @@ export function createResidentPlugin(
 
     try {
       if (!started.ok) {
-        logError(log, 'paseo_only_session_unavailable', started.error)
+        logError(log, 'resident_session_unavailable', started.error)
         runtimeExitCode = 1
         return runtimeExitCode
       }
@@ -255,7 +304,7 @@ export function createResidentPlugin(
         channelId: '',
       })
 
-      log({ type: 'paseo_only_ready' })
+      log({ type: 'resident_ready' })
       resolveTransportReady(true)
       notificationRetryTask = notifications?.retryPendingNotifications() ?? Promise.resolve()
 
@@ -264,9 +313,9 @@ export function createResidentPlugin(
       }
     } catch (error) {
       if (ctx.stopSignal.aborted) {
-        log({ type: 'paseo_only_stopping', reason: ctx.stopSignal.reason ?? 'signal' })
+        log({ type: 'resident_stopping', reason: ctx.stopSignal.reason ?? 'signal' })
       } else {
-        logError(log, 'paseo_only_runtime_failed', error)
+        logError(log, 'resident_runtime_failed', error)
         runtimeExitCode = 1
       }
     } finally {
@@ -288,9 +337,9 @@ export function createResidentPlugin(
           if (chatHandler !== undefined) {
             const drained = await withBudget(chatHandler.drain(), waits.drainMs)
             if (drained.outcome === 'timeout') {
-              log({ type: 'paseo_only_chat_drain_timeout', budgetMs: waits.drainMs })
+              log({ type: 'resident_chat_drain_timeout', budgetMs: waits.drainMs })
             } else if (drained.outcome === 'failed') {
-              logError(log, 'paseo_only_chat_drain_failed', drained.error)
+              logError(log, 'resident_chat_drain_failed', drained.error)
             }
           }
           if (frontendBridge !== undefined) {
@@ -298,26 +347,26 @@ export function createResidentPlugin(
             const bridgeClosed = await withBudget(frontendBridge.close(), waits.gatewayMs)
             if (bridgeClosed.outcome === 'timeout') {
               log({
-                type: 'paseo_only_shutdown_timeout',
+                type: 'resident_shutdown_timeout',
                 step: 'frontend_bridge_close',
                 budgetMs: waits.gatewayMs,
               })
             } else if (bridgeClosed.outcome === 'failed') {
-              logError(log, 'paseo_only_frontend_bridge_close_failed', bridgeClosed.error)
+              logError(log, 'resident_frontend_bridge_close_failed', bridgeClosed.error)
             }
           }
         },
       })
       if (shutdownOutcome.loop === 'timeout') {
-        log({ type: 'paseo_only_shutdown_timeout', step: 'loop_run' })
+        log({ type: 'resident_shutdown_timeout', step: 'loop_run' })
       }
       if (shutdownOutcome.session === 'timeout') {
-        log({ type: 'paseo_only_shutdown_timeout', step: 'agent_session_close' })
+        log({ type: 'resident_shutdown_timeout', step: 'agent_session_close' })
       } else if (
         shutdownOutcome.sessionError !== null &&
         shutdownOutcome.sessionError !== undefined
       ) {
-        logError(log, 'paseo_only_session_close_failed', shutdownOutcome.sessionError)
+        logError(log, 'resident_session_close_failed', shutdownOutcome.sessionError)
       }
       chatHandlerRef.current = null
     }
@@ -325,6 +374,5 @@ export function createResidentPlugin(
     return runtimeExitCode
   }
 
-  // lock 名・log 名は今の unit と同じにする（接続口の名前は変えない）
-  return { name: 'discord', prepare, run }
+  return { name: 'araya', prepare, run }
 }

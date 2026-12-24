@@ -74,7 +74,7 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
             finishedAt: new Date(deps.nowMs()).toISOString(),
           })
           deps.log({
-            type: 'discord_control_cli',
+            type: 'control_cli',
             command: claimed.command,
             ms: deps.nowMs() - startedAtMs,
           })
@@ -87,7 +87,7 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
             error: redact(errorMessage(error)).slice(0, 500),
           })
           deps.log({
-            type: 'discord_control_cli_failed',
+            type: 'control_cli_failed',
             command: claimed.command,
             message: errorMessage(error).slice(0, 500),
           })

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Discord bot のstandalone process。標準 env-file launcher または任意の1Password launcherから起動する。
+// Araya の常駐 process。Discord を使うときは env-file / 1Password launcher から、使わないときは直接起動する。
 // launcherが設定値を環境変数へ渡し、1Password modeでは<dataDir>/.envのop://参照を解決する。
 
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 import { main } from '../src/main.ts'
-import { installShutdownSignals } from '../src/discord/shutdown-signals.ts'
+import { installShutdownSignals } from '../src/app/shutdown-signals.ts'
 
 const parsed = parseArgs({
   args: process.argv.slice(2),
@@ -18,7 +18,7 @@ const parsed = parseArgs({
 const dataDir = parsed.values['data-dir']
 
 if (typeof dataDir !== 'string' || dataDir === '') {
-  console.error('使い方: discord-bot --data-dir <dataDir>')
+  console.error('使い方: araya-resident --data-dir <dataDir>')
   process.exit(2)
 }
 

@@ -155,7 +155,7 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
     assert.deepEqual(submitted, ['Paseo user said:\ncontinue the main conversation'])
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
     )
 
@@ -1089,7 +1089,7 @@ test('Paseo-only shutdown bounds the wait for a stuck notification retry worker'
     const readyDeadline = Date.now() + 5_000
     while (
       !entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }) &&
       Date.now() < readyDeadline
     ) {
@@ -1099,7 +1099,7 @@ test('Paseo-only shutdown bounds the wait for a stuck notification retry worker'
     }
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
     )
     await retrySleepStarted
@@ -1196,7 +1196,7 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
     const readyDeadline = Date.now() + 1_000
     while (
       !entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }) &&
       Date.now() < readyDeadline
     ) {
@@ -1206,7 +1206,7 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
     }
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
       `Paseo-only transport did not become ready: ${JSON.stringify(entries)}`,
     )

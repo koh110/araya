@@ -1,13 +1,13 @@
+import {
+  DISCORD_ENV_CREDENTIAL_NAME,
+  OP_SERVICE_ACCOUNT_CREDENTIAL_NAME,
+} from './service-contract.ts'
 import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import {
-  DISCORD_ENV_CREDENTIAL_NAME,
-  OP_SERVICE_ACCOUNT_CREDENTIAL_NAME,
-} from '../discord/config.ts'
 import {
   runBoundedCommand,
   type BoundedCommandOptions,
@@ -16,7 +16,7 @@ import {
 import { hasAsciiControlCharacters } from './ascii-controls.ts'
 import { collectSecretValues, createRedactor, isSecretEnvName, type CutSide } from './redaction.ts'
 
-// Discord bot の unit file と systemd の操作（systemctl・loginctl の呼び出し）。test では SystemdOps を差し替える
+// Araya の unit file と systemd の操作（systemctl・loginctl の呼び出し）。test では SystemdOps を差し替える
 
 const COMMAND_OUTPUT_BYTES = 64 * 1024
 const SYSTEMD_CREDS_TIMEOUT_MS = 30_000
@@ -28,7 +28,7 @@ const UNIT_FILE_UNSAFE_CHARACTERS = new Set([' ', '"', "'", '\\', '$', '%', ';']
 const UNIT_ENV_NAMES = ['PATH', 'LANG', 'LANGUAGE', 'TZ']
 // unit の StandardError=append: が書く file。install 側が同じ file を 0600 で用意するので、名前を here に置く
 // （unit file の path と install が chmod する path がずれないことを実装側で保つ）
-export const DISCORD_LAUNCHER_LOG_NAME = 'discord-launcher.log'
+export const LAUNCHER_LOG_NAME = 'araya-launcher.log'
 type UnitEnvironment = (readonly [string, string])[]
 
 export type CommandResult = {
@@ -67,7 +67,7 @@ function isErrno(error: unknown, code: string) {
   return error instanceof Error && 'code' in error && error.code === code
 }
 
-// Discord bot の unit の名前に使う、dataDir の実 path の SHA-256 の16進表記の先頭12文字
+// unit の名前に使う、dataDir の実 path の SHA-256 の16進表記の先頭12文字
 export function dataDirHash(dataDirReal: string) {
   return createHash('sha256').update(dataDirReal, 'utf8').digest('hex').slice(0, 12)
 }
@@ -133,47 +133,54 @@ function assertUnitFileValue(label: string, value: string) {
 }
 
 // unit file の section ごとの property。本物の systemd の test は、これを transient unit の property に使う
-type DiscordUnitFileCommon = {
+type ServiceUnitFileCommon = {
   dataDir: string
   nodePath: string
   botEntrypoint: string
   environment: UnitEnvironment
 }
 
-export type DiscordUnitFileInput =
-  | (DiscordUnitFileCommon & {
+export type ServiceUnitFileInput =
+  // Discord を使わない
+  | (ServiceUnitFileCommon & { authMode: 'none' })
+  | (ServiceUnitFileCommon & {
       authMode: 'env-file'
       envFilePath: string
     })
-  | (DiscordUnitFileCommon & {
+  | (ServiceUnitFileCommon & {
       authMode: '1password'
       opPath: string
       opCredentialFile: string
     })
 
-export function discordUnitName(hash: string) {
+export function serviceUnitName(hash: string) {
+  return `araya-${hash}.service`
+}
+
+// 移行元。install / uninstall が止めて消す
+export function legacyServiceUnitName(hash: string) {
   return `araya-discord-${hash}.service`
 }
 
 // Discord bot は専用 launcher から起動する。env-file mode は systemd LoadCredential、1Password mode は Service Account credential を使う。
-export function discordUnitSections(input: DiscordUnitFileInput) {
+export function serviceUnitSections(input: ServiceUnitFileInput) {
   assertUnitFileValue('dataDir', input.dataDir)
   assertUnitFileValue('node の実行ファイル', input.nodePath)
-  assertUnitFileValue('Discord bot launcher の entrypoint', input.botEntrypoint)
+  assertUnitFileValue('Araya の起動 entrypoint', input.botEntrypoint)
 
-  let credential: string
-  let credentialProperty: 'LoadCredential' | 'LoadCredentialEncrypted'
+  let credential: (readonly [string, string])[] = []
   let execStart: string
 
-  if (input.authMode === 'env-file') {
+  if (input.authMode === 'none') {
+    execStart = `${input.nodePath} ${input.botEntrypoint} --data-dir ${input.dataDir}`
+  } else if (input.authMode === 'env-file') {
     assertUnitFileValue('.env', input.envFilePath)
 
     if (input.envFilePath.includes(':')) {
       throw systemdError('unsupported_path', '.env のpathには「:」を使えません')
     }
 
-    credential = `${DISCORD_ENV_CREDENTIAL_NAME}:${input.envFilePath}`
-    credentialProperty = 'LoadCredential'
+    credential = [['LoadCredential', `${DISCORD_ENV_CREDENTIAL_NAME}:${input.envFilePath}`]]
     execStart = `${input.nodePath} ${input.botEntrypoint} --data-dir ${input.dataDir}`
   } else {
     assertUnitFileValue('1Password CLI', input.opPath)
@@ -186,8 +193,12 @@ export function discordUnitSections(input: DiscordUnitFileInput) {
       )
     }
 
-    credential = `${OP_SERVICE_ACCOUNT_CREDENTIAL_NAME}:${input.opCredentialFile}`
-    credentialProperty = 'LoadCredentialEncrypted'
+    credential = [
+      [
+        'LoadCredentialEncrypted',
+        `${OP_SERVICE_ACCOUNT_CREDENTIAL_NAME}:${input.opCredentialFile}`,
+      ],
+    ]
     execStart = `${input.nodePath} ${input.botEntrypoint} --data-dir ${input.dataDir} --op-path ${input.opPath}`
   }
 
@@ -203,13 +214,13 @@ export function discordUnitSections(input: DiscordUnitFileInput) {
   }
 
   const unit: (readonly [string, string])[] = [
-    ['Description', `araya discord ${input.dataDir}`],
+    ['Description', `araya ${input.dataDir}`],
     ['StartLimitIntervalSec', '0'],
   ]
   const service: (readonly [string, string])[] = [
     ['Type', 'exec'],
     ['ExecStart', execStart],
-    [credentialProperty, credential],
+    ...credential,
     ['WorkingDirectory', input.dataDir],
     ...input.environment.map(([name, value]) => {
       const property: readonly [string, string] = ['Environment', `${name}=${value}`]
@@ -224,15 +235,15 @@ export function discordUnitSections(input: DiscordUnitFileInput) {
     ['TimeoutStopSec', '30'],
     ['StandardInput', 'null'],
     ['StandardOutput', 'null'],
-    ['StandardError', `append:${path.join(input.dataDir, 'logs', DISCORD_LAUNCHER_LOG_NAME)}`],
+    ['StandardError', `append:${path.join(input.dataDir, 'logs', LAUNCHER_LOG_NAME)}`],
   ]
   const install: (readonly [string, string])[] = [['WantedBy', 'default.target']]
 
   return { unit, service, install }
 }
 
-export function buildDiscordUnitFile(input: DiscordUnitFileInput) {
-  const sections = discordUnitSections(input)
+export function buildServiceUnitFile(input: ServiceUnitFileInput) {
+  const sections = serviceUnitSections(input)
   const lines: string[] = []
 
   for (const [name, properties] of [
@@ -252,6 +263,14 @@ export function buildDiscordUnitFile(input: DiscordUnitFileInput) {
   }
 
   return `${lines.join('\n')}\n`
+}
+
+// Discord を使わない unit が直接起動する entrypoint
+export function resolveResidentEntrypoint(moduleUrl: string = import.meta.url) {
+  const modulePath = fileURLToPath(moduleUrl)
+  const packageRoot = path.dirname(path.dirname(path.dirname(modulePath)))
+
+  return path.join(packageRoot, 'bin', `araya-resident${path.extname(modulePath)}`)
 }
 
 // Discord の1Password launcher（bin/discord-op-runner）をpackage内から解決する

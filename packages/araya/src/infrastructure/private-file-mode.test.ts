@@ -22,7 +22,7 @@ async function makeRoot(name: string) {
 
 test('private log file: 無い file は 0600、無い親 directory は 0700 で作る（空にはしない）', async () => {
   const root = await makeRoot('create')
-  const logFile = path.join(root, 'logs', 'discord.log')
+  const logFile = path.join(root, 'logs', 'araya.log')
 
   try {
     await fs.chmod(root, 0o755)
@@ -42,7 +42,7 @@ test('private log file: 無い file は 0600、無い親 directory は 0700 で�
 test('private log file: 0664 の既存 file を 0600 に整え、本文はそのまま残す', async () => {
   const root = await makeRoot('loose-file')
   const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'discord-launcher.log')
+  const logFile = path.join(logsDir, 'araya-launcher.log')
 
   try {
     // systemd の StandardError=append: が作った状態（実測 0664）を再現する
@@ -62,7 +62,7 @@ test('private log file: 0664 の既存 file を 0600 に整え、本文はその
 test('private log file: 0755 の既存 directory を 0700 に整える（file の mode と本文は変えない）', async () => {
   const root = await makeRoot('loose-dir')
   const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'discord.log')
+  const logFile = path.join(logsDir, 'araya.log')
 
   try {
     await fs.mkdir(logsDir, { mode: 0o755 })
@@ -81,7 +81,7 @@ test('private log file: 0755 の既存 directory を 0700 に整える（file �
 test('private log file: 0600 と 0700 なら変更しない（2 度呼んでも本文も mode もそのまま）', async () => {
   const root = await makeRoot('idempotent')
   const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'discord.log')
+  const logFile = path.join(logsDir, 'araya.log')
 
   try {
     assert.deepEqual(await ensurePrivateLogFile(logFile), { ok: true, filePath: logFile })
@@ -102,7 +102,7 @@ test('private log file: 0600 と 0700 なら変更しない（2 度呼んでも�
 test('private log file: logs が regular file なら throw せず ok:false（呼び出し側は処理を続けられる）', async () => {
   const root = await makeRoot('logs-is-file')
   const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'discord.log')
+  const logFile = path.join(logsDir, 'araya.log')
 
   try {
     await fs.writeFile(logsDir, 'not a directory', 'utf8')
@@ -125,7 +125,7 @@ test('private log file: logs が regular file なら throw せず ok:false（呼
 test('private log file: 指定 path が directory なら ok:false（directory を 0600 にしない）', async () => {
   const root = await makeRoot('target-is-dir')
   const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'discord.log')
+  const logFile = path.join(logsDir, 'araya.log')
 
   try {
     await fs.mkdir(logFile, { recursive: true, mode: 0o700 })

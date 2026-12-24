@@ -551,7 +551,7 @@ export type ChatHandler = {
 export const CHAT_STALL_WARN_MS = 5 * 60_000
 
 export const CHAT_UNAVAILABLE_REPLY =
-  '現在、Araya の会話機能を利用できません。管理者は discord.log を確認してください。'
+  '現在、Araya の会話機能を利用できません。管理者は araya.log を確認してください。'
 const CHAT_ERROR_REPLY = '会話の処理に失敗しました。内容を短くして再度お試しください。'
 // 終了時に打ち切った message。黙って捨てず、再起動後に読み直すことを伝える（#36 の取りこぼしを可視化する）
 // cursor を進めていないので、restart 後の backfill が同じ message を取り直します（at-least-once）
@@ -660,7 +660,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       try {
         await reply(chunks[index] ?? '', discordChatReplyNonce(nonceKey, index))
       } catch (error) {
-        deps.log({ type: 'discord_chat_reply_failed', messageId, errorName: errorName(error) })
+        deps.log({ type: 'chat_reply_failed', messageId, errorName: errorName(error) })
 
         return
       }
@@ -669,7 +669,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
     // 複数 message に割れた境界の数値だけ残す（本文は出さない）。「code block が途中で切れた」報告の追跡用
     if (chunks.length > 1) {
       deps.log({
-        type: 'discord_chat_reply_chunked',
+        type: 'chat_reply_chunked',
         messageId,
         chunks: chunks.length,
         chars: codeLength(redacted),
@@ -711,7 +711,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       } else {
         // mention なし空本文は会話にしない。取りこぼしと区別できるよう理由を残す
         deps.log({
-          type: 'discord_chat_ignored',
+          type: 'chat_ignored',
           messageId: message.messageId,
           reason: 'empty_content',
         })
@@ -740,7 +740,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       await send(message, reply, answer === '' ? '応答を生成できませんでした。' : answer)
     } catch (error) {
       deps.log({
-        type: 'discord_chat_turn_failed',
+        type: 'chat_turn_failed',
         messageId: message.messageId,
         errorName: errorName(error),
       })
@@ -880,7 +880,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
 
       if (failures.length > 0) {
         deps.log({
-          type: 'discord_command_denied',
+          type: 'command_denied',
           commandName: request.commandName,
           userId: request.userId,
           guildId: request.guildId,
@@ -928,10 +928,10 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
             await reply(chunk)
           }
         } catch (error) {
-          deps.log({ type: 'discord_command_reply_failed', errorName: errorName(error) })
+          deps.log({ type: 'command_reply_failed', errorName: errorName(error) })
         }
       }).catch((error: unknown) => {
-        deps.log({ type: 'discord_control_failed', message: errorName(error) })
+        deps.log({ type: 'control_failed', message: errorName(error) })
 
         return reply('command を処理できませんでした。/araya help で一覧を見られます。').catch(
           () => {
@@ -969,7 +969,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
         if (error instanceof Error && error.message === 'conversation_identity_changed') {
           throw error
         }
-        deps.log({ type: 'discord_control_failed', message: errorName(error) })
+        deps.log({ type: 'control_failed', message: errorName(error) })
         if (options?.propagateErrors) {
           const message =
             error instanceof Error ? deps.redactor.redact(error.message) : 'control command failed'
@@ -991,7 +991,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       if (!accepting) {
         // 停止中に到着した message。IDs だけ記録して本文は残さない
         deps.log({
-          type: 'discord_chat_ignored',
+          type: 'chat_ignored',
           messageId: message.messageId,
           reason: 'not_accepting',
         })
@@ -1002,14 +1002,14 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       const failures = discordChatAdmissionFailures(message, deps.config)
 
       if (failures.length > 0) {
-        deps.log({ type: 'discord_chat_ignored', messageId: message.messageId, failures })
+        deps.log({ type: 'chat_ignored', messageId: message.messageId, failures })
 
         return Promise.resolve()
       }
 
       // handler に到達した証跡。Discord 側の受信欠落と handler 後の破棄を切り分ける
       deps.log({
-        type: 'discord_chat_received',
+        type: 'chat_received',
         messageId: message.messageId,
         mentionsBot: message.mentionsBot,
       })
@@ -1024,7 +1024,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
         }
 
         if (item.cancelled) {
-          deps.log({ type: 'discord_chat_queued_cancelled', messageId: item.message.messageId })
+          deps.log({ type: 'chat_queued_cancelled', messageId: item.message.messageId })
 
           return
         }

@@ -617,7 +617,7 @@ function botEnvironmentFromSnapshot(snapshot: Record<string, string>) {
 async function runBot(dataDir: string, env: NodeJS.ProcessEnv, secretValues: readonly string[]) {
   const botEntrypoint = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    `discord-bot${path.extname(fileURLToPath(import.meta.url))}`,
+    `araya-resident${path.extname(fileURLToPath(import.meta.url))}`,
   )
 
   return await launchChildAndWait({
