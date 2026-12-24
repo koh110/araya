@@ -14,17 +14,24 @@ const normalized = composer
 test('web では Enter で送信し、Shift+Enter と IME 変換確定は改行のまま残す', () => {
   expect(composerStart).not.toBe(-1)
   assertTruthy(composerEnd > composerStart)
-  // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を submit とみなす。
-  // IME 変換確定（isComposing / keyCode 229）と Shift+Enter は内部で除外されるため、
-  // この配線でも日本語入力の改行は壊れない。
+  // RN 0.89 で blurOnSubmit が削除されたため、onKeyPress で Enter を横取りする。
+  // RN Web は onKeyPress を blurOnSubmit チェック前に呼ぶので、preventDefault で
+  // 改行も onSubmitEditing も止まる。Shift+Enter と IME 変換の確定
+  // （isComposing / keyCode 229）は除外し、改行のまま残す。
   assertTruthy(normalized.includes('const supportsEnterToSubmit = Platform.OS === "web";'))
-  assertTruthy(normalized.includes('multiline blurOnSubmit={supportsEnterToSubmit}'))
-  const onSubmitEditingStart = normalized.indexOf('onSubmitEditing={')
-  const onSubmitEditingEnd = normalized.indexOf(': undefined', onSubmitEditingStart)
-  const onSubmitEditing = normalized.slice(onSubmitEditingStart, onSubmitEditingEnd)
-  assertTruthy(onSubmitEditingStart >= 0)
-  assertTruthy(onSubmitEditing.includes('supportsEnterToSubmit && !disabled'))
-  assertTruthy(onSubmitEditing.includes('handleSubmit(submitContent)()'))
+  assertTruthy(!composer.includes('blurOnSubmit'))
+  assertTruthy(!composer.includes('onSubmitEditing'))
+  const onKeyPressStart = normalized.indexOf('onKeyPress={')
+  const onKeyPressEnd = normalized.indexOf(': undefined', onKeyPressStart)
+  const onKeyPress = normalized.slice(onKeyPressStart, onKeyPressEnd)
+  assertTruthy(onKeyPressStart >= 0)
+  assertTruthy(onKeyPress.includes('supportsEnterToSubmit && !disabled'))
+  assertTruthy(onKeyPress.includes('keyEvent.nativeEvent.key !== "Enter"'))
+  assertTruthy(onKeyPress.includes('keyEvent.nativeEvent.shiftKey'))
+  assertTruthy(onKeyPress.includes('keyEvent.nativeEvent.isComposing'))
+  assertTruthy(onKeyPress.includes('keyEvent.nativeEvent.keyCode === 229'))
+  assertTruthy(onKeyPress.includes('keyEvent.preventDefault();'))
+  assertTruthy(onKeyPress.includes('handleSubmit(submitContent)()'))
   // 日本語 IME 対策: 入力欄は uncontrolled のまま保持する。
   assertTruthy(normalized.includes('defaultValue={field.value}'))
 })

@@ -3101,7 +3101,7 @@ function MainMessageComposer({
   const [inputKey, setInputKey] = useState(0);
   const pendingRequest = useRef<{ content: string; requestId: string } | null>(null);
   // iOS/Android はソフトウェアキーボードに Shift 修飾が無く、Enter を改行に残せないため、
-  // Enter 送信（blurOnSubmit）は物理キーボード前提の web だけで有効にする。
+  // Enter 送信は物理キーボード前提の web だけで有効にする。
   // モバイルは Discord 同様、Return が常に改行で、送信は専用ボタンのみとする。
   const supportsEnterToSubmit = Platform.OS === "web";
   async function submitContent({ content }: { content: string }) {
@@ -3138,9 +3138,11 @@ function MainMessageComposer({
           name="content"
           render={({ field }) => {
             return (
-              // RN Web の multiline TextInput は blurOnSubmit が truthy のときだけ Enter を
-              // submit とみなす。IME 変換の確定と Shift+Enter は内部的に改行へ倒されるため、
-              // web での Enter 送信でも日本語入力を壊さない。onSubmitEditing は送信ボタンと同じ処理を使う。
+              // RN 0.89 で Enter 送信用 prop が削除されたため、web では onKeyPress で Enter を横取りする。
+              // RN Web は onKeyPress を Enter 送信の判定前に呼ぶので、ここで preventDefault
+              // すれば改行も Enter 送信の判定も止まる。Shift+Enter と IME 変換の確定
+              // （isComposing / keyCode 229）は除外し、改行のまま残す。
+              // 型には shiftKey / isComposing が無いので、DOM イベントとして読む。
               <PaseoTextInput
                 key={inputKey}
                 accessibilityLabel="Araya Main へのメッセージ"
@@ -3150,11 +3152,28 @@ function MainMessageComposer({
                   setSent(false);
                 }}
                 multiline
-                blurOnSubmit={supportsEnterToSubmit}
-                onSubmitEditing={
+                onKeyPress={
                   supportsEnterToSubmit && !disabled
-                    ? () => {
-                        return void handleSubmit(submitContent)();
+                    ? (event) => {
+                        const keyEvent = event as unknown as {
+                          nativeEvent: {
+                            key: string;
+                            shiftKey: boolean;
+                            isComposing?: boolean;
+                            keyCode?: number;
+                          };
+                          preventDefault(): void;
+                        };
+                        if (
+                          keyEvent.nativeEvent.key !== "Enter" ||
+                          keyEvent.nativeEvent.shiftKey ||
+                          keyEvent.nativeEvent.isComposing ||
+                          keyEvent.nativeEvent.keyCode === 229
+                        ) {
+                          return;
+                        }
+                        keyEvent.preventDefault();
+                        void handleSubmit(submitContent)();
                       }
                     : undefined
                 }
