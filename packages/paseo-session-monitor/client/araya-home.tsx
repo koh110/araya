@@ -3142,7 +3142,7 @@ function MainMessageComposer({
               // RN Web は onKeyPress を Enter 送信の判定前に呼ぶので、ここで preventDefault
               // すれば改行も Enter 送信の判定も止まる。Shift+Enter と IME 変換の確定
               // （isComposing / keyCode 229）は除外し、改行のまま残す。
-              // 型には shiftKey / isComposing が無いので、DOM イベントとして読む。
+              // 型には shiftKey / isComposing / preventDefault が無いので、構造が互換な型へ広げて読む。
               <PaseoTextInput
                 key={inputKey}
                 accessibilityLabel="Araya Main へのメッセージ"
@@ -3155,24 +3155,23 @@ function MainMessageComposer({
                 onKeyPress={
                   supportsEnterToSubmit && !disabled
                     ? (event) => {
-                        const keyEvent = event as unknown as {
-                          nativeEvent: {
-                            key: string;
-                            shiftKey: boolean;
-                            isComposing?: boolean;
-                            keyCode?: number;
-                          };
-                          preventDefault(): void;
-                        };
+                        const nativeEvent: {
+                          key: string;
+                          shiftKey?: boolean;
+                          isComposing?: boolean;
+                          keyCode?: number;
+                        } = event.nativeEvent;
                         if (
-                          keyEvent.nativeEvent.key !== "Enter" ||
-                          keyEvent.nativeEvent.shiftKey ||
-                          keyEvent.nativeEvent.isComposing ||
-                          keyEvent.nativeEvent.keyCode === 229
+                          nativeEvent.key !== "Enter" ||
+                          nativeEvent.shiftKey ||
+                          nativeEvent.isComposing ||
+                          nativeEvent.keyCode === 229
                         ) {
                           return;
                         }
-                        keyEvent.preventDefault();
+                        if ("preventDefault" in event && typeof event.preventDefault === "function") {
+                          event.preventDefault();
+                        }
                         void handleSubmit(submitContent)();
                       }
                     : undefined
