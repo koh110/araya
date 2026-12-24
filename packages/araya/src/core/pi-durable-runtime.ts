@@ -66,6 +66,22 @@ export async function openPiDurableRuntime(
     return conversation
   }
 
+  const resuming = new Set<string>()
+
+  function resume(requestId: string, submission: Submission): void {
+    if (resuming.has(requestId)) {
+      return
+    }
+    resuming.add(requestId)
+    // 失敗（close や中断）は次回の reconcile が status から判定するので、ここでは再開対象に戻すだけ
+    void submission
+      .wait(BACKGROUND_CONTEXT)
+      .catch(() => {})
+      .finally(() => {
+        resuming.delete(requestId)
+      })
+  }
+
   const port: RuntimePort = {
     async createSession(missionId) {
       const existingId = await index.getConversationId(missionId)
@@ -128,12 +144,17 @@ export async function openPiDurableRuntime(
         return { kind: 'unknown' }
       }
       const record = await submission.status(BACKGROUND_CONTEXT)
-      if (record.status === 'done' || record.status === 'unanswered') {
+      if (record.status === 'done') {
         return { kind: 'settled', settledAt: new Date().toISOString() }
       }
-      // status は読み取り専用で、再起動後の未完了 submission は wait() で再開・完了させる
-      await submission.wait(BACKGROUND_CONTEXT)
-      return { kind: 'settled', settledAt: new Date().toISOString() }
+      // unanswered は回答が得られない終端。成功扱いにしない
+      if (record.status === 'unanswered') {
+        return { kind: 'rejected', reason: record.reason }
+      }
+      // status は読み取り専用で、再起動後の未完了 submission は wait() で再開させる。
+      // 完了は待たない（1 件の長い実行で他の Mission の照合を止めない）
+      resume(input.requestId, submission)
+      return { kind: 'accepted' }
     },
 
     async observe(input): Promise<Observation> {

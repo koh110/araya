@@ -131,3 +131,58 @@ test('PiDurableRuntime adapter (contract): 未受付の request ID は reconcile
     await close()
   }
 })
+
+async function openFauxRuntime(
+  responses: Parameters<ReturnType<typeof fauxProvider>['setResponses']>[0],
+) {
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] })
+  faux.setResponses(responses)
+  const models = createModels()
+  models.setProvider(faux.provider)
+  return openPiDurableRuntime({
+    storage: new MemoryStorage(),
+    models,
+    model: { provider: faux.models[0].provider, modelId: 'faux-1' },
+  })
+}
+
+test('PiDurableRuntime adapter (contract): 回答なしで終わった submission は settled ではなく rejected', async () => {
+  const { port, close } = await openFauxRuntime(
+    Array.from({ length: 10 }, () => {
+      return fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'invalid request' })
+    }),
+  )
+  try {
+    const ref = await port.createSession('mission-1')
+    await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'probe' })
+    let outcome = await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
+    for (let attempt = 0; attempt < 50 && outcome.kind === 'accepted'; attempt += 1) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100)
+      })
+      outcome = await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
+    }
+    expect(outcome.kind).toBe('rejected')
+  } finally {
+    await close()
+  }
+})
+
+test('PiDurableRuntime adapter (contract): 実行中の reconcile は block せず accepted を返す', async () => {
+  const gate = Promise.withResolvers<void>()
+  const { port, close } = await openFauxRuntime([
+    async () => {
+      await gate.promise
+      return fauxAssistantMessage('done')
+    },
+  ])
+  try {
+    const ref = await port.createSession('mission-1')
+    await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'probe' })
+    const outcome = await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
+    expect(outcome).toEqual({ kind: 'accepted' })
+  } finally {
+    gate.resolve()
+    await close()
+  }
+})
