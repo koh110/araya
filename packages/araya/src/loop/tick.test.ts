@@ -3368,3 +3368,28 @@ test('loop tick: run は完了を待たずに上限まで始め、空いたら�
     })
   }
 })
+
+test('loop tick: 作業の起動と同時に停止しても run は終わる', async () => {
+  let stop = () => {}
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [],
+    proposals: [dispatchProposalFixture()],
+    injectRequests: [pendingInjectFixture()],
+    loop: { lastOccurrenceAt: '2026-11-19T09:00:00.000Z' },
+    inject: () => {
+      stop()
+      return new Promise<void>(() => {})
+    },
+  })
+  stop = () => {
+    fixture.loop.stop()
+  }
+
+  try {
+    await fixture.loop.run()
+    assert.equal((await fixture.readState()).injectRequests[0]?.status, 'pending')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+}, 5_000)
