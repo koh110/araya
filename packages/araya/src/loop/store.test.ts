@@ -4499,6 +4499,11 @@ test('loop store: patrol の ID は履歴が削られても再利用せず、試
     await enqueueGoalPatrolInject(fixture.dataDir, 'quality', stuckAt)
     await takePendingInject(fixture.dataDir, stuckAt)
     await takePendingInject(fixture.dataDir, stuckAt)
+    await updateLoopState(fixture.dataDir, (state) => {
+      for (const entry of state.injectRequests) {
+        entry.startedAt = null
+      }
+    })
 
     const soon = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', stuckAt + 60_000)
     assert.equal(soon.skipped, 'already_pending')

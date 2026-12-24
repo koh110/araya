@@ -124,6 +124,7 @@ const SETTINGS_SET_OPTIONS = [
   'conversation-read',
   'max-injects-per-day',
   'inject-cooldown-minutes',
+  'max-concurrent-workers',
   'data-dir',
 ]
 
@@ -671,7 +672,7 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
     `tickMinutes: ${settings.tickMinutes} / 1日あたりの model run 上限: ${dailyModelRunLimit(settings.maxRunsPerDay)}`,
     `notifyDecisions: ${settings.notifyDecisions.join(', ')} / precheck: ${settings.precheckObservation} / watchdogHours: ${settings.watchdogHours}`,
     `digestHourUtc: ${settings.digestHourUtc ?? 'none'} / resetConversationAfterRuns: ${settings.resetConversationAfterRuns} / goalReviewDays: ${settings.goalReviewDays} / goalPatrolMinutes: ${settings.goalPatrolMinutes}`,
-    `inject: autoDispatch=${settings.autoDispatch} / maxInjectsPerDay=${settings.maxInjectsPerDay} / cooldown=${settings.injectCooldownMinutes}分`,
+    `inject: autoDispatch=${settings.autoDispatch} / maxInjectsPerDay=${settings.maxInjectsPerDay} / cooldown=${settings.injectCooldownMinutes}分 / maxConcurrentWorkers=${settings.maxConcurrentWorkers ?? 2}`,
     `conversationRead: ${settings.conversationRead}（判断 run が main 会話 transcript を read_conversation で読めるか）`,
     `active goals: ${active.length}/${state.goals.length}（max ${MAX_GOALS}）`,
     ...state.goals.map(goalLine),
@@ -747,6 +748,7 @@ function settingsSummary(settings: LoopSettings) {
     `autoDispatch: ${settings.autoDispatch}（mode=active のとき dispatch 判断を自動で inject するか。既定 true）`,
     `conversationRead: ${settings.conversationRead}（true で判断 run に main 会話 transcript を読む read-only tool が入る。既定 false）`,
     `maxInjectsPerDay: ${settings.maxInjectsPerDay}（1 UTC 日の inject 上限、人間の承認も数える。0 で無制限、${MAX_INJECTS_PER_DAY_MIN}〜${MAX_INJECTS_PER_DAY_MAX}）`,
+    `maxConcurrentWorkers: ${settings.maxConcurrentWorkers ?? 2}（同時に動かす作業 session の数）`,
     `injectCooldownMinutes: ${settings.injectCooldownMinutes}（前の inject からの cooldown。0 で無効、${INJECT_COOLDOWN_MINUTES_MIN}〜${INJECT_COOLDOWN_MINUTES_MAX}）`,
   ].join('\n')
 }
@@ -1026,6 +1028,10 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         autoDispatch: booleanOf('auto-dispatch', options['auto-dispatch']),
         conversationRead: booleanOf('conversation-read', options['conversation-read']),
         maxInjectsPerDay: integerOf('max-injects-per-day', options['max-injects-per-day']),
+        maxConcurrentWorkers: integerOf(
+          'max-concurrent-workers',
+          options['max-concurrent-workers'],
+        ),
         injectCooldownMinutes: integerOf(
           'inject-cooldown-minutes',
           options['inject-cooldown-minutes'],
@@ -1190,7 +1196,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         `inject request を作りました: ${enqueued.request.key}`,
         `  proposal: ${enqueued.request.proposalKey} [${enqueued.request.decision}] goals=${enqueued.request.goalKeys.join(', ') || '（なし）'}`,
         enqueued.request.status === 'pending'
-          ? '  Discord bot process が次の poll で main 会話に渡します（bot が動いていないと pending のままです）'
+          ? '  Discord bot process が次の poll で作業 session に渡します（bot が動いていないと pending のままです）'
           : '  参照先の再確認待ちです。確認に失敗した場合は実行されません',
       ].join('\n'),
     )

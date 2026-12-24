@@ -38,7 +38,7 @@ import { maskNonexistentReferences } from './reference-guard.ts'
 import {
   EMPTY_CONVERSATION_READS,
   INJECTABLE_DECISIONS,
-  MAX_INJECT_ATTEMPTS,
+  DEFAULT_MAX_CONCURRENT_WORKERS,
   MAX_INJECT_ERROR_CHARS,
   MAX_REASON_CHARS,
   MAX_SCOPE_CHARS,
@@ -81,6 +81,7 @@ import {
   type LoopSettings,
   type LoopState,
 } from './model.ts'
+import { nextQueued } from './queue.ts'
 import {
   enqueueGoalPatrolInject,
   enqueueLoopInject,
@@ -1857,7 +1858,77 @@ export function createLoop(deps: LoopTickDeps) {
 
   // pending inject request を 1 件メイン会話へ渡す。schedule の occurrence とは独立に動く
   // （人間が承認した案件を次の tick まで待たない）
-  async function injectOnce(): Promise<LoopInjectOutcome> {
+  // 実行中の request key。並行数と goal の重複はこの集合で判断する
+  const inFlight = new Set<string>()
+
+  const pendingStarts = new Set<Promise<unknown>>()
+
+  // 作業は長いので停止時は完了を待たない。request は startedAt を残し、次の起動で繋ぎ直す
+  async function untilStopped(work: Promise<void>) {
+    const stopped = Promise.withResolvers<never>()
+    const onAbort = () => {
+      stopped.reject(new Error('loop_stopped'))
+    }
+    controller.signal.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      await Promise.race([work, stopped.promise])
+    } finally {
+      controller.signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  async function injectOnce(onTaken?: () => void): Promise<LoopInjectOutcome> {
+    let takenKey: string | undefined
+
+    try {
+      return await runQueued((key) => {
+        takenKey = key
+        onTaken?.()
+      })
+    } finally {
+      if (takenKey !== undefined) {
+        inFlight.delete(takenKey)
+      }
+    }
+  }
+
+  // queue が空くか上限に達するまで始める。完了は待たず、終わった時点で loop を起こす
+  async function startQueued() {
+    while (!controller.signal.aborted) {
+      const taken = Promise.withResolvers<boolean>()
+      let takenAny = false
+
+      const started: Promise<unknown> = injectOnce(() => {
+        takenAny = true
+        taken.resolve(true)
+      })
+        .catch((error: unknown) => {
+          deps.log({
+            type: 'loop_inject_poll_failed',
+            message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+          })
+        })
+        .finally(() => {
+          taken.resolve(false)
+          requestWake()
+          // loop 本体が別の処理中でも枠が空いたまま残らないよう、完了した側から次を取り出す
+          if (takenAny) {
+            void startQueued()
+          }
+        })
+        .finally(() => {
+          pendingStarts.delete(started)
+        })
+      pendingStarts.add(started)
+
+      if (!(await taken.promise)) {
+        return
+      }
+    }
+  }
+
+  async function runQueued(claim: (key: string) => void): Promise<LoopInjectOutcome> {
     const state = await readLoopState(deps.dataDir)
 
     if (!state.settings.enabled) {
@@ -1865,11 +1936,13 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const now = deps.nowMs()
-    const taken = await takePendingInject(deps.dataDir, now)
+    const taken = await takePendingInject(deps.dataDir, now, inFlight)
 
     if (taken === null) {
       return { kind: 'nothing' }
     }
+
+    claim(taken.key)
 
     if (deps.dispatchInject === undefined) {
       const settled = await finishLoopInject(deps.dataDir, taken.key, {
@@ -1948,15 +2021,18 @@ export function createLoop(deps: LoopTickDeps) {
       })
 
       try {
-        await deps.dispatchInject({
-          content: patrolPrompt.content,
-          notice: patrolPrompt.notice,
-          requestId: taken.requestId,
-          proposalKey: taken.proposalKey,
-          injectKey: taken.key,
-          patrolGoalKey: taken.patrolGoalKey,
-        })
+        await untilStopped(
+          deps.dispatchInject({
+            content: patrolPrompt.content,
+            notice: patrolPrompt.notice,
+            requestId: taken.requestId,
+            proposalKey: taken.proposalKey,
+            injectKey: taken.key,
+            patrolGoalKey: taken.patrolGoalKey,
+          }),
+        )
       } catch (error) {
+        if (controller.signal.aborted) return { kind: 'nothing' }
         const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
         const settled = await finishLoopInject(deps.dataDir, taken.key, {
           ok: false,
@@ -2116,6 +2192,7 @@ export function createLoop(deps: LoopTickDeps) {
         injectKey: taken.key,
       })
     } catch (error) {
+      if (controller.signal.aborted) return { kind: 'nothing' }
       const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
       const settled = await finishLoopInject(deps.dataDir, taken.key, {
         ok: false,
@@ -2814,7 +2891,7 @@ export function createLoop(deps: LoopTickDeps) {
 
         // inject は schedule より先に処理する（承認済みの案件を次の occurrence まで待たない）
         try {
-          await injectOnce()
+          await startQueued()
         } catch (error) {
           deps.log({
             type: 'loop_inject_poll_failed',
@@ -2850,7 +2927,7 @@ export function createLoop(deps: LoopTickDeps) {
         try {
           const state = await readLoopState(deps.dataDir)
           const now = deps.nowMs()
-          delayMs = nextWakeDelayMs(state, now)
+          delayMs = nextWakeDelayMs(state, now, inFlight)
 
           // 回答の配送待ちは loop の enabled に関係なく期限に含める（配送 port を持つ process だけ）
           const answerDelayMs =
@@ -2878,6 +2955,7 @@ export function createLoop(deps: LoopTickDeps) {
         await sleepUntilWake(Math.min(Math.max(delayMs, 0), capMs))
       }
     } finally {
+      await Promise.allSettled([...pendingStarts])
       stopWatching?.()
     }
   }
@@ -2898,17 +2976,19 @@ function hasOpenProposals(state: LoopState) {
 // 次の行動期限までの sleep 時間（ms）。tickOnce / patrolOnce / enqueueGoalPatrolInject の gate を
 // mirror した pure 関数で、実際の発火より遅くならない値（期限超過は 0）を返す。期限が何も無い
 // ときは LOOP_SLEEP_MAX_MS（idle 上限。state watch / wake() で interrupt される）。
-export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
+export function nextWakeDelayMs(
+  state: LoopState,
+  nowMs: number,
+  running: ReadonlySet<string> = new Set(),
+): number {
   if (!state.settings.enabled) {
     return LOOP_SLEEP_MAX_MS
   }
 
-  // pending inject の delivery（attempts < MAX）は即 wake。retry は MAX までで bounded
-  const deliverable = state.injectRequests.some((entry) => {
-    return entry.status === 'pending' && entry.attempts < MAX_INJECT_ATTEMPTS
-  })
+  // 今すぐ始められる request があれば即 wake。上限や同じ goal で待つ分は完了時の wake に任せる
+  const limit = state.settings.maxConcurrentWorkers ?? DEFAULT_MAX_CONCURRENT_WORKERS
 
-  if (deliverable) {
+  if (nextQueued(state.injectRequests, running, limit) !== null) {
     return 0
   }
 

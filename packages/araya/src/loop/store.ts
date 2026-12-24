@@ -21,6 +21,9 @@ import {
   INJECTABLE_DECISIONS,
   INJECT_COOLDOWN_MINUTES_MAX,
   INJECT_COOLDOWN_MINUTES_MIN,
+  DEFAULT_MAX_CONCURRENT_WORKERS,
+  MAX_CONCURRENT_WORKERS_MAX,
+  MAX_CONCURRENT_WORKERS_MIN,
   MAX_GOALS,
   MAX_GOAL_EVIDENCE_DELIVERIES,
   MAX_INJECTS_KEPT,
@@ -82,6 +85,7 @@ import {
   normalizeGoalInput,
   parseIso,
 } from './model.ts'
+import { nextQueued } from './queue.ts'
 
 type Lockfile = {
   lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
@@ -455,6 +459,16 @@ export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings
       'maxInjectsPerDay',
     )
     next.maxInjectsPerDay = patch.maxInjectsPerDay
+  }
+
+  if (patch.maxConcurrentWorkers !== undefined) {
+    assertBoundedInt(
+      patch.maxConcurrentWorkers,
+      MAX_CONCURRENT_WORKERS_MIN,
+      MAX_CONCURRENT_WORKERS_MAX,
+      'maxConcurrentWorkers',
+    )
+    next.maxConcurrentWorkers = patch.maxConcurrentWorkers
   }
 
   if (patch.injectCooldownMinutes !== undefined) {
@@ -1244,6 +1258,8 @@ export type LoopInjectSkip =
   | 'daily_limit'
   | 'auto_dispatch_off'
   | 'already_pending'
+  // 待ちが保持上限まで溜まっている
+  | 'queue_full'
   // 人間が回答した提案。自動承認は実行も開き直しもしない（明示的な human dispatch は可能）
   | 'already_answered'
   // 同じ key に open な提案が無く、閉じた record しかない。自動承認は開き直さない
@@ -1453,15 +1469,19 @@ export async function enqueueLoopInject(
       verificationAcknowledgedAt:
         needsVerification && input.acknowledgeUnverified === true ? nowIso : null,
     }
-    state.injectRequests.push(request)
-
-    if (state.injectRequests.length > MAX_INJECTS_KEPT) {
-      // 未完了（pending / awaiting_verification）を残して terminal を古い順に落とす
+    if (state.injectRequests.length >= MAX_INJECTS_KEPT) {
       const dropIndex = state.injectRequests.findIndex((entry) => {
-        return entry.status !== 'pending' && entry.status !== 'awaiting_verification'
+        return entry.status === 'injected' || entry.status === 'failed'
       })
-      state.injectRequests.splice(dropIndex < 0 ? 0 : dropIndex, 1)
+
+      if (dropIndex < 0) {
+        return { request: null, skipped: 'queue_full' }
+      }
+
+      state.injectRequests.splice(dropIndex, 1)
     }
+
+    state.injectRequests.push(request)
 
     return { request, skipped: null }
   })
@@ -1508,6 +1528,7 @@ export async function enqueueGoalPatrolInject(
     for (const entry of sameGoal) {
       if (
         entry.status === 'pending' &&
+        !entry.startedAt &&
         entry.attempts >= MAX_INJECT_ATTEMPTS &&
         nowMs - (parseIso(entry.updatedAt) ?? 0) >= STALE_EXHAUSTED_INJECT_MS
       ) {
@@ -1571,15 +1592,19 @@ export async function enqueueGoalPatrolInject(
       deliveredEvidenceKey: null,
       verificationAcknowledgedAt: null,
     }
-    state.injectRequests.push(request)
-
-    if (state.injectRequests.length > MAX_INJECTS_KEPT) {
-      // pending を残して terminal（injected / failed）を古い順に落とす
+    if (state.injectRequests.length >= MAX_INJECTS_KEPT) {
       const dropIndex = state.injectRequests.findIndex((entry) => {
-        return entry.status !== 'pending'
+        return entry.status === 'injected' || entry.status === 'failed'
       })
-      state.injectRequests.splice(dropIndex < 0 ? 0 : dropIndex, 1)
+
+      if (dropIndex < 0) {
+        return { request: null, skipped: 'queue_full' }
+      }
+
+      state.injectRequests.splice(dropIndex, 1)
     }
+
+    state.injectRequests.push(request)
 
     return { request, skipped: null }
   })
@@ -1602,23 +1627,27 @@ function markGoalPatrolDelivered(state: LoopState, goalKey: string, nowIso: stri
 // attempts が MAX_INJECT_ATTEMPTS に達すれば二度と選ばれない（無限再試行をしない）。
 // requestId は attempt を含まないまま据え置く: 同じ key での再 submit は Pi durable 側が 1 回に
 // 束ねるので、同じ dispatch で main 会話を 2 度走らせない（retry 回数は attempts だけで数える）
-export async function takePendingInject(dataDir: string, nowMs: number) {
+export async function takePendingInject(
+  dataDir: string,
+  nowMs: number,
+  // 実行中の request key。取り出した key は lock 内で加える
+  running: Set<string> = new Set(),
+) {
   return await updateLoopState(dataDir, (state) => {
-    const candidates = state.injectRequests
-      .filter((entry) => {
-        return entry.status === 'pending' && entry.attempts < MAX_INJECT_ATTEMPTS
-      })
-      .sort((left, right) => {
-        return (parseIso(left.createdAt) ?? 0) - (parseIso(right.createdAt) ?? 0)
-      })
-    const candidate = candidates[0]
+    const candidate = nextQueued(
+      state.injectRequests,
+      running,
+      state.settings.maxConcurrentWorkers ?? DEFAULT_MAX_CONCURRENT_WORKERS,
+    )
 
-    if (candidate === undefined) {
+    if (candidate === null) {
       return null
     }
 
     candidate.attempts += 1
+    candidate.startedAt = isoUtc(nowMs)
     candidate.updatedAt = isoUtc(nowMs)
+    running.add(candidate.key)
 
     return { ...candidate } satisfies LoopInjectRequest
   })
@@ -1828,6 +1857,7 @@ export async function finishLoopInject(
     if (input.ok) {
       request.status = 'injected'
       request.injectedAt = nowIso
+      request.startedAt = null
       request.lastError = null
       // delivery の時点で届いていた最新の観測 occurrence を記録する。以後の snapshot と比較して
       // delivery 後の effect を evidence にする（観測がまだ無い request は null のまま「未取得」）
@@ -1857,6 +1887,7 @@ export async function finishLoopInject(
     } else {
       // attempts が上限に達していれば pending に戻さない（CLI で新しい承認を作り直せる）
       request.status = request.attempts >= MAX_INJECT_ATTEMPTS ? 'failed' : 'pending'
+      request.startedAt = null
       request.lastError = (input.error ?? 'inject 失敗').slice(0, MAX_INJECT_ERROR_CHARS)
       request.injectedAt = null
     }

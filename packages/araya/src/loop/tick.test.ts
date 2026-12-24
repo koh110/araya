@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from 'vite-plus/test'
+import { test, vi } from 'vite-plus/test'
 
 import {
   LOOP_SLEEP_MAX_MS,
@@ -2977,7 +2977,7 @@ test('loop tick: patrol request は patrol 用の prompt で main 会話に届�
     assert.match(injected?.content ?? '', /araya-quality/u)
     assert.match(injected?.content ?? '', /open issue と draft PR を拾って/u)
     assert.match(injected?.content ?? '', /merge は人間の承認後だけ/u)
-    assert.match(injected?.notice ?? '', /loop goal 定期巡査を main 会話に渡しました/u)
+    assert.match(injected?.notice ?? '', /loop goal 定期巡査を作業 session に渡しました/u)
     assert.equal(fixture.decideInputs.length, 0)
 
     const state = await fixture.readState()
@@ -3324,5 +3324,47 @@ test('loop tick: 期限が来た goal は cooldown があっても 1 回の巡�
     assert.equal(fixture.injectInputs.length, 2)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: run は完了を待たずに上限まで始め、空いたら次を取り出す', async () => {
+  const releases: (() => void)[] = []
+  const fixture = await makeLoopRunnerFixture({
+    settings: {
+      enabled: true,
+      mode: 'active',
+      maxConcurrentWorkers: 2,
+      injectCooldownMinutes: 0,
+      maxInjectsPerDay: 0,
+    },
+    goals: ['one', 'two', 'three'].map((key) => {
+      return goalFixture(key, { updatedAt: '2026-11-12T09:00:00.000Z' })
+    }),
+    inject: () => {
+      return new Promise<void>((resolve) => {
+        releases.push(resolve)
+      })
+    },
+  })
+
+  try {
+    await fixture.loop.patrolOnce()
+    const running = fixture.loop.run()
+    await vi.waitFor(() => {
+      assert.equal(releases.length, 2)
+    })
+    releases[0]?.()
+    await vi.waitFor(() => {
+      assert.equal(releases.length, 3)
+    })
+    fixture.loop.stop()
+    releases[1]?.()
+    releases[2]?.()
+    await running
+  } finally {
+    fixture.loop.stop()
+    await vi.waitFor(async () => {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    })
   }
 })
