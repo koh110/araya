@@ -27,6 +27,8 @@ const PURE_DOMAIN = [
 const ADAPTERS = [
   'chord-mission-store.ts',
   'decision.ts',
+  'evidence.ts',
+  'goal.ts',
   'identity.ts',
   'main-binding.ts',
   'mission-entry.ts',
