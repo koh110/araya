@@ -4,8 +4,15 @@ import path from 'node:path'
 import { test } from 'vite-plus/test'
 
 const SRC = path.join(import.meta.dirname, '..')
-// main.ts は adapter を登録する composition root なので対象外
-const COMPOSITION_ROOTS = new Set(['main.ts', 'cli/main.ts'])
+const ALLOWED = new Set([
+  // adapter を登録する composition root
+  'main.ts',
+  // Discord 専用の CLI（araya discord ...）
+  'cli/discord-commands.ts',
+  'cli/discord-status.ts',
+  // Discord の unit を組み立てる。常駐 process の unit に分けるまでの残件（#347）
+  'infrastructure/systemd.ts',
+])
 
 test('依存方向: discord/ の外の module は discord/ を import しない', async () => {
   const violations: string[] = []
@@ -15,7 +22,7 @@ test('依存方向: discord/ の外の module は discord/ を import しない'
       !file.endsWith('.ts') ||
       file.endsWith('.test.ts') ||
       file.startsWith('discord/') ||
-      COMPOSITION_ROOTS.has(file)
+      ALLOWED.has(file)
     ) {
       continue
     }
