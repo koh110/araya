@@ -1,6 +1,6 @@
 // `araya status・stop・reset`（Discord の slash command `/araya status・stop・reset` と同じ operation）。
 // 会話 session を操作できるのは稼働中の Discord bot process だけなので、CLI は file の control request を書き、
-// bot がそれを拾って result を返す（src/infrastructure/control-bus.ts / src/discord/cli-control.ts）。
+// bot がそれを拾って result を返す（src/infrastructure/control-bus.ts / src/app/cli-control.ts）。
 // 同じ OS user だけが file を書けるので、それで許可の境界になる（agent session の shell も同じ user なので叩ける）
 import { parseArgs } from 'node:util'
 import process from 'node:process'

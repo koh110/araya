@@ -23,7 +23,7 @@ A message submitted through Paseo must enter **the same Pi Durable main conversa
 - `packages/araya/src/discord/bot.ts` creates `createDefaultArayaAgentSession` and owns its lifecycle.
 - `packages/araya/src/agent/host.ts` implements the `ArayaAgentSession` port with `submit(content, requestId)`, `reset`, `stop`, `describe`, `close`, and optional `loopDecide`; the host opens `<dataDir>/agent/agent.sqlite`.
 - `packages/araya/src/discord/chat.ts` owns the `tail` queue. A Discord message submits with the Discord message ID; loop `inject()` uses that **same** queue and a stable `loop-inject:<key>:<n>` request ID.
-- `packages/araya/src/discord/cli-control.ts` and the file bus provide status/stop/reset; they do **not** provide arbitrary conversation submission or event streaming.
+- `packages/araya/src/app/cli-control.ts` and the file bus provide status/stop/reset; they do **not** provide arbitrary conversation submission or event streaming.
 - `packages/araya/src/agent/progress.ts` has a Pi Durable LiveDoc-derived progress view. This is not by itself a complete replayable event stream.
 - Existing issue [#83](https://github.com/koh110/araya/issues/83) covers uncertainty around tool-call-level resume/idempotency after interruption. This integration must not claim exactly-once execution of external tool side effects.
 

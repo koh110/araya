@@ -17,7 +17,7 @@ import {
   readPendingControlRequests,
   writeControlRequest,
 } from '../src/infrastructure/control-bus.ts'
-import { createCliControlLoop } from '../src/discord/cli-control.ts'
+import { createCliControlLoop } from '../src/app/cli-control.ts'
 import { runControlCommand } from '../src/cli/control-commands.ts'
 
 function sleep(ms: number) {
