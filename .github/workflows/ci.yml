@@ -34,7 +34,7 @@ jobs:
       - name: Static analysis (suppression audit)
         run: npm run static-analysis:suppressions
       - run: npm run typecheck
-      - run: npm run typecheck --prefix packages/paseo-session-monitor
-      - run: npm test --prefix packages/paseo-session-monitor
+      - run: npm run typecheck --workspace=paseo-session-monitor
+      - run: npm test --workspace=paseo-session-monitor
       # npm test は build してから test を実行する。systemd は偽物の systemctl で test し、本物の user manager は使わない
       - run: npm test
