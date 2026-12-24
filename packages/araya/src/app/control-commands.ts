@@ -284,7 +284,7 @@ export function loopArgumentsOf(request: CommandRequest): string[] {
   const options = request.options ?? {}
 
   if (optionValue(options, 'data-dir') !== undefined) {
-    throw invalid('Discord から --data-dir は指定できません（bot process の dataDir を使います）')
+    throw invalid('Discord から --data-dir は指定できません（常駐 process の dataDir を使います）')
   }
 
   const group = (request.subcommandGroup ?? '').toLowerCase()

@@ -273,7 +273,7 @@ test('bot が応答しないとき: stop / reset は araya_control_unavailable�
   assert.match(text, /enabled/u)
   assert.match(
     text,
-    /bot から会話 session の状態応答がありませんでした。bot unit の稼働状態は araya service status で確認できます/u,
+    /常駐 process から会話 session の状態応答がありませんでした。unit の稼働状態は araya service status で確認できます/u,
   )
   // 待ち切れにした要求は bot が後で実行しないよう消えている（status 分も消す）
   assert.equal((await readPendingControlRequests(dataDir)).length, 0)
