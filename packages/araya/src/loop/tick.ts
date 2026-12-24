@@ -1864,6 +1864,7 @@ export function createLoop(deps: LoopTickDeps) {
   const inFlight = new Set<string>()
 
   const pendingStarts = new Set<Promise<unknown>>()
+  let workerFinished = false
 
   // 停止時は少しだけ完了を待ち、長い作業は打ち切る。打ち切った request は startedAt を残し、次の起動で繋ぎ直す
   async function untilStopped(work: Promise<void>) {
@@ -1919,6 +1920,8 @@ export function createLoop(deps: LoopTickDeps) {
         .finally(() => {
           pendingStarts.delete(started)
           dispatched.resolve(false)
+          // loop が処理中だと wake は届かないので、寝る前に確認する印も残す
+          workerFinished = true
           requestWake()
         })
       pendingStarts.add(started)
@@ -2897,6 +2900,8 @@ export function createLoop(deps: LoopTickDeps) {
           })
         }
 
+        workerFinished = false
+
         // inject は schedule より先に処理する（承認済みの案件を次の occurrence まで待たない）
         try {
           await startQueued()
@@ -2960,7 +2965,10 @@ export function createLoop(deps: LoopTickDeps) {
           delayMs = pollMs
         }
 
-        await sleepUntilWake(Math.min(Math.max(delayMs, 0), capMs))
+        // この周回の途中で枠が空いた場合は、寝ずに次を取り出す
+        if (!workerFinished) {
+          await sleepUntilWake(Math.min(Math.max(delayMs, 0), capMs))
+        }
       }
     } finally {
       await Promise.allSettled([...pendingStarts])
