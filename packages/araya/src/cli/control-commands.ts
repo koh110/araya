@@ -114,19 +114,21 @@ export async function runControlCommand(
       const loopText = await loopStatusText(dataDir, deps)
 
       deps.stdout(
-        `${loopText}\n\n（bot から会話 session の状態応答がありませんでした。bot unit の稼働状態は araya service status で確認できます）`,
+        `${loopText}\n\n（常駐 process から会話 session の状態応答がありませんでした。unit の稼働状態は araya service status で確認できます）`,
       )
 
       return
     }
 
     throw new Error(
-      `araya_control_unavailable: 稼働中の araya bot が ${command} の要求を受け付けませんでした。araya service status で unit の稼働を確かめてください`,
+      `araya_control_unavailable: 稼働中の araya が ${command} の要求を受け付けませんでした。araya service status で unit の稼働を確かめてください`,
     )
   }
 
   if (!result.ok) {
-    throw new Error(`araya_control_failed: ${result.error ?? 'bot 側の処理に失敗しました'}`)
+    throw new Error(
+      `araya_control_failed: ${result.error ?? '常駐 process 側の処理に失敗しました'}`,
+    )
   }
 
   deps.stdout(result.output)
