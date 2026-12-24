@@ -288,13 +288,13 @@ function dispatchNoteOf(decision: LoopDecision, settings: LoopSettings) {
   if (decision === 'investigate') {
     // investigate は「main 会話に read-only 調査をさせる」案件として承認できる
     return settings.autoDispatch
-      ? 'mode: active + autoDispatch（investigate も次の poll でメイン会話へ inject します）'
+      ? 'mode: active + autoDispatch（investigate も次の poll で作業 session へ渡します）'
       : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認するとメイン会話で調査・必要な作業を進めます）'
   }
 
   return settings.autoDispatch
-    ? 'mode: active + autoDispatch（次の poll でメイン会話へ inject します）'
-    : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認するとメイン会話へ inject します）'
+    ? 'mode: active + autoDispatch（次の poll で作業 session へ渡します）'
+    : 'mode: active（araya loop dispatch --key <proposal key>（CLI）か Discord の `loop dispatch --key <proposal key>` で承認すると作業 session へ渡します）'
 }
 
 function buildReviewPauseNotice(goal: LoopGoal) {

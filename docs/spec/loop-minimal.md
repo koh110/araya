@@ -229,7 +229,7 @@ skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由�
 
 - 「進め方」は全 goal 共通で、**完結する最小の段階を 1 つだけ**扱うよう指示する。対象全体を一度に終えられなくてよく、分割の計画（段階・完了条件・次の段階に必要な証拠）を記録先にコメントで残し、PR は Refs で結び（対象全体が終わるまで Closes は使わない）、次の段階が証拠待ちなら待つ旨を記録して止まる。判断 prompt にも、全体を 1 つの PR で終えられないことだけを理由に noop・wait にしない旨を入れる。goal の objective / constraints で書かなくても既定で効く（これも文面での指示で、code が段階の大きさを検査するものではない）
 - `investigate` は調査の後に必要な修正・テストを自律実行する。Goal の明示的な調査限定・委任外操作は尊重する。
-  `notice` は 1 文（例: `loop dispatch を main 会話に渡しました（proposal: <key> / goals: <keys> / 人間の承認）`）で、answer とは separate な message として先に送る。
+  `notice` は 1 文（例: `loop dispatch を作業 session に渡しました（proposal: <key> / goals: <keys> / 人間の承認）`）で、answer とは separate な message として先に送る。
 
 安全境界は「承認の gate（mode / autoDispatch / 人間の CLI）+ inject 文面的指示 + 人間の `stop` / `reset`」で持つ。inject を受けた main 会話の agent は tool を持つ（README・docs/development.md の「sandbox 無し」の約束が変わっていないことを inject 文面でも明記する）。
 
@@ -265,7 +265,7 @@ main 会話に渡した案件（delivery）の後、GitHub の open list がど�
 
 - 即時通知は `notifyDecisions` の allowlist が決める（既定は `request_human` と `invalid`＝安全側）。`noop` / `wait` / `investigate` / `dispatch` は送らず digest で返し、提案は state に残る。
 - 1 occurrence 1 件。nonce は `loop-<sha256(occurrenceKey) 18 hex>`（再送で同じ nonce）。他の通知は nonce の hash input を `reminder:<key>:<n>`（再提醒）、`digest:<UTC day>`、`review:<goal key>:<reviewAt>`（自動 pause）、`<occurrenceKey>:failure:<回数>`（連続失敗）、`inject-failed:<inject key>`（inject 失敗）、`inject-unavailable:<inject key>`（main 会話を持たない loop）、`inject-proposal-missing:<inject key>`（取り出した request の proposal が state から消えた）にして、同じ key が同じ nonce になるようにする。text は 1800 文字で切る。
-- `dispatch` / `investigate` の即時通知には mode と承認の状態を 1 行で添える（`buildLoopNotice` の dispatch note）。`dry_run` は「mode: dry_run（提案の記録だけ。作業は実行していません）」、`active` + `investigate` は「CLI か Discord の dispatch 承認でメイン会話の 調査・必要な作業になります」（`autoDispatch=true` なら「investigate も次の poll でメイン会話へ inject します」）、`active` + `autoDispatch=true` は「次の poll でメイン会話へ inject します」、`active` + `autoDispatch=false` は「`araya loop dispatch --key <proposal key>`（Discord では `/loop dispatch key:<proposal key>`）で承認するとメイン会話へ inject します」。inject そのものは通知ではなく main 会話の answer が Discord に届く（上の allowlist とは別に、inject に失敗したときだけ 1 件案内を送る）。
+- `dispatch` / `investigate` の即時通知には mode と承認の状態を 1 行で添える（`buildLoopNotice` の dispatch note）。`dry_run` は「mode: dry_run（提案の記録だけ。作業は実行していません）」、`active` + `investigate` は「CLI か Discord の dispatch 承認でメイン会話の 調査・必要な作業になります」（`autoDispatch=true` なら「investigate も次の poll で作業 session へ渡します」）、`active` + `autoDispatch=true` は「次の poll で作業 session へ渡します」、`active` + `autoDispatch=false` は「`araya loop dispatch --key <proposal key>`（Discord では `/loop dispatch key:<proposal key>`）で承認すると作業 session へ渡します」。inject そのものは通知ではなく main 会話の answer が Discord に届く（上の allowlist とは別に、inject に失敗したときだけ 1 件案内を送る）。
 - **digest**（`digestHourUtc`、既定 21 UTC、0〜23 / none）: UTC 1 日 1 回、`utcHour(now)` が `digestHourUtc` と一致する tick で送る（`loop.lastDigestAt` が同じ UTC 日なら送らない）。中身はその UTC 日の run 内訳（model 判断 / precheck noop の数と decision 別の件数、最大 6 種 `LOOP_DIGEST_DECISION_LINES`。run が無ければ `判断なし`）、最新の `request_human` の reason、**open proposals（key 付き。最大 3 行 `LOOP_DIGEST_PROPOSAL_LINES`。超過分は「他 N 件は araya loop proposal list」）**、observation gaps 件数。 集計対象は保持している `runs`（直近 200 件 `MAX_RUNS_KEPT`）内でその UTC 日のものだけなので、`tickMinutes` を極端に小さくして run が 200 件を超えると内訳は保持分だけになる（digest の数字は「直近 200 run のうちその日」の値）。
 - 再提醒の text は `[decision] key`・REASON・goals・期限を含む（`loop 提案の再提醒 <n>/<max>`）。goal の自動 pause は resume / retire の案内を添える。
 - 判断 run が 3 回続けて失敗したときに 1 件だけ失敗通知を送る（同じ streak で繰り返さない）。
