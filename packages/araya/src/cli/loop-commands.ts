@@ -1,5 +1,5 @@
 // `araya loop` CLI。loop の goal・settings・判断 run を人間が確認・変更する入口。
-// bot process と同時に動かす（state の read-modify-write は store.ts の lock で直列化する）。
+// 常駐 process と同時に動かす（state の read-modify-write は store.ts の lock で直列化する）。
 
 import {
   DEFAULT_MAX_RUNS_PER_DAY,
@@ -804,7 +804,7 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
 
 export async function runLoopCommand(args: readonly string[], deps: LoopCommandDependencies) {
   const { positionals, options } = parseLoopArguments(args)
-  // --data-dir を明示指定しない限り ARAYA_DATA_DIR / config の resolution を使う（bot process と同じ file）
+  // --data-dir を明示指定しない限り ARAYA_DATA_DIR / config の resolution を使う（常駐 process と同じ file）
   const dataDir = options['data-dir'] ?? deps.dataDir
   const command = positionals[0] ?? 'status'
   const subcommand = positionals[1]
@@ -1196,7 +1196,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         `inject request を作りました: ${enqueued.request.key}`,
         `  proposal: ${enqueued.request.proposalKey} [${enqueued.request.decision}] goals=${enqueued.request.goalKeys.join(', ') || '（なし）'}`,
         enqueued.request.status === 'pending'
-          ? '  Discord bot process が次の poll で作業 session に渡します（bot が動いていないと pending のままです）'
+          ? '  Araya の常駐 process が次の poll で作業 session に渡します（Araya が動いていないと pending のままです）'
           : '  参照先の再確認待ちです。確認に失敗した場合は実行されません',
       ].join('\n'),
     )

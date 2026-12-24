@@ -133,7 +133,7 @@ type LoopDecideResult = {
   conversationReads?: { calls: number; entries: number; chars: number }
 }
 
-// メイン会話への inject。bot process が chatHandler 経由で実装する（tool を持つのは main 会話だけ）
+// メイン会話への inject。常駐 process が chatHandler 経由で実装する（tool を持つのは main 会話だけ）
 export type LoopInjectInput = {
   content: string
   notice: string
@@ -1950,7 +1950,7 @@ export function createLoop(deps: LoopTickDeps) {
       const settled = await finishLoopInject(deps.dataDir, taken.key, {
         ok: false,
         nowMs: deps.nowMs(),
-        error: 'loop_inject_unavailable: main 会話を持つ Discord bot process で実行してください',
+        error: 'loop_inject_unavailable: main 会話を持つ Araya の常駐 process で実行してください',
       })
       // ok: false なので proposal は open のまま（人間が dispatch をやり直せる）
       deps.log({
@@ -1963,11 +1963,11 @@ export function createLoop(deps: LoopTickDeps) {
         const guidance =
           taken.patrolGoalKey === null
             ? [
-                `loop dispatch の inject をできませんでした（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
+                `loop dispatch の inject をできませんでした（proposal: ${taken.proposalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Araya の常駐 process で動かしてください`,
                 `loop inject list（CLI か Discord）で状態を確認し、必要なら loop dispatch --key ${taken.proposalKey} で新しい承認を作り直してください（同じ案件は自動で再実行しません）`,
               ]
             : [
-                `loop goal 定期巡査の inject をできませんでした（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Discord bot process で動かしてください`,
+                `loop goal 定期巡査の inject をできませんでした（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Araya の常駐 process で動かしてください`,
                 `loop inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
               ]
         await notify(guidance.join('\n'), noticeEventId(`inject-unavailable:${taken.key}`))
