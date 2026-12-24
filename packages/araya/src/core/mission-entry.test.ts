@@ -161,3 +161,33 @@ test('createMissionEntryFactory: opener が null を返したら handler も nul
   })
   expect(handler).toBeNull()
 })
+
+test('createMissionEntryFactory: close は runtime と mission store を閉じる', async () => {
+  const closed: string[] = []
+  const factory = createMissionEntryFactory({
+    config: CONFIG,
+    openRuntime: async () => {
+      return {
+        port: createFakeRuntime(),
+        close: async () => {
+          closed.push('runtime')
+        },
+      }
+    },
+  })
+  const entry = await factory({
+    dataDir: await mkdtemp(join(tmpdir(), 'araya-mission-entry-')),
+    nowMs: () => {
+      return Date.parse(NOW)
+    },
+    chatHandle: async () => {},
+  })
+  await entry?.handler.handle(
+    makeMessage({ channelId: 'channel-hoot', content: 'テスト' }),
+    async () => {},
+  )
+
+  await entry?.close()
+
+  expect(closed).toEqual(['runtime'])
+})

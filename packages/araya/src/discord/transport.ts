@@ -1984,7 +1984,11 @@ export function createDiscordPlugin(
           logError('paseo_only_session_close_failed', shutdownOutcome.sessionError)
         }
         chatHandlerRef.current = null
-        missionEntryRef.current?.reconcileLoop.stop()
+        try {
+          await missionEntryRef.current?.close()
+        } catch (error) {
+          logError('discord_mission_entry_close_failed', error)
+        }
         missionEntryRef.current = null
       }
 
