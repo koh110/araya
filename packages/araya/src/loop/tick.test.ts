@@ -3280,3 +3280,21 @@ test('loop tick: github:<owner>/* wildcard は gh repo list で展開され、�
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
+
+test('loop tick: patrolOnce は配列の順ではなく、最後の巡査が古い goal から選ぶ', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [
+      goalFixture('patrolled', { lastPatrolAt: '2026-11-18T00:00:00.000Z' }),
+      goalFixture('never', { updatedAt: '2026-11-12T09:00:00.000Z' }),
+    ],
+  })
+
+  try {
+    const queued = await fixture.loop.patrolOnce()
+    assert.equal(queued.kind, 'queued')
+    assert.equal(queued.goalKey, 'never')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
