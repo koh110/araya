@@ -13,9 +13,11 @@ import {
   type ConfigModel,
   type ThinkingLevel,
 } from './model.ts'
+import { MAX_CONCURRENT_WORKERS_MAX, MAX_CONCURRENT_WORKERS_MIN } from '../loop/model.ts'
 
 const MAX_CONFIG_FILE_BYTES = 64 * 1024
-const TOP_LEVEL_KEYS = ['agent'] as const
+const TOP_LEVEL_KEYS = ['agent', 'loop'] as const
+const LOOP_KEYS = ['maxConcurrentWorkers'] as const
 const AGENT_KEYS = ['model', 'thinkingLevel', 'fallbackModels', 'compaction'] as const
 const COMPACTION_KEYS = [
   'model',
@@ -324,12 +326,55 @@ function parseAgentModel(configPath: string, value: unknown) {
   }
 }
 
-// Araya の設定ファイルを読み、検証する。agent session の開始時に呼ぶ
+// parseAgentModel が top level を検証した後に呼ぶ。指定が無ければ何も返さない
+function parseLoop(configPath: string, value: unknown) {
+  const result: { maxConcurrentWorkers?: number } = {}
+
+  if (!isRecord(value) || !('loop' in value)) {
+    return result
+  }
+
+  const loop = value.loop
+
+  if (!isRecord(loop)) {
+    throw invalidConfig(configPath, 'loop must be an object')
+  }
+
+  const unknownKeys = findUnknownKeys(loop, LOOP_KEYS)
+
+  if (unknownKeys.length > 0) {
+    throw invalidConfig(configPath, `unknown key(s) in loop: ${unknownKeys.join(', ')}`)
+  }
+
+  const workers = loop.maxConcurrentWorkers
+
+  if (workers === undefined) {
+    return result
+  }
+
+  if (
+    typeof workers !== 'number' ||
+    !Number.isInteger(workers) ||
+    workers < MAX_CONCURRENT_WORKERS_MIN ||
+    workers > MAX_CONCURRENT_WORKERS_MAX
+  ) {
+    throw invalidConfig(
+      configPath,
+      `loop.maxConcurrentWorkers must be an integer from ${MAX_CONCURRENT_WORKERS_MIN} to ${MAX_CONCURRENT_WORKERS_MAX}`,
+    )
+  }
+
+  result.maxConcurrentWorkers = workers
+
+  return result
+}
+
+// Araya の設定ファイルを読み、検証する。agent session と loop の開始時に呼ぶ
 export async function loadConfigFile(configPath: string) {
   const text = await readConfigText(configPath)
 
   if (text === undefined) {
-    return { agentModel: null, compaction: null }
+    return { agentModel: null, compaction: null, ...parseLoop(configPath, {}) }
   }
 
   let parsed: unknown
@@ -340,7 +385,9 @@ export async function loadConfigFile(configPath: string) {
     throw invalidConfig(configPath, 'the file is not valid JSON')
   }
 
-  return parseAgentModel(configPath, parsed)
+  const agentConfig = parseAgentModel(configPath, parsed)
+
+  return { ...agentConfig, ...parseLoop(configPath, parsed) }
 }
 
 // agent.model（と thinkingLevel）を設定ファイルへ書き戻す。/araya model の選択を永続化する

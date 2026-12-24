@@ -3335,7 +3335,6 @@ test('loop tick: run は完了を待たずに上限まで始め、空いたら�
     settings: {
       enabled: true,
       mode: 'active',
-      maxConcurrentWorkers: 2,
       injectCooldownMinutes: 0,
       maxInjectsPerDay: 0,
     },

@@ -17,6 +17,7 @@ import { githubDiscoveryPlugin } from './plugins/github.ts'
 import { ghProjectDiscoveryPlugin } from './plugins/ghproject.ts'
 import { paseoDiscoveryPlugin } from './plugins/paseo.ts'
 import type { ObservationDependencies } from './observe.ts'
+import { loadConfigFile } from '../config/file.ts'
 import { readLoopState } from './store.ts'
 import { createLoop, type LoopInjectInput } from './tick.ts'
 
@@ -103,10 +104,12 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
         }
 
         const session = deps.session
+        const configFile = await loadConfigFile(path.join(deps.dataDir, 'config.json'))
 
         loop = createLoop({
           dataDir: deps.dataDir,
           devRoot,
+          maxConcurrentWorkers: configFile.maxConcurrentWorkers,
           // discovery plugin の host 側 assembly（現時点は GitHub class plugin のみ）
           // github repo 観測に加え、GitHub Project board 集計と Paseo agent state の観測を登録する（#175）
           plugins: [githubDiscoveryPlugin(), ghProjectDiscoveryPlugin(), paseoDiscoveryPlugin()],
