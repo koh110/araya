@@ -2,7 +2,6 @@
 
 - 実施日: 2026-12-22
 - 対象: [#281](https://github.com/koh110/araya/issues/281)（Pi Durable-first / Chord-native / Roam-independent）
-- 基準: `main` `2681867`、設計 `docs/spec/pi-durable-first-architecture.md`
 - 環境: ローカル専用 scratch（`$TMPDIR/p0-probe*`）、新規データディレクトリのみ。現行サービス・既存データは変更・停止なし。
 - Provider: muse（OpenAI-compatible `http://127.0.0.1:18080/v1`、model `glimmer_1_5`）。資格情報は使用せず keyless 扱い。
 

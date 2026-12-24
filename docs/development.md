@@ -1,7 +1,5 @@
 # araya development
 
-> 次世代の開発は [設計仕様](spec/pi-durable-first-architecture.md) / [開発引き継ぎ](vnext-handoff.md) を優先してください。以下は現行稼働系の開発手順です。
-
 内蔵 Pi の設定・認証・session は `<dataDir>/pi`（既定 `~/.araya/pi`）に置きます。`settings.json`・`auth.json`・`models.json`・`models-store.json`・`sessions/`・Pi SDK が管理する `bin/` はここに置きます。Araya 側の TUI（`araya pi`）で `/login` と `/model` を設定します。
 
 Pi SDK は import 時に環境変数から agent directory を読み、`bin/` の場所を module cache に固定します。実行時 import は `loadPiSdk(agentDir)` に集約し、最初の import より前に Araya の環境を束縛してください。Pi SDK の runtime static import を他の module に追加しないでください。回帰テストは新規 child process で、SDK が解決する `bin/` の path を検証します。親 test process が SDK を先に import すると、その module cache の binding は後から修正できません。
