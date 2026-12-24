@@ -3394,3 +3394,53 @@ test('loop tick: 作業の起動と同時に停止しても run は終わる', a
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 }, 5_000)
+
+test('loop tick: 判断 run の最中に作業が終わっても、空いた枠で次を始める', async () => {
+  const releases: (() => void)[] = []
+  const fixture = await makeLoopRunnerFixture({
+    settings: {
+      enabled: true,
+      mode: 'active',
+      injectCooldownMinutes: 0,
+      maxInjectsPerDay: 0,
+    },
+    goals: ['one', 'two', 'three'].map((key) => {
+      return goalFixture(key, { updatedAt: '2026-11-12T09:00:00.000Z' })
+    }),
+    decide: async () => {
+      // 判断中（loop が寝ていない間）に作業を終わらせる
+      if (releases.length === 2) {
+        releases[0]?.()
+        await new Promise((resolve) => {
+          setTimeout(resolve, 200)
+        })
+      }
+      return { text: '{"decision":"wait","reason":"wait","goalKeys":[]}', conversationId: 1 }
+    },
+    inject: () => {
+      return new Promise<void>((resolve) => {
+        releases.push(resolve)
+      })
+    },
+  })
+
+  try {
+    await fixture.loop.patrolOnce()
+    const running = fixture.loop.run()
+    await vi.waitFor(() => {
+      assert.equal(releases.length, 2)
+    })
+    await vi.waitFor(() => {
+      assert.equal(releases.length, 3)
+    })
+    fixture.loop.stop()
+    releases[1]?.()
+    releases[2]?.()
+    await running
+  } finally {
+    fixture.loop.stop()
+    await vi.waitFor(async () => {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    })
+  }
+})
