@@ -104,6 +104,18 @@ test('agent instructions: 簡体字中国語・ハングルを混入させない
   // language guard は「応答は日本語です」の直後（言語指示と同じ block として読める順）
   assert.ok(
     main.indexOf('簡体字中国語の字形') > main.indexOf('応答は日本語です'),
-    '簡体字 guard は言語指示の直後に置く'
+    '簡体字 guard は言語指示の直後に置く',
   )
+})
+
+test('agent instructions: read-only の調査は確認を求めず直ちに実行する', () => {
+  const main = mainInstructions('/home/testuser/dev')
+  const worker = workerInstructions('/home/testuser/dev')
+
+  for (const instructions of [main, worker]) {
+    assert.match(instructions, /read-only の調査/u)
+    assert.match(instructions, /確認を求めず直ちに実行します/u)
+    assert.match(instructions, /許可を取り直したり/u)
+    assert.match(instructions, /read-only であることだけを理由に保留したりしません/u)
+  }
 })
