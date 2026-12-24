@@ -13,6 +13,7 @@ export function createFakeRuntime() {
   let entryCounts = new Map<string, number>()
   let sequence = 0
   let failNextSubmitUnknown = false
+  let disconnected = false
   async function createSession(missionId: string): Promise<RuntimeRef> {
     const existing = sessions.get(missionId)
     if (existing !== undefined) {
@@ -33,6 +34,9 @@ export function createFakeRuntime() {
     requestId: string
     content: string
   }): Promise<SubmitOutcome> {
+    if (disconnected) {
+      return { kind: 'unknown' }
+    }
     if (failNextSubmitUnknown) {
       failNextSubmitUnknown = false
       return { kind: 'unknown' }
@@ -60,6 +64,9 @@ export function createFakeRuntime() {
     | { kind: 'rejected'; reason: string }
     | { kind: 'unknown' }
   > {
+    if (disconnected) {
+      return { kind: 'unknown' }
+    }
     const submission = submissions.get(input.requestId)
     if (submission === undefined) {
       return { kind: 'unknown' }
@@ -87,6 +94,15 @@ export function createFakeRuntime() {
       submission.settledAt = settledAt
     }
   }
+  // test 用: 切断状態にする。submit / reconcile は unknown を返し、受付可否を保証しない
+  function disconnect(): void {
+    disconnected = true
+  }
+
+  function reconnect(): void {
+    disconnected = false
+  }
+
   return {
     get failNextSubmitUnknown() {
       return failNextSubmitUnknown
@@ -94,6 +110,8 @@ export function createFakeRuntime() {
     set failNextSubmitUnknown(value: boolean) {
       failNextSubmitUnknown = value
     },
+    disconnect,
+    reconnect,
     createSession,
     resolveSession,
     submit,

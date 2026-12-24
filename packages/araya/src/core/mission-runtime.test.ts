@@ -160,3 +160,79 @@ test('MissionRuntime: 委任 scope 外の targetKey は claim の前に out_of_s
   expect(result).toEqual({ ok: false, reason: 'out_of_scope' })
   expect((await store.get('mission-1'))?.state).toBe('queued')
 })
+
+test('MissionRuntime: 並列 dispatch は claim が atomic で 1 件だけ受理し、他は already_claimed になる', async () => {
+  const { runtime, store } = await openRuntime()
+  await store.create(makeMission())
+
+  const [first, second] = await Promise.all([
+    runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT }),
+    runtime.dispatch(makeIntent({ id: 'intent-2', requestId: 'req-2' }), {
+      now: NOW,
+      leaseExpiresAt: LEASE,
+      principal: HOOT,
+    }),
+  ])
+
+  const results = [first, second]
+  expect(
+    results.filter((result) => {
+      return result.ok
+    }),
+  ).toHaveLength(1)
+  // 負けた側は claim の条件付き UPDATE で弾かれる（revision 移動後は stale_revision、同一 revision なら already_claimed）
+  const loser = results.find((result) => {
+    return !result.ok
+  })
+  expect(loser).toBeDefined()
+  if (loser !== undefined && !loser.ok) {
+    expect(['already_claimed', 'stale_revision']).toContain(loser.reason)
+  }
+  const stored = await store.get('mission-1')
+  expect(stored?.state).toBe('running')
+  expect(stored?.receipt?.requestId).toBe(
+    first.ok ? first.receipt.requestId : second.ok ? second.receipt.requestId : undefined,
+  )
+})
+
+test('MissionRuntime: 切断中の reconcile は unknown にし、再接続後の settled で completed に照合できる', async () => {
+  const { runtime, store, fake } = await openRuntime()
+  await store.create(makeMission())
+  await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+
+  fake.disconnect()
+  const duringOutage = await runtime.reconcileMission('mission-1', 'req-1', LATER)
+  expect(duringOutage.ok).toBe(true)
+  if (duringOutage.ok) {
+    expect(duringOutage.mission.state).toBe('unknown')
+  }
+  // unknown のままの Mission へは新しい request ID で盲目的に再送しない
+  const resend = await runtime.dispatch(
+    makeIntent({ id: 'intent-2', requestId: 'req-2', expectedRevision: 3 }),
+    { now: LATER, leaseExpiresAt: LEASE, principal: HOOT },
+  )
+  expect(resend).toEqual({ ok: false, reason: 'unknown_receipt' })
+
+  fake.reconnect()
+  fake.settle('req-1', LATER)
+  const afterReconnect = await runtime.reconcileMission('mission-1', 'req-1', LATER)
+  expect(afterReconnect.ok).toBe(true)
+  if (afterReconnect.ok) {
+    expect(afterReconnect.mission.state).toBe('completed')
+  }
+  expect((await store.get('mission-1'))?.state).toBe('completed')
+})
+
+test('MissionRuntime: mission:dispatch を担えない kind の principal は claim の前に forbidden で拒否する', async () => {
+  const { runtime, store } = await openRuntime()
+  await store.create(makeMission())
+
+  const result = await runtime.dispatch(makeIntent(), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
+    principal: { id: 'system-1', kind: 'system', scopes: [] },
+  })
+
+  expect(result).toEqual({ ok: false, reason: 'forbidden' })
+  expect((await store.get('mission-1'))?.state).toBe('queued')
+})
