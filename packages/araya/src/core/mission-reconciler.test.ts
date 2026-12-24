@@ -7,6 +7,7 @@ import { createChordMissionStore } from './chord-mission-store.ts'
 import { createFakeRuntime } from './fake-runtime.ts'
 import { createMissionRuntime } from './mission-runtime.ts'
 import { reconcileRunningMissions } from './mission-reconciler.ts'
+import { createMissionReconcileLoop } from './mission-reconcile.ts'
 import type { Intent, Mission } from './mission.ts'
 import type { Principal } from './principal.ts'
 
@@ -212,4 +213,35 @@ test('MissionRuntime: submit 中に cancel された場合は受付された実�
   expect(result).toEqual({ ok: false, reason: 'terminal' })
   expect(runtime.stopped).toEqual(['fake-session-1'])
   expect((await store.get('mission-1'))?.state).toBe('cancelled')
+})
+
+test('reconcile loop: 終端の Mission を一度だけ通知し、失敗した通知は次の tick で再送する', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  const sent: string[] = []
+  let failing = true
+  const loop = createMissionReconcileLoop({
+    store,
+    runtime,
+    now: () => {
+      return LATER
+    },
+    onTransition: () => {},
+    notify: async (text, eventId) => {
+      if (failing) {
+        throw new Error('sink down')
+      }
+      sent.push(`${eventId} ${text}`)
+    },
+  })
+  await loop.tick()
+  runtime.settle('req-1', LATER)
+  await loop.tick()
+  failing = false
+
+  await loop.tick()
+  await loop.tick()
+
+  expect(sent).toEqual(['mission-1:completed Mission が完了しました（mission-1）。'])
 })

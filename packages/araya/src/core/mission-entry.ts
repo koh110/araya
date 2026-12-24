@@ -120,6 +120,7 @@ export type MissionEntryFactory<M extends MissionEntryMessage = MissionEntryMess
   dataDir: string
   nowMs: () => number
   chatHandle: (message: M, reply: MissionEntryReply) => Promise<void>
+  notify?: (text: string, eventId: string) => Promise<void>
 }) => Promise<{
   handler: ReturnType<typeof createMissionEntryHandler<M>>
   reconcileLoop: ReturnType<typeof createMissionReconcileLoop>
@@ -143,7 +144,7 @@ export function createMissionEntryFactory<
   onMissionTransition?: (transition: MissionTransition) => Promise<void> | void
   log?: (entry: Record<string, unknown>) => void
 }): MissionEntryFactory<M> {
-  return async ({ dataDir, nowMs, chatHandle }) => {
+  return async ({ dataDir, nowMs, chatHandle, notify }) => {
     const runtime = await deps.openRuntime({ dataDir, nowMs })
     if (runtime === null) {
       return null
@@ -174,6 +175,7 @@ export function createMissionEntryFactory<
       },
       intervalMs: deps.reconcileIntervalMs,
       onTransition: deps.onMissionTransition ?? (() => {}),
+      notify,
       log: deps.log,
     })
     async function close(): Promise<void> {
