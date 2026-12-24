@@ -8,6 +8,8 @@ import {
   createRegistry,
   type Conversation,
   type ConversationId,
+  type HarnessOptions,
+  type Extension,
   type Storage,
   type Submission,
 } from '@earendil-works/pi-durable'
@@ -30,14 +32,31 @@ export type PiDurableRuntimeOptions = {
   model: { provider: string; modelId: string }
   // 省略時は in-memory。永続化する場合は ChordSessionIndex を渡す
   sessionIndex?: RuntimeSessionIndex
+  // 省略時は tool 無し。指定すると Mission の session がこの tool と指示文で動く
+  agent?: {
+    extension: Extension
+    instructions: string
+    cwd: string
+    env: NonNullable<HarnessOptions['env']>
+  }
 }
 
 export async function openPiDurableRuntime(
   options: PiDurableRuntimeOptions,
 ): Promise<{ port: RuntimePort; close: () => Promise<void> }> {
+  const registry = createRegistry()
+  const agent = options.agent
+  if (agent !== undefined) {
+    registry.install(agent.extension)
+  }
+  const tools = [...(agent?.extension.tools ?? [])]
   const harness = await Harness.open(
     options.storage,
-    { models: options.models, registry: createRegistry() },
+    {
+      models: options.models,
+      registry,
+      ...(agent === undefined ? {} : { env: agent.env }),
+    },
     BACKGROUND_CONTEXT,
   )
   const index = options.sessionIndex ?? createMemorySessionIndex()
@@ -96,7 +115,21 @@ export async function openPiDurableRuntime(
         return existingId
       }
       const conversation = await harness.createConversation(
-        { ownership: { kind: 'ownerless' }, agent: { model: options.model } },
+        {
+          ownership: { kind: 'ownerless' },
+          agent: {
+            model: options.model,
+            ...(agent === undefined
+              ? {}
+              : {
+                  extensions: [agent.extension],
+                  tools,
+                  modelTools: tools,
+                  instructions: agent.instructions,
+                  cwd: agent.cwd,
+                }),
+          },
+        },
         BACKGROUND_CONTEXT,
       )
       const ref = String(conversation.id)
@@ -164,6 +197,27 @@ export async function openPiDurableRuntime(
       // 完了は待たない（1 件の長い実行で他の Mission の照合を止めない）
       resume(input.requestId, submission)
       return { kind: 'accepted' }
+    },
+
+    async answer(input) {
+      const submission = await findSubmission(input.runtimeRef, input.requestId)
+      const record = await submission?.status(BACKGROUND_CONTEXT)
+      if (record?.type !== 'input' || record.status !== 'done') {
+        return undefined
+      }
+      const conversation = await conversationOf(input.runtimeRef)
+      const { messages } = await conversation.context(BACKGROUND_CONTEXT, { at: record.answer })
+      const last = messages.findLast((message) => {
+        return message.role === 'assistant'
+      })
+      if (last?.role !== 'assistant') {
+        return undefined
+      }
+      return last.content
+        .flatMap((block) => {
+          return block.type === 'text' ? [block.text] : []
+        })
+        .join('')
     },
 
     async stop(input) {

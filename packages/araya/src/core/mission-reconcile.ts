@@ -8,6 +8,9 @@ import {
 import type { Mission } from './mission.ts'
 import type { RuntimePort } from './runtime-port.ts'
 
+// Discord の 1 message に収める
+const MAX_ANSWER_CHARS = 1500
+
 export function createMissionReconcileLoop(deps: {
   store: ReconcileStore & {
     listUnnotified(): Promise<Mission[]>
@@ -23,12 +26,33 @@ export function createMissionReconcileLoop(deps: {
 }) {
   let timer: NodeJS.Timeout | undefined
   // 状態遷移とは別に未通知分を引くので、送信失敗や通知前の再起動でも失われない。
-  // 本文は状態と ID だけ（回答や transcript は載せない）
+  // 本文は状態と ID、完了時は回答（秘密値は adapter が伏せる）。transcript は載せない
+  async function answerOf(mission: Mission) {
+    if (mission.state !== 'completed' || mission.receipt === null) {
+      return ''
+    }
+    const runtimeRef = await deps.runtime.resolveSession(mission.id)
+    if (runtimeRef === undefined) {
+      return ''
+    }
+    const answer = await deps.runtime.answer?.({
+      runtimeRef,
+      requestId: mission.receipt.requestId,
+    })
+    if (answer === undefined || answer.trim() === '') {
+      return ''
+    }
+    const text = answer.trim()
+    return `\n\n${text.length > MAX_ANSWER_CHARS ? `${text.slice(0, MAX_ANSWER_CHARS)}…（省略）` : text}`
+  }
   async function notifySettled(notify: (text: string, eventId: string) => Promise<void>) {
     for (const mission of await deps.store.listUnnotified()) {
       const label = mission.state === 'completed' ? '完了しました' : '失敗しました'
       try {
-        await notify(`Mission が${label}（${mission.id}）。`, `${mission.id}:${mission.state}`)
+        await notify(
+          `Mission が${label}（${mission.id}）。${await answerOf(mission)}`,
+          `${mission.id}:${mission.state}`,
+        )
         await deps.store.markNotified(mission.id)
       } catch (error) {
         deps.log?.({
