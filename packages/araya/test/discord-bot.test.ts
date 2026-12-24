@@ -5,9 +5,7 @@ import { once } from 'node:events'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { expect, test, vi } from 'vite-plus/test'
-import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai'
-import { createModels } from '@earendil-works/pi-ai/models'
+import { test } from 'vite-plus/test'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
@@ -27,11 +25,7 @@ import {
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
   CHAT_UNAVAILABLE_REPLY,
 } from '../src/discord/chat.ts'
-import {
-  OBSOLETE_COMMAND_REPLY,
-  routeSlashCommandInteraction,
-  type DiscordGatewayHandlers as GatewayHandlers,
-} from '../src/discord/gateway.ts'
+import { OBSOLETE_COMMAND_REPLY, routeSlashCommandInteraction } from '../src/discord/gateway.ts'
 import { newState, readDiscordBotState, writeDiscordBotState } from '../src/discord/state.ts'
 import { BOT_STARTED_TEXT, RESTART_STARTED_TEXT } from '../src/discord/restart-notice.ts'
 import {
@@ -5162,92 +5156,3 @@ test('discord bot: shutdown budget は notification retry と drain の長い方
     `bot の shutdown ${String(SHUTDOWN_BUDGET_TOTAL_MS)} ms が unit の TimeoutStopSec ${String(timeoutStopSec)} s 内`,
   )
 })
-
-test('discord bot: main() の起動で /mission が Mission になり、完了と回答を通知する', async () => {
-  const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-mission-test-')),
-  )
-  const stopController = new AbortController()
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] })
-  faux.setResponses([fauxAssistantMessage('調査結果です')])
-  const models = createModels()
-  models.setProvider(faux.provider)
-  const replies: string[] = []
-  const notices: string[] = []
-  let conversation: Promise<void> | undefined
-  async function converse(handlers: GatewayHandlers) {
-    await handlers.onMessage(
-      {
-        guildId: GUILD_ID,
-        channelId: CHANNEL_ID,
-        userId: USER_ID,
-        isBot: false,
-        isWebhook: false,
-        isSystem: false,
-        mentionsBot: false,
-        messageId: '52345678901234567',
-        content: '/mission 調査して',
-      },
-      async (content) => {
-        replies.push(content)
-      },
-    )
-    await vi.waitFor(
-      () => {
-        expect(notices.join('\n')).toContain('調査結果です')
-      },
-      { timeout: 20_000 },
-    )
-  }
-
-  try {
-    const exitCode = await main({
-      dataDir,
-      env: {
-        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
-        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
-        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
-        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
-        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
-        ARAYA_DEV_ROOT: dataDir,
-      },
-      stopSignal: stopController.signal,
-      createChatSession: createInertChatSession,
-      mission: {
-        reconcileIntervalMs: 100,
-        resolveModel: async () => {
-          return { models, model: { provider: faux.models[0].provider, modelId: 'faux-1' } }
-        },
-      },
-      log: () => {},
-      discord: {
-        fetch: noticeStubFetch,
-        verifyUnit: false,
-        createGateway: async (_config, handlers) => {
-          return {
-            connect: async () => {
-              handlers.onReady()
-              // connect には timeout があるので、投稿と完了待ちは接続後に進める
-              conversation = converse(handlers).finally(() => {
-                stopController.abort()
-              })
-            },
-            sendText: async (content: string) => {
-              notices.push(content)
-            },
-            async registerCommands() {
-              return 2
-            },
-            close: async () => {},
-          }
-        },
-      },
-    })
-
-    await conversation
-    assert.equal(exitCode, 0)
-    expect(replies.join('\n')).toContain('Mission を受付しました')
-  } finally {
-    await fs.rm(dataDir, { recursive: true, force: true })
-  }
-}, 40_000)

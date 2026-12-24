@@ -12,7 +12,6 @@ import {
   isControlCommandName,
   readControlResult,
   writeControlRequest,
-  type BusCommandName,
   type ControlCommandName,
 } from '../infrastructure/control-bus.ts'
 import { runLoopCommand } from './loop-commands.ts'
@@ -66,31 +65,6 @@ function controlPositionalsOf(args: readonly string[]) {
   return parsed
 }
 
-// request を書いて result を待つ。応答が無ければ、後で bot が実行しないように取り消して null を返す
-export async function requestControl(
-  request: { command: BusCommandName; missionId?: string },
-  deps: { dataDir: string; nowMs(): number; waitMs?: number; pollMs?: number },
-) {
-  const id = controlRequestId(deps.nowMs(), `${request.command}:${process.pid}:${randomUUID()}`)
-  await writeControlRequest(deps.dataDir, {
-    version: 1,
-    id,
-    ...request,
-    source: 'cli',
-    createdAt: new Date(deps.nowMs()).toISOString(),
-  })
-  const deadlineMs = deps.nowMs() + (deps.waitMs ?? CLI_CONTROL_WAIT_MS)
-  let result = await readControlResult(deps.dataDir, id)
-  while (result === null && deps.nowMs() < deadlineMs) {
-    await sleep(deps.pollMs ?? CLI_CONTROL_POLL_MS)
-    result = await readControlResult(deps.dataDir, id)
-  }
-  if (result === null) {
-    await cancelControlRequest(deps.dataDir, id)
-  }
-  return result
-}
-
 export async function runControlCommand(
   args: readonly string[],
   deps: CliControlCommandDependencies,
@@ -113,9 +87,28 @@ export async function runControlCommand(
       : CLI_CONTROL_WAIT_MS)
   const pollMs = deps.pollMs ?? CLI_CONTROL_POLL_MS
   const command: ControlCommandName = name
-  const result = await requestControl({ command }, { ...deps, dataDir, waitMs, pollMs })
+  const id = controlRequestId(deps.nowMs(), `${command}:${process.pid}:${randomUUID()}`)
+
+  await writeControlRequest(dataDir, {
+    version: 1,
+    id,
+    command,
+    source: 'cli',
+    createdAt: new Date(deps.nowMs()).toISOString(),
+  })
+
+  const deadlineMs = deps.nowMs() + waitMs
+  let result = await readControlResult(dataDir, id)
+
+  while (result === null && deps.nowMs() < deadlineMs) {
+    await sleep(pollMs)
+    result = await readControlResult(dataDir, id)
+  }
 
   if (result === null) {
+    // 待ち切れにした要求を後で bot が実行しないように取り消す（期限より先に消す）
+    await cancelControlRequest(dataDir, id)
+
     if (command === 'status') {
       // status は読み取りなので、bot が応答しなくても CLI 側で読める部分を返す
       const loopText = await loopStatusText(dataDir, deps)

@@ -6,7 +6,7 @@ import {
   finishControlRequest,
   pruneControlFiles,
   readPendingControlRequests,
-  type BusCommandName,
+  type ControlCommandName,
 } from '../infrastructure/control-bus.ts'
 
 export const CLI_CONTROL_POLL_MS = 1000
@@ -21,7 +21,7 @@ export type CliControlLoopDependencies = {
   nowMs(): number
   log(entry: Record<string, unknown>): void
   // bot process 内の control 実行（chat handler の runControl を渡す）。throw すれば result 側へ error として書く
-  run(command: BusCommandName, requestId: string, missionId?: string): Promise<string>
+  run(command: ControlCommandName, requestId: string): Promise<string>
   // result file に書く文字列の redaction（chat handler 側でも伏字するが、error 文は bot の code 側から来る）
   redact?(text: string): string
   pollMs?: number
@@ -66,7 +66,7 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
         const startedAtMs = deps.nowMs()
 
         try {
-          const output = await deps.run(claimed.command, claimed.id, claimed.missionId)
+          const output = await deps.run(claimed.command, claimed.id)
           await finishControlRequest(deps.dataDir, claimed.id, {
             command: claimed.command,
             ok: true,
