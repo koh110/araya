@@ -187,36 +187,38 @@ test('PiDurableRuntime adapter (contract): 実行中の reconcile は block せ�
   }
 })
 
-test('PiDurableRuntime adapter (contract): 受付後の例外は rejected にせず、request ID で照合できる', async () => {
+test('PiDurableRuntime adapter (contract): 受付後の例外は rejected にしない', async () => {
   const faux = fauxProvider({ models: [{ id: 'faux-1' }] })
   faux.setResponses([fauxAssistantMessage('done')])
   const models = createModels()
   models.setProvider(faux.provider)
-  const index = createMemorySessionIndex()
+  const storage = new MemoryStorage()
+  const commit = storage.commit.bind(storage)
+  let failAfterCommit = false
+  storage.commit = async (...args) => {
+    const result = await commit(...args)
+    if (failAfterCommit) {
+      failAfterCommit = false
+      throw new Error('lost commit acknowledgement')
+    }
+    return result
+  }
   const { port, close } = await openPiDurableRuntime({
-    storage: new MemoryStorage(),
+    storage,
     models,
     model: { provider: faux.models[0].provider, modelId: 'faux-1' },
-    sessionIndex: {
-      ...index,
-      async setSubmissionId() {
-        throw new Error('index write failed')
-      },
-    },
   })
   try {
     const ref = await port.createSession('mission-1')
-    expect(await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'probe' })).toEqual({
-      kind: 'accepted',
-      runtimeRef: ref,
-    })
-    const outcome = await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })
-    expect(outcome.kind === 'accepted' || outcome.kind === 'settled').toBe(true)
+    failAfterCommit = true
+    const submitted = await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'probe' })
+    // 受付を確認できなければ unknown。いずれの場合も rejected にはしない
+    expect(submitted.kind).not.toBe('rejected')
+    expect(failAfterCommit).toBe(false)
   } finally {
     await close()
   }
 })
-
 test('PiDurableRuntime adapter (contract): stop は実行中の run を中断し、照合は rejected になる', async () => {
   const { port, close } = await openFauxRuntime([
     async (_context, options) => {

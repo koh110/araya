@@ -10,7 +10,6 @@ import {
   type ConversationId,
   type Storage,
   type Submission,
-  type SubmissionId,
 } from '@earendil-works/pi-durable'
 import type { JsonValue } from '@earendil-works/chord/json'
 import type { Models } from '@earendil-works/pi-ai/models'
@@ -22,11 +21,6 @@ import { createMemorySessionIndex, type RuntimeSessionIndex } from './session-in
 // branded ID は実行時に number であり、JSON.parse の any 経由で型を付ける
 function toConversationId(value: string): ConversationId {
   const id: ConversationId = JSON.parse(value)
-  return id
-}
-
-function toSubmissionId(value: string): SubmissionId {
-  const id: SubmissionId = JSON.parse(value)
   return id
 }
 
@@ -48,7 +42,6 @@ export async function openPiDurableRuntime(
   )
   const index = options.sessionIndex ?? createMemorySessionIndex()
   const conversations = new Map<RuntimeRef, Conversation>()
-  const submissions = new Map<string, Submission>()
 
   async function conversationOf(runtimeRef: RuntimeRef): Promise<Conversation> {
     const cached = conversations.get(runtimeRef)
@@ -82,27 +75,16 @@ export async function openPiDurableRuntime(
       })
   }
 
-  // index への保存前に失敗していても、admission の request ID dedupe から受付を引き直す
+  // admission の request ID dedupe から受付を引く
   async function findSubmission(
     runtimeRef: RuntimeRef,
     requestId: string,
   ): Promise<Submission | undefined> {
-    const cached = submissions.get(requestId)
-    if (cached !== undefined) {
-      return cached
-    }
-    let id: SubmissionId | undefined
-    const indexed = await index.getSubmissionId(requestId)
-    if (indexed !== undefined) {
-      id = toSubmissionId(indexed)
-    } else {
-      const conversation = await conversationOf(runtimeRef)
-      const record = await conversation.commit((tx) => {
-        return tx.submissionByRequest(conversation.id, requestId)
-      }, BACKGROUND_CONTEXT)
-      id = record?.id
-    }
-    return id === undefined ? undefined : harness.submission(id, BACKGROUND_CONTEXT)
+    const conversation = await conversationOf(runtimeRef)
+    const record = await conversation.commit((tx) => {
+      return tx.submissionByRequest(conversation.id, requestId)
+    }, BACKGROUND_CONTEXT)
+    return record === undefined ? undefined : harness.submission(record.id, BACKGROUND_CONTEXT)
   }
 
   const port: RuntimePort = {
@@ -147,12 +129,10 @@ export async function openPiDurableRuntime(
         return { kind: 'rejected', reason: error instanceof Error ? error.message : String(error) }
       }
       try {
-        const submission = await conversation.submit(
+        await conversation.submit(
           { type: 'input', content: input.content, requestId: input.requestId },
           BACKGROUND_CONTEXT,
         )
-        submissions.set(input.requestId, submission)
-        await index.setSubmissionId(input.requestId, String(submission.id))
         return { kind: 'accepted', runtimeRef: input.runtimeRef }
       } catch (error) {
         // 例外は未受付を意味しない。受付を照合できた場合は accepted、照合もできなければ unknown
