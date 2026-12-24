@@ -24,55 +24,35 @@ export type MissionEntryMessage = {
 
 export type MissionEntryReply = (content: string, nonce: string) => Promise<void>
 
-export type MissionRouteTarget = {
-  targetKey: string
-  goalId: string
-}
-
 export type MissionEntryConfig = {
-  // channel ID → 対象。ここに載る channel の message は Main 会話ではなく Mission になる
-  missionChannels: Readonly<Record<string, MissionRouteTarget>>
+  // ここに載る channel の message は Main 会話ではなく Mission になる
+  missionChannels: readonly string[]
   // prefix が付いた message は channel に関係なく Mission になる。prefix 自体は本文から除く
-  missionPrefix?: string
-  // prefix 経由の既定の対象。未設定なら prefix は無効
-  prefixTarget?: MissionRouteTarget
+  missionPrefix: string
 }
 
-export type MissionMessageRoute =
-  | { kind: 'chat' }
-  | { kind: 'mission'; target: MissionRouteTarget; content: string }
+export type MissionMessageRoute = { kind: 'chat' } | { kind: 'mission'; content: string }
 
 export function routeMissionMessage(
   message: MissionEntryMessage,
   config: MissionEntryConfig,
 ): MissionMessageRoute {
-  const channelTarget = config.missionChannels[message.channelId]
-  if (channelTarget !== undefined) {
-    return { kind: 'mission', target: channelTarget, content: message.content }
+  if (config.missionChannels.includes(message.channelId)) {
+    return { kind: 'mission', content: message.content }
   }
-  if (
-    config.missionPrefix !== undefined &&
-    config.prefixTarget !== undefined &&
-    message.content.startsWith(config.missionPrefix)
-  ) {
-    return {
-      kind: 'mission',
-      target: config.prefixTarget,
-      content: message.content.slice(config.missionPrefix.length),
-    }
+  if (message.content.startsWith(config.missionPrefix)) {
+    return { kind: 'mission', content: message.content.slice(config.missionPrefix.length) }
   }
   return { kind: 'chat' }
 }
 
 // issue / PR の参照があれば、それを衝突単位にする（番号は issue と PR で共通）。
 // 参照が無い依頼は対象を特定できないので、Mission ごとに独立させる
-export function targetKeyOf(content: string, base: string, messageId: string): string {
+export function targetKeyOf(content: string, messageId: string): string {
   const match =
     /github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/u.exec(content) ??
     /(?<![\w./-])([\w.-]+\/[\w.-]+)#(\d+)/u.exec(content)
-  return match === null
-    ? `${base}:message:${messageId}`
-    : `github:${match[1]?.toLowerCase()}#${match[2]}`
+  return match === null ? `message:${messageId}` : `github:${match[1]?.toLowerCase()}#${match[2]}`
 }
 
 export type MissionEntryDependencies<M extends MissionEntryMessage = MissionEntryMessage> = {
@@ -105,8 +85,9 @@ export function createMissionEntryHandler<M extends MissionEntryMessage = Missio
           authorId: message.userId,
           channelId: message.channelId,
           content: route.content,
-          targetKey: targetKeyOf(route.content, route.target.targetKey, message.messageId),
-          goalId: route.target.goalId,
+          targetKey: targetKeyOf(route.content, message.messageId),
+          // Goal の作成手段がまだ無いので、どの Goal にも属さない
+          goalId: null,
         },
         { now: deps.now(), leaseExpiresAt: deps.leaseExpiresAt() },
       )

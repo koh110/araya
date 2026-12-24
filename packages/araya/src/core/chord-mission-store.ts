@@ -12,7 +12,7 @@ const TABLE = 'araya_missions'
 
 type MissionRow = {
   id: string
-  goal_id: string
+  goal_id: string | null
   objective: string
   state: MissionState
   revision: number
@@ -68,7 +68,7 @@ function toRow(mission: Mission): MissionRow {
 
 const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS ${TABLE} (
   id TEXT PRIMARY KEY,
-  goal_id TEXT NOT NULL,
+  goal_id TEXT,
   objective TEXT NOT NULL,
   state TEXT NOT NULL,
   revision INTEGER NOT NULL,

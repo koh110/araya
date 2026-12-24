@@ -13,7 +13,8 @@ export type MissionState =
 
 export type Mission = {
   id: string
-  goalId: string
+  // 属する Goal。単発の依頼は null
+  goalId: string | null
   // 達成条件の要約。意味的な進捗判定の基準
   objective: string
   state: MissionState

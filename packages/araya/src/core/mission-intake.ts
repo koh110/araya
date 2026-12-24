@@ -1,7 +1,7 @@
 // 外部 message（Discord 等）から Mission を作り、MissionRuntime へ dispatch する入口。
 // message ID から mission / intent / request ID を決定的に作るため、at-least-once な
 // 再配信（backfill 等）でも新しい実行は作られない。Main の会話には関与せず、
-// 対象の判定（targetKey / goalId）は呼び出し側が routing で決める。
+// 対象の判定（targetKey / goalId）は呼び出し側が決める。
 import { createHash } from 'node:crypto'
 
 import type { Intent, Mission } from './mission.ts'
@@ -21,7 +21,7 @@ export type IntakeMessage = {
   content: string
   // 対象の衝突キー（repository・issue/PR など）。routing 側が決める
   targetKey: string
-  goalId: string
+  goalId: string | null
 }
 
 export function fingerprintOf(content: string): string {

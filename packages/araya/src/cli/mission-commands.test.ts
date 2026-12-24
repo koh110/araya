@@ -77,7 +77,7 @@ test('araya mission cancel: control request を bot が実行し、実行を停�
   const dir = await makeDir()
   const runtime = createFakeRuntime()
   const factory = createMissionEntryFactory({
-    config: { missionChannels: { channel: { targetKey: 'repo:araya', goalId: 'goal-1' } } },
+    config: { missionChannels: ['channel'], missionPrefix: '/mission ' },
     openRuntime: async () => {
       return { port: runtime, close: async () => {} }
     },
