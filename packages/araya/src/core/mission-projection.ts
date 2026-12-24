@@ -13,7 +13,7 @@ export type MissionManagement = 'managed' | 'observed_only'
 
 export type MissionProjection = {
   id: string
-  goalId: string
+  goalId: string | null
   objective: string
   state: MissionState
   revision: number

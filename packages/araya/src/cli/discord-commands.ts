@@ -1014,16 +1014,9 @@ async function uninstallDiscord(
   return { unit, removed, stateFile: discordStateFilePath(config.dataDir) }
 }
 
-// Mission の入口を env から組み立てる。channel ID・target・goal が揃わなければ
-// factory を付けず、従来どおり全 message が Main 会話へ行く
-function missionEntryOptionsFromEnv(env: Readonly<Record<string, string | undefined>>) {
-  const targetKey = env.ARAYA_MISSION_TARGET_KEY ?? ''
-  const goalId = env.ARAYA_MISSION_GOAL_ID ?? ''
-  if (targetKey === '' || goalId === '') {
-    return undefined
-  }
-  const target = { targetKey, goalId }
-  const channelIds = (env.ARAYA_MISSION_CHANNEL_IDS ?? '')
+// Discord の Mission 入口。env で変えられるのは利用者の好み（書き出しと専用 channel）だけ
+function missionEntryOptions(env: Readonly<Record<string, string | undefined>>) {
+  const missionChannels = (env.ARAYA_MISSION_CHANNEL_IDS ?? '')
     .split(',')
     .map((value) => {
       return value.trim()
@@ -1031,17 +1024,12 @@ function missionEntryOptionsFromEnv(env: Readonly<Record<string, string | undefi
     .filter((value) => {
       return value !== ''
     })
-  const missionChannels: Record<string, { targetKey: string; goalId: string }> = {}
-  for (const channelId of channelIds) {
-    missionChannels[channelId] = target
-  }
-  const prefix = env.ARAYA_MISSION_PREFIX ?? '/mission '
   return {
     missionEntryFactory: createMissionEntryFactory<DiscordChatMessage>({
       config: {
         missionChannels,
-        missionPrefix: prefix,
-        prefixTarget: target,
+        // 空の prefix は全 message が Mission になるので既定に戻す
+        missionPrefix: env.ARAYA_MISSION_PREFIX || '/mission ',
       },
       openRuntime: createMissionRuntimeOpener({ env }),
     }),
@@ -1063,7 +1051,7 @@ async function runForeground(config: CliCommandConfig, deps: DiscordCommandDepen
       dataDir: config.dataDir,
       env: deps.env,
       stopSignal: controller.signal,
-      discord: { verifyUnit: false, ...missionEntryOptionsFromEnv(deps.env) },
+      discord: { verifyUnit: false, ...missionEntryOptions(deps.env) },
     })
 
     if (code !== 0) {

@@ -15,18 +15,15 @@ import {
   targetKeyOf,
   type MissionEntryConfig,
   type MissionEntryMessage,
-  type MissionRouteTarget,
 } from './mission-entry.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
 const LEASE = '2026-12-22T14:00:00.000Z'
 
 const CONFIG: MissionEntryConfig = {
-  missionChannels: { 'channel-hoot': { targetKey: 'repo:araya', goalId: 'goal-1' } },
+  missionChannels: ['channel-hoot'],
   missionPrefix: '/mission ',
-  prefixTarget: { targetKey: 'repo:araya', goalId: 'goal-1' },
 }
-const HOOT_TARGET: MissionRouteTarget = { targetKey: 'repo:araya', goalId: 'goal-1' }
 
 function makeMessage(overrides: Partial<MissionEntryMessage> = {}): MissionEntryMessage {
   return {
@@ -46,7 +43,6 @@ test('routeMissionMessage: mission channel の message は本文そのまま Mis
     ),
   ).toEqual({
     kind: 'mission',
-    target: HOOT_TARGET,
     content: 'テストを直して',
   })
 })
@@ -54,7 +50,6 @@ test('routeMissionMessage: mission channel の message は本文そのまま Mis
 test('routeMissionMessage: prefix が付いた message は prefix を除いて Mission になる', () => {
   expect(routeMissionMessage(makeMessage({ content: '/mission テストを直して' }), CONFIG)).toEqual({
     kind: 'mission',
-    target: HOOT_TARGET,
     content: 'テストを直して',
   })
 })
@@ -194,11 +189,11 @@ test('createMissionEntryFactory: close は runtime と mission store を閉じ�
 })
 
 test('targetKeyOf: issue / PR の参照を対象にし、参照が無ければ Mission ごとに独立させる', () => {
-  expect(targetKeyOf('https://github.com/koh110/araya/pull/12 を直して', 'repo:araya', 'm1')).toBe(
+  expect(targetKeyOf('https://github.com/koh110/araya/pull/12 を直して', 'm1')).toBe(
     'github:koh110/araya#12',
   )
-  expect(targetKeyOf('Koh110/Araya#12 の続き', 'repo:araya', 'm2')).toBe('github:koh110/araya#12')
-  expect(targetKeyOf('テストを直して', 'repo:araya', 'm3')).toBe('repo:araya:message:m3')
+  expect(targetKeyOf('Koh110/Araya#12 の続き', 'm2')).toBe('github:koh110/araya#12')
+  expect(targetKeyOf('テストを直して', 'm3')).toBe('message:m3')
 })
 
 test('mission handler: 同じ issue が実行中なら受付を断り、queued の Mission を残さない', async () => {
