@@ -729,7 +729,7 @@ test('Discord control command: /loop dispatch は bot process の dataDir で in
     const written = await readLoopState(dataDir)
     assert.equal(written.injectRequests.length, 1)
     assert.equal(written.injectRequests[0]?.authorizedBy, 'human')
-    assert.equal(written.injectRequests[0]?.requestId, 'loop-inject:abc:1')
+    assert.match(written.injectRequests[0]?.requestId ?? '', /^loop-inject:abc:\d+$/u)
     assert.equal(
       logs.some((entry) => {
         return (

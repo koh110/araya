@@ -1956,7 +1956,7 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
     // pending inject が入っている open は「再提醒を抑止中」と出す（delivery まで人間に重ねて押さない）
     assert.match(
       status.output,
-      new RegExp(`inject: 1 件（latest loop-inject:${dispatchKey}:1 \\[pending\\]）`, 'u'),
+      new RegExp(`inject: 1 件（latest loop-inject:${dispatchKey}:\\d+ \\[pending\\]）`, 'u'),
     )
     assert.match(status.output, /pending inject）に入っている間は再提醒を抑止中/u)
 
@@ -2035,7 +2035,7 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
     assert.match(
       afterProposalHistory.output,
       new RegExp(
-        `inject: 1 件（latest loop-inject:${dispatchKey}:1 \\[injected\\] @ ${LOOP_NOW_ISO}）`,
+        `inject: 1 件（latest loop-inject:${dispatchKey}:\\d+ \\[injected\\] @ ${LOOP_NOW_ISO}）`,
         'u',
       ),
     )

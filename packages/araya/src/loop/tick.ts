@@ -1691,7 +1691,9 @@ export function createLoop(deps: LoopTickDeps) {
     for (const [pageIndex, notice] of notices.entries()) {
       const pageSent = await notify(
         notice,
-        noticeEventId(`reminder:${taken.proposal.key}:${taken.reminderIndex}:${pageIndex + 1}`),
+        noticeEventId(
+          `reminder:${taken.proposal.key}:${taken.proposal.createdAt}:${taken.reminderIndex}:${pageIndex + 1}`,
+        ),
       )
       sent = pageSent && sent
     }
