@@ -562,7 +562,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
         const current = currentConfig?.agentModel ?? null
 
         deps.log({
-          type: 'discord_control_command',
+          type: 'control_command',
           command: 'araya model list',
           count: models.length,
         })
@@ -614,7 +614,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       }
     } catch (error) {
       deps.log({
-        type: 'discord_control_failed',
+        type: 'control_failed',
         command: 'araya model',
         message: errorMessage(error).slice(0, 500),
       })
@@ -631,7 +631,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       const message = errorMessage(error)
 
       deps.log({
-        type: 'discord_control_failed',
+        type: 'control_failed',
         command: 'araya model',
         message: message.slice(0, 500),
       })
@@ -652,7 +652,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     } catch (error) {
       configNote = `（ただし設定ファイルへの書き戻しに失敗しました: ${errorMessage(error)}）`
       deps.log({
-        type: 'discord_control_failed',
+        type: 'control_failed',
         command: 'araya model config',
         message: errorMessage(error).slice(0, 500),
       })
@@ -662,7 +662,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     const thinkingNote = `（thinking: ${applied.thinkingLevel}）`
 
     deps.log({
-      type: 'discord_control_command',
+      type: 'control_command',
       command: 'araya model',
       model: label,
       thinkingLevel: applied.thinkingLevel,
@@ -685,21 +685,21 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
           return removed === subcommand
         })
       ) {
-        deps.log({ type: 'discord_control_command', command: `araya (removed) ${subcommand}` })
+        deps.log({ type: 'control_command', command: `araya (removed) ${subcommand}` })
         await context.send(REMOVED_COMMAND_REPLY)
 
         return
       }
 
       if (subcommand === 'help') {
-        deps.log({ type: 'discord_control_command', command: 'araya help' })
+        deps.log({ type: 'control_command', command: 'araya help' })
         await context.send(DISCORD_CONTROL_USAGE)
 
         return
       }
 
       if (subcommand === 'status') {
-        deps.log({ type: 'discord_control_command', command: 'araya status' })
+        deps.log({ type: 'control_command', command: 'araya status' })
         const session =
           context.conversationId === null
             ? '会話 session は開けていません（agent session がありません）'
@@ -712,7 +712,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
           loopText = await runLoop(['status'])
         } catch (error) {
           deps.log({
-            type: 'discord_control_failed',
+            type: 'control_failed',
             command: 'araya status',
             message: errorMessage(error).slice(0, 500),
           })
@@ -737,7 +737,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       if (subcommand === 'stop') {
         const cancelled = context.cancelQueued()
         const text = await context.stopSession()
-        deps.log({ type: 'discord_control_command', command: 'araya stop', cancelled })
+        deps.log({ type: 'control_command', command: 'araya stop', cancelled })
         await context.send(
           cancelled > 0 ? `${text}（実行待ち ${cancelled.toString()} 件を取り消しました）` : text,
         )
@@ -748,7 +748,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       if (subcommand === 'reset') {
         // interaction id を durable submit の requestId にする（同じ interaction を繰り返さない）
         const text = await context.resetSession(request.interactionId)
-        deps.log({ type: 'discord_control_command', command: 'araya reset' })
+        deps.log({ type: 'control_command', command: 'araya reset' })
         await context.send(text)
 
         return
@@ -760,7 +760,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
         return
       }
 
-      deps.log({ type: 'discord_control_failed', command: `araya ${subcommand}` })
+      deps.log({ type: 'control_failed', command: `araya ${subcommand}` })
       await context.send(
         `できませんでした: /araya ${subcommand} は知りません（/araya help で一覧）`,
       )
@@ -769,7 +769,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     }
 
     if (commandName !== LOOP_COMMAND_NAME) {
-      deps.log({ type: 'discord_control_failed', command: commandName.slice(0, 200) })
+      deps.log({ type: 'control_failed', command: commandName.slice(0, 200) })
       await context.send('できませんでした: /araya か /loop を使ってください')
 
       return
@@ -785,7 +785,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
         throw error
       }
       deps.log({
-        type: 'discord_control_failed',
+        type: 'control_failed',
         command: label,
         message: errorMessage(error).slice(0, 500),
       })
@@ -795,7 +795,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     }
 
     if (args.join(' ').length > MAX_CONTROL_ARGUMENT_CHARS) {
-      deps.log({ type: 'discord_control_failed', command: label, message: 'too_long' })
+      deps.log({ type: 'control_failed', command: label, message: 'too_long' })
       await context.send('できませんでした: 入力が長すぎます')
 
       return
@@ -810,7 +810,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
         throw error
       }
       deps.log({
-        type: 'discord_control_failed',
+        type: 'control_failed',
         command: label,
         message: errorMessage(error).slice(0, 500),
       })
@@ -820,7 +820,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     }
 
     deps.log({
-      type: 'discord_control_command',
+      type: 'control_command',
       command: label,
       args: args.join(' ').slice(0, 200),
     })

@@ -4,8 +4,7 @@
 // 状態が再現していた（unit の SIGKILL と組み合わさると #36 で message を受信できていない期間も伸ばす）。
 // ここでは dataDir に owner record（PID と /proc starttime）を書き、「holder が実在しない」かつ
 // 「lock が refresh で更新されていない」場合だけ先に回収する。生存 holder の排他は従来どおり保つ。
-// file 名は transport 名から決める（discord → .discord-bot.lock）。transport を増やしても
-// 命名規則（.<transport>-bot.lock）はそのままで、log type 名（discord_* 等）も transport 名から組み立てる。
+// file 名は process 名から決める（araya → .araya.lock）。
 
 import fs from 'node:fs'
 import os from 'node:os'
@@ -38,19 +37,19 @@ export type ProcessLockReclaim = {
 }
 
 export function processLockFilePath(dataDir: string, name: string): string {
-  return path.join(dataDir, `.${name}-bot.lock`)
+  return path.join(dataDir, `.${name}.lock`)
 }
 
 function processLockOwnerFilePath(dataDir: string, name: string): string {
-  return path.join(dataDir, `.${name}-bot.lock-owner.json`)
+  return path.join(dataDir, `.${name}.lock-owner.json`)
 }
 
-export function discordLockPath(dataDir: string): string {
-  return processLockFilePath(dataDir, 'discord')
+export function processLockPath(dataDir: string): string {
+  return processLockFilePath(dataDir, 'araya')
 }
 
-export function discordLockOwnerPath(dataDir: string): string {
-  return processLockOwnerFilePath(dataDir, 'discord')
+export function processOwnerPath(dataDir: string): string {
+  return processLockOwnerFilePath(dataDir, 'araya')
 }
 
 // /proc/<pid>/stat の starttime（通し番号 22 番目）。PID 再利用で「死んだ PID と同じ番号の別 process」を
@@ -102,7 +101,7 @@ export async function writeDiscordLockOwner(
   dataDir: string,
   owner: ProcessLockOwner,
 ): Promise<void> {
-  await writeProcessLockOwner(dataDir, 'discord', owner)
+  await writeProcessLockOwner(dataDir, 'araya', owner)
 }
 
 export async function removeProcessLockOwner(dataDir: string, name: string): Promise<void> {
@@ -169,7 +168,7 @@ function processLockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus
   return 'alive'
 }
 
-export function discordLockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus {
+export function lockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus {
   return processLockOwnerStatus(owner)
 }
 
@@ -255,5 +254,5 @@ export async function reclaimDeadDiscordProcessLock(
   dataDir: string,
   deps: { nowMs: () => number; minLockAgeMs: number },
 ): Promise<ProcessLockReclaim> {
-  return await reclaimDeadProcessLock(dataDir, 'discord', deps)
+  return await reclaimDeadProcessLock(dataDir, 'araya', deps)
 }

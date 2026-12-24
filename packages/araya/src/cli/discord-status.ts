@@ -1,4 +1,4 @@
-// Discord bot の unit 稼働の確かめ（`araya discord status`）。
+// Discord bot の unit 稼働の確かめ（`araya service status`）。
 // install / uninstall は unit を触る command なので、読-only の状態確認をここに分ける。
 // 出力は unit 名・ActiveState/SubState・起動時刻・restart 回数・last ready 時刻（IDs と状態だけ。token は読まない）
 
@@ -6,7 +6,7 @@ import fs from 'node:fs/promises'
 import { realpathOrResolved } from './command-support.ts'
 import {
   dataDirHash,
-  discordUnitName,
+  serviceUnitName,
   unitFilePath,
   type SystemdOps,
 } from '../infrastructure/systemd.ts'
@@ -59,7 +59,7 @@ export async function readDiscordUnitStatus(
   homeDir: string,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<DiscordStatusReport> {
-  const unit = discordUnitName(dataDirHash(await realpathOrResolved(dataDir)))
+  const unit = serviceUnitName(dataDirHash(await realpathOrResolved(dataDir)))
   const unitPath = unitFilePath(env, homeDir, unit)
   let installed = false
 
@@ -116,11 +116,9 @@ export function formatDiscordStatusReport(report: DiscordStatusReport): string {
   ]
 
   if (!report.installed) {
-    lines.push('araya discord install をまだ実行していない可能性があります（unit file が無い）')
+    lines.push('araya service install をまだ実行していない可能性があります（unit file が無い）')
   } else if (report.activeState !== 'active') {
-    lines.push(
-      'unit が active ではありません。araya-discord-<hash>.service の log を確かめてください',
-    )
+    lines.push('unit が active ではありません。unit の log を確かめてください')
   }
 
   return lines.join('\n')

@@ -1,3 +1,10 @@
+import {
+  DISCORD_ENV_CREDENTIAL_NAME,
+  OP_SERVICE_ACCOUNT_CREDENTIAL_NAME,
+  FRONTEND_BRIDGE_ENABLED_ENV_NAME,
+  isFrontendBridgeEnabled,
+} from '../infrastructure/service-contract.ts'
+export { DISCORD_ENV_CREDENTIAL_NAME, OP_SERVICE_ACCOUNT_CREDENTIAL_NAME, isFrontendBridgeEnabled }
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -10,8 +17,6 @@ const ENV_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/u
 const MAX_BOT_TOKEN_CHARS = 255
 
 const DISCORD_ENV_FILE_NAME = '.env'
-export const DISCORD_ENV_CREDENTIAL_NAME = 'discord-env'
-export const OP_SERVICE_ACCOUNT_CREDENTIAL_NAME = 'op-service-account-token'
 export const OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME = 'OP_SERVICE_ACCOUNT_TOKEN'
 export const MAX_DISCORD_ENV_FILE_BYTES = 16 * 1024
 
@@ -45,12 +50,6 @@ export type DiscordConfig = {
 }
 
 export type DiscordAuthMode = 'env-file' | '1password'
-
-const FRONTEND_BRIDGE_ENABLED_ENV_NAME = 'ARAYA_FRONTEND_BRIDGE_ENABLED'
-
-export function isFrontendBridgeEnabled(env: Readonly<Record<string, string | undefined>>) {
-  return env[FRONTEND_BRIDGE_ENABLED_ENV_NAME] === '1'
-}
 
 // Discord bot に継承する systemd/runtime 環境の allowlist。gh CLI の host/config path は通すが、token は継承しない。
 export const DISCORD_BOT_RUNTIME_ENVIRONMENT_NAMES = [

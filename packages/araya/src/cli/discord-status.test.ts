@@ -8,7 +8,7 @@ import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-stat
 import { DISCORD_STATE_VERSION, discordStateFilePath } from '../discord/state.ts'
 import {
   dataDirHash,
-  discordUnitName,
+  serviceUnitName,
   unitFilePath,
   type CommandResult,
   type SystemdOps,
@@ -43,10 +43,10 @@ function fakeOps(stdout: string, exitCode = 0): SystemdOps {
   return ops
 }
 
-test('araya discord status: unit file・systemctl show・ready 記録をまとめて返す（token は読まない）', async () => {
+test('araya service status: unit file・systemctl show・ready 記録をまとめて返す（token は読まない）', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-status-'))
   const homeDir = dataDir
-  const unit = discordUnitName(dataDirHash(await fs.realpath(dataDir)))
+  const unit = serviceUnitName(dataDirHash(await fs.realpath(dataDir)))
   const unitPath = unitFilePath({}, homeDir, unit)
 
   await fs.mkdir(path.dirname(unitPath), { recursive: true })
@@ -94,7 +94,7 @@ test('araya discord status: unit file・systemctl show・ready 記録をまと�
   assert.ok(!text.includes('ExecStart'))
 })
 
-test('araya discord status: unit が無いときは install 前だと案内する（command は失敗しない）', async () => {
+test('araya service status: unit が無いときは install 前だと案内する（command は失敗しない）', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-status-missing-'))
   const ops = fakeOps(
     `ActiveState=inactive\nSubState=dead\nUnitFileState=invalid\nNRestarts=0\n`,
@@ -109,10 +109,10 @@ test('araya discord status: unit が無いときは install 前だと案内す�
 
   const text = formatDiscordStatusReport(report)
   assert.match(text, /unit file: .*（ありません）/)
-  assert.match(text, /araya discord install/)
+  assert.match(text, /araya service install/)
 })
 
-test('araya discord status: 読み取る property は state 用の名前一覧に限定する', async () => {
+test('araya service status: 読み取る property は state 用の名前一覧に限定する', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-status-props-'))
   const captured: string[][] = []
   const ops: SystemdOps = {

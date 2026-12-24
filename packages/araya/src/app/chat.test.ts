@@ -272,7 +272,7 @@ test('discord chat: 複数 message に割れた reply は本文を出さず境�
   )
 
   const chunked = logs.find((entry) => {
-    return entry.type === 'discord_chat_reply_chunked'
+    return entry.type === 'chat_reply_chunked'
   })
   assert.ok(chunked, 'chunk 境界の log がある')
   assert.equal(chunked?.messageId, '92345678901234607')
@@ -1311,7 +1311,7 @@ test('discord chat: 許可外の user / channel の slash command は拒否し�
   assert.equal(replies.length, 2)
   assert.match(replies[0] ?? '', /使える channel/u)
   const denied = logs.filter((entry) => {
-    return entry.type === 'discord_command_denied'
+    return entry.type === 'command_denied'
   })
   assert.equal(denied.length, 2)
   // どの許可条件を落としたか事後に特定できるように、拒否理由と境界 IDs を載せる
@@ -1379,7 +1379,7 @@ test('discord chat: 別 guild / channel 無し interaction の拒否も理由と
   assert.deepEqual(
     logs
       .filter((entry) => {
-        return entry.type === 'discord_command_denied'
+        return entry.type === 'command_denied'
       })
       .map((entry) => {
         return {
@@ -1520,7 +1520,7 @@ test('discord chat: 受理した message は messageId 付きの received log �
   )
 
   const received = logs.find((entry) => {
-    return entry.type === 'discord_chat_received'
+    return entry.type === 'chat_received'
   })
   assert.ok(received, '受理した message の received log がある')
   assert.equal(received?.messageId, '92345678901234601')
@@ -1560,7 +1560,7 @@ test('discord chat: mention なし空本文の message は ignored log に messa
   )
 
   const ignored = logs.find((entry) => {
-    return entry.type === 'discord_chat_ignored'
+    return entry.type === 'chat_ignored'
   })
   assert.ok(ignored, '空本文 message の ignored log がある')
   assert.equal(ignored?.messageId, '92345678901234602')
@@ -1596,7 +1596,7 @@ test('discord chat: stopAccepting 後の message は ignored log に not_accepti
   )
 
   const ignored = logs.find((entry) => {
-    return entry.type === 'discord_chat_ignored'
+    return entry.type === 'chat_ignored'
   })
   assert.ok(ignored, '停止後 message の ignored log がある')
   assert.equal(ignored?.messageId, '92345678901234603')
@@ -1636,7 +1636,7 @@ test('discord chat: 許可外 message は handle でも ignored log に failures
   )
 
   const ignored = logs.find((entry) => {
-    return entry.type === 'discord_chat_ignored'
+    return entry.type === 'chat_ignored'
   })
   assert.ok(ignored, '許可外 message の ignored log がある')
   assert.equal(ignored?.messageId, '92345678901234604')
@@ -1675,7 +1675,7 @@ test('discord chat: 会話 turn 失敗の log に messageId を残す', async ()
   )
 
   const failed = logs.find((entry) => {
-    return entry.type === 'discord_chat_turn_failed'
+    return entry.type === 'chat_turn_failed'
   })
   assert.ok(failed, 'turn 失敗の log がある')
   assert.equal(failed?.messageId, '92345678901234605')
@@ -1708,7 +1708,7 @@ test('discord chat: 返信失敗の log に messageId を残す', async () => {
   )
 
   const failed = logs.find((entry) => {
-    return entry.type === 'discord_chat_reply_failed'
+    return entry.type === 'chat_reply_failed'
   })
   assert.ok(failed, 'reply 失敗の log がある')
   assert.equal(failed?.messageId, '92345678901234606')
@@ -1777,17 +1777,17 @@ test('discord chat: runControl は CLI の control request を slash command と
   ).text
   assert.match(unknownText, /知りません/)
 
-  // log は command 名だけ（option の値・本文を書かない）。unknown subcommand は discord_control_failed
+  // log は command 名だけ（option の値・本文を書かない）。unknown subcommand は control_failed
   const commands = logs
     .filter((entry) => {
-      return entry.type === 'discord_control_command'
+      return entry.type === 'control_command'
     })
     .map((entry) => {
       return entry.command
     })
   assert.deepEqual(commands, ['araya status', 'araya stop', 'araya reset'])
   const failed = logs.find((entry) => {
-    return entry.type === 'discord_control_failed'
+    return entry.type === 'control_failed'
   })
   assert.equal(failed?.command, 'araya dispatch')
 })
@@ -2056,7 +2056,7 @@ test('discord chat: abandon は実行中の turn を待たずに置き去りを�
   )
   assert.ok(
     logs.some((entry) => {
-      return entry.type === 'discord_chat_turn_failed' && entry.messageId === '92345678901234630'
+      return entry.type === 'chat_turn_failed' && entry.messageId === '92345678901234630'
     }),
     JSON.stringify(logs),
   )
@@ -2122,9 +2122,7 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
   assert.equal(replies.length, 2, 'turn が片付いても置き去りの message へ返信を重ねない')
   assert.ok(
     logs.some((entry) => {
-      return (
-        entry.type === 'discord_chat_queued_cancelled' && entry.messageId === '92345678901234632'
-      )
+      return entry.type === 'chat_queued_cancelled' && entry.messageId === '92345678901234632'
     }),
     JSON.stringify(logs),
   )

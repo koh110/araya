@@ -42,7 +42,7 @@ path_without_npm_run_entries() {
 ARAYA_DATA_DIR_RESOLVED=${ARAYA_DATA_DIR:-$HOME/.araya}
 DISCORD_ENV_FILE=$ARAYA_DATA_DIR_RESOLVED/.env
 
-# .env に 1Password の参照（値が op:// で始まる行）があれば、araya discord install は 1password mode で実行する。
+# .env に 1Password の参照（値が op:// で始まる行）があれば、araya service install は 1password mode で実行する。
 # OP_SERVICE_ACCOUNT_TOKEN があれば op run で参照を解決して実行する。token が無くても、install が以前に保存した
 # 有効な既存の暗号化 credential（$HOME/.araya/op-service-account-token.cred）があれば、そのまま install して
 # credential は再利用する（unit の LoadCredentialEncrypted が復号した credential を op runner が使う）。
@@ -85,37 +85,37 @@ fi
 # 同名・同versionの既存symlinkをnpmがup-to-date扱いしないよう強制置換する。
 npm install --global --prefix "$PREFIX" --no-audit --no-fund --force "$1" "$2"
 
-# 入れた araya で Discord bot の unit を入れ直し、新しいコードで起動し直す（止めてあった unit も起動する）。
+# 入れた araya で Araya の unit を入れ直し、新しいコードで起動し直す（止めてあった unit も起動する）。
 # unit file には PATH を書くので、npm run が足した entry（checkout の node_modules/.bin など）を外して渡す。
 # araya は、この環境では Discord bot を使えないとき（Linux 以外か、systemd の user manager に接続できない）に終了 code 69 で終わる
 if [ ! -f "$DISCORD_ENV_FILE" ]; then
-  printf '%s\n' "Discord の設定（$DISCORD_ENV_FILE）が無いため、Discord bot の unit は入れませんでした。araya discord init → araya discord install を実行してください" >&2
+  printf '%s\n' "Discord の設定（$DISCORD_ENV_FILE）が無いため、Araya の unit は入れませんでした。araya discord init → araya service install を実行してください" >&2
 else
-  DISCORD_PATH=$(path_without_npm_run_entries)
-  discord_status=0
+  SERVICE_PATH=$(path_without_npm_run_entries)
+  service_status=0
   if [ -n "$OP_BIN" ]; then
     if [ "$OP_VIA_OP_RUN" = '1' ]; then
       # op run は参照を解決した値を環境変数で渡し、子の終了 code をそのまま返す
-      retry_command="op run --env-file=$DISCORD_ENV_FILE -- araya discord install --auth-mode 1password"
-      printf '%s\n' 'op run で .env の 1Password の参照を解決して、araya discord install --auth-mode 1password を実行します'
-      PATH=$DISCORD_PATH "$OP_BIN" run --env-file="$DISCORD_ENV_FILE" -- "$PREFIX/bin/araya" discord install --auth-mode 1password || discord_status=$?
+      retry_command="op run --env-file=$DISCORD_ENV_FILE -- araya service install --auth-mode 1password"
+      printf '%s\n' 'op run で .env の 1Password の参照を解決して、araya service install --auth-mode 1password を実行します'
+      PATH=$SERVICE_PATH "$OP_BIN" run --env-file="$DISCORD_ENV_FILE" -- "$PREFIX/bin/araya" service install --auth-mode 1password || service_status=$?
     else
       # OP_SERVICE_ACCOUNT_TOKEN は無く、既存の暗号化 credential を再利用する。
       # op run は token を要求するので経由せず、install 本体に直接実行させる
-      retry_command='araya discord install --auth-mode 1password'
-      printf '%s\n' '既存の暗号化 credential を再利用して、araya discord install --auth-mode 1password を実行します'
-      PATH=$DISCORD_PATH "$PREFIX/bin/araya" discord install --auth-mode 1password || discord_status=$?
+      retry_command='araya service install --auth-mode 1password'
+      printf '%s\n' '既存の暗号化 credential を再利用して、araya service install --auth-mode 1password を実行します'
+      PATH=$SERVICE_PATH "$PREFIX/bin/araya" service install --auth-mode 1password || service_status=$?
     fi
   else
-    retry_command='araya discord install'
-    printf '%s\n' 'araya discord install を実行します'
-    PATH=$DISCORD_PATH "$PREFIX/bin/araya" discord install || discord_status=$?
+    retry_command='araya service install'
+    printf '%s\n' 'araya service install を実行します'
+    PATH=$SERVICE_PATH "$PREFIX/bin/araya" service install || service_status=$?
   fi
-  if [ "$discord_status" -eq 69 ]; then
+  if [ "$service_status" -eq 69 ]; then
     # systemd の user manager が使えないが、araya のコマンドは使える
-    printf '%s\n' 'この環境では systemd の user manager を使えないため、Discord bot の unit を入れずに終わります（araya は入れました）' >&2
-  elif [ "$discord_status" -ne 0 ]; then
-    printf '%s\n' "error: araya は入れましたが、Discord bot の unit を入れられませんでした。上の理由を直してから、$retry_command を実行してください" >&2
+    printf '%s\n' 'この環境では systemd の user manager を使えないため、Araya の unit を入れずに終わります（araya は入れました）' >&2
+  elif [ "$service_status" -ne 0 ]; then
+    printf '%s\n' "error: araya は入れましたが、Araya の unit を入れられませんでした。上の理由を直してから、$retry_command を実行してください" >&2
     exit 1
   fi
 fi

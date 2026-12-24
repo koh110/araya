@@ -7,7 +7,7 @@ import {
   launcherStopWaitMs,
   stderrLineWriter,
 } from './child-launcher.ts'
-import { discordUnitSections } from './systemd.ts'
+import { serviceUnitSections } from './systemd.ts'
 import { SHUTDOWN_BUDGET_TOTAL_MS, SHUTDOWN_WAIT_MS } from '../discord/transport.ts'
 
 test('child launcher: stderrLineWriter は 1 件を 1 行として書き、改行を二重エスケープしない', () => {
@@ -69,7 +69,7 @@ test('child launcher: stop wait の default は bot の shutdown budget と unit
   )
 
   // #36 の跨 file 不変条件: runner は bot の drain より先に死なず、unit の SIGKILL より先に諦める
-  const sections = discordUnitSections({
+  const sections = serviceUnitSections({
     authMode: 'env-file',
     dataDir: '/tmp/araya-child-launcher-invariant',
     nodePath: '/usr/bin/node',

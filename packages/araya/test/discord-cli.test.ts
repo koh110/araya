@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, test, vi } from 'vite-plus/test'
 
 import { runCli } from '../src/cli/main.ts'
-import { dataDirHash, discordUnitName, type CommandResult } from '../src/infrastructure/systemd.ts'
+import { dataDirHash, serviceUnitName, type CommandResult } from '../src/infrastructure/systemd.ts'
 import type { DiscordCommandDependencies } from '../src/cli/discord-commands.ts'
 import { RESTART_STOPPING_TEXT } from '../src/discord/restart-notice.ts'
 import { LOOP_STATE_VERSION, defaultState, type LoopProposal } from '../src/loop/model.ts'
@@ -49,7 +49,7 @@ async function makeInstallEnv() {
   const home = path.join(root, 'home')
   const configHome = path.join(root, 'xdg')
   const piAgentDir = path.join(dataDir, 'pi')
-  const entrypoint = path.join(root, 'package', 'bin', 'discord-bot.ts')
+  const entrypoint = path.join(root, 'package', 'bin', 'araya-resident.ts')
   const envRunnerEntrypoint = path.join(root, 'package', 'bin', 'discord-env-runner.ts')
   const opRunnerEntrypoint = path.join(root, 'package', 'bin', 'discord-op-runner.ts')
   const opPath = path.join(root, 'bin', 'op')
@@ -105,7 +105,7 @@ async function makeInstallEnv() {
 }
 
 function unitOf(dataDirReal: string) {
-  return discordUnitName(dataDirHash(dataDirReal))
+  return serviceUnitName(dataDirHash(dataDirReal))
 }
 
 function unitPathOf(installEnv: InstallEnv, unit: string) {
@@ -211,7 +211,7 @@ async function runDiscord(
   let clock = Date.parse('2026-10-31T00:00:00.000Z')
   const sleeps: number[] = []
   await runCli(
-    ['discord', ...args],
+    [args[0] === 'init' ? 'discord' : 'service', ...args],
     async () => {
       throw new Error('Pi を起動しない')
     },
@@ -335,15 +335,9 @@ test('discord install: .env が無ければ env file required。環境変数だ�
   try {
     const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
 
-    // 設定なし（env の Discord key を外す）
     for (const key of DISCORD_CONFIG_KEYS) {
       delete installEnv.env[key]
     }
-    await assert.rejects(
-      runDiscord(installEnv, ['install'], fake),
-      errorWithCode('discord_env_file_required'),
-    )
-    assert.equal(await exists(unitPathOf(installEnv, unitOf(installEnv.dataDir))), false)
 
     // 環境変数だけ
     installEnv.env.ARAYA_DISCORD_BOT_TOKEN = BOT_TOKEN
@@ -796,7 +790,7 @@ test('discord install: 暗号化 credential と LoadCredentialEncrypted を使�
       await fs.readFile(unitPath, 'utf8'),
       [
         '[Unit]',
-        `Description=araya discord ${dataDirReal}`,
+        `Description=araya ${dataDirReal}`,
         'StartLimitIntervalSec=0',
         '',
         '[Service]',
@@ -816,7 +810,7 @@ test('discord install: 暗号化 credential と LoadCredentialEncrypted を使�
         'TimeoutStopSec=30',
         'StandardInput=null',
         'StandardOutput=null',
-        `StandardError=append:${path.join(dataDirReal, 'logs', 'discord-launcher.log')}`,
+        `StandardError=append:${path.join(dataDirReal, 'logs', 'araya-launcher.log')}`,
         '',
         '[Install]',
         'WantedBy=default.target',
@@ -842,7 +836,7 @@ test('discord install: 暗号化 credential と LoadCredentialEncrypted を使�
     assert.equal((await fs.stat(path.join(installEnv.dataDir, 'logs'))).mode & 0o777, 0o700)
     // launcher log は systemd の StandardError=append: が書くが、install が unit を書く前に 0600 で用意する
     // （#13 の受け入れ検証で 0664 だった。unit の restart 前に作るので、unit 作成・enable より前の state になる）
-    const launcherLogPath = path.join(installEnv.dataDir, 'logs', 'discord-launcher.log')
+    const launcherLogPath = path.join(installEnv.dataDir, 'logs', 'araya-launcher.log')
 
     assert.equal((await fs.stat(launcherLogPath)).isFile(), true)
     assert.equal((await fs.stat(launcherLogPath)).mode & 0o777, 0o600)
@@ -1281,7 +1275,7 @@ test('discord install: 平文 .env は1Passwordなしで systemd LoadCredential 
   await writePlainDiscordEnv(installEnv)
   await fs.rm(installEnv.opTokenFile, { force: true })
   // systemd が先に書いていた状態（実測 0664・trace 済み）を再現する。install は mode だけ整えて本文は消さない
-  const launcherLogPath = path.join(installEnv.dataDir, 'logs', 'discord-launcher.log')
+  const launcherLogPath = path.join(installEnv.dataDir, 'logs', 'araya-launcher.log')
 
   await fs.mkdir(path.dirname(launcherLogPath), { recursive: true, mode: 0o700 })
   await fs.writeFile(launcherLogPath, 'previous launcher trace\n', 'utf8')
@@ -1347,7 +1341,7 @@ test('discord install: launcher log を 0600 に整えられなくても warning
   await writePlainDiscordEnv(installEnv)
   const dataDirReal = await fs.realpath(installEnv.dataDir)
   // append: の先に directory が有る状態（file にできない）。mode を整える処理は失敗しても install を止めない
-  const launcherLogPath = path.join(dataDirReal, 'logs', 'discord-launcher.log')
+  const launcherLogPath = path.join(dataDirReal, 'logs', 'araya-launcher.log')
 
   await fs.mkdir(launcherLogPath, { recursive: true, mode: 0o700 })
   const fake = createFakeSystemd({
@@ -1584,7 +1578,7 @@ test('discord install: ready にならなければ warning を出して、その
     assert.equal(readField(output, 'ready'), false)
     assert.equal(readField(output, 'linger'), false)
     assert.ok(stderr.includes(`warning: ${unit} の起動が確認できませんでした`), stderr)
-    assert.ok(stderr.includes('logout すると Discord bot が止まります'), stderr)
+    assert.ok(stderr.includes('logout すると Araya が止まります'), stderr)
     assert.equal(sleeps.length, 50, '10 秒を 200ms 刻みで待つ')
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
@@ -1635,7 +1629,7 @@ test('discord init: .env を mode 0600 で作り、内容を表示せず path �
   }
 })
 
-test('discord run: foreground では unit 稼働を確かめずに bot を動かし、code 1 は discord_run_failed', async () => {
+test('discord run: foreground では unit 稼働を確かめずに bot を動かし、code 1 は service_run_failed', async () => {
   const installEnv = await makeInstallEnv()
   const fake = createFakeSystemd({})
 
@@ -1658,7 +1652,7 @@ test('discord run: foreground では unit 稼働を確かめずに bot を動か
           return 1
         },
       }),
-      errorWithCode('discord_run_failed'),
+      errorWithCode('service_run_failed'),
     )
 
     for (const key of DISCORD_CONFIG_KEYS) {
@@ -1853,6 +1847,32 @@ test('discord install: 停止通知の投稿に失敗しても restart を続行
     assert.ok(stderr.includes('warning: 再起動通知の投稿に失敗しました'), stderr)
     assert.ok(!stderr.includes(BOT_TOKEN), stderr)
     assert.equal(readField(output, 'ready'), true)
+  } finally {
+    await fs.rm(installEnv.root, { recursive: true, force: true })
+  }
+})
+
+test('service install: Discord の設定が無ければ Paseo bridge だけの unit を入れ、旧 unit を止めて消す', async () => {
+  const installEnv = await makeInstallEnv()
+
+  try {
+    const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
+
+    for (const key of DISCORD_CONFIG_KEYS) {
+      delete installEnv.env[key]
+    }
+    const unit = unitOf(installEnv.dataDir)
+    const legacy = unit.replace('araya-', 'araya-discord-')
+    await fs.mkdir(path.dirname(unitPathOf(installEnv, legacy)), { recursive: true })
+    await fs.writeFile(unitPathOf(installEnv, legacy), '[Unit]\n')
+
+    await runDiscord(installEnv, ['install'], fake)
+
+    const text = await fs.readFile(unitPathOf(installEnv, unit), 'utf8')
+    assert.match(text, /ExecStart=.*araya-resident\.ts --data-dir/u)
+    assert.match(text, /Environment=ARAYA_FRONTEND_BRIDGE_ENABLED=1/u)
+    assert.doesNotMatch(text, /LoadCredential|ARAYA_DISCORD_/u)
+    assert.equal(await exists(unitPathOf(installEnv, legacy)), false)
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }

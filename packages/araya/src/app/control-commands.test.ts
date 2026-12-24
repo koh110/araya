@@ -635,7 +635,7 @@ test('Discord control command: /araya status は汎用準備待ちを background
   }
 })
 
-test('Discord control command: 知らない subcommand はエラー応答と discord_control_failed', async () => {
+test('Discord control command: 知らない subcommand はエラー応答と control_failed', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-control-'))
 
   try {
@@ -665,7 +665,7 @@ test('Discord control command: 知らない subcommand はエラー応答と dis
       context,
     )
     assert.match(context.sends[0] ?? '', /知りません/u)
-    assert.equal(logs[0]?.type, 'discord_control_failed')
+    assert.equal(logs[0]?.type, 'control_failed')
 
     await control.handle(
       {
@@ -732,10 +732,7 @@ test('Discord control command: /loop dispatch は bot process の dataDir で in
     assert.match(written.injectRequests[0]?.requestId ?? '', /^loop-inject:abc:\d+$/u)
     assert.equal(
       logs.some((entry) => {
-        return (
-          entry.type === 'discord_control_command' &&
-          String(entry.command).includes('loop dispatch')
-        )
+        return entry.type === 'control_command' && String(entry.command).includes('loop dispatch')
       }),
       true,
     )
@@ -885,16 +882,13 @@ test('Discord control command: /loop proposal list・history と /loop evidence 
     )
     assert.equal(
       logs.some((entry) => {
-        return (
-          entry.type === 'discord_control_command' &&
-          String(entry.command) === 'loop proposal history'
-        )
+        return entry.type === 'control_command' && String(entry.command) === 'loop proposal history'
       }),
       true,
     )
     assert.equal(
       logs.some((entry) => {
-        return entry.type === 'discord_control_command' && String(entry.command) === 'loop evidence'
+        return entry.type === 'control_command' && String(entry.command) === 'loop evidence'
       }),
       true,
     )
@@ -926,10 +920,7 @@ test('Discord control command: /loop proposal の未知の subcommand は epheme
     )
     assert.equal(
       logs.some((entry) => {
-        return (
-          entry.type === 'discord_control_failed' &&
-          String(entry.command) === 'loop proposal archive'
-        )
+        return entry.type === 'control_failed' && String(entry.command) === 'loop proposal archive'
       }),
       true,
     )
@@ -1095,7 +1086,7 @@ test('Discord control command: /loop goal purge は retired 済み goal だけ�
     assert.match(context.sends[4] ?? '', /active goals: 1\/1（max 20）/u)
     assert.equal(
       logs.some((entry) => {
-        return entry.type === 'discord_control_command'
+        return entry.type === 'control_command'
       }),
       true,
     )
@@ -1181,7 +1172,7 @@ test('Discord control command: /araya model は model を切り替え、config.j
     })
 
     const commandLog = logs.find((entry) => {
-      return entry.type === 'discord_control_command' && entry.command === 'araya model'
+      return entry.type === 'control_command' && entry.command === 'araya model'
     })
     assert.ok(commandLog)
     assert.equal(commandLog.model, 'anthropic/claude-sonnet-5')
@@ -1285,7 +1276,7 @@ test('Discord control command: /araya model 引数なしは選択できる model
     assert.deepEqual(saved, { agent: { model: 'faux/current-model' } })
 
     const listLog = logs.find((entry) => {
-      return entry.type === 'discord_control_command' && entry.command === 'araya model list'
+      return entry.type === 'control_command' && entry.command === 'araya model list'
     })
     assert.ok(listLog)
     assert.equal(listLog.count, 2)

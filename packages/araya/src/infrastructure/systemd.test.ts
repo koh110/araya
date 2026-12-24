@@ -7,7 +7,7 @@ import { test } from 'vite-plus/test'
 import { pathToFileURL } from 'node:url'
 
 import {
-  buildDiscordUnitFile,
+  buildServiceUnitFile,
   createSystemdOps,
   discordOpServiceAccountTokenFilePath,
   encryptSystemdCredential,
@@ -181,7 +181,7 @@ test('systemd-units: Discord service unit は標準 .env と任意1Password mode
     ['ARAYA_DATA_DIR', dataDir],
     ['PATH', '/usr/bin:/bin'],
   ] as const
-  const plain = buildDiscordUnitFile({
+  const plain = buildServiceUnitFile({
     authMode: 'env-file',
     dataDir,
     nodePath: '/usr/bin/node',
@@ -196,7 +196,7 @@ test('systemd-units: Discord service unit は標準 .env と任意1Password mode
   assert.ok(!plain.includes('OP_SERVICE_ACCOUNT_TOKEN'), plain)
   assert.ok(!plain.includes('Environment=ARAYA_DISCORD_'), plain)
 
-  const op = buildDiscordUnitFile({
+  const op = buildServiceUnitFile({
     authMode: '1password',
     dataDir,
     nodePath: '/usr/bin/node',
@@ -221,7 +221,7 @@ test('systemd-units: Discord service unit は標準 .env と任意1Password mode
   assert.ok(!op.includes('OP_SERVICE_ACCOUNT_TOKEN'), op)
 
   assert.throws(() => {
-    return buildDiscordUnitFile({
+    return buildServiceUnitFile({
       authMode: 'env-file',
       dataDir,
       nodePath: '/usr/bin/node',

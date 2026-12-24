@@ -111,7 +111,7 @@ test('notification retry worker shutdown stays within budget while tracker stora
     const readyDeadline = Date.now() + 5_000
     while (
       !entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }) &&
       Date.now() < readyDeadline
     ) {
@@ -121,7 +121,7 @@ test('notification retry worker shutdown stays within budget while tracker stora
     }
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
     )
     await pendingStarted
@@ -210,7 +210,7 @@ test('Paseo-only Bridge rejects new submissions before retry-worker shutdown set
     const readyDeadline = Date.now() + 5_000
     while (
       !entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }) &&
       Date.now() < readyDeadline
     ) {
@@ -220,7 +220,7 @@ test('Paseo-only Bridge rejects new submissions before retry-worker shutdown set
     }
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
     )
     await pendingStarted
@@ -355,7 +355,7 @@ test('notification retry worker does not resume fallback delivery after shutdown
     const readyDeadline = Date.now() + 5_000
     while (
       !entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }) &&
       Date.now() < readyDeadline
     ) {
@@ -365,7 +365,7 @@ test('notification retry worker does not resume fallback delivery after shutdown
     }
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
     )
     await appendStarted

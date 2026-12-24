@@ -671,7 +671,7 @@ test('Discord live message arriving after shutdown starts remains unfinished for
     assert.equal(submits, 0, 'shutdown must not start a new conversation turn')
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'discord_chat_ignored' && entry.reason === 'shutting_down'
+        return entry.type === 'chat_ignored' && entry.reason === 'shutting_down'
       }),
       `shutdown rejection was not logged: ${JSON.stringify(
         entries.map((entry) => {

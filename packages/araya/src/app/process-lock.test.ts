@@ -6,9 +6,9 @@ import { test } from 'vite-plus/test'
 
 import {
   currentDiscordLockOwner,
-  discordLockOwnerPath,
-  discordLockOwnerStatus,
-  discordLockPath,
+  processOwnerPath,
+  lockOwnerStatus,
+  processLockPath,
   reclaimDeadDiscordProcessLock,
   writeDiscordLockOwner,
 } from './process-lock.ts'
@@ -22,7 +22,7 @@ async function createDataDir(prefix: string): Promise<string> {
 }
 
 async function createLockDir(dataDir: string, mtimeMs: number): Promise<string> {
-  const lockPath = discordLockPath(dataDir)
+  const lockPath = processLockPath(dataDir)
   await fs.mkdir(lockPath)
   const when = new Date(mtimeMs)
   await fs.utimes(lockPath, when, when)
@@ -36,10 +36,10 @@ test('process lock: 取得中の holder は alive で、lock はそのまま残�
   try {
     const owner = currentDiscordLockOwner()
     assert.equal(owner.pid, process.pid)
-    assert.equal(discordLockOwnerStatus(owner), 'alive')
+    assert.equal(lockOwnerStatus(owner), 'alive')
 
     await writeDiscordLockOwner(dataDir, owner)
-    const ownerStat = await fs.stat(discordLockOwnerPath(dataDir))
+    const ownerStat = await fs.stat(processOwnerPath(dataDir))
     assert.equal(ownerStat.mode & 0o777, 0o600)
 
     const lockPath = await createLockDir(dataDir, Date.now() - 20_000)
@@ -85,7 +85,7 @@ test('process lock: 死んだ holder の残留は stale（30 s）を待たずに
     assert.ok(reclaim.lockAgeMs >= 19_000)
     await assert.rejects(fs.access(lockPath), { code: 'ENOENT' })
     // 回収側が owner record も片付ける（次の起動が古い owner を誤読しない）
-    await assert.rejects(fs.access(discordLockOwnerPath(dataDir)), { code: 'ENOENT' })
+    await assert.rejects(fs.access(processOwnerPath(dataDir)), { code: 'ENOENT' })
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
@@ -120,7 +120,7 @@ test('process lock: mtime が新しい（refresh 中）なら holder が死ん�
 })
 
 test('process lock: 同じ PID でも starttime が違えば PID 再利用として扱う', () => {
-  const status = discordLockOwnerStatus({
+  const status = lockOwnerStatus({
     pid: process.pid,
     starttime: 'not-the-real-starttime',
     startedAt: new Date().toISOString(),

@@ -269,7 +269,7 @@ export function startResidentCliControl(deps: ResidentCliControlDependencies) {
         if (chatHandler === null) {
           if (command === 'status') {
             // 読み取りの status だけは startup 中でも答える（session が無いので会話の状態は出せない）
-            return '会話 session はまだ ready ではありません（起動中）。unit の稼働は araya discord status で確かめてください'
+            return '会話 session はまだ ready ではありません（起動中）。unit の稼働は araya service status で確かめてください'
           }
 
           throw new Error('chat_session_unavailable: 会話 session がまだ ready ではありません')
@@ -291,11 +291,11 @@ export function startResidentCliControl(deps: ResidentCliControlDependencies) {
       },
     })
     cliControl.start()
-    deps.log({ type: 'discord_cli_control_started', pollMs: deps.pollMs ?? CLI_CONTROL_POLL_MS })
+    deps.log({ type: 'cli_control_started', pollMs: deps.pollMs ?? CLI_CONTROL_POLL_MS })
     return cliControl
   } catch (error) {
     deps.log({
-      type: 'discord_cli_control_failed',
+      type: 'cli_control_failed',
       message: deps.redactor
         .redact(error instanceof Error ? error.message : String(error))
         .slice(0, 500),

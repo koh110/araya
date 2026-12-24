@@ -1,4 +1,5 @@
-// Araya process の実行 file・composition root（main）。bin/discord-bot.ts・CLI（araya discord run）
+import { isFrontendBridgeEnabled } from './infrastructure/service-contract.ts'
+// Araya process の実行 file・composition root（main）。bin/araya-resident.ts・CLI（araya service run）
 //・test はこの main を直接呼ぶだけで、transport を選ぶ側には何もさせない。
 // process wrapper（logger・process lock・signal 統合）もこの file が所有し、組み立てを線形に書く:
 // lock 取得 → plugin 読み込み（registry から transport 名で）→ plugin の prepare
@@ -25,7 +26,8 @@ import {
   writeProcessLockOwner,
   type ProcessLockReclaim,
 } from './app/process-lock.ts'
-import { createDiscordPlugin, type DiscordPluginOptions } from './discord/transport.ts'
+import { createResidentPlugin } from './app/resident.ts'
+import type { DiscordPluginOptions } from './discord/transport.ts'
 import { collectSecretValues, createRedactor, type Redactor } from './infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from './infrastructure/private-file-mode.ts'
 
@@ -74,9 +76,7 @@ export type MainDependencies = {
   // logger。無ければこの file が <dataDir>/logs/<transport>.log（JSON lines）を作る
   log?: (entry: Record<string, unknown>) => void
   createChatSession?: typeof createDefaultArayaAgentSession
-  // 起動する transport。既定 discord（plugin は現状この 1 つ。slack 等は後日 registry に追加）
-  transport?: TransportName
-  // plugin ごとの options bag（key は transport 名）。discord が readDiscordBot 相当の knobs を持つ
+  // 常駐 process と Discord adapter の options
   discord?: DiscordPluginOptions
 }
 
@@ -100,14 +100,29 @@ const PROCESS_LOCK_UPDATE_MS = 10_000
 // その半分より若い lock を削るのは「 refresh が止まっている」証拠が揃うまで待つ
 const PROCESS_LOCK_MIN_RECLAIM_AGE_MS = PROCESS_LOCK_UPDATE_MS / 2
 
-// Plugin registry: transport 名 → plugin factory。後日の slack などが増えるのは
-// 「plugin を実装してここに 1 行足す + MainDependencies に options bag を足す」だけで、
-// main の組み立て手順（lock → prepare → appHost → start → run）は.transport 非依存で変わらない
-const TRANSPORT_PLUGINS = {
-  discord: createDiscordPlugin,
-} as const
+// lock 名と log 名に使う process 名
+const PROCESS_NAME = 'araya'
+// 名前を変える前の process の lock。更新されている間は同じ dataDir で起動しない
+const LEGACY_LOCK_NAME = '.discord-bot.lock'
 
-type TransportName = keyof typeof TRANSPORT_PLUGINS
+// Discord の設定は環境変数か <dataDir>/.env にある。どちらも無ければ Discord の module を読み込まない
+function hasDiscordSettings(dataDir: string, env: Readonly<Record<string, string | undefined>>) {
+  return (
+    Object.entries(env).some(([name, value]) => {
+      return name.startsWith('ARAYA_DISCORD_') && value !== undefined && value !== ''
+    }) || fs.existsSync(path.join(dataDir, '.env'))
+  )
+}
+
+function isLegacyProcessRunning(dataDir: string) {
+  try {
+    const { mtimeMs } = fs.statSync(path.join(dataDir, LEGACY_LOCK_NAME))
+
+    return Date.now() - mtimeMs < PROCESS_LOCK_STALE_MS
+  } catch {
+    return false
+  }
+}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
@@ -140,7 +155,7 @@ async function createFileLogger(dataDir: string, name: string) {
   const outcome = await ensurePrivateLogFile(filePath)
 
   if (!outcome.ok) {
-    log({ type: `${name}_log_mode_failed`, message: outcome.message.slice(0, 500) })
+    log({ type: `log_mode_failed`, message: outcome.message.slice(0, 500) })
   }
 
   return log
@@ -191,7 +206,7 @@ async function acquireProcessLock(
   }
 
   log({
-    type: `${name}_lock_reclaimed`,
+    type: `lock_reclaimed`,
     ownerPid: reclaim.ownerPid,
     ownerStatus: reclaim.ownerStatus,
     lockAgeMs: Math.round(reclaim.lockAgeMs),
@@ -206,7 +221,7 @@ async function acquireProcessLock(
 }
 
 function lockedError(name: string, reclaim: ProcessLockReclaim): Error {
-  return Object.assign(new Error(`${name}_already_running`), {
+  return Object.assign(new Error(`already_running`), {
     code: 'ELOCKED',
     lockReason: reclaim.reason,
     lockOwnerPid: reclaim.ownerPid,
@@ -269,39 +284,43 @@ function defaultSleep(ms: number, signal: AbortSignal) {
 // ok の場合は createAppHost で session・loop の lifecycle を組み立ててから plugin の runtime に
 // 渡し、終了 code は runtime の戻り値。process 全体で 1 箇所でのみ assembly する
 export async function main(deps: MainDependencies): Promise<number> {
-  const transportName = deps.transport ?? 'discord'
-
   try {
     await fs.promises.mkdir(path.join(deps.dataDir, 'logs'), { recursive: true, mode: 0o700 })
   } catch {
     // transport の prepare が設定の誤りを処理し、必要なら失敗を記録する
   }
 
-  const log = deps.log ?? (await createFileLogger(deps.dataDir, transportName))
+  const log = deps.log ?? (await createFileLogger(deps.dataDir, PROCESS_NAME))
   const redactor = createRedactor(collectSecretValues(deps.env))
   // lock の維持が壊れた（stale を越えて mtime を更新できなかった）ときは library の既定である timer 内 throw
   // （未処理例外で process が死んで残留 lock を残すもう一つの入口）にせず、clean shutdown に入る
   const lockLost = new AbortController()
   function onLockCompromised(error: Error): void {
     log({
-      type: `${transportName}_lock_compromised`,
+      type: `lock_compromised`,
       message: redactor.redact(errorMessage(error)).slice(0, 500),
     })
     lockLost.abort()
   }
   let acquired: { release: () => Promise<void>; canonicalDataDir: string }
 
+  if (isLegacyProcessRunning(deps.dataDir)) {
+    log({ type: `already_running`, lockReason: 'legacy_process' })
+
+    return 1
+  }
+
   try {
-    acquired = await acquireProcessLock(deps.dataDir, transportName, log, onLockCompromised)
+    acquired = await acquireProcessLock(deps.dataDir, PROCESS_NAME, log, onLockCompromised)
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ELOCKED') {
-      log({ type: `${transportName}_already_running`, ...lockDiagnosticsOf(error) })
+      log({ type: `already_running`, ...lockDiagnosticsOf(error) })
 
       return 1
     }
 
     log({
-      type: `${transportName}_instance_lock_failed`,
+      type: `instance_lock_failed`,
       message: redactor.redact(errorMessage(error)).slice(0, 500),
     })
 
@@ -342,9 +361,19 @@ export async function main(deps: MainDependencies): Promise<number> {
       stopSignal: shutdown.signal,
     }
 
-    // transport を plugin として registry から読み込む。options bag の key（discord 等）は
-    // MainDependencies の対応 field。組み立て手順は以下、transport 非依存で同じ
-    const plugin = TRANSPORT_PLUGINS[transportName](ctx, deps.discord ?? {})
+    const useDiscord =
+      deps.discord?.paseoOnly !== true && hasDiscordSettings(deps.dataDir, deps.env)
+
+    // Discord が無いときの接続口は Paseo bridge だけ。どちらも無ければ起動しない
+    if (!useDiscord && deps.discord?.paseoOnly !== true && !isFrontendBridgeEnabled(deps.env)) {
+      log({ type: 'no_entrypoint', discord: 'not_configured', paseoBridge: 'disabled' })
+
+      return 1
+    }
+
+    const plugin = useDiscord
+      ? (await import('./discord/transport.ts')).createDiscordPlugin(ctx, deps.discord ?? {})
+      : createResidentPlugin(ctx, deps.discord ?? {})
 
     // plugin（adapter）の準備。続けられない場合は log 済みで exitCode だけ返す
     const prepared = await plugin.prepare(ctx)
@@ -376,6 +405,6 @@ export async function main(deps: MainDependencies): Promise<number> {
       // 回収済み lock の release 失敗（ENOTACQUIRED 等）で終了処理を止めない
     }
 
-    await removeProcessLockOwner(acquired.canonicalDataDir, transportName)
+    await removeProcessLockOwner(acquired.canonicalDataDir, PROCESS_NAME)
   }
 }

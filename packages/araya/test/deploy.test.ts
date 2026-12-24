@@ -62,7 +62,7 @@ const FAKE_ARAYA = `#!/bin/sh
 printf '%s\\t%s\\t%s\\t%s\\n' araya "$*" "$0" "$PATH" >> "$DEPLOY_TEST_LOG"
 result=\${DEPLOY_TEST_ARAYA_RESULT:-ok}
 if [ "$result" = 'ok' ]; then
-  echo '{"unit":"araya-discord-test.service"}'
+  echo '{"unit":"araya-test.service"}'
   echo 'logout すると Discord bot が止まります（test）' >&2
   exit 0
 fi
@@ -331,7 +331,7 @@ async function findNpmCli() {
   return null
 }
 
-test('deploy: npm install の後に、入れた araya で discord install を、npm run が足した PATH の entry を外して実行する', async () => {
+test('deploy: npm install の後に、入れた araya で service install を、npm run が足した PATH の entry を外して実行する', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -347,15 +347,15 @@ test('deploy: npm install の後に、入れた araya で discord install を、
       'npm pack',
       'npm pack',
       'npm install',
-      'araya discord',
+      'araya service',
     ])
     const discordInstall = calls[4]
     assert.ok(discordInstall)
-    assert.equal(discordInstall.args, 'discord install')
+    assert.equal(discordInstall.args, 'service install')
     assert.equal(discordInstall.self, path.join(fixture.prefix, 'bin', 'araya'))
     assert.equal(discordInstall.path, fixture.originalPath)
-    // discord install の stdout と stderr（linger の注意など）は、そのまま利用者に見える
-    assert.match(result.stdout, /araya-discord-test\.service/u)
+    // service install の stdout と stderr（linger の注意など）は、そのまま利用者に見える
+    assert.match(result.stdout, /araya-test\.service/u)
     assert.match(result.stderr, /logout すると Discord bot が止まります（test）/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -375,14 +375,14 @@ test('deploy: npm run を入れ子で実行したときは、重ねて足され�
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const discordInstall = (await readCalls(fixture.logPath)).at(-1)
     assert.equal(discordInstall?.command, 'araya')
-    assert.equal(discordInstall?.args, 'discord install')
+    assert.equal(discordInstall?.args, 'service install')
     assert.equal(discordInstall?.path, originalPath)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('deploy: npm run を通さずに実行したときは、PATH を変えずに discord install を実行する', async () => {
+test('deploy: npm run を通さずに実行したときは、PATH を変えずに service install を実行する', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -393,14 +393,14 @@ test('deploy: npm run を通さずに実行したときは、PATH を変えず�
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     const discordInstall = (await readCalls(fixture.logPath)).at(-1)
     assert.equal(discordInstall?.command, 'araya')
-    assert.equal(discordInstall?.args, 'discord install')
+    assert.equal(discordInstall?.args, 'service install')
     assert.equal(discordInstall?.path, pathValue)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
-test('deploy: discord install が終了 code 69（この環境では Discord bot を使えない）で終わったときは、注意を出して終了 code 0 で終わる', async () => {
+test('deploy: service install が終了 code 69（この環境では Discord bot を使えない）で終わったときは、注意を出して終了 code 0 で終わる', async () => {
   for (const code of ['unsupported_platform', 'systemd_unavailable']) {
     const fixture = await makeDeployFixture()
 
@@ -420,7 +420,7 @@ test('deploy: discord install が終了 code 69（この環境では Discord bot
   }
 })
 
-test('deploy: discord install がほかの終了 code で終わったときは、stderr の文によらず、araya を入れたまま終了 code 1 で終わる', async () => {
+test('deploy: service install がほかの終了 code で終わったときは、stderr の文によらず、araya を入れたまま終了 code 1 で終わる', async () => {
   // stderr の行が systemd_unavailable などの形でも、終了 code が 69 でなければ deploy の失敗にする
   const cases = [
     { code: 'systemctl_failed', exit: '1' },
@@ -449,7 +449,7 @@ test('deploy: discord install がほかの終了 code で終わったときは�
   }
 })
 
-test('deploy: npm install が失敗したときは、discord install を実行しない', async () => {
+test('deploy: npm install が失敗したときは、service install を実行しない', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -472,7 +472,7 @@ test('deploy: npm install が失敗したときは、discord install を実行�
 const npmCli = await findNpmCli()
 
 test.skipIf(npmCli === null)(
-  'deploy: 本物の npm で npm run deploy を実行しても、npm run が足した PATH の entry を外して discord install を実行する',
+  'deploy: 本物の npm で npm run deploy を実行しても、npm run が足した PATH の entry を外して service install を実行する',
   async () => {
     assert.ok(npmCli)
     const fixture = await makeDeployFixture()
@@ -514,7 +514,7 @@ test.skipIf(npmCli === null)(
         'npm pack',
         'npm pack',
         'npm install',
-        'araya discord',
+        'araya service',
       ])
       // deploy.sh の中の npm は、npm run が足した entry の付いた PATH で動いた
       const pack = calls[1]
@@ -641,7 +641,7 @@ test('deploy: 本物の araya の CLI が、PATH に systemctl が無くて syst
   }
 })
 
-test('deploy: 本物の araya の CLI が .env の誤りで discord install に失敗したときは、終了 code 1 で終わり、unit file を書かない', async () => {
+test('deploy: 本物の araya の CLI が .env の誤りで service install に失敗したときは、終了 code 1 で終わり、unit file を書かない', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -673,7 +673,7 @@ test('deploy: .env が無いときは araya を入れたまま、unit を入れ�
     const result = await runDeployScript(fixture, fixture.originalPath)
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
-    assert.match(result.stderr, /araya discord init → araya discord install/u)
+    assert.match(result.stderr, /araya discord init → araya service install/u)
     const calls = await readCalls(fixture.logPath)
     assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install'])
     await fs.access(path.join(fixture.prefix, 'bin', 'araya'))
@@ -682,7 +682,7 @@ test('deploy: .env が無いときは araya を入れたまま、unit を入れ�
   }
 })
 
-test('deploy: .env に 1Password の参照（op://）があるときは、npm install の後に、op run 経由で discord install --auth-mode 1password を、npm run が足した PATH の entry を外して実行する', async () => {
+test('deploy: .env に 1Password の参照（op://）があるときは、npm install の後に、op run 経由で service install --auth-mode 1password を、npm run が足した PATH の entry を外して実行する', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -702,20 +702,20 @@ test('deploy: .env に 1Password の参照（op://）があるときは、npm in
       'npm pack',
       'npm install',
       'op run',
-      'araya discord',
+      'araya service',
     ])
     const araya = path.join(fixture.prefix, 'bin', 'araya')
     const opRun = calls[4]
     assert.ok(opRun)
     assert.equal(
       opRun.args,
-      `run --env-file=${path.join(fixture.dataDir, '.env')} -- ${araya} discord install --auth-mode 1password`,
+      `run --env-file=${path.join(fixture.dataDir, '.env')} -- ${araya} service install --auth-mode 1password`,
     )
     assert.equal(opRun.self, path.join(fixture.binDir, 'op'))
     assert.equal(opRun.path, fixture.originalPath)
     const discordInstall = calls[5]
     assert.ok(discordInstall)
-    assert.equal(discordInstall.args, 'discord install --auth-mode 1password')
+    assert.equal(discordInstall.args, 'service install --auth-mode 1password')
     assert.equal(discordInstall.self, araya)
     assert.equal(discordInstall.path, fixture.originalPath)
   } finally {
@@ -723,7 +723,7 @@ test('deploy: .env に 1Password の参照（op://）があるときは、npm in
   }
 })
 
-test('deploy: op run 経由の discord install が 69 以外で失敗したときは、op run の形で実行し直す案内を出して終了 code 1 で終わる', async () => {
+test('deploy: op run 経由の service install が 69 以外で失敗したときは、op run の形で実行し直す案内を出して終了 code 1 で終わる', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -739,7 +739,7 @@ test('deploy: op run 経由の discord install が 69 以外で失敗したと�
     assert.match(result.stderr, /^systemctl_failed: test の失敗$/mu)
     assert.ok(
       result.stderr.includes(
-        `op run --env-file=${path.join(fixture.dataDir, '.env')} -- araya discord install --auth-mode 1password を実行してください`,
+        `op run --env-file=${path.join(fixture.dataDir, '.env')} -- araya service install --auth-mode 1password を実行してください`,
       ),
       result.stderr,
     )
@@ -794,11 +794,11 @@ test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCO
       'npm pack',
       'npm pack',
       'npm install',
-      'araya discord',
+      'araya service',
     ])
     const discordInstall = calls[4]
     assert.ok(discordInstall)
-    assert.equal(discordInstall.args, 'discord install --auth-mode 1password')
+    assert.equal(discordInstall.args, 'service install --auth-mode 1password')
     assert.equal(discordInstall.self, path.join(fixture.prefix, 'bin', 'araya'))
     assert.equal(discordInstall.path, fixture.originalPath)
     // deploy は credential file に触れない
@@ -834,7 +834,7 @@ test('deploy: .env に 1Password の参照（op://）があり、PATH に op が
   }
 })
 
-test('deploy: .env の op:// がコメント行にしか無いときは、op を使わずに discord install を実行する', async () => {
+test('deploy: .env の op:// がコメント行にしか無いときは、op を使わずに service install を実行する', async () => {
   const fixture = await makeDeployFixture()
 
   try {
@@ -854,9 +854,9 @@ test('deploy: .env の op:// がコメント行にしか無いときは、op を
       'npm pack',
       'npm pack',
       'npm install',
-      'araya discord',
+      'araya service',
     ])
-    assert.equal(calls[4]?.args, 'discord install')
+    assert.equal(calls[4]?.args, 'service install')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

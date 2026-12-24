@@ -1,3 +1,4 @@
+import { verifyServiceUnit } from '../app/resident.ts'
 import { type ShutdownWaits } from '../app/resident.ts'
 import {
   createResidentLoopPorts,
@@ -21,7 +22,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
-import { dataDirHash, discordUnitName } from '../infrastructure/systemd.ts'
+import { dataDirHash, serviceUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
 import { createFrontendBridge, frontendBridgeErrorCode } from '../frontend/bridge.ts'
 import { type NotificationEvent, type NotificationSinkProgress } from '../notifications/delivery.ts'
@@ -70,13 +71,13 @@ const DEFAULT_POLL_MS = 5_000
 // durable task report の event ID（agent/host.ts の reportEventId）。32 桁の 16 進数を持つ
 const REPORT_EVENT_ID_PATTERN = /^araya-report-([0-9a-f]{32})$/u
 // #69: 実行中の conversation turn を drain budget だけ待って救えるのは「終わりかけの turn」だけ。
-// production の discord.log で置き去りにした turn の経過時間は 2026-11-24〜11-29 の 14 件で
+// production の araya.log で置き去りにした turn の経過時間は 2026-11-24〜11-29 の 14 件で
 // 5,705〜60,684 s（中央値 5,753 s）で、budget を延らせても終われない。これ以上続いている turn は
 // 待たずに置き去りにし、resume（durable run の resume と backfill）に任せる
 export const SHUTDOWN_DRAIN_GIVE_UP_AFTER_MS = 20_000
 // env で上から押すときの上限。これを超えると「常に budget を使い切る」になるのでここで止める
 export const SHUTDOWN_DRAIN_GIVE_UP_MAX_MS = 5 * 60_000
-// bot process に渡す設定名。systemd unit の Environment= は `araya discord install` が ARAYA_DISCORD_* を unit に
+// 常駐 process に渡す設定名。systemd unit の Environment= は `araya service install` が ARAYA_DISCORD_* を unit に
 // 書かない設計なので、`systemctl edit --user <unit>` の drop-in で渡す（runner の allowlist を通る）
 const SHUTDOWN_DRAIN_GIVE_UP_ENV_NAME = 'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS'
 
@@ -130,7 +131,7 @@ export function decideChatDrainWait(
 export type DiscordPluginOptions = {
   // Discordを使わず、同じmain sessionをPaseo Bridgeだけで公開する foreground mode。
   paseoOnly?: boolean
-  // systemd の unit として起動したことを確かめる。foreground（araya discord run）と test では false を渡す
+  // systemd の unit として起動したことを確かめる。foreground（araya service run）と test では false を渡す
   verifyUnit?: boolean
   pollMs?: number
   frontendBridgeStartTimeoutMs?: number
@@ -159,45 +160,6 @@ export type DiscordPluginOptions = {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
-}
-
-// systemd unit process であることを INVOCATION_ID と cgroup で確かめる
-async function verifyDiscordUnit(
-  expectedUnit: string,
-  env: Readonly<Record<string, string | undefined>>,
-) {
-  const invocationId = env.INVOCATION_ID ?? ''
-
-  if (invocationId === '') {
-    throw Object.assign(
-      new Error(
-        'discord_unit_unverified: INVOCATION_ID がありません。systemd の unit として起動するか、foreground では araya discord run を使ってください',
-      ),
-      { code: 'discord_unit_unverified' },
-    )
-  }
-
-  const cgroup = await fs.promises.readFile('/proc/self/cgroup', 'utf8')
-  const lines = cgroup.trim().split(/\r?\n/u)
-  const unitPathValue =
-    lines
-      .map((line) => {
-        return line.split(':').at(-1) ?? ''
-      })
-      .filter((value) => {
-        return value !== ''
-      })
-      .at(-1) ?? ''
-  const unitName = path.posix.basename(unitPathValue)
-
-  if (unitName !== expectedUnit) {
-    throw Object.assign(
-      new Error(`discord_unit_unverified: unit の名前が一致しません（期待 ${expectedUnit}）`),
-      {
-        code: 'discord_unit_unverified',
-      },
-    )
-  }
 }
 
 // budget 付き待機は infrastructure/budget.ts の shared helper を使う
@@ -255,13 +217,6 @@ export function createDiscordPlugin(
     logSafe({ type, ...extra, message: redactor.redact(errorMessage(error)).slice(0, 500) })
   }
 
-  async function verifyUnitOfDataDir(ctx: ProcessContext) {
-    if (options.verifyUnit === false) return
-
-    const dataHash = dataDirHash(await fs.promises.realpath(ctx.dataDir))
-    await verifyDiscordUnit(discordUnitName(dataHash), ctx.env)
-  }
-
   function discordNonce(eventId: string, chunkIndex: number) {
     const suffix = chunkIndex === 0 ? '' : `-${chunkIndex.toString(36)}`
     // 旧版は durable task report の event ID（araya-report-<16 進 8 桁>）をそのまま nonce にしていた。
@@ -311,7 +266,6 @@ export function createDiscordPlugin(
     resident = createResidentPlugin(ctx, {
       ...options,
       secrets,
-      verifyProcess: verifyUnitOfDataDir,
     })
 
     return await resident.prepare(ctx)
@@ -364,7 +318,7 @@ export function createDiscordPlugin(
     )
     redactor = createRedactor(secretValues)
     const dataHash = dataDirHash(await fs.promises.realpath(dataDir))
-    unit = discordUnitName(dataHash)
+    unit = serviceUnitName(dataHash)
     readyId = randomUUID()
 
     // shutdown budget の実効値を起動ごとに残す。#69 の drain 判定は env で絞れるので、
@@ -380,9 +334,9 @@ export function createDiscordPlugin(
     })
 
     try {
-      await verifyUnitOfDataDir(ctx)
+      await verifyServiceUnit(ctx, options.verifyUnit)
     } catch (error) {
-      logError('discord_unit_unverified', error)
+      logError('unit_unverified', error)
 
       return { ok: false, exitCode: 1 }
     }
@@ -700,7 +654,7 @@ export function createDiscordPlugin(
         // 置き去りにした turn の id は unfinished に残す（discord_shutdown_unfinished に載る）。drain が送る
         // 「今回は処理できませんでした。」（self notice）は送信結果であって処理の完了ではない。2026-11-24 の
         // incident ではこの案内自体が Discord に届いていない（1574692480371392604 で
-        // discord_chat_reply_failed）ので、notice の送信記録を取り直しの skip 条件にしない
+        // chat_reply_failed）ので、notice の送信記録を取り直しの skip 条件にしない
         return
       }
 
@@ -913,7 +867,7 @@ export function createDiscordPlugin(
         if (shuttingDown) {
           // shutdown開始後のmessageは処理済みにせず、次回起動のbackfill対象として保存する
           logSafe({
-            type: 'discord_chat_ignored',
+            type: 'chat_ignored',
             messageId: message.messageId,
             reason: 'shutting_down',
           })
@@ -924,14 +878,14 @@ export function createDiscordPlugin(
         }
 
         // onReady より前に message を受け取った形。turn を走らせていないのに処理完了扱いに
-        // すると、unfinished から出て answered にも入らないまま cursor だけが進む（discord_chat_received
-        // も discord_chat_ignored にも載らない）。受理したが未処理なので unfinished に書き、cursor は進めない
+        // すると、unfinished から出て answered にも入らないまま cursor だけが進む（chat_received
+        // も chat_ignored にも載らない）。受理したが未処理なので unfinished に書き、cursor は進めない
         // （liveProcessingMessageIds には書かない：実行中の id ではないので backfill の取り直しを止める）
         const chatHandler = chatHandlerRef.current
 
         if (!discordReady || chatHandler === null) {
           logSafe({
-            type: 'discord_chat_ignored',
+            type: 'chat_ignored',
             messageId: message.messageId,
             reason: 'handler_not_ready',
           })
@@ -983,7 +937,7 @@ export function createDiscordPlugin(
       onError: (message) => {
         logSafe({ type: 'discord_error', message: redactor.redact(message).slice(0, 500) })
       },
-      // 取りこぼし診断: messageId・IDs・拒否理由だけを discord.log に残す（本文は渡さない）
+      // 取りこぼし診断: messageId・IDs・拒否理由だけを araya.log に残す（本文は渡さない）
       onIgnored: (metadata, failures) => {
         noteLiveMessageDiscarded(metadata.messageId)
         logSafe({
@@ -1461,5 +1415,5 @@ export function createDiscordPlugin(
     return 0
   }
 
-  return { name: 'discord', prepare, run }
+  return { name: 'araya', prepare, run }
 }

@@ -71,7 +71,7 @@ test('main: Discord が未設定なら app host を作らずに終了 code 1 を
       entries.map((entry) => {
         return entry.type
       }),
-      ['discord_disabled'],
+      ['no_entrypoint'],
     )
     assert.equal(
       sessionCreated,

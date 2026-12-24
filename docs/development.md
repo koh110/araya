@@ -30,7 +30,7 @@ npm run typecheck
 - `discord/`: Discord gateway、会話入口、bot state、env/op launcher。bot process 内の loop に `dispatchInject` を配線し、main conversation への inject を `chat.ts` の `inject()` で扱う
 - `infrastructure/`: subprocess 実行、秘密の置換、systemd unit
 
-`packages/araya/bin/` は起動 entrypoint（`cli.ts`、`discord-bot.ts`、`discord-env-runner.ts`、`discord-op-runner.ts`）です。unit file の `ExecStart` は Node.js で dist の absolute path を実行します。
+`packages/araya/bin/` は起動 entrypoint（`cli.ts`、`araya-resident.ts`、`discord-env-runner.ts`、`discord-op-runner.ts`）です。unit file の `ExecStart` は Node.js で dist の absolute path を実行します。
 
 import は相対 path と `.ts` 拡張子を使い、必要な module を直接参照します。build 時に `.js` へ変換します。
 
@@ -48,20 +48,20 @@ npm run araya -- discord init
 npm run araya -- discord run
 ```
 
-`araya discord run` は foreground で 1 度だけ bot を動かす試験起動です。`araya discord install` を checkout から実行すると、unit file の `ExecStart` はその checkout の `packages/araya/dist/`（build 済み code）を指します。checkout を移動・削除すると unit は起動できなくなります。
+`araya service run` は foreground で 1 度だけ bot を動かす試験起動です。`araya service install` を checkout から実行すると、unit file の `ExecStart` はその checkout の `packages/araya/dist/`（build 済み code）を指します。checkout を移動・削除すると unit は起動できなくなります。
 
 ## deploy の仕組み
 
 root で `npm run deploy`（`scripts/deploy.sh`）を実行すると、次のことが起きます。
 
 1. `@araya/shared` と root package（version `0.0.1`）に `npm pack` を実行し、一時 tarball からユーザーの global prefix（既定 `$HOME/.local`、`ARAYA_INSTALL_PREFIX` で変更可）へ install します。`@araya/shared` は registry に無い workspace package のため、araya の tarball と同一の `npm install` に含めて入れます。checkout への symlink ではないため、以後のソース変更は再 deploy まで反映されず、araya の checkout を移動・削除しても、install 済みコマンドは影響を受けません。npm registry への publish は行いません。
-2. data directory（deploy の環境の `ARAYA_DATA_DIR`、無ければ `~/.araya`）に `.env` がある場合だけ、入れた araya（`<prefix>/bin/araya`）で `araya discord install` を実行し、その data directory の Discord bot unit を新しいコードで入れ直して起動します（「Discord bot unit の仕組み」）。`.env` が無い場合は unit を入れず、`araya discord init` への案内を出して成功で終わります。`.env` に 1Password の参照（値が `op://` で始まる行。コメント行は除く）がある場合は、`OP_SERVICE_ACCOUNT_TOKEN` があれば `op run --env-file=<dataDir>/.env -- <prefix>/bin/araya discord install --auth-mode 1password` で実行し、参照を解決した値で検証してから unit を入れ直します。token が無くても、install が以前に保存した有効な既存の暗号化 credential（`~/.araya/op-service-account-token.cred`）があれば、`op run` を経由せずに直接 install して credential を再利用します（deploy は credential file に触れず、unit の `LoadCredentialEncrypted=` が復号します）。token も既存 credential も無い場合は、`npm pack` より前に PATH の `op` を確かめ、`op` か token・credential が無ければ araya を入れ替えずに終了 code 1 で終わります。
+2. data directory（deploy の環境の `ARAYA_DATA_DIR`、無ければ `~/.araya`）に `.env` がある場合だけ、入れた araya（`<prefix>/bin/araya`）で `araya service install` を実行し、その data directory の Discord bot unit を新しいコードで入れ直して起動します（「Discord bot unit の仕組み」）。`.env` が無い場合は unit を入れず、`araya discord init` への案内を出して成功で終わります。`.env` に 1Password の参照（値が `op://` で始まる行。コメント行は除く）がある場合は、`OP_SERVICE_ACCOUNT_TOKEN` があれば `op run --env-file=<dataDir>/.env -- <prefix>/bin/araya service install --auth-mode 1password` で実行し、参照を解決した値で検証してから unit を入れ直します。token が無くても、install が以前に保存した有効な既存の暗号化 credential（`~/.araya/op-service-account-token.cred`）があれば、`op run` を経由せずに直接 install して credential を再利用します（deploy は credential file に触れず、unit の `LoadCredentialEncrypted=` が復号します）。token も既存 credential も無い場合は、`npm pack` より前に PATH の `op` を確かめ、`op` か token・credential が無ければ araya を入れ替えずに終了 code 1 で終わります。
 3. unit file に書く `PATH` は、`npm run` が先頭に足した entry（checkout などの `node_modules/.bin` と、npm の `node-gyp-bin`）を除いた値になります。
 
 - 対象の bot は、deploy を実行した環境の `ARAYA_DATA_DIR` のものです。unit file の `Environment=` も、その環境の値で書き直します。`~/.araya` 以外の `ARAYA_DATA_DIR` の bot を使っているときは、deploy を実行する環境の `ARAYA_DATA_DIR` にその値を設定してください。設定しないと、`~/.araya` の bot を入れます（使っている bot は、次に起動するまで前のコードのまま動き続けます）。
 - `ARAYA_INSTALL_PREFIX` で別の prefix に入れたときも、bot はその prefix に入れた araya で動きます。
-- Linux 以外の環境と、systemd の user manager に接続できない環境（`systemctl` が無い環境を含む）では、`araya discord install` は終了 code 69 で終わります。このとき deploy は、unit を入れずに注意を出し、成功で終わります。user manager に接続できない session（`su` で切り替えた session など）から deploy すると、動いている bot は、次に起動するまで前のコードのまま動き続けます。
-- それ以外の理由で `araya discord install` が失敗したときは（`PATH` に unit file に書けない文字がある、unit の restart が失敗した、など）、deploy は araya を入れたまま、終了 code 1 で終わります。理由を直してから、表示された command（`araya discord install`、1Password の参照がある `.env` では `op run --env-file=... -- araya discord install --auth-mode 1password`）を実行してください。
+- Linux 以外の環境と、systemd の user manager に接続できない環境（`systemctl` が無い環境を含む）では、`araya service install` は終了 code 69 で終わります。このとき deploy は、unit を入れずに注意を出し、成功で終わります。user manager に接続できない session（`su` で切り替えた session など）から deploy すると、動いている bot は、次に起動するまで前のコードのまま動き続けます。
+- それ以外の理由で `araya service install` が失敗したときは（`PATH` に unit file に書けない文字がある、unit の restart が失敗した、など）、deploy は araya を入れたまま、終了 code 1 で終わります。理由を直してから、表示された command（`araya service install`、1Password の参照がある `.env` では `op run --env-file=... -- araya service install --auth-mode 1password`）を実行してください。
 
 別の prefix に入れる例:
 
@@ -73,17 +73,17 @@ prefix の `bin` directory が `PATH` に含まれていることを確認して
 
 ## Discord bot unit の仕組み
 
-- unit file は `~/.config/systemd/user/araya-discord-<hash>.service`（`XDG_CONFIG_HOME` が絶対 path ならその下）に書き、`systemctl --user daemon-reload`・`enable`・`restart` を実行します。`<hash>` は `<dataDir>` の実 path の SHA-256 の先頭12文字で、`<dataDir>` ごとに bot は1つです。
+- unit file は `~/.config/systemd/user/araya-<hash>.service`（`XDG_CONFIG_HOME` が絶対 path ならその下）に書き、`systemctl --user daemon-reload`・`enable`・`restart` を実行します。`<hash>` は `<dataDir>` の実 path の SHA-256 の先頭12文字で、`<dataDir>` ごとに bot は1つです。
 - env-file mode の `ExecStart` は `/usr/bin/env <launcher>` で、launcher が `.env`（`EnvironmentFiles=-` の optional 指定も可）を解決して bot process を起動します。1Password mode は `OP_SERVICE_ACCOUNT_TOKEN` の値を unit file に書かず、`LoadCredentialEncrypted=` で復号した credential から 1Password CLI launcher を起動します。
-- unit file の `Environment=` には、`araya discord install` を実行した環境の `PATH`・`LANG`・`LANGUAGE`・`TZ`・`LC_*`・`ARAYA_*`（`TOKEN`・`SECRET`・`PASSWORD`・`API_KEY`・`AUTH` などを名前に含む、秘密とみなす変数を除く）だけを書きます。`ARAYA_DATA_DIR` と `ARAYA_DEV_ROOT` は絶対 path にして書きます。内蔵 Pi の保存先変数 `ARAYA_CODING_AGENT_DIR` は `<ARAYA_DATA_DIR>/pi` の絶対 path に正規化します。ほかの変数（model の API key、proxy の設定など）は bot に渡りません。model の認証は Pi の `auth.json` から読みます。
+- unit file の `Environment=` には、`araya service install` を実行した環境の `PATH`・`LANG`・`LANGUAGE`・`TZ`・`LC_*`・`ARAYA_*`（`TOKEN`・`SECRET`・`PASSWORD`・`API_KEY`・`AUTH` などを名前に含む、秘密とみなす変数を除く）だけを書きます。`ARAYA_DATA_DIR` と `ARAYA_DEV_ROOT` は絶対 path にして書きます。内蔵 Pi の保存先変数 `ARAYA_CODING_AGENT_DIR` は `<ARAYA_DATA_DIR>/pi` の絶対 path に正規化します。ほかの変数（model の API key、proxy の設定など）は bot に渡りません。model の認証は Pi の `auth.json` から読みます。
 - bot process の実行時環境から GitHub token 変数（`GH_TOKEN`・`GITHUB_TOKEN` 等）を除き、`GH_CONFIG_DIR`・`GH_HOST` selector だけを引き継ぎます（README「GitHub の repository へアクセスさせる」）。
 - `<dataDir>` などの path と環境変数の値に、空白・引用符・`\`・`$`・`%`・`;`・制御文字があると、unit file を書かずに `unsupported_path` で失敗します。
-- 環境変数を変えたとき、`araya discord install` を実行し直すまで、unit file の `Environment=` は前の値のままで、bot は前の環境で動きます。
-- `ARAYA_DATA_DIR` を変えて `araya discord install` を実行すると、`<hash>` が変わるので別の unit（別の bot）ができ、前の bot は動き続けます。前の bot を残さないときは、先に前の `ARAYA_DATA_DIR` で `araya discord uninstall` を実行してください。
+- 環境変数を変えたとき、`araya service install` を実行し直すまで、unit file の `Environment=` は前の値のままで、bot は前の環境で動きます。
+- `ARAYA_DATA_DIR` を変えて `araya service install` を実行すると、`<hash>` が変わるので別の unit（別の bot）ができ、前の bot は動き続けます。前の bot を残さないときは、先に前の `ARAYA_DATA_DIR` で `araya service uninstall` を実行してください。
 - install は restart 後に `<dataDir>/discord/state.json` の ready state（readyId・lastReadyAt・readyGeneration）で起動を確かめます。state に credential の値は書きません。確かめられない場合は install が失敗で終わり、service は起動したまま残ることがあります。
-- bot の log は `<dataDir>/logs/discord.log`（1行1件の JSON、秘密を置き換えたもの）です。bot の stdout と stderr は捨てます。env-file launcher の失敗 note は `<dataDir>/logs/discord-launcher.log` に出ます。
+- bot の log は `<dataDir>/logs/araya.log`（1行1件の JSON、秘密を置き換えたもの）です。bot の stdout と stderr は捨てます。env-file launcher の失敗 note は `<dataDir>/logs/araya-launcher.log` に出ます。
 - `araya discord` は Linux と systemd（254 以降）の user manager が必要です。Linux 以外では何もせずに `unsupported_platform` で終わります。失敗したときは理由を stderr に出し、終了 code 1 で終わります。Linux 以外（`unsupported_platform`）と、systemd の user manager に接続できないとき（`systemd_unavailable`）は、終了 code 69 で終わります。各 command は JSON 1件を stdout に出します。
-- `araya discord install` は linger を変えずに読むだけで、出力に `linger` を含めます。`linger` が `false` のときは stderr に注意を出します。
+- `araya service install` は linger を変えずに読むだけで、出力に `linger` を含めます。`linger` が `false` のときは stderr に注意を出します。
 - 古い slash command（`/araya task` 等）への interaction には、静的な「撤去されました」の ephemeral 応答を返すだけで、option の値はどこにも書きません。Discord 側の command 定義は araya からは削除しません（guild 側で削除する）。
 
 ## Discord bot とメイン会話 agent（session-first）

@@ -86,7 +86,7 @@ test('expired Paseo history is not re-appended for a fallback whose active sink 
     const readyDeadline = Date.now() + 1_000
     while (
       !entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }) &&
       Date.now() < readyDeadline
     ) {
@@ -96,7 +96,7 @@ test('expired Paseo history is not re-appended for a fallback whose active sink 
     }
     assert.ok(
       entries.some((entry) => {
-        return entry.type === 'paseo_only_ready'
+        return entry.type === 'resident_ready'
       }),
     )
 
