@@ -52,6 +52,7 @@ import {
   OBSERVATION_SNAPSHOT_REPOS_MAX,
   goalHasUnknownFingerprint,
   goalPatrolDue,
+  lastInjectAtOf,
   goalPatrolIntervalMs,
   goalFingerprintsOf,
   isLoopProposalExpired,
@@ -2757,30 +2758,37 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const now = deps.nowMs()
-    // 配列順で選ぶと cooldown が巡査間隔以上のとき先頭の goal しか巡査されないので、最後の巡査が古い順にする
-    const goal = state.goals
+    // 期限が来た goal はまとめて依頼する。配送は 1 件ずつなので、最後の巡査が古い順に積む
+    const due = state.goals
       .filter((entry) => {
         return goalPatrolDue(entry, state.settings, now)
       })
       .toSorted((left, right) => {
         return (left.lastPatrolAt ?? '').localeCompare(right.lastPatrolAt ?? '')
-      })[0]
+      })
+    const outcomes: Extract<LoopPatrolOutcome, { kind: 'queued' | 'skipped' }>[] = []
 
-    if (goal === undefined) {
-      return { kind: 'nothing' }
+    for (const goal of due) {
+      const enqueued = await enqueueGoalPatrolInject(deps.dataDir, goal.key, now)
+      deps.log({
+        type: enqueued.request === null ? 'loop_patrol_skipped' : 'loop_patrol_queued',
+        goalKey: goal.key,
+        injectKey: enqueued.request?.key ?? null,
+        skipped: enqueued.skipped,
+      })
+      outcomes.push(
+        enqueued.request === null
+          ? { kind: 'skipped', goalKey: goal.key, skipped: enqueued.skipped }
+          : { kind: 'queued', goalKey: goal.key, injectKey: enqueued.request.key },
+      )
     }
 
-    const enqueued = await enqueueGoalPatrolInject(deps.dataDir, goal.key, now)
-    deps.log({
-      type: enqueued.request === null ? 'loop_patrol_skipped' : 'loop_patrol_queued',
-      goalKey: goal.key,
-      injectKey: enqueued.request?.key ?? null,
-      skipped: enqueued.skipped,
-    })
-
-    return enqueued.request === null
-      ? { kind: 'skipped', goalKey: goal.key, skipped: enqueued.skipped }
-      : { kind: 'queued', goalKey: goal.key, injectKey: enqueued.request.key }
+    return (
+      outcomes.find((outcome) => {
+        return outcome.kind === 'queued'
+      }) ??
+      outcomes[0] ?? { kind: 'nothing' }
+    )
   }
 
   async function run() {
@@ -2928,27 +2936,6 @@ export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
 
   // goal 巡査の期限（patrolOnce + enqueueGoalPatrolInject の pending / cooldown gate を mirror）
   if (state.settings.mode === 'active' && state.settings.goalPatrolMinutes > 0) {
-    let cooldownEndMs: number | null = null
-
-    if (state.settings.injectCooldownMinutes > 0) {
-      const isParsedNumber = (value: number | null): value is number => {
-        return value !== null
-      }
-      const createdAts = state.injectRequests
-        .map((entry) => {
-          return parseIso(entry.createdAt)
-        })
-        .filter(isParsedNumber)
-
-      if (createdAts.length > 0) {
-        const end = Math.max(...createdAts) + state.settings.injectCooldownMinutes * 60_000
-
-        if (end > nowMs) {
-          cooldownEndMs = end
-        }
-      }
-    }
-
     for (const goal of activeGoalsOf(state)) {
       // 同じ goal の巡査が pending なら enqueue は already_pending で skip する。delivery は
       // 上の deliverable 候補で別途 wake されるので、ここでは期限 candidate を作らない
@@ -2960,7 +2947,11 @@ export function nextWakeDelayMs(state: LoopState, nowMs: number): number {
         continue
       }
 
-      if (cooldownEndMs !== null) {
+      const lastInjectAt = lastInjectAtOf(state.injectRequests, { goalKeys: [goal.key] })
+      const cooldownEndMs =
+        lastInjectAt === null ? nowMs : lastInjectAt + state.settings.injectCooldownMinutes * 60_000
+
+      if (cooldownEndMs > nowMs) {
         candidates.push(cooldownEndMs - nowMs)
         continue
       }

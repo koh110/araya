@@ -3141,6 +3141,7 @@ test('loop tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を�
   state.injectRequests = [
     {
       ...pendingInjectFixture(),
+      goalKeys: ['goal-a'],
       status: 'injected',
       attempts: 1,
       createdAt: '2026-11-19T08:50:00.000Z',
@@ -3294,6 +3295,33 @@ test('loop tick: patrolOnce は配列の順ではなく、最後の巡査が古�
     const queued = await fixture.loop.patrolOnce()
     assert.equal(queued.kind, 'queued')
     assert.equal(queued.goalKey, 'never')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 期限が来た goal は cooldown があっても 1 回の巡査でまとめて queue し、順に配送する', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, mode: 'active', injectCooldownMinutes: 60 },
+    goals: [
+      goalFixture('first', { updatedAt: '2026-11-12T09:00:00.000Z' }),
+      goalFixture('second', { updatedAt: '2026-11-12T09:00:00.000Z' }),
+    ],
+    inject: async () => {},
+  })
+
+  try {
+    assert.equal((await fixture.loop.patrolOnce()).kind, 'queued')
+    const queued = (await fixture.readState()).injectRequests
+    assert.deepEqual(
+      queued.map((entry) => {
+        return entry.patrolGoalKey
+      }),
+      ['first', 'second'],
+    )
+    assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
+    assert.equal(fixture.injectInputs.length, 2)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

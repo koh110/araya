@@ -1857,8 +1857,8 @@ test('loop store: goal 別の autoDispatch は全体設定を上書きし、fals
       })?.autoDispatch,
       undefined,
     )
-    // 上限・cooldown は全体で数える: 先の quality の承認が cooldown 中なので、goal 別の許可があっても越えられない
-    assert.equal((await auto(['ship'])).skipped, 'cooldown')
+    // cooldown は goal ごと: quality の承認が cooldown 中でも ship の承認は待たせない
+    assert.equal((await auto(['ship'])).skipped, null)
 
     // 値を省いた goal の再 set で保存済みの指定を消さない
     await setGoal(fixture.dataDir, {
