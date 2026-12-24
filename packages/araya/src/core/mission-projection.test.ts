@@ -162,3 +162,66 @@ test('一覧投影は limit 以内なら truncated は false', () => {
   expect(list.truncated).toBe(false)
   expect(list.items).toHaveLength(1)
 })
+
+test('adversarial: 入力に混入した transcript・tool 引数・reasoning・secret は投影に漏れない', () => {
+  const secret = 'LEAK-MARKER-SECRET'
+  const transcript = 'LEAK-MARKER-TRANSCRIPT'
+  const mission = Object.assign(makeMission(), {
+    receipt: Object.assign(
+      { requestId: 'req-1', runtimeRef: 'ref-1', acceptedAt: NOW },
+      { transcript, secret },
+    ),
+    transcript,
+    toolArgs: { command: 'LEAK-MARKER-TOOLARGS' },
+    reasoning: 'LEAK-MARKER-REASONING',
+    systemPrompt: 'LEAK-MARKER-SYSTEM',
+    secret,
+  })
+  const observation = Object.assign(makeObservation(), {
+    transcript,
+    toolResult: 'LEAK-MARKER-TOOLRESULT',
+    secret,
+  })
+  const serialized = JSON.stringify(projectMission(mission, observation, INPUT))
+  expect(serialized).not.toContain(secret)
+  expect(serialized).not.toContain(transcript)
+  expect(serialized).not.toContain('LEAK-MARKER-TOOLARGS')
+  expect(serialized).not.toContain('LEAK-MARKER-REASONING')
+  expect(serialized).not.toContain('LEAK-MARKER-SYSTEM')
+  expect(serialized).not.toContain('LEAK-MARKER-TOOLRESULT')
+})
+
+test('receipt は allowlist の 3 フィールドだけをコピーする', () => {
+  const projection = projectMission(
+    makeMission({
+      receipt: Object.assign(
+        { requestId: 'req-1', runtimeRef: 'ref-1', acceptedAt: NOW },
+        { extra: 'LEAK-MARKER-EXTRA' },
+      ),
+    }),
+    makeObservation(),
+    INPUT,
+  )
+  expect(Object.keys(projection.receipt ?? {}).sort()).toEqual([
+    'acceptedAt',
+    'requestId',
+    'runtimeRef',
+  ])
+  expect(JSON.stringify(projection)).not.toContain('LEAK-MARKER-EXTRA')
+})
+
+test('一覧投影は重複 id を最初の出現だけに dedupe し、入力順を保つ', () => {
+  const missions = [
+    makeMission({ id: 'm-1', revision: 1 }),
+    makeMission({ id: 'm-2' }),
+    makeMission({ id: 'm-1', revision: 99 }),
+  ]
+  const list = projectMissionList(missions, new Map(), INPUT, 10)
+  expect(list.total).toBe(2)
+  expect(
+    list.items.map((item) => {
+      return item.id
+    }),
+  ).toEqual(['m-1', 'm-2'])
+  expect(list.items[0]?.revision).toBe(1)
+})
