@@ -86,10 +86,13 @@ test('MissionIntake: 同じ message の再配信は既存 receipt を返し、�
 test('MissionIntake: 異なる message は独立した Mission になる', async () => {
   const { intake } = await openIntake()
   const first = await intake.intake(makeMessage(), { now: NOW, leaseExpiresAt: LEASE })
-  const second = await intake.intake(makeMessage({ messageId: 'msg-2', content: '別件の作業' }), {
-    now: NOW,
-    leaseExpiresAt: LEASE,
-  })
+  const second = await intake.intake(
+    makeMessage({ messageId: 'msg-2', content: '別件の作業', targetKey: 'repo:araya#2' }),
+    {
+      now: NOW,
+      leaseExpiresAt: LEASE,
+    },
+  )
 
   expect(first.ok).toBe(true)
   expect(second.ok).toBe(true)

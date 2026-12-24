@@ -64,6 +64,17 @@ export function routeMissionMessage(
   return { kind: 'chat' }
 }
 
+// issue / PR の参照があれば、それを衝突単位にする（番号は issue と PR で共通）。
+// 参照が無い依頼は対象を特定できないので、Mission ごとに独立させる
+export function targetKeyOf(content: string, base: string, messageId: string): string {
+  const match =
+    /github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/u.exec(content) ??
+    /(?<![\w./-])([\w.-]+\/[\w.-]+)#(\d+)/u.exec(content)
+  return match === null
+    ? `${base}:message:${messageId}`
+    : `github:${match[1]?.toLowerCase()}#${match[2]}`
+}
+
 export type MissionEntryDependencies<M extends MissionEntryMessage = MissionEntryMessage> = {
   config: MissionEntryConfig
   store: IntakeStore
@@ -77,13 +88,10 @@ export type MissionEntryDependencies<M extends MissionEntryMessage = MissionEntr
 export function createMissionEntryHandler<M extends MissionEntryMessage = MissionEntryMessage>(
   deps: MissionEntryDependencies<M>,
 ) {
-  const intake = createMissionIntake(
-    deps.store,
-    createMissionRuntime(deps.store, deps.runtime),
-    (authorId) => {
-      return principalForAuthor(authorId, 'discord')
-    },
-  )
+  const missions = createMissionRuntime(deps.store, deps.runtime)
+  const intake = createMissionIntake(deps.store, missions, (authorId) => {
+    return principalForAuthor(authorId, 'discord')
+  })
   return {
     async handle(message: M, reply: MissionEntryReply): Promise<void> {
       const route = routeMissionMessage(message, deps.config)
@@ -97,7 +105,7 @@ export function createMissionEntryHandler<M extends MissionEntryMessage = Missio
           authorId: message.userId,
           channelId: message.channelId,
           content: route.content,
-          targetKey: route.target.targetKey,
+          targetKey: targetKeyOf(route.content, route.target.targetKey, message.messageId),
           goalId: route.target.goalId,
         },
         { now: deps.now(), leaseExpiresAt: deps.leaseExpiresAt() },
@@ -105,6 +113,18 @@ export function createMissionEntryHandler<M extends MissionEntryMessage = Missio
       if (result.ok) {
         await reply(
           `Mission を受付しました（${result.mission.id}）。実行を開始します。`,
+          message.messageId,
+        )
+        return
+      }
+      if (result.reason === 'already_claimed') {
+        // 順番待ちはしないので、起動されない queued を残さず閉じる
+        await missions.cancel(`mission:${message.messageId}`, {
+          now: deps.now(),
+          principal: principalForAuthor(message.userId, 'discord'),
+        })
+        await reply(
+          '同じ対象の Mission が実行中のため受付できませんでした。完了後に送り直してください。',
           message.messageId,
         )
         return

@@ -253,7 +253,8 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
     return rows.map(toMission)
   }
 
-  // 単一の条件付き UPDATE で claim する。queued・lease 未設定または期限切れ・
+  // 単一の条件付き UPDATE で claim する。同じ targetKey の別 Mission が実行中・unknown の間
+  // （受付済み、または lease が有効）は負ける。それ以外は queued・lease 未設定または期限切れ・
   // revision が期待値と一致する場合のみ 1 行更新され、競合する claim は 0 行で負ける。
 
   async function claim(
@@ -271,11 +272,18 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
               `UPDATE ${TABLE} SET state = 'running', revision = revision + 1, lease_expires_at = ?, updated_at = ?
              WHERE id = ? AND revision = ?
                AND ((state = 'queued' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))
-                    OR (state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))`,
+                    OR (state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?))
+               AND NOT EXISTS (
+                 SELECT 1 FROM ${TABLE} AS other
+                 WHERE other.id <> ${TABLE}.id AND other.target_key = ${TABLE}.target_key
+                   AND other.state IN ('running', 'unknown')
+                   AND (other.receipt_request_id IS NOT NULL OR other.lease_expires_at > ?)
+               )`,
               input.leaseExpiresAt,
               input.now,
               id,
               input.expectedRevision,
+              input.now,
               input.now,
               input.now,
             )

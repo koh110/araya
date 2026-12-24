@@ -12,6 +12,7 @@ import {
   createMissionEntryFactory,
   createMissionEntryHandler,
   routeMissionMessage,
+  targetKeyOf,
   type MissionEntryConfig,
   type MissionEntryMessage,
   type MissionRouteTarget,
@@ -190,4 +191,43 @@ test('createMissionEntryFactory: close は runtime と mission store を閉じ�
   await entry?.close()
 
   expect(closed).toEqual(['runtime'])
+})
+
+test('targetKeyOf: issue / PR の参照を対象にし、参照が無ければ Mission ごとに独立させる', () => {
+  expect(targetKeyOf('https://github.com/koh110/araya/pull/12 を直して', 'repo:araya', 'm1')).toBe(
+    'github:koh110/araya#12',
+  )
+  expect(targetKeyOf('Koh110/Araya#12 の続き', 'repo:araya', 'm2')).toBe('github:koh110/araya#12')
+  expect(targetKeyOf('テストを直して', 'repo:araya', 'm3')).toBe('repo:araya:message:m3')
+})
+
+test('mission handler: 同じ issue が実行中なら受付を断り、queued の Mission を残さない', async () => {
+  const store = createChordMissionStore(
+    await openStore(sqliteBackend(await openNodeSqliteDatabase(':memory:')), BACKGROUND_CONTEXT),
+  )
+  const handler = createMissionEntryHandler({
+    config: CONFIG,
+    store,
+    runtime: createFakeRuntime(),
+    now: () => {
+      return NOW
+    },
+    leaseExpiresAt: () => {
+      return LEASE
+    },
+  })
+  const replies: string[] = []
+  async function reply(content: string) {
+    replies.push(content)
+  }
+  const content = 'koh110/araya#12 を直して'
+  await handler.handle(makeMessage({ channelId: 'channel-hoot', content }), reply)
+
+  await handler.handle(
+    makeMessage({ channelId: 'channel-hoot', content, messageId: 'msg-2' }),
+    reply,
+  )
+
+  expect(replies[1]).toContain('同じ対象の Mission が実行中')
+  expect((await store.get('mission:msg-2'))?.state).toBe('cancelled')
 })
