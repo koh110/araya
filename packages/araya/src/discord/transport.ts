@@ -1457,6 +1457,7 @@ export function createDiscordPlugin(
           missionEntryRef.current = await options.missionEntryFactory({
             dataDir,
             nowMs,
+            notify: deliverLoopNotice,
             chatHandle: async (message, reply) => {
               const handler = chatHandlerRef.current
               if (handler !== null) {

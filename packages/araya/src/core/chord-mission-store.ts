@@ -82,6 +82,9 @@ const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS ${TABLE} (
 // submit の前に固定 request ID を残す。receipt 保存前に落ちても照合できるようにする
 const REQUEST_TABLE = 'araya_mission_requests'
 
+// 終端を利用者へ通知済みの Mission
+const NOTIFIED_TABLE = 'araya_mission_notified'
+
 const FENCE = {
   admit: (): boolean => {
     return true
@@ -105,6 +108,9 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
             await step.run(CREATE_TABLE_SQL)
             await step.run(
               `CREATE TABLE IF NOT EXISTS ${REQUEST_TABLE} (mission_id TEXT PRIMARY KEY, request_id TEXT NOT NULL)`,
+            )
+            await step.run(
+              `CREATE TABLE IF NOT EXISTS ${NOTIFIED_TABLE} (mission_id TEXT PRIMARY KEY)`,
             )
             return []
           },
@@ -186,6 +192,37 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
       )
     }, context)
     return row?.request_id
+  }
+
+  async function listUnnotified(): Promise<Mission[]> {
+    await ensure()
+    const rows = await store.read((executor) => {
+      return executor.all<MissionRow>(
+        `SELECT * FROM ${TABLE} WHERE state IN ('completed', 'failed')
+         AND id NOT IN (SELECT mission_id FROM ${NOTIFIED_TABLE}) ORDER BY updated_at ASC, id ASC`,
+      )
+    }, context)
+    return rows.map(toMission)
+  }
+
+  async function markNotified(missionId: string): Promise<void> {
+    await ensure()
+    await store.commit(
+      [
+        {
+          order: 'write',
+          apply: async (step) => {
+            await step.run(
+              `INSERT OR IGNORE INTO ${NOTIFIED_TABLE} (mission_id) VALUES (?)`,
+              missionId,
+            )
+            return []
+          },
+        },
+      ],
+      FENCE,
+      context,
+    )
   }
 
   async function list(): Promise<Mission[]> {
@@ -298,6 +335,8 @@ export function createChordMissionStore(store: ChordStore, context: Context = BA
     pendingRequestId,
     get,
     list,
+    listUnnotified,
+    markNotified,
     claim,
     transition,
   }
