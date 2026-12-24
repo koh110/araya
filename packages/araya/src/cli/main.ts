@@ -133,6 +133,8 @@ function printHelp() {
     schedule をリセットする（次の tick が次の occurrence になる）。
   araya mission list [--json] [--limit 1..100]
     Mission の状態を新しい順に一覧する（read-only）。
+  araya mission cancel <mission id>
+    稼働中の bot に Mission の停止を依頼する（実行の停止まで確認する）。
   araya decisions list [--json] [--cursor <cursor>] [--limit 1..100]
     Loop proposal・期限到来 goal review・agent decision の未解決項目を一覧する。未完了の判断元がある場合は終了 code 1。
   araya loop <command> [--data-dir <path>]
