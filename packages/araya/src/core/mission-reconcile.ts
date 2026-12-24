@@ -25,6 +25,8 @@ export function createMissionReconcileLoop(deps: {
   log?: (entry: Record<string, unknown>) => void
 }) {
   let timer: NodeJS.Timeout | undefined
+  // 定期実行中の照合。重ねて走らせず、停止時は完了を待つ
+  let running: Promise<void> | undefined
   // 状態遷移とは別に未通知分を引くので、送信失敗や通知前の再起動でも失われない。
   // 本文は状態と ID、完了時は回答（秘密値は adapter が伏せる）。transcript は載せない
   async function answerOf(mission: Mission) {
@@ -97,20 +99,29 @@ export function createMissionReconcileLoop(deps: {
         return
       }
       timer = setInterval(() => {
-        void tick().catch((error: unknown) => {
-          deps.log?.({
-            type: 'mission_reconcile_failed',
-            error: error instanceof Error ? error.message : String(error),
+        if (running !== undefined) {
+          return
+        }
+        running = tick()
+          .then(() => {})
+          .catch((error: unknown) => {
+            deps.log?.({
+              type: 'mission_reconcile_failed',
+              error: error instanceof Error ? error.message : String(error),
+            })
           })
-        })
+          .finally(() => {
+            running = undefined
+          })
       }, deps.intervalMs ?? 30_000)
       timer.unref()
     },
-    stop() {
+    async stop() {
       if (timer !== undefined) {
         clearInterval(timer)
         timer = undefined
       }
+      await running
     },
   }
 }

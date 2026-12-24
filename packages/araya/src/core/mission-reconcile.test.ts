@@ -1,4 +1,4 @@
-import { expect, test } from 'vite-plus/test'
+import { expect, test, vi } from 'vite-plus/test'
 import { openStore, sqliteBackend } from '@earendil-works/chord'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
@@ -62,4 +62,49 @@ test('createMissionReconcileLoop: tick で settled な Mission の遷移を onTr
 
   expect(transitions).toHaveLength(1)
   expect(seen).toEqual(['running->completed'])
+})
+
+test('mission reconcile loop: stop は実行中の照合の完了を待ち、照合は重ならない', async () => {
+  vi.useFakeTimers()
+  try {
+    let calls = 0
+    let release = () => {}
+    const store = createChordMissionStore(
+      await openStore(sqliteBackend(await openNodeSqliteDatabase(':memory:')), BACKGROUND_CONTEXT),
+    )
+    const loop = createMissionReconcileLoop({
+      store: {
+        ...store,
+        listUnnotified: () => {
+          calls += 1
+          return new Promise<Mission[]>((resolve) => {
+            release = () => {
+              resolve([])
+            }
+          })
+        },
+      },
+      runtime: createFakeRuntime(),
+      now: () => {
+        return NOW
+      },
+      intervalMs: 10,
+      onTransition: () => {},
+      notify: async () => {},
+    })
+    loop.start()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(calls).toBe(1)
+    let stopped = false
+    const stopping = loop.stop().then(() => {
+      stopped = true
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stopped).toBe(false)
+    release()
+    await stopping
+    expect(stopped).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
 })

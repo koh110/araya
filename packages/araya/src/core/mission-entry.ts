@@ -203,7 +203,7 @@ export function createMissionEntryFactory<
       return `Mission を停止しました（${missionId}）`
     }
     async function close(): Promise<void> {
-      reconcileLoop.stop()
+      await reconcileLoop.stop()
       await runtime?.close()
       await missionStore.close(BACKGROUND_CONTEXT)
     }
