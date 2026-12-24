@@ -13,7 +13,7 @@ export type MissionState =
 
 export type Mission = {
   id: string
-  // 属する Goal。単発の依頼は null
+  // 属する Goal（Loop の goal key）。単発の依頼は null。Goal の定義と状態は Loop が持つ
   goalId: string | null
   // 達成条件の要約。意味的な進捗判定の基準
   objective: string
