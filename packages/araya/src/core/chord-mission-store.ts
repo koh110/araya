@@ -2,6 +2,8 @@
 // claim は単一の条件付き UPDATE として atomic に行う（読み→判定→書き込みの隙間を作らない）。
 // テーブルはこの store 専用の物理テーブルで、Chord の catalog（fingerprint / migration）には
 // 登録しない。スキーマ変更はこのファイルの CREATE TABLE IF NOT EXISTS のみで管理する。
+import { existsSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { type ChordStore } from '@earendil-works/chord'
 import type { ClaimResult, Mission, MissionState } from './mission.ts'
@@ -90,6 +92,24 @@ const FENCE = {
     return true
   },
   adopt: (): void => {},
+}
+
+// 参照用の一覧。read-only で開くので、稼働中の bot の DB に触れず、無い DB も作らない
+export function readMissions(path: string): Mission[] {
+  if (!existsSync(path)) {
+    return []
+  }
+  const database = new DatabaseSync(path, { readOnly: true })
+  try {
+    return database
+      .prepare(`SELECT * FROM ${TABLE} ORDER BY updated_at DESC, id ASC`)
+      .all()
+      .map((row) => {
+        return toMission(JSON.parse(JSON.stringify(row)))
+      })
+  } finally {
+    database.close()
+  }
 }
 
 export function createChordMissionStore(store: ChordStore, context: Context = BACKGROUND_CONTEXT) {

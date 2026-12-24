@@ -5,6 +5,7 @@ import { runAcpAgent } from './acp.ts'
 import { loadConfig, loadPiSdk, withPiEnvironment } from '../config/environment.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
 import { runDecisionInboxCommand } from './decision-inbox.ts'
+import { runMissionCommand } from './mission-commands.ts'
 import { loopSubcommandHelp, runLoopCommand } from './loop-commands.ts'
 import { CLI_CONTROL_SUBCOMMANDS, runControlCommand } from './control-commands.ts'
 import {
@@ -130,6 +131,8 @@ function printHelp() {
     判断 run の記録（decision と reason、source は model / precheck）を新しい順に表示する。
   araya loop reset-schedule
     schedule をリセットする（次の tick が次の occurrence になる）。
+  araya mission list [--json] [--limit 1..100]
+    Mission の状態を新しい順に一覧する（read-only）。
   araya decisions list [--json] [--cursor <cursor>] [--limit 1..100]
     Loop proposal・期限到来 goal review・agent decision の未解決項目を一覧する。未完了の判断元がある場合は終了 code 1。
   araya loop <command> [--data-dir <path>]
@@ -318,6 +321,23 @@ export async function runCli(
       env: controlConfig.env,
     })
 
+    return
+  }
+
+  if (args[0] === 'mission') {
+    if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
+      printHelp()
+      return
+    }
+    await runMissionCommand(args.slice(1), {
+      dataDir: loadConfig(env).dataDir,
+      nowMs: () => {
+        return Date.now()
+      },
+      stdout: (text) => {
+        console.log(text)
+      },
+    })
     return
   }
 
