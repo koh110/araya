@@ -70,16 +70,22 @@ export function createMissionRuntimeOpener(deps: {
     if (resolution === null) {
       return null
     }
-    return openPiDurableRuntime({
+    const indexStore = await openStore(
+      sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'mission-index.sqlite'))),
+      BACKGROUND_CONTEXT,
+    )
+    const runtime = await openPiDurableRuntime({
       storage: await openNodeSqliteStorage(join(dataDir, 'mission-runtime.sqlite')),
       models: resolution.models,
       model: resolution.model,
-      sessionIndex: createChordSessionIndex(
-        await openStore(
-          sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'mission-index.sqlite'))),
-          BACKGROUND_CONTEXT,
-        ),
-      ),
+      sessionIndex: createChordSessionIndex(indexStore),
     })
+    return {
+      port: runtime.port,
+      async close() {
+        await runtime.close()
+        await indexStore.close(BACKGROUND_CONTEXT)
+      },
+    }
   }
 }

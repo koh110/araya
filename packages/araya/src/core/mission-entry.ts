@@ -123,6 +123,7 @@ export type MissionEntryFactory<M extends MissionEntryMessage = MissionEntryMess
 }) => Promise<{
   handler: ReturnType<typeof createMissionEntryHandler<M>>
   reconcileLoop: ReturnType<typeof createMissionReconcileLoop>
+  close(): Promise<void>
 } | null>
 
 // Pi Durable runtime の組み立て（model 解決・storage・session index）は opener に委ねる。
@@ -147,12 +148,11 @@ export function createMissionEntryFactory<
     if (runtime === null) {
       return null
     }
-    const missions = createChordMissionStore(
-      await openStore(
-        sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'missions.sqlite'))),
-        BACKGROUND_CONTEXT,
-      ),
+    const missionStore = await openStore(
+      sqliteBackend(await openNodeSqliteDatabase(join(dataDir, 'missions.sqlite'))),
+      BACKGROUND_CONTEXT,
     )
+    const missions = createChordMissionStore(missionStore)
     const leaseMs = deps.leaseMs ?? 30 * 60 * 1000
     const handler = createMissionEntryHandler({
       config: deps.config,
@@ -176,6 +176,11 @@ export function createMissionEntryFactory<
       onTransition: deps.onMissionTransition ?? (() => {}),
       log: deps.log,
     })
-    return { handler, reconcileLoop }
+    async function close(): Promise<void> {
+      reconcileLoop.stop()
+      await runtime?.close()
+      await missionStore.close(BACKGROUND_CONTEXT)
+    }
+    return { handler, reconcileLoop, close }
   }
 }
