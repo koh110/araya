@@ -1435,7 +1435,7 @@ export async function enqueueLoopInject(
     }
 
     const request: LoopInjectRequest = {
-      key: injectKeyOf(proposal.key, sameProposal.length + 1),
+      key: injectKeyOf(proposal.key, input.nowMs),
       proposalKey: proposal.key,
       goalKeys: [...proposal.goalKeys],
       // proposal 経由の inject は patrol ではない
@@ -1448,7 +1448,7 @@ export async function enqueueLoopInject(
         !(input.authorizedBy === 'human' && input.acknowledgeUnverified === true)
           ? 'awaiting_verification'
           : 'pending',
-      requestId: injectKeyOf(proposal.key, sameProposal.length + 1),
+      requestId: injectKeyOf(proposal.key, input.nowMs),
       createdAt: nowIso,
       updatedAt: nowIso,
       attempts: 0,
@@ -1472,6 +1472,8 @@ export async function enqueueLoopInject(
     return { request, skipped: null }
   })
 }
+
+const STALE_EXHAUSTED_INJECT_MS = 3_600_000
 
 // goal の定期巡査（patrol）の inject request を作る。proposal を経由しないので autoDispatch /
 // proposal の decision / INJECTABLE_DECISIONS の制約はここでは検査しない。ただし mode=dry_run では
@@ -1506,6 +1508,20 @@ export async function enqueueGoalPatrolInject(
     const sameGoal = state.injectRequests.filter((entry) => {
       return entry.patrolGoalKey === goal.key
     })
+
+    // 上限まで試したまま pending に残った request（実行中の停止・ID 重複）は二度と取り出されない。
+    // 実行中の配送を打ち切らないよう、更新が止まって十分経ったものだけ failed にする
+    for (const entry of sameGoal) {
+      if (
+        entry.status === 'pending' &&
+        entry.attempts >= MAX_INJECT_ATTEMPTS &&
+        nowMs - (parseIso(entry.updatedAt) ?? 0) >= STALE_EXHAUSTED_INJECT_MS
+      ) {
+        entry.status = 'failed'
+        entry.updatedAt = isoUtc(nowMs)
+        entry.lastError = 'loop_inject_exhausted: 試行上限のまま完了が記録されませんでした'
+      }
+    }
 
     // 同じ goal への巡査が未完了のうちに重ねない（前回の巡査が pending のまま次回期限が来ない）
     if (
@@ -1550,9 +1566,8 @@ export async function enqueueGoalPatrolInject(
     }
 
     // patrol request は proposal を持たない（proposalKey は empty）。patrolGoalKey が対象 goal
-    const index = sameGoal.length + 1
     const request: LoopInjectRequest = {
-      key: goalPatrolKeyOf(goal.key, index),
+      key: goalPatrolKeyOf(goal.key, nowMs),
       proposalKey: '',
       patrolGoalKey: goal.key,
       goalKeys: [goal.key],
@@ -1562,7 +1577,7 @@ export async function enqueueGoalPatrolInject(
       authorizedBy: 'mode_active',
       authorizedAt: nowIso,
       status: 'pending',
-      requestId: goalPatrolKeyOf(goal.key, index),
+      requestId: goalPatrolKeyOf(goal.key, nowMs),
       createdAt: nowIso,
       updatedAt: nowIso,
       attempts: 0,

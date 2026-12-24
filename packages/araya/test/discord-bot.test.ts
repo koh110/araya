@@ -1740,7 +1740,10 @@ test('discord bot: Discord の /loop dispatch 承認を同じ process の poll �
     // control command は model に渡さず、inject だけが main 会話へ入る
     assert.equal(submissions.length, 1)
     const injectSubmission = submissions[0]
-    assert.equal(injectSubmission?.requestId, `loop-inject:${proposalKey}:1`)
+    assert.match(
+      injectSubmission?.requestId ?? '',
+      new RegExp(`^loop-inject:${proposalKey}:\\d+$`, 'u'),
+    )
     assert.match(injectSubmission?.content ?? '', /open issue と draft PR を拾う/u)
     assert.match(injectSubmission?.content ?? '', /破壊的な操作は、この承認では許可されていません/u)
 

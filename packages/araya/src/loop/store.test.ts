@@ -2375,7 +2375,7 @@ test('loop store: inject request は mode gate・cooldown・daily limit・pendin
     })
     assert.equal(later.skipped, null)
     assert.notEqual(later.request?.key, request?.key)
-    assert.match(later.request?.key ?? '', /:2$/u)
+    assert.match(later.request?.key ?? '', /:\d+$/u)
 
     // 注入成功: injected になり lastError を消す
     const injectedTaken = await takePendingInject(
@@ -2708,7 +2708,7 @@ test('loop store: inject の delivery で open proposal を resolved にし、�
       nowMs: Date.parse('2026-11-21T01:00:00.000Z'),
     })
     assert.equal(again.skipped, null)
-    assert.match(again.request?.key ?? '', /:2$/u)
+    assert.match(again.request?.key ?? '', /:\d+$/u)
 
     const revived = await readLoopState(fixture.dataDir)
     const sameKey = revived.proposals.filter((entry) => {
@@ -4201,7 +4201,7 @@ test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
     assert.equal(request?.proposalKey, '')
     assert.equal(request?.decision, 'noop')
     assert.deepEqual(request?.goalKeys, ['quality'])
-    assert.equal(request?.key, goalPatrolKeyOf('quality', 1))
+    assert.equal(request?.key, goalPatrolKeyOf('quality', nowMs))
     assert.equal(request?.requestId, request?.key)
     assert.equal(request?.authorizedBy, 'mode_active')
     assert.equal(request?.attempts, 0)
@@ -4469,6 +4469,42 @@ test('loop store: closure は不正な形を拒否し、記録のない過去の
     const badState = JSON.parse(JSON.stringify({ ...defaultState(), proposals: [withClosure] }))
     badState.proposals[0].closure.by = 'someone'
     await assert.rejects(writeLoopState(fixture.dataDir, badState), /loop_state_invalid/)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: patrol の ID は履歴が削られても再利用せず、試行上限で残った pending は次の巡査を止めない', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    await setGoal(fixture.dataDir, goalFixture('quality'))
+    await updateSettings(fixture.dataDir, { mode: 'active', injectCooldownMinutes: 0 })
+    const start = Date.parse('2026-12-01T00:00:00.000Z')
+    const keys = new Set<string>()
+
+    for (let i = 0; i < MAX_INJECTS_KEPT + 3; i += 1) {
+      const nowMs = start + i * 2 * HOUR_MS
+      const { request } = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
+      assert.ok(request !== null)
+      keys.add(request.key)
+      await takePendingInject(fixture.dataDir, nowMs)
+      await finishLoopInject(fixture.dataDir, request.key, { ok: true, nowMs })
+    }
+
+    assert.equal(keys.size, MAX_INJECTS_KEPT + 3)
+
+    // 2 回取り出したまま完了が記録されなかった request
+    const stuckAt = start + 100 * HOUR_MS
+    await enqueueGoalPatrolInject(fixture.dataDir, 'quality', stuckAt)
+    await takePendingInject(fixture.dataDir, stuckAt)
+    await takePendingInject(fixture.dataDir, stuckAt)
+
+    const soon = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', stuckAt + 60_000)
+    assert.equal(soon.skipped, 'already_pending')
+
+    const later = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', stuckAt + 2 * HOUR_MS)
+    assert.ok(later.request !== null)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
