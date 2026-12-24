@@ -188,9 +188,32 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               )
             }
           },
-          // 承認済みの dispatch を main 会話へ注入する。loop 判断 run 側には tool が無く、
-          // 作業を実行するのはこの main 会話だけ。人間の message と同じ queue で直列化する
+          // loop の依頼は作業 session で実行する（loop 判断 run 側には tool が無い）。
+          // runWorker の無い session では、人間の message と同じ queue で main 会話へ注入する
           dispatchInject: async (input) => {
+            if (session.runWorker !== undefined) {
+              try {
+                await deps.publishNotice(input.notice, `${input.requestId}:notice`)
+              } catch {
+                // 開始の通知が届かなくても作業は止めない（完了報告は別に配送される）
+                deps.log({
+                  type: 'loop_notice_publish_failed',
+                  code: 'notification_delivery_failed',
+                })
+              }
+              await session.runWorker({
+                requestId: input.requestId,
+                content: deps.redactor.redact(input.content),
+              })
+              logRedacted({
+                type: 'loop_worker_finished',
+                injectKey: input.injectKey,
+                proposalKey: input.proposalKey,
+                patrolGoalKey: input.patrolGoalKey ?? null,
+              })
+              return
+            }
+
             const result = await deps.inject(
               { ...input, purpose: 'dispatch' },
               async (text, eventId, sourceItemIds) => {

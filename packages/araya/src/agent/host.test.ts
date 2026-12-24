@@ -1903,3 +1903,119 @@ test('agent host: listModels は選択できる model の一覧を provider/mode
     await removeTempFixture(fixture)
   }
 })
+
+test('agent host: runWorker は 2 件を並行して実行し、報告は main 経由で届き、同じ requestId はやり直さない', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const reports: string[] = []
+  let workerCalls = 0
+
+  models.script((view) => {
+    if (view.prompt.includes('WORKER-REQUEST')) {
+      workerCalls += 1
+      return answer('作業しました')
+    }
+
+    return answer('main が受けました')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async (name) => {
+        reports.push(name)
+      },
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      const run = (requestId: string) => {
+        assert.ok(host.runWorker !== undefined)
+        return host.runWorker({ requestId, content: `WORKER-REQUEST ${requestId}` })
+      }
+      await Promise.all([run('a'), run('b')])
+      await run('a')
+      assert.equal(workerCalls, 2)
+      assert.equal(new Set(reports).size, 2)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test('agent host: 実行中に閉じた runWorker は、reopen 後に同じ requestId で同じ作業に繋ぎ直す', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const prompts: string[] = []
+  let release = false
+
+  models.faux.setResponses(
+    Array.from({ length: 12 }, () => {
+      return async (context: { messages: unknown[] }, options?: { signal?: AbortSignal }) => {
+        if (!JSON.stringify(context.messages).includes('WORKER-REQUEST')) {
+          return answer('main が受けました')
+        }
+
+        prompts.push('worker')
+        if (!release) {
+          // provider と同じく、中断 signal で応答を打ち切る
+          await new Promise<never>((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => {
+                reject(new Error('aborted'))
+              },
+              { once: true },
+            )
+          })
+        }
+
+        return answer('作業しました')
+      }
+    }),
+  )
+
+  const open = async () => {
+    return await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+  }
+
+  try {
+    const first = await open()
+    const interrupted = first.runWorker?.({ requestId: 'r', content: 'WORKER-REQUEST' })
+    assert.equal(
+      await waitUntil(() => {
+        return prompts.length === 1
+      }, 10_000),
+      true,
+    )
+    await first.close()
+    await assert.rejects(async () => {
+      await interrupted
+    })
+
+    release = true
+    const second = await open()
+    try {
+      await second.runWorker?.({ requestId: 'r', content: 'WORKER-REQUEST' })
+      assert.equal(prompts.length, 2)
+    } finally {
+      await second.close()
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+}, 30_000)

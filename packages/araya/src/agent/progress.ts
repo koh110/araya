@@ -9,6 +9,7 @@ import {
   LiveDoc,
   type Conversation,
   type ConversationId,
+  type TaskId,
   type ConversationView,
   type DocumentWatch,
   type Harness,
@@ -43,7 +44,12 @@ export type ProgressSnapshot = {
   children: readonly (ProgressActivity & { name: string })[]
 }
 
-export type SubagentRecord = { conversationId: ConversationId; updatedAt: number }
+export type SubagentRecord = {
+  conversationId: ConversationId
+  updatedAt: number
+  // loop の作業 session は報告 task の id を持ち、再起動後も完了を待てる
+  taskId?: TaskId<{ report: string }>
+}
 export type SubagentsState = { agents: Record<string, SubagentRecord> }
 
 export const SubagentsDoc = defineDoc<SubagentsState>({

@@ -125,6 +125,9 @@ export const DIGEST_HOUR_UTC_MIN = 0
 export const DIGEST_HOUR_UTC_MAX = 23
 const DEFAULT_DIGEST_HOUR_UTC = 21
 // inject request（main 会話へ流す承認済みの案件）。pending を溜め続けられないための保持上限
+export const DEFAULT_MAX_CONCURRENT_WORKERS = 2
+export const MAX_CONCURRENT_WORKERS_MIN = 1
+export const MAX_CONCURRENT_WORKERS_MAX = 8
 export const MAX_INJECTS_KEPT = 20
 // delivery 後の effect を open list の変化で確かめる observation snapshot の bound。
 // observe.ts の OBSERVATION_REPOS_MAX / OBSERVATION_ITEM_LIMIT と揃える（test で一致を固定する）
@@ -342,6 +345,8 @@ export type LoopInjectRequest = {
   createdAt: string
   updatedAt: string
   attempts: number
+  // 作業 session が実行中。再起動後は同じ requestId で繋ぎ直す
+  startedAt?: string | null
   injectedAt: string | null
   // 失敗時の error text（redaction 済み）
   lastError: string | null
@@ -683,6 +688,8 @@ export type LoopSettings = {
   maxInjectsPerDay: number
   // 前の inject request からの cooldown（分）。0 で無効
   injectCooldownMinutes: number
+  // 同時に動かす作業 session の数。未指定は DEFAULT_MAX_CONCURRENT_WORKERS
+  maxConcurrentWorkers?: number
 }
 
 export type LoopRun = {
@@ -1112,6 +1119,7 @@ export function defaultSettings(): LoopSettings {
     conversationRead: DEFAULT_CONVERSATION_READ,
     maxInjectsPerDay: DEFAULT_MAX_INJECTS_PER_DAY,
     injectCooldownMinutes: DEFAULT_INJECT_COOLDOWN_MINUTES,
+    maxConcurrentWorkers: DEFAULT_MAX_CONCURRENT_WORKERS,
   }
 }
 
@@ -1518,6 +1526,12 @@ function isSettingsShapeBase(value: unknown): value is Record<string, unknown> {
     (value.conversationRead === undefined || typeof value.conversationRead === 'boolean') &&
     (value.maxInjectsPerDay === undefined ||
       isBoundedInt(value.maxInjectsPerDay, MAX_INJECTS_PER_DAY_MIN, MAX_INJECTS_PER_DAY_MAX)) &&
+    (value.maxConcurrentWorkers === undefined ||
+      isBoundedInt(
+        value.maxConcurrentWorkers,
+        MAX_CONCURRENT_WORKERS_MIN,
+        MAX_CONCURRENT_WORKERS_MAX,
+      )) &&
     (value.injectCooldownMinutes === undefined ||
       isBoundedInt(
         value.injectCooldownMinutes,

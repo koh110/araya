@@ -1564,7 +1564,7 @@ test('discord bot: CLI で承認した loop dispatch を main 会話 session に
     assert.equal(submissions.length, 2)
     // 人間に届くのは「何を自動化したか」の notice と main 会話の answer
     const injectNotice = notices.find((entry) => {
-      return entry.content.includes('loop dispatch を main 会話に渡しました')
+      return entry.content.includes('loop dispatch を作業 session に渡しました')
     })
     const injectAnswer = notices.find((entry) => {
       return entry.content === 'loop 案件を進めました'
@@ -1583,6 +1583,165 @@ test('discord bot: CLI で承認した loop dispatch を main 会話 session に
     assert.equal(state.injectRequests[0]?.attempts, 1)
     // autoDispatch=false なので判断 run から新しい request は増えていない
     assert.equal(state.runs[0]?.decision, 'wait')
+  } finally {
+    stopController.abort()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('discord bot: session が runWorker を持つと loop dispatch は main 会話を通らず作業 session へ渡る', async () => {
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-worker-inject-test-')),
+  )
+  const stopController = new AbortController()
+  const submissions: { content: string; requestId: string }[] = []
+  const notices: { content: string; nonce: string }[] = []
+  const logs: Record<string, unknown>[] = []
+  const workers: { requestId: string; content: string }[] = []
+  const loopPrompts: string[] = []
+
+  try {
+    // CLI（araya loop dispatch --key）が state に書いた承認を、bot process の loop が拾う
+    await setGoal(dataDir, {
+      key: 'github-scan',
+      objective: 'open issue と draft PR を拾う',
+      scope: ['github:koh110/araya'],
+    })
+    // fixture の基準時刻は実行時刻（Date.now()）。digestHourUtc（default 21 UTC）のままだと
+    // 21時台に test を実行すると tick が digest を送ってしまい、submit 件数 / inject 配送の期待がずれるため無効化する
+    await updateSettings(dataDir, {
+      enabled: true,
+      tickMinutes: 5,
+      mode: 'active',
+      autoDispatch: false,
+      digestHourUtc: null,
+    })
+
+    const proposalKey = proposalKeyOf({ goalKeys: ['github-scan'], decision: 'dispatch' })
+    // fixture の now は実行時刻にする。過去の日付だと settings.proposalTTLHours（72 h）で bot の tick が
+    // 先に open を closed（expired）へ変えて、dispatch が race に負ける（#36 の test 追加で CI load が上がって露見）
+    const fixtureNowMs = Date.now()
+    const fixtureOccurrenceKey = `loop:${new Date(fixtureNowMs).toISOString()}`
+    await upsertProposal(dataDir, {
+      key: proposalKey,
+      decision: 'dispatch',
+      goalKeys: ['github-scan'],
+      reason: 'draft PR 1 件を続行すべきか判断したい',
+      occurrenceKey: fixtureOccurrenceKey,
+      nowMs: fixtureNowMs,
+      context: proposalContextFixture(),
+    })
+    const queued = await enqueueLoopInject(dataDir, {
+      proposalKey,
+      authorizedBy: 'human',
+      nowMs: fixtureNowMs,
+    })
+    assert.equal(queued.skipped, null)
+    assert.notEqual(queued.request, null)
+
+    const exitCode = await main({
+      dataDir,
+      env: {
+        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
+        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
+        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
+        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
+        HOME: dataDir,
+      },
+      stopSignal: stopController.signal,
+      createChatSession: async () => {
+        return {
+          describe: () => {
+            return { conversationId: 4 }
+          },
+          async submit(content, requestId) {
+            submissions.push({ content, requestId })
+
+            return 'loop 案件を進めました'
+          },
+          async runWorker(input) {
+            workers.push(input)
+          },
+          async reset() {},
+          async close() {},
+          async loopDecide(request) {
+            loopPrompts.push(request.prompt)
+
+            return {
+              text: 'loop 判断:\nDECISION: wait\nREASON: 次に 1 件進める',
+              conversationId: 43,
+              conversationReads: { calls: 0, entries: 0, chars: 0 },
+            }
+          },
+        }
+      },
+      log: (entry) => {
+        logs.push(entry)
+      },
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        cliControlPollMs: 40,
+        loopPollMs: 100,
+        loopRunCommand: async (_command, args) => {
+          return loopRunCommandResult(args)
+        },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              await handlers.onMessage(
+                {
+                  messageId: 'chat-message-inject',
+                  guildId: GUILD_ID,
+                  channelId: CHANNEL_ID,
+                  userId: USER_ID,
+                  isBot: false,
+                  isWebhook: false,
+                  isSystem: false,
+                  mentionsBot: false,
+                  content: 'human message',
+                },
+                async () => {},
+              )
+
+              // poll が state を拾うのを待つの実測待ち。8 s は CI load で届いたことがあり、余裕を持たせる
+              const deadline = Date.now() + 20_000
+
+              while (!JSON.stringify(logs).includes('"loop_inject"') && Date.now() < deadline) {
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 50)
+                })
+              }
+
+              stopController.abort()
+            },
+            async sendText(content, nonce) {
+              notices.push({ content, nonce })
+            },
+            async registerCommands() {
+              return 2
+            },
+            async close() {},
+          }
+        },
+      },
+    })
+
+    assert.equal(exitCode, 0)
+    assert.equal(workers.length, 1)
+    assert.match(workers[0]?.requestId ?? '', /^loop-inject:/u)
+    assert.match(workers[0]?.content ?? '', /open issue と draft PR を拾う/u)
+    // main 会話に入るのは人間の message だけ
+    assert.equal(submissions.length, 1)
+    assert.equal(
+      notices.some((entry) => {
+        return entry.content.includes('loop dispatch を作業 session に渡しました')
+      }),
+      true,
+    )
+    assert.equal((await readLoopState(dataDir)).injectRequests[0]?.status, 'injected')
   } finally {
     stopController.abort()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -1753,10 +1912,10 @@ test('discord bot: Discord の /loop dispatch 承認を同じ process の poll �
     // 1: 承認の ack / 2: status 画面 / 3: inject notice / 4: main 会話の answer
     assert.match(replies.join('\n'), /inject request を作りました: loop-inject:/u)
     assert.match(replies.join('\n'), /main conversation #9/u)
-    assert.match(replies.join('\n'), /loop dispatch を main 会話に渡しました/u)
+    assert.match(replies.join('\n'), /loop dispatch を作業 session に渡しました/u)
     assert.match(replies.join('\n'), /loop 案件を進めました/u)
     const noticeNonce = notices.find((entry) => {
-      return entry.content.includes('loop dispatch を main 会話に渡しました')
+      return entry.content.includes('loop dispatch を作業 session に渡しました')
     })?.nonce
     const answerNonce = notices.find((entry) => {
       return entry.content === 'loop 案件を進めました'

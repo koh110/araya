@@ -137,6 +137,7 @@ const SETTINGS_SET_OPTIONS: SlashOption[] = [
   ),
   integerOption('max-injects-per-day', '1 UTC 日の inject 上限（人間の承認も含む）'),
   integerOption('inject-cooldown-minutes', 'inject 同士の間隔（分）'),
+  integerOption('max-concurrent-workers', '同時に動かす作業 session の数'),
 ]
 
 const SESSION_COMMAND: SlashCommand = {

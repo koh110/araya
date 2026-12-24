@@ -375,3 +375,12 @@ channel からの操作は Discord の slash command に統一する。CLI 側�
 enabled=false・active goal なし・occurrence 前・cooldown 中・daily limit 超過では model を呼ばない。occurrence の重複実行もしない。1 occurrence の model 呼び出しは submit 1 回まで（`whenBusy: 'reject'`、tool loop 走らない）。観測は model を呼ばない deterministic code だけ。precheck が発動するのは fingerprint 不変・watchdog 前・**gap なし**のときだけで、このとき model は呼ばない（gap が 1 件でもあれば precheck は発動しない）。
 
 inject は loop 判断 run の model 呼び出しではない（main 会話の `session.submit` 1 回。inject 先が model を使うのは main 会話側の通常の動作）。inject の bound は `maxInjectsPerDay`（既定 0）・`injectCooldownMinutes`（既定 0 分）・poll 1 回 1 件・`MAX_INJECT_ATTEMPTS`（2）で持ち、`maxRunsPerDay` の budget とは共有しない。`enabled=false` では inject も走らない。
+
+## 作業 queue と作業 session
+
+- `injectRequests` の `pending` が待ち行列。承認した提案と定期巡査は main 会話を経由せず、依頼ごとの作業 session（child conversation）で実行する。loop は完了を待たない。
+- 同時実行は `maxConcurrentWorkers`（既定 2、1〜8）まで。同じ goal の作業は重ねない。
+- 取り出し順は、中断した実行の再開、人が承認した提案、自動承認の提案、定期巡査。同じ順位は古い順（`loop/queue.ts`）。
+- 再起動後は同じ `requestId` の作業に繋ぎ直す。完了報告は `task` tool の報告と同じく main 会話に届く。
+- 保持上限で削るのは終了した履歴だけで、待ちが上限に達したら `queue_full` で積まない。
+- 人の回答は従来どおり main 会話に届き、作業の枠を使わない。

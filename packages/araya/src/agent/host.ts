@@ -1022,6 +1022,9 @@ export type ArayaAgentSession = {
   ): Promise<string>
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
+  // loop の作業を main を経由せず child conversation で実行し、完了（報告の配送まで）を待つ。
+  // 同じ requestId は同じ child に繋ぎ直す。古い session fake は未対応でもよい
+  runWorker?(input: { requestId: string; content: string }): Promise<void>
   // main が所有する child conversation の作業を個別に止める。古い session fake は未対応でもよい
   stopChildConversation?(conversationId: number): Promise<void>
   close(): Promise<void>
@@ -1927,9 +1930,76 @@ export async function openArayaAgentHost(
           throw error
         }
       },
+      runWorker: async ({ requestId, content }) => {
+        const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
+        const started = await root.commit(async (tx) => {
+          const doc = await tx.doc(SubagentsDoc, root.id)
+          const existing = doc.agents[name]
+
+          if (existing?.taskId !== undefined) {
+            return {
+              conversationId: existing.conversationId,
+              taskId: existing.taskId,
+              updatedAt: existing.updatedAt,
+            }
+          }
+
+          const child = await tx.createConversation({ ownership: { kind: 'ownerless' } })
+          await configure(tx, child.id, {
+            model: { provider: input.model.provider, modelId: input.model.modelId },
+            thinkingLevel: input.model.thinkingLevel,
+            extensions: [extension],
+            instructions: workerInstructions(input.devRoot),
+            tools: [...codingTools],
+            modelTools: [...codingTools],
+            cwd: input.devRoot,
+          })
+          const taskId = await tx.createTask(
+            reporterTask,
+            { name, childConversationId: child.id, mainConversationId: root.id, message: content },
+            { background: true, ownership: { kind: 'conversation' }, conversationId: root.id },
+          )
+          const updatedAt = Date.now()
+          doc.agents[name] = { conversationId: child.id, taskId, updatedAt }
+
+          // 古い loop の対応だけを落とす。人が作った task は消さない
+          const stale = Object.entries(doc.agents)
+            .filter(([agentName]) => {
+              return /^loop-[0-9a-f]{16}$/u.test(agentName)
+            })
+            .toSorted(([, left], [, right]) => {
+              return right.updatedAt - left.updatedAt
+            })
+            .slice(20)
+
+          for (const [agentName] of stale) {
+            delete doc.agents[agentName]
+          }
+
+          return { conversationId: child.id, taskId, updatedAt }
+        }, input.context)
+        progressMonitor?.registerChild(name, started.conversationId, started.updatedAt)
+        const settled = await activeHarness.waitForTask(started.taskId, input.context)
+
+        // 人が止めた作業はやり直さない（中止は報告 task が通知する）
+        const { status } = settled.state.outcome
+        if (status !== 'completed' && status !== 'aborted') {
+          throw new Error(`loop_worker_failed: ${status}`)
+        }
+      },
       // main の実行中 run・queued input と、その background child まで止める
       stop: async () => {
+        const workers = await root.commit(async (tx) => {
+          const doc = await tx.doc(SubagentsDoc, root.id)
+          return Object.entries(doc.agents).flatMap(([name, entry]) => {
+            return name.startsWith('loop-') ? [entry.conversationId] : []
+          })
+        }, input.context)
         await root.abort(input.context, { background: true })
+        for (const conversationId of workers) {
+          const child = await activeHarness.conversation(conversationId, input.context)
+          await child?.abort(input.context, { background: true })
+        }
       },
       stopChildConversation: async (conversationId: number) => {
         if (!isConversationId(conversationId) || conversationId === root.id) {

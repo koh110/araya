@@ -642,7 +642,7 @@ test('loop prompt: investigate は通常作業を進め、Araya の自己改善�
   assert.doesNotMatch(limited, /必要な修正・検証まで進めてください/u)
 })
 
-test('loop prompt: patrol は子会話へ同じ委任範囲を渡し、調査から修正・検証まで進める', () => {
+test('loop prompt: patrol は作業 session に同じ委任範囲で、調査から修正・検証まで進める', () => {
   const goal = goalFixture()
   const request = injectFixture(1, {
     patrolGoalKey: goal.key,
@@ -656,8 +656,7 @@ test('loop prompt: patrol は子会話へ同じ委任範囲を渡し、調査か
   assert.match(prompt.content, new RegExp(`inject request: ${request.key}`, 'u'))
   assert.match(prompt.content, new RegExp(goal.objective, 'u'))
   assert.match(prompt.content, /前回巡査: なし（この goal の初回巡査です）/u)
-  assert.match(prompt.content, /巡回本体は task tool（background child）に委譲/u)
-  assert.match(prompt.content, /main の会話を塞がない/u)
+  assert.match(prompt.content, /この巡査はあなた自身がここで最後まで行います/u)
   assert.match(prompt.content, /GitHub issue \/ PR の最新状態を確認する/u)
   assert.match(prompt.content, /lastStatus \/ requiresAttention \/ attentionReason を read する/u)
   assert.match(prompt.content, /初回ベースラインとして現状を記録/u)
@@ -666,9 +665,8 @@ test('loop prompt: patrol は子会話へ同じ委任範囲を渡し、調査か
     /調査・修正・テスト・作業 branch の commit\/push・PR 作成・CI 対応は自律実行/u,
   )
   assert.match(prompt.content, /自己改善.*適用ごとに人間承認/u)
-  assert.match(prompt.content, /child は main と同じ委任範囲/u)
-  assert.match(prompt.content, /通常作業を proposal にして承認を待つ必要もありません/u)
-  assert.match(prompt.content, /main 自身が同じ操作範囲で作業/u)
+  assert.match(prompt.content, /他の作業 session が並行して動くので/u)
+  assert.match(prompt.content, /通常作業を proposal にして承認を待つ必要はありません/u)
   assert.doesNotMatch(
     prompt.content,
     /child は \*\*read-only\*\* です|この巡査は作業承認ではありません/u,
@@ -683,7 +681,7 @@ test('loop prompt: patrol は子会話へ同じ委任範囲を渡し、調査か
   assert.match(
     prompt.notice,
     new RegExp(
-      `loop goal 定期巡査を main 会話に渡しました（goal: ${goal.key} / inject request: ${request.key}）`,
+      `loop goal 定期巡査を作業 session に渡しました（goal: ${goal.key} / inject request: ${request.key}）`,
       'u',
     ),
   )
