@@ -101,6 +101,13 @@ export function readMissions(path: string): Mission[] {
   }
   const database = new DatabaseSync(path, { readOnly: true })
   try {
+    // bot は最初の操作で table を作るので、それまでは file だけがある
+    const table = database
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(TABLE)
+    if (table === undefined) {
+      return []
+    }
     return database
       .prepare(`SELECT * FROM ${TABLE} ORDER BY updated_at DESC, id ASC`)
       .all()

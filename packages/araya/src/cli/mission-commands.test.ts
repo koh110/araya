@@ -139,3 +139,16 @@ test('araya mission cancel: bot が応答しなければ要求を取り消して
   ).rejects.toThrow('araya_control_unavailable')
   expect(await readPendingControlRequests(dir)).toEqual([])
 })
+
+test('araya mission list: bot が store を開いただけで table が無くても 0 件を表示する', async () => {
+  const dir = await makeDir()
+  const store = await openStore(
+    sqliteBackend(await openNodeSqliteDatabase(join(dir, 'missions.sqlite'))),
+    BACKGROUND_CONTEXT,
+  )
+  try {
+    expect(await run(['list'], dir)).toBe('Mission はありません')
+  } finally {
+    await store.close(BACKGROUND_CONTEXT)
+  }
+})
