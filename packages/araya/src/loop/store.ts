@@ -1,6 +1,6 @@
 // loop の durable な state（<dataDir>/loop/state.json）の read / write。
 // 旧 schema の変換は deploy の停止工程だけで行い、通常の read / write は現行形式に限定する。
-// 書くのは Discord bot process と `araya loop` CLI。両者が同時に動くので proper-lockfile で
+// 書くのは Araya の常駐 process と `araya loop` CLI。両者が同時に動くので proper-lockfile で
 // read-modify-write を直列化する。壊れた JSON は復旧せず誤り（人間が直す）。
 
 import { createRequire } from 'node:module'
@@ -1132,7 +1132,7 @@ export async function takeProposalReminder(
       return null
     }
 
-    // main 会話へ渡す列に入っている案件（pending inject）を人間に再提醒しない。delivery は bot process
+    // main 会話へ渡す列に入っている案件（pending inject）を人間に再提醒しない。delivery は常駐 process
     // 側で進むので、pending inject が無い場合だけ期限 backoff で提醒する
     const pendingInjectKeys = new Set(
       state.injectRequests
@@ -1251,7 +1251,7 @@ export async function reviewLoopProposal(dataDir: string, key: string, nowMs = D
 
 // ---- メイン会話への inject request（Issue #31）----
 // ここに tool は無い。pending を作るのは承認（人間の CLI か mode=active + autoDispatch）で、
-// 実行（main 会話への submit）は bot process だけが行う
+// 実行（main 会話への submit）は常駐 process だけが行う
 
 export type LoopInjectSkip =
   | 'cooldown'
