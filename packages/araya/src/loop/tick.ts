@@ -2757,9 +2757,14 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     const now = deps.nowMs()
-    const goal = state.goals.find((entry) => {
-      return goalPatrolDue(entry, state.settings, now)
-    })
+    // 配列順で選ぶと cooldown が巡査間隔以上のとき先頭の goal しか巡査されないので、最後の巡査が古い順にする
+    const goal = state.goals
+      .filter((entry) => {
+        return goalPatrolDue(entry, state.settings, now)
+      })
+      .toSorted((left, right) => {
+        return (left.lastPatrolAt ?? '').localeCompare(right.lastPatrolAt ?? '')
+      })[0]
 
     if (goal === undefined) {
       return { kind: 'nothing' }
