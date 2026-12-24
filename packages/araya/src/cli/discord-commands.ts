@@ -42,8 +42,6 @@ import {
 } from '../discord/config.ts'
 import { discordStateFilePath, readDiscordBotState } from '../discord/state.ts'
 import type { DiscordChatMessage } from '../discord/chat.ts'
-import { createMissionEntryFactory } from '../core/mission-entry.ts'
-import { createMissionRuntimeOpener } from '../discord/mission-runtime-opener.ts'
 import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-status.ts'
 import {
   RESTART_STOPPING_TEXT,
@@ -1014,28 +1012,6 @@ async function uninstallDiscord(
   return { unit, removed, stateFile: discordStateFilePath(config.dataDir) }
 }
 
-// Discord の Mission 入口。env で変えられるのは利用者の好み（書き出しと専用 channel）だけ
-function missionEntryOptions(env: Readonly<Record<string, string | undefined>>) {
-  const missionChannels = (env.ARAYA_MISSION_CHANNEL_IDS ?? '')
-    .split(',')
-    .map((value) => {
-      return value.trim()
-    })
-    .filter((value) => {
-      return value !== ''
-    })
-  return {
-    missionEntryFactory: createMissionEntryFactory<DiscordChatMessage>({
-      config: {
-        missionChannels,
-        // 空の prefix は全 message が Mission になるので既定に戻す
-        missionPrefix: env.ARAYA_MISSION_PREFIX || '/mission ',
-      },
-      openRuntime: createMissionRuntimeOpener({ env }),
-    }),
-  }
-}
-
 async function runForeground(config: CliCommandConfig, deps: DiscordCommandDependencies) {
   await loadConfiguredOrThrow(config, deps)
   const controller = new AbortController()
@@ -1051,7 +1027,7 @@ async function runForeground(config: CliCommandConfig, deps: DiscordCommandDepen
       dataDir: config.dataDir,
       env: deps.env,
       stopSignal: controller.signal,
-      discord: { verifyUnit: false, ...missionEntryOptions(deps.env) },
+      discord: { verifyUnit: false },
     })
 
     if (code !== 0) {
