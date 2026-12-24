@@ -4,6 +4,8 @@ import type { Mission } from './mission.ts'
 import {
   projectMission,
   projectMissionList,
+  type MissionFreshness,
+  type MissionManagement,
   type ProjectMissionInput,
 } from './mission-projection.ts'
 import type { Observation } from './runtime-port.ts'
@@ -35,14 +37,27 @@ function makeObservation(overrides: Partial<Observation> = {}): Observation {
 }
 
 test('receipt を持つ Mission は managed、無い Mission は observed_only', () => {
-  const managed = projectMission(
+  const managed: MissionManagement = projectMission(
     makeMission({ receipt: { requestId: 'req-1', runtimeRef: 'ref-1', acceptedAt: NOW } }),
     makeObservation(),
     INPUT,
-  )
-  expect(managed.managed).toBe('managed')
-  const observedOnly = projectMission(makeMission(), makeObservation(), INPUT)
-  expect(observedOnly.managed).toBe('observed_only')
+  ).managed
+  expect(managed).toBe('managed')
+  const observedOnly: MissionManagement = projectMission(
+    makeMission(),
+    makeObservation(),
+    INPUT,
+  ).managed
+  expect(observedOnly).toBe('observed_only')
+})
+
+test('freshness の型は fresh/stale/unknown のみ', () => {
+  const freshness: MissionFreshness = projectMission(
+    makeMission(),
+    makeObservation(),
+    INPUT,
+  ).freshness
+  expect(['fresh', 'stale', 'unknown']).toContain(freshness)
 })
 
 test('観測が無ければ freshness は unknown、entryCount/cursor は null', () => {
