@@ -30,7 +30,7 @@ type AppHostTransport = {
 }
 
 // loop の viewer 非依存 port。discord 側は handler.inject と gateway mirror push を差し込む
-type AppHostLoopPorts = {
+export type AppHostLoopPorts = {
   inject: LoopHostDependencies['inject']
   pushToViewer: LoopHostDependencies['pushToViewer']
   publishNotice: LoopHostDependencies['publishNotice']
