@@ -155,7 +155,7 @@ test('reconcileMission: cancel 済みの Mission は照合で completed に上�
   const { store, runtime, missions } = await openStoreAndRuntime()
   await store.create(makeMission())
   await missions.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
-  await missions.cancel('mission-1', NOW)
+  await missions.cancel('mission-1', { now: NOW, principal: HOOT })
   runtime.settle('req-1', LATER)
 
   await missions.reconcileMission('mission-1', 'req-1', LATER)
@@ -188,4 +188,28 @@ test('reconcileRunningMissions: 1 件の照合エラーは他の Mission の照�
 
   expect(errors).toEqual(['mission-1'])
   expect((await store.get('mission-2'))?.state).toBe('completed')
+})
+
+test('MissionRuntime: submit 中に cancel された場合は受付された実行を止めて terminal を返す', async () => {
+  const { store, runtime, missions } = await openStoreAndRuntime()
+  await store.create(makeMission())
+  const racing = createMissionRuntime(store, {
+    ...runtime,
+    async submit(input: Parameters<typeof runtime.submit>[0]) {
+      const outcome = await runtime.submit(input)
+      await missions.cancel('mission-1', { now: NOW, principal: HOOT })
+      runtime.stopped.length = 0
+      return outcome
+    },
+  })
+
+  const result = await racing.dispatch(makeIntent(), {
+    now: NOW,
+    leaseExpiresAt: LEASE,
+    principal: HOOT,
+  })
+
+  expect(result).toEqual({ ok: false, reason: 'terminal' })
+  expect(runtime.stopped).toEqual(['fake-session-1'])
+  expect((await store.get('mission-1'))?.state).toBe('cancelled')
 })

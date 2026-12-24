@@ -14,6 +14,7 @@ export function createFakeRuntime() {
   let sequence = 0
   let failNextSubmitUnknown = false
   let disconnected = false
+  const stopped: RuntimeRef[] = []
   async function createSession(missionId: string): Promise<RuntimeRef> {
     const existing = sessions.get(missionId)
     if (existing !== undefined) {
@@ -77,6 +78,14 @@ export function createFakeRuntime() {
     return { kind: 'accepted' }
   }
 
+  async function stop(input: { runtimeRef: RuntimeRef }): Promise<'stopped' | 'unknown'> {
+    if (disconnected) {
+      return 'unknown'
+    }
+    stopped.push(input.runtimeRef)
+    return 'stopped'
+  }
+
   async function observe(input: { runtimeRef: RuntimeRef }): Promise<Observation> {
     return {
       accepted: entryCounts.has(input.runtimeRef),
@@ -112,6 +121,8 @@ export function createFakeRuntime() {
     },
     disconnect,
     reconnect,
+    stopped,
+    stop,
     createSession,
     resolveSession,
     submit,

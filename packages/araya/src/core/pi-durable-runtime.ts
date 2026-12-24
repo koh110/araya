@@ -186,6 +186,16 @@ export async function openPiDurableRuntime(
       return { kind: 'accepted' }
     },
 
+    async stop(input) {
+      try {
+        const conversation = await conversationOf(input.runtimeRef)
+        await conversation.abort(BACKGROUND_CONTEXT)
+        return 'stopped'
+      } catch {
+        return 'unknown'
+      }
+    },
+
     async observe(input): Promise<Observation> {
       const conversation = await conversationOf(input.runtimeRef)
       const cursor: Record<string, JsonValue> | undefined =

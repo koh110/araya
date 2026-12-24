@@ -139,7 +139,7 @@ test('MissionRuntime: cancel は terminal 以外を cancelled にする', async 
   const { runtime, store } = await openRuntime()
   await store.create(makeMission())
 
-  const result = await runtime.cancel('mission-1', NOW)
+  const result = await runtime.cancel('mission-1', { now: NOW, principal: HOOT })
 
   expect(result.ok).toBe(true)
   if (result.ok) {
@@ -234,5 +234,48 @@ test('MissionRuntime: mission:dispatch を担えない kind の principal は cl
   })
 
   expect(result).toEqual({ ok: false, reason: 'forbidden' })
+  expect((await store.get('mission-1'))?.state).toBe('queued')
+})
+
+test('MissionRuntime: cancel は状態を cancelled にして実行も停止する', async () => {
+  const { runtime, store, fake } = await openRuntime()
+  await store.create(makeMission())
+  await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+
+  const result = await runtime.cancel('mission-1', { now: LATER, principal: HOOT })
+
+  expect(result.ok && result.execution).toBe('stopped')
+  expect((await store.get('mission-1'))?.state).toBe('cancelled')
+  expect(fake.stopped).toEqual(['fake-session-1'])
+})
+
+test('MissionRuntime: 停止を確認できない cancel は execution unknown を返し、再実行で停止を再試行する', async () => {
+  const { runtime, store, fake } = await openRuntime()
+  await store.create(makeMission())
+  await runtime.dispatch(makeIntent(), { now: NOW, leaseExpiresAt: LEASE, principal: HOOT })
+  fake.disconnect()
+  const first = await runtime.cancel('mission-1', { now: LATER, principal: HOOT })
+  expect(first.ok && first.execution).toBe('unknown')
+
+  fake.reconnect()
+  const second = await runtime.cancel('mission-1', { now: LATER, principal: HOOT })
+
+  expect(second.ok && second.execution).toBe('stopped')
+})
+
+test('MissionRuntime: 委任 scope 外の hoot と system は cancel できない', async () => {
+  const { runtime, store } = await openRuntime()
+  await store.create(makeMission({ targetKey: 'repo:other' }))
+
+  expect(await runtime.cancel('mission-1', { now: NOW, principal: HOOT })).toEqual({
+    ok: false,
+    reason: 'out_of_scope',
+  })
+  expect(
+    await runtime.cancel('mission-1', {
+      now: NOW,
+      principal: { id: 'system-1', kind: 'system', scopes: [] },
+    }),
+  ).toEqual({ ok: false, reason: 'forbidden' })
   expect((await store.get('mission-1'))?.state).toBe('queued')
 })
