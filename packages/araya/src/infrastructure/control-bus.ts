@@ -10,10 +10,19 @@ export const CONTROL_COMMANDS = ['status', 'stop', 'reset'] as const
 
 export type ControlCommandName = (typeof CONTROL_COMMANDS)[number]
 
+// bus に載る command。mission-cancel は `araya mission cancel` 専用で、slash command には無い
+export type BusCommandName = ControlCommandName | 'mission-cancel'
+
+function isBusCommandName(value: string): value is BusCommandName {
+  return value === 'mission-cancel' || isControlCommandName(value)
+}
+
 export type ControlRequest = {
   version: 1
   id: string
-  command: ControlCommandName
+  command: BusCommandName
+  // mission-cancel の対象
+  missionId?: string
   source: 'cli'
   createdAt: string
 }
@@ -21,7 +30,7 @@ export type ControlRequest = {
 export type ControlResult = {
   version: 1
   id: string
-  command: ControlCommandName
+  command: BusCommandName
   ok: boolean
   output: string
   finishedAt: string
@@ -106,7 +115,7 @@ function toControlRequest(value: Record<string, unknown>): ControlRequest | null
     return null
   }
 
-  if (!isControlCommandName(value.command)) {
+  if (!isBusCommandName(value.command)) {
     return null
   }
 
@@ -114,6 +123,7 @@ function toControlRequest(value: Record<string, unknown>): ControlRequest | null
     version: 1,
     id: value.id,
     command: value.command,
+    ...(typeof value.missionId === 'string' ? { missionId: value.missionId } : {}),
     source: 'cli',
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
   }
@@ -245,7 +255,7 @@ export async function readControlResult(
       version: 1,
       id: parsed.id,
       command:
-        typeof parsed.command === 'string' && isControlCommandName(parsed.command)
+        typeof parsed.command === 'string' && isBusCommandName(parsed.command)
           ? parsed.command
           : 'status',
       ok: parsed.ok === true,

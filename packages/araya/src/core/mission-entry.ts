@@ -124,6 +124,8 @@ export type MissionEntryFactory<M extends MissionEntryMessage = MissionEntryMess
 }) => Promise<{
   handler: ReturnType<typeof createMissionEntryHandler<M>>
   reconcileLoop: ReturnType<typeof createMissionReconcileLoop>
+  // 端末の利用者（OS user の境界で人間とみなす）による停止。結果の説明を返し、失敗は throw する
+  cancel(missionId: string): Promise<string>
   close(): Promise<void>
 } | null>
 
@@ -178,11 +180,32 @@ export function createMissionEntryFactory<
       notify,
       log: deps.log,
     })
+    async function cancel(missionId: string): Promise<string> {
+      if (runtime === null) {
+        throw new Error('mission_runtime_unavailable')
+      }
+      const result = await createMissionRuntime(missions, runtime.port).cancel(missionId, {
+        now: new Date(nowMs()).toISOString(),
+        principal: { id: 'cli', kind: 'human', scopes: [] },
+      })
+      if (!result.ok) {
+        throw new Error(`mission_cancel_${result.reason}: ${missionId}`)
+      }
+      if (result.mission.state !== 'cancelled') {
+        return `Mission は ${result.mission.state} のため停止していません（${missionId}）`
+      }
+      if (result.execution === 'unknown') {
+        throw new Error(
+          `mission_cancel_stop_unconfirmed: cancelled にしましたが実行の停止を確認できません。同じ command で再試行してください（${missionId}）`,
+        )
+      }
+      return `Mission を停止しました（${missionId}）`
+    }
     async function close(): Promise<void> {
       reconcileLoop.stop()
       await runtime?.close()
       await missionStore.close(BACKGROUND_CONTEXT)
     }
-    return { handler, reconcileLoop, close }
+    return { handler, reconcileLoop, cancel, close }
   }
 }

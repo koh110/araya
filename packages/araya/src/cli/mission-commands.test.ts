@@ -7,6 +7,10 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { openNodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 
 import { createChordMissionStore } from '../core/chord-mission-store.ts'
+import { createFakeRuntime } from '../core/fake-runtime.ts'
+import { createMissionEntryFactory } from '../core/mission-entry.ts'
+import { createCliControlLoop } from '../discord/cli-control.ts'
+import { readPendingControlRequests } from '../infrastructure/control-bus.ts'
 import { runMissionCommand } from './mission-commands.ts'
 
 const NOW = '2026-12-22T12:00:00.000Z'
@@ -65,5 +69,73 @@ test('araya mission list: DB が無ければ何も作らず 0 件を表示し、
   expect(await run(['list'], dir)).toBe('Mission はありません')
   expect(await readdir(dir)).toEqual([])
   await expect(run(['cancel'], dir)).rejects.toThrow('usage')
+  await expect(run(['remove'], dir)).rejects.toThrow('usage')
   await expect(run(['list', '--limit', '0'], dir)).rejects.toThrow('--limit')
+})
+
+test('araya mission cancel: control request を bot が実行し、実行を停止して cancelled にする', async () => {
+  const dir = await makeDir()
+  const runtime = createFakeRuntime()
+  const factory = createMissionEntryFactory({
+    config: { missionChannels: { channel: { targetKey: 'repo:araya', goalId: 'goal-1' } } },
+    openRuntime: async () => {
+      return { port: runtime, close: async () => {} }
+    },
+  })
+  const entry = await factory({ dataDir: dir, nowMs: Date.now, chatHandle: async () => {} })
+  await entry?.handler.handle(
+    { channelId: 'channel', userId: 'user-1', messageId: 'msg-1', content: '調査' },
+    async () => {},
+  )
+  const bot = createCliControlLoop({
+    dataDir: dir,
+    nowMs: Date.now,
+    log: () => {},
+    pollMs: 10,
+    run: async (command, _requestId, missionId) => {
+      expect(command).toBe('mission-cancel')
+      return (await entry?.cancel(missionId ?? '')) ?? ''
+    },
+  })
+  bot.start()
+  try {
+    const lines: string[] = []
+    await runMissionCommand(['cancel', 'mission:msg-1'], {
+      dataDir: dir,
+      nowMs: Date.now,
+      stdout: (text) => {
+        lines.push(text)
+      },
+      pollMs: 10,
+    })
+
+    expect(lines).toEqual(['Mission を停止しました（mission:msg-1）'])
+    expect(runtime.stopped).toEqual(['fake-session-1'])
+    await expect(
+      runMissionCommand(['cancel', 'mission:none'], {
+        dataDir: dir,
+        nowMs: Date.now,
+        stdout: () => {},
+        pollMs: 10,
+      }),
+    ).rejects.toThrow('not_found')
+  } finally {
+    bot.stop()
+    await entry?.close()
+  }
+})
+
+test('araya mission cancel: bot が応答しなければ要求を取り消して失敗する', async () => {
+  const dir = await makeDir()
+
+  await expect(
+    runMissionCommand(['cancel', 'mission-1'], {
+      dataDir: dir,
+      nowMs: Date.now,
+      stdout: () => {},
+      pollMs: 5,
+      waitMs: 20,
+    }),
+  ).rejects.toThrow('araya_control_unavailable')
+  expect(await readPendingControlRequests(dir)).toEqual([])
 })

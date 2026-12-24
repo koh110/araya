@@ -1,15 +1,23 @@
-// `araya mission list`: bot が持つ Mission の状態を読むだけの command。DB へは書かない
+// `araya mission`: list は DB を読むだけ。cancel は実行を持つ bot process へ control request で依頼する
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 import { readMissions } from '../core/chord-mission-store.ts'
 import { projectMissionList } from '../core/mission-projection.ts'
+import { requestControl } from './control-commands.ts'
 
-const USAGE = 'usage: araya mission list [--json] [--limit 1..100]'
+const USAGE =
+  'usage: araya mission list [--json] [--limit 1..100] | araya mission cancel <mission id>'
 
 export async function runMissionCommand(
   args: readonly string[],
-  deps: { dataDir: string; nowMs(): number; stdout(text: string): void },
+  deps: {
+    dataDir: string
+    nowMs(): number
+    stdout(text: string): void
+    waitMs?: number
+    pollMs?: number
+  },
 ): Promise<void> {
   const { positionals, values } = parseArgs({
     args: args.slice(),
@@ -17,6 +25,20 @@ export async function runMissionCommand(
     allowPositionals: true,
     strict: true,
   })
+  const missionId = positionals[1]
+  if (positionals.length === 2 && positionals[0] === 'cancel' && missionId !== undefined) {
+    const result = await requestControl({ command: 'mission-cancel', missionId }, deps)
+    if (result === null) {
+      throw new Error(
+        'araya_control_unavailable: 稼働中の araya bot が停止の要求を受け付けませんでした。araya discord status で確かめてください',
+      )
+    }
+    if (!result.ok) {
+      throw new Error(`araya_control_failed: ${result.error ?? 'bot 側の処理に失敗しました'}`)
+    }
+    deps.stdout(result.output)
+    return
+  }
   if (positionals.length !== 1 || positionals[0] !== 'list') {
     throw new Error(USAGE)
   }

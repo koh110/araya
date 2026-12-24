@@ -2604,7 +2604,14 @@ export function createDiscordPlugin(
         redact: (text) => {
           return redactor.redact(text)
         },
-        run: async (command, requestId) => {
+        run: async (command, requestId, missionId) => {
+          if (command === 'mission-cancel') {
+            const missionEntry = missionEntryRef.current
+            if (missionEntry === null) {
+              throw new Error('mission_entry_unavailable: Mission の入口が有効ではありません')
+            }
+            return missionEntry.cancel(missionId ?? '')
+          }
           const chatHandler = chatHandlerRef.current
 
           if (chatHandler === null) {
