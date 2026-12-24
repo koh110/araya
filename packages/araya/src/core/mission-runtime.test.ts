@@ -279,3 +279,38 @@ test('MissionRuntime: 委任 scope 外の hoot と system は cancel できな�
   ).toEqual({ ok: false, reason: 'forbidden' })
   expect((await store.get('mission-1'))?.state).toBe('queued')
 })
+
+test('MissionRuntime: 同じ targetKey の別 Mission は実行中の間 already_claimed、終端後は受理する', async () => {
+  const { runtime, store, fake } = await openRuntime()
+  await store.create(makeMission())
+  await store.create(makeMission({ id: 'mission-2' }))
+  const second = makeIntent({ missionId: 'mission-2', requestId: 'req-2' })
+  const input = { now: NOW, leaseExpiresAt: LEASE, principal: HOOT }
+  await runtime.dispatch(makeIntent(), input)
+
+  // lease が切れても、受付済みの実行が終わるまでは対象を渡さない
+  const busy = await runtime.dispatch(second, { ...input, now: '2026-12-22T15:00:00.000Z' })
+  expect(busy).toEqual({ ok: false, reason: 'already_claimed' })
+
+  fake.settle('req-1', LATER)
+  await runtime.reconcileMission('mission-1', 'req-1', LATER)
+  expect((await runtime.dispatch(second, input)).ok).toBe(true)
+})
+
+test('MissionRuntime: 同じ targetKey の別 Mission への並列 dispatch は 1 件だけ受理する', async () => {
+  const { runtime, store } = await openRuntime()
+  await store.create(makeMission())
+  await store.create(makeMission({ id: 'mission-2' }))
+  const input = { now: NOW, leaseExpiresAt: LEASE, principal: HOOT }
+
+  const results = await Promise.all([
+    runtime.dispatch(makeIntent(), input),
+    runtime.dispatch(makeIntent({ missionId: 'mission-2', requestId: 'req-2' }), input),
+  ])
+
+  expect(
+    results.filter((result) => {
+      return result.ok
+    }),
+  ).toHaveLength(1)
+})
