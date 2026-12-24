@@ -216,3 +216,25 @@ test('PiDurableRuntime adapter (contract): 受付後の例外は rejected にせ
     await close()
   }
 })
+
+test('PiDurableRuntime adapter (contract): stop は実行中の run を中断し、照合は rejected になる', async () => {
+  const { port, close } = await openFauxRuntime([
+    async (_context, options) => {
+      const gate = Promise.withResolvers<void>()
+      options?.signal?.addEventListener('abort', () => {
+        gate.resolve()
+      })
+      await gate.promise
+      return fauxAssistantMessage('', { stopReason: 'aborted' })
+    },
+  ])
+  try {
+    const ref = await port.createSession('mission-1')
+    await port.submit({ runtimeRef: ref, requestId: 'req-1', content: 'probe' })
+
+    expect(await port.stop({ runtimeRef: ref })).toBe('stopped')
+    expect((await port.reconcile({ runtimeRef: ref, requestId: 'req-1' })).kind).toBe('rejected')
+  } finally {
+    await close()
+  }
+})

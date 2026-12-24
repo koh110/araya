@@ -49,6 +49,10 @@ export type ReconcileResult =
   | { ok: true; mission: Mission }
   | { ok: false; reason: 'not_found' | 'no_receipt' | 'conflict' }
 
+export type CancelResult =
+  | { ok: true; mission: Mission; execution: 'stopped' | 'not_running' | 'unknown' }
+  | { ok: false; reason: 'not_found' | 'conflict' | 'forbidden' | 'out_of_scope' }
+
 export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) {
   async function dispatch(
     intent: Intent,
@@ -102,6 +106,11 @@ export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) 
         const current = await store.get(intent.missionId)
         if (current?.receipt?.requestId === intent.requestId) {
           return { ok: true, mission: current, receipt: current.receipt }
+        }
+        // submit 中に cancel された場合は、受付された実行を止める
+        if (current?.state === 'cancelled') {
+          await runtime.stop({ runtimeRef })
+          return { ok: false, reason: 'terminal' }
         }
         return { ok: false, reason: 'conflict' }
       }
@@ -164,21 +173,32 @@ export function createMissionRuntime(store: MissionStore, runtime: RuntimePort) 
     return { ok: true, mission: updated }
   }
 
-  async function cancel(missionId: string, now: string): Promise<ReconcileResult> {
+  // 状態の cancel と実行の停止は別。状態を先に確定してから停止し、停止の結果は execution で返す。
+  // cancelled への再実行は停止を再試行する
+  async function cancel(
+    missionId: string,
+    input: { now: string; principal: Principal },
+  ): Promise<CancelResult> {
     const mission = await store.get(missionId)
     if (mission === undefined) {
       return { ok: false, reason: 'not_found' }
     }
-    const updated = cancelMission(mission, now)
-    if (updated === mission) {
-      return { ok: true, mission }
+    const authorized = authorizeAction(input.principal, 'mission:cancel', mission.targetKey)
+    if (!authorized.ok) {
+      return { ok: false, reason: authorized.reason }
     }
-    const written = await store.transition(updated, mission.revision)
-    if (!written) {
+    const updated = cancelMission(mission, input.now)
+    if (updated !== mission && !(await store.transition(updated, mission.revision))) {
       return { ok: false, reason: 'conflict' }
     }
-    return { ok: true, mission: updated }
+    if (updated.state !== 'cancelled') {
+      return { ok: true, mission: updated, execution: 'not_running' }
+    }
+    const runtimeRef = await runtime.resolveSession(missionId)
+    const execution = runtimeRef === undefined ? 'not_running' : await runtime.stop({ runtimeRef })
+    return { ok: true, mission: updated, execution }
   }
+
   return {
     dispatch,
     reconcileMission,

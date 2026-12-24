@@ -46,6 +46,18 @@ export function authorizeAction(
       }
       return { ok: true }
     case 'mission:cancel':
-      return principal.kind === 'system' ? { ok: false, reason: 'forbidden' } : { ok: true }
+      if (principal.kind === 'system') {
+        return { ok: false, reason: 'forbidden' }
+      }
+      if (
+        principal.kind === 'hoot' &&
+        targetKey !== undefined &&
+        !principal.scopes.some((scope) => {
+          return targetKey.startsWith(scope)
+        })
+      ) {
+        return { ok: false, reason: 'out_of_scope' }
+      }
+      return { ok: true }
   }
 }
