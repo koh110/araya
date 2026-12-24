@@ -1863,11 +1863,14 @@ export function createLoop(deps: LoopTickDeps) {
 
   const pendingStarts = new Set<Promise<unknown>>()
 
-  // 作業は長いので停止時は完了を待たない。request は startedAt を残し、次の起動で繋ぎ直す
+  // 停止時は少しだけ完了を待ち、長い作業は打ち切る。打ち切った request は startedAt を残し、次の起動で繋ぎ直す
   async function untilStopped(work: Promise<void>) {
     const stopped = Promise.withResolvers<never>()
+    let timer: NodeJS.Timeout | undefined
     const onAbort = () => {
-      stopped.reject(new Error('loop_stopped'))
+      timer = setTimeout(() => {
+        stopped.reject(new Error('loop_stopped'))
+      }, STOP_GRACE_MS)
     }
     controller.signal.addEventListener('abort', onAbort, { once: true })
     // 起動中に停止した場合、abort event はもう来ない
@@ -1879,6 +1882,7 @@ export function createLoop(deps: LoopTickDeps) {
       await Promise.race([work, stopped.promise])
     } finally {
       controller.signal.removeEventListener('abort', onAbort)
+      clearTimeout(timer)
     }
   }
 
@@ -2974,6 +2978,9 @@ function hasOpenProposals(state: LoopState) {
     return proposal.status === 'open'
   })
 }
+
+// 停止を受けてから実行中の依頼の完了を待つ時間
+const STOP_GRACE_MS = 2_000
 
 // 次の行動期限までの sleep 時間（ms）。tickOnce / patrolOnce / enqueueGoalPatrolInject の gate を
 // mirror した pure 関数で、実際の発火より遅くならない値（期限超過は 0）を返す。期限が何も無い
