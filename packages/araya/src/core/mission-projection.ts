@@ -59,7 +59,15 @@ export function projectMission(
     revision: mission.revision,
     targetKey: mission.targetKey,
     leaseExpiresAt: mission.leaseExpiresAt,
-    receipt: mission.receipt,
+    // receipt は allowlist で明示コピーする。入力側の余分なフィールドを素通しで漏らさない
+    receipt:
+      mission.receipt === null
+        ? null
+        : {
+            requestId: mission.receipt.requestId,
+            runtimeRef: mission.receipt.runtimeRef,
+            acceptedAt: mission.receipt.acceptedAt,
+          },
     entryCount: observation?.entryCount ?? null,
     cursor: observation?.cursor ?? null,
     freshness,
@@ -75,16 +83,23 @@ export type MissionProjectionList = {
   truncated: boolean
 }
 
-// bounded な一覧投影。limit を超える分は切り捨て、truncated で示す
+// bounded な一覧投影。limit を超える分は切り捨て、truncated で示す。
+// 同じ id が重複して渡されたら最初の出現だけを残す（重複 event の再投影で二重表示しない）
 export function projectMissionList(
   missions: readonly Mission[],
   observations: ReadonlyMap<string, Observation>,
   input: ProjectMissionInput,
   limit: number,
 ): MissionProjectionList {
-  const projected = missions.map((mission) => {
-    return projectMission(mission, observations.get(mission.id), input)
-  })
+  const seen = new Set<string>()
+  const projected: MissionProjection[] = []
+  for (const mission of missions) {
+    if (seen.has(mission.id)) {
+      continue
+    }
+    seen.add(mission.id)
+    projected.push(projectMission(mission, observations.get(mission.id), input))
+  }
   return {
     items: projected.slice(0, limit),
     total: projected.length,
