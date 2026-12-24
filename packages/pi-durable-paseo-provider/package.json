@@ -13,12 +13,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0"
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.20.2",
-    "@types/node": "^26.6.11",
+    "@getpaseo/plugin": "0.21.5",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
   }
 }
