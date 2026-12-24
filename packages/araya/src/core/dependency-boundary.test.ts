@@ -11,30 +11,10 @@ import { expect, test } from 'vite-plus/test'
 const CORE_DIR = path.dirname(fileURLToPath(import.meta.url))
 
 // SDK を import しない純粋 domain。opaque な参照と domain 規則だけを扱う
-const PURE_DOMAIN = [
-  'fake-runtime.ts',
-  'mission-intake.ts',
-  'mission-projection.ts',
-  'mission-reconcile.ts',
-  'mission-reconciler.ts',
-  'mission-runtime.ts',
-  'mission.ts',
-  'principal.ts',
-  'runtime-port.ts',
-] as const
+const PURE_DOMAIN = ['principal.ts'] as const
 
 // SDK（Chord / Pi Durable）に直接触れる adapter。Core の境界を実装する
-const ADAPTERS = [
-  'chord-mission-store.ts',
-  'decision.ts',
-  'evidence.ts',
-  'goal.ts',
-  'identity.ts',
-  'main-binding.ts',
-  'mission-entry.ts',
-  'pi-durable-runtime.ts',
-  'session-index.ts',
-] as const
+const ADAPTERS = ['decision.ts', 'evidence.ts', 'identity.ts', 'main-binding.ts'] as const
 
 function importSpecifiers(source: string): string[] {
   const specifiers: string[] = []

@@ -25,7 +25,6 @@ import {
   writeProcessLockOwner,
   type ProcessLockReclaim,
 } from './discord/process-lock.ts'
-import { createDiscordMissionEntry } from './discord/mission-options.ts'
 import { createDiscordPlugin, type DiscordPluginOptions } from './discord/transport.ts'
 import { collectSecretValues, createRedactor, type Redactor } from './infrastructure/redaction.ts'
 import { ensurePrivateLogFile } from './infrastructure/private-file-mode.ts'
@@ -75,8 +74,6 @@ export type MainDependencies = {
   // logger。無ければこの file が <dataDir>/logs/<transport>.log（JSON lines）を作る
   log?: (entry: Record<string, unknown>) => void
   createChatSession?: typeof createDefaultArayaAgentSession
-  // Mission の依存（model 解決と照合間隔）。test が差し替える
-  mission?: Parameters<typeof createDiscordMissionEntry>[1]
   // 起動する transport。既定 discord（plugin は現状この 1 つ。slack 等は後日 registry に追加）
   transport?: TransportName
   // plugin ごとの options bag（key は transport 名）。discord が readDiscordBot 相当の knobs を持つ
@@ -347,11 +344,7 @@ export async function main(deps: MainDependencies): Promise<number> {
 
     // transport を plugin として registry から読み込む。options bag の key（discord 等）は
     // MainDependencies の対応 field。組み立て手順は以下、transport 非依存で同じ
-    const plugin = TRANSPORT_PLUGINS[transportName](ctx, {
-      // bot の unit も `araya discord run` もこの main を通るので、入口はここで組み立てる
-      missionEntryFactory: createDiscordMissionEntry(deps.env, deps.mission),
-      ...deps.discord,
-    })
+    const plugin = TRANSPORT_PLUGINS[transportName](ctx, deps.discord ?? {})
 
     // plugin（adapter）の準備。続けられない場合は log 済みで exitCode だけ返す
     const prepared = await plugin.prepare(ctx)
