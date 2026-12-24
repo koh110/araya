@@ -1870,6 +1870,10 @@ export function createLoop(deps: LoopTickDeps) {
       stopped.reject(new Error('loop_stopped'))
     }
     controller.signal.addEventListener('abort', onAbort, { once: true })
+    // 起動中に停止した場合、abort event はもう来ない
+    if (controller.signal.aborted) {
+      onAbort()
+    }
 
     try {
       await Promise.race([work, stopped.promise])
@@ -1878,14 +1882,13 @@ export function createLoop(deps: LoopTickDeps) {
     }
   }
 
-  async function injectOnce(onTaken?: () => void): Promise<LoopInjectOutcome> {
+  async function injectOnce(onDispatch: () => void = () => {}): Promise<LoopInjectOutcome> {
     let takenKey: string | undefined
 
     try {
       return await runQueued((key) => {
         takenKey = key
-        onTaken?.()
-      })
+      }, onDispatch)
     } finally {
       if (takenKey !== undefined) {
         inFlight.delete(takenKey)
@@ -1893,15 +1896,13 @@ export function createLoop(deps: LoopTickDeps) {
     }
   }
 
-  // queue が空くか上限に達するまで始める。完了は待たず、終わった時点で loop を起こす
+  // queue が空くか上限に達するまで始める。作業の完了は待たず、終わった時点で loop を起こす。
+  // 起動前の確認（proposal の参照確認）は判断 run と競合しないよう、run() の中で順に進める
   async function startQueued() {
     while (!controller.signal.aborted) {
-      const taken = Promise.withResolvers<boolean>()
-      let takenAny = false
-
+      const dispatched = Promise.withResolvers<boolean>()
       const started: Promise<unknown> = injectOnce(() => {
-        takenAny = true
-        taken.resolve(true)
+        dispatched.resolve(true)
       })
         .catch((error: unknown) => {
           deps.log({
@@ -1910,25 +1911,22 @@ export function createLoop(deps: LoopTickDeps) {
           })
         })
         .finally(() => {
-          taken.resolve(false)
-          requestWake()
-          // loop 本体が別の処理中でも枠が空いたまま残らないよう、完了した側から次を取り出す
-          if (takenAny) {
-            void startQueued()
-          }
-        })
-        .finally(() => {
           pendingStarts.delete(started)
+          dispatched.resolve(false)
+          requestWake()
         })
       pendingStarts.add(started)
 
-      if (!(await taken.promise)) {
+      if (!(await dispatched.promise)) {
         return
       }
     }
   }
 
-  async function runQueued(claim: (key: string) => void): Promise<LoopInjectOutcome> {
+  async function runQueued(
+    claim: (key: string) => void,
+    onDispatch: () => void,
+  ): Promise<LoopInjectOutcome> {
     const state = await readLoopState(deps.dataDir)
 
     if (!state.settings.enabled) {
@@ -2021,6 +2019,7 @@ export function createLoop(deps: LoopTickDeps) {
       })
 
       try {
+        onDispatch()
         await untilStopped(
           deps.dispatchInject({
             content: patrolPrompt.content,
@@ -2184,13 +2183,16 @@ export function createLoop(deps: LoopTickDeps) {
     })
 
     try {
-      await deps.dispatchInject({
-        content,
-        notice,
-        requestId: taken.requestId,
-        proposalKey: taken.proposalKey,
-        injectKey: taken.key,
-      })
+      onDispatch()
+      await untilStopped(
+        deps.dispatchInject({
+          content,
+          notice,
+          requestId: taken.requestId,
+          proposalKey: taken.proposalKey,
+          injectKey: taken.key,
+        }),
+      )
     } catch (error) {
       if (controller.signal.aborted) return { kind: 'nothing' }
       const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
