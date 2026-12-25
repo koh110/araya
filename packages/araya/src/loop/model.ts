@@ -561,11 +561,12 @@ function isProposalAnswerDeliveryInterrupted(answer: LoopProposalAnswer, nowMs: 
 export function isProposalAnswerDeliveryDue(
   answers: readonly LoopProposalAnswer[] | undefined,
   nowMs: number,
+  running: ReadonlySet<string> = new Set(),
 ) {
   return (
-    deliverableProposalAnswersOf(answers, nowMs).length > 0 ||
+    deliverableProposalAnswersOf(answers, nowMs, running).length > 0 ||
     (answers ?? []).some((answer) => {
-      return isProposalAnswerDeliveryInterrupted(answer, nowMs)
+      return !running.has(answer.id) && isProposalAnswerDeliveryInterrupted(answer, nowMs)
     })
   )
 }
@@ -574,9 +575,10 @@ export function isProposalAnswerDeliveryDue(
 export function settleInterruptedProposalAnswers(
   answers: readonly LoopProposalAnswer[] | undefined,
   nowMs: number,
+  running: ReadonlySet<string> = new Set(),
 ) {
   for (const answer of answers ?? []) {
-    if (isProposalAnswerDeliveryInterrupted(answer, nowMs)) {
+    if (!running.has(answer.id) && isProposalAnswerDeliveryInterrupted(answer, nowMs)) {
       answer.delivery.status = 'failed'
       answer.delivery.nextAttemptAt = null
       answer.delivery.lastError ??=
@@ -589,6 +591,7 @@ export function settleInterruptedProposalAnswers(
 export function deliverableProposalAnswersOf(
   answers: readonly LoopProposalAnswer[] | undefined,
   nowMs: number,
+  running: ReadonlySet<string> = new Set(),
 ) {
   const all = answers ?? []
 
@@ -597,6 +600,7 @@ export function deliverableProposalAnswersOf(
       const nextAttemptAtMs = parseIso(answer.delivery.nextAttemptAt)
 
       return (
+        !running.has(answer.id) &&
         answer.delivery.status === 'pending' &&
         answer.delivery.attempts < MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS &&
         (nextAttemptAtMs === null || nextAttemptAtMs <= nowMs) &&
@@ -613,12 +617,15 @@ export function deliverableProposalAnswersOf(
 export function nextProposalAnswerDeliveryDelayMs(
   answers: readonly LoopProposalAnswer[] | undefined,
   nowMs: number,
+  running: ReadonlySet<string> = new Set(),
 ): number | null {
   const all = answers ?? []
   const delays = all
     .filter((answer) => {
       return (
-        answer.delivery.status === 'pending' && !isProposalAnswerWaitingForPredecessor(all, answer)
+        !running.has(answer.id) &&
+        answer.delivery.status === 'pending' &&
+        !isProposalAnswerWaitingForPredecessor(all, answer)
       )
     })
     .map((answer) => {

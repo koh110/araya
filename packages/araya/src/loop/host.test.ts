@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from 'vite-plus/test'
+import { test, vi } from 'vite-plus/test'
 
 import { createRedactor } from '../infrastructure/redaction.ts'
 import type { ArayaAgentSession } from '../agent/host.ts'
@@ -12,8 +12,8 @@ import {
   isNotificationDeliveryIncomplete,
 } from '../notifications/delivery.ts'
 import { createLoopHost } from './host.ts'
-import { defaultState, defaultSettings } from './model.ts'
-import { loopStateFilePath, writeLoopState } from './store.ts'
+import { defaultState, defaultSettings, type LoopProposalAnswer } from './model.ts'
+import { loopStateFilePath, readLoopState, writeLoopState } from './store.ts'
 
 function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSession {
   return {
@@ -52,6 +52,46 @@ function hostDependencies(overrides: Partial<Parameters<typeof createLoopHost>[0
       },
       ...overrides,
     } satisfies Parameters<typeof createLoopHost>[0],
+  }
+}
+
+function proposalAnswerFixture(nowMs: number): LoopProposalAnswer {
+  return {
+    id: 'answer-00000000-0000-4000-8000-000000000001',
+    requestId: 'answer-request-1',
+    proposalKey: 'proposal-1',
+    proposalCreatedAts: ['2026-11-19T08:00:00.000Z'],
+    itemId: 'item-1',
+    questionId: 'q-0123456789abcdef',
+    questionNumber: 1,
+    question: '対象の確認',
+    ask: 'この判断が欲しい: issue を調査してよいか。',
+    targets: [
+      {
+        label: 'Issue #206',
+        url: 'https://github.com/koh110/araya/issues/206',
+        currentState: 'OPEN',
+        checkedAt: '2026-11-19T08:00:00.000Z',
+      },
+    ],
+    choices: [
+      { id: 'a', meaning: '調査を進める' },
+      { id: 'b', meaning: '見送る' },
+    ],
+    choiceId: 'a',
+    text: '',
+    supersedes: null,
+    unansweredQuestions: [],
+    answeredAt: new Date(nowMs).toISOString(),
+    delivery: {
+      status: 'pending',
+      attempts: 0,
+      lastAttemptAt: null,
+      nextAttemptAt: null,
+      deliveredAt: null,
+      lastError: null,
+      responseItemId: null,
+    },
   }
 }
 
@@ -386,4 +426,47 @@ test('loop host: viewer 通知を永続受付できなかった notice は失敗
     }),
   )
   assert.equal(isNotificationDeliveryIncomplete(createNotificationPersistenceError()), false)
+})
+
+test('loop host: 判断待ちへの回答は作業 session で実行し、main 会話へ注入しない', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-answer-'))
+  const nowMs = Date.parse('2026-11-19T09:00:00.000Z')
+  await writeLoopState(dataDir, {
+    ...defaultState(),
+    proposalAnswers: [proposalAnswerFixture(nowMs)],
+  })
+  const workers: Array<{ requestId: string; content: string }> = []
+  let injected = 0
+  const { deps } = hostDependencies({
+    dataDir,
+    session: fakeSession({
+      runWorker: async (input) => {
+        workers.push(input)
+      },
+    }),
+    inject: async () => {
+      injected += 1
+
+      return { answer: '' }
+    },
+  })
+  const host = createLoopHost(deps)
+
+  try {
+    await host.start()
+    await vi.waitFor(async () => {
+      const state = await readLoopState(dataDir)
+
+      assert.equal(state.proposalAnswers?.[0]?.delivery.status, 'delivered')
+    })
+  } finally {
+    host.stop()
+    await host.settle(1_000)
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+
+  assert.equal(injected, 0)
+  assert.equal(workers.length, 1)
+  assert.match(workers[0]?.requestId ?? '', /^loop-answer:/u)
+  assert.match(workers[0]?.content ?? '', /この作業 session で最後まで/u)
 })

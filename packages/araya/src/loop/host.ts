@@ -106,6 +106,24 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
         const session = deps.session
         const configFile = await loadConfigFile(path.join(deps.dataDir, 'config.json'))
 
+        async function runInWorker(input: { content: string; notice: string; requestId: string }) {
+          if (session?.runWorker === undefined) {
+            throw new Error('loop_inject_unavailable: 作業 session を使えません')
+          }
+
+          try {
+            await deps.publishNotice(input.notice, `${input.requestId}:notice`)
+          } catch {
+            // 開始の通知が届かなくても作業は止めない（完了報告は別に配送される）
+            deps.log({ type: 'loop_notice_publish_failed', code: 'notification_delivery_failed' })
+          }
+
+          await session.runWorker({
+            requestId: input.requestId,
+            content: deps.redactor.redact(input.content),
+          })
+        }
+
         loop = createLoop({
           dataDir: deps.dataDir,
           devRoot,
@@ -195,19 +213,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // runWorker の無い session では、人間の message と同じ queue で main 会話へ注入する
           dispatchInject: async (input) => {
             if (session.runWorker !== undefined) {
-              try {
-                await deps.publishNotice(input.notice, `${input.requestId}:notice`)
-              } catch {
-                // 開始の通知が届かなくても作業は止めない（完了報告は別に配送される）
-                deps.log({
-                  type: 'loop_notice_publish_failed',
-                  code: 'notification_delivery_failed',
-                })
-              }
-              await session.runWorker({
-                requestId: input.requestId,
-                content: deps.redactor.redact(input.content),
-              })
+              await runInWorker(input)
               logRedacted({
                 type: 'loop_worker_finished',
                 injectKey: input.injectKey,
@@ -233,9 +239,21 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               answerChars: result.answer.length,
             })
           },
-          // 判断待ちへの人間の回答を main 会話へ届ける（Issue #239）。dispatch と同じく人間の message と
-          // 同じ queue で直列化し、answer ID 由来の requestId で独立した turn にする
+          // 判断待ちへの人間の回答を作業 session で実行する（Issue #239）。requestId は answer ID 由来で、
+          // runWorker の無い session では main 会話へ注入する
           dispatchAnswer: async (input) => {
+            if (session.runWorker !== undefined) {
+              await runInWorker(input)
+              logRedacted({
+                type: 'loop_answer_worker_finished',
+                answerId: input.answerId,
+                proposalKey: input.proposalKey,
+              })
+
+              // 応答は作業 session にあり、main 会話の item は無い
+              return { responseItemId: null }
+            }
+
             const result = await deps.inject(
               {
                 content: input.content,
