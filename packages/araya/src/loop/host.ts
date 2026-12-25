@@ -118,7 +118,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
             deps.log({ type: 'loop_notice_publish_failed', code: 'notification_delivery_failed' })
           }
 
-          await session.runWorker({
+          return await session.runWorker({
             requestId: input.requestId,
             content: deps.redactor.redact(input.content),
           })
@@ -213,14 +213,15 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // runWorker の無い session では、人間の message と同じ queue で main 会話へ注入する
           dispatchInject: async (input) => {
             if (session.runWorker !== undefined) {
-              await runInWorker(input)
+              const outcome = await runInWorker(input)
               logRedacted({
                 type: 'loop_worker_finished',
+                outcome,
                 injectKey: input.injectKey,
                 proposalKey: input.proposalKey,
                 patrolGoalKey: input.patrolGoalKey ?? null,
               })
-              return
+              return outcome
             }
 
             const result = await deps.inject(
@@ -243,15 +244,16 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // runWorker の無い session では main 会話へ注入する
           dispatchAnswer: async (input) => {
             if (session.runWorker !== undefined) {
-              await runInWorker(input)
+              const outcome = await runInWorker(input)
               logRedacted({
                 type: 'loop_answer_worker_finished',
                 answerId: input.answerId,
                 proposalKey: input.proposalKey,
+                outcome,
               })
 
               // 応答は作業 session にあり、main 会話の item は無い
-              return { responseItemId: null }
+              return { responseItemId: null, workOutcome: outcome }
             }
 
             const result = await deps.inject(

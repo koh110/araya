@@ -206,6 +206,10 @@ const LOOP_INJECT_STATUSES = [
   'injected',
   'failed',
 ] as const
+// 作業 session の結末。unknown は結果を確認できなかった作業で、成功とは扱わない
+const LOOP_WORK_OUTCOMES = ['completed', 'stopped', 'failed', 'unknown'] as const
+export type LoopWorkOutcome = (typeof LOOP_WORK_OUTCOMES)[number]
+
 const LOOP_INJECT_AUTHORIZERS = ['human', 'mode_active'] as const
 
 // goal が main 会話に許す操作の範囲（Issue #243）。merge・deploy・外部送信はどの区分でも許さない。
@@ -347,6 +351,8 @@ export type LoopInjectRequest = {
   attempts: number
   // 作業 session が実行中。再起動後は同じ requestId で繋ぎ直す
   startedAt?: string | null
+  // 作業 session の結末。status は依頼の配送状態で、作業の成否はここに分けて残す
+  workOutcome?: LoopWorkOutcome | null
   injectedAt: string | null
   // 失敗時の error text（redaction 済み）
   lastError: string | null
@@ -411,6 +417,7 @@ type LoopProposalAnswerDelivery = {
   lastError: string | null
   // Main 会話の応答（transcript item）。Paseo の表示と回答を紐づける
   responseItemId: string | null
+  workOutcome?: LoopWorkOutcome | null
 }
 
 // 判断待ちの質問に人間が答えた記録（Issue #239）。質問の同定は表示番号ではなく内容の fingerprint で行い、
@@ -1849,6 +1856,9 @@ function isNullableCanonicalIso(value: unknown) {
 function isProposalAnswerDeliveryShape(value: unknown) {
   return (
     isRecord(value) &&
+    (value.workOutcome === undefined ||
+      value.workOutcome === null ||
+      isValueFrom(LOOP_WORK_OUTCOMES, value.workOutcome)) &&
     hasOnlyKeys(value, [
       'status',
       'attempts',
@@ -1857,6 +1867,7 @@ function isProposalAnswerDeliveryShape(value: unknown) {
       'deliveredAt',
       'lastError',
       'responseItemId',
+      'workOutcome',
     ]) &&
     isValueFrom(LOOP_PROPOSAL_ANSWER_DELIVERY_STATUSES, value.status) &&
     isBoundedInt(value.attempts, 0, MAX_PROPOSAL_ANSWER_DELIVERY_ATTEMPTS) &&

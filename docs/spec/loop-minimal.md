@@ -384,3 +384,8 @@ inject は loop 判断 run の model 呼び出しではない（main 会話の `
 - 再起動後は同じ `requestId` の作業に繋ぎ直す。完了報告は `task` tool の報告と同じく main 会話に届く。
 - 保持上限で削るのは終了した履歴だけで、待ちが上限に達したら `queue_full` で積まない。
 - 人の回答は、回答ごとの作業 session で実行し、完了報告が main 会話に届く。定期巡査などに待たされないよう、回答は別の枠（上限は同じ `loop.maxConcurrentWorkers`）で並行させる。
+- 作業 session の結末は、依頼と回答の `workOutcome` に残す。配送の状態（`injected` / `delivered`）は作業の成功を意味しない。
+  - `completed`: 回答に至った。目的を達成したことまでは示さない。
+  - `stopped`: 中止または会話の reset で止めた。
+  - `failed`: 回答に至らなかった（model の失敗など）。副作用が起きたか分からないため、自動では再実行しない。
+  - `unknown`: 結果を確認できなかった。

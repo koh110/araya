@@ -77,6 +77,7 @@ import {
   type LoopObservationSnapshot,
   type LoopProposal,
   type LoopProposalAnswer,
+  type LoopWorkOutcome,
   type LoopProposalContext,
   type LoopRun,
   type LoopSettings,
@@ -163,10 +164,12 @@ export type LoopTickDeps = {
   // 通知の配送。host（transport.ts）は main session への注入で実装する（main session が本体、
   // Discord・Paseo・CLI は写し）。test・fake では省略できる
   deliver?: (text: string, eventId: string) => Promise<void>
-  dispatchInject?: (input: LoopInjectInput) => Promise<void>
+  dispatchInject?: (input: LoopInjectInput) => Promise<LoopWorkOutcome | void>
   // 回答の配送 port。持たない process（CLI など）は回答を取り出さない（試行回数を消費しない）。
   // responseItemId は main 会話の応答の transcript item（分かれば）
-  dispatchAnswer?: (input: LoopAnswerInput) => Promise<{ responseItemId: string | null }>
+  dispatchAnswer?: (
+    input: LoopAnswerInput,
+  ) => Promise<{ responseItemId: string | null; workOutcome?: LoopWorkOutcome }>
   redactor: Redactor
   log: (entry: Record<string, unknown>) => void
   nowMs: () => number
@@ -1828,6 +1831,7 @@ export function createLoop(deps: LoopTickDeps) {
         ok: true,
         nowMs: deps.nowMs(),
         responseItemId: result.responseItemId,
+        workOutcome: result.workOutcome,
       })
       deps.log({
         type: 'loop_answer_delivered',
@@ -2242,9 +2246,11 @@ export function createLoop(deps: LoopTickDeps) {
       request: verificationGate.request,
     })
 
+    let workOutcome: LoopWorkOutcome | undefined
+
     try {
       onDispatch()
-      await untilStopped(
+      const result = await untilStopped(
         deps.dispatchInject({
           content,
           notice,
@@ -2253,6 +2259,7 @@ export function createLoop(deps: LoopTickDeps) {
           injectKey: taken.key,
         }),
       )
+      workOutcome = result === undefined ? undefined : result
     } catch (error) {
       if (controller.signal.aborted) return { kind: 'nothing' }
       const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
@@ -2292,6 +2299,7 @@ export function createLoop(deps: LoopTickDeps) {
 
     const settled = await finishLoopInject(deps.dataDir, taken.key, {
       ok: true,
+      workOutcome,
       nowMs: deps.nowMs(),
     })
     deps.log({
