@@ -436,14 +436,26 @@ test('loop host: 判断待ちへの回答は作業 session で実行し、main �
     proposalAnswers: [proposalAnswerFixture(nowMs)],
   })
   const workers: Array<{ requestId: string; content: string }> = []
+  const steers: Array<{ requestId: string; content: string }> = []
   let injected = 0
-  const { deps } = hostDependencies({
+  const { deps, logs } = hostDependencies({
     dataDir,
     session: fakeSession({
       runWorker: async (input) => {
         workers.push(input)
+        input.onStall?.({
+          kind: 'long_tool',
+          operation: 'bash',
+          detail: 'npm run test',
+          elapsedMs: 1_800_000,
+        })
 
         return 'failed'
+      },
+      steerWorker: async (input) => {
+        steers.push(input)
+
+        return true
       },
     }),
     inject: async () => {
@@ -463,6 +475,14 @@ test('loop host: 判断待ちへの回答は作業 session で実行し、main �
       // 配送できたことと、作業が成功したことは別に残る
       assert.equal(state.proposalAnswers?.[0]?.delivery.workOutcome, 'failed')
     })
+    await vi.waitFor(() => {
+      assert.equal(
+        logs.some((entry) => {
+          return entry.type === 'loop_worker_steer_result'
+        }),
+        true,
+      )
+    })
   } finally {
     host.stop()
     await host.settle(1_000)
@@ -471,6 +491,10 @@ test('loop host: 判断待ちへの回答は作業 session で実行し、main �
 
   assert.equal(injected, 0)
   assert.equal(workers.length, 1)
+  assert.equal(steers.length, 1)
+  assert.equal(steers[0]?.requestId, workers[0]?.requestId)
+  assert.match(steers[0]?.content ?? '', /完了したか分からない操作をそのまま再実行しない/u)
+  assert.match(steers[0]?.content ?? '', /元の承認範囲を広げず/u)
   assert.match(workers[0]?.requestId ?? '', /^loop-answer:/u)
   assert.match(workers[0]?.content ?? '', /この作業 session で最後まで/u)
 })
