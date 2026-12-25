@@ -2117,6 +2117,70 @@ test('agent host: 実行中の作業 session が同じ状態のままなら、�
   }
 }, 30_000)
 
+test('agent host: 実行中の作業 session には追加の指示を差し込め、終了後は拒否する（steerWorker）', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const release = Promise.withResolvers<void>()
+
+  models.faux.setResponses(
+    Array.from({ length: 6 }, () => {
+      return async () => {
+        await release.promise
+
+        return answer('終わりました')
+      }
+    }),
+  )
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      assert.ok(host.steerWorker !== undefined)
+      assert.equal(
+        await host.steerWorker({ requestId: 'steer-unknown', content: '追加の指示' }),
+        false,
+      )
+      assert.equal(await host.steerWorker({ requestId: 'steer-1', content: '  ' }), false)
+
+      const running = host.runWorker({ requestId: 'steer-1', content: 'WORKER-STEER' })
+      // child が model 呼び出しに入るまで待つ（その間 task は実行中）
+      await vi.waitFor(async () => {
+        assert.equal(
+          await host.steerWorker?.({ requestId: 'steer-1', content: '方向性を見直してください' }),
+          true,
+        )
+      })
+      // 同じ内容の再送は重複しない
+      assert.equal(
+        await host.steerWorker({ requestId: 'steer-1', content: '方向性を見直してください' }),
+        false,
+      )
+      release.resolve()
+      assert.equal(await running, 'completed')
+      // 終了済みの作業には差し込まない
+      assert.equal(
+        await host.steerWorker({ requestId: 'steer-1', content: 'もう一度確認してください' }),
+        false,
+      )
+    } finally {
+      release.resolve()
+      await host.close()
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+}, 30_000)
+
 test('agent host: 作業 session の shell は本体の checkout の branch を切り替えられない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)

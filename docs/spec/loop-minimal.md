@@ -389,8 +389,8 @@ inject は loop 判断 run の model 呼び出しではない（作業 session �
   - `stopped`: 中止または会話の reset で止めた。
   - `failed`: 回答に至らなかった（model の失敗など）。副作用が起きたか分からないため、自動では再実行しない。
   - `unknown`: 結果を確認できなかった。
+- 実行中の作業 session が同じ状態のままなら、停滞として通知する（1 つの停滞につき 1 回）。通知と記録だけで、停止や再実行はしない。回復は追加の指示から始め、実行中の作業 session へだけ steer する（`steerWorker`）。新しい作業 session は作らず、終了済みの作業には差し込まない。
 - main 会話以外の shell では、dev root 配下の本体の checkout を書き換える git 操作（checkout、switch、commit、reset、pull など）を拒否し、worktree の作り方を返す。うっかりを止める仕組みで、隔離ではない（絶対 path の git や alias、git 以外の file 編集は防がない）。
-- 実行中の作業 session が同じ状態のままなら、停滞として通知する（1 つの停滞につき 1 回）。通知と記録だけで、停止や再実行はしない。
   - 同じ tool の実行が 30 分、model の応答なしが 15 分、進みがない状態が 10 分。
   - model の失敗で 3 回目の試行に入ったら、時間を待たずに provider の不調として知らせる。
   - 作業 session は人に問い合わせて待たない。判断が必要な場合は作業を終えて `request_human` の提案にする。
