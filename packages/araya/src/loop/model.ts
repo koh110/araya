@@ -353,6 +353,9 @@ export type LoopInjectRequest = {
   startedAt?: string | null
   // 作業 session の結末。status は依頼の配送状態で、作業の成否はここに分けて残す
   workOutcome?: LoopWorkOutcome | null
+  // 完了の根拠（Issue #229）。worker の結末に開始・終了時刻と所要時間を添えた記録。
+  // workOutcome が無い（main 会話への fallback 配送など）場合は null で、記録なしを成功としない
+  workEvidence?: LoopWorkEvidence | null
   injectedAt: string | null
   // 失敗時の error text（redaction 済み）
   lastError: string | null
@@ -360,6 +363,17 @@ export type LoopInjectRequest = {
   deliveredEvidenceKey: string | null
   // 未確認 baseline を人が引き受けた時刻。読取失敗を無視する権限ではない
   verificationAcknowledgedAt: string | null
+}
+
+// 作業 session の完了の根拠。durationMs は startedAt と finishedAt の差で、startedAt が無い場合は null
+// の 2 つを同時に持つ。outcome は worker が返した結末そのもの（failed・unknown も完了とは言わない）
+export type LoopWorkEvidence = {
+  outcome: LoopWorkOutcome
+  startedAt: string | null
+  finishedAt: string
+  durationMs: number | null
+  attempts: number
+  delivery: 'worker'
 }
 
 // 判断 run が出した「人間が応答すべき pending」。dry_run では作業は始めず、提案として保持する
@@ -1567,6 +1581,50 @@ function isSettingsShape(value: unknown): value is LoopSettings {
   )
 }
 
+function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      'outcome',
+      'startedAt',
+      'finishedAt',
+      'durationMs',
+      'attempts',
+      'delivery',
+    ])
+  ) {
+    return false
+  }
+
+  if (
+    !isValueFrom(LOOP_WORK_OUTCOMES, value.outcome) ||
+    value.delivery !== 'worker' ||
+    !isCanonicalIsoUtc(value.finishedAt)
+  ) {
+    return false
+  }
+
+  if (!(value.startedAt === null || isCanonicalIsoUtc(value.startedAt))) {
+    return false
+  }
+
+  if (!(
+    typeof value.attempts === 'number' &&
+    Number.isInteger(value.attempts) &&
+    value.attempts >= 0
+  )) {
+    return false
+  }
+
+  if (value.startedAt === null) {
+    return value.durationMs === null
+  }
+
+  const durationMs = Date.parse(value.finishedAt) - Date.parse(value.startedAt)
+
+  return value.durationMs === durationMs && durationMs >= 0
+}
+
 function isInjectShapeBase(value: unknown) {
   if (!isRecord(value)) {
     return false
@@ -1604,7 +1662,10 @@ function isInjectShapeBase(value: unknown) {
     (value.verificationAcknowledgedAt === null ||
       isCanonicalIsoUtc(value.verificationAcknowledgedAt)) &&
     (value.lastError === null ||
-      (typeof value.lastError === 'string' && value.lastError.length <= MAX_INJECT_ERROR_CHARS))
+      (typeof value.lastError === 'string' && value.lastError.length <= MAX_INJECT_ERROR_CHARS)) &&
+    (value.workEvidence === undefined ||
+      value.workEvidence === null ||
+      isWorkEvidenceShape(value.workEvidence))
   )
 }
 
