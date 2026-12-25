@@ -4621,6 +4621,14 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
     const finished = await finishLoopInject(fixture.dataDir, firstKey, {
       ok: true,
       workOutcome: 'completed',
+      modelUsage: {
+        models: ['faux/faux-1'],
+        inputTokens: 7,
+        outputTokens: 3,
+        cacheReadTokens: 1,
+        cacheWriteTokens: 0,
+        totalTokens: 11,
+      },
       nowMs: Date.parse('2026-11-20T01:12:30.000Z'),
     })
     assert.deepEqual(finished.request.workEvidence, {
@@ -4630,6 +4638,14 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
       durationMs: 150_000,
       attempts: 1,
       delivery: 'worker',
+      modelUsage: {
+        models: ['faux/faux-1'],
+        inputTokens: 7,
+        outputTokens: 3,
+        cacheReadTokens: 1,
+        cacheWriteTokens: 0,
+        totalTokens: 11,
+      },
     })
     assert.equal(finished.request.startedAt, null)
 
@@ -4643,6 +4659,7 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
     })
     assert.equal(failed.request.workEvidence?.outcome, 'failed')
     assert.equal(failed.request.workEvidence?.durationMs, 60_000)
+    assert.equal(failed.request.workEvidence?.modelUsage, null)
 
     // 配送失敗では根拠を残さない
     const thirdKey = await enqueueOne('evidence-delivery-failed', '2026-11-20T03:00:00.000Z')

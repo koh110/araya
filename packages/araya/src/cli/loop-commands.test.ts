@@ -2193,7 +2193,60 @@ test('loop cli inject list: running は startedAt と表示時点の経過を出
     assert.match(result.output, /work: running @ 2026\/11\/19 17:50:00 \(10m 0s 経過\)/u)
     assert.match(result.output, /work: completed/u)
     // 記録が無いものは成功とは言わない
-    assert.match(result.output, /work: （記録なし）/u)
+    assert.match(result.output, /work: （記録なし \/ model\/token: 不明）/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli inject list: model/token usage の既知値と unknown を分けて表示する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        cliInjectFixture({
+          workOutcome: 'completed',
+          workEvidence: {
+            outcome: 'completed',
+            startedAt: '2026-11-19T08:40:00.000Z',
+            finishedAt: '2026-11-19T08:55:00.000Z',
+            durationMs: 900_000,
+            attempts: 1,
+            delivery: 'worker',
+            modelUsage: {
+              models: ['faux/faux-1'],
+              inputTokens: 7,
+              outputTokens: 3,
+              cacheReadTokens: 1,
+              cacheWriteTokens: 0,
+              totalTokens: 11,
+            },
+          },
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:unknown:1',
+          requestId: 'loop-inject:unknown:1',
+          proposalKey: 'unknown',
+          workOutcome: 'unknown',
+          workEvidence: {
+            outcome: 'unknown',
+            startedAt: '2026-11-19T08:40:00.000Z',
+            finishedAt: '2026-11-19T08:55:00.000Z',
+            durationMs: 900_000,
+            attempts: 1,
+            delivery: 'worker',
+            modelUsage: null,
+          },
+        }),
+      ],
+    })
+
+    const listed = await fixture.run(['inject', 'list'])
+    assert.equal(listed.ok, true, listed.message)
+    assert.match(listed.output, /model: faux\/faux-1 \/ tokens: 11/u)
+    assert.match(listed.output, /model\/token: 不明/u)
+    assert.doesNotMatch(listed.output, /tokens: 0/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

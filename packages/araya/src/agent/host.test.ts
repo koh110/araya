@@ -1937,10 +1937,170 @@ test('agent host: runWorker は 2 件を並行して実行し、報告は main �
         assert.ok(host.runWorker !== undefined)
         return host.runWorker({ requestId, content: `WORKER-REQUEST ${requestId}` })
       }
-      assert.deepEqual(await Promise.all([run('a'), run('b')]), ['completed', 'completed'])
-      assert.equal(await run('a'), 'completed')
+      assert.deepEqual(
+        (await Promise.all([run('a'), run('b')])).map((result) => {
+          return typeof result === 'string' ? result : result.outcome
+        }),
+        ['completed', 'completed'],
+      )
+      const resumed = await run('a')
+      assert.equal(typeof resumed === 'string' ? resumed : resumed.outcome, 'completed')
       assert.equal(workerCalls, 2)
       assert.equal(new Set(reports).size, 2)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: runWorker の使用量は child の作業だけを記録し、再接続しても重複しない', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const workerAnswer = 'worker usage result'
+  const mainAnswer = 'main report '.repeat(400)
+  let workerCalls = 0
+
+  models.script((view) => {
+    if (view.prompt.includes('WORKER-USAGE-SCOPE')) {
+      workerCalls += 1
+      return answer(workerAnswer)
+    }
+
+    return answer(mainAnswer)
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const first = await host.runWorker({
+        requestId: 'usage-scope',
+        content: 'WORKER-USAGE-SCOPE',
+      })
+      if (typeof first === 'string') assert.fail('runWorker が usage を返さなかった')
+
+      assert.equal(first.outcome, 'completed')
+      assert.deepEqual(first.modelUsage?.models, [`${models.model.provider}/${models.model.id}`])
+      assert.equal(first.modelUsage?.outputTokens, Math.ceil(workerAnswer.length / 4))
+      assert.ok((first.modelUsage?.totalTokens ?? 0) > (first.modelUsage?.outputTokens ?? 0))
+      assert.notEqual(first.modelUsage?.outputTokens, Math.ceil(mainAnswer.length / 4))
+
+      const resumed = await host.runWorker({
+        requestId: 'usage-scope',
+        content: 'WORKER-USAGE-SCOPE',
+      })
+      if (typeof resumed === 'string') assert.fail('runWorker の再接続で usage が返らなかった')
+      assert.deepEqual(resumed, first)
+      assert.equal(workerCalls, 1)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: 失敗した worker でも provider が報告した usage は記録する', async () => {
+  // usage が取れない場合の null は model-usage.test.ts で確かめる。faux は失敗応答にも入力の推定 usage を付ける
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  models.script((view) => {
+    return view.prompt.includes('WORKER-USAGE-FAILED')
+      ? modelError('faux provider failure')
+      : answer('main report')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const result = await host.runWorker({
+        requestId: 'usage-failed',
+        content: 'WORKER-USAGE-FAILED',
+      })
+      if (typeof result === 'string') assert.fail('runWorker が usage を返さなかった')
+      assert.equal(result.outcome, 'failed')
+      assert.deepEqual(result.modelUsage?.models, [`${models.model.provider}/${models.model.id}`])
+      assert.equal(result.modelUsage?.outputTokens, 0)
+      assert.ok((result.modelUsage?.totalTokens ?? 0) > 0)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: worker の作業中に compaction があれば、要約 request の usage を数えられないので unknown にする', async () => {
+  // Araya の compaction model hook は completeSimple を直接呼び、その usage は UsageDoc に入らない
+  // （pi-durable の HookApi は読み取り専用）。不完全な合計を記録せず null（不明）にする
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const workerCalls: ('tool' | 'compaction' | 'answer')[] = []
+  models.script((view) => {
+    // compaction 後の child の context は要約から始まり、依頼の marker を含まない
+    const isWorker =
+      view.prompt.includes('WORKER-USAGE-COMPACTION') || view.prompt.includes('compact summary')
+    if (!isWorker) return answer('main report')
+    // 1 回目: tool を呼んで compaction の cut 候補（assistant entry）を作る。
+    // 2 回目: 閾値を超えた context の blocking compaction（要約 request）。3 回目: 本回答
+    const step =
+      workerCalls.length === 0 ? 'tool' : workerCalls.length === 1 ? 'compaction' : 'answer'
+    workerCalls.push(step)
+    if (step === 'tool') return toolCall('bash', { command: 'true' })
+    return answer(step === 'compaction' ? 'compact summary' : 'worker answer after compaction')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      compaction: {
+        provider: models.model.provider,
+        modelId: models.model.id,
+        thinkingLevel: 'low',
+        // keepRecentTokens を小さくし、依頼の user entry ではなく tool 呼び出しの assistant entry で
+        // cut させる（依頼だけの会話は要約できる範囲が無く compaction しない）
+        policy: { reserveTokens: 81_920, keepRecentTokens: 1, backgroundTokens: 0 },
+      },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      // faux の contextWindow 128,000 - reserve 81,920 を超える依頼
+      const result = await host.runWorker({
+        requestId: 'usage-compaction',
+        content: `WORKER-USAGE-COMPACTION ${'x'.repeat(220_000)}`,
+      })
+      if (typeof result === 'string') assert.fail('runWorker が usage を返さなかった')
+      assert.equal(result.outcome, 'completed')
+      assert.deepEqual(workerCalls, ['tool', 'compaction', 'answer'])
+      assert.equal(result.modelUsage, null)
     } finally {
       await host.close()
     }
@@ -2049,9 +2209,11 @@ test('agent host: runWorker は回答に至らない作業を成功にせず、�
     try {
       assert.ok(host.runWorker !== undefined)
       const input = { requestId: 'fail', content: 'WORKER-FAIL' }
-      assert.equal(await host.runWorker(input), 'failed')
+      const first = await host.runWorker(input)
+      assert.equal(typeof first === 'string' ? first : first.outcome, 'failed')
       // 同じ requestId は結末を返すだけで、副作用が起き得る作業を繰り返さない
-      assert.equal(await host.runWorker(input), 'failed')
+      const resumed = await host.runWorker(input)
+      assert.equal(typeof resumed === 'string' ? resumed : resumed.outcome, 'failed')
       assert.equal(new Set(reports).size, 1)
     } finally {
       await host.close()
@@ -2107,7 +2269,8 @@ test('agent host: 実行中の作業 session が同じ状態のままなら、�
       })
       assert.deepEqual(stalls, ['model_silent'])
       release.resolve()
-      assert.equal(await running, 'completed')
+      const result = await running
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
     } finally {
       release.resolve()
       await host.close()
@@ -2166,7 +2329,8 @@ test('agent host: 実行中の作業 session には追加の指示を差し込�
         false,
       )
       release.resolve()
-      assert.equal(await running, 'completed')
+      const result = await running
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
       // 終了済みの作業には差し込まない
       assert.equal(
         await host.steerWorker({ requestId: 'steer-1', content: 'もう一度確認してください' }),
