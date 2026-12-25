@@ -20,7 +20,6 @@ import { startResidentCliControl, startResidentFrontendBridge } from '../app/res
 
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
-import path from 'node:path'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 import { dataDirHash, serviceUnitName } from '../infrastructure/systemd.ts'
 import { withBudget } from '../infrastructure/budget.ts'
