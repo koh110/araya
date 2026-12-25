@@ -1624,14 +1624,25 @@ export function createLoop(deps: LoopTickDeps) {
 
         if (current === undefined) return
         current.context = refreshedContext
-        current.status =
+        const allResolved =
           refreshedContext.questions.length > 0 &&
           refreshedContext.questions.every((question) => {
             return question.status === 'resolved'
           })
-            ? 'resolved'
-            : 'open'
+        const hasActiveQuestion = refreshedContext.questions.some((question) => {
+          return question.status === 'active'
+        })
+        current.status = allResolved ? 'resolved' : hasActiveQuestion ? 'open' : 'archived'
         current.updatedAt = isoUtc(now)
+        if (current.status !== 'open') {
+          current.closure = {
+            at: current.updatedAt,
+            by: allResolved ? 'context_resolved' : 'context_stale',
+            reason: allResolved
+              ? 'すべての質問の対象が解決済みになった'
+              : '未解決の質問がすべて stale になり、回答対象が残っていない',
+          }
+        }
       })
     }
 

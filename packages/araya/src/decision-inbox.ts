@@ -809,7 +809,7 @@ function proposalItemOf(
 
 type LoopInboxState = Pick<LoopState, 'goals' | 'proposals' | 'injectRequests' | 'proposalAnswers'>
 
-// 畳む前の proposal 項目（open と archived だけ）。一覧と回答の適用先の計算で共有する
+// open と archived を先に同じ確認単位で畳み、archived は一覧の回答待ちから除く。
 function loopProposalItems(state: LoopInboxState, nowMs: number): DecisionInboxItem[] {
   return state.proposals.flatMap((proposal) => {
     if (proposal.status !== 'open' && proposal.status !== 'archived') return []
@@ -829,7 +829,19 @@ function loopDecisionItems(
   nowMs: number,
   archivedItemIds: ReadonlySet<string> | undefined,
 ): DecisionInboxItem[] {
-  const items = foldSupersededProposalItems(loopProposalItems(state, nowMs), archivedItemIds)
+  const sourceArchivedIds = new Set(
+    state.proposals
+      .filter((proposal) => {
+        return proposal.status === 'archived'
+      })
+      .map(proposalItemIdOf),
+  )
+  const hiddenItemIds = new Set([...(archivedItemIds ?? []), ...sourceArchivedIds])
+  const items = foldSupersededProposalItems(loopProposalItems(state, nowMs), hiddenItemIds).filter(
+    (item) => {
+      return !sourceArchivedIds.has(item.id)
+    },
+  )
   for (const goal of state.goals) {
     if (goal.status === 'retired' || goal.reviewAt === null) continue
     const dueMs = Date.parse(goal.reviewAt)

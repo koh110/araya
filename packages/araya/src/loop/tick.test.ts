@@ -1048,7 +1048,8 @@ test('loop tick: 各 occurrence で全 open proposal を再確認し、期限と
 
     assert.equal(outcome.kind, 'ran')
     assert.equal(prechecked.kind, 'prechecked_noop')
-    assert.equal(proposalReads, 4)
+    // 2 件の初回確認 + 2 回目は引き続き open の1件だけ確認する。stale proposal は archive 済み。
+    assert.equal(proposalReads, 3)
     assert.equal(active?.createdAt, '2026-11-19T08:30:00.000Z')
     assert.equal(active?.expiresAt, '2026-11-19T12:00:00.000Z')
     assert.equal(active?.reminders, 0)
@@ -1058,10 +1059,12 @@ test('loop tick: 各 occurrence で全 open proposal を再確認し、期限と
     assert.equal(activeItem?.verification.lastAttemptAt, '2026-11-19T09:05:00.000Z')
     assert.equal(activeItem?.verification.lastVerifiedAt, '2026-11-19T09:05:00.000Z')
     assert.equal(legacyQuestion?.status, 'stale')
+    assert.equal(legacy?.status, 'archived')
+    assert.equal(legacy?.closure?.by, 'context_stale')
     assert.equal(legacyQuestion?.statusReasonCode, 'manual-review')
     assert.equal(legacyItem?.baselineKey, null)
     assert.equal(legacyItem?.verification.status, 'review_required')
-    assert.equal(legacyItem?.verification.lastAttemptAt, '2026-11-19T09:05:00.000Z')
+    assert.equal(legacyItem?.verification.lastAttemptAt, '2026-11-19T09:00:00.000Z')
     assert.equal(legacy?.expiresAt, '2026-11-19T12:00:00.000Z')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -2117,6 +2120,12 @@ test('loop tick: injectOnce は実行直前に参照先を再確認し、変更�
       'decision-relevant-change',
     )
     assert.equal(state.proposals[0]?.expiresAt, '2026-11-19T12:00:00.000Z')
+
+    // 次の scheduled check で古い質問を再確認し、source proposal 自身を archived にする。
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    const rechecked = await fixture.readState()
+    assert.equal(rechecked.proposals[0]?.status, 'archived')
+    assert.equal(rechecked.proposals[0]?.closure?.by, 'context_stale')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
