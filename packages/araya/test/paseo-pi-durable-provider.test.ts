@@ -14,24 +14,95 @@ import { createProvider } from '../../../packages/pi-durable-paseo-provider/serv
 
 const capabilities = ['session.list', 'session.persistence']
 
-function collectEvents(connection) {
-  const events = []
-  const waiters = new Set()
+type ProviderConnection = Awaited<ReturnType<ReturnType<typeof createProvider>['connect']>>
+type ProviderEvent = Parameters<Parameters<ProviderConnection['onEvent']>[0]>[0]
+type ProviderInput = Parameters<ProviderConnection['send']>[0]
+
+function persistenceDataObject(data: unknown): Record<string, unknown> {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    throw new Error('persistence.data must be an object')
+  }
+  const record: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(data)) {
+    record[key] = value
+  }
+  return record
+}
+
+function requireEvent<T extends ProviderEvent['type']>(
+  event: ProviderEvent | undefined,
+  type: T,
+): asserts event is Extract<ProviderEvent, { type: T }> {
+  if (event === undefined || event.type !== type) {
+    throw new Error(`expected ${type} event, got ${event?.type ?? 'none'}`)
+  }
+}
+
+function requireFirst<T>(items: readonly T[]): T {
+  const first = items[0]
+  if (first === undefined) {
+    throw new Error('expected at least one item')
+  }
+  return first
+}
+
+function requireRow(row: unknown): Record<string, unknown> {
+  if (typeof row !== 'object' || row === null || Array.isArray(row)) {
+    throw new Error('expected a database row')
+  }
+  const record: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(row)) {
+    record[key] = value
+  }
+  return record
+}
+
+function userMessage(text: string) {
+  return {
+    role: 'user' as const,
+    content: [{ type: 'text' as const, text }],
+    timestamp: Date.now(),
+  }
+}
+
+function assistantMessage(text: string) {
+  return {
+    role: 'assistant' as const,
+    content: [{ type: 'text' as const, text }],
+    api: 'openai-completions' as const,
+    provider: 'openai',
+    model: 'test-model',
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'stop' as const,
+    timestamp: Date.now(),
+  }
+}
+
+function collectEvents(connection: ProviderConnection) {
+  const events: ProviderEvent[] = []
+  const waiters = new Set<(event: ProviderEvent) => void>()
   connection.onEvent((event) => {
     events.push(event)
     for (const waiter of waiters) waiter(event)
   })
   return {
     events,
-    waitFor(predicate, timeoutMs = 2_000) {
+    waitFor(predicate: (event: ProviderEvent) => boolean, timeoutMs = 2_000) {
       const existing = events.find(predicate)
       if (existing) return Promise.resolve(existing)
-      return new Promise((resolve, reject) => {
+      return new Promise<ProviderEvent>((resolve, reject) => {
         const timer = setTimeout(() => {
           waiters.delete(check)
           reject(new Error('Timed out waiting for provider event'))
         }, timeoutMs)
-        const check = (event) => {
+        const check = (event: ProviderEvent) => {
           if (!predicate(event)) return
           clearTimeout(timer)
           waiters.delete(check)
@@ -58,7 +129,7 @@ async function createFixture() {
   const conversation = await writer.root(BACKGROUND_CONTEXT)
   const firstEntry = await writer.commit((tx) => {
     return tx.appendEntry(UserEntry, conversation.id, {
-      model: [{ role: 'user', content: [{ type: 'text', text: 'initial durable message' }] }],
+      model: [userMessage('initial durable message')],
     })
   }, BACKGROUND_CONTEXT)
   return {
@@ -73,13 +144,13 @@ async function createFixture() {
   }
 }
 
-function readDatabaseSnapshot(databasePath) {
+function readDatabaseSnapshot(databasePath: string) {
   const database = new DatabaseSync(databasePath, { readOnly: true })
   try {
     return {
-      schemaVersion: database
-        .prepare('SELECT version FROM durable_schema WHERE singleton = 1')
-        .get().version,
+      schemaVersion: requireRow(
+        database.prepare('SELECT version FROM durable_schema WHERE singleton = 1').get(),
+      ).version,
       tables: database
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -88,12 +159,12 @@ function readDatabaseSnapshot(databasePath) {
         .map((row) => {
           return row.name
         }),
-      metadata: database
-        .prepare('SELECT next_id, next_seq FROM durable_metadata WHERE singleton = 1')
-        .get(),
-      conversations: database.prepare('SELECT COUNT(*) AS count FROM conversations').get().count,
-      entries: database.prepare('SELECT COUNT(*) AS count FROM entries').get().count,
-      recordIds: database.prepare('SELECT COUNT(*) AS count FROM record_ids').get().count,
+      metadata: requireRow(
+        database.prepare('SELECT next_id, next_seq FROM durable_metadata WHERE singleton = 1').get(),
+      ),
+      conversations: requireRow(database.prepare('SELECT COUNT(*) AS count FROM conversations').get()).count,
+      entries: requireRow(database.prepare('SELECT COUNT(*) AS count FROM entries').get()).count,
+      recordIds: requireRow(database.prepare('SELECT COUNT(*) AS count FROM record_ids').get()).count,
     }
   } finally {
     database.close()
@@ -101,11 +172,11 @@ function readDatabaseSnapshot(databasePath) {
 }
 
 function openInput(
-  persistence,
-  history = 'replay',
+  persistence: Extract<ProviderEvent, { type: 'session.persistence' }>['persistence'],
+  history: 'replay' | 'skip' = 'replay',
   sessionId = 'paseo-import-1',
   requestId = 'open-1',
-) {
+): ProviderInput {
   return {
     type: 'session.open',
     requestId,
@@ -115,7 +186,7 @@ function openInput(
       env: {},
       mcpServers: {},
       settings: {},
-      persist: true,
+      persist: false,
     },
     persistence,
     history,
@@ -135,11 +206,19 @@ test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts
     try {
       await connection.send({ type: 'sessions', requestId: 'list-1', limit: 10 })
       const listed = await stream.waitFor((event) => {
-        return event.type === 'sessions' && event.requestId === 'list-1'
-      })
+
+          return event.type === 'sessions' && event.requestId === 'list-1'
+
+        })
+      requireEvent(listed, 'sessions')
       assert.equal(listed.sessions.length, 1)
-      assert.match(listed.sessions[0].title, new RegExp(fixture.conversation.id))
-      assert.equal(listed.sessions[0].persistence.data.conversationId, fixture.conversation.id)
+      const firstTitle = requireFirst(listed.sessions).title
+      assert.ok(firstTitle !== undefined)
+      assert.match(firstTitle, new RegExp(String(fixture.conversation.id)))
+      assert.equal(
+        persistenceDataObject(requireFirst(listed.sessions).persistence.data).conversationId,
+        fixture.conversation.id,
+      )
       await connection.send({
         type: 'sessions',
         requestId: 'search-1',
@@ -147,33 +226,37 @@ test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts
         limit: 10,
       })
       const searched = await stream.waitFor((event) => {
-        return event.type === 'sessions' && event.requestId === 'search-1'
-      })
+
+          return event.type === 'sessions' && event.requestId === 'search-1'
+
+        })
+      requireEvent(searched, 'sessions')
       assert.equal(searched.sessions.length, 1)
 
-      await connection.send(openInput(listed.sessions[0].persistence))
+      await connection.send(openInput(requireFirst(listed.sessions).persistence))
       await stream.waitFor((event) => {
         return event.type === 'session.ready' && event.sessionId === 'paseo-import-1'
       })
-      const firstMessage = stream.events.find((event) => {
-        return event.type === 'timeline.item' && event.item.text === 'initial durable message'
+      const firstMessage = await stream.waitFor((event) => {
+        return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'initial durable message'
       })
+      requireEvent(firstMessage, 'timeline.item')
       assert.ok(firstMessage)
       assert.equal(firstMessage.item.type, 'user_message')
 
       await fixture.writer.commit((tx) => {
         return tx.appendEntry(AssistantEntry, fixture.conversation.id, {
           model: [
-            {
-              role: 'assistant',
-              content: [{ type: 'text', text: 'written by the session owner' }],
-            },
+            assistantMessage('written by the session owner'),
           ],
         })
       }, BACKGROUND_CONTEXT)
       const liveMessage = await stream.waitFor((event) => {
-        return event.type === 'timeline.item' && event.item.text === 'written by the session owner'
-      })
+
+          return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'written by the session owner'
+
+        })
+      requireEvent(liveMessage, 'timeline.item')
       assert.equal(liveMessage.item.type, 'assistant_message')
 
       await connection.send({
@@ -186,8 +269,11 @@ test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts
         },
       })
       const refused = await stream.waitFor((event) => {
-        return event.type === 'session.prompt_result' && event.clientMessageId === 'write-attempt'
-      })
+
+          return event.type === 'session.prompt_result' && event.clientMessageId === 'write-attempt'
+
+        })
+      requireEvent(refused, 'session.prompt_result')
       assert.equal(refused.result.type, 'failed')
       assert.equal(refused.result.error.code, 'read_only_session')
       await connection.send({
@@ -196,8 +282,11 @@ test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts
         sessionId: 'paseo-import-1',
       })
       const interruptRefused = await stream.waitFor((event) => {
-        return event.type === 'request.failed' && event.requestId === 'interrupt-attempt'
-      })
+
+          return event.type === 'request.failed' && event.requestId === 'interrupt-attempt'
+
+        })
+      requireEvent(interruptRefused, 'request.failed')
       assert.equal(interruptRefused.error.code, 'read_only_session')
 
       await connection.send({
@@ -210,7 +299,7 @@ test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts
       })
       await fixture.writer.commit((tx) => {
         return tx.appendEntry(AssistantEntry, fixture.conversation.id, {
-          model: [{ role: 'assistant', content: [{ type: 'text', text: 'after viewer closed' }] }],
+          model: [assistantMessage('after viewer closed')],
         })
       }, BACKGROUND_CONTEXT)
       await new Promise((resolve) => {
@@ -218,7 +307,7 @@ test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts
       })
       assert.equal(
         stream.events.some((event) => {
-          return event.type === 'timeline.item' && event.item.text === 'after viewer closed'
+          return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'after viewer closed'
         }),
         false,
       )
@@ -237,7 +326,7 @@ test('Pi Durable Provider replays string-backed user message content', async () 
   const fixture = await createFixture()
   await fixture.writer.commit((tx) => {
     return tx.appendEntry(UserEntry, fixture.conversation.id, {
-      model: [{ role: 'user', content: 'plain-string durable message' }],
+      model: [{ role: 'user' as const, content: 'plain-string durable message', timestamp: Date.now() }],
     })
   }, BACKGROUND_CONTEXT)
   const connection = await createProvider({ databasePath: fixture.databasePath }).connect({
@@ -251,16 +340,18 @@ test('Pi Durable Provider replays string-backed user message content', async () 
     const listed = await stream.waitFor((event) => {
       return event.type === 'sessions' && event.requestId === 'list-string'
     })
+    requireEvent(listed, 'sessions')
     await connection.send(
-      openInput(listed.sessions[0].persistence, 'replay', 'paseo-string-user', 'open-string-user'),
+      openInput(requireFirst(listed.sessions).persistence, 'replay', 'paseo-string-user', 'open-string-user'),
     )
     await stream.waitFor((event) => {
       return event.type === 'session.ready' && event.sessionId === 'paseo-string-user'
     })
 
-    const message = stream.events.find((event) => {
-      return event.type === 'timeline.item' && event.item.text === 'plain-string durable message'
+    const message = await stream.waitFor((event) => {
+      return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'plain-string durable message'
     })
+    requireEvent(message, 'timeline.item')
     assert.ok(message)
     assert.equal(message.item.type, 'user_message')
   } finally {
@@ -285,16 +376,22 @@ test('Pi Durable Provider honors history skip using the persisted entry cursor',
     const listed = await stream.waitFor((event) => {
       return event.type === 'sessions' && event.requestId === 'list-skip'
     })
+    requireEvent(listed, 'sessions')
     await connection.send(
-      openInput(listed.sessions[0].persistence, 'replay', 'paseo-first', 'open-first'),
+      openInput(requireFirst(listed.sessions).persistence, 'replay', 'paseo-first', 'open-first'),
     )
     await stream.waitFor((event) => {
       return event.type === 'session.ready' && event.sessionId === 'paseo-first'
     })
-    const savedPersistence = [...stream.events].reverse().find((event) => {
+    const persistenceEvent = [...stream.events].reverse().find((event) => {
       return event.type === 'session.persistence' && event.sessionId === 'paseo-first'
-    }).persistence
-    assert.equal(typeof savedPersistence.data.lastEntryId, 'number')
+    })
+    if (persistenceEvent === undefined) {
+      throw new Error('expected a session.persistence event')
+    }
+    requireEvent(persistenceEvent, 'session.persistence')
+    const savedPersistence = persistenceEvent.persistence
+    assert.equal(typeof persistenceDataObject(savedPersistence.data).lastEntryId, 'number')
 
     await connection.send({
       type: 'session.close',
@@ -307,7 +404,7 @@ test('Pi Durable Provider honors history skip using the persisted entry cursor',
     await fixture.writer.commit((tx) => {
       return tx.appendEntry(AssistantEntry, fixture.conversation.id, {
         model: [
-          { role: 'assistant', content: [{ type: 'text', text: 'message after saved cursor' }] },
+          assistantMessage('message after saved cursor'),
         ],
       })
     }, BACKGROUND_CONTEXT)
@@ -317,12 +414,13 @@ test('Pi Durable Provider honors history skip using the persisted entry cursor',
       return event.type === 'session.ready' && event.sessionId === 'paseo-second'
     })
     const newMessage = await stream.waitFor((event) => {
-      return event.type === 'timeline.item' && event.item.text === 'message after saved cursor'
+      return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'message after saved cursor'
     })
+    requireEvent(newMessage, 'timeline.item')
     assert.equal(newMessage.item.type, 'assistant_message')
     assert.equal(
       stream.events.filter((event) => {
-        return event.type === 'timeline.item' && event.item.text === 'initial durable message'
+        return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'initial durable message'
       }).length,
       1,
     )
@@ -341,7 +439,7 @@ test('Pi Durable Provider presents fork-aware inherited history', async () => {
   )
   await fixture.writer.commit((tx) => {
     return tx.appendEntry(AssistantEntry, fork.id, {
-      model: [{ role: 'assistant', content: [{ type: 'text', text: 'fork-only continuation' }] }],
+      model: [assistantMessage('fork-only continuation')],
     })
   }, BACKGROUND_CONTEXT)
   const connection = await createProvider({ databasePath: fixture.databasePath }).connect({
@@ -355,9 +453,10 @@ test('Pi Durable Provider presents fork-aware inherited history', async () => {
     const listed = await stream.waitFor((event) => {
       return event.type === 'sessions' && event.requestId === 'list-forks'
     })
+    requireEvent(listed, 'sessions')
     assert.equal(listed.sessions.length, 2)
     const forkSummary = listed.sessions.find((summary) => {
-      return summary.persistence.data.conversationId === fork.id
+      return persistenceDataObject(summary.persistence.data).conversationId === fork.id
     })
     assert.ok(forkSummary)
 
@@ -367,12 +466,12 @@ test('Pi Durable Provider presents fork-aware inherited history', async () => {
     })
     assert.ok(
       stream.events.some((event) => {
-        return event.type === 'timeline.item' && event.item.text === 'initial durable message'
+        return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'initial durable message'
       }),
     )
     assert.ok(
       stream.events.some((event) => {
-        return event.type === 'timeline.item' && event.item.text === 'fork-only continuation'
+        return event.type === 'timeline.item' && 'text' in event.item && event.item.text === 'fork-only continuation'
       }),
     )
   } finally {
@@ -394,14 +493,16 @@ test('Pi Durable Provider rejects persistence bound to a different database', as
     const listed = await stream.waitFor((event) => {
       return event.type === 'sessions' && event.requestId === 'list-identity'
     })
+    requireEvent(listed, 'sessions')
     const persistence = {
-      ...listed.sessions[0].persistence,
-      data: { ...listed.sessions[0].persistence.data, databaseIdentity: 'wrong-database' },
+      ...requireFirst(listed.sessions).persistence,
+      data: { ...persistenceDataObject(requireFirst(listed.sessions).persistence.data), databaseIdentity: 'wrong-database' },
     }
     await connection.send(openInput(persistence))
     const failure = await stream.waitFor((event) => {
       return event.type === 'request.failed' && event.requestId === 'open-1'
     })
+    requireEvent(failure, 'request.failed')
     assert.equal(failure.error.code, 'database_identity_mismatch')
   } finally {
     await connection.close()
@@ -436,20 +537,23 @@ test('Pi Durable Provider refuses unknown schema and does not create a missing d
     const schemaFailure = await stream.waitFor((event) => {
       return event.type === 'request.failed' && event.requestId === 'list-schema'
     })
+    requireEvent(schemaFailure, 'request.failed')
     assert.equal(schemaFailure.error.code, 'unsupported_database_schema')
 
     await missingConnection.send({ type: 'sessions', requestId: 'list-missing', limit: 10 })
     const missingFailure = await missingStream.waitFor((event) => {
       return event.type === 'request.failed' && event.requestId === 'list-missing'
     })
+    requireEvent(missingFailure, 'request.failed')
     assert.equal(missingFailure.error.code, 'database_not_found')
     await assert.rejects(fs.access(missingPath), { code: 'ENOENT' })
 
     const verification = new DatabaseSync(databasePath, { readOnly: true })
     try {
       assert.equal(
-        verification.prepare('SELECT version FROM durable_schema WHERE singleton = 1').get()
-          .version,
+        requireRow(
+          verification.prepare('SELECT version FROM durable_schema WHERE singleton = 1').get(),
+        ).version,
         999,
       )
       assert.deepEqual(
