@@ -420,7 +420,7 @@ test('loop state JSON: 明示的に全質問を stale にすると proposal も 
   }
 })
 
-test('decision inbox: retired / 未到来 goal と resolved proposal は一覧に出さない', async () => {
+test('decision inbox: retired / 未到来 goal と resolved / archived proposal は一覧に出さない', async () => {
   const f = await fixture()
   try {
     await writeLoopState(f.dataDir, {
@@ -429,7 +429,10 @@ test('decision inbox: retired / 未到来 goal と resolved proposal は一覧�
         goal({ key: 'retired', status: 'retired' }),
         goal({ key: 'future', reviewAt: '2026-12-14T00:00:00.000Z' }),
       ],
-      proposals: [proposal({ status: 'resolved' })],
+      proposals: [
+        proposal({ status: 'resolved' }),
+        proposal({ key: 'archived', status: 'archived' }),
+      ],
     })
     const result = await listInbox(f)
     assert.equal(result.complete, true)

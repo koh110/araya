@@ -245,7 +245,7 @@ function synchronizeProposalStatuses(state: LoopState): void {
       by: allResolved ? 'context_resolved' : 'context_stale',
       reason: allResolved
         ? 'すべての質問の対象が解決済みになった'
-        : 'すべての質問が stale になり、判断対象がなくなった',
+        : '未解決の質問がすべて stale になり、回答対象が残っていない',
     }
   }
 }
