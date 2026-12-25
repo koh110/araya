@@ -21,6 +21,13 @@ import { loadConfigFile } from '../config/file.ts'
 import { readLoopState } from './store.ts'
 import { createLoop, type LoopInjectInput } from './tick.ts'
 
+const STALL_LABELS = {
+  long_tool: '同じ tool の実行が続いています',
+  provider_retry: 'model provider の失敗で再試行を繰り返しています',
+  model_silent: 'model の応答がありません',
+  no_activity: '処理が進んでいません',
+}
+
 export type LoopHostDependencies = {
   dataDir: string
   // dev checkout の root。省略時は ARAYA_DEV_ROOT || $HOME/dev から解決する
@@ -121,6 +128,23 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           return await session.runWorker({
             requestId: input.requestId,
             content: deps.redactor.redact(input.content),
+            onStall: (stall) => {
+              logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })
+              const minutes = Math.floor(stall.elapsedMs / 60_000)
+              const text = [
+                `作業 session が止まっている可能性があります: ${STALL_LABELS[stall.kind]}（${minutes} 分）`,
+                input.notice,
+                ...(stall.detail === null ? [] : [`実行中: ${stall.detail}`]),
+              ].join('\n')
+              void deps
+                .publishNotice(deps.redactor.redact(text), `${input.requestId}:stall:${stall.kind}`)
+                .catch(() => {
+                  deps.log({
+                    type: 'loop_notice_publish_failed',
+                    code: 'notification_delivery_failed',
+                  })
+                })
+            },
           })
         }
 

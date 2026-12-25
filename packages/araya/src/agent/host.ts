@@ -61,6 +61,7 @@ import {
   type ArayaProgressMonitor,
   type ProgressSnapshot,
 } from './progress.ts'
+import { detectWorkerStall, type STALL_THRESHOLDS_MS, type WorkerStall } from './stall.ts'
 
 // session-first の Araya agent host。Discord bot の process が pi-durable の Harness を持ち、
 // main conversation が coding tools（read / write / edit / bash）を直接使って作業する。
@@ -975,6 +976,9 @@ export type OpenArayaAgentHostInput = {
   log?: (entry: Record<string, unknown>) => void
   /** 配送失敗時の再試行間隔 (ms)。既定 15000 */
   deliveryRetryMs?: number
+  // 作業 session の停滞を調べる間隔と閾値
+  stallPollMs?: number
+  stallThresholdsMs?: typeof STALL_THRESHOLDS_MS
   /** 自動進捗 message を空ける最小間隔 (ms)。既定 10000。0 で無効化 */
   progressNoticeMinIntervalMs?: number
   context: Context
@@ -1044,7 +1048,12 @@ export type ArayaAgentSession = {
   stop?(): Promise<void>
   // loop の作業を main を経由せず child conversation で実行し、完了（報告の配送まで）を待つ。
   // 同じ requestId は同じ child に繋ぎ直し、作業の結末を返す。古い session fake は未対応でもよい
-  runWorker?(input: { requestId: string; content: string }): Promise<LoopWorkOutcome>
+  runWorker?(input: {
+    requestId: string
+    content: string
+    // 同じ状態が長く続いた作業を知らせる。1 つの停滞につき 1 回
+    onStall?: (stall: WorkerStall) => void
+  }): Promise<LoopWorkOutcome>
   // main が所有する child conversation の作業を個別に止める。古い session fake は未対応でもよい
   stopChildConversation?(conversationId: number): Promise<void>
   close(): Promise<void>
@@ -1950,7 +1959,7 @@ export async function openArayaAgentHost(
           throw error
         }
       },
-      runWorker: async ({ requestId, content }) => {
+      runWorker: async ({ requestId, content, onStall }) => {
         const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
         const started = await root.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, root.id)
@@ -1999,7 +2008,29 @@ export async function openArayaAgentHost(
           return { conversationId: child.id, taskId, updatedAt }
         }, input.context)
         progressMonitor?.registerChild(name, started.conversationId, started.updatedAt)
-        const settled = await activeHarness.waitForTask(started.taskId, input.context)
+        let notified = ''
+        const stallTimer = setInterval(() => {
+          const activity = progressMonitor?.snapshot().children.find((child) => {
+            return child.name === name
+          })
+          const stall =
+            activity === undefined
+              ? null
+              : detectWorkerStall(activity, Date.now(), input.stallThresholdsMs)
+          const key = stall === null ? '' : `${stall.kind}:${activity?.phaseStartedAtMs}`
+
+          if (stall !== null && key !== notified) {
+            notified = key
+            onStall?.(stall)
+          }
+        }, input.stallPollMs ?? 60_000)
+        let settled: Awaited<ReturnType<typeof activeHarness.waitForTask<ReporterResult>>>
+
+        try {
+          settled = await activeHarness.waitForTask(started.taskId, input.context)
+        } finally {
+          clearInterval(stallTimer)
+        }
 
         // 人が止めた作業はやり直さない（中止は報告 task が通知する）
         const { outcome } = settled.state

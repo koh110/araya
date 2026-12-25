@@ -38,6 +38,8 @@ export type ProgressActivity = {
   phaseStartedAtMs: number | null
   phaseStartedAtIsEstimated: boolean
   requestStartedAtMs?: number | null
+  /** 生成の試行回数。再試行していなければ持たない */
+  attempt?: number
 }
 
 export type ProgressSnapshot = {
@@ -97,6 +99,7 @@ type LiveSignal = {
   detail: string | null
   /** Discord の progress notice 用の本文材料。bash は改行を保つ command 全文、file tool は path */
   noticeDetail: string | null
+  attempt?: number
 }
 
 /** 実行中 notice の本文。tool の結果本文は出さない */
@@ -667,6 +670,9 @@ function liveSignal(view: ConversationView, conversationId: ConversationId, reda
       eventKey: `generation:${fieldKey(generation, 'attempt') ?? 'active'}`,
       detail: null,
       noticeDetail: null,
+      ...(typeof generation['attempt'] === 'number' && generation['attempt'] > 1
+        ? { attempt: generation['attempt'] }
+        : {}),
     } satisfies LiveSignal
   }
 
@@ -1126,6 +1132,7 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
           phaseStartedAtMs: activity?.phaseStartedAtMs ?? null,
           phaseStartedAtIsEstimated: activity?.phaseStartedAtIsEstimated ?? false,
           requestStartedAtMs: metadata.requestStartedAtMs,
+          ...(activity?.attempt === undefined ? {} : { attempt: activity.attempt }),
         })
       }
 

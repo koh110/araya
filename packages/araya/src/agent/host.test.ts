@@ -2060,3 +2060,59 @@ test('agent host: runWorker は回答に至らない作業を成功にせず、�
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 }, 30_000)
+
+test('agent host: 実行中の作業 session が同じ状態のままなら、停滞を 1 回だけ知らせる', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const stalls: string[] = []
+  const release = Promise.withResolvers<void>()
+
+  models.faux.setResponses(
+    Array.from({ length: 6 }, () => {
+      return async () => {
+        await release.promise
+
+        return answer('終わりました')
+      }
+    }),
+  )
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+      stallPollMs: 20,
+      stallThresholdsMs: { tool: 100, model: 100, idle: 100 },
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const running = host.runWorker({
+        requestId: 'stall',
+        content: 'WORKER-STALL',
+        onStall: (stall) => {
+          stalls.push(stall.kind)
+        },
+      })
+      await vi.waitFor(() => {
+        assert.ok(stalls.length > 0)
+      })
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200)
+      })
+      assert.deepEqual(stalls, ['model_silent'])
+      release.resolve()
+      assert.equal(await running, 'completed')
+    } finally {
+      release.resolve()
+      await host.close()
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+}, 30_000)
