@@ -442,6 +442,8 @@ test('loop host: 判断待ちへの回答は作業 session で実行し、main �
     session: fakeSession({
       runWorker: async (input) => {
         workers.push(input)
+
+        return 'failed'
       },
     }),
     inject: async () => {
@@ -458,6 +460,8 @@ test('loop host: 判断待ちへの回答は作業 session で実行し、main �
       const state = await readLoopState(dataDir)
 
       assert.equal(state.proposalAnswers?.[0]?.delivery.status, 'delivered')
+      // 配送できたことと、作業が成功したことは別に残る
+      assert.equal(state.proposalAnswers?.[0]?.delivery.workOutcome, 'failed')
     })
   } finally {
     host.stop()

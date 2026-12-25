@@ -34,6 +34,7 @@ import {
   createWriteTool,
 } from '@earendil-works/pi-durable/tools'
 
+import type { LoopWorkOutcome } from '../loop/model.ts'
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile, type ConfigCompactionPolicy } from '../config/file.ts'
 import {
@@ -242,9 +243,16 @@ type ReporterInput = {
 }
 type ReporterCheckpoint =
   | { phase: 'deliver' }
-  | { phase: 'report'; report: string }
-  | { phase: 'send'; report: string; answer: string; sourceItemIds?: readonly string[] }
-type ReporterResult = { report: string }
+  // work は子の作業の結末。この項目が無い checkpoint は結果不明として扱う
+  | { phase: 'report'; report: string; work?: LoopWorkOutcome }
+  | {
+      phase: 'send'
+      report: string
+      answer: string
+      sourceItemIds?: readonly string[]
+      work?: LoopWorkOutcome
+    }
+type ReporterResult = { report: string; work?: LoopWorkOutcome }
 
 // taskId から決める安定event ID。配送リトライでも同じ通知イベントを指す
 function reportEventId(taskId: TaskId<ReporterResult>, tag: string) {
@@ -289,10 +297,10 @@ export function createReporterTask(deps: {
   deliveryRetryMs: number
   log?: (entry: Record<string, unknown>) => void
 }) {
-  function completed(report: string) {
+  function completed(report: string, work: LoopWorkOutcome) {
     return {
       status: 'terminal',
-      outcome: { status: 'completed', result: { report } },
+      outcome: { status: 'completed', result: { report, work } },
     } as const
   }
 
@@ -309,7 +317,7 @@ export function createReporterTask(deps: {
 
         if (child === undefined) {
           await runtime.commit(() => {
-            return completed('（child conversation が見つかりませんでした）')
+            return completed('（child conversation が見つかりませんでした）', 'unknown')
           }, context)
 
           return
@@ -326,6 +334,12 @@ export function createReporterTask(deps: {
         const settled = await submission.wait(context)
         const answerId = settled.status === 'done' ? settled.answer : undefined
 
+        // 回答に至らなかった作業を成功にしない。中止と会話の reset は人が止めた扱いにする
+        let work: LoopWorkOutcome = 'completed'
+        if (settled.status !== 'done') {
+          work = settled.reason === 'aborted' || settled.reason === 'reset' ? 'stopped' : 'failed'
+        }
+
         await runtime.commit(async (tx) => {
           const report =
             answerId === undefined ? '' : await answerText(tx, input.childConversationId, answerId)
@@ -334,7 +348,11 @@ export function createReporterTask(deps: {
             status: 'running',
             checkpoint: {
               phase: 'report',
-              report: report === '' ? '（child の回答を取得できませんでした）' : report,
+              report:
+                report === ''
+                  ? `（child の回答を取得できませんでした: ${settled.status === 'done' ? 'empty' : settled.reason}）`
+                  : report,
+              work: report === '' && work === 'completed' ? 'unknown' : work,
             },
           }
         }, context)
@@ -371,6 +389,7 @@ export function createReporterTask(deps: {
               checkpoint: {
                 phase: 'send',
                 report: checkpoint.report,
+                work: checkpoint.work,
                 answer,
                 ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
               },
@@ -386,6 +405,7 @@ export function createReporterTask(deps: {
             checkpoint: {
               phase: 'send',
               report: '（main conversation が見つかりませんでした）',
+              work: checkpoint.work,
               answer: '',
             },
           }
@@ -424,7 +444,7 @@ export function createReporterTask(deps: {
         }
 
         await runtime.commit(() => {
-          return completed(checkpoint.report)
+          return completed(checkpoint.report, checkpoint.work ?? 'unknown')
         }, context)
         if (deps.releaseReport !== undefined) {
           await deps.releaseReport(eventId).catch(() => {})
@@ -1023,8 +1043,8 @@ export type ArayaAgentSession = {
   reset(requestId: string): Promise<void>
   stop?(): Promise<void>
   // loop の作業を main を経由せず child conversation で実行し、完了（報告の配送まで）を待つ。
-  // 同じ requestId は同じ child に繋ぎ直す。古い session fake は未対応でもよい
-  runWorker?(input: { requestId: string; content: string }): Promise<void>
+  // 同じ requestId は同じ child に繋ぎ直し、作業の結末を返す。古い session fake は未対応でもよい
+  runWorker?(input: { requestId: string; content: string }): Promise<LoopWorkOutcome>
   // main が所有する child conversation の作業を個別に止める。古い session fake は未対応でもよい
   stopChildConversation?(conversationId: number): Promise<void>
   close(): Promise<void>
@@ -1982,10 +2002,15 @@ export async function openArayaAgentHost(
         const settled = await activeHarness.waitForTask(started.taskId, input.context)
 
         // 人が止めた作業はやり直さない（中止は報告 task が通知する）
-        const { status } = settled.state.outcome
-        if (status !== 'completed' && status !== 'aborted') {
-          throw new Error(`loop_worker_failed: ${status}`)
+        const { outcome } = settled.state
+        if (outcome.status === 'aborted') {
+          return 'stopped'
         }
+        if (outcome.status !== 'completed') {
+          throw new Error(`loop_worker_failed: ${outcome.status}`)
+        }
+
+        return outcome.result.work ?? 'unknown'
       },
       // main の実行中 run・queued input と、その background child まで止める
       stop: async () => {

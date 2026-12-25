@@ -1662,6 +1662,8 @@ test('discord bot: session が runWorker を持つと loop dispatch は main 会
           },
           async runWorker(input) {
             workers.push(input)
+
+            return 'completed'
           },
           async reset() {},
           async close() {},

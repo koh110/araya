@@ -1,3 +1,4 @@
+import type { LoopWorkOutcome } from '../loop/model.ts'
 import { createHash } from 'node:crypto'
 
 import type { Context } from '@earendil-works/chord/context'
@@ -48,7 +49,7 @@ export type SubagentRecord = {
   conversationId: ConversationId
   updatedAt: number
   // loop の作業 session は報告 task の id を持ち、再起動後も完了を待てる
-  taskId?: TaskId<{ report: string }>
+  taskId?: TaskId<{ report: string; work?: LoopWorkOutcome }>
 }
 export type SubagentsState = { agents: Record<string, SubagentRecord> }
 

@@ -1937,8 +1937,8 @@ test('agent host: runWorker は 2 件を並行して実行し、報告は main �
         assert.ok(host.runWorker !== undefined)
         return host.runWorker({ requestId, content: `WORKER-REQUEST ${requestId}` })
       }
-      await Promise.all([run('a'), run('b')])
-      await run('a')
+      assert.deepEqual(await Promise.all([run('a'), run('b')]), ['completed', 'completed'])
+      assert.equal(await run('a'), 'completed')
       assert.equal(workerCalls, 2)
       assert.equal(new Set(reports).size, 2)
     } finally {
@@ -2014,6 +2014,47 @@ test('agent host: 実行中に閉じた runWorker は、reopen 後に同じ requ
       assert.equal(prompts.length, 2)
     } finally {
       await second.close()
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test('agent host: runWorker は回答に至らない作業を成功にせず、やり直さない', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const reports: string[] = []
+
+  models.script((view) => {
+    if (view.prompt.includes('WORKER-FAIL') && !view.prompt.includes('の報告')) {
+      return modelError('provider down')
+    }
+
+    return answer('受けました')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async (name) => {
+        reports.push(name)
+      },
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const input = { requestId: 'fail', content: 'WORKER-FAIL' }
+      assert.equal(await host.runWorker(input), 'failed')
+      // 同じ requestId は結末を返すだけで、副作用が起き得る作業を繰り返さない
+      assert.equal(await host.runWorker(input), 'failed')
+      assert.equal(new Set(reports).size, 1)
+    } finally {
+      await host.close()
     }
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })

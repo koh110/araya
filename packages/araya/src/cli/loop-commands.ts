@@ -583,6 +583,15 @@ function proposalInjectNotes(
   return lines
 }
 
+function workText(request: LoopInjectRequest) {
+  if (request.startedAt !== undefined && request.startedAt !== null) {
+    return 'running'
+  }
+
+  // 記録が無いものは成功とは言わない
+  return request.workOutcome ?? '（記録なし）'
+}
+
 function injectLine(state: LoopState, request: LoopInjectRequest) {
   const error = request.lastError === null ? '' : ` / lastError: ${request.lastError}`
   const origin =
@@ -593,7 +602,7 @@ function injectLine(state: LoopState, request: LoopInjectRequest) {
   return [
     `- ${request.key} [${request.status}] ${request.decision} ${origin} goals=${goalKeysText(state, request.goalKeys)}`,
     `  authorized: ${request.authorizedBy} @ ${request.authorizedAt} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
-    `  injectedAt: ${request.injectedAt ?? '（まだ）'}${error}`,
+    `  injectedAt: ${request.injectedAt ?? '（まだ）'} / work: ${workText(request)}${error}`,
   ].join('\n')
 }
 

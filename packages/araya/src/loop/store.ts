@@ -77,6 +77,7 @@ import {
   type LoopRun,
   type LoopSettings,
   type LoopState,
+  type LoopWorkOutcome,
   defaultState,
   isoUtc,
   isProposalAutoDispatchAllowed,
@@ -1793,7 +1794,12 @@ export async function finishProposalAnswerDelivery(
   dataDir: string,
   answerId: string,
   result:
-    | { ok: true; nowMs: number; responseItemId: string | null }
+    | {
+        ok: true
+        nowMs: number
+        responseItemId: string | null
+        workOutcome?: LoopWorkOutcome
+      }
     | { ok: false; nowMs: number; error: string },
 ): Promise<LoopProposalAnswer | null> {
   return await updateLoopState(dataDir, (state) => {
@@ -1815,6 +1821,7 @@ export async function finishProposalAnswerDelivery(
       answer.delivery.nextAttemptAt = null
       answer.delivery.lastError = null
       answer.delivery.responseItemId = result.responseItemId
+      answer.delivery.workOutcome = result.workOutcome ?? null
     } else {
       answer.delivery.lastError = result.error.slice(0, MAX_INJECT_ERROR_CHARS)
 
@@ -1843,7 +1850,7 @@ export type LoopInjectFinish = {
 export async function finishLoopInject(
   dataDir: string,
   key: string,
-  input: { ok: boolean; nowMs: number; error?: string },
+  input: { ok: boolean; nowMs: number; error?: string; workOutcome?: LoopWorkOutcome },
 ): Promise<LoopInjectFinish> {
   return await updateLoopState(dataDir, (state): LoopInjectFinish => {
     const request = state.injectRequests.find((entry) => {
@@ -1863,6 +1870,7 @@ export async function finishLoopInject(
       request.status = 'injected'
       request.injectedAt = nowIso
       request.startedAt = null
+      request.workOutcome = input.workOutcome ?? null
       request.lastError = null
       // delivery の時点で届いていた最新の観測 occurrence を記録する。以後の snapshot と比較して
       // delivery 後の effect を evidence にする（観測がまだ無い request は null のまま「未取得」）
