@@ -583,16 +583,30 @@ function proposalInjectNotes(
   return lines
 }
 
-function workText(request: LoopInjectRequest) {
+// 経過時間は表示時点（nowMs）からの差分。startedAt が未来・parse 不能なら経過は出さない
+function elapsedText(startedAt: string, nowMs: number) {
+  const startedMs = Date.parse(startedAt)
+  if (Number.isNaN(startedMs) || startedMs > nowMs) {
+    return ''
+  }
+  const elapsedMs = nowMs - startedMs
+  if (elapsedMs < 60_000) {
+    return ` (${Math.floor(elapsedMs / 1000)}s 経過)`
+  }
+  return ` (${Math.floor(elapsedMs / 60_000)}m ${Math.floor((elapsedMs % 60_000) / 1000)}s 経過)`
+}
+
+function workText(request: LoopInjectRequest, nowMs = Date.now()) {
   if (request.startedAt !== undefined && request.startedAt !== null) {
-    return 'running'
+    // 実行中の進捗の根拠は永続記録された startedAt だけ。tool 単位の進捗は記録していないので出さない
+    return `running @ ${request.startedAt}${elapsedText(request.startedAt, nowMs)}`
   }
 
   // 記録が無いものは成功とは言わない
   return request.workOutcome ?? '（記録なし）'
 }
 
-function injectLine(state: LoopState, request: LoopInjectRequest) {
+function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.now()) {
   const error = request.lastError === null ? '' : ` / lastError: ${request.lastError}`
   const origin =
     request.patrolGoalKey === null
@@ -602,7 +616,7 @@ function injectLine(state: LoopState, request: LoopInjectRequest) {
   return [
     `- ${request.key} [${request.status}] ${request.decision} ${origin} goals=${goalKeysText(state, request.goalKeys)}`,
     `  authorized: ${request.authorizedBy} @ ${request.authorizedAt} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
-    `  injectedAt: ${request.injectedAt ?? '（まだ）'} / work: ${workText(request)}${error}`,
+    `  injectedAt: ${request.injectedAt ?? '（まだ）'} / work: ${workText(request, nowMs)}${error}`,
   ].join('\n')
 }
 
@@ -1227,7 +1241,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         .slice(-20)
         .reverse()
         .map((request) => {
-          return injectLine(state, request)
+          return injectLine(state, request, deps.nowMs())
         })
         .join('\n'),
     )
