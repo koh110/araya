@@ -122,7 +122,7 @@ export function createFallbackEvidence(originalFetch: typeof fetch) {
      * 観測した失敗を種別へ分類する。`shouldFallback` の判定は変えず、
      * route health / failback の policy が後段で参照できる観測事実だけを返す。
      */
-    classify() {
+    classify(): ProviderFailureClassification {
       const base: Omit<ProviderFailureClassification, 'kind'> = {
         ...(status !== undefined ? { status } : {}),
         ...(code !== undefined ? { code } : {}),
