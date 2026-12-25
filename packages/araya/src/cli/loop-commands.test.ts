@@ -2165,6 +2165,40 @@ async function writeCliEvidenceState(
   })
 }
 
+test('loop cli inject list: running は startedAt と表示時点の経過を出し、完了済みは従来通り', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    // 表示時点 LOOP_NOW_ISO（09:00）に対して 10 分前から実行中
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        cliInjectFixture({ startedAt: '2026-11-19T08:50:00.000Z' }),
+        cliInjectFixture({
+          key: 'loop-inject:cli-proposal:2',
+          requestId: 'loop-inject:cli-proposal:2',
+          startedAt: null,
+          workOutcome: 'completed',
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:cli-proposal:3',
+          requestId: 'loop-inject:cli-proposal:3',
+          startedAt: null,
+          workOutcome: undefined,
+        }),
+      ],
+    })
+
+    const result = await fixture.run(['inject', 'list'])
+    assert.equal(result.ok, true, result.message)
+    assert.match(result.output, /work: running @ 2026-11-19T08:50:00\.000Z \(10m 0s 経過\)/u)
+    assert.match(result.output, /work: completed/u)
+    // 記録が無いものは成功とは言わない
+    assert.match(result.output, /work: （記録なし）/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli evidence: delivery 前後の open list の変化を出す（goal の status は評価しない）', async () => {
   const fixture = await makeLoopCliFixture()
 
