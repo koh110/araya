@@ -3026,7 +3026,7 @@ export function createLoop(deps: LoopTickDeps) {
         }
       }
     } finally {
-      await Promise.allSettled([...pendingStarts])
+      await Promise.allSettled(pendingStarts)
       stopWatching?.()
     }
   }

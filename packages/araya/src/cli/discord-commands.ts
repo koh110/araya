@@ -48,7 +48,6 @@ import {
   type DiscordAuthMode,
 } from '../discord/config.ts'
 import { discordStateFilePath, readDiscordBotState } from '../discord/state.ts'
-import type { DiscordChatMessage } from '../app/chat.ts'
 import { formatDiscordStatusReport, readDiscordUnitStatus } from './discord-status.ts'
 import {
   RESTART_STOPPING_TEXT,
@@ -1100,8 +1099,7 @@ async function uninstallService(
   const ops = await deps.createSystemdOps(deps.env)
   const hash = dataDirHash(await realpathOrResolved(config.dataDir))
   const unit = serviceUnitName(hash)
-  const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
-  const removedLegacyUnit = await removeUnit(ops, deps, redactor, legacyServiceUnitName(hash))
+  await removeUnit(ops, deps, redactor, legacyServiceUnitName(hash))
   const removed = await removeUnit(ops, deps, redactor, unit)
 
   // state.json と台帳は残す（入れ直すと続きから進む）
