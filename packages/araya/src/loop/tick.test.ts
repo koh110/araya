@@ -3444,3 +3444,37 @@ test('loop tick: 判断 run の最中に作業が終わっても、空いた枠�
     })
   }
 })
+
+test('loop tick: 作業の実行中は、次の期限まで寝て空回りしない', async () => {
+  let release = () => {}
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, mode: 'active', injectCooldownMinutes: 0, maxInjectsPerDay: 0 },
+    goals: [goalFixture('one', { updatedAt: '2026-11-12T09:00:00.000Z' })],
+    loop: { lastOccurrenceAt: '2026-11-19T09:00:00.000Z' },
+    inject: () => {
+      return new Promise<void>((resolve) => {
+        release = resolve
+      })
+    },
+  })
+
+  try {
+    const running = fixture.loop.run()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500)
+    })
+    const skipped = fixture.logs.filter((entry) => {
+      return entry.type === 'loop_patrol_skipped'
+    })
+    fixture.loop.stop()
+    release()
+    await running
+
+    assert.ok(skipped.length <= 5, `skipped: ${skipped.length}`)
+  } finally {
+    fixture.loop.stop()
+    await vi.waitFor(async () => {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    })
+  }
+})

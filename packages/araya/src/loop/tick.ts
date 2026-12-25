@@ -1908,7 +1908,9 @@ export function createLoop(deps: LoopTickDeps) {
   async function startQueued() {
     while (!controller.signal.aborted) {
       const dispatched = Promise.withResolvers<boolean>()
+      let startedWork = false
       const started: Promise<unknown> = injectOnce(() => {
+        startedWork = true
         dispatched.resolve(true)
       })
         .catch((error: unknown) => {
@@ -1920,9 +1922,12 @@ export function createLoop(deps: LoopTickDeps) {
         .finally(() => {
           pendingStarts.delete(started)
           dispatched.resolve(false)
-          // loop が処理中だと wake は届かないので、寝る前に確認する印も残す
-          workerFinished = true
-          requestWake()
+          // 始める作業が無かった回で印を立てると、loop が寝なくなる
+          if (startedWork) {
+            // loop が処理中だと wake は届かないので、寝る前に確認する印も残す
+            workerFinished = true
+            requestWake()
+          }
         })
       pendingStarts.add(started)
 
