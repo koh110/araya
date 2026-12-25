@@ -494,3 +494,41 @@ test('tailEntriesAfter は cursor より新しい entry を昇順で返す', () 
   expect(failed.warnings.length).toBe(1)
   fixture.close()
 })
+
+test('owner の無い作業 session と loop 判断 run を Main にしない', () => {
+  const fixture = createFixtureDb()
+  const db = new DatabaseSync(fixture.path)
+  try {
+    insertConversation(db, 1)
+    insertConversation(db, 2)
+    insertConversation(db, 3)
+    insertReporterTask(db, {
+      id: 'report-2',
+      conversationId: 1,
+      name: 'loop-abc',
+      mainConversationId: 1,
+      childConversationId: 2,
+    })
+    insertUserEntry(db, {
+      id: 10,
+      conversationId: 3,
+      timestamp: NOW,
+      text: 'loop 判断 tick（occurrence: 2026-12-25T00:00:00Z）',
+    })
+
+    const { sessions } = listSessions(fixture.path, { now: NOW })
+    const summary = Object.fromEntries(
+      sessions.map((session) => {
+        return [session.conversationId, [session.role, session.name, session.parentConversationId]]
+      }),
+    )
+    expect(summary).toEqual({
+      1: ['main', null, null],
+      2: ['child', 'loop-abc', 1],
+      3: ['child', 'loop 判断', null],
+    })
+  } finally {
+    db.close()
+    fixture.close()
+  }
+})

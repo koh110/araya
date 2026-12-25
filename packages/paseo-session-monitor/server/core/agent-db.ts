@@ -5,8 +5,8 @@
  * journal mode の変更などは行わない。
  *
  * 構造の要点 (packages/araya/src/infrastructure/persistence/schema.ts):
- * - `conversations`: owner_conversation_id が null なら main、非 null なら
- *   child session (owner_task_id は reporter task)。
+ * - `conversations`: owner_conversation_id が非 null なら child session
+ *   (owner_task_id は reporter task)。null でも loop の作業 session と判断 run は child 扱い。
  * - `tasks`: kind "araya-task-report" の input に child session の名前と
  *   main/child conversation id が乘る。status は
  *   pending/running/waiting/sleeping/completing/terminal。
@@ -118,6 +118,33 @@ function childNamesByConversation(db: DatabaseSync): Map<number, { name: string;
   return result
 }
 
+// loop の判断 run は owner も reporter task も持たないので、最初の依頼文で見分ける
+function judgmentRunConversations(db: DatabaseSync): Set<number> {
+  const rows = db
+    .prepare(
+      `select record, conversation_id from entries
+       where id in (select min(id) from entries group by conversation_id)`,
+    )
+    .all()
+  const result = new Set<number>()
+  for (const row of rows) {
+    try {
+      if (typeof row.record !== 'string' || typeof row.conversation_id !== 'number') continue
+      const parsed: unknown = JSON.parse(row.record)
+      const model = isRecord(parsed) && Array.isArray(parsed.model) ? parsed.model[0] : undefined
+      const content: unknown = isRecord(model) ? model.content : undefined
+      const first: unknown = Array.isArray(content) ? content[0] : undefined
+      const text = typeof content === 'string' ? content : isRecord(first) ? first.text : undefined
+      if (typeof text === 'string' && /^(loop|HOOT) 判断 tick（/.test(text)) {
+        result.add(row.conversation_id)
+      }
+    } catch {
+      // 壊れた record は無視する
+    }
+  }
+  return result
+}
+
 export function listSessions(
   dbPath: string,
   options: { readonly now: number; readonly thresholds?: StateThresholds } = { now: Date.now() },
@@ -151,6 +178,7 @@ export function listSessions(
       isActivityRow,
     )
     const childNames = childNamesByConversation(db)
+    const judgmentRuns = judgmentRunConversations(db)
 
     const tasksByConversation = new Map<number, string[]>()
     for (const row of taskRows) {
@@ -169,12 +197,15 @@ export function listSessions(
       const taskStatuses = tasksByConversation.get(conversation.id) ?? []
       const lastActivityAt = activityByConversation.get(conversation.id) ?? null
       const child = childNames.get(conversation.id)
-      const isChild = conversation.owner_conversation_id !== null
+      // loop の作業 session は owner を持たないので、reporter task の有無でも子と判定する
+      const isJudgmentRun = judgmentRuns.has(conversation.id)
+      const isChild =
+        conversation.owner_conversation_id !== null || child !== undefined || isJudgmentRun
       return {
         conversationId: conversation.id,
         role: isChild ? 'child' : 'main',
-        name: child?.name ?? null,
-        parentConversationId: isChild ? conversation.owner_conversation_id : null,
+        name: child?.name ?? (isJudgmentRun ? 'loop 判断' : null),
+        parentConversationId: conversation.owner_conversation_id ?? child?.main ?? null,
         state: classifySessionState({
           taskStatuses,
           lastActivityAt,
