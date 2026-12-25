@@ -367,7 +367,7 @@ export type LoopInjectRequest = {
 
 // 作業 session の完了の根拠。durationMs は startedAt と finishedAt の差で、startedAt が無い場合は null
 // の 2 つを同時に持つ。outcome は worker が返した結末そのもの（failed・unknown も完了とは言わない）
-export type LoopWorkEvidence = {
+type LoopWorkEvidence = {
   outcome: LoopWorkOutcome
   startedAt: string | null
   finishedAt: string
