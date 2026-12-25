@@ -118,23 +118,27 @@ function proposalContextFixture(): LoopProposalContext {
   }
 }
 
-function proposalDecisionText(decision: string, reason: string) {
+function proposalDecisionText(
+  decision: string,
+  reason: string,
+  overrides: { question?: string; ask?: string; currentState?: string } = {},
+) {
   const context = {
     questions: [
       {
-        question: 'PR #187 の conflict をどう扱いますか？',
+        question: overrides.question ?? 'PR #187 の conflict をどう扱いますか？',
         items: [
           {
             label: 'PR #187',
             url: 'https://github.com/koh110/araya/pull/187',
-            currentState: 'OPEN・mergeStateStatus CLEAN',
+            currentState: overrides.currentState ?? 'OPEN・mergeStateStatus CLEAN',
           },
         ],
         choices: [
           { id: 'a', meaning: 'PR #187 を rebase して conflict を解消する' },
           { id: 'b', meaning: '変更せず author の対応を待つ' },
         ],
-        ask: 'この判断が欲しい: PR #187 を rebase してよいか。',
+        ask: overrides.ask ?? 'この判断が欲しい: PR #187 を rebase してよいか。',
         recommendation: null,
       },
     ],
@@ -725,6 +729,53 @@ test('loop tick: model run 上限中も完了済みPRを再確認してpending�
   }
 })
 
+test('loop tick: daily model limit 後も既存 proposal を review し、新しい別 proposal は作らない', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5, maxRunsPerDay: 1, precheckObservation: false },
+    goals: [goalFixture()],
+    proposals: [proposalFixture()],
+    loop: { lastOccurrenceAt: '2026-11-19T08:50:00.000Z', lastRunAt: '2026-11-19T08:55:00.000Z' },
+    runs: [
+      {
+        occurrenceKey: 'loop:2026-11-19T08:45:00.000Z',
+        plannedAt: '2026-11-19T08:45:00.000Z',
+        decidedAt: '2026-11-19T08:55:00.000Z',
+        source: 'model',
+        decision: 'noop',
+        reason: '既存 proposal を確認済み',
+        summary: '',
+        goalKeys: [],
+        missedOccurrences: 0,
+        dispatched: false,
+        observedRepos: [],
+        observationGaps: [],
+        conversationReads: { calls: 0, entries: 0, chars: 0 },
+      },
+    ],
+    decide: async () => {
+      return {
+        text: ['PROPOSAL_CLOSES: []', proposalDecisionText('dispatch', '新しい作業を始める')].join(
+          '\n',
+        ),
+        conversationId: 7,
+      }
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    assert.equal(fixture.decideInputs.length, 1)
+    assert.match(fixture.decideInputs[0]?.prompt ?? '', /daily model limit 到達後/u)
+    const state = await fixture.readState()
+    assert.equal(state.runs.at(-1)?.decision, 'noop')
+    assert.match(state.runs.at(-1)?.reason ?? '', /既存 proposal の確認だけ/u)
+    assert.equal(state.proposals.length, 1)
+    assert.equal(state.proposals[0]?.decision, 'request_human')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: maxRunsPerDay=0 なら同じ UTC 日に model run 済みでも無制限に実行する', async () => {
   const decidedAt = '2026-11-19T08:55:00.000Z'
   const fixture = await makeLoopRunnerFixture({
@@ -937,7 +988,7 @@ test('loop tick: 観測に gap がある occurrence は fingerprint が同じで
   }
 })
 
-test('loop tick: 観測 fingerprint が変わらなければ model を呼ばず precheck noop を記録する', async () => {
+test('loop tick: 未解決 proposal があれば観測 fingerprint が同じでも最新情報で再判断する', async () => {
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
@@ -953,21 +1004,113 @@ test('loop tick: 観測 fingerprint が変わらなければ model を呼ばず 
 
     fixture.setNow('2026-11-19T09:05:00.000Z')
     const second = await fixture.loop.tickOnce()
-    assert.equal(second.kind, 'prechecked_noop')
-    // 変化がないので model も gh の fingerprint 比較以降の判断も呼ばない（gh 観測自体は毎回集める）
-    assert.equal(fixture.decideInputs.length, 1)
+    assert.equal(second.kind, 'ran')
+    assert.equal(fixture.decideInputs.length, 2)
     assert.equal(second.occurrenceKey, 'loop:2026-11-19T09:05:00.000Z')
+    assert.match(fixture.decideInputs[1]?.prompt ?? '', /PR #187 の conflict をどう扱いますか/u)
+    assert.match(fixture.decideInputs[1]?.prompt ?? '', /この判断が欲しい: Q1: PR #187 を rebase/u)
 
     const state = await fixture.readState()
     assert.equal(state.runs.length, 2)
-    assert.equal(state.runs[1]?.source, 'precheck')
-    assert.equal(state.runs[1]?.decision, 'noop')
-    assert.match(state.runs[1]?.reason ?? '', /fingerprint/u)
+    assert.equal(state.runs[1]?.source, 'model')
+    assert.equal(state.runs[1]?.decision, 'investigate')
     assert.equal(state.loop.goalFingerprints['araya-quality'], fingerprint)
-    // precheck noop は schedule を進めるが lastModelRunAt は進めない
+    // open proposal のfreshness review も model run として schedule に反映する
     assert.equal(state.loop.lastOccurrenceAt, '2026-11-19T09:05:00.000Z')
-    assert.equal(state.loop.lastModelRunAt, afterFirst.loop.lastModelRunAt)
-    assert.match(JSON.stringify(fixture.logs), /"type":"loop_precheck_noop"/u)
+    assert.notEqual(state.loop.lastModelRunAt, afterFirst.loop.lastModelRunAt)
+    assert.doesNotMatch(JSON.stringify(fixture.logs), /"type":"loop_precheck_noop"/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 最新の判断で不要になった既存 proposal を同じ occurrence で閉じる', async () => {
+  const proposal = proposalFixture()
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5, precheckObservation: false },
+    goals: [goalFixture()],
+    proposals: [proposal],
+    decide: async () => {
+      return {
+        text: [
+          `PROPOSAL_CLOSES: ${JSON.stringify([
+            {
+              key: proposal.key,
+              createdAt: proposal.createdAt,
+              updatedAt: '2026-11-19T09:00:00.000Z',
+              reason: '参照先がすでに解決しており、人間の回答が不要です',
+            },
+          ])}`,
+          'DECISION: noop',
+          'REASON: 参照先が解決済みなので対応待ちは不要です',
+        ].join('\n'),
+        conversationId: 7,
+      }
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    const state = await fixture.readState()
+    assert.equal(state.proposals[0]?.status, 'archived')
+    assert.equal(state.proposals[0]?.closure?.by, 'loop_reconciled')
+    assert.equal(
+      state.proposals[0]?.closure?.reason,
+      '参照先がすでに解決しており、人間の回答が不要です',
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: まだ必要な既存 proposal は同じ key に最新の質問内容を upsert する', async () => {
+  const proposal = proposalFixture()
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5, precheckObservation: false },
+    goals: [goalFixture()],
+    proposals: [proposal],
+    decide: async () => {
+      return {
+        text: proposalDecisionText('request_human', '最新の対象状態を確認してください', {
+          question: 'PR #187 の新しい merge 状態をどう扱いますか？',
+          ask: 'この判断が欲しい: PR #187 の merge 状態を確認してよいか。',
+        }),
+        conversationId: 7,
+      }
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    const state = await fixture.readState()
+    assert.deepEqual(
+      state.proposals.map((entry) => {
+        return { key: entry.key, decision: entry.decision, reason: entry.reason }
+      }),
+      [
+        {
+          key: proposal.key,
+          decision: 'request_human',
+          reason: '最新の対象状態を確認してください',
+        },
+      ],
+    )
+    assert.equal(state.proposals[0]?.key, proposal.key)
+    assert.equal(state.proposals[0]?.createdAt, proposal.createdAt)
+    assert.equal(state.proposals[0]?.expiresAt, proposal.expiresAt)
+    assert.equal(state.proposals[0]?.reason, '最新の対象状態を確認してください')
+    assert.equal(
+      state.proposals[0]?.context.questions[0]?.question,
+      'PR #187 の新しい merge 状態をどう扱いますか？',
+    )
+    assert.equal(
+      state.proposals[0]?.context.questions[0]?.ask,
+      'この判断が欲しい: PR #187 の merge 状態を確認してよいか。',
+    )
+    assert.equal(
+      state.proposals[0]?.context.questions[0]?.items[0]?.currentState,
+      `OPEN・mergeStateStatus CLEAN・not draft・updatedAt ${proposalPrUpdatedAt}`,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1047,7 +1190,8 @@ test('loop tick: 各 occurrence で全 open proposal を再確認し、期限と
     const legacyItem = legacyQuestion?.items[0]
 
     assert.equal(outcome.kind, 'ran')
-    assert.equal(prechecked.kind, 'prechecked_noop')
+    assert.equal(prechecked.kind, 'ran')
+    assert.equal(fixture.decideInputs.length, 2)
     // 2 件の初回確認 + 2 回目は引き続き open の1件だけ確認する。stale proposal は archive 済み。
     assert.equal(proposalReads, 3)
     assert.equal(active?.createdAt, '2026-11-19T08:30:00.000Z')
@@ -1290,16 +1434,16 @@ test('loop tick: open proposal の再提醒は backoff で届き、上限を超�
     assert.match(firstNotice, /推奨: \(a\).*変更範囲が PR #187 に限定されるため/u)
     assert.match(firstNotice, /この判断が欲しい: PR #187 を rebase してよいか/u)
 
-    // 次は 5 分 * 2^1 = 10 分後。09:06 ではまだ送らない（model を呼ばない occurrence でも提醒は届く）
+    // 次は 5 分 * 2^1 = 10 分後。09:06 ではまだ提醒しないが、pending の再確認で model は呼ぶ
     fixture.setNow('2026-11-19T09:06:00.000Z')
     const second = await fixture.loop.tickOnce()
-    assert.equal(second.kind, 'prechecked_noop')
+    assert.equal(second.kind, 'ran')
     assert.equal(second.remindersSent, 0)
     assert.equal(fixture.notices.length, 1)
 
     fixture.setNow('2026-11-19T09:15:00.000Z')
     const third = await fixture.loop.tickOnce()
-    assert.equal(third.kind, 'prechecked_noop')
+    assert.equal(third.kind, 'ran')
     assert.equal(third.remindersSent, 1)
     assert.equal(fixture.notices.length, 2)
     assert.match(fixture.notices[1]?.text ?? '', /再提醒 2\/2/u)
@@ -1307,10 +1451,10 @@ test('loop tick: open proposal の再提醒は backoff で届き、上限を超�
     // 上限を超えた提醒は送らない（期限が来るまで人間に繰り返さない）
     fixture.setNow('2026-11-19T09:40:00.000Z')
     const fourth = await fixture.loop.tickOnce()
-    assert.equal(fourth.kind, 'prechecked_noop')
+    assert.equal(fourth.kind, 'ran')
     assert.equal(fourth.remindersSent, 0)
     assert.equal(fixture.notices.length, 2)
-    assert.equal(fixture.decideInputs.length, 1)
+    assert.equal(fixture.decideInputs.length, 4)
 
     const state = await fixture.readState()
     assert.equal(state.proposals.length, 1)
@@ -2457,6 +2601,9 @@ test('loop tick: settings.conversationRead で decide に on/off と instruction
   const precheckFixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, conversationRead: true },
     goals: [goalFixture()],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 1 }
+    },
   })
 
   try {
@@ -2503,6 +2650,9 @@ test('loop tick: 観測 snapshot を loop.observations に保持し、precheck n
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
     goals: [goalFixture()],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 1 }
+    },
   })
 
   try {

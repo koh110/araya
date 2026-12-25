@@ -23,6 +23,7 @@ import {
   OBSERVATION_SECTION_LINES_MAX,
   type LoopObservation,
 } from './observe.ts'
+import { renderProposalContext } from './proposal-context.ts'
 
 export const PROMPT_RECENT_RUNS = 8
 const RECENT_RUN_REASON_CHARS = 160
@@ -65,6 +66,8 @@ export type DecisionPromptInput = {
   goalEvidence?: readonly LoopGoalEvidence[]
   // 判断待ちへの人間の最近の回答。回答で閉じた提案は open 一覧から消えるので、同じ質問の再提案を抑える material
   recentAnswers?: readonly LoopProposalAnswer[]
+  // daily model limit 到達後は既存 proposal の更新・終了だけを判断する
+  proposalReviewOnly?: boolean
   nowMs: number
 }
 
@@ -124,8 +127,9 @@ function recentRunBlock(run: LoopRun) {
 function formatProposal(proposal: LoopProposal) {
   return [
     `[${proposal.decision}] key=${proposal.key} goals=${proposal.goalKeys.join(', ') || '（なし）'}`,
-    `created=${proposal.createdAt} 期限=${proposal.expiresAt} 提醒 ${proposal.reminders}`,
+    `created=${proposal.createdAt} updated=${proposal.updatedAt} 期限=${proposal.expiresAt} 提醒 ${proposal.reminders}`,
     `REASON: ${proposal.reason}`,
+    renderProposalContext(proposal.context),
   ].join(' / ')
 }
 
@@ -161,17 +165,17 @@ function proposalsBlock(proposals: readonly LoopProposal[]) {
   if (answerable.length > 0) {
     lines.push(
       '# 未解決の提案（回答可能な人間 pending。Araya は実行していません）',
-      ...answerable.slice(0, 8).map((proposal) => {
+      ...answerable.map((proposal) => {
         return `${formatProposal(proposal)} / ${formatProposalQuestionStatuses(proposal)}`
       }),
-      '回答可能な質問と同じ内容だけは重ねて提案せず、WAIT か NOOP にしてください。別の判断質問は REQUEST_HUMAN できます。',
+      '各 proposal の質問・選択肢・対象状態を今回の観測で個別に再確認してください。依頼がまだ必要で内容が変わった場合は、同じ DECISION と最新の REQUEST_CONTEXT を出して既存 proposal を upsert してください。不要になった場合は PROPOSAL_CLOSES に正確な key・createdAt・updatedAt と理由を出してください。取得失敗や証拠不足だけでは閉じません。',
     )
   }
 
   if (unanswerable.length > 0) {
     lines.push(
       '# 回答できない旧提案（現在の人間 pending ではありません）',
-      ...unanswerable.slice(0, 8).map((proposal) => {
+      ...unanswerable.map((proposal) => {
         return `${formatProposal(proposal)} / ${formatProposalQuestionStatuses(proposal)}`
       }),
       'これらの質問は stale または resolved で回答可能な pending ではありません。古い proposal が残っていることだけを理由に WAIT / NOOP にせず、同じ判断がまだ必要なら最新の事実から新しい request_human と REQUEST_CONTEXT を作るか、不足事実だけ investigate してください。',
@@ -339,6 +343,7 @@ export function buildDecisionPrompt(input: DecisionPromptInput) {
   const recentInjects = input.recentInjects ?? []
   const goalEvidence = input.goalEvidence ?? []
   const recentAnswers = input.recentAnswers ?? []
+  const proposalReviewOnly = input.proposalReviewOnly ?? false
   const modeNote =
     input.settings.mode === 'dry_run'
       ? 'mode: dry_run。dispatch・investigate は提案として記録するだけで、実行しません。次の mode 変更まで Araya は何も始めません。'
@@ -364,6 +369,8 @@ ${proposalsBlock(openProposals)}${answersBlock(recentAnswers)}${injectedBlock(re
       }),
     ),
   )}# 判断
+既存の未解決 proposal がある場合は、新しい課題の判断より先に、それぞれの質問・選択肢・参照先の最新状態を照合してください。回答可能な proposal は観測が変わっていなくてもこの occurrence で必ず再評価し、同じ判断が必要なら内容を最新化し、不要なら閉じます。証拠が取れない場合は保留し、推測で閉じません。
+${proposalReviewOnly ? 'daily model limit 到達後の proposal refresh です。新しい課題や別 key の proposal を作らず、提示された既存 proposal の upsert / close だけを行ってください。' : ''}
 1. goal に対して、新しく着手すべき課題がありますか（対象全体を一度に終えられなくても、完結する最小の段階に分ければ着手できるなら、その最初の段階を課題として扱います。「全体を 1 つの PR で終えられない」だけを理由に noop・wait にしません）
 2. 既に走っている work の完了待ち・情報不足がありますか
 3. 人間に依頼・確認が必要ですか
@@ -381,7 +388,9 @@ ${modeNote}
 investigate・dispatch は active + autoDispatch のとき自動で実行へ渡す判断です（${AUTO_DISPATCH_DECISIONS.join(' / ')}）。質問の形式は記録・実行計画のためであり、通常作業の承認が必要という意味ではありません。
 
 # 出力
-3〜6 行で根拠（どの観測を使ったか）を短く書いてください。decision が investigate / dispatch / request_human の場合は、その後に質問ごとの情報を 1 行の JSON として必ず出してください。項目は省略せず、推奨が無ければ recommendation を null にします。
+3〜6 行で根拠（どの観測を使ったか）を短く書いてください。回答可能な既存 proposal がある場合は、不要になったものを PROPOSAL_CLOSES に必ず出し、該当がなければ空配列にします。decision が investigate / dispatch / request_human の場合は、その後に質問ごとの情報を 1 行の JSON として必ず出してください。項目は省略せず、推奨が無ければ recommendation を null にします。
+PROPOSAL_CLOSES の形式:
+PROPOSAL_CLOSES: [{"key":"既存 proposal の key","createdAt":"既存 proposal の createdAt","updatedAt":"今回確認した既存 proposal の updatedAt","reason":"最新情報では対応待ちが不要になった理由"}]
 REQUEST_CONTEXT の形式:
 REQUEST_CONTEXT: {"questions":[{"question":"何を決める質問か","items":[{"label":"PR #12","url":"https://github.com/OWNER/REPO/pull/12","currentState":"OPEN・mergeStateStatus CONFLICTING・updatedAt 2026-12-13T00:00:00Z"}],"choices":[{"id":"a","meaning":"この PR を rebase して conflict を解消する"},{"id":"b","meaning":"変更せず author の対応を待つ"}],"ask":"PR #12 を rebase してよいか判断してください。","recommendation":{"choiceId":"a","reason":"変更範囲がこの PR に限定されるため"}}]}
 questions は独立した問いごとに分け、items は各質問の対象をすべて列挙してください。GitHub issue / PR は観測した state と updatedAt、PR は mergeStateStatus も currentState に含めます。choices は 2〜3 件で id を a / b / c とし、それぞれが何を変えるかを一行で書きます。ask は「この判断が欲しい: ...」で始める一文にします。recommendation は任意で、無い場合は null、ある場合は choices の id と理由を付けます。

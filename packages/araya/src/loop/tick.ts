@@ -85,6 +85,7 @@ import {
 } from './model.ts'
 import { nextQueued } from './queue.ts'
 import {
+  closeReconciledProposal,
   enqueueGoalPatrolInject,
   enqueueLoopInject,
   finishLoopInject,
@@ -2416,7 +2417,13 @@ export function createLoop(deps: LoopTickDeps) {
 
     try {
       const refreshedProposals = await refreshOpenProposalContexts(startedAt)
-      if (settings.maxRunsPerDay > 0 && runsToday >= settings.maxRunsPerDay) {
+      const hasProposalToReview = refreshedProposals.some((proposal) => {
+        return proposal.status === 'open' && !isLoopProposalExpired(proposal, startedAt)
+      })
+      const dailyLimitReached = settings.maxRunsPerDay > 0 && runsToday >= settings.maxRunsPerDay
+      const proposalReviewOnly = dailyLimitReached && hasProposalToReview
+
+      if (dailyLimitReached && !hasProposalToReview) {
         // proposal の参照先確認は LLM run とは別の保守処理。60秒 poll で GitHub を再読込し続けないよう、
         // この schedule occurrence は処理済みにする。
         await updateLoopState(deps.dataDir, (next) => {
@@ -2535,7 +2542,6 @@ export function createLoop(deps: LoopTickDeps) {
       const watchdogDue =
         settings.watchdogHours > 0 &&
         (lastModelRunAt === null || lastModelRunAt + settings.watchdogHours * 3_600_000 <= now)
-
       if (gaps.length > 0) {
         deps.log({ type: 'loop_observation_gaps', occurrenceKey, gaps: gaps.slice(0, 12) })
       }
@@ -2545,7 +2551,11 @@ export function createLoop(deps: LoopTickDeps) {
       // 1 件でもある occurrence は precheck しない（証拠が欠けている状態で code 側の noop を確定させず、
       // model 側に request_human を出す機会を残す。model 呼び出しは maxRunsPerDay で抑止し、件数は digest に出す）
       const prechecked =
-        settings.precheckObservation && !fingerprintsChanged && !watchdogDue && gaps.length === 0
+        settings.precheckObservation &&
+        !hasProposalToReview &&
+        !fingerprintsChanged &&
+        !watchdogDue &&
+        gaps.length === 0
 
       if (prechecked) {
         const run: LoopRun = {
@@ -2613,7 +2623,7 @@ export function createLoop(deps: LoopTickDeps) {
       }
 
       const openProposals = refreshedProposals.filter((proposal) => {
-        return proposal.status === 'open'
+        return proposal.status === 'open' && !isLoopProposalExpired(proposal, plannedAt)
       })
       const recentInjects = state.injectRequests.filter((request) => {
         return request.status === 'injected'
@@ -2632,6 +2642,7 @@ export function createLoop(deps: LoopTickDeps) {
           recentInjects,
           // 回答で閉じた提案は open 一覧から消えるので、最近の回答を見せて同じ質問の再提案を抑える
           recentAnswers: state.proposalAnswers ?? [],
+          proposalReviewOnly,
           // delivery 後の観測差（effect evidence）。state.json と今回の観測だけから決定的に計算した事実
           goalEvidence: goalEvidenceOf(evidenceState, deps.nowMs()),
           nowMs: plannedAt,
@@ -2646,6 +2657,23 @@ export function createLoop(deps: LoopTickDeps) {
       })
       const parsed = parseDecision(decided.text)
       const decidedAtMs = deps.nowMs()
+      const requestedProposalKey = PROPOSAL_DECISIONS.includes(parsed.decision)
+        ? proposalKeyOf({
+            goalKeys: goals.map((goal) => {
+              return goal.key
+            }),
+            decision: parsed.decision,
+          })
+        : null
+      const canUpsertExistingProposal =
+        requestedProposalKey !== null &&
+        openProposals.some((proposal) => {
+          return proposal.key === requestedProposalKey
+        })
+      const effectiveDecision =
+        proposalReviewOnly && requestedProposalKey !== null && !canUpsertExistingProposal
+          ? 'noop'
+          : parsed.decision
       // 存在しない issue・PR 番号を人間向けの理由へ出さない（Issue #220）。確認できないだけの番号は残す
       const guardedReason = await maskNonexistentReferences(parsed.reason, observedRepos, {
         cwd: pluginCtx.cwd,
@@ -2667,8 +2695,11 @@ export function createLoop(deps: LoopTickDeps) {
         plannedAt: isoUtc(plannedAt),
         decidedAt: isoUtc(decidedAtMs),
         source: 'model',
-        decision: parsed.decision,
-        reason: deps.redactor.redact(guardedReason.text).slice(0, MAX_REASON_CHARS),
+        decision: effectiveDecision,
+        reason:
+          effectiveDecision === 'noop' && parsed.decision !== 'noop'
+            ? '1日の通常判断上限に達したため、既存 proposal の確認だけを行いました'
+            : deps.redactor.redact(guardedReason.text).slice(0, MAX_REASON_CHARS),
         summary: deps.redactor.redact(parsed.summary).slice(0, MAX_SUMMARY_CHARS),
         goalKeys: goals.map((goal) => {
           return goal.key
@@ -2729,7 +2760,10 @@ export function createLoop(deps: LoopTickDeps) {
       let proposalKey: string | null = null
       let proposalForNotice: LoopProposal | null = null
 
-      if (PROPOSAL_DECISIONS.includes(parsed.decision)) {
+      if (
+        PROPOSAL_DECISIONS.includes(parsed.decision) &&
+        (!proposalReviewOnly || canUpsertExistingProposal)
+      ) {
         proposalKey = proposalKeyOf({
           goalKeys: run.goalKeys,
           decision: parsed.decision,
@@ -2767,12 +2801,40 @@ export function createLoop(deps: LoopTickDeps) {
         }
       }
 
+      if (parsed.parsed) {
+        for (const close of parsed.proposalClosures) {
+          const wasPresented = openProposals.some((proposal) => {
+            return (
+              proposal.key === close.key &&
+              proposal.createdAt === close.createdAt &&
+              proposal.updatedAt === close.updatedAt
+            )
+          })
+          if (!wasPresented || proposalKey === close.key) continue
+
+          const closed = await closeReconciledProposal(deps.dataDir, {
+            ...close,
+            reason: deps.redactor.redact(close.reason),
+            nowMs: decidedAtMs,
+          })
+          if (closed) {
+            deps.log({
+              type: 'loop_proposal_reconciled',
+              occurrenceKey,
+              key: close.key,
+              action: 'closed',
+            })
+          }
+        }
+      }
+
       // mode=active + autoDispatch のときだけ、inject 可能な判断（dispatch / investigate）を inject request にする（Issue #31）。
       // dry_run・autoDispatch=false では人間の CLI 承認が無い限り main 会話に流さない
       let injectKey: string | null = null
       let injectSkipped: LoopInjectSkip | null = null
 
       if (
+        !proposalReviewOnly &&
         settings.mode === 'active' &&
         isProposalAutoDispatchAllowed(run.goalKeys, goals, settings.autoDispatch) &&
         INJECTABLE_DECISIONS.includes(parsed.decision) &&
@@ -2795,7 +2857,7 @@ export function createLoop(deps: LoopTickDeps) {
         })
       }
 
-      const shouldNotify = settings.notifyDecisions.includes(parsed.decision)
+      const shouldNotify = settings.notifyDecisions.includes(run.decision)
 
       if (shouldNotify) {
         if (proposalForNotice !== null) {

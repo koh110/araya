@@ -1190,6 +1190,34 @@ export async function resolveProposal(dataDir: string, key: string, nowMs = Date
   })
 }
 
+// 判断 run が見た同一の open proposal だけを閉じる。並行して更新・回答された提案は上書きしない。
+export async function closeReconciledProposal(
+  dataDir: string,
+  input: { key: string; createdAt: string; updatedAt: string; reason: string; nowMs: number },
+) {
+  return await updateLoopState(dataDir, (state) => {
+    const proposal = state.proposals.find((entry) => {
+      return (
+        entry.key === input.key &&
+        entry.createdAt === input.createdAt &&
+        entry.updatedAt === input.updatedAt &&
+        entry.status === 'open' &&
+        !isLoopProposalExpired(entry, input.nowMs)
+      )
+    })
+    if (proposal === undefined) return false
+
+    proposal.status = 'archived'
+    proposal.updatedAt = isoUtc(input.nowMs)
+    proposal.closure = {
+      at: proposal.updatedAt,
+      by: 'loop_reconciled',
+      reason: input.reason.slice(0, MAX_REASON_CHARS),
+    }
+    return true
+  })
+}
+
 export async function reviewLoopProposal(dataDir: string, key: string, nowMs = Date.now()) {
   return await updateLoopState(dataDir, (state) => {
     const proposal = state.proposals.find((entry) => {

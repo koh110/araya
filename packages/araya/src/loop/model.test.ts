@@ -39,6 +39,26 @@ test('parseDecision: proposal context の質問・リンク・選択肢・判断
   assert.deepEqual(parsed.proposalContext, requestContext)
 })
 
+test('parseDecision: 最新確認で閉じる proposal の識別情報と理由を保持する', () => {
+  const proposalClosures = [
+    {
+      key: 'proposal-key',
+      createdAt: '2026-11-19T08:30:00.000Z',
+      updatedAt: '2026-11-19T09:00:00.000Z',
+      reason: '参照先がすでに解決しており、人間の回答が不要です',
+    },
+  ]
+  const parsed = parseDecision(
+    [
+      `PROPOSAL_CLOSES: ${JSON.stringify(proposalClosures)}`,
+      'DECISION: noop',
+      'REASON: 既存の対応待ちを更新しました',
+    ].join('\n'),
+  )
+
+  assert.deepEqual(parsed.proposalClosures, proposalClosures)
+})
+
 test('parseDecision: proposal context が不正なら判断待ちを作らない', () => {
   const parsed = parseDecision(
     [
