@@ -27,7 +27,7 @@ npm run typecheck
 - `config/`: 環境変数、設定ファイル、model 設定
 - `agent/`: メイン会話の agent、model 解決、Pi durable session host（`openArayaAgentHost()`）。loop 判断 run の tool を持たない専用 conversation もここ
 - `loop/`: loop の state・schedule occurrence・read-only 観測・判断 prompt・wakeup loop・inject request（`store.ts` の `enqueueLoopInject` / `takePendingInject` / `finishLoopInject`、`tick.ts` の `injectOnce()`）
-- `discord/`: Discord gateway、会話入口、bot state、env/op launcher。bot process 内の loop に `dispatchInject` を配線し、main conversation への inject を `chat.ts` の `inject()` で扱う
+- `discord/`: Discord gateway、会話入口、bot state、env/op launcher。bot process 内の loop に `dispatchInject` を配線し、作業 session を使えない session の fallback として main conversation への inject を `chat.ts` の `inject()` で扱う
 - `infrastructure/`: subprocess 実行、秘密の置換、systemd unit
 
 `packages/araya/bin/` は起動 entrypoint（`cli.ts`、`araya-resident.ts`、`discord-env-runner.ts`、`discord-op-runner.ts`）です。unit file の `ExecStart` は Node.js で dist の absolute path を実行します。
@@ -88,14 +88,14 @@ prefix の `bin` directory が `PATH` に含まれていることを確認して
 
 ## Discord bot とメイン会話 agent（session-first）
 
-現状、Discord bot process が Pi durable の Harness を持ち、許可された channel ごとの main conversation が orchestrator です。メイン会話は Discord 入力だけに限定されず、Paseo Bridge と loop inject も同じ会話を使います。`openArayaAgentHost()`（`src/agent/host.ts`）が model runtime・tool・child session を接続します。
+現状、Discord bot process が Pi durable の Harness を持ち、許可された channel ごとの main conversation が orchestrator です。メイン会話は Discord 入力だけに限定されず、Paseo Bridge も同じ会話を使います。loop の作業は依頼ごとの作業 session（child conversation）で進め、完了報告が main conversation を経由して channel に届きます。`openArayaAgentHost()`（`src/agent/host.ts`）が model runtime・tool・child session を接続します。
 
 - main conversation は coding tool（file 読取・編集・shell 実行。cwd は development root）を持ちます。会話と child session の graph は `<dataDir>/agent/agent.sqlite` に永続化され、再起動時は `harness.resume()` で復元します。
 - main agent は Pi durable の child conversation を作成・送信・status 確認・中止でき、child 会話は main conversation の所有 background task に anchor され、main の run が終わっても動き続けます。reporter task が child へ依頼を届け、回答を待ち、followUp input として main conversation に injection します。main がそれをまとめて channel に送ります。report delivery は届くまで再送されます。
 - task の作成・進捗・実行管理は Pi durable の session に任せます。araya 側の task 台帳・runner・side-effect gate・evidence 照合・worktree 強制・`/araya task` slash command は撤去済みです。Discord 側の境界は入口 allowlist と、channel に返す text の redaction のみです。
 - model は `resolveAgentModel()`（`src/agent/model.ts`）が config `agent.model` → Pi settings（`<dataDir>/agent/agent-settings`）→ Pi の既定の順で解決します。
 - `reset` / `stop` は Discord 入口（`src/discord/chat.ts`）で扱います。reset は main conversation を作り直し、stop は main の run・queued input・background child session へ中止を要求します。
-- loop の dispatch inject（Issue #31）も同じ main conversation を実行の場にします。`loop/tick.ts` の `injectOnce()` が poll ごとに pending inject request を 1 件取り出し（`tickOnce()` の schedule gate より先）、`discord/bot.ts` の `dispatchInject` 経由で `chat.ts` の `inject()` が main conversation へ submit し、notice と answer を channel に返す。人間の message と同じ queue で直列し、stop の queue cancel 対象にはしない（受理済みの案件は消さない）。loop 判断 run には tool が無いので、inject が loop 側に tool を増やすことはない。record・settings・inject request は `<dataDir>/loop/state.json`（version 3）に置く。
+- loop の dispatch inject（Issue #31）は、まず作業 session を実行の場にします。`loop/host.ts` の `dispatchInject` が `session.runWorker` を持ち、`session.runWorker({ requestId, content })` で依頼ごとの child conversation に渡します（並列上限は `loop.maxConcurrentWorkers`。取り出し順と queue は `loop/queue.ts`）。`runWorker` を持たない session では fallback として `discord/bot.ts` 経由で `chat.ts` の `inject()` が main conversation へ submit し、人間の message と同じ queue で直列します。いずれも stop の queue cancel 対象にはしない（受理済みの案件は消さない）。loop 判断 run には tool が無いので、inject が loop 側に tool を増やすことはない。record・settings・inject request は `<dataDir>/loop/state.json`（version 11）に置く。
 
 ## 設定
 
@@ -115,5 +115,5 @@ schema、model の選び方、エラー時の挙動は [agent model の設定](s
 - `<dataDir>/agent/agent.sqlite` は main conversation、child session、task graph、checkpoint、tool 記録を保持します。DB・session の状態 directory・log は自動削除しません。
 - 会話には課題本文、model の応答、tool の引数と出力が含まれ得ます。transcript は log の redaction 対象ではないため、`ARAYA_DATA_DIR` と backup のアクセス権を管理してください。credential を会話に投稿しないことが唯一の防御策です。
 - agent（main も child も）は利用者の権限で sandbox なしに動き、開発 root 以外の書き込み可能 file にも触れ、`git`・`gh` で remote を直接変更できます。commit・push・PR 作成・merge かどうかは会話の中の依頼で決めます。araya 自体は merge・deploy・publish をしません。
-- 課題発見の loop（loop）と、承認済みの dispatch を main conversation へ inject する経路は実装済み（`docs/spec/loop-minimal.md`）。inject できる decision は `dispatch` / `investigate`（`INJECTABLE_DECISIONS`）。新規設定は `mode=active` / `autoDispatch=true`（有効化は明示）で調査から修正・テストまで実行。明示的な `dry_run` / `autoDispatch=false` は維持し、日次件数・cooldown は既定 0 で明示設定時のみ制限する。Araya 自身への自己改善は適用ごとに人間承認。
-- GitHub 以外の外部ソース監視、task 台帳・worktree 作成・PR 作成との接続（inject は main conversation に 1 件の input を流すだけで、child session へ自動で依頼しない）、通知 channel の分離は未実装。inject を受けた main conversation の agent は sandbox なしで tool を持つので、境界は承認の gate・inject 文面の指示・人間の `stop` / `reset` で持つ。
+- 課題発見の loop（loop）と、承認済みの dispatch を作業 session へ渡す（`runWorker` が無い session では main conversation へ inject する）経路は実装済み（`docs/spec/loop-minimal.md`）。inject できる decision は `dispatch` / `investigate`（`INJECTABLE_DECISIONS`）。新規設定は `mode=active` / `autoDispatch=true`（有効化は明示）で調査から修正・テストまで実行。明示的な `dry_run` / `autoDispatch=false` は維持し、日次件数・cooldown は既定 0 で明示設定時のみ制限する。Araya 自身への自己改善は適用ごとに人間承認。
+- GitHub 以外の外部ソース監視、task 台帳・worktree 作成・PR 作成との自動接続（作業 session は依頼文どおりに agent が進めるもので、worktree や PR を自動で作る層はない）、通知 channel の分離は未実装。作業 session の agent は sandbox なしで tool を持つので、境界は承認の gate・inject 文面の指示・人間の `stop` / `reset` で持つ。

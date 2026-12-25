@@ -166,7 +166,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - open な proposal が `MAX_OPEN_PROPOSALS`（10）以上のとき、新しい提案は作らない（`loop_proposal_limit` に log する）。
 - **再提醒**: open に対して基準時刻 `lastReminderAt ?? createdAt`・間隔 `tickMinutes * 2 ** reminders` の backoff で `maxProposalReminders` 回まで、1 tick に 1 件だけ送る（1 件目はその次の occurrence）。`maxProposalReminders=0` で送らない。期限切れで止まる。**同じ proposal に pending inject が入っている間は送らない**（main 会話へ渡す列に入っている案件を人間に重ねて押さないため。inject が `failed` で pending が無くなれば提醒は戻る）。
 - 人間の応答は `araya loop proposal resolve --key <key>`（期限内の open を `resolved` にする）。Paseo から質問に回答しても有効な質問がすべて回答済みなら `resolved` になる。永続 status は `open` / `resolved`。
-- `investigate` / `dispatch` の open proposal は人間の `araya loop dispatch --key <proposal key>`（または `mode=active` + `autoDispatch=true`）で inject request になる（次の節）。**main 会話へ渡し終えた（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる**（2026-11-26。open のまま再提醒を走らせず、「未完了の pending」としても数えない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。人間が手で閉じる `proposal resolve` はそのままする。`investigate` も inject できる（`INJECTABLE_DECISIONS` は `investigate` / `dispatch`。2026-11-23 まで `dispatch` のみだった。人間が承認した read-only 調査を main 会話に着手させるため反転した）。
+- `investigate` / `dispatch` の open proposal は人間の `araya loop dispatch --key <proposal key>`（または `mode=active` + `autoDispatch=true`）で inject request になる（次の節）。**作業 session へ渡し終えた（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる**（2026-11-26。open のまま再提醒を走らせず、「未完了の pending」としても数えない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。人間が手で閉じる `proposal resolve` はそのままする。`investigate` も inject できる（`INJECTABLE_DECISIONS` は `investigate` / `dispatch`。2026-11-23 まで `dispatch` のみだった。人間が承認した read-only 調査を main 会話に着手させるため反転した）。
 
 ## Paseo 判断待ちからの回答（Issue #252）
 
@@ -177,7 +177,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 
 ## メイン会話への inject（dispatch の実行経路 / 1A）
 
-`dispatch` を実行するのはメイン会話（channel ごとの main agent session）だけ。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を main 会話の input として流す（`investigate` は file 変更・commit・deploy・merge をしない read-only 調査）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/discord/bot.ts` の `dispatchInject` → `src/app/chat.ts` の `inject()`（main 会話の `session.submit`）。
+`dispatch` の実行はまず作業 session（main agent session の child conversation、依頼ごとに `runWorker` で作る）で行う。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を作業 session の input として流す（`investigate` は調査から必要な作業まで進める）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/loop/host.ts` の `dispatchInject` → `src/agent/host.ts` の `session.runWorker`。`runWorker` を持たない session では fallback として `src/discord/bot.ts` 経由で `chat.ts` の `inject()` が main 会話の `session.submit` を使う。作業 session の結末は request の `workOutcome` に残す（`injected` / `delivered` は配送の状態で、作業の成功を意味しない）。
 
 ### request を作るのは「承認」だけ（`enqueueLoopInject`）
 
@@ -207,9 +207,9 @@ skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由�
 ### 実行は bot process だけ（`injectOnce`）
 
 - bot loop の `run()` は poll（既定 60 秒、`LOOP_TICK_POLL_MS`）ごとに **schedule の gate（`tickOnce`）より先に** `injectOnce()` を 1 回走る。承認済みの案件を次の occurrence まで待たない。`enabled=false` の poll では inject も走らない。
-- `takePendingInject` が oldest-first で **1 件**取り出して `attempts += 1` する（`requestId` は attempt を含まないので書き換えない）。`attempts` が `MAX_INJECT_ATTEMPTS`（2）に達した request は二度と選ばれない（取り出しと実行の間に crash しても無限に再試行しない）。
-- `src/loop/prompt.ts` の `buildInjectPrompt({ goals, proposal, request })` で `content` と `notice` を作る（取り出した **後に** state を読み直して proposal・goal を揃える）。bot process は `dispatchInject` で main 会話の `chatHandler.inject()` に繋ぐ。
-- `chatHandler.inject()` は **人間の message と同じ queue（tail）で直列化**される（会話の途中に別の agent が割り込まない）。state に残った text（model・gh 由来）を **submit 前に redaction** して `session.submit(content, requestId)` を 1 回呼び、その後に **notice（何を自動化したかの 1 文）と main 会話の answer の 2 件を Discord へ返す**（reply は redaction して 2000 文字刻み。notice と answer は別の messageId にする。同じ messageId / chunk index だと reply nonce が重複して gateway の dedupe で answer が落ちる）。inject が失敗しても tail の連鎖は止めない（次の依頼を生かす）。answer が空だった場合は `応答を生成できませんでした。` を送る。
+- `takePendingInject` は `loop/queue.ts` の `nextQueued`（中断した実行の再開 > 人間の承認 > 自動承認 > 定期巡査、同じ順位は古い順、同じ goal の作業は重ねない）で候補を選び、同時実行上限 `loop.maxConcurrentWorkers`（既定 2）まで作業を始める。1 件ずつ `attempts += 1` する（`requestId` は attempt を含まないので書き換えない）。`attempts` が `MAX_INJECT_ATTEMPTS`（2）に達した request は二度と選ばれない（取り出しと実行の間に crash しても無限に再試行しない）。
+- `src/loop/prompt.ts` の `buildInjectPrompt({ goals, proposal, request })` で `content` と `notice` を作る（取り出した **後に** state を読み直して proposal・goal を揃える）。bot process は `dispatchInject` で、まず `session.runWorker` に繋ぎ、`runWorker` が無い session でのみ main 会話の `chatHandler.inject()` に繋ぐ。
+- 作業 session 経路では `dispatchInject` が `content` を redaction して `session.runWorker({ requestId, content })` を 1 回呼び、完了報告は task の報告と同じく main 会話を経由して channel に届く。`chatHandler.inject()` は `runWorker` が無い session の fallback で、**人間の message と同じ queue（tail）で直列化**される（会話の途中に別の agent が割り込まない）。state に残った text（model・gh 由来）を **submit 前に redaction** して `session.submit(content, requestId)` を 1 回呼び、その後に **notice（何を自動化したかの 1 文）と main 会話の answer の 2 件を Discord へ返す**（reply は redaction して 2000 文字刻み。notice と answer は別の messageId にする。同じ messageId / chunk index だと reply nonce が重複して gateway の dedupe で answer が落ちる）。inject が失敗しても tail の連鎖は止めない（次の依頼を生かす）。answer が空だった場合は `応答を生成できませんでした。` を送る。
 - inject は `stop` の queue cancel 対象にしない（`stop` は実行待ち queue の外で処理され、実行中の submit を待たずに abort 要求を届ける。承認済みの案件は消さない）。`stop` が実行中の inject submit を中止で失敗させても attempt を 1 消費するだけで、**同じ key の再 submit は durable 側が 1 回に束ねる**ため次の attempt は abort 済みの記録を返すだけ（同じ作業を自動でやり直さない）。やり直すときは人間が `/loop dispatch key:<proposal key>`（または CLI）を打ち直す（新しい `n` の request になる）。`/araya reset` は main 会話を作り直す（inject 済みの文脈も切れる）。人間は main 会話の agent にも「stop」「reset」と依頼できる（会話の text であり、制御そのものは slash command が担う）。
 - bot process が動いていないと request は `pending` のまま（CLI は「Araya の常駐 process が次の poll で作業 session に渡します（Araya が動いていないと pending のままです）」と出す）。`dispatchInject` を持たない loop は attempt を消費して `loop_inject_unavailable: …` を lastError に書く。chat handler がまだ ready でない・session が無いときも `loop_inject_unavailable`。
 - 失敗は `finishLoopInject(ok:false)`。`attempts < 2` なら `pending` に戻して次の poll で再試行し、`attempts` が 2 なら `failed` にして 1 件だけ人間へ案内を送る（`araya loop inject list` か `/loop inject list` で状態を確認し、`/loop dispatch key:<proposal key>` で新しい承認を作り直せる旨。submit まで到達していた失敗は同じ dedupe key の再試行なので、人間が打ち直さない限り同じ案件は自動で再実行しない）。**submit 前の失敗**（chat handler が停止中・session が無い `loop_inject_unavailable`）は durable な submission を作らないので、次の attempt で本物の再試行が走る。request が見つからないときは `loop_inject_not_found`。`LoopInjectOutcome.kind` は `nothing` / `injected` / `failed` / `unavailable`。
@@ -219,7 +219,7 @@ skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由�
 
 ### inject の文面（`buildInjectPrompt`）
 
-`content` は 4 見出し + 進め方の list。loop 判断 run の tool 無さと、実行するのは main 会話であることを書き分ける。
+`content` は 4 見出し + 進め方の list。loop 判断 run の tool 無さと、実行するのは作業 session（fallback では main 会話）であることを書き分ける。
 
 - 「何が起きたか」: 判断 run（tool なし）が `<decision>` を提案した旨、承認が人間の CLI 由来か `mode=active` + `autoDispatch` 由来か（`authorizedAt` 付き）、goal・理由・観測は**記録**で実際に作業を進めるのは main 会話である旨
 - 「goal」: inject 対象の goal の objective / scope / constraints をそのまま出す（goal が retired / 削除されているときは「人間の承認だけで来た案件。判断に迷うなら人間に確認してください」）
@@ -358,7 +358,7 @@ channel からの操作は Discord の slash command に統一する。CLI 側�
 - **`read_conversation` の read 記録は使用量だけ**。使った回数・entry 数・文字数は残すが、読んだ entry の key や引用した本文は記録しない（transcript の写しを loop の state に増やさない）。proposal の reason に何を根拠にしたか書くのは model 側。
 - **delivery 後の evidence は open list の変化まで**。GitHub の closed / merged の区別、merge された PR の判定、goal の requirement が満たされたかの評価はしていない（goal を自動で完結させないし、自動で止めない。「観測差がある＝goal 完結」を model に判断させないため、但し書きは code 側が書く）。delivery 後の観測がまだ無い delivery には delta を作らない。Discord slash の `/loop evidence` は未実装（今のところ CLI の `araya loop evidence` だけ。slash 側は follow-up）。
 - Issue label・webhook・Discord 反応などの event-driven wakeup。current 実装は interval schedule だけ。
-- task 台帳・runner・worktree 作成・PR 作成。session-first 構成では work の unit は Pi durable の named child conversation であり、loop の record と child session を結ぶ layer はまだ無い。
+- task 台帳・runner・worktree 作成・PR 作成の自動接続。session-first 構成では work の unit は Pi durable の named child conversation（作業 session）であり、作業 session は依頼文どおりに agent が進めるもので、worktree や PR を自動で作る層はない。
 - state への SQLite 採用（`state.json` + lock）。
 - 外部 source 監視（GitHub 以外）。
 - 通知 channel の分離（loop の通知は設定 channel に出す）。
@@ -374,7 +374,7 @@ channel からの操作は Discord の slash command に統一する。CLI 側�
 
 enabled=false・active goal なし・occurrence 前・cooldown 中・daily limit 超過では model を呼ばない。occurrence の重複実行もしない。1 occurrence の model 呼び出しは submit 1 回まで（`whenBusy: 'reject'`、tool loop 走らない）。観測は model を呼ばない deterministic code だけ。precheck が発動するのは fingerprint 不変・watchdog 前・**gap なし**のときだけで、このとき model は呼ばない（gap が 1 件でもあれば precheck は発動しない）。
 
-inject は loop 判断 run の model 呼び出しではない（main 会話の `session.submit` 1 回。inject 先が model を使うのは main 会話側の通常の動作）。inject の bound は `maxInjectsPerDay`（既定 0）・`injectCooldownMinutes`（既定 0 分）・poll 1 回 1 件・`MAX_INJECT_ATTEMPTS`（2）で持ち、`maxRunsPerDay` の budget とは共有しない。`enabled=false` では inject も走らない。
+inject は loop 判断 run の model 呼び出しではない（作業 session への `runWorker` 1 回。fallback では main 会話の `session.submit` 1 回。inject 先が model を使うのは作業 session 側の通常の動作）。inject の bound は `maxInjectsPerDay`（既定 0）・`injectCooldownMinutes`（既定 0 分）・`loop.maxConcurrentWorkers`（既定 2）まで同時実行・`MAX_INJECT_ATTEMPTS`（2）で持ち、`maxRunsPerDay` の budget とは共有しない。`enabled=false` では inject も走らない。
 
 ## 作業 queue と作業 session
 
