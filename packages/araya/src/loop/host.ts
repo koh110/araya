@@ -131,13 +131,53 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
             onStall: (stall) => {
               logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })
               const minutes = Math.floor(stall.elapsedMs / 60_000)
-              const text = [
-                `作業 session が止まっている可能性があります: ${STALL_LABELS[stall.kind]}（${minutes} 分）`,
-                input.notice,
-                ...(stall.detail === null ? [] : [`実行中: ${stall.detail}`]),
+              const recoveryInstruction = [
+                'Loop からの停滞回復用の追加指示です。同じ request ID の作業 session で、元の依頼を安全に続けてください。',
+                'まず現在の会話・作業ツリー・直前に実行した操作の状態を確認してください。',
+                '完了したか分からない操作をそのまま再実行しないでください。副作用の有無が不明なら、先に外部状態を読み取りで照合してください。',
+                '元の承認範囲を広げず、安全に続けられない場合は推測で変更せず、理由を報告してください。',
+                `停滞の種類: ${STALL_LABELS[stall.kind]}`,
+                ...(stall.detail === null ? [] : [`直前に見えた操作: ${stall.detail}`]),
               ].join('\n')
-              void deps
-                .publishNotice(deps.redactor.redact(text), `${input.requestId}:stall:${stall.kind}`)
+              const steerWorker = session.steerWorker
+              const steer =
+                steerWorker === undefined
+                  ? Promise.resolve(false)
+                  : steerWorker({
+                      requestId: input.requestId,
+                      content: deps.redactor.redact(recoveryInstruction),
+                    }).catch(() => {
+                      logRedacted({
+                        type: 'loop_worker_steer_failed',
+                        requestId: input.requestId,
+                        kind: stall.kind,
+                        code: 'steer_admission_failed',
+                      })
+
+                      return false
+                    })
+              void steer
+                .then(async (accepted) => {
+                  logRedacted({
+                    type: 'loop_worker_steer_result',
+                    requestId: input.requestId,
+                    kind: stall.kind,
+                    accepted,
+                    available: steerWorker !== undefined,
+                  })
+                  const text = [
+                    `作業 session が止まっている可能性があります: ${STALL_LABELS[stall.kind]}（${minutes} 分）`,
+                    accepted
+                      ? '同じ作業 session へ安全確認を促す追加指示を受け付けました。作業の再実行ではありません。'
+                      : '追加指示は受け付けられませんでした。作業が終了済みか、追加指示に対応していない可能性があります。',
+                    input.notice,
+                    ...(stall.detail === null ? [] : [`実行中: ${stall.detail}`]),
+                  ].join('\n')
+                  await deps.publishNotice(
+                    deps.redactor.redact(text),
+                    `${input.requestId}:stall:${stall.kind}`,
+                  )
+                })
                 .catch(() => {
                   deps.log({
                     type: 'loop_notice_publish_failed',
