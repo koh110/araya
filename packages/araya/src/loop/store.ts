@@ -71,6 +71,7 @@ import {
   type LoopObservationSnapshot,
   type LoopInjectAuthorizer,
   type LoopInjectRequest,
+  type LoopModelUsage,
   type LoopProposal,
   type LoopProposalAnswer,
   type LoopProposalContext,
@@ -1878,7 +1879,13 @@ export type LoopInjectFinish = {
 export async function finishLoopInject(
   dataDir: string,
   key: string,
-  input: { ok: boolean; nowMs: number; error?: string; workOutcome?: LoopWorkOutcome },
+  input: {
+    ok: boolean
+    nowMs: number
+    error?: string
+    workOutcome?: LoopWorkOutcome
+    modelUsage?: LoopModelUsage | null
+  },
 ): Promise<LoopInjectFinish> {
   return await updateLoopState(dataDir, (state): LoopInjectFinish => {
     const request = state.injectRequests.find((entry) => {
@@ -1911,6 +1918,7 @@ export async function finishLoopInject(
                   : Date.parse(nowIso) - Date.parse(request.startedAt),
               attempts: request.attempts,
               delivery: 'worker',
+              modelUsage: input.modelUsage ?? null,
             }
       request.startedAt = null
       request.workOutcome = input.workOutcome ?? null

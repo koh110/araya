@@ -20,6 +20,8 @@ import {
   type ConversationId,
   type EntryId,
   type EntryRecord,
+  UsageDoc,
+  type UsageState,
   type ToolExecutionResult,
   type TaskId,
   type ToolRegistration,
@@ -34,7 +36,7 @@ import {
   createWriteTool,
 } from '@earendil-works/pi-durable/tools'
 
-import type { LoopWorkOutcome } from '../loop/model.ts'
+import type { LoopModelUsage, LoopWorkOutcome } from '../loop/model.ts'
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile, type ConfigCompactionPolicy } from '../config/file.ts'
 import {
@@ -63,6 +65,7 @@ import {
 } from './progress.ts'
 import { detectWorkerStall, type STALL_THRESHOLDS_MS, type WorkerStall } from './stall.ts'
 import { installGitGuard } from './git-guard.ts'
+import { modelUsageSince } from './model-usage.ts'
 
 // session-first の Araya agent host。Discord bot の process が pi-durable の Harness を持ち、
 // main conversation が coding tools（read / write / edit / bash）を直接使って作業する。
@@ -242,19 +245,82 @@ type ReporterInput = {
   childConversationId: ConversationId
   mainConversationId: ConversationId
   message: string
+  trackUsage?: boolean
 }
 type ReporterCheckpoint =
-  | { phase: 'deliver' }
+  | {
+      phase: 'deliver'
+      usageBaseline?: UsageState
+      // baseline 時点の child の最新 head marker（compaction / reset）。無ければ null
+      usageBaselineHead?: EntryId | null
+    }
   // work は子の作業の結末。この項目が無い checkpoint は結果不明として扱う
-  | { phase: 'report'; report: string; work?: LoopWorkOutcome }
+  | {
+      phase: 'report'
+      report: string
+      work?: LoopWorkOutcome
+      modelUsage?: LoopModelUsage | null
+    }
   | {
       phase: 'send'
       report: string
       answer: string
       sourceItemIds?: readonly string[]
       work?: LoopWorkOutcome
+      modelUsage?: LoopModelUsage | null
     }
-type ReporterResult = { report: string; work?: LoopWorkOutcome }
+type ReporterResult = { report: string; work?: LoopWorkOutcome; modelUsage?: LoopModelUsage | null }
+
+function usageStateSnapshot(usage: UsageState): UsageState {
+  const models: UsageState['models'] = {}
+
+  for (const [modelId, counters] of Object.entries(usage.models)) {
+    models[modelId] = {
+      input: counters.input,
+      output: counters.output,
+      cacheRead: counters.cacheRead,
+      cacheWrite: counters.cacheWrite,
+      totalTokens: counters.totalTokens,
+      cost: {
+        input: counters.cost.input,
+        output: counters.cost.output,
+        cacheRead: counters.cost.cacheRead,
+        cacheWrite: counters.cost.cacheWrite,
+        total: counters.cost.total,
+      },
+    }
+  }
+
+  return { models, tools: {} }
+}
+
+// worker submission に帰属する model usage。UsageDoc の baseline との差分で求める。
+// Araya の compaction model hook（compaction-model.ts）が行う要約 request の usage は pi-durable の
+// HookApi から UsageDoc に書けないため、作業中に compaction（head marker の変化）があれば合計は不完全で、
+// 推測で埋めず null（不明）にする
+async function workerModelUsage(
+  tx: Tx,
+  childConversationId: ConversationId,
+  checkpoint: ReporterCheckpoint,
+) {
+  if (
+    checkpoint.phase !== 'deliver' ||
+    checkpoint.usageBaseline === undefined ||
+    checkpoint.usageBaselineHead === undefined
+  ) {
+    return null
+  }
+
+  const head = await tx.latestHeadMarker(childConversationId)
+  if ((head?.id ?? null) !== checkpoint.usageBaselineHead) {
+    return null
+  }
+
+  return modelUsageSince(
+    checkpoint.usageBaseline,
+    usageStateSnapshot(await tx.doc(UsageDoc, childConversationId)),
+  )
+}
 
 // taskId から決める安定event ID。配送リトライでも同じ通知イベントを指す
 function reportEventId(taskId: TaskId<ReporterResult>, tag: string) {
@@ -299,10 +365,13 @@ export function createReporterTask(deps: {
   deliveryRetryMs: number
   log?: (entry: Record<string, unknown>) => void
 }) {
-  function completed(report: string, work: LoopWorkOutcome) {
+  function completed(report: string, work: LoopWorkOutcome, modelUsage?: LoopModelUsage | null) {
     return {
       status: 'terminal',
-      outcome: { status: 'completed', result: { report, work } },
+      outcome: {
+        status: 'completed',
+        result: { report, work, ...(modelUsage === undefined ? {} : { modelUsage }) },
+      },
     } as const
   }
 
@@ -319,7 +388,29 @@ export function createReporterTask(deps: {
 
         if (child === undefined) {
           await runtime.commit(() => {
-            return completed('（child conversation が見つかりませんでした）', 'unknown')
+            return completed(
+              '（child conversation が見つかりませんでした）',
+              'unknown',
+              input.trackUsage === true ? null : undefined,
+            )
+          }, context)
+
+          return
+        }
+
+        if (input.trackUsage === true && task.state.checkpoint.usageBaseline === undefined) {
+          await runtime.commit(async (tx) => {
+            const usage = await tx.doc(UsageDoc, input.childConversationId)
+            const head = await tx.latestHeadMarker(input.childConversationId)
+
+            return {
+              status: 'running',
+              checkpoint: {
+                phase: 'deliver',
+                usageBaseline: usageStateSnapshot(usage),
+                usageBaselineHead: head?.id ?? null,
+              },
+            }
           }, context)
 
           return
@@ -345,6 +436,10 @@ export function createReporterTask(deps: {
         await runtime.commit(async (tx) => {
           const report =
             answerId === undefined ? '' : await answerText(tx, input.childConversationId, answerId)
+          const modelUsage =
+            input.trackUsage === true
+              ? await workerModelUsage(tx, input.childConversationId, task.state.checkpoint)
+              : null
 
           return {
             status: 'running',
@@ -355,6 +450,7 @@ export function createReporterTask(deps: {
                   ? `（child の回答を取得できませんでした: ${settled.status === 'done' ? 'empty' : settled.reason}）`
                   : report,
               work: report === '' && work === 'completed' ? 'unknown' : work,
+              ...(input.trackUsage === true ? { modelUsage } : {}),
             },
           }
         }, context)
@@ -392,6 +488,9 @@ export function createReporterTask(deps: {
                 phase: 'send',
                 report: checkpoint.report,
                 work: checkpoint.work,
+                ...(checkpoint.modelUsage === undefined
+                  ? {}
+                  : { modelUsage: checkpoint.modelUsage }),
                 answer,
                 ...(sourceItemIds === undefined ? {} : { sourceItemIds }),
               },
@@ -408,6 +507,7 @@ export function createReporterTask(deps: {
               phase: 'send',
               report: '（main conversation が見つかりませんでした）',
               work: checkpoint.work,
+              ...(checkpoint.modelUsage === undefined ? {} : { modelUsage: checkpoint.modelUsage }),
               answer: '',
             },
           }
@@ -446,7 +546,7 @@ export function createReporterTask(deps: {
         }
 
         await runtime.commit(() => {
-          return completed(checkpoint.report, checkpoint.work ?? 'unknown')
+          return completed(checkpoint.report, checkpoint.work ?? 'unknown', checkpoint.modelUsage)
         }, context)
         if (deps.releaseReport !== undefined) {
           await deps.releaseReport(eventId).catch(() => {})
@@ -1056,7 +1156,7 @@ export type ArayaAgentSession = {
     content: string
     // 同じ状態が長く続いた作業を知らせる。1 つの停滞につき 1 回
     onStall?: (stall: WorkerStall) => void
-  }): Promise<LoopWorkOutcome>
+  }): Promise<LoopWorkOutcome | { outcome: LoopWorkOutcome; modelUsage: LoopModelUsage | null }>
   // 実行中の作業 session へ追加の指示を差し込む（停滞からの回復の入口）。
   // 実行中 task に対してだけ steer し、新しい child は作らない。終了済み・未知の
   // requestId・停止要求済み・同じ内容の再送では false を返す。受付（durable admission）
@@ -2008,7 +2108,13 @@ export async function openArayaAgentHost(
           })
           const taskId = await tx.createTask(
             reporterTask,
-            { name, childConversationId: child.id, mainConversationId: root.id, message: content },
+            {
+              name,
+              childConversationId: child.id,
+              mainConversationId: root.id,
+              message: content,
+              trackUsage: true,
+            },
             { background: true, ownership: { kind: 'conversation' }, conversationId: root.id },
           )
           const updatedAt = Date.now()
@@ -2058,13 +2164,16 @@ export async function openArayaAgentHost(
         // 人が止めた作業はやり直さない（中止は報告 task が通知する）
         const { outcome } = settled.state
         if (outcome.status === 'aborted') {
-          return 'stopped'
+          return { outcome: 'stopped', modelUsage: null }
         }
         if (outcome.status !== 'completed') {
           throw new Error(`loop_worker_failed: ${outcome.status}`)
         }
 
-        return outcome.result.work ?? 'unknown'
+        return {
+          outcome: outcome.result.work ?? 'unknown',
+          modelUsage: outcome.result.modelUsage ?? null,
+        }
       },
       steerWorker: async ({ requestId, content }) => {
         const trimmed = content.trim()

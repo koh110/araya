@@ -125,7 +125,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
             deps.log({ type: 'loop_notice_publish_failed', code: 'notification_delivery_failed' })
           }
 
-          return await session.runWorker({
+          const result = await session.runWorker({
             requestId: input.requestId,
             content: deps.redactor.redact(input.content),
             onStall: (stall) => {
@@ -186,6 +186,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
                 })
             },
           })
+          return typeof result === 'string' ? { outcome: result, modelUsage: null } : result
         }
 
         loop = createLoop({
@@ -277,15 +278,15 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // runWorker の無い session では、人間の message と同じ queue で main 会話へ注入する
           dispatchInject: async (input) => {
             if (session.runWorker !== undefined) {
-              const outcome = await runInWorker(input)
+              const result = await runInWorker(input)
               logRedacted({
                 type: 'loop_worker_finished',
-                outcome,
+                outcome: result.outcome,
                 injectKey: input.injectKey,
                 proposalKey: input.proposalKey,
                 patrolGoalKey: input.patrolGoalKey ?? null,
               })
-              return outcome
+              return result
             }
 
             const result = await deps.inject(
@@ -308,16 +309,16 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // runWorker の無い session では main 会話へ注入する
           dispatchAnswer: async (input) => {
             if (session.runWorker !== undefined) {
-              const outcome = await runInWorker(input)
+              const result = await runInWorker(input)
               logRedacted({
                 type: 'loop_answer_worker_finished',
                 answerId: input.answerId,
                 proposalKey: input.proposalKey,
-                outcome,
+                outcome: result.outcome,
               })
 
               // 応答は作業 session にあり、main 会話の item は無い
-              return { responseItemId: null, workOutcome: outcome }
+              return { responseItemId: null, workOutcome: result.outcome }
             }
 
             const result = await deps.inject(

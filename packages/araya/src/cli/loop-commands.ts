@@ -25,6 +25,7 @@ import {
   type LoopGoal,
   type LoopGoalStatus,
   type LoopInjectRequest,
+  type LoopModelUsage,
   type LoopProposal,
   isLoopGoalPermission,
   isLoopProposalExpired,
@@ -614,6 +615,17 @@ function elapsedText(startedAt: string, nowMs: number) {
   return ` (${Math.floor(elapsedMs / 60_000)}m ${Math.floor((elapsedMs % 60_000) / 1000)}s 経過)`
 }
 
+function modelUsageText(usage: LoopModelUsage | null | undefined) {
+  if (usage === undefined || usage === null) {
+    return 'model/token: 不明'
+  }
+
+  return (
+    `model: ${usage.models.join(', ')} / tokens: ${usage.totalTokens}` +
+    ` (input ${usage.inputTokens}, output ${usage.outputTokens}, cache read ${usage.cacheReadTokens}, cache write ${usage.cacheWriteTokens})`
+  )
+}
+
 function workText(request: LoopInjectRequest, nowMs = Date.now()) {
   if (request.startedAt !== undefined && request.startedAt !== null) {
     // 実行中の進捗の根拠は永続記録された startedAt だけ。tool 単位の進捗は記録していないので出さない
@@ -622,18 +634,19 @@ function workText(request: LoopInjectRequest, nowMs = Date.now()) {
 
   // 記録が無いものは成功とは言わない
   if (request.workOutcome === undefined || request.workOutcome === null) {
-    return '（記録なし）'
+    return '（記録なし / model/token: 不明）'
   }
 
   const evidence = request.workEvidence
 
   if (evidence === undefined || evidence === null) {
-    return request.workOutcome
+    return `${request.workOutcome} / model/token: 不明`
   }
 
   return (
     `${evidence.outcome} @ ${evidence.finishedAt}` +
-    (evidence.durationMs === null ? '' : ` (${Math.floor(evidence.durationMs / 1000)}s)`)
+    (evidence.durationMs === null ? '' : ` (${Math.floor(evidence.durationMs / 1000)}s)`) +
+    ` / ${modelUsageText(evidence.modelUsage)}`
   )
 }
 

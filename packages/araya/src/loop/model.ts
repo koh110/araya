@@ -374,6 +374,17 @@ type LoopWorkEvidence = {
   durationMs: number | null
   attempts: number
   delivery: 'worker'
+  // UsageDoc から当該 worker submission の増分を取れない場合は null（0 として推測しない）
+  modelUsage?: LoopModelUsage | null
+}
+
+export type LoopModelUsage = {
+  models: string[]
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
 }
 
 // 判断 run が出した「人間が応答すべき pending」。dry_run では作業は始めず、提案として保持する
@@ -1607,6 +1618,7 @@ function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
       'durationMs',
       'attempts',
       'delivery',
+      'modelUsage',
     ])
   ) {
     return false
@@ -1633,12 +1645,68 @@ function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
   }
 
   if (value.startedAt === null) {
-    return value.durationMs === null
+    return (
+      value.durationMs === null &&
+      (value.modelUsage === undefined ||
+        value.modelUsage === null ||
+        isLoopModelUsageShape(value.modelUsage))
+    )
   }
 
   const durationMs = Date.parse(value.finishedAt) - Date.parse(value.startedAt)
 
-  return value.durationMs === durationMs && durationMs >= 0
+  return (
+    value.durationMs === durationMs &&
+    durationMs >= 0 &&
+    (value.modelUsage === undefined ||
+      value.modelUsage === null ||
+      isLoopModelUsageShape(value.modelUsage))
+  )
+}
+
+function isLoopModelUsageShape(value: unknown): value is LoopModelUsage {
+  if (
+    !isRecord(value) ||
+    !hasOnlyKeys(value, [
+      'models',
+      'inputTokens',
+      'outputTokens',
+      'cacheReadTokens',
+      'cacheWriteTokens',
+      'totalTokens',
+    ])
+  ) {
+    return false
+  }
+
+  const models = value.models
+  if (
+    !Array.isArray(models) ||
+    models.length === 0 ||
+    models.length > MAX_SCOPE_ENTRIES ||
+    !models.every((model) => {
+      return typeof model === 'string' && model.trim() !== ''
+    }) ||
+    new Set(models).size !== models.length
+  ) {
+    return false
+  }
+
+  const tokens = [
+    value.inputTokens,
+    value.outputTokens,
+    value.cacheReadTokens,
+    value.cacheWriteTokens,
+    value.totalTokens,
+  ]
+
+  return (
+    tokens.every((count) => {
+      return isBoundedInt(count, 0, Number.MAX_SAFE_INTEGER)
+    }) &&
+    typeof value.totalTokens === 'number' &&
+    value.totalTokens > 0
+  )
 }
 
 function isInjectShapeBase(value: unknown) {
