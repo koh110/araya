@@ -772,6 +772,11 @@ type LoopRepoSnapshot = {
   // open list の number だけ（title は入れない。PR draft も number だけで表す）
   issueNumbers: string[]
   prNumbers: string[]
+  // closed PR list の number だけ。closed PR 観測に成功した snapshot にだけある（無い snapshot は
+  // closed / merged を区別できない legacy / gap の観測）。merged は mergedAt が付いたもの、closed は
+  // mergedAt が無いもの。open list とは別集合で、件数 consistency には含めない
+  closedPrNumbers?: string[]
+  mergedPrNumbers?: string[]
   // 観測に gap がある repo は null（比較の side として使わない）
   fingerprint: string | null
 }
@@ -783,13 +788,15 @@ export type LoopObservationSnapshot = {
   repos: LoopRepoSnapshot[]
 }
 
-// delivery 以前の snapshot と delivery 以降の snapshot の比較。open list の membership 変化だけで
-// closed / merged の区別は観測していない（消えた reason を推測しない）
+// delivery 以前の snapshot と delivery 以降の snapshot の比較。closed / merged は after snapshot に
+// closed PR list が取れている場合だけ判別する（無い場合は mergedPrs は空で、区別は推測しない）
 export type LoopGoalEvidenceDelta = {
   repo: string
   // before の open list にあって after に無い number
   closedIssues: string[]
   closedPrs: string[]
+  // closedPrs のうち after の closed PR list で mergedAt が観測できたもの（区別できた場合のみ）
+  mergedPrs: string[]
   // after の open list にあって before に無い number
   openedIssues: string[]
   openedPrs: string[]
@@ -828,7 +835,8 @@ function evidenceNumbersText(label: string, kind: string, numbers: readonly stri
   return `${label} ${kind} ${listed}${rest > 0 ? ` (+${rest})` : ''}`
 }
 
-// 「closed / opened」は open list の membership 変化のことで、merged や人間による close だと断定しない
+// 「closed / opened」は open list の membership 変化。「merged」は after の closed PR list で
+// mergedAt が観測できた場合だけ表示し、区別できていない PR は merged に含めない
 export function goalEvidenceDeltaText(delta: LoopGoalEvidenceDelta) {
   const parts: string[] = []
 
@@ -840,8 +848,16 @@ export function goalEvidenceDeltaText(delta: LoopGoalEvidenceDelta) {
     parts.push(evidenceNumbersText('opened', 'issue', delta.openedIssues))
   }
 
-  if (delta.closedPrs.length > 0) {
-    parts.push(evidenceNumbersText('closed', 'PR', delta.closedPrs))
+  if (delta.mergedPrs.length > 0) {
+    parts.push(evidenceNumbersText('merged', 'PR', delta.mergedPrs))
+  }
+
+  const unmergedPrs = delta.closedPrs.filter((number) => {
+    return !delta.mergedPrs.includes(number)
+  })
+
+  if (unmergedPrs.length > 0) {
+    parts.push(evidenceNumbersText('closed', 'PR', unmergedPrs))
   }
 
   if (delta.openedPrs.length > 0) {
@@ -2175,6 +2191,8 @@ const REPO_SNAPSHOT_KEYS = [
   'draftPrs',
   'issueNumbers',
   'prNumbers',
+  'mergedPrNumbers',
+  'closedPrNumbers',
   'fingerprint',
 ] as const
 const SNAPSHOT_FINGERPRINT_PATTERN = /^[a-f0-9]{16}$/u
@@ -2197,6 +2215,12 @@ function isRepoSnapshotShape(value: unknown): value is LoopRepoSnapshot {
     isNullableCount(value.draftPrs) &&
     isNumberStrings(value.issueNumbers) &&
     isNumberStrings(value.prNumbers) &&
+    // closed PR list は両方そろって初めて区別でき、片方だけは生成側の不整合
+    ((value.mergedPrNumbers === undefined && value.closedPrNumbers === undefined) ||
+      (value.mergedPrNumbers !== undefined &&
+        value.closedPrNumbers !== undefined &&
+        isNumberStrings(value.mergedPrNumbers) &&
+        isNumberStrings(value.closedPrNumbers))) &&
     isRepoSnapshotCountsConsistent(value) &&
     (value.fingerprint === null ||
       (typeof value.fingerprint === 'string' &&

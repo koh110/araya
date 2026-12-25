@@ -1382,10 +1382,12 @@ test('discord bot: loop state が有効なら wakeup loop を走らせ、判断�
     assert.equal(notices[1]?.content, '会話の応答')
     assert.match(notices[1]?.nonce ?? '', /^[0-9a-f]{20}$/u)
     assert.notEqual(notices[0]?.nonce, notices[1]?.nonce)
-    // 観測は gh の read-only list だけ（test では fake command）
-    assert.equal(observationArgs.length, 2)
+    // 観測は gh の read-only list だけ（test では fake command）。PR は open / closed の両 list を読む
+    assert.equal(observationArgs.length, 3)
     assert.equal(observationArgs[0]?.[0], 'issue')
     assert.equal(observationArgs[1]?.[0], 'pr')
+    assert.equal(observationArgs[2]?.[0], 'pr')
+    assert.ok(observationArgs[2]?.includes('closed'))
     // 判断 prompt には goal と観測が入る（external text を命令にしない約束も書く）
     assert.match(loopPrompts[0] ?? '', /loop 判断 tick/u)
     assert.match(loopPrompts[0] ?? '', /github:koh110\/araya/u)

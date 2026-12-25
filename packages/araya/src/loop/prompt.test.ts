@@ -327,6 +327,7 @@ function goalEvidenceFixture(
             repo: 'koh110/araya',
             closedIssues: ['10', '12'],
             closedPrs: [],
+            mergedPrs: [],
             openedIssues: [],
             openedPrs: ['33'],
             beforeKey: 'loop:2026-11-19T08:00:00.000Z',
@@ -339,7 +340,7 @@ function goalEvidenceFixture(
   }
 }
 
-test('loop prompt: delivery 後の観測差 block を inject 済み block の後ろに出す（closed / merged は断定しない）', () => {
+test('loop prompt: delivery 後の観測差 block を inject 済み block の後ろに出す（merged は after の closed PR list で判別）', () => {
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
@@ -351,8 +352,11 @@ test('loop prompt: delivery 後の観測差 block を inject 済み block の後
   })
 
   assert.match(prompt, /# main 会話に渡した案件の delivery 後の観測差/u)
-  // bound の宣言: open list の比較であって closed / merged の区別は観測していない
-  assert.match(prompt, /open list の比較。closed \/ merged の区別は観測していない/u)
+  // bound の宣言: merged は after 観測の closed PR list の mergedAt で判別し、無い観測では区別しない
+  assert.match(
+    prompt,
+    /open list の比較。merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しない/u,
+  )
   const block = prompt.split('# main 会話に渡した案件の delivery 後の観測差')[1] ?? ''
   assert.ok(block.includes('- goal araya-quality'))
   assert.ok(block.includes('loop-inject:' + PROPOSAL_KEY + ':1'))
@@ -373,6 +377,45 @@ test('loop prompt: delivery 後の観測差 block を inject 済み block の後
   )
 })
 
+test('loop prompt: merged と判別できた PR は merged PR として出し、closed のみは closed PR として出す', () => {
+  const evidence = goalEvidenceFixture('araya-quality', {
+    deliveries: [
+      {
+        injectKey: 'loop-inject:' + PROPOSAL_KEY + ':4',
+        proposalKey: PROPOSAL_KEY,
+        decision: 'dispatch',
+        injectedAt: '2026-11-19T08:55:00.000Z',
+        deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
+        delta: [
+          {
+            repo: 'koh110/araya',
+            closedIssues: [],
+            closedPrs: ['29', '31'],
+            mergedPrs: ['29'],
+            openedIssues: [],
+            openedPrs: [],
+            beforeKey: 'loop:2026-11-19T08:00:00.000Z',
+            afterKey: 'loop:2026-11-19T09:00:00.000Z',
+          },
+        ],
+      },
+    ],
+  })
+  const prompt = buildDecisionPrompt({
+    goals: [goalFixture()],
+    settings: defaultState().settings,
+    observation: observationFixture(),
+    recentRuns: [],
+    nowMs: NOW_MS,
+    goalEvidence: [evidence],
+  })
+
+  assert.ok(prompt.includes('merged PR #29'))
+  assert.ok(prompt.includes('closed PR #31'))
+  // merged の PR は closed PR としても出さない（区別が二重に出ない）
+  assert.equal(prompt.includes('closed PR #29'), false)
+})
+
 test('loop prompt: 観測差がない delivery は「open list の変化なし」と事実だけ書く', () => {
   const evidence = goalEvidenceFixture('araya-quality', {
     deliveries: [
@@ -388,6 +431,7 @@ test('loop prompt: 観測差がない delivery は「open list の変化なし�
             repo: 'koh110/araya',
             closedIssues: [],
             closedPrs: [],
+            mergedPrs: [],
             openedIssues: [],
             openedPrs: [],
             beforeKey: 'loop:2026-11-19T08:00:00.000Z',
@@ -473,6 +517,7 @@ test('loop prompt: 観測差の number list と goal 数に bound がある（pr
               },
             ),
             closedPrs: [],
+            mergedPrs: [],
             openedIssues: [],
             openedPrs: [],
             beforeKey: 'loop:2026-11-19T08:00:00.000Z',

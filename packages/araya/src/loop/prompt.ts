@@ -253,8 +253,8 @@ function injectedBlock(injects: readonly LoopInjectRequest[]) {
   ].join('\n')
 }
 
-// delivery 後の観測差（effect evidence）。open list の membership の比較だけで、closed / merged の区別は
-// 観測していない。goal の完結はここで評価しない（証拠として見せるだけ）
+// delivery 後の観測差（effect evidence）。open list の membership の比較に加え、after 観測の closed PR list（mergedAt）で
+// merged / closed を判別する。goal の完結はここで評価しない（証拠として見せるだけ）
 function evidenceTimestamp(value: string) {
   const parsed = Date.parse(value)
   return Number.isFinite(parsed) ? parsed : 0
@@ -286,7 +286,7 @@ function evidenceBlock(evidence: readonly LoopGoalEvidence[], activeGoalKeys: Re
     .slice(0, PROMPT_EVIDENCE_GOALS)
 
   const lines = [
-    '# main 会話に渡した案件の delivery 後の観測差（open list の比較。closed / merged の区別は観測していない）',
+    '# main 会話に渡した案件の delivery 後の観測差（open list の比較。merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しない）',
   ]
 
   for (const { goal } of selectedGoals) {

@@ -93,6 +93,24 @@ test('loop observe: open list の number list を保持し、snapshot には tit
         ])
       }
 
+      if (args.includes('closed')) {
+        // closed PR list は mergedAt で merged / closed に分ける
+        return ghResult([
+          {
+            number: 31,
+            title: 'closed evidence',
+            mergedAt: null,
+            updatedAt: '2026-11-18T00:00:00Z',
+          },
+          {
+            number: 29,
+            title: 'merged evidence',
+            mergedAt: '2026-11-18T00:00:00Z',
+            updatedAt: '2026-11-18T00:00:00Z',
+          },
+        ])
+      }
+
       // draft PR も number だけで表す（#33(draft) のような形は snapshot にしない）
       return ghResult([
         { number: 33, title: 'draft evidence', isDraft: true, updatedAt: '2026-11-19T00:00:00Z' },
@@ -120,6 +138,8 @@ test('loop observe: open list の number list を保持し、snapshot には tit
         draftPrs: 1,
         issueNumbers: ['10', '12'],
         prNumbers: ['33'],
+        mergedPrNumbers: ['29'],
+        closedPrNumbers: ['31'],
         // fingerprint は observe の値そのまま（snapshot のために fingerprint の意味を変えない）
         fingerprint: repo?.fingerprint ?? null,
       },
@@ -262,6 +282,31 @@ test('loop observe: 観測に gap がある repo は number list が空で finge
   assert.deepEqual(snapshot.repos[0]?.issueNumbers, [])
   // gap text（外部由来の error text）は snapshot に入れない
   assert.equal(JSON.stringify(snapshot).includes('rate limit'), false)
+})
+
+test('loop observe: closed PR list の取得失敗では merged / closed list を設定しない（区別を推測しない）', async () => {
+  const observation = await collectGitHubObservations(
+    ['koh110/araya'],
+    makeDeps((args) => {
+      if (args.includes('issue')) {
+        return ghResult(issueNumbersPayload(1))
+      }
+
+      if (args.includes('closed')) {
+        return ghFailure('gh: API rate limit exceeded')
+      }
+
+      return ghResult(prNumbersPayload(1))
+    }),
+  )
+  const repo = observation.repos[0]
+
+  assert.equal(repo?.mergedPrNumbers, undefined)
+  assert.equal(repo?.closedPrNumbers, undefined)
+  assert.equal(repo?.gaps.length, 1)
+  const snapshot = observationSnapshotOf('loop:2026-11-19T09:00:00.000Z', observation)
+  assert.equal(snapshot.repos[0]?.mergedPrNumbers, undefined)
+  assert.equal(snapshot.repos[0]?.closedPrNumbers, undefined)
 })
 
 test('loop observe: snapshot の repo 数と保持 occurrence 数に bound がある', async () => {

@@ -34,6 +34,10 @@ export type LoopRepoObservation = {
   // open list の number だけ（title なし。PR draft も number だけで表す）。観測に gap がある list は空
   issueNumbers: string[]
   prNumbers: string[]
+  // closed PR list の number だけ（mergedAt の有無で分ける）。取得に失敗した repo には無い
+  // （closed / merged を区別できない）。fingerprint には含めない
+  mergedPrNumbers?: string[]
+  closedPrNumbers?: string[]
   gaps: string[]
   // precheck（#21「変化がなければ LLM を呼ばない」）用の fingerprint。観測が壊れた repo は null
   fingerprint: string | null
@@ -69,6 +73,7 @@ type GhItem = {
   isDraft?: unknown
   labels?: unknown
   closingIssuesReferences?: unknown
+  mergedAt?: unknown
 }
 
 function shortText(value: unknown, maxChars: number) {
@@ -347,6 +352,42 @@ async function observeRepo(
     }).length
   }
 
+  // closed PR list は merged / closed の区別だけに使う（items・fingerprint には含めない）。
+  // 失敗したら gap にして両 list を未設定のままにする（区別を推測しない）
+  const closedPulls = await listJson(
+    deps,
+    [
+      'pr',
+      'list',
+      '--repo',
+      repo,
+      '--state',
+      'closed',
+      '--limit',
+      String(OBSERVATION_ITEM_LIMIT),
+      '--json',
+      'number,updatedAt,mergedAt',
+    ],
+    `gh pr list ${repo} (closed)`,
+  ).catch((error: unknown) => {
+    observation.gaps.push(gapText(error))
+
+    return undefined
+  })
+
+  if (closedPulls !== undefined) {
+    observation.mergedPrNumbers = itemNumberList(
+      closedPulls.filter((entry) => {
+        return typeof entry.mergedAt === 'string' && entry.mergedAt !== ''
+      }),
+    )
+    observation.closedPrNumbers = itemNumberList(
+      closedPulls.filter((entry) => {
+        return typeof entry.mergedAt !== 'string' || entry.mergedAt === ''
+      }),
+    )
+  }
+
   const items = [
     ...(issues ?? []).map((item) => {
       return itemLine('issue', item)
@@ -384,6 +425,12 @@ export function observationSnapshotOf(
         draftPrs: repo.draftPrs,
         issueNumbers: [...repo.issueNumbers],
         prNumbers: [...repo.prNumbers],
+        ...(repo.mergedPrNumbers === undefined
+          ? {}
+          : {
+              mergedPrNumbers: [...repo.mergedPrNumbers],
+              closedPrNumbers: [...(repo.closedPrNumbers ?? [])],
+            }),
         fingerprint: repo.fingerprint,
       }
     }),

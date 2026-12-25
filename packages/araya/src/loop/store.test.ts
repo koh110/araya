@@ -2914,7 +2914,13 @@ function evidenceInjectFixture(
 
 function evidenceSnapshotFixture(
   at: string,
-  overrides: { issueNumbers?: string[]; prNumbers?: string[]; fingerprint?: string | null } = {},
+  overrides: {
+    issueNumbers?: string[]
+    prNumbers?: string[]
+    mergedPrNumbers?: string[]
+    closedPrNumbers?: string[]
+    fingerprint?: string | null
+  } = {},
 ) {
   return {
     occurrenceKey: `loop:${at}`,
@@ -2927,6 +2933,12 @@ function evidenceSnapshotFixture(
         draftPrs: 0,
         issueNumbers: overrides.issueNumbers ?? [],
         prNumbers: overrides.prNumbers ?? [],
+        ...(overrides.mergedPrNumbers === undefined
+          ? {}
+          : {
+              mergedPrNumbers: overrides.mergedPrNumbers,
+              closedPrNumbers: overrides.closedPrNumbers ?? [],
+            }),
         fingerprint:
           overrides.fingerprint === undefined ? '0123456789abcdef' : overrides.fingerprint,
       },
@@ -3265,6 +3277,7 @@ test('loop store evidence: delivery 前後の open list の変化を決定的に
       repo: EVIDENCE_REPO,
       closedIssues: ['10'],
       closedPrs: [],
+      mergedPrs: [],
       openedIssues: [],
       openedPrs: ['33'],
       beforeKey: 'loop:2026-11-20T09:00:00.000Z',
@@ -3279,6 +3292,50 @@ test('loop store evidence: delivery 前後の open list の変化を決定的に
       goalEvidenceOf(state, Date.parse('2026-11-20T09:30:00.000Z'))[0]?.deliveries[0]?.delta,
       [],
     )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store evidence: after の closed PR list で merged / closed を区別し、無ければ区別しない', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    await writeEvidenceState(fixture.dataDir, {
+      observations: [
+        evidenceSnapshotFixture('2026-11-20T09:00:00.000Z', {
+          prNumbers: ['29', '31', '33'],
+        }),
+        evidenceSnapshotFixture('2026-11-20T10:00:00.000Z', {
+          prNumbers: ['33'],
+          mergedPrNumbers: ['29'],
+          closedPrNumbers: ['31'],
+        }),
+        // closed PR list の無い legacy snapshot が after でも merged は出さない（推測しない）
+        evidenceSnapshotFixture('2026-11-20T11:00:00.000Z', {
+          prNumbers: ['33'],
+        }),
+      ],
+      injectRequests: [
+        evidenceInjectFixture(1, {
+          status: 'injected',
+          injectedAt: '2026-11-20T09:30:00.000Z',
+          deliveredEvidenceKey: 'loop:2026-11-20T09:00:00.000Z',
+        }),
+      ],
+    })
+    const state = await readLoopState(fixture.dataDir)
+    // after は delivery 以降で一番新しい観測なので、closed list の無い 11:00 snapshot が選ばれる
+    const deltaAt11 = goalEvidenceOf(state, Date.parse('2026-11-20T11:30:00.000Z'))[0]
+      ?.deliveries[0]?.delta[0]
+    assert.deepEqual(deltaAt11?.closedPrs, ['29', '31'])
+    assert.deepEqual(deltaAt11?.mergedPrs, [])
+
+    // 10:00 の時点では closed PR list があるので merged が区別できる
+    const deltaAt10 = goalEvidenceOf(state, Date.parse('2026-11-20T10:30:00.000Z'))[0]
+      ?.deliveries[0]?.delta[0]
+    assert.deepEqual(deltaAt10?.closedPrs, ['29', '31'])
+    assert.deepEqual(deltaAt10?.mergedPrs, ['29'])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

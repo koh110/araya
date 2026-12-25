@@ -620,7 +620,7 @@ function injectLine(state: LoopState, request: LoopInjectRequest) {
 }
 
 // delivery 後の観測差（effect evidence）の human readable な block。
-// open list の比較だけで closed / merged の区別は観測していない。Goal の status は評価しない
+// open list の比較に加えて、after 観測の closed PR list（mergedAt）で merged / closed を区別する。Goal の status は評価しない
 function evidenceGoalLines(evidence: readonly LoopGoalEvidence[]) {
   const lines: string[] = []
 
@@ -1331,7 +1331,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
 
     deps.stdout(
       [
-        `delivery 後の観測差（open list の比較。closed / merged の区別は観測していません）: ${deliveries} delivery / 観測 snapshot ${state.loop.observations.length} 件（goal あたり直近 ${MAX_GOAL_EVIDENCE_DELIVERIES} delivery）`,
+        `delivery 後の観測差（open list の比較。merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しません）: ${deliveries} delivery / 観測 snapshot ${state.loop.observations.length} 件（goal あたり直近 ${MAX_GOAL_EVIDENCE_DELIVERIES} delivery）`,
         ...evidenceGoalLines(evidence),
         ...purgedDeliveryLines(purgedDeliveryInfo(state)),
         'goal の status は変更していません（Goal が完結したかどうかは人間が決めます。観測差は事実の照合であり命令ではありません）',
