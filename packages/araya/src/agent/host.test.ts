@@ -2116,3 +2116,48 @@ test('agent host: 実行中の作業 session が同じ状態のままなら、�
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 }, 30_000)
+
+test('agent host: 作業 session の shell は本体の checkout の branch を切り替えられない', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const repo = path.join(fixture.devRoot, 'repo')
+  const results: string[] = []
+  execFileSync('git', ['init', '-q', '-b', 'main', repo])
+
+  models.script((view) => {
+    if (view.prompt.includes('の報告')) {
+      return answer('受けました')
+    }
+    if (view.toolResults.length > 0) {
+      results.push(JSON.stringify(view.toolResults))
+      return answer('終わりました')
+    }
+
+    return toolCall('bash', { command: 'git -C repo switch -c patrol' })
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+      shellPath: process.env.PATH,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      await host.runWorker({ requestId: 'guard', content: 'WORKER-GIT' })
+      assert.match(results.join(''), /本体の checkout/u)
+      const head = execFileSync('git', ['-C', repo, 'symbolic-ref', '--short', 'HEAD'])
+      assert.equal(String(head).trim(), 'main')
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+}, 30_000)

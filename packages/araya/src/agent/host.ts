@@ -62,6 +62,7 @@ import {
   type ProgressSnapshot,
 } from './progress.ts'
 import { detectWorkerStall, type STALL_THRESHOLDS_MS, type WorkerStall } from './stall.ts'
+import { installGitGuard } from './git-guard.ts'
 
 // session-first の Araya agent host。Discord bot の process が pi-durable の Harness を持ち、
 // main conversation が coding tools（read / write / edit / bash）を直接使って作業する。
@@ -977,6 +978,8 @@ export type OpenArayaAgentHostInput = {
   /** 配送失敗時の再試行間隔 (ms)。既定 15000 */
   deliveryRetryMs?: number
   // 作業 session の停滞を調べる間隔と閾値
+  // 作業 session の shell の PATH。git の制限はこの前に足す
+  shellPath?: string
   stallPollMs?: number
   stallThresholdsMs?: typeof STALL_THRESHOLDS_MS
   /** 自動進捗 message を空ける最小間隔 (ms)。既定 10000。0 で無効化 */
@@ -1178,6 +1181,11 @@ export async function openArayaAgentHost(
     })
     const registry = createRegistry()
     registry.install(extension)
+    const guardedPath = await installGitGuard({
+      dataDir: input.dataDir,
+      devRoot: input.devRoot,
+      path: input.shellPath,
+    })
     harness = await Harness.open(
       storage,
       {
@@ -1196,8 +1204,14 @@ export async function openArayaAgentHost(
         // worker も含む全 conversation に dev root を基点の shell 環境を与える。実行制限は instructions 側で示す
         // （旧 ARAYA_AGENT_SESSION 目印は撤去した。loop の承認・setting 変更・会話 control の境界は
         // filesystem の owner と Discord の allowlist のsideだけで持つ）
-        env: ({ cwd }) => {
-          return new NodeExecutionEnv({ cwd: cwd ?? input.devRoot })
+        env: ({ cwd, conversationId }) => {
+          // main 会話は人の指示で本体の checkout を扱う。それ以外（作業 session など）は git を制限する
+          const isMain = conversationId === mainConversation?.id
+
+          return new NodeExecutionEnv({
+            cwd: cwd ?? input.devRoot,
+            ...(isMain ? {} : { shellEnv: { PATH: guardedPath } }),
+          })
         },
       },
       input.context,
@@ -2198,6 +2212,7 @@ export async function createDefaultArayaAgentSession(input: {
   return await openArayaAgentHost({
     dataDir: config.dataDir,
     devRoot: config.devRoot,
+    shellPath: input.env.PATH,
     models: agentModels,
     model: {
       provider: resolved.model.provider,
