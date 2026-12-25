@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vite-plus/test'
 
-import { createFallbackEvidence } from './fallback-evidence.ts'
+import {
+  createFallbackEvidence,
+  type ProviderFailureClassification,
+  type ProviderFailureKind,
+} from './fallback-evidence.ts'
 
 test('HTTP の status と構造化 error code だけで fallback を判断する', async () => {
   const evidence = createFallbackEvidence(async () => {
@@ -49,8 +53,9 @@ test('classify は Retry-After の HTTP 日付と不正値を扱う', async () =
     return new Response('', { status: 503, headers: { 'retry-after': future } })
   })
   await dated.fetch('https://example.invalid')
-  const classified = dated.classify()
-  assert.equal(classified.kind, 'transient')
+  const classified: ProviderFailureClassification = dated.classify()
+  const kind: ProviderFailureKind = classified.kind
+  assert.equal(kind, 'transient')
   assert.ok(
     classified.retryAfterMs !== undefined &&
       classified.retryAfterMs > 5_000 &&
