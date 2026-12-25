@@ -84,12 +84,12 @@ A compatibility reader imports existing records from the old Paseo plugin-data d
 - Bound page size and each text field; use stable cursors so clients do not duplicate or omit items while paging.
 - Do not mark an item resolved because an agent/tool call timed out or a UI stopped polling.
 - Notifications are reminders only; the durable source record remains authoritative.
-- Loop の `investigate` / `dispatch` / `request_human` proposal に対する回答は質問 ID 単位で記録し、`answerId` 由来の冪等 request ID で main 会話へ独立 turn として配送する。Loop が無効でも回答配送と再試行は継続し、回答の種類は回答記録に新fieldを足さず、配送時に紐づく proposal record から導出する。全質問への回答後はproposalをarchiveへ移し、未解決・直近回答済み表示から外す。
+- Loop の `investigate` / `dispatch` / `request_human` proposal に対する回答は質問 ID 単位で記録し、`answerId` 由来の冪等 request ID で、回答ごとの作業 session へ渡す。Loop が無効でも回答配送と再試行は継続し、回答の種類は回答記録に新fieldを足さず、配送時に紐づく proposal record から導出する。全質問への回答後はproposalをarchiveへ移し、未解決・直近回答済み表示から外す。
 - `investigate` / `dispatch` への回答は通常の dispatch 承認経路を通らない。受け手へその種類と、参照先の確認・cooldown・1日の上限を迂回したことを伝え、実行直前に対象の現在状態を確認させる。`investigate` は選択肢が変更を明示しない限り read-only の範囲に留める。
 - 同じ proposal の inject request が `pending` / `awaiting_verification` の間は、一覧に回答操作を出さず、owner も古い画面や別 client からの回答を拒否する。request が `failed` になった後は回答できる。保留中の状態は一覧で回答できない理由として示す。
 - すべての有効な質問へ回答すると proposal を人間の回答で解決し、archiveへ移して未解決・直近回答済みの一覧から外す。同じ質問の再提案は回答を引き継いで最初から解決済みにし、未回答の項目として戻さない。自動承認は人間が回答した proposal を実行せず（一部の質問だけに回答した open な proposal を含む）、閉じた record を再 open しない。明示的な `araya loop dispatch --key` は別の人間操作として残す。
 - 回答操作を出さない項目（期限切れ・stale の proposal、実行結果待ちの proposal、goal review、agent decision）には、回答できない理由と代わりの操作（アーカイブ、`araya loop proposal review`、Loop goal の編集・`/loop goal`、確認センター）を示す。
-- 回答の訂正は最新回答 ID を compare-and-set し、先行回答が配送済みまたは配送失敗で届いた可能性がある場合は Main に訂正元を明示する。選択回答はその選択肢に記された操作の承認範囲に限る。
+- 回答の訂正は最新回答 ID を compare-and-set し、先行回答が配送済みまたは配送失敗で届いた可能性がある場合は 作業 session に訂正元を明示する。選択回答はその選択肢に記された操作の承認範囲に限る。
 
 ## Out of scope
 

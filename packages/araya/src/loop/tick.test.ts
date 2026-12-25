@@ -22,6 +22,7 @@ import {
   writeLoopState,
 } from './store.ts'
 import {
+  PROPOSAL_ANSWER_DELIVERY_LEASE_MS,
   MAX_INJECT_ATTEMPTS,
   OBSERVATION_SNAPSHOTS_KEPT,
   defaultState,
@@ -3476,5 +3477,62 @@ test('loop tick: 作業の実行中は、次の期限まで寝て空回りしな
     await vi.waitFor(async () => {
       await fs.rm(fixture.root, { recursive: true, force: true })
     })
+  }
+})
+
+test('loop tick: 回答の作業は完了を待たずに始め、長引いても二重に始めず空回りしない', async () => {
+  const proposal = proposalFixture({ decision: 'request_human' })
+  const release = Promise.withResolvers<{ responseItemId: null }>()
+  let calls = 0
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: false },
+    proposals: [proposal],
+    dispatchAnswer: async () => {
+      calls += 1
+
+      return await release.promise
+    },
+  })
+
+  try {
+    const question = proposal.context.questions[0]
+    assert.ok(question !== undefined)
+    await answerDecisionInboxQuestion(fixture.dataDir, {
+      itemId: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
+      questionId: proposalQuestionIdOf(question),
+      choiceId: 'a',
+      text: '',
+      requestId: 'answer-long',
+      correctsAnswerId: null,
+      nowMs: fixture.nowMs(),
+    })
+    const running = fixture.loop.run()
+    await vi.waitFor(() => {
+      assert.equal(calls, 1)
+    })
+    // 配送の lease が切れる時刻を過ぎても、実行中の回答は取り直さない
+    fixture.setNow(new Date(fixture.nowMs() + PROPOSAL_ANSWER_DELIVERY_LEASE_MS + 1).toISOString())
+    fixture.loop.wake()
+    const before = process.cpuUsage()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500)
+    })
+    const used = process.cpuUsage(before)
+
+    assert.equal(calls, 1)
+    assert.ok((used.user + used.system) / 1000 < 250, `cpu: ${used.user + used.system}`)
+
+    // 停止で打ち切った回答は試行に数えず、すぐ繋ぎ直せる
+    fixture.loop.stop()
+    await running
+    const [answer] = (await readLoopState(fixture.dataDir)).proposalAnswers ?? []
+    assert.deepEqual(
+      [answer?.delivery.status, answer?.delivery.attempts, answer?.delivery.nextAttemptAt],
+      ['pending', 0, null],
+    )
+  } finally {
+    fixture.loop.stop()
+    release.resolve({ responseItemId: null })
+    await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })

@@ -76,6 +76,7 @@ import {
   type LoopGoal,
   type LoopObservationSnapshot,
   type LoopProposal,
+  type LoopProposalAnswer,
   type LoopProposalContext,
   type LoopRun,
   type LoopSettings,
@@ -96,6 +97,7 @@ import {
   recordLoopRun,
   setLoopConversationId,
   takePendingInject,
+  releaseProposalAnswerDelivery,
   takePendingProposalAnswer,
   takeProposalReminder,
   updateLoopState,
@@ -1759,9 +1761,11 @@ export function createLoop(deps: LoopTickDeps) {
     return sent
   }
 
-  // 判断待ちへの人間の回答を 1 件、main 会話へ届ける（Issue #239）。loop の enabled 設定には依存しない
-  // （loop を止めている間も、人間の回答は main 会話へ届ける）。配送 port を持たない process は取り出さない
-  async function deliverAnswerOnce(): Promise<LoopAnswerDeliveryOutcome> {
+  // 判断待ちへの人間の回答を 1 件、作業 session へ渡す（Issue #239）。loop の enabled 設定には依存しない
+  // （loop を止めている間も、人間の回答は届ける）。配送 port を持たない process は取り出さない
+  async function deliverAnswerOnce(
+    onDispatch: () => void = () => {},
+  ): Promise<LoopAnswerDeliveryOutcome> {
     if (deps.dispatchAnswer === undefined) {
       return { kind: 'nothing' }
     }
@@ -1770,16 +1774,30 @@ export function createLoop(deps: LoopTickDeps) {
     const now = deps.nowMs()
     const current = await readLoopState(deps.dataDir)
 
-    if (!isProposalAnswerDeliveryDue(current.proposalAnswers, now)) {
+    if (!isProposalAnswerDeliveryDue(current.proposalAnswers, now, answersInFlight)) {
       return { kind: 'nothing' }
     }
 
-    const taken = await takePendingProposalAnswer(deps.dataDir, now)
+    const taken = await takePendingProposalAnswer(deps.dataDir, now, answersInFlight)
 
     if (taken === null) {
       return { kind: 'nothing' }
     }
 
+    answersInFlight.add(taken.id)
+
+    try {
+      return await deliverAnswer(taken, deps.dispatchAnswer, onDispatch)
+    } finally {
+      answersInFlight.delete(taken.id)
+    }
+  }
+
+  async function deliverAnswer(
+    taken: LoopProposalAnswer,
+    dispatchAnswer: NonNullable<typeof deps.dispatchAnswer>,
+    onDispatch: () => void,
+  ): Promise<LoopAnswerDeliveryOutcome> {
     // 訂正元の配送状態を文面に反映し、提案の種類は回答時に紐づいた proposal record から導出する
     const fresh = await readLoopState(deps.dataDir)
     const decision =
@@ -1796,13 +1814,16 @@ export function createLoop(deps: LoopTickDeps) {
     })
 
     try {
-      const result = await deps.dispatchAnswer({
-        content: prompt.content,
-        notice: prompt.notice,
-        requestId: proposalAnswerRequestIdOf(taken.id),
-        answerId: taken.id,
-        proposalKey: taken.proposalKey,
-      })
+      onDispatch()
+      const result = await untilStopped(
+        dispatchAnswer({
+          content: prompt.content,
+          notice: prompt.notice,
+          requestId: proposalAnswerRequestIdOf(taken.id),
+          answerId: taken.id,
+          proposalKey: taken.proposalKey,
+        }),
+      )
       const settled = await finishProposalAnswerDelivery(deps.dataDir, taken.id, {
         ok: true,
         nowMs: deps.nowMs(),
@@ -1821,6 +1842,12 @@ export function createLoop(deps: LoopTickDeps) {
         attempts: settled?.delivery.attempts ?? taken.delivery.attempts,
       }
     } catch (error) {
+      if (controller.signal.aborted) {
+        await releaseProposalAnswerDelivery(deps.dataDir, taken.id)
+
+        return { kind: 'nothing' }
+      }
+
       const message = deps.redactor.redact(errorMessage(error)).slice(0, MAX_INJECT_ERROR_CHARS)
       const settled = await finishProposalAnswerDelivery(deps.dataDir, taken.id, {
         ok: false,
@@ -1840,7 +1867,7 @@ export function createLoop(deps: LoopTickDeps) {
       if (final) {
         await notify(
           [
-            `判断待ちへの回答を main 会話へ届けられませんでした（answer: ${taken.id} / proposal: ${taken.proposalKey} / Q${taken.questionNumber}）`,
+            `判断待ちへの回答を作業 session で実行できませんでした（answer: ${taken.id} / proposal: ${taken.proposalKey} / Q${taken.questionNumber}）`,
             `error: ${message}`,
             '判断待ち一覧の「回答済み」で配送失敗を確認し、必要なら同じ内容で訂正して送り直してください（自動では再送しません）',
           ].join('\n'),
@@ -1862,12 +1889,15 @@ export function createLoop(deps: LoopTickDeps) {
   // （人間が承認した案件を次の tick まで待たない）
   // 実行中の request key。並行数と goal の重複はこの集合で判断する
   const inFlight = new Set<string>()
+  // 実行中の回答 ID。回答は人が待っているので、定期巡査などとは別の枠で並行させる
+  const answersInFlight = new Set<string>()
+  const answerLimit = deps.maxConcurrentWorkers ?? DEFAULT_MAX_CONCURRENT_WORKERS
 
   const pendingStarts = new Set<Promise<unknown>>()
   let workerFinished = false
 
   // 停止時は少しだけ完了を待ち、長い作業は打ち切る。打ち切った request は startedAt を残し、次の起動で繋ぎ直す
-  async function untilStopped(work: Promise<void>) {
+  async function untilStopped<T>(work: Promise<T>) {
     const stopped = Promise.withResolvers<never>()
     let timer: NodeJS.Timeout | undefined
     const onAbort = () => {
@@ -1882,7 +1912,7 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     try {
-      await Promise.race([work, stopped.promise])
+      return await Promise.race([work, stopped.promise])
     } finally {
       controller.signal.removeEventListener('abort', onAbort)
       clearTimeout(timer)
@@ -1903,22 +1933,20 @@ export function createLoop(deps: LoopTickDeps) {
     }
   }
 
-  // queue が空くか上限に達するまで始める。作業の完了は待たず、終わった時点で loop を起こす。
-  // 起動前の確認（proposal の参照確認）は判断 run と競合しないよう、run() の中で順に進める
-  async function startQueued() {
-    while (!controller.signal.aborted) {
+  // 始める作業が無くなるまで起動する。作業の完了は待たず、終わった時点で loop を起こす
+  async function startWhileAvailable(
+    once: (onDispatch: () => void) => Promise<unknown>,
+    onError: (error: unknown) => void,
+    hasRoom: () => boolean,
+  ) {
+    while (!controller.signal.aborted && hasRoom()) {
       const dispatched = Promise.withResolvers<boolean>()
       let startedWork = false
-      const started: Promise<unknown> = injectOnce(() => {
+      const started: Promise<unknown> = once(() => {
         startedWork = true
         dispatched.resolve(true)
       })
-        .catch((error: unknown) => {
-          deps.log({
-            type: 'loop_inject_poll_failed',
-            message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
-          })
-        })
+        .catch(onError)
         .finally(() => {
           pendingStarts.delete(started)
           dispatched.resolve(false)
@@ -1935,6 +1963,24 @@ export function createLoop(deps: LoopTickDeps) {
         return
       }
     }
+  }
+
+  // queue が空くか上限に達するまで始める。
+  // 起動前の確認（proposal の参照確認）は判断 run と競合しないよう、run() の中で順に進める
+  async function startQueued() {
+    await startWhileAvailable(
+      injectOnce,
+      (error) => {
+        deps.log({
+          type: 'loop_inject_poll_failed',
+          message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+        })
+      },
+      () => {
+        // 上限は takePendingInject が見る
+        return true
+      },
+    )
   }
 
   async function runQueued(
@@ -2892,18 +2938,22 @@ export function createLoop(deps: LoopTickDeps) {
 
     try {
       while (!controller.signal.aborted) {
-        // 判断待ちへの人間の回答は loop の enabled に関係なく、ほかの処理より先に main 会話へ届ける
+        // 判断待ちへの人間の回答は loop の enabled に関係なく、ほかの処理より先に作業 session へ渡す
         let answerPollFailed = false
 
-        try {
-          await deliverAnswerOnce()
-        } catch (error) {
-          answerPollFailed = true
-          deps.log({
-            type: 'loop_answer_poll_failed',
-            message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
-          })
-        }
+        await startWhileAvailable(
+          deliverAnswerOnce,
+          (error) => {
+            answerPollFailed = true
+            deps.log({
+              type: 'loop_answer_poll_failed',
+              message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
+            })
+          },
+          () => {
+            return answersInFlight.size < answerLimit
+          },
+        )
 
         workerFinished = false
 
@@ -2949,9 +2999,9 @@ export function createLoop(deps: LoopTickDeps) {
 
           // 回答の配送待ちは loop の enabled に関係なく期限に含める（配送 port を持つ process だけ）
           const answerDelayMs =
-            deps.dispatchAnswer === undefined
+            deps.dispatchAnswer === undefined || answersInFlight.size >= answerLimit
               ? null
-              : nextProposalAnswerDeliveryDelayMs(state.proposalAnswers, now)
+              : nextProposalAnswerDeliveryDelayMs(state.proposalAnswers, now, answersInFlight)
 
           if (answerDelayMs !== null) {
             // 取り出し自体が失敗した回は即時に再試行しない（busy loop にしない）

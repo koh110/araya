@@ -1752,14 +1752,15 @@ export async function gatePendingInjectOnProposalVerification(
 export async function takePendingProposalAnswer(
   dataDir: string,
   nowMs: number,
+  running: ReadonlySet<string> = new Set(),
 ): Promise<LoopProposalAnswer | null> {
   return await updateLoopState(dataDir, (state) => {
     const answers = state.proposalAnswers ?? []
     const nowIso = isoUtc(nowMs)
 
-    settleInterruptedProposalAnswers(answers, nowMs)
+    settleInterruptedProposalAnswers(answers, nowMs, running)
 
-    const candidate = deliverableProposalAnswersOf(answers, nowMs)[0]
+    const candidate = deliverableProposalAnswersOf(answers, nowMs, running)[0]
 
     if (candidate === undefined) {
       return null
@@ -1770,6 +1771,20 @@ export async function takePendingProposalAnswer(
     candidate.delivery.nextAttemptAt = isoUtc(nowMs + PROPOSAL_ANSWER_DELIVERY_LEASE_MS)
 
     return structuredClone(candidate)
+  })
+}
+
+// 停止で打ち切った配送は失敗に数えず、次の起動ですぐ同じ requestId に繋ぎ直す
+export async function releaseProposalAnswerDelivery(dataDir: string, answerId: string) {
+  await updateLoopState(dataDir, (state) => {
+    const answer = state.proposalAnswers?.find((candidate) => {
+      return candidate.id === answerId
+    })
+
+    if (answer?.delivery.status === 'pending') {
+      answer.delivery.attempts -= 1
+      answer.delivery.nextAttemptAt = null
+    }
   })
 }
 
