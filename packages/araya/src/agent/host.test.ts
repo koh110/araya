@@ -1945,7 +1945,7 @@ test('agent host: runWorker は 2 件を並行して実行し、報告は main �
       await host.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 }, 30_000)
 
@@ -2016,7 +2016,7 @@ test('agent host: 実行中に閉じた runWorker は、reopen 後に同じ requ
       await second.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 }, 30_000)
 
@@ -2057,7 +2057,7 @@ test('agent host: runWorker は回答に至らない作業を成功にせず、�
       await host.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 }, 30_000)
 
@@ -2113,7 +2113,7 @@ test('agent host: 実行中の作業 session が同じ状態のままなら、�
       await host.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 }, 30_000)
 
@@ -2177,7 +2177,7 @@ test('agent host: 実行中の作業 session には追加の指示を差し込�
       await host.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 }, 30_000)
 
@@ -2222,6 +2222,6 @@ test('agent host: 作業 session の shell は本体の checkout の branch を�
       await host.close()
     }
   } finally {
-    await fs.rm(fixture.root, { recursive: true, force: true })
+    await removeTempFixture(fixture)
   }
 }, 30_000)
