@@ -1057,6 +1057,11 @@ export type ArayaAgentSession = {
     // 同じ状態が長く続いた作業を知らせる。1 つの停滞につき 1 回
     onStall?: (stall: WorkerStall) => void
   }): Promise<LoopWorkOutcome>
+  // 実行中の作業 session へ追加の指示を差し込む（停滞からの回復の入口）。
+  // 実行中 task に対してだけ steer し、新しい child は作らない。終了済み・未知の
+  // requestId・停止要求済み・同じ内容の再送では false を返す。受付（durable admission）
+  // までで返し、作業の完了は待たない。古い session fake は未対応でもよい
+  steerWorker?(input: { requestId: string; content: string }): Promise<boolean>
   // main が所有する child conversation の作業を個別に止める。古い session fake は未対応でもよい
   stopChildConversation?(conversationId: number): Promise<void>
   close(): Promise<void>
@@ -1233,6 +1238,10 @@ export async function openArayaAgentHost(
     await root.configure({ instructions: mainInstructions(input.devRoot) }, input.context)
     mainConversation = root
     const activeHarness = harness
+    // steerWorker の直列化・重複防止。作業の状態自体は SubagentsDoc / task record から読む
+    const steerChains = new Map<string, Promise<void>>()
+    const steeredContent = new Map<string, string>()
+    const steerSequences = new Map<string, number>()
     const historyListeners = new Set<() => void>()
     let historyWatch: Awaited<ReturnType<Conversation['watch']>> | undefined
     let historyWatchStartup: Promise<void> | undefined
@@ -2056,6 +2065,90 @@ export async function openArayaAgentHost(
         }
 
         return outcome.result.work ?? 'unknown'
+      },
+      steerWorker: async ({ requestId, content }) => {
+        const trimmed = content.trim()
+
+        if (trimmed === '') {
+          return false
+        }
+
+        const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
+        // 既存の chain に繋いで直列化し、同じ requestId への同時 steer の競合を避ける
+        const previous = steerChains.get(requestId) ?? Promise.resolve()
+        const run = previous.then(async () => {
+          const entry = await root.commit(async (tx) => {
+            const doc = await tx.doc(SubagentsDoc, root.id)
+            const found = doc.agents[name]
+
+            return found?.taskId === undefined
+              ? null
+              : { conversationId: found.conversationId, taskId: found.taskId }
+          }, input.context)
+
+          if (entry === null) {
+            return false
+          }
+
+          // 終了済みの作業には差し込まない。停止要求済みなら止める側を優先する
+          const record = await activeHarness.getTask(entry.taskId, input.context)
+
+          if (
+            record === undefined ||
+            record.abortRequested ||
+            record.state.status === 'terminal' ||
+            record.state.status === 'completing'
+          ) {
+            return false
+          }
+
+          // 同じ内容の再送は副作用の重複になり得るため、受付済みなら送らない
+          if (steeredContent.get(requestId) === trimmed) {
+            return false
+          }
+
+          const child = await activeHarness.conversation(entry.conversationId, input.context)
+
+          if (child === undefined) {
+            return false
+          }
+
+          const sequence = (steerSequences.get(requestId) ?? 0) + 1
+          steerSequences.set(requestId, sequence)
+
+          try {
+            // whenIdle: 'reject' でアイドル時に新しい run を始めない。実行中の run にだけ注入する
+            await child.submit(
+              {
+                type: 'input',
+                content: trimmed,
+                requestId: `${requestId}:steer:${sequence}`,
+                whenBusy: 'steer',
+                whenIdle: 'reject',
+              },
+              input.context,
+            )
+          } catch {
+            return false
+          }
+
+          steeredContent.set(requestId, trimmed)
+
+          return true
+        })
+        steerChains.set(
+          requestId,
+          run.then(
+            () => {
+              return undefined
+            },
+            () => {
+              return undefined
+            },
+          ),
+        )
+
+        return run
       },
       // main の実行中 run・queued input と、その background child まで止める
       stop: async () => {
