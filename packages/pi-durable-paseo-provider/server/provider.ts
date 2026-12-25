@@ -478,9 +478,10 @@ function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTim
   for (const [index, message] of messages.entries()) {
     if (!isRecord(message)) continue
     const role = isCompaction ? 'assistant' : isUser ? 'user' : 'assistant'
-    if (message.role === 'user' || message.role === 'assistant') {
+    const messageRole: unknown = message.role
+    if (messageRole === 'user' || messageRole === 'assistant') {
       result.push(...projectMessage(session, entry, message, index, role))
-    } else if (message.role === 'toolResult') {
+    } else if (messageRole === 'toolResult') {
       result.push(...projectToolResult(session, entry, message, index))
     }
   }
