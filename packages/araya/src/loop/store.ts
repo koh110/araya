@@ -289,8 +289,13 @@ export async function updateLoopState<T>(
 
   try {
     const state = await readLoopStateFromDisk(dataDir)
+    const before = JSON.stringify(state)
     const result = await mutate(state)
-    await writeLoopState(dataDir, state)
+
+    // 変更が無ければ書かない。書くと loop の file watcher が起き、同じ判定を繰り返して空回りする
+    if (JSON.stringify(state) !== before) {
+      await writeLoopState(dataDir, state)
+    }
 
     return result
   } finally {

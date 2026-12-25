@@ -4514,3 +4514,20 @@ test('loop store: patrol の ID は履歴が削られても再利用せず、試
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
+
+test('updateLoopState: 変更が無ければ state file を書き直さない', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-unchanged-'))
+
+  try {
+    await updateLoopState(dataDir, (state) => {
+      state.settings.enabled = true
+    })
+    const before = await fs.stat(loopStateFilePath(dataDir))
+
+    await updateLoopState(dataDir, () => {})
+
+    assert.equal((await fs.stat(loopStateFilePath(dataDir))).ino, before.ino)
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
