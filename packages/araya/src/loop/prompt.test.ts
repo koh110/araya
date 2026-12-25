@@ -225,6 +225,27 @@ test('loop prompt: 全質問が stale な open proposal は回答可能な pendi
   assert.doesNotMatch(prompt, /同じ状況なら.*WAIT か NOOP/u)
 })
 
+test('loop prompt: 未解決 proposal の最新質問と対象状態を見せ、upsert と close を指示する', () => {
+  const proposal = proposalFixture()
+  const prompt = buildDecisionPrompt({
+    goals: [goalFixture()],
+    settings: defaultState().settings,
+    observation: observationFixture(),
+    recentRuns: [],
+    openProposals: [proposal],
+    nowMs: NOW_MS,
+  })
+
+  assert.match(prompt, new RegExp(proposal.key, 'u'))
+  assert.match(prompt, new RegExp(proposal.updatedAt, 'u'))
+  assert.match(prompt, /Issue #206 の対応をどう進めますか/u)
+  assert.match(prompt, /現在の状態: OPEN/u)
+  assert.match(prompt, /提案を進める/u)
+  assert.match(prompt, /同じ DECISION と最新の REQUEST_CONTEXT.*upsert/u)
+  assert.match(prompt, /PROPOSAL_CLOSES に正確な key/u)
+  assert.match(prompt, /PROPOSAL_CLOSES: \[/u)
+})
+
 test('loop prompt: inject 済み案件は open proposal とは別の「inject 済み」block で出す', () => {
   const base = {
     goals: [goalFixture()],

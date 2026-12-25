@@ -391,6 +391,7 @@ const LOOP_PROPOSAL_CLOSERS = [
   'inject_delivered',
   'context_resolved',
   'context_stale',
+  'loop_reconciled',
 ] as const
 type LoopProposalCloser = (typeof LOOP_PROPOSAL_CLOSERS)[number]
 
@@ -2198,11 +2199,31 @@ export type DecisionParse = {
   summary: string
   parsed: boolean
   proposalContext: LoopProposalContextInput | null
+  proposalClosures: LoopProposalClosureInput[]
+}
+
+type LoopProposalClosureInput = {
+  key: string
+  createdAt: string
+  updatedAt: string
+  reason: string
 }
 
 const DECISION_LINE_PATTERN = /^DECISION:\s*([A-Za-z_]+)\s*$/imu
 const REASON_LINE_PATTERN = /^REASON:\s*(.*)$/u
 const REQUEST_CONTEXT_LINE_PATTERN = /^REQUEST_CONTEXT:\s*(.*)$/u
+const PROPOSAL_CLOSES_LINE_PATTERN = /^PROPOSAL_CLOSES:\s*(.*)$/u
+
+function isProposalClosureInput(value: unknown): value is LoopProposalClosureInput {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, ['key', 'createdAt', 'updatedAt', 'reason']) &&
+    isBoundedText(value.key, 128) &&
+    isCanonicalIsoUtc(value.createdAt) &&
+    isCanonicalIsoUtc(value.updatedAt) &&
+    isBoundedText(value.reason, MAX_REASON_CHARS)
+  )
+}
 
 // model の answer から DECISION / REASON を読む。形式が無ければ decision = 'invalid'
 
@@ -2214,6 +2235,51 @@ export function parseDecision(text: string): DecisionParse {
     return line.startsWith('REQUEST_CONTEXT:') ? [index] : []
   })
   let proposalContext: LoopProposalContextInput | null = null
+  const proposalClosuresIndexes = lines.flatMap((line, index) => {
+    return line.startsWith('PROPOSAL_CLOSES:') ? [index] : []
+  })
+  let proposalClosures: LoopProposalClosureInput[] = []
+
+  if (proposalClosuresIndexes.length > 1) {
+    return {
+      decision: 'invalid',
+      reason: 'PROPOSAL_CLOSES 行が複数あります',
+      summary: '',
+      parsed: false,
+      proposalContext: null,
+      proposalClosures: [],
+    }
+  }
+
+  if (proposalClosuresIndexes.length === 1) {
+    const line = lines[proposalClosuresIndexes[0] ?? -1] ?? ''
+    const matched = PROPOSAL_CLOSES_LINE_PATTERN.exec(line)
+    try {
+      const parsedClosures: unknown = JSON.parse(matched?.[1] ?? '')
+      if (
+        !Array.isArray(parsedClosures) ||
+        parsedClosures.length > MAX_OPEN_PROPOSALS ||
+        !parsedClosures.every(isProposalClosureInput) ||
+        new Set(
+          parsedClosures.map((closure) => {
+            return closure.key
+          }),
+        ).size !== parsedClosures.length
+      ) {
+        throw new Error('invalid proposal closures')
+      }
+      proposalClosures = parsedClosures
+    } catch {
+      return {
+        decision: 'invalid',
+        reason: 'PROPOSAL_CLOSES の形式が不正です',
+        summary: '',
+        parsed: false,
+        proposalContext: null,
+        proposalClosures: [],
+      }
+    }
+  }
 
   if (requestContextIndexes.length === 1) {
     const line = lines[requestContextIndexes[0] ?? -1] ?? ''
@@ -2248,7 +2314,8 @@ export function parseDecision(text: string): DecisionParse {
       return (
         index !== decisionIndex &&
         !REASON_LINE_PATTERN.test(line) &&
-        !line.startsWith('REQUEST_CONTEXT:')
+        !line.startsWith('REQUEST_CONTEXT:') &&
+        !line.startsWith('PROPOSAL_CLOSES:')
       )
     })
     .map((line) => {
@@ -2266,6 +2333,7 @@ export function parseDecision(text: string): DecisionParse {
       summary,
       parsed: false,
       proposalContext: null,
+      proposalClosures,
     }
   }
 
@@ -2278,6 +2346,7 @@ export function parseDecision(text: string): DecisionParse {
       summary,
       parsed: false,
       proposalContext: null,
+      proposalClosures,
     }
   }
 
@@ -2291,6 +2360,7 @@ export function parseDecision(text: string): DecisionParse {
       summary,
       parsed: false,
       proposalContext: null,
+      proposalClosures,
     }
   }
 
@@ -2307,5 +2377,6 @@ export function parseDecision(text: string): DecisionParse {
     summary,
     parsed: true,
     proposalContext,
+    proposalClosures,
   }
 }
