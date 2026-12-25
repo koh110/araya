@@ -177,7 +177,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 
 ## メイン会話への inject（dispatch の実行経路 / 1A）
 
-`dispatch` の実行はまず作業 session（main agent session の child conversation、依頼ごとに `runWorker` で作る）で行う。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を作業 session の input として流す（`investigate` は調査から必要な作業まで進める）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/loop/host.ts` の `dispatchInject` → `src/agent/host.ts` の `session.runWorker`。`runWorker` を持たない session では fallback として `src/discord/bot.ts` 経由で `chat.ts` の `inject()` が main 会話の `session.submit` を使う。作業 session の結末は request の `workOutcome` に残す（`injected` / `delivered` は配送の状態で、作業の成功を意味しない）。
+`dispatch` の実行はまず作業 session（main agent session の child conversation、依頼ごとに `runWorker` で作る）で行う。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を作業 session の input として流す（`investigate` は調査から必要な作業まで進める）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/loop/host.ts` の `dispatchInject` → `src/agent/host.ts` の `session.runWorker`。`runWorker` を持たない session では fallback として `src/app/resident.ts` 経由で `chat.ts` の `inject()` が main 会話の `session.submit` を使う。作業 session の結末は request の `workOutcome` に残す（`injected` / `delivered` は配送の状態で、作業の成功を意味しない）。
 
 ### request を作るのは「承認」だけ（`enqueueLoopInject`）
 
