@@ -2390,6 +2390,8 @@ test('loop store: inject request は mode gate・cooldown・daily limit・pendin
     assert.equal(injected.request.status, 'injected')
     assert.equal(injected.request.injectedAt, '2026-11-20T05:01:30.000Z')
     assert.equal(injected.request.lastError, null)
+    // worker の結末が無い場合は完了の根拠を作らない（成功とは言わない）
+    assert.equal(injected.request.workEvidence, null)
     // delivery が届いた proposal は open に戻さない（再提醒と「未完了 pending」を止める）
     assert.equal(injected.proposalResolved, true)
 
@@ -4529,5 +4531,72 @@ test('updateLoopState: 変更が無ければ state file を書き直さない', 
     assert.equal((await fs.stat(loopStateFilePath(dataDir))).ino, before.ino)
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('loop store: finishLoopInject は worker の結末に完了の根拠を残す（#229）', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    await updateSettings(fixture.dataDir, { mode: 'active', injectCooldownMinutes: 0 })
+    const enqueueOne = async (key: string, at: string) => {
+      await upsertProposal(fixture.dataDir, {
+        key,
+        decision: 'dispatch',
+        goalKeys: ['quality'],
+        reason: '根拠の記録',
+        occurrenceKey: `loop:${at}`,
+        nowMs: Date.parse(at),
+      })
+      const enqueued = await enqueueLoopInject(fixture.dataDir, {
+        proposalKey: key,
+        authorizedBy: 'human',
+        nowMs: Date.parse(at),
+      })
+      assert.notEqual(enqueued.request, null)
+      return enqueued.request?.key ?? ''
+    }
+
+    // completed: startedAt を消す前に、開始・終了時刻と所要時間を根拠として残す
+    const firstKey = await enqueueOne('evidence-completed', '2026-11-20T01:00:00.000Z')
+    const taken = await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T01:10:00.000Z'))
+    assert.equal(taken?.attempts, 1)
+    const finished = await finishLoopInject(fixture.dataDir, firstKey, {
+      ok: true,
+      workOutcome: 'completed',
+      nowMs: Date.parse('2026-11-20T01:12:30.000Z'),
+    })
+    assert.deepEqual(finished.request.workEvidence, {
+      outcome: 'completed',
+      startedAt: '2026-11-20T01:10:00.000Z',
+      finishedAt: '2026-11-20T01:12:30.000Z',
+      durationMs: 150_000,
+      attempts: 1,
+      delivery: 'worker',
+    })
+    assert.equal(finished.request.startedAt, null)
+
+    // failed の結末も根拠として残す（完了とは言わない）
+    const secondKey = await enqueueOne('evidence-failed', '2026-11-20T02:00:00.000Z')
+    await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T02:01:00.000Z'))
+    const failed = await finishLoopInject(fixture.dataDir, secondKey, {
+      ok: true,
+      workOutcome: 'failed',
+      nowMs: Date.parse('2026-11-20T02:02:00.000Z'),
+    })
+    assert.equal(failed.request.workEvidence?.outcome, 'failed')
+    assert.equal(failed.request.workEvidence?.durationMs, 60_000)
+
+    // 配送失敗では根拠を残さない
+    const thirdKey = await enqueueOne('evidence-delivery-failed', '2026-11-20T03:00:00.000Z')
+    await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T03:01:00.000Z'))
+    const deliveryFailed = await finishLoopInject(fixture.dataDir, thirdKey, {
+      ok: false,
+      nowMs: Date.parse('2026-11-20T03:02:00.000Z'),
+      error: 'boom',
+    })
+    assert.equal(deliveryFailed.request.workEvidence, null)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })

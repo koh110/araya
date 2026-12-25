@@ -589,7 +589,20 @@ function workText(request: LoopInjectRequest) {
   }
 
   // 記録が無いものは成功とは言わない
-  return request.workOutcome ?? '（記録なし）'
+  if (request.workOutcome === undefined || request.workOutcome === null) {
+    return '（記録なし）'
+  }
+
+  const evidence = request.workEvidence
+
+  if (evidence === undefined || evidence === null) {
+    return request.workOutcome
+  }
+
+  return (
+    `${evidence.outcome} @ ${evidence.finishedAt}` +
+    (evidence.durationMs === null ? '' : ` (${Math.floor(evidence.durationMs / 1000)}s)`)
+  )
 }
 
 function injectLine(state: LoopState, request: LoopInjectRequest) {

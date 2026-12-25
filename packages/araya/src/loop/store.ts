@@ -1897,6 +1897,21 @@ export async function finishLoopInject(
     if (input.ok) {
       request.status = 'injected'
       request.injectedAt = nowIso
+      // startedAt を消す前に完了の根拠を作る。worker の結末が無い場合は根拠なし（成功とは言わない）
+      request.workEvidence =
+        input.workOutcome === undefined
+          ? null
+          : {
+              outcome: input.workOutcome,
+              startedAt: request.startedAt ?? null,
+              finishedAt: nowIso,
+              durationMs:
+                request.startedAt === null || request.startedAt === undefined
+                  ? null
+                  : Date.parse(nowIso) - Date.parse(request.startedAt),
+              attempts: request.attempts,
+              delivery: 'worker',
+            }
       request.startedAt = null
       request.workOutcome = input.workOutcome ?? null
       request.lastError = null
@@ -1928,6 +1943,7 @@ export async function finishLoopInject(
     } else {
       // attempts が上限に達していれば pending に戻さない（CLI で新しい承認を作り直せる）
       request.status = request.attempts >= MAX_INJECT_ATTEMPTS ? 'failed' : 'pending'
+      request.workEvidence = null
       request.startedAt = null
       request.lastError = (input.error ?? 'inject 失敗').slice(0, MAX_INJECT_ERROR_CHARS)
       request.injectedAt = null
