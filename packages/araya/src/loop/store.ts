@@ -2039,6 +2039,7 @@ function evidenceDeltaOf(
       repo,
       closedIssues: [],
       closedPrs: [],
+      mergedPrs: [],
       openedIssues: [],
       openedPrs: [],
       beforeKey: '',
@@ -2046,10 +2047,20 @@ function evidenceDeltaOf(
     }
   }
 
+  const closedPrs = closedNumbers(beforeRepo.prNumbers, afterRepo.prNumbers)
+  // after snapshot に closed PR list が取れていない（legacy / gap）場合は区別しない
+  const mergedPrs =
+    afterRepo.mergedPrNumbers === undefined
+      ? []
+      : closedPrs.filter((number) => {
+          return afterRepo.mergedPrNumbers?.includes(number) === true
+        })
+
   return {
     repo,
     closedIssues: closedNumbers(beforeRepo.issueNumbers, afterRepo.issueNumbers),
-    closedPrs: closedNumbers(beforeRepo.prNumbers, afterRepo.prNumbers),
+    closedPrs,
+    mergedPrs,
     openedIssues: openedNumbers(beforeRepo.issueNumbers, afterRepo.issueNumbers),
     openedPrs: openedNumbers(beforeRepo.prNumbers, afterRepo.prNumbers),
     beforeKey: before === undefined ? '' : before.occurrenceKey,

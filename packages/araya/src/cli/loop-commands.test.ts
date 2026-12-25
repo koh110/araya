@@ -2187,7 +2187,10 @@ test('loop cli evidence: delivery 前後の open list の変化を出す（goal 
     const result = await fixture.run(['evidence'])
     assert.equal(result.ok, true, result.message)
     assert.match(result.output, /delivery 後の観測差/)
-    assert.match(result.output, /closed \/ merged の区別は観測していません/u)
+    assert.match(
+      result.output,
+      /merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しません/u,
+    )
     assert.match(result.output, /goal araya-quality/u)
     assert.match(
       result.output,

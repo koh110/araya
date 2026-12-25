@@ -227,9 +227,11 @@ test('github plugin: fingerprint・gap・data への落し込みと snapshot sha
   assert.ok(snapshotRepo !== undefined)
   // snapshot の observable shape: open 件数・number list・fingerprint・repo だけ（title・gap text は入らない）
   assert.deepEqual(Object.keys(snapshotRepo).sort(), [
+    'closedPrNumbers',
     'draftPrs',
     'fingerprint',
     'issueNumbers',
+    'mergedPrNumbers',
     'openIssues',
     'openPrs',
     'prNumbers',
