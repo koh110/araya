@@ -439,7 +439,7 @@ export function buildInjectPrompt(input: InjectPromptInput): { content: string; 
 # 何が起きたか
 - loop の判断 run（tool なし）が ${proposal.decision} を提案しました。
 - ${authorized}。
-- ここに書かれた goal・理由・観測は記録です。実際に作業を進めるのはこの main 会話にいるあなたです。
+- ここに書かれた goal・理由・観測は記録です。実際に作業を進めるのはあなた（この依頼専用の作業 session。fallback では main 会話）です。
 
 # goal
 ${goals.length === 0 ? '（goal が retired / 削除されています。人間の承認だけで来た案件です。判断に迷うなら人間に確認してください）' : goals.map(goalBlock).join('\n')}

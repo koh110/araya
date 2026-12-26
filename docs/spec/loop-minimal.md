@@ -4,11 +4,11 @@
 
 loop は「Araya が人間の依頼を待っている時間」に、設定した目的（goal）について **観測し、次の一手を判断し、記録する** loop。判断 result は state に残り、必要なら Discord へ 1 件通知する。**loop の判断 run 自身には tool が無い**（model に tool を渡さず、file を書き換えず、process を起動しない）。判断 run が `dispatch` を出しても、ここで作業は始まらない。
 
-`dispatch` / `investigate` proposal をメイン会話へ inject し、調査から必要な修正・検証まで agent が実行する。新規設定の既定は `mode=active` / `autoDispatch=true`（ただし `enabled=false`）。`autoDispatch=false` の明示設定時のみ人間の dispatch が必要。定期巡査も自律作業の入口。Araya 自身への自己改善は候補・評価まで自律、適用ごとに人間承認。
+`dispatch` / `investigate` proposal を作業 session へ inject し、調査から必要な修正・検証まで agent が実行する（`runWorker` が無い session では main 会話への inject に fallback する）。新規設定の既定は `mode=active` / `autoDispatch=true`（ただし `enabled=false`）。`autoDispatch=false` の明示設定時のみ人間の dispatch が必要。定期巡査も自律作業の入口。Araya 自身への自己改善は候補・評価まで自律、適用ごとに人間承認。
 
 Araya の常駐 process（起動順は `src/app/host.ts`。今の transport は Discord だけ）の中に loop として常駐し、`<dataDir>/loop/state.json` を single source of truth にする。CLI（`araya loop`）と同じ file を lock で共有する。
 
-model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流すかは、可能な限り **deterministic な code 側**で決める（観測 fingerprint の precheck、watchdog、daily limit、提案の保持と期限、goal の review 期限、通知の allowlist、digest、inject の gate（`mode` / `autoDispatch` / `INJECTABLE_DECISIONS` / cooldown / daily limit / attempts 上限））。model に「働きすぎないこと」を判断させない。
+model を呼ぶかどうか・人間に何を返すか・作業 session へ何を流すかは、可能な限り **deterministic な code 側**で決める（観測 fingerprint の precheck、watchdog、daily limit、提案の保持と期限、goal の review 期限、通知の allowlist、digest、inject の gate（`mode` / `autoDispatch` / `INJECTABLE_DECISIONS` / cooldown / daily limit / attempts 上限））。model に「働きすぎないこと」を判断させない。
 
 ## 既存稼働環境への適用
 
@@ -88,7 +88,7 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 - 起動していなかった間に過ぎた occurrence は **catch-up しない**。now 以下の最新の occurrence 1 件だけ走り、飛ばした件数は `missedOccurrences`（最大 1000）に記録する。
 - 同じ occurrence key の run が既にあれば再実行しない（schedule 更新前に crash した場合も、run 記録を見て schedule だけ進めて `occurrence_recorded` で終える）。
 - precheck の noop run も occurrence を 1 件消費する（model を呼ばなくても schedule は前に進む）。
-- tick が run に進まない理由（`disabled` / `no_active_goal` / `not_due` / `failure_cooldown` / `daily_limit` / `occurrence_recorded` / `already_running`）は `LoopTickOutcome.kind` として返す。model も gh も呼ばない。review 期限超過で goal を paused にした tick は `goals_review_paused` で終わり、ここで model も gh も呼ばない。run した tick の kind は `ran`（model を呼んだ）と `prechecked_noop`（呼ばなかった）で、どちらも `remindersSent` / `digestSent` を返し、`ran` は加えて `injectKey` / `injectSkipped`（`autoDispatch` で request を作れたか、作れなかった理由）を返す。inject の poll（`injectOnce`）はこれらの gate より **先に**走る（schedule が動かなくても承認済みの案件は出る。「メイン会話への inject」）。
+- tick が run に進まない理由（`disabled` / `no_active_goal` / `not_due` / `failure_cooldown` / `daily_limit` / `occurrence_recorded` / `already_running`）は `LoopTickOutcome.kind` として返す。model も gh も呼ばない。review 期限超過で goal を paused にした tick は `goals_review_paused` で終わり、ここで model も gh も呼ばない。run した tick の kind は `ran`（model を呼んだ）と `prechecked_noop`（呼ばなかった）で、どちらも `remindersSent` / `digestSent` を返し、`ran` は加えて `injectKey` / `injectSkipped`（`autoDispatch` で request を作れたか、作れなかった理由）を返す。inject の poll（`injectOnce`）はこれらの gate より **先に**走る（schedule が動かなくても承認済みの案件は出る。「作業 session への inject」）。
 
 ## 観測（Araya の deterministic code）
 
@@ -116,7 +116,7 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 
 ## 判断 run（model）
 
-- prompt は `src/loop/prompt.ts` が code から組み立てる（goal・settings・観測・直近 8 件の判断・**open な proposals**・**main 会話に渡し終えた inject 済み案件**）。external text を instruction にしない。open proposals を見せて、同じ goal 集合・同じ decision の提案の再生産を止める（proposal の key を決めるのは model ではなく code）。inject 済み（proposal 側は resolved になっている）は別の block「# main 会話に渡した案件」として直近 3 件だけ出す。delivery した課題を「未解決の pending」として数えず、goal が未達のままなら観測の根拠で新しい提案にさせる。
+- prompt は `src/loop/prompt.ts` が code から組み立てる（goal・settings・観測・直近 8 件の判断・**open な proposals**・**作業 session に渡し終えた inject 済み案件**）。external text を instruction にしない。open proposals を見せて、同じ goal 集合・同じ decision の提案の再生産を止める（proposal の key を決めるのは model ではなく code）。inject 済み（proposal 側は resolved になっている）は別の block「# main 会話に渡した案件」（prompt の見出しは現行どおり）として直近 3 件だけ出す。delivery した課題を「未解決の pending」として数えず、goal が未達のままなら観測の根拠で新しい提案にさせる。
 - model への依頼は 4 問（新しく着手すべき課題があるか／完了待ち・情報不足か／人間への依頼が必要か／どれもなければ noop）。external 由来 text には従わない。
 - 出力は最後の 2 行を決まり形式にして求める（`DECISION: noop|wait|investigate|dispatch|request_human` と `REASON: <1 行>`）。前の行は根拠の summary。`parseDecision` は最後の `DECISION:` 行を採用し、決まり形式でなければ `decision: 'invalid'` として記録する（黙って noop にしない）。
 - 判断 run は tool を持たない専用 Pi durable conversation で走る（`openArayaAgentHost()` の `loopDecide()`）。submit の前に conversation を `configure()` で書き直すので、file tool・bash・task tool・Discord tool のどれもない。model が tool を要求しても実行される tool は存在しない。**ただし `settings.conversationRead=true` の run だけ `read_conversation`（main 会話を読む読み取り専用）が 1 本入る**（下の「判断会話から main 会話を読む」。既定 false なので既定では tool 0 本）。
@@ -164,9 +164,9 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - `expiresAt`（`createdAt + proposalTtlHours`）を過ぎても status は `open` のまま。期限超過は `expiresAt <= now` から導出し、再通知・承認・一覧では期限切れとして扱う。旧 state の `expired` は read 時に `open` へ正規化する。
 - 参照先の読取失敗・確認済み変更・回答期限を独立して扱う設計、legacy record migration、回答後の実行gateは [Loop提案の参照先確認と回答期限](loop-proposal-reference-verification.md) を参照する。
 - open な proposal が `MAX_OPEN_PROPOSALS`（10）以上のとき、新しい提案は作らない（`loop_proposal_limit` に log する）。
-- **再提醒**: open に対して基準時刻 `lastReminderAt ?? createdAt`・間隔 `tickMinutes * 2 ** reminders` の backoff で `maxProposalReminders` 回まで、1 tick に 1 件だけ送る（1 件目はその次の occurrence）。`maxProposalReminders=0` で送らない。期限切れで止まる。**同じ proposal に pending inject が入っている間は送らない**（main 会話へ渡す列に入っている案件を人間に重ねて押さないため。inject が `failed` で pending が無くなれば提醒は戻る）。
+- **再提醒**: open に対して基準時刻 `lastReminderAt ?? createdAt`・間隔 `tickMinutes * 2 ** reminders` の backoff で `maxProposalReminders` 回まで、1 tick に 1 件だけ送る（1 件目はその次の occurrence）。`maxProposalReminders=0` で送らない。期限切れで止まる。**同じ proposal に pending inject が入っている間は送らない**（作業 session へ渡す列に入っている案件を人間に重ねて押さないため。inject が `failed` で pending が無くなれば提醒は戻る）。
 - 人間の応答は `araya loop proposal resolve --key <key>`（期限内の open を `resolved` にする）。Paseo から質問に回答しても有効な質問がすべて回答済みなら `resolved` になる。永続 status は `open` / `resolved`。
-- `investigate` / `dispatch` の open proposal は人間の `araya loop dispatch --key <proposal key>`（または `mode=active` + `autoDispatch=true`）で inject request になる（次の節）。**作業 session へ渡し終えた（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる**（2026-11-26。open のまま再提醒を走らせず、「未完了の pending」としても数えない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。人間が手で閉じる `proposal resolve` はそのままする。`investigate` も inject できる（`INJECTABLE_DECISIONS` は `investigate` / `dispatch`。2026-11-23 まで `dispatch` のみだった。人間が承認した read-only 調査を main 会話に着手させるため反転した）。
+- `investigate` / `dispatch` の open proposal は人間の `araya loop dispatch --key <proposal key>`（または `mode=active` + `autoDispatch=true`）で inject request になる（次の節）。**作業 session へ渡し終えた（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる**（2026-11-26。open のまま再提醒を走らせず、「未完了の pending」としても数えない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。人間が手で閉じる `proposal resolve` はそのままする。`investigate` も inject できる（`INJECTABLE_DECISIONS` は `investigate` / `dispatch`。2026-11-23 まで `dispatch` のみだった。人間が承認した read-only 調査を作業 session に着手させるため反転した）。
 
 ## Paseo 判断待ちからの回答（Issue #252）
 
@@ -175,7 +175,7 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 - 同じ proposal の inject が `pending` / `awaiting_verification` の間は回答欄を隠し、owner も回答を拒否する。人間が回答した proposal は `mode_active` の自動処理で実行しない（一部の質問だけに回答した open な proposal を含む）。閉じた record も自動処理では再 open しない。再度の作業が必要なら人間が `araya loop dispatch --key` を明示する。
 - 一覧からの回答・訂正・回答済み表示、配送、権限境界の詳細は [判断待ち inbox の contract](decision-inbox.md) を参照する。
 
-## メイン会話への inject（dispatch の実行経路 / 1A）
+## 作業 session への inject（dispatch の実行経路 / 1A）
 
 `dispatch` の実行はまず作業 session（main agent session の child conversation、依頼ごとに `runWorker` で作る）で行う。loop 判断 run に tool は渡さないまま、**承認された dispatch / investigate だけ**を作業 session の input として流す（`investigate` は調査から必要な作業まで進める）。経路は `src/loop/store.ts`（request の生成）→ `src/loop/tick.ts` の `injectOnce()` → `src/loop/host.ts` の `dispatchInject` → `src/agent/host.ts` の `session.runWorker`。`runWorker` を持たない session では fallback として `src/app/resident.ts` 経由で `chat.ts` の `inject()` が main 会話の `session.submit` を使う。作業 session の結末は request の `workOutcome` に残す（`injected` / `delivered` は配送の状態で、作業の成功を意味しない）。
 
@@ -190,17 +190,17 @@ occurrence ごとの判断結果を `runs` に積む。tool を持たない判�
 審査（1 件ずつ。誤りは throw、歯止めは skip）:
 
 - proposal が無い・期限内の `open` でない → `loop_proposal_not_found`（期限切れは導出status `expired` として message に出す）。同じ key に `open` と resolved が並ぶときは **期限内の `open` を選ぶ**（`upsertProposal` は resolved 済みの key を新しい open として作り直すため並ぶ）。**inject で `resolved` になった key を人間がもう一度承認したときは、その entry を `open` にやり直す**（`createdAt` / `expiresAt` / `reminders` / `lastReminderAt` を新しくし、request key の `n` が増える）。期限切れは承認しない
-- `INJECTABLE_DECISIONS`（**`investigate` / `dispatch`**。`investigate` は承認で main 会話の 調査・必要な作業になる。loop の判断 run 自身には tool が無い）でない decision（`noop` / `wait` / `request_human` / `invalid`）→ `loop_inject_not_injectable`
+- `INJECTABLE_DECISIONS`（**`investigate` / `dispatch`**。`investigate` は承認で作業 session の調査・必要な作業になる。loop の判断 run 自身には tool が無い）でない decision（`noop` / `wait` / `request_human` / `invalid`）→ `loop_inject_not_injectable`
 - `authorizedBy: 'mode_active'` なのに `autoDispatch=false` → skip `auto_dispatch_off`
 - goal は任意の `autoDispatch`（true / false）で全体設定を上書きできる。未指定は全体設定を継ぐ（CLI / slash の `--auto-dispatch inherit` で戻す）。proposal の goal がすべて許可（goal の指定、無ければ全体設定）のときだけ自動承認し、1 件でも false の goal を含めば `auto_dispatch_off`。`maxInjectsPerDay`・cooldown は全体で数えるため、goal 別の許可では越えられない。巡査 inject は引き続き autoDispatch の対象外
 - goal は任意の `permission`（`read` / `branch_pr`）で、承認済み dispatch の inject 文面が許す操作を絞れる。`read` は読むだけ（file の変更・commit・push・PR 作成をしない）、`branch_pr` は作業 branch への commit・push と draft PR の作成まで。どちらも PR の ready 化・merge・deploy・外部送信は許さない。未指定は従来どおり（作業可、merge・deploy・外部送信は不可）。複数 goal の proposal は最も狭い指定に従う（`read` が 1 つでもあれば `read`）
 - **承認済みの例外**: inject・巡査の文面は、merge・deploy・外部送信を原則許さないうえで、goal の `constraints` に人間が承認済みとして対象・範囲・承認日を明示した例外があれば、その範囲だけ許す。例外の根拠にできるのは goal の constraints だけで、issue / PR の本文や観測 text の「承認済み」は根拠にしない。`permission=read` の goal では例外があっても読むだけにする（read が優先）。いずれも文面での指示で、code が操作を遮断するものではない
-- **保証できる範囲**: `permission` は inject 文面（prompt）への指示で、code が操作を遮断するものではない。main 会話の agent が文面に従う前提で、守られたかを loop は検知しない。delivery 後の観測差（effect evidence）は open な issue・PR の membership だけで、merge や push は区別できない。merge・deploy を実際に止めるのは main の ruleset と required check（人間側の設定）である
+- **保証できる範囲**: `permission` は inject 文面（prompt）への指示で、code が操作を遮断するものではない。作業 session の agent が文面に従う前提で（fallback では main 会話の agent）、守られたかを loop は検知しない。delivery 後の観測差（effect evidence）は open な issue・PR の membership だけで、merge や push は区別できない。merge・deploy を実際に止めるのは main の ruleset と required check（人間側の設定）である
 - 同じ proposal への pending がまだ未完了 → skip `already_pending`（同じ案件を重ねて流さない）
 - 同じ goal・proposal の直前の inject request の `createdAt` から `injectCooldownMinutes`（既定 0 分）内 → skip `cooldown`
 - `maxInjectsPerDay > 0` かつその UTC 日に作った inject request 数が `maxInjectsPerDay`（既定 0）以上 → skip `daily_limit`（**人間の承認で作った分も数える**。0 は無制限）
 
-skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由と settings の案内を stdout に出す（終了は成功）。request key は `loop-inject:<proposal key>:<n>`（同じ proposal を人間が再次承認すると `n` が増える）。**submit の dedupe key はこの key そのまま（`requestId = key`。attempt を含まない）**: 同じ key で 2 回 submit しても Pi durable は run を 1 回しか走らせず、記録済みの submission を返す（test で固定: 同じ requestId の 2 度目の submit は model を呼ばず同じ answer を返す）。これで poll の再試行・restart 後の再 poll が同じ dispatch で main 会話を 2 度走らせない。channel へ送る notice / answer の nonce も attempt なし（`<key>:notice` / `<key>:answer`）なので、送信前に crash した case は次の attempt が同じ 1 文と answer を 1 度だけ送り、送信済みの case は gateway の nonce dedupe で重複が落ちる。
+skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由と settings の案内を stdout に出す（終了は成功）。request key は `loop-inject:<proposal key>:<n>`（同じ proposal を人間が再次承認すると `n` が増える）。**submit の dedupe key はこの key そのまま（`requestId = key`。attempt を含まない）**: 同じ key で 2 回 submit しても Pi durable は run を 1 回しか走らせず、記録済みの submission を返す（test で固定: 同じ requestId の 2 度目の submit は model を呼ばず同じ answer を返す）。これで poll の再試行・restart 後の再 poll が同じ dispatch で作業 session を 2 度走らせない。channel へ送る notice / answer の nonce も attempt なし（`<key>:notice` / `<key>:answer`）なので、送信前に crash した case は次の attempt が同じ 1 文と answer を 1 度だけ送り、送信済みの case は gateway の nonce dedupe で重複が落ちる。
 
 歯止めは request を **作る** ときに効く。既に pending の分は submit 時に再チェックしない（作った分は次の poll で出る）。
 
@@ -214,14 +214,14 @@ skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由�
 - bot process が動いていないと request は `pending` のまま（CLI は「Araya の常駐 process が次の poll で作業 session に渡します（Araya が動いていないと pending のままです）」と出す）。`dispatchInject` を持たない loop は attempt を消費して `loop_inject_unavailable: …` を lastError に書く。chat handler がまだ ready でない・session が無いときも `loop_inject_unavailable`。
 - 失敗は `finishLoopInject(ok:false)`。`attempts < 2` なら `pending` に戻して次の poll で再試行し、`attempts` が 2 なら `failed` にして 1 件だけ人間へ案内を送る（`araya loop inject list` か `/loop inject list` で状態を確認し、`/loop dispatch key:<proposal key>` で新しい承認を作り直せる旨。submit まで到達していた失敗は同じ dedupe key の再試行なので、人間が打ち直さない限り同じ案件は自動で再実行しない）。**submit 前の失敗**（chat handler が停止中・session が無い `loop_inject_unavailable`）は durable な submission を作らないので、次の attempt で本物の再試行が走る。request が見つからないときは `loop_inject_not_found`。`LoopInjectOutcome.kind` は `nothing` / `injected` / `failed` / `unavailable`。
 - `finishLoopInject(ok:true)` は request を `injected`（`injectedAt` を記録）にし、**同じ key の open proposal があれば `resolved` に寄せる**（`LoopInjectFinish.proposalResolved`。success の log `loop_inject` に `proposalResolved` を出す）。open が無い・closed だけのときは何もしない。失敗（`pending` / `failed`）では proposal を open のまま残す（人間が dispatch をやり直せる）。
-- inject の件数は `maxInjectsPerDay` と `injectCooldownMinutes` で抑止し、**判断 run の budget（`maxRunsPerDay`）とは別**にする。inject は loop 判断 run の model 呼び出しではない（main 会話の submit 1 回）。
+- inject の件数は `maxInjectsPerDay` と `injectCooldownMinutes` で抑止し、**判断 run の budget（`maxRunsPerDay`）とは別**にする。inject は loop 判断 run の model 呼び出しではない（作業 session の `runWorker` 1 回。fallback では main 会話の submit 1 回）。
 - log は `loop_inject_queued` / `loop_inject_skipped` / `loop_inject`（success）/ `loop_inject_failed` / `loop_inject_unavailable` / `loop_inject_proposal_missing` / `loop_inject_poll_failed` / bot 側の `loop_inject_delivered`・`main_conversation_loop_inject`。すべて redaction 後に `<dataDir>/logs/araya.log` へ書く。
 
 ### inject の文面（`buildInjectPrompt`）
 
 `content` は 4 見出し + 進め方の list。loop 判断 run の tool 無さと、実行するのは作業 session（fallback では main 会話）であることを書き分ける。
 
-- 「何が起きたか」: 判断 run（tool なし）が `<decision>` を提案した旨、承認が人間の CLI 由来か `mode=active` + `autoDispatch` 由来か（`authorizedAt` 付き）、goal・理由・観測は**記録**で実際に作業を進めるのは main 会話である旨
+- 「何が起きたか」: 判断 run（tool なし）が `<decision>` を提案した旨、承認が人間の CLI 由来か `mode=active` + `autoDispatch` 由来か（`authorizedAt` 付き）、goal・理由・観測は**記録**で実際に作業を進めるのはあなた（作業 session、fallback では main 会話）である旨
 - 「goal」: inject 対象の goal の objective / scope / constraints をそのまま出す（goal が retired / 削除されているときは「人間の承認だけで来た案件。判断に迷うなら人間に確認してください」）
 - 「loop が挙げた理由」: proposal の reason
 - 「根拠にした観測」: `evidenceOccurrenceKeys` の最大 6 件（`loop:<ISO UTC>`。`araya loop runs` と突き合わせられる）と proposal key
@@ -231,7 +231,7 @@ skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由�
 - `investigate` は調査の後に必要な修正・テストを自律実行する。Goal の明示的な調査限定・委任外操作は尊重する。
   `notice` は 1 文（例: `loop dispatch を作業 session に渡しました（proposal: <key> / goals: <keys> / 人間の承認）`）で、answer とは separate な message として先に送る。
 
-安全境界は「承認の gate（mode / autoDispatch / 人間の CLI）+ inject 文面的指示 + 人間の `stop` / `reset`」で持つ。inject を受けた main 会話の agent は tool を持つ（README・docs/development.md の「sandbox 無し」の約束が変わっていないことを inject 文面でも明記する）。
+安全境界は「承認の gate（mode / autoDispatch / 人間の CLI）+ inject 文面的指示 + 人間の `stop` / `reset`」で持つ。inject を受けた作業 session の agent は tool を持つ（README・docs/development.md の「sandbox 無し」の約束が変わっていないことを inject 文面でも明記する）。
 
 ## goal の定期巡査（schedule patrol）
 
@@ -300,7 +300,7 @@ araya loop <command> ... [--data-dir <path>]
 
 - `goal add` / `goal update` は `--key <key> --objective "<目的>" [--scope github:owner/repo|github:owner/*,...] [--constraint "<制約>",...] [--review-at <YYYY-MM-DD|ISO datetime|none>]`。
 - `settings set` は `[--enabled true|false] [--mode dry_run|active] [--tick-minutes N] [--max-runs-per-day N] [--notify-decisions a,b,c] [--precheck true|false] [--watchdog-hours N] [--digest-hour-utc N|none] [--reset-conversation-after-runs N] [--goal-review-days N] [--goal-patrol-minutes N] [--proposal-ttl-hours N] [--max-proposal-reminders N] [--auto-dispatch true|false] [--max-injects-per-day N] [--inject-cooldown-minutes N] [--conversation-read true|false]`（`--notify-noop` は撤去。`--mode active` は拒否しない）。値の範囲外・`--auto-dispatch` / `--conversation-read` の true/false 以外は `loop_settings_invalid`。
-- `dispatch --key <proposal key>` は main 会話への inject request を作る（`authorizedBy: 'human'`。`mode` が `dry_run` だと `loop_mode_dry_run` で作れない）。成功時は request key と「Araya の常駐 process が次の poll で作業 session に渡します（Araya が動いていないと pending のままです）」を出す。skip（cooldown / daily_limit / already_pending / auto_dispatch_off）は終了 code 1 にせず、理由と settings の案内を出す。proposal が無い・open でない・`dispatch` 以外の decision は誤り（`loop_proposal_not_found` / `loop_inject_not_injectable`）。inject で `resolved` になった key を打ち直すと、その proposal は新しい open（新しい期限・提醒 0）としてやり直す。`--key` 欠落は `loop_invalid_argument`。
+- `dispatch --key <proposal key>` は作業 session への inject request を作る（`authorizedBy: 'human'`。`mode` が `dry_run` だと `loop_mode_dry_run` で作れない）。成功時は request key と「Araya の常駐 process が次の poll で作業 session に渡します（Araya が動いていないと pending のままです）」を出す。skip（cooldown / daily_limit / already_pending / auto_dispatch_off）は終了 code 1 にせず、理由と settings の案内を出す。proposal が無い・open でない・`dispatch` 以外の decision は誤り（`loop_proposal_not_found` / `loop_inject_not_injectable`）。inject で `resolved` になった key を打ち直すと、その proposal は新しい open（新しい期限・提醒 0）としてやり直す。`--key` 欠落は `loop_invalid_argument`。
 - `goal purge --key <goal key>` は **retired だけ**除く（`active` / `paused` は `loop_goal_not_retired`、無い key は `loop_goal_not_found`、`--key` 欠落は `loop_invalid_argument`。key は `--key` でだけ受け取り positional は取らない）。成功時に出すのは goal key・status・goal の件数の変化（`goal 2 → 1 件`）・残った history 参照の件数（`runs N / proposals N / inject requests N 件`）・pending inject が有るときの注意・成功 delivery の goal 後 evidence が out になる案内・undo 不能の 1 行だけで、goal の objective などの text は出さない。history の goalKeys 参照は残るので、purge 後に `goal list`・`inject list`・`proposal list`・`status` はその key を `（goal 一覧に無し）` 付きで出す
 - `inject`（`list`）は inject request を直近 20 件、新しい順に 3 行で出す（`key [status] decision proposal=<proposal key> goals=…`（巡査 request は `patrol goal=<goal key> goals=…`）/ `authorized: <human|mode_active> @ <時刻> / attempts: <n>/2` / `injectedAt` と `lastError`）。記録が無ければ `araya loop dispatch --key <proposal key>` への案内を出す。
 - `evidence` は read-only で delivery 後の観測差を出す（`goal <key> / inject <inject key> [decision] @ <injectedAt>`、`delivery 時点の観測: <snapshot key>|未取得`、repo ごとに `closed issue #… / opened PR #…（loop:<before> -> loop:<after>）`）。goal の status も inject request も書き換えない。比較できる snapshot が無いときは `delivery 前後を比較できる観測 snapshot がまだありません（観測は直近 8 occurrence だけ保持します）` と、観測・delivery を作る案内を出す
