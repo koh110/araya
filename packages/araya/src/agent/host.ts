@@ -370,22 +370,27 @@ function parseWorkerEvidence(
   report: string,
   requestId: string,
   redact: (value: string) => string,
-): LoopWorkEvidencePayload | undefined {
+): LoopWorkEvidencePayload {
+  const invalid = unknownWorkEvidence('worker report included invalid structured evidence')
   const blocks = [...report.matchAll(WORK_EVIDENCE_BLOCK_PATTERN)]
+  if (blocks.length === 0) {
+    return unknownWorkEvidence('worker report did not include structured evidence')
+  }
+
   const json = blocks[0]?.[1]
   if (
     blocks.length !== 1 ||
     json === undefined ||
     Buffer.byteLength(json, 'utf8') > WORK_EVIDENCE_BLOCK_MAX_BYTES
   ) {
-    return undefined
+    return invalid
   }
 
   let value: unknown
   try {
     value = JSON.parse(json)
   } catch {
-    return undefined
+    return invalid
   }
 
   if (
@@ -398,7 +403,7 @@ function parseWorkerEvidence(
     !isLoopWorkTargetShape(value.target) ||
     !isLoopWorkVerificationShape(value.verification)
   ) {
-    return undefined
+    return invalid
   }
 
   const target =
@@ -415,7 +420,7 @@ function parseWorkerEvidence(
         }
 
   if (!isLoopWorkTargetShape(target) || !isLoopWorkVerificationShape(verification)) {
-    return undefined
+    return invalid
   }
 
   return { target, verification, reportRef: null }
@@ -530,14 +535,10 @@ export function createReporterTask(deps: {
         }
 
         const requestId = `araya-send-${runtime.taskId}`
-        const message =
-          input.captureWorkEvidence === true && input.requestId !== undefined
-            ? `${input.message}\n\n${workerEvidenceInstructions(input.requestId)}`
-            : input.message
         await runtime.commit(async (tx) => {
           await child.admit(tx, {
             type: 'input',
-            content: message,
+            content: input.message,
             requestId,
           })
           return undefined
@@ -549,7 +550,7 @@ export function createReporterTask(deps: {
 
         // admission 済みの stable request ID を再取得し、その receipt を wait する
         const submission = await child.submit(
-          { type: 'input', content: message, requestId },
+          { type: 'input', content: input.message, requestId },
           context,
         )
         const settled = await submission.wait(context)
@@ -575,6 +576,7 @@ export function createReporterTask(deps: {
             input.captureWorkEvidence === true && input.requestId !== undefined
               ? parseWorkerEvidence(report, input.requestId, deps.redact)
               : undefined
+          // 根拠が読めない報告でも、参照は host が知っているので残す
           const workEvidence =
             parsedEvidence === undefined
               ? undefined
@@ -2291,7 +2293,12 @@ export async function openArayaAgentHost(
             model: { provider: input.model.provider, modelId: input.model.modelId },
             thinkingLevel: input.model.thinkingLevel,
             extensions: [extension],
-            instructions: workerInstructions(input.devRoot),
+            // 形式の指示は依頼文ではなく instructions に置く。依頼文は compaction で要約され、
+            // 長い作業の最後には形式の例が残らない
+            instructions:
+              captureWorkEvidence === true
+                ? `${workerInstructions(input.devRoot)}\n${workerEvidenceInstructions(requestId)}`
+                : workerInstructions(input.devRoot),
             tools: [...codingTools],
             modelTools: [...codingTools],
             cwd: input.devRoot,

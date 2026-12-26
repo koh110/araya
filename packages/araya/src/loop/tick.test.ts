@@ -3231,6 +3231,36 @@ test('loop tick: patrol request は patrol 用の prompt で main 会話に届�
   }
 })
 
+test('loop tick: 定期巡査の worker の結末・使用量・根拠もinject stateへ保存する', async () => {
+  const evidence: LoopWorkEvidencePayload = {
+    target: { kind: 'unknown', reason: '観測だけで変更なし' },
+    verification: { status: 'passed', method: 'gh issue list', result: '未完了 0 件' },
+    reportRef: { conversationId: 42, itemIds: ['7:0'] },
+  }
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [goalFixture()],
+    injectRequests: [patrolInjectFixture()],
+    inject: async () => {
+      return { outcome: 'completed', modelUsage: null, workEvidence: evidence }
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
+    const saved = (await fixture.readState()).injectRequests[0]
+    // 対象が不明な completed は成功扱いにしない
+    assert.equal(saved?.workOutcome, 'unknown')
+    assert.equal(saved?.workEvidence?.outcome, 'unknown')
+    assert.notEqual(saved?.workEvidence?.startedAt, null)
+    assert.deepEqual(saved?.workEvidence?.target, evidence.target)
+    assert.deepEqual(saved?.workEvidence?.verification, evidence.verification)
+    assert.deepEqual(saved?.workEvidence?.reportRef, evidence.reportRef)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: patrol inject の送信失敗は lastPatrolAt を進めずに pending に戻り、attempt 上限で failed になる', async () => {
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },

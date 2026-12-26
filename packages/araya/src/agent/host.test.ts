@@ -2204,10 +2204,13 @@ test('agent host: Loop worker の構造化根拠をworker reportの参照と一�
     '</araya-work-evidence>',
   ].join('\n')
 
+  let workerSystem = ''
   models.script((view) => {
-    return view.prompt.includes('WORKER-STRUCTURED-EVIDENCE')
-      ? answer(workerAnswer)
-      : answer('main report')
+    if (view.prompt.includes('WORKER-STRUCTURED-EVIDENCE')) {
+      workerSystem = view.system
+      return answer(workerAnswer)
+    }
+    return answer('main report')
   })
 
   try {
@@ -2252,6 +2255,9 @@ test('agent host: Loop worker の構造化根拠をworker reportの参照と一�
       assert.ok(evidence.reportRef.conversationId > 0)
       assert.equal(evidence.reportRef.itemIds.length, 1)
       assert.match(evidence.reportRef.itemIds[0] ?? '', /^\d+:\d+$/u)
+      // compaction で依頼文が要約されても形式が残るよう、system 側に形式の例と request ID を置く
+      assert.match(workerSystem, /<araya-work-evidence>/u)
+      assert.ok(workerSystem.includes(`"requestId":"${requestId}"`))
     } finally {
       await host.close()
     }
@@ -2298,6 +2304,9 @@ test('agent host: 不正・別request・重複の根拠はunknownにし、採用
         ),
       )
     }
+    if (view.prompt.includes('WORKER-NO-BLOCK')) {
+      return answer('block のない報告')
+    }
     if (view.prompt.includes('WORKER-REDACTED-EVIDENCE')) {
       return answer(workerAnswer('redacted-evidence', secret))
     }
@@ -2317,27 +2326,23 @@ test('agent host: 不正・別request・重複の根拠はunknownにし、採用
 
     try {
       assert.ok(host.runWorker !== undefined)
-      for (const { requestId, content } of [
-        { requestId: 'wrong-request', content: 'WORKER-WRONG-REQUEST' },
-        { requestId: 'duplicate-block', content: 'WORKER-DUPLICATE-BLOCK' },
-        { requestId: 'malformed-block', content: 'WORKER-MALFORMED-BLOCK' },
-        { requestId: 'oversized-block', content: 'WORKER-OVERSIZED-BLOCK' },
+      const missing = 'worker report did not include structured evidence'
+      const invalid = 'worker report included invalid structured evidence'
+      for (const { requestId, content, reason } of [
+        { requestId: 'no-block', content: 'WORKER-NO-BLOCK', reason: missing },
+        { requestId: 'wrong-request', content: 'WORKER-WRONG-REQUEST', reason: invalid },
+        { requestId: 'duplicate-block', content: 'WORKER-DUPLICATE-BLOCK', reason: invalid },
+        { requestId: 'malformed-block', content: 'WORKER-MALFORMED-BLOCK', reason: invalid },
+        { requestId: 'oversized-block', content: 'WORKER-OVERSIZED-BLOCK', reason: invalid },
       ]) {
         const result = await host.runWorker({ requestId, content, captureWorkEvidence: true })
         if (typeof result === 'string')
           assert.fail('runWorker が structured evidence を返さなかった')
         assert.equal(result.outcome, 'unknown')
-        assert.deepEqual(result.workEvidence, {
-          target: {
-            kind: 'unknown',
-            reason: 'worker report did not include structured evidence',
-          },
-          verification: {
-            status: 'unknown',
-            reason: 'worker report did not include structured evidence',
-          },
-          reportRef: null,
-        })
+        assert.deepEqual(result.workEvidence?.target, { kind: 'unknown', reason })
+        assert.deepEqual(result.workEvidence?.verification, { status: 'unknown', reason })
+        // 根拠が読めなくても、届いた報告は辿れるようにする
+        assert.equal(result.workEvidence?.reportRef?.itemIds.length, 1)
       }
 
       const redacted = await host.runWorker({
