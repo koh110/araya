@@ -773,12 +773,23 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
       return request.status === 'injected'
     }).length
 
+    // worker 状態は配送状態（status）とは分けて数える。startedAt があり workOutcome が未記録のものだけ running
+    const running = state.injectRequests.filter((request) => {
+      return (
+        request.startedAt !== undefined && request.startedAt !== null && request.workOutcome == null
+      )
+    }).length
+    const finished = state.injectRequests.filter((request) => {
+      return request.workOutcome !== undefined && request.workOutcome !== null
+    }).length
+
     lines.push(
       `inject requests: pending ${pending} / injected ${injected} / failed ${state.injectRequests.length - pending - injected}（保持 ${MAX_INJECTS_KEPT} 件）`,
+      `worker sessions: running ${running} / finished ${finished} / no record ${state.injectRequests.length - running - finished}`,
     )
     lines.push(
       ...state.injectRequests.slice(-3).map((request) => {
-        return injectLine(state, request)
+        return injectLine(state, request, nowMs)
       }),
     )
   }
