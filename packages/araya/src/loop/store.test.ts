@@ -86,7 +86,7 @@ const HOUR_MS = 3_600_000
 const MINUTE_MS = 60_000
 const execFileAsync = promisify(execFile)
 const LOOP_STATE_MIGRATION_SCRIPT = fileURLToPath(
-  new URL('../../../../scripts/migrate-loop-state-v11.mjs', import.meta.url),
+  new URL('../../../../scripts/migrate-loop-state-v12.mjs', import.meta.url),
 )
 const ARCHIVED_PROPOSAL_MIGRATION_SCRIPT = fileURLToPath(
   new URL('../../../../scripts/migrate-archived-loop-proposals.mjs', import.meta.url),
@@ -2963,6 +2963,104 @@ async function writeEvidenceState(
   })
 }
 
+test('loop store: version 11 migration は既存 work evidence を unknown として保全する', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    const finishedAt = '2026-11-20T01:12:30.000Z'
+    const legacyRequest = {
+      key: 'loop-inject:v11-evidence:1',
+      proposalKey: 'proposal-v11-evidence',
+      patrolGoalKey: null,
+      goalKeys: ['quality'],
+      decision: 'dispatch',
+      authorizedBy: 'human',
+      authorizedAt: finishedAt,
+      status: 'injected',
+      requestId: 'loop-inject:v11-evidence:1',
+      createdAt: finishedAt,
+      updatedAt: finishedAt,
+      attempts: 1,
+      startedAt: null,
+      workOutcome: 'completed',
+      workEvidence: {
+        outcome: 'completed',
+        startedAt: null,
+        finishedAt,
+        durationMs: null,
+        attempts: 1,
+        delivery: 'worker',
+        modelUsage: null,
+      },
+      injectedAt: finishedAt,
+      lastError: null,
+      deliveredEvidenceKey: null,
+      verificationAcknowledgedAt: null,
+    }
+    const legacyState = {
+      ...defaultState(),
+      version: 11,
+      injectRequests: [legacyRequest],
+    }
+    await fs.mkdir(path.dirname(loopStateFilePath(fixture.dataDir)), { recursive: true })
+
+    const malformedState = {
+      ...legacyState,
+      injectRequests: [
+        {
+          ...legacyRequest,
+          workEvidence: { ...legacyRequest.workEvidence, target: null },
+        },
+      ],
+    }
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(malformedState), 'utf8')
+    const malformedBytes = await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')
+    await assert.rejects(readLoopState(fixture.dataDir), /loop_state_invalid/u)
+    await assert.rejects(
+      execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, fixture.dataDir], {
+        timeout: 60_000,
+      }),
+      /loop_state_invalid/u,
+    )
+    assert.equal(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'), malformedBytes)
+
+    await fs.writeFile(loopStateFilePath(fixture.dataDir), JSON.stringify(legacyState), 'utf8')
+    await assert.rejects(readLoopState(fixture.dataDir), /loop_state_invalid/u)
+
+    await execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, fixture.dataDir], {
+      timeout: 60_000,
+    })
+
+    const migrated = await readLoopState(fixture.dataDir)
+    assert.equal(migrated.version, LOOP_STATE_VERSION)
+    assert.deepEqual(migrated.injectRequests[0]?.workEvidence, {
+      outcome: 'completed',
+      startedAt: null,
+      finishedAt,
+      durationMs: null,
+      attempts: 1,
+      delivery: 'worker',
+      modelUsage: null,
+      target: {
+        kind: 'unknown',
+        reason: 'version 12 より前の state に対象 revision / fingerprint がありません',
+      },
+      verification: {
+        status: 'unknown',
+        reason: 'version 12 より前の state に検証結果がありません',
+      },
+      reportRef: null,
+    })
+    const persisted = await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8')
+    await execFileAsync(process.execPath, [LOOP_STATE_MIGRATION_SCRIPT, fixture.dataDir], {
+      timeout: 60_000,
+    })
+    assert.equal(await fs.readFile(loopStateFilePath(fixture.dataDir), 'utf8'), persisted)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: deploy migration が直前の state を現行形式へ変換し、通常 read は旧形式を拒否する', async () => {
   const fixture = await makeLoopFixture()
 
@@ -4618,19 +4716,34 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
     const firstKey = await enqueueOne('evidence-completed', '2026-11-20T01:00:00.000Z')
     const taken = await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T01:10:00.000Z'))
     assert.equal(taken?.attempts, 1)
-    const finished = await finishLoopInject(fixture.dataDir, firstKey, {
-      ok: true,
-      workOutcome: 'completed',
-      modelUsage: {
-        models: ['faux/faux-1'],
-        inputTokens: 7,
-        outputTokens: 3,
-        cacheReadTokens: 1,
-        cacheWriteTokens: 0,
-        totalTokens: 11,
-      },
-      nowMs: Date.parse('2026-11-20T01:12:30.000Z'),
-    })
+    const finished = await finishLoopInject(
+      fixture.dataDir,
+      firstKey,
+      JSON.parse(
+        JSON.stringify({
+          ok: true,
+          workOutcome: 'completed',
+          workEvidence: {
+            target: { kind: 'revision', value: '0123456789abcdef0123456789abcdef01234567' },
+            verification: {
+              status: 'passed',
+              method: 'npm run test',
+              result: '129 files / 1203 tests passed',
+            },
+            reportRef: { conversationId: 42, itemIds: ['7:0'] },
+          },
+          modelUsage: {
+            models: ['faux/faux-1'],
+            inputTokens: 7,
+            outputTokens: 3,
+            cacheReadTokens: 1,
+            cacheWriteTokens: 0,
+            totalTokens: 11,
+          },
+          nowMs: Date.parse('2026-11-20T01:12:30.000Z'),
+        }),
+      ),
+    )
     assert.deepEqual(finished.request.workEvidence, {
       outcome: 'completed',
       startedAt: '2026-11-20T01:10:00.000Z',
@@ -4638,6 +4751,13 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
       durationMs: 150_000,
       attempts: 1,
       delivery: 'worker',
+      target: { kind: 'revision', value: '0123456789abcdef0123456789abcdef01234567' },
+      verification: {
+        status: 'passed',
+        method: 'npm run test',
+        result: '129 files / 1203 tests passed',
+      },
+      reportRef: { conversationId: 42, itemIds: ['7:0'] },
       modelUsage: {
         models: ['faux/faux-1'],
         inputTokens: 7,
@@ -4646,7 +4766,6 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
         cacheWriteTokens: 0,
         totalTokens: 11,
       },
-      verification: null,
     })
     assert.equal(finished.request.startedAt, null)
 
@@ -4661,35 +4780,44 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
     assert.equal(failed.request.workEvidence?.outcome, 'failed')
     assert.equal(failed.request.workEvidence?.durationMs, 60_000)
     assert.equal(failed.request.workEvidence?.modelUsage, null)
-    assert.equal(failed.request.workEvidence?.verification, null)
+    assert.deepEqual(failed.request.workEvidence?.target, {
+      kind: 'unknown',
+      reason: 'worker did not provide a target',
+    })
+    assert.deepEqual(failed.request.workEvidence?.verification, {
+      status: 'unknown',
+      reason: 'worker did not provide verification',
+    })
+    assert.equal(failed.request.workEvidence?.reportRef, null)
 
-    // verification を渡した場合は参照情報のみを根拠に残す
-    const fourthKey = await enqueueOne('evidence-verified', '2026-11-20T04:00:00.000Z')
-    await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T04:01:00.000Z'))
-    const verified = await finishLoopInject(fixture.dataDir, fourthKey, {
+    const thirdKey = await enqueueOne('evidence-unverified-completed', '2026-11-20T03:00:00.000Z')
+    await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T03:01:00.000Z'))
+    const unverified = await finishLoopInject(fixture.dataDir, thirdKey, {
       ok: true,
       workOutcome: 'completed',
-      verification: {
-        target: '784d5d9',
-        method: 'npm test',
-        result: 'pass',
-        artifactRef: 'https://github.com/koh110/araya/pull/380',
+      workEvidence: {
+        target: { kind: 'revision', value: '0123456789abcdef0123456789abcdef01234567' },
+        verification: { status: 'unknown', reason: 'verification was not run' },
+        reportRef: null,
       },
-      nowMs: Date.parse('2026-11-20T04:02:00.000Z'),
+      nowMs: Date.parse('2026-11-20T03:02:00.000Z'),
     })
-    assert.deepEqual(verified.request.workEvidence?.verification, {
-      target: '784d5d9',
-      method: 'npm test',
-      result: 'pass',
-      artifactRef: 'https://github.com/koh110/araya/pull/380',
-    })
+    assert.equal(unverified.request.workOutcome, 'unknown')
+    assert.equal(unverified.request.workEvidence?.outcome, 'unknown')
+
+    const invalidState = JSON.parse(
+      JSON.stringify({ ...defaultState(), injectRequests: [finished.request] }),
+    )
+    const invalidEvidence = invalidState.injectRequests[0].workEvidence
+    delete invalidEvidence.target
+    await assert.rejects(writeLoopState(fixture.dataDir, invalidState), /loop_state_invalid/u)
 
     // 配送失敗では根拠を残さない
-    const thirdKey = await enqueueOne('evidence-delivery-failed', '2026-11-20T03:00:00.000Z')
-    await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T03:01:00.000Z'))
-    const deliveryFailed = await finishLoopInject(fixture.dataDir, thirdKey, {
+    const fourthKey = await enqueueOne('evidence-delivery-failed', '2026-11-20T04:00:00.000Z')
+    await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T04:01:00.000Z'))
+    const deliveryFailed = await finishLoopInject(fixture.dataDir, fourthKey, {
       ok: false,
-      nowMs: Date.parse('2026-11-20T03:02:00.000Z'),
+      nowMs: Date.parse('2026-11-20T04:02:00.000Z'),
       error: 'boom',
     })
     assert.equal(deliveryFailed.request.workEvidence, null)

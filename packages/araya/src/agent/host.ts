@@ -36,7 +36,13 @@ import {
   createWriteTool,
 } from '@earendil-works/pi-durable/tools'
 
-import type { LoopModelUsage, LoopWorkOutcome } from '../loop/model.ts'
+import {
+  isLoopWorkTargetShape,
+  isLoopWorkVerificationShape,
+  type LoopModelUsage,
+  type LoopWorkEvidencePayload,
+  type LoopWorkOutcome,
+} from '../loop/model.ts'
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile, type ConfigCompactionPolicy } from '../config/file.ts'
 import {
@@ -236,15 +242,13 @@ async function answerProjection(tx: Tx, conversationId: ConversationId, entryId:
   }
 }
 
-async function answerText(tx: Tx, conversationId: ConversationId, entryId: EntryId) {
-  return (await answerProjection(tx, conversationId, entryId)).text
-}
-
 type ReporterInput = {
   name: string
   childConversationId: ConversationId
   mainConversationId: ConversationId
   message: string
+  requestId?: string
+  captureWorkEvidence?: boolean
   trackUsage?: boolean
 }
 type ReporterCheckpoint =
@@ -259,6 +263,7 @@ type ReporterCheckpoint =
       phase: 'report'
       report: string
       work?: LoopWorkOutcome
+      workEvidence?: LoopWorkEvidencePayload
       modelUsage?: LoopModelUsage | null
     }
   | {
@@ -267,9 +272,15 @@ type ReporterCheckpoint =
       answer: string
       sourceItemIds?: readonly string[]
       work?: LoopWorkOutcome
+      workEvidence?: LoopWorkEvidencePayload
       modelUsage?: LoopModelUsage | null
     }
-type ReporterResult = { report: string; work?: LoopWorkOutcome; modelUsage?: LoopModelUsage | null }
+type ReporterResult = {
+  report: string
+  work?: LoopWorkOutcome
+  workEvidence?: LoopWorkEvidencePayload
+  modelUsage?: LoopModelUsage | null
+}
 
 function usageStateSnapshot(usage: UsageState): UsageState {
   const models: UsageState['models'] = {}
@@ -322,6 +333,94 @@ async function workerModelUsage(
   )
 }
 
+const WORK_EVIDENCE_BLOCK_PATTERN = /<araya-work-evidence>\s*([\s\S]*?)\s*<\/araya-work-evidence>/gu
+const WORK_EVIDENCE_BLOCK_MAX_BYTES = 8_192
+
+function unknownWorkEvidence(reason: string): LoopWorkEvidencePayload {
+  return {
+    target: { kind: 'unknown', reason },
+    verification: { status: 'unknown', reason },
+    reportRef: null,
+  }
+}
+
+function workerEvidenceInstructions(requestId: string) {
+  const example = JSON.stringify({
+    requestId,
+    target: { kind: 'revision', value: '<commit SHA or artifact fingerprint>' },
+    verification: {
+      status: 'passed',
+      method: '<command or read-only check>',
+      result: '<short measured summary; do not copy raw output>',
+    },
+  })
+
+  return [
+    'この依頼は Loop の作業です。最後の報告には、次の形式の構造化根拠 block を必ず1つだけ付けてください。',
+    'requestId は変更せず、その依頼の対象を revision または fingerprint で示してください。特定できない場合は target を {"kind":"unknown","reason":"..."} にします。',
+    'verification は最終変更後に実行した確認だけを評価し、未解消の失敗や未実施があれば status を passed にせず、failed または unknown にします。raw tool 引数・出力・transcript・秘密情報は含めず、method と result は短い要約にします。',
+    '例の値は実測値に置き換えてください。',
+    '<araya-work-evidence>',
+    example,
+    '</araya-work-evidence>',
+  ].join('\n')
+}
+
+function parseWorkerEvidence(
+  report: string,
+  requestId: string,
+  redact: (value: string) => string,
+): LoopWorkEvidencePayload | undefined {
+  const blocks = [...report.matchAll(WORK_EVIDENCE_BLOCK_PATTERN)]
+  const json = blocks[0]?.[1]
+  if (
+    blocks.length !== 1 ||
+    json === undefined ||
+    Buffer.byteLength(json, 'utf8') > WORK_EVIDENCE_BLOCK_MAX_BYTES
+  ) {
+    return undefined
+  }
+
+  let value: unknown
+  try {
+    value = JSON.parse(json)
+  } catch {
+    return undefined
+  }
+
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 3 ||
+    !Object.hasOwn(value, 'requestId') ||
+    !Object.hasOwn(value, 'target') ||
+    !Object.hasOwn(value, 'verification') ||
+    value.requestId !== requestId ||
+    !isLoopWorkTargetShape(value.target) ||
+    !isLoopWorkVerificationShape(value.verification)
+  ) {
+    return undefined
+  }
+
+  const target =
+    value.target.kind === 'unknown'
+      ? { kind: 'unknown', reason: redact(value.target.reason).slice(0, 1_000) }
+      : { kind: value.target.kind, value: redact(value.target.value).slice(0, 256) }
+  const verification =
+    value.verification.status === 'unknown'
+      ? { status: 'unknown', reason: redact(value.verification.reason).slice(0, 1_000) }
+      : {
+          status: value.verification.status,
+          method: redact(value.verification.method).slice(0, 1_000),
+          result: redact(value.verification.result).slice(0, 1_000),
+        }
+
+  if (!isLoopWorkTargetShape(target) || !isLoopWorkVerificationShape(verification)) {
+    return undefined
+  }
+
+  return { target, verification, reportRef: null }
+}
+
 // taskId から決める安定event ID。配送リトライでも同じ通知イベントを指す
 function reportEventId(taskId: TaskId<ReporterResult>, tag: string) {
   return `araya-report-${createHash('sha256').update(`${taskId}:${tag}`).digest('hex').slice(0, 32)}`
@@ -363,14 +462,25 @@ export function createReporterTask(deps: {
   ) => Promise<void>
   releaseReport?: (eventId: string) => Promise<void>
   deliveryRetryMs: number
+  redact: (value: string) => string
   log?: (entry: Record<string, unknown>) => void
 }) {
-  function completed(report: string, work: LoopWorkOutcome, modelUsage?: LoopModelUsage | null) {
+  function completed(
+    report: string,
+    work: LoopWorkOutcome,
+    modelUsage?: LoopModelUsage | null,
+    workEvidence?: LoopWorkEvidencePayload,
+  ) {
     return {
       status: 'terminal',
       outcome: {
         status: 'completed',
-        result: { report, work, ...(modelUsage === undefined ? {} : { modelUsage }) },
+        result: {
+          report,
+          work,
+          ...(modelUsage === undefined ? {} : { modelUsage }),
+          ...(workEvidence === undefined ? {} : { workEvidence }),
+        },
       },
     } as const
   }
@@ -392,6 +502,9 @@ export function createReporterTask(deps: {
               '（child conversation が見つかりませんでした）',
               'unknown',
               input.trackUsage === true ? null : undefined,
+              input.captureWorkEvidence === true
+                ? unknownWorkEvidence('worker child is unavailable')
+                : undefined,
             )
           }, context)
 
@@ -417,10 +530,14 @@ export function createReporterTask(deps: {
         }
 
         const requestId = `araya-send-${runtime.taskId}`
+        const message =
+          input.captureWorkEvidence === true && input.requestId !== undefined
+            ? `${input.message}\n\n${workerEvidenceInstructions(input.requestId)}`
+            : input.message
         await runtime.commit(async (tx) => {
           await child.admit(tx, {
             type: 'input',
-            content: input.message,
+            content: message,
             requestId,
           })
           return undefined
@@ -432,7 +549,7 @@ export function createReporterTask(deps: {
 
         // admission 済みの stable request ID を再取得し、その receipt を wait する
         const submission = await child.submit(
-          { type: 'input', content: input.message, requestId },
+          { type: 'input', content: message, requestId },
           context,
         )
         const settled = await submission.wait(context)
@@ -445,12 +562,32 @@ export function createReporterTask(deps: {
         }
 
         await runtime.commit(async (tx) => {
-          const report =
-            answerId === undefined ? '' : await answerText(tx, input.childConversationId, answerId)
+          const projection =
+            answerId === undefined
+              ? { text: '', sourceItemIds: [] }
+              : await answerProjection(tx, input.childConversationId, answerId)
+          const report = projection.text
           const modelUsage =
             input.trackUsage === true
               ? await workerModelUsage(tx, input.childConversationId, task.state.checkpoint)
               : null
+          const parsedEvidence =
+            input.captureWorkEvidence === true && input.requestId !== undefined
+              ? parseWorkerEvidence(report, input.requestId, deps.redact)
+              : undefined
+          const workEvidence =
+            parsedEvidence === undefined
+              ? undefined
+              : {
+                  ...parsedEvidence,
+                  reportRef:
+                    projection.sourceItemIds.length === 0
+                      ? null
+                      : {
+                          conversationId: input.childConversationId,
+                          itemIds: [...projection.sourceItemIds],
+                        },
+                }
 
           return {
             status: 'running',
@@ -461,6 +598,7 @@ export function createReporterTask(deps: {
                   ? `（child の回答を取得できませんでした: ${settled.status === 'done' ? 'empty' : settled.reason}）`
                   : report,
               work: report === '' && work === 'completed' ? 'unknown' : work,
+              ...(workEvidence === undefined ? {} : { workEvidence }),
               ...(input.trackUsage === true ? { modelUsage } : {}),
             },
           }
@@ -499,6 +637,9 @@ export function createReporterTask(deps: {
                 phase: 'send',
                 report: checkpoint.report,
                 work: checkpoint.work,
+                ...(checkpoint.workEvidence === undefined
+                  ? {}
+                  : { workEvidence: checkpoint.workEvidence }),
                 ...(checkpoint.modelUsage === undefined
                   ? {}
                   : { modelUsage: checkpoint.modelUsage }),
@@ -557,7 +698,26 @@ export function createReporterTask(deps: {
         }
 
         await runtime.commit(() => {
-          return completed(checkpoint.report, checkpoint.work ?? 'unknown', checkpoint.modelUsage)
+          const workEvidence =
+            input.captureWorkEvidence === true
+              ? checkpoint.workEvidence === undefined
+                ? unknownWorkEvidence('worker report did not include structured evidence')
+                : checkpoint.workEvidence
+              : undefined
+          const reportedWork = checkpoint.work ?? 'unknown'
+          const work =
+            input.captureWorkEvidence === true &&
+            reportedWork === 'completed' &&
+            (workEvidence === undefined ||
+              workEvidence.target.kind === 'unknown' ||
+              workEvidence.verification.status !== 'passed' ||
+              workEvidence.reportRef === null)
+              ? workEvidence?.verification.status === 'failed'
+                ? 'failed'
+                : 'unknown'
+              : reportedWork
+
+          return completed(checkpoint.report, work, checkpoint.modelUsage, workEvidence)
         }, context)
         if (deps.releaseReport !== undefined) {
           await deps.releaseReport(eventId).catch(() => {})
@@ -1173,9 +1333,17 @@ export type ArayaAgentSession = {
   runWorker?(input: {
     requestId: string
     content: string
+    captureWorkEvidence?: boolean
     // 同じ状態が長く続いた作業を知らせる。1 つの停滞につき 1 回
     onStall?: (stall: WorkerStall) => void
-  }): Promise<LoopWorkOutcome | { outcome: LoopWorkOutcome; modelUsage: LoopModelUsage | null }>
+  }): Promise<
+    | LoopWorkOutcome
+    | {
+        outcome: LoopWorkOutcome
+        modelUsage: LoopModelUsage | null
+        workEvidence?: LoopWorkEvidencePayload
+      }
+  >
   // 実行中の作業 session へ追加の指示を差し込む（停滞からの回復の入口）。
   // 実行中 task に対してだけ steer し、新しい child は作らない。終了済み・未知の
   // requestId・停止要求済み・同じ内容の再送では false を返す。受付（durable admission）
@@ -1255,6 +1423,9 @@ export async function openArayaAgentHost(
       deliverReport: input.deliverReport,
       releaseReport: input.releaseReport,
       deliveryRetryMs,
+      redact: (value) => {
+        return input.redactor.redact(value)
+      },
       log: input.log,
     })
     const taskTool = createTaskTool({
@@ -2101,7 +2272,7 @@ export async function openArayaAgentHost(
           throw error
         }
       },
-      runWorker: async ({ requestId, content, onStall }) => {
+      runWorker: async ({ requestId, content, captureWorkEvidence, onStall }) => {
         const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
         const started = await root.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, root.id)
@@ -2132,6 +2303,8 @@ export async function openArayaAgentHost(
               childConversationId: child.id,
               mainConversationId: root.id,
               message: content,
+              requestId,
+              captureWorkEvidence,
               trackUsage: true,
             },
             { background: true, ownership: { kind: 'conversation' }, conversationId: root.id },
@@ -2183,15 +2356,38 @@ export async function openArayaAgentHost(
         // 人が止めた作業はやり直さない（中止は報告 task が通知する）
         const { outcome } = settled.state
         if (outcome.status === 'aborted') {
-          return { outcome: 'stopped', modelUsage: null }
+          return {
+            outcome: 'stopped',
+            modelUsage: null,
+            ...(captureWorkEvidence === true
+              ? { workEvidence: unknownWorkEvidence('worker was stopped before a report') }
+              : {}),
+          }
         }
         if (outcome.status !== 'completed') {
           throw new Error(`loop_worker_failed: ${outcome.status}`)
         }
 
         return {
-          outcome: outcome.result.work ?? 'unknown',
+          outcome:
+            outcome.result.work === 'completed' &&
+            captureWorkEvidence === true &&
+            (outcome.result.workEvidence === undefined ||
+              outcome.result.workEvidence.target.kind === 'unknown' ||
+              outcome.result.workEvidence.verification.status !== 'passed' ||
+              outcome.result.workEvidence.reportRef === null)
+              ? outcome.result.workEvidence?.verification.status === 'failed'
+                ? 'failed'
+                : 'unknown'
+              : (outcome.result.work ?? 'unknown'),
           modelUsage: outcome.result.modelUsage ?? null,
+          ...(captureWorkEvidence === true
+            ? {
+                workEvidence:
+                  outcome.result.workEvidence ??
+                  unknownWorkEvidence('worker report did not include structured evidence'),
+              }
+            : {}),
         }
       },
       steerWorker: async ({ requestId, content }) => {

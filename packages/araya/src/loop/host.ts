@@ -18,6 +18,7 @@ import { ghProjectDiscoveryPlugin } from './plugins/ghproject.ts'
 import { paseoDiscoveryPlugin } from './plugins/paseo.ts'
 import type { ObservationDependencies } from './observe.ts'
 import { loadConfigFile } from '../config/file.ts'
+import type { LoopWorkEvidencePayload } from './model.ts'
 import { readLoopState } from './store.ts'
 import { createLoop, type LoopInjectInput } from './tick.ts'
 
@@ -113,7 +114,12 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
         const session = deps.session
         const configFile = await loadConfigFile(path.join(deps.dataDir, 'config.json'))
 
-        async function runInWorker(input: { content: string; notice: string; requestId: string }) {
+        async function runInWorker(input: {
+          content: string
+          notice: string
+          requestId: string
+          captureWorkEvidence?: boolean
+        }) {
           if (session?.runWorker === undefined) {
             throw new Error('loop_inject_unavailable: 作業 session を使えません')
           }
@@ -128,6 +134,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           const result = await session.runWorker({
             requestId: input.requestId,
             content: deps.redactor.redact(input.content),
+            captureWorkEvidence: input.captureWorkEvidence,
             onStall: (stall) => {
               logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })
               const minutes = Math.floor(stall.elapsedMs / 60_000)
@@ -186,7 +193,53 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
                 })
             },
           })
-          return typeof result === 'string' ? { outcome: result, modelUsage: null } : result
+          if (typeof result === 'string') {
+            return input.captureWorkEvidence === true
+              ? {
+                  outcome: result === 'completed' ? 'unknown' : result,
+                  modelUsage: null,
+                  workEvidence: {
+                    target: {
+                      kind: 'unknown',
+                      reason: 'worker did not return structured evidence',
+                    },
+                    verification: {
+                      status: 'unknown',
+                      reason: 'worker did not return structured evidence',
+                    },
+                    reportRef: null,
+                  } satisfies LoopWorkEvidencePayload,
+                }
+              : { outcome: result, modelUsage: null }
+          }
+
+          if (input.captureWorkEvidence !== true) return result
+
+          const workEvidence =
+            result.workEvidence ??
+            ({
+              target: { kind: 'unknown', reason: 'worker did not return structured evidence' },
+              verification: {
+                status: 'unknown',
+                reason: 'worker did not return structured evidence',
+              },
+              reportRef: null,
+            } satisfies LoopWorkEvidencePayload)
+          const evidenceComplete =
+            workEvidence.target.kind !== 'unknown' &&
+            workEvidence.verification.status === 'passed' &&
+            workEvidence.reportRef !== null
+
+          return {
+            ...result,
+            outcome:
+              result.outcome === 'completed' && !evidenceComplete
+                ? workEvidence.verification.status === 'failed'
+                  ? 'failed'
+                  : 'unknown'
+                : result.outcome,
+            workEvidence,
+          }
         }
 
         loop = createLoop({
@@ -278,7 +331,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           // runWorker の無い session では、人間の message と同じ queue で main 会話へ注入する
           dispatchInject: async (input) => {
             if (session.runWorker !== undefined) {
-              const result = await runInWorker(input)
+              const result = await runInWorker({ ...input, captureWorkEvidence: true })
               logRedacted({
                 type: 'loop_worker_finished',
                 outcome: result.outcome,

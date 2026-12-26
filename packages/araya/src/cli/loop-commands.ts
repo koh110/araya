@@ -643,16 +643,23 @@ function workText(request: LoopInjectRequest, nowMs = Date.now()) {
     return `${request.workOutcome} / model/token: 不明`
   }
 
-  const verification = evidence.verification
+  const targetText =
+    evidence.target.kind === 'unknown'
+      ? `target: unknown (${evidence.target.reason})`
+      : `target: ${evidence.target.kind} ${evidence.target.value}`
   const verificationText =
-    verification === undefined || verification === null
-      ? 'verification: 未記録'
-      : `verification: target=${verification.target ?? '不明'} / method=${verification.method ?? '不明'} / result=${verification.result ?? '不明'} / artifact=${verification.artifactRef ?? '不明'}`
+    evidence.verification.status === 'unknown'
+      ? `verification: unknown (${evidence.verification.reason})`
+      : `verification: ${evidence.verification.status} / ${evidence.verification.method} / ${evidence.verification.result}`
+  const reportText =
+    evidence.reportRef === null
+      ? 'report: unavailable'
+      : `report: conversation ${evidence.reportRef.conversationId} items ${evidence.reportRef.itemIds.join(', ')}`
 
   return (
     `${evidence.outcome} @ ${evidence.finishedAt}` +
     (evidence.durationMs === null ? '' : ` (${Math.floor(evidence.durationMs / 1000)}s)`) +
-    ` / ${modelUsageText(evidence.modelUsage)} / ${verificationText}`
+    ` / ${modelUsageText(evidence.modelUsage)} / ${targetText} / ${verificationText} / ${reportText}`
   )
 }
 

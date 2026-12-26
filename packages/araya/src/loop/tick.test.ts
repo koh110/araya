@@ -33,6 +33,9 @@ import {
   type LoopInjectRequest,
   type LoopProposal,
   type LoopProposalContext,
+  type LoopWorkEvidencePayload,
+  type LoopModelUsage,
+  type LoopWorkOutcome,
   type LoopSettings,
   type LoopState,
 } from './model.ts'
@@ -185,7 +188,15 @@ async function makeLoopRunnerFixture(
     }>
     command?: (args: readonly string[]) => BoundedProcessResult
     proposalCommand?: (args: readonly string[]) => BoundedProcessResult
-    inject?: (input: LoopInjectInput) => Promise<void>
+    inject?: (input: LoopInjectInput) => Promise<
+      | void
+      | LoopWorkOutcome
+      | {
+          outcome: LoopWorkOutcome
+          modelUsage: LoopModelUsage | null
+          workEvidence?: LoopWorkEvidencePayload
+        }
+    >
     dispatchAnswer?: (input: {
       content: string
       notice: string
@@ -290,7 +301,7 @@ async function makeLoopRunnerFixture(
             const handler = input.inject
 
             if (handler !== undefined) {
-              await handler(injectInput)
+              return await handler(injectInput)
             }
           },
         }),
@@ -2432,6 +2443,39 @@ test('loop tick: inject 済みの案件は判断 prompt に「inject 済み」�
     // inject 済み request は next poll で選ばれない
     assert.equal((await fixture.loop.injectOnce()).kind, 'nothing')
     assert.equal(fixture.injectInputs.length, 0)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: worker の構造化根拠をinject stateへ保存する', async () => {
+  const evidence: LoopWorkEvidencePayload = {
+    target: { kind: 'revision', value: '0123456789abcdef0123456789abcdef01234567' },
+    verification: {
+      status: 'passed',
+      method: 'npm run test',
+      result: 'test suite passed',
+    },
+    reportRef: { conversationId: 42, itemIds: ['7:0'] },
+  }
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [goalFixture()],
+    proposals: [dispatchProposalFixture()],
+    injectRequests: [pendingInjectFixture()],
+    inject: async () => {
+      return { outcome: 'completed', modelUsage: null, workEvidence: evidence }
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
+    const saved = (await fixture.readState()).injectRequests[0]
+    assert.equal(saved?.workOutcome, 'completed')
+    assert.equal(saved?.workEvidence?.outcome, 'completed')
+    assert.deepEqual(saved?.workEvidence?.target, evidence.target)
+    assert.deepEqual(saved?.workEvidence?.verification, evidence.verification)
+    assert.deepEqual(saved?.workEvidence?.reportRef, evidence.reportRef)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

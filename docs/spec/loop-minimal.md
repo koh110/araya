@@ -22,11 +22,11 @@ model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流
 <ARAYA_DATA_DIR>/hoot/state.json   # 廃止済み。runtime は参照せず、旧pathからの自動移行もしない
 ```
 
-- 現行 state の `version` は **11**（`LOOP_STATE_VERSION`）。通常runtimeは現行形式だけを受け付け、旧形式を読み込み時に変換しない。deployでは停止後に使い捨ての `scripts/migrate-loop-state-v11.mjs` を一度実行し、version 9/10を現行形式へ移す。version 1〜8向けの互換処理・段階移行は残さない。
-- version 9/10から11への単発移行では、現行形式へversionを進め、旧 `expired` statusを `open` に戻す。曖昧なlegacy staleは `review_required` とし、保留回答を実行可能にしない。移行後の通常runtimeは通知・期限判定を現行schemaで処理する。移行不能または不正なstateならdeployを失敗させる。
+- 現行 state の `version` は **12**（`LOOP_STATE_VERSION`）。通常runtimeは現行形式だけを受け付け、旧形式を読み込み時に変換しない。deployでは停止後に使い捨ての `scripts/migrate-loop-state-v12.mjs` を一度実行し、version 9/10/11を現行形式へ移す。version 1〜8向けの互換処理・段階移行は残さない。
+- version 9/10からの移行では、従来どおり旧 `expired` statusを `open` に戻し、曖昧なlegacy staleを `review_required` として保留回答を実行可能にしない。version 11の作業根拠には対象・検証結果・報告参照が無いため、対象と検証を明示的な `unknown`、報告参照を `null` として加える。移行不能または不正なstateならdeployを失敗させる。
 - state は JSON 1 件。壊れた file は **復旧せず** `loop_state_invalid` の誤りとして表面化する（黙って初期化しない）。backup / 復元は、下記「state のバックアップと復元」の手順に従う。
 - 判断 run の記録（`runs`）は直近 200 件だけ保つ（`MAX_RUNS_KEPT`）。proposals は直近 50 件（`MAX_PROPOSALS_KEPT`。closed を古い順に落として open を残す）。open な proposal は最大 10 件（`MAX_OPEN_PROPOSALS`）。inject request（`injectRequests`）は直近 20 件（`MAX_INJECTS_KEPT`。terminal（`injected` / `failed`）を古い順に落とし、terminal が無いときだけ oldest pending を落とす）。
-- `isLoopStateShape` は現行schemaだけを検証する。stateの各field・上限・statusの定義はこの文書の各節と現行validatorを基準とする。旧versionの形はruntime readで受け付けず、deploy migrationが対象にできるのは明示したversion 9/10だけ。
+- `isLoopStateShape` は現行schemaだけを検証する。stateの各field・上限・statusの定義はこの文書の各節と現行validatorを基準とする。旧versionの形はruntime readで受け付けず、deploy migrationが対象にできるのは明示したversion 9/10/11だけ。
 - 観測 snapshot（`loop.observations`）は直近 8 occurrence（`OBSERVATION_SNAPSHOTS_KEPT`）に、**delivery が参照している snapshot（`injectRequests[].deliveredEvidenceKey`）を加えて**保つ（`appendObservationSnapshot(observations, snapshot, pinnedEvidenceKeysOf(state))`。合計は `OBSERVATION_SNAPSHOTS_MAX = OBSERVATION_SNAPSHOTS_KEPT + MAX_INJECTS_KEPT` まで。pinned になれる数は inject request の数以下なので bound を越えない）。window だけで切ると delivery 数時間後に before 側が消えて goal への効果を評価できなくなるため。同じ `occurrenceKey` の書き直しは 1 件に揃えて append。**external text（title・body・gap text）は snapshot に残さない**（number・件数・fingerprint・時刻だけ）。会話 transcript を loop の JSON に増やさないという約束を evidence でも守る。
 - 書き込みは `state.json.<rand>.tmp` → rename（atomic）。directory は `0700`、file は `0600`。
 - 会話 transcript は loop の JSON には含めない。loop 専用の Pi durable conversation id（number）だけ保存し、main の Discord 会話とは別に opens する。
@@ -73,7 +73,7 @@ araya service status
 
 ### restore
 
-restore は backup 時点への巻き戻しであり、後から加えた goal・設定・履歴を統合しない。外部で実行済みの作業も巻き戻らない。実行前に現在の `inject list` と backup 時刻を比較し、`pending`・`unknown` を含む案件は外部の状態を照合するまで進めない（https://github.com/koh110/araya/issues/83）。backup は現行の version 11 であること。version 9/10 の backup は通常 runtime で直接読めないため、この手順で復元しない。
+restore は backup 時点への巻き戻しであり、後から加えた goal・設定・履歴を統合しない。外部で実行済みの作業も巻き戻らない。実行前に現在の `inject list` と backup 時刻を比較し、`pending`・`unknown` を含む案件は外部の状態を照合するまで進めない（https://github.com/koh110/araya/issues/83）。backup は現行の version 12 であること。version 9/10/11 の backup は通常 runtime で直接読めないため、この手順で復元しない。
 
 ```bash
 set -euo pipefail
@@ -426,7 +426,7 @@ channel からの操作は Discord の slash command に統一する。CLI 側�
 
 ## 実装済みの歯止め
 
-- **state version 11**: 通常runtimeは現行形式を検証する。deployの停止工程でversion 9/10を一度だけ移行し、曖昧なlegacy staleを `review_required` として保つ。古いversion向けの互換処理・段階移行はない。
+- **state version 12**: 通常runtimeは現行形式を検証する。deployの停止工程でversion 9/10/11を一度だけ移行し、曖昧なlegacy staleを `review_required` として保つ。古いversion向けの互換処理・段階移行はない。
 - **evidence は事実の照合だけ**（Issue #10 acceptance 5）: 観測 snapshot は直近 8 occurrence + delivery が参照している分（`OBSERVATION_SNAPSHOTS_KEPT` / `OBSERVATION_SNAPSHOTS_MAX`）、1 snapshot 6 repo / 1 list 30 number、goal に出す delivery は直近 3 件、prompt の goal 6 件・delta 4 件・number 8 件。delivery 前後の open list の membership 変化だけを出し、closed / merged の区別と goal の完結は観測しない（`goalEvidenceOf` は pure で、goal status も inject status も変えない。`araya loop evidence` は read-only）。
 - **goal purge は status gate だけの明示削除**（Issue #72）: `purgeGoal` は `updateLoopState` の lock 越し read -> mutate -> atomic write の中に居て、`status === 'retired'` の 1 件だけ `state.goals` から除き、`loop.goalFingerprints` の該当 key も一緒に落とす。goalKeys の history snapshot bound（runs 50 / closed proposals 50 / open 20 / inject requests 20）は purge では変えない（参照を削除して history を塗り替えない）。自動 purge・retired の window 削除は無い（goal の削除は人間の明示的な key 指定を通る）
 - **precheck**: 観測 fingerprint（goal 単位）が変わらなければ model を呼ばず `source: 'precheck'` の noop を記録。複数 goal は 1 件でも変われば run。観測に gap が 1 件でもある occurrence は precheck しない。
@@ -493,6 +493,9 @@ inject は loop 判断 run の model 呼び出しではない（作業 session �
   - `stopped`: 中止または会話の reset で止めた。
   - `failed`: 回答に至らなかった（model の失敗など）。副作用が起きたか分からないため、自動では再実行しない。
   - `unknown`: 結果を確認できなかった。
+- version 12 の `workEvidence` は、`target`（revision / fingerprint、または unknown）、`verification`（method・resultを含む passed / failed、または unknown）、durable な worker report の `reportRef`（child conversation ID と回答 item ID 群、または null）を保持する。既存の outcome・時刻・所要時間・attempts・usage も併せて保存する。
+- Loop worker の最終回答に、依頼固有の `requestId` と一致する構造化根拠 block が1つだけあり、schema・上限・redactionを通った場合だけ採用する。欠落・重複・不正・別 request の block は unknown とし、raw transcript・tool引数・tool出力・秘密情報は state に複製しない。
+- `target` が unknown、verification が passed 以外、または durable report reference が無い場合、`workOutcome=completed` にはしない。`completed` は回答に至ったという意味であり、目的達成の推定には使わない。
 - 実行中の作業 session が同じ状態のままなら、停滞として通知する（1 つの停滞につき 1 回）。通知と記録だけで、停止や再実行はしない。回復は追加の指示から始め、実行中の作業 session へだけ steer する（`steerWorker`）。新しい作業 session は作らず、終了済みの作業には差し込まない。
 - main 会話以外の shell では、dev root 配下の本体の checkout を書き換える git 操作（checkout、switch、commit、reset、pull など）を拒否し、worktree の作り方を返す。うっかりを止める仕組みで、隔離ではない（絶対 path の git や alias、git 以外の file 編集は防がない）。
   - 同じ tool の実行が 30 分、model の応答なしが 15 分、進みがない状態が 10 分。

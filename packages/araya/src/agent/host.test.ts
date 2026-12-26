@@ -208,6 +208,9 @@ test('agent host: abort で送信待ちの task report retention も解除する
   let reportEventId = ''
   const reporter: ReporterSendTestSeam = createReporterTask({
     deliveryRetryMs: 100,
+    redact: (value) => {
+      return value
+    },
     deliverReport: async (_name, _text, eventId, kind) => {
       attemptedEvents.push(eventId)
       if (kind === 'task-report') {
@@ -265,6 +268,9 @@ test('agent host: reporter の child input は task abort と原子的に受け�
   }
   const reporter: ReporterDeliveryTestSeam = createReporterTask({
     deliveryRetryMs: 1,
+    redact: (value) => {
+      return value
+    },
     deliverReport: async () => {},
   })
   const runtime = {
@@ -303,6 +309,9 @@ test('agent host: abort 通知の永続受付に失敗しても handler の中�
   const committedStates: Array<{ status: string }> = []
   const reporter: ReporterAbortTestSeam = createReporterTask({
     deliveryRetryMs: 1,
+    redact: (value) => {
+      return value
+    },
     deliverReport: async (_name, _text, eventId, kind) => {
       attemptedEvents.push(eventId)
       // 最初の 2 回は永続受付が拒否される（journal 容量上限など）。3 回目に受け付けられる
@@ -354,6 +363,9 @@ test('agent host: abort 通知の受付待ち中に signal が止まったら te
   const reporter: ReporterAbortTestSeam = createReporterTask({
     // 待ち時間より先に signal が止まる（Harness の close）ことを確かめるため、長い待ち時間にする
     deliveryRetryMs: 60_000,
+    redact: (value) => {
+      return value
+    },
     deliverReport: async (_name, _text, eventId) => {
       attemptedEvents.push(eventId)
       throw new Error('persistence rejected')
@@ -401,6 +413,9 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
   const logs: Record<string, unknown>[] = []
   const reporter: ReporterAbortTestSeam = createReporterTask({
     deliveryRetryMs: 0,
+    redact: (value) => {
+      return value
+    },
     deliverReport: async (_name, _text, eventId) => {
       attemptedEvents.push(eventId)
       throw new Error('persistence rejected: secret-detail')
@@ -2165,6 +2180,182 @@ test('agent host: 受付直後に child を個別停止すると reporter task �
     }
   } finally {
     vi.restoreAllMocks()
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: Loop worker の構造化根拠をworker reportの参照と一緒に返す', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const requestId = 'structured-evidence'
+  const revision = '0123456789abcdef0123456789abcdef01234567'
+  const workerAnswer = [
+    '作業結果',
+    '<araya-work-evidence>',
+    JSON.stringify({
+      requestId,
+      target: { kind: 'revision', value: revision },
+      verification: {
+        status: 'passed',
+        method: 'npm run test',
+        result: '129 files / 1203 tests passed',
+      },
+    }),
+    '</araya-work-evidence>',
+  ].join('\n')
+
+  models.script((view) => {
+    return view.prompt.includes('WORKER-STRUCTURED-EVIDENCE')
+      ? answer(workerAnswer)
+      : answer('main report')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const result = await host.runWorker(
+        JSON.parse(
+          JSON.stringify({
+            requestId,
+            content: 'WORKER-STRUCTURED-EVIDENCE',
+            captureWorkEvidence: true,
+          }),
+        ),
+      )
+      if (typeof result === 'string') assert.fail('runWorker が構造化根拠を返さなかった')
+      assert.ok('workEvidence' in result)
+      assert.equal(result.outcome, 'completed')
+      const evidence = JSON.parse(JSON.stringify(result)).workEvidence
+      assert.deepEqual(evidence, {
+        target: { kind: 'revision', value: revision },
+        verification: {
+          status: 'passed',
+          method: 'npm run test',
+          result: '129 files / 1203 tests passed',
+        },
+        reportRef: {
+          conversationId: evidence.reportRef.conversationId,
+          itemIds: evidence.reportRef.itemIds,
+        },
+      })
+      assert.notEqual(evidence.reportRef.conversationId, host.describe().conversationId)
+      assert.ok(evidence.reportRef.conversationId > 0)
+      assert.equal(evidence.reportRef.itemIds.length, 1)
+      assert.match(evidence.reportRef.itemIds[0] ?? '', /^\d+:\d+$/u)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: 不正・別request・重複の根拠はunknownにし、採用した文字列はredactする', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const secret = 'structured-evidence-secret'
+  const workerAnswer = (requestId: string, targetValue: string) => {
+    return [
+      '<araya-work-evidence>',
+      JSON.stringify({
+        requestId,
+        target: { kind: 'fingerprint', value: targetValue },
+        verification: {
+          status: 'passed',
+          method: `check ${secret}`,
+          result: `verified ${secret}`,
+        },
+      }),
+      '</araya-work-evidence>',
+    ].join('\n')
+  }
+  models.script((view) => {
+    if (view.prompt.includes('WORKER-WRONG-REQUEST')) {
+      return answer(workerAnswer('another-request', 'fingerprint-1'))
+    }
+    if (view.prompt.includes('WORKER-DUPLICATE-BLOCK')) {
+      const block = workerAnswer('duplicate-block', 'fingerprint-2')
+      return answer(`${block}\n${block}`)
+    }
+    if (view.prompt.includes('WORKER-MALFORMED-BLOCK')) {
+      return answer('<araya-work-evidence>{broken json}</araya-work-evidence>')
+    }
+    if (view.prompt.includes('WORKER-OVERSIZED-BLOCK')) {
+      return answer(
+        workerAnswer('oversized-block', 'fingerprint-3').replace(
+          'verified structured-evidence-secret',
+          `verified ${'x'.repeat(9_000)}`,
+        ),
+      )
+    }
+    if (view.prompt.includes('WORKER-REDACTED-EVIDENCE')) {
+      return answer(workerAnswer('redacted-evidence', secret))
+    }
+    return answer('main report')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([secret]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      for (const { requestId, content } of [
+        { requestId: 'wrong-request', content: 'WORKER-WRONG-REQUEST' },
+        { requestId: 'duplicate-block', content: 'WORKER-DUPLICATE-BLOCK' },
+        { requestId: 'malformed-block', content: 'WORKER-MALFORMED-BLOCK' },
+        { requestId: 'oversized-block', content: 'WORKER-OVERSIZED-BLOCK' },
+      ]) {
+        const result = await host.runWorker({ requestId, content, captureWorkEvidence: true })
+        if (typeof result === 'string')
+          assert.fail('runWorker が structured evidence を返さなかった')
+        assert.equal(result.outcome, 'unknown')
+        assert.deepEqual(result.workEvidence, {
+          target: {
+            kind: 'unknown',
+            reason: 'worker report did not include structured evidence',
+          },
+          verification: {
+            status: 'unknown',
+            reason: 'worker report did not include structured evidence',
+          },
+          reportRef: null,
+        })
+      }
+
+      const redacted = await host.runWorker({
+        requestId: 'redacted-evidence',
+        content: 'WORKER-REDACTED-EVIDENCE',
+        captureWorkEvidence: true,
+      })
+      if (typeof redacted === 'string')
+        assert.fail('runWorker が structured evidence を返さなかった')
+      const serialized = JSON.stringify(redacted.workEvidence)
+      assert.ok(serialized !== undefined)
+      assert.doesNotMatch(serialized, /structured-evidence-secret/u)
+      assert.equal(redacted.outcome, 'completed')
+      assert.notEqual(redacted.workEvidence?.reportRef, null)
+    } finally {
+      await host.close()
+    }
+  } finally {
     await removeTempFixture(fixture)
   }
 }, 30_000)
