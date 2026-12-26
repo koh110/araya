@@ -24,6 +24,8 @@ type FauxToolResult = {
 
 type FauxView = {
   taskKey: string
+  // system message の指示（compaction の後も残る側）
+  system: string
   // 最初の user message（課題の prompt）の text
   prompt: string
   // 最後の user message。task report など後続入力の判定に使う
@@ -60,7 +62,14 @@ function viewOf(messages: readonly Message[]) {
       ? [{ toolName: message.toolName, isError: message.isError, text: textOf(message.content) }]
       : []
   })
-  const view: FauxView = { taskKey, prompt: promptText, latestPrompt, toolResults }
+  const system = messages
+    .flatMap((message) => {
+      return message.role === 'system'
+        ? [textOf(message.content), ...Object.values(message.sections ?? {})]
+        : []
+    })
+    .join('\n')
+  const view: FauxView = { taskKey, system, prompt: promptText, latestPrompt, toolResults }
 
   return view
 }
