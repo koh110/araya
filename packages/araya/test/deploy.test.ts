@@ -989,7 +989,7 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
       'packages/pi-durable-paseo-provider/server/contribute.ts',
       'packages/pi-durable-paseo-provider/server/dist/index.server.js',
       'packages/pi-durable-paseo-provider/server/dist/index.server.d.ts',
-      'scripts/migrate-loop-state-v11.mjs',
+      'scripts/migrate-loop-state-v12.mjs',
       'scripts/migrate-archived-loop-proposals.mjs',
     ]) {
       assert.ok(

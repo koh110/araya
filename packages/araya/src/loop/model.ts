@@ -5,7 +5,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 
-export const LOOP_STATE_VERSION = 11
+export const LOOP_STATE_VERSION = 12
 
 export const LOOP_GOAL_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 export const LOOP_GOAL_IDENTITY_PATTERN =
@@ -121,6 +121,10 @@ export const MAX_PROPOSAL_CONTEXT_CHOICES = 3
 const MAX_PROPOSAL_CONTEXT_TEXT_CHARS = 500
 const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
 const MAX_PROPOSAL_CONTEXT_CHARS = 16_000
+const MAX_WORK_EVIDENCE_VALUE_CHARS = 256
+const MAX_WORK_EVIDENCE_TEXT_CHARS = 1_000
+const MAX_WORK_EVIDENCE_REPORT_ITEMS = 16
+const WORK_EVIDENCE_ITEM_ID_PATTERN = /^\d+:\d+$/u
 export const DIGEST_HOUR_UTC_MIN = 0
 export const DIGEST_HOUR_UTC_MAX = 23
 const DEFAULT_DIGEST_HOUR_UTC = 21
@@ -365,9 +369,29 @@ export type LoopInjectRequest = {
   verificationAcknowledgedAt: string | null
 }
 
+export type LoopWorkTarget =
+  | { kind: 'revision' | 'fingerprint'; value: string }
+  | { kind: 'unknown'; reason: string }
+
+export type LoopWorkVerification =
+  | { status: 'passed' | 'failed'; method: string; result: string }
+  | { status: 'unknown'; reason: string }
+
+export type LoopWorkReportRef = {
+  conversationId: number
+  itemIds: string[]
+}
+
+// worker が返す根拠の内容。request 自体は親の inject request が識別するため、本文を複製しない
+export type LoopWorkEvidencePayload = {
+  target: LoopWorkTarget
+  verification: LoopWorkVerification
+  reportRef: LoopWorkReportRef | null
+}
+
 // 作業 session の完了の根拠。durationMs は startedAt と finishedAt の差で、startedAt が無い場合は null
 // の 2 つを同時に持つ。outcome は worker が返した結末そのもの（failed・unknown も完了とは言わない）
-type LoopWorkEvidence = {
+type LoopWorkEvidence = LoopWorkEvidencePayload & {
   outcome: LoopWorkOutcome
   startedAt: string | null
   finishedAt: string
@@ -376,17 +400,6 @@ type LoopWorkEvidence = {
   delivery: 'worker'
   // UsageDoc から当該 worker submission の増分を取れない場合は null（0 として推測しない）
   modelUsage?: LoopModelUsage | null
-  // 対象 revision/fingerprint・確認方法・結果・artifact 参照。供給元が無い場合は
-  // null（未記録）として残し、推測で埋めない。raw transcript・tool 引数/結果は入れない
-  verification?: LoopWorkVerification | null
-}
-
-// 完了の根拠の検証部分。いずれも参照情報のみで、本文や tool の生データを保存しない
-export type LoopWorkVerification = {
-  target: string | null
-  method: string | null
-  result: string | null
-  artifactRef: string | null
 }
 
 export type LoopModelUsage = {
@@ -1629,8 +1642,10 @@ function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
       'durationMs',
       'attempts',
       'delivery',
-      'modelUsage',
+      'target',
       'verification',
+      'reportRef',
+      'modelUsage',
     ])
   ) {
     return false
@@ -1639,7 +1654,10 @@ function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
   if (
     !isValueFrom(LOOP_WORK_OUTCOMES, value.outcome) ||
     value.delivery !== 'worker' ||
-    !isCanonicalIsoUtc(value.finishedAt)
+    !isCanonicalIsoUtc(value.finishedAt) ||
+    !isLoopWorkTargetShape(value.target) ||
+    !isLoopWorkVerificationShape(value.verification) ||
+    !(value.reportRef === null || isLoopWorkReportRefShape(value.reportRef))
   ) {
     return false
   }
@@ -1656,33 +1674,76 @@ function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
     return false
   }
 
-  const verificationOk =
-    value.verification === undefined ||
-    value.verification === null ||
-    isLoopWorkVerificationShape(value.verification)
-  const modelUsageOk =
-    value.modelUsage === undefined ||
-    value.modelUsage === null ||
-    isLoopModelUsageShape(value.modelUsage)
-
   if (value.startedAt === null) {
-    return value.durationMs === null && verificationOk && modelUsageOk
+    return (
+      value.durationMs === null &&
+      (value.modelUsage === undefined ||
+        value.modelUsage === null ||
+        isLoopModelUsageShape(value.modelUsage))
+    )
   }
 
   const durationMs = Date.parse(value.finishedAt) - Date.parse(value.startedAt)
 
-  return value.durationMs === durationMs && durationMs >= 0 && verificationOk && modelUsageOk
+  return (
+    value.durationMs === durationMs &&
+    durationMs >= 0 &&
+    (value.modelUsage === undefined ||
+      value.modelUsage === null ||
+      isLoopModelUsageShape(value.modelUsage))
+  )
 }
 
-const MAX_WORK_VERIFICATION_FIELD_CHARS = 500
+export function isLoopWorkTargetShape(value: unknown): value is LoopWorkTarget {
+  if (!isRecord(value)) return false
 
-function isLoopWorkVerificationShape(value: unknown): value is LoopWorkVerification {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['target', 'method', 'result', 'artifactRef'])) {
-    return false
+  if (value.kind === 'revision' || value.kind === 'fingerprint') {
+    return (
+      hasOnlyKeys(value, ['kind', 'value']) &&
+      isBoundedText(value.value, MAX_WORK_EVIDENCE_VALUE_CHARS)
+    )
   }
-  return (['target', 'method', 'result', 'artifactRef'] as const).every((key) => {
-    return value[key] === null || isBoundedText(value[key], MAX_WORK_VERIFICATION_FIELD_CHARS)
-  })
+
+  return (
+    value.kind === 'unknown' &&
+    hasOnlyKeys(value, ['kind', 'reason']) &&
+    isBoundedText(value.reason, MAX_WORK_EVIDENCE_TEXT_CHARS)
+  )
+}
+
+export function isLoopWorkVerificationShape(value: unknown): value is LoopWorkVerification {
+  if (!isRecord(value)) return false
+
+  if (value.status === 'passed' || value.status === 'failed') {
+    return (
+      hasOnlyKeys(value, ['status', 'method', 'result']) &&
+      isBoundedText(value.method, MAX_WORK_EVIDENCE_TEXT_CHARS) &&
+      isBoundedText(value.result, MAX_WORK_EVIDENCE_TEXT_CHARS)
+    )
+  }
+
+  return (
+    value.status === 'unknown' &&
+    hasOnlyKeys(value, ['status', 'reason']) &&
+    isBoundedText(value.reason, MAX_WORK_EVIDENCE_TEXT_CHARS)
+  )
+}
+
+function isLoopWorkReportRefShape(value: unknown): value is LoopWorkReportRef {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, ['conversationId', 'itemIds']) &&
+    typeof value.conversationId === 'number' &&
+    Number.isSafeInteger(value.conversationId) &&
+    value.conversationId > 0 &&
+    Array.isArray(value.itemIds) &&
+    value.itemIds.length > 0 &&
+    value.itemIds.length <= MAX_WORK_EVIDENCE_REPORT_ITEMS &&
+    value.itemIds.every((itemId) => {
+      return typeof itemId === 'string' && WORK_EVIDENCE_ITEM_ID_PATTERN.test(itemId)
+    }) &&
+    new Set(value.itemIds).size === value.itemIds.length
+  )
 }
 
 function isLoopModelUsageShape(value: unknown): value is LoopModelUsage {

@@ -2214,6 +2214,13 @@ test('loop cli inject list: model/token usage の既知値と unknown を分け�
             durationMs: 900_000,
             attempts: 1,
             delivery: 'worker',
+            target: { kind: 'revision', value: '0123456789abcdef0123456789abcdef01234567' },
+            verification: {
+              status: 'passed',
+              method: 'npm run test',
+              result: '129 files / 1203 tests passed',
+            },
+            reportRef: { conversationId: 42, itemIds: ['13:0'] },
             modelUsage: {
               models: ['faux/faux-1'],
               inputTokens: 7,
@@ -2236,6 +2243,9 @@ test('loop cli inject list: model/token usage の既知値と unknown を分け�
             durationMs: 900_000,
             attempts: 1,
             delivery: 'worker',
+            target: { kind: 'unknown', reason: 'target unavailable' },
+            verification: { status: 'unknown', reason: 'verification unavailable' },
+            reportRef: null,
             modelUsage: null,
           },
         }),
@@ -2245,9 +2255,17 @@ test('loop cli inject list: model/token usage の既知値と unknown を分け�
     const listed = await fixture.run(['inject', 'list'])
     assert.equal(listed.ok, true, listed.message)
     assert.match(listed.output, /model: faux\/faux-1 \/ tokens: 11/u)
+    assert.match(listed.output, /target: revision 0123456789abcdef0123456789abcdef01234567/u)
+    assert.match(
+      listed.output,
+      /verification: passed \/ npm run test \/ 129 files \/ 1203 tests passed/u,
+    )
+    assert.match(listed.output, /report: conversation 42 items 13:0/u)
+    assert.match(listed.output, /target: unknown \(target unavailable\)/u)
+    assert.match(listed.output, /verification: unknown \(verification unavailable\)/u)
+    assert.match(listed.output, /report: unavailable/u)
     assert.match(listed.output, /model\/token: 不明/u)
     assert.doesNotMatch(listed.output, /tokens: 0/u)
-    assert.match(listed.output, /verification: 未記録/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

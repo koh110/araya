@@ -18,7 +18,7 @@ Loop提案の回答期限、判断質問の有効性、参照先の確認状況�
 ## 技術上の確認
 
 - 現行の参照取得、状態比較、質問status更新は `packages/araya/src/loop/proposal-context.ts` にあり、失敗結果を単一の `null` に畳み込む。状態型は `packages/araya/src/loop/model.ts`、tick側の更新は `packages/araya/src/loop/tick.ts`、inboxへの投影は `packages/araya/src/decision-inbox.ts` と `packages/paseo-session-monitor/shared/monitor.ts`、表示は `packages/paseo-session-monitor/client/decision-inbox-status.ts` が境界になる。
-- 現行Loop stateはversion 11で、version 9/10からのdeploy migrationが `scripts/migrate-loop-state-v11.mjs` にある。通常read中にschemaを更新しない。
+- 現行Loop stateはversion 12で、version 9/10/11からのdeploy migrationが `scripts/migrate-loop-state-v12.mjs` にある。通常read中にschemaを更新しない。
 - 外部service/API/新runtimeは追加しない。GitHub readは既存のread-only adapterを再利用する。参照先の確認結果・CLI / Discord経路は既存のUIラベル修正とは別の実装変更であり、この文書だけでは実行動作が変わらない。
 
 ## 前提と判断境界

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// version 9/10 の Loop state を version 11 へ一度だけ移行する deploy 専用 script。
+// version 9/10/11 の Loop state を version 12 へ一度だけ移行する deploy 専用 script。
 // 期限・回答・request ID・認可・attemptsは保ち、曖昧な stale は要確認のまま移す。
 import { createRequire } from 'node:module'
 import fs from 'node:fs/promises'
@@ -89,9 +89,34 @@ function proposalNeedsVerification(proposal) {
   })
 }
 
+function migrateWorkEvidence(request) {
+  if (!isRecord(request) || !isRecord(request.workEvidence)) return request
+
+  const evidence = request.workEvidence
+  return {
+    ...request,
+    workEvidence: {
+      ...evidence,
+      target: Object.hasOwn(evidence, 'target')
+        ? evidence.target
+        : {
+            kind: 'unknown',
+            reason: 'version 12 より前の state に対象 revision / fingerprint がありません',
+          },
+      verification: Object.hasOwn(evidence, 'verification')
+        ? evidence.verification
+        : {
+            status: 'unknown',
+            reason: 'version 12 より前の state に検証結果がありません',
+          },
+      reportRef: Object.hasOwn(evidence, 'reportRef') ? evidence.reportRef : null,
+    },
+  }
+}
+
 function migratePreviousState(value, filePath) {
   if (
-    LOOP_STATE_VERSION !== 11 ||
+    LOOP_STATE_VERSION !== 12 ||
     !isRecord(value) ||
     !PREVIOUS_STATE_VERSIONS.includes(value.version) ||
     !Array.isArray(value.proposals) ||
@@ -124,11 +149,11 @@ function migratePreviousState(value, filePath) {
     if (!isRecord(request)) return request
     const proposal = proposalByKey.get(request.proposalKey)
     const awaitingVerification = request.status === 'pending' && proposalNeedsVerification(proposal)
-    return {
+    return migrateWorkEvidence({
       ...request,
       status: awaitingVerification ? 'awaiting_verification' : request.status,
       verificationAcknowledgedAt: null,
-    }
+    })
   })
   const migrated = {
     ...value,
@@ -142,6 +167,27 @@ function migratePreviousState(value, filePath) {
       'loop_state_invalid',
       `${filePath} は version 9 / 10 の Loop state として不正です`,
     )
+  }
+  return migrated
+}
+
+function migrateV11State(value, filePath) {
+  if (
+    LOOP_STATE_VERSION !== 12 ||
+    !isRecord(value) ||
+    value.version !== 11 ||
+    !Array.isArray(value.injectRequests)
+  ) {
+    throw loopError('loop_state_invalid', `${filePath} は version 11 の Loop state ではありません`)
+  }
+
+  const migrated = {
+    ...value,
+    version: LOOP_STATE_VERSION,
+    injectRequests: value.injectRequests.map(migrateWorkEvidence),
+  }
+  if (!isLoopStateShape(migrated)) {
+    throw loopError('loop_state_invalid', `${filePath} は version 11 の Loop state として不正です`)
   }
   return migrated
 }
@@ -175,7 +221,11 @@ async function migrateLoopState(dataDir) {
       throw loopError('loop_state_invalid', `${filePath} は有効な JSON ではありません`)
     }
     if (isLoopStateShape(value)) return
-    await writeLoopState(dataDir, migratePreviousState(value, filePath))
+    const migrated =
+      isRecord(value) && value.version === 11
+        ? migrateV11State(value, filePath)
+        : migratePreviousState(value, filePath)
+    await writeLoopState(dataDir, migrated)
   } finally {
     await release()
   }
@@ -183,7 +233,7 @@ async function migrateLoopState(dataDir) {
 
 const dataDir = process.argv[2]
 if (process.argv.length !== 3 || dataDir === undefined || dataDir.length === 0) {
-  console.error('usage: migrate-loop-state-v11.mjs <data-dir>')
+  console.error('usage: migrate-loop-state-v12.mjs <data-dir>')
   process.exitCode = 2
 } else {
   try {

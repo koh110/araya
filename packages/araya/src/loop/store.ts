@@ -78,8 +78,8 @@ import {
   type LoopRun,
   type LoopSettings,
   type LoopState,
+  type LoopWorkEvidencePayload,
   type LoopWorkOutcome,
-  type LoopWorkVerification,
   defaultState,
   isoUtc,
   isProposalAutoDispatchAllowed,
@@ -1885,8 +1885,8 @@ export async function finishLoopInject(
     nowMs: number
     error?: string
     workOutcome?: LoopWorkOutcome
+    workEvidence?: LoopWorkEvidencePayload
     modelUsage?: LoopModelUsage | null
-    verification?: LoopWorkVerification | null
   },
 ): Promise<LoopInjectFinish> {
   return await updateLoopState(dataDir, (state): LoopInjectFinish => {
@@ -1907,11 +1907,25 @@ export async function finishLoopInject(
       request.status = 'injected'
       request.injectedAt = nowIso
       // startedAt を消す前に完了の根拠を作る。worker の結末が無い場合は根拠なし（成功とは言わない）
+      const evidencePayload = input.workEvidence ?? {
+        target: { kind: 'unknown', reason: 'worker did not provide a target' },
+        verification: { status: 'unknown', reason: 'worker did not provide verification' },
+        reportRef: null,
+      }
+      const workOutcome =
+        input.workOutcome === 'completed' &&
+        (evidencePayload.target.kind === 'unknown' ||
+          evidencePayload.verification.status !== 'passed' ||
+          evidencePayload.reportRef === null)
+          ? evidencePayload.verification.status === 'failed'
+            ? 'failed'
+            : 'unknown'
+          : input.workOutcome
       request.workEvidence =
         input.workOutcome === undefined
           ? null
           : {
-              outcome: input.workOutcome,
+              outcome: workOutcome ?? 'unknown',
               startedAt: request.startedAt ?? null,
               finishedAt: nowIso,
               durationMs:
@@ -1920,11 +1934,11 @@ export async function finishLoopInject(
                   : Date.parse(nowIso) - Date.parse(request.startedAt),
               attempts: request.attempts,
               delivery: 'worker',
+              ...evidencePayload,
               modelUsage: input.modelUsage ?? null,
-              verification: input.verification ?? null,
             }
       request.startedAt = null
-      request.workOutcome = input.workOutcome ?? null
+      request.workOutcome = workOutcome ?? null
       request.lastError = null
       // delivery の時点で届いていた最新の観測 occurrence を記録する。以後の snapshot と比較して
       // delivery 後の effect を evidence にする（観測がまだ無い request は null のまま「未取得」）
