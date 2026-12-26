@@ -377,7 +377,7 @@ export type LoopWorkVerification =
   | { status: 'passed' | 'failed'; method: string; result: string }
   | { status: 'unknown'; reason: string }
 
-export type LoopWorkReportRef = {
+type LoopWorkReportRef = {
   conversationId: number
   itemIds: string[]
 }
