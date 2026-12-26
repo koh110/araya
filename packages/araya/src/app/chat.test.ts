@@ -730,10 +730,10 @@ test('discord chat: viewer 通知を永続受付できなかった dispatch は�
   assert.equal(JSON.stringify(logs).includes('answer-secret'), false)
 })
 
-test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO を迂回して steer する', async () => {
+test('discord chat: 同時の Paseo submit は durable receipt を即座に返し、実行中 turn へ steer する', async () => {
   const submitted: { content: string; requestId: string }[] = []
   const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
-  let paseoWhenBusy: string | undefined
+  const paseoWhenBusy: (string | undefined)[] = []
   let markHumanStarted!: () => void
   const humanStarted = new Promise<void>((resolve) => {
     markHumanStarted = resolve
@@ -756,10 +756,12 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
           markHumanStarted()
           await humanGate
         } else {
-          if (requestId === 'paseo-request-1') {
-            paseoWhenBusy = options?.whenBusy
-          }
-          onAccepted?.({ requestId, submissionId: 77, conversationId: 741 })
+          paseoWhenBusy.push(options?.whenBusy)
+          onAccepted?.({
+            requestId,
+            submissionId: requestId === 'paseo-request-1' ? 77 : 78,
+            conversationId: 741,
+          })
         }
 
         return `answer for ${requestId}`
@@ -782,24 +784,34 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
       return accepted.push(receipt)
     },
   )
+  const concurrentExternal = handler.submitExternal(
+    { content: 'Second Paseo message', requestId: 'paseo-request-2' },
+    (receipt) => {
+      return accepted.push(receipt)
+    },
+  )
 
-  // durable receipt は human turn の完了を待たずに返る
+  // 両方の durable receipt は human turn の完了を待たずに返る
   assert.deepEqual(accepted, [
     { requestId: 'paseo-request-1', submissionId: 77, conversationId: 741 },
+    { requestId: 'paseo-request-2', submissionId: 78, conversationId: 741 },
   ])
-  // Paseo は session.submit へ直接送られ、whenBusy=steer（ターン境界で実行中 run へ注入）
+  // 両方の human input が session.submit へ直接送られ、実行中 run へ注入される
   assert.deepEqual(
     submitted.map((item) => {
       return item.requestId
     }),
-    ['92345678901234567', 'paseo-request-1'],
+    ['92345678901234567', 'paseo-request-1', 'paseo-request-2'],
   )
-  assert.equal(paseoWhenBusy, 'steer')
+  assert.deepEqual(paseoWhenBusy, ['steer', 'steer'])
   // Paseo は processing counter を占有しない（Discord reply turn 専用）
   assert.equal(handler.pendingCount().processing, 1)
   assert.equal(handler.pendingCount().queued, 0)
 
-  assert.equal(await external, 'answer for paseo-request-1')
+  assert.deepEqual(await Promise.all([external, concurrentExternal]), [
+    'answer for paseo-request-1',
+    'answer for paseo-request-2',
+  ])
 
   releaseHuman()
   await human
@@ -810,6 +822,7 @@ test('discord chat: Paseo submit は durable receipt を即座に返し、FIFO �
       requestId: '92345678901234567',
     },
     { content: 'Paseo user said:\nPaseo message [REDACTED]', requestId: 'paseo-request-1' },
+    { content: 'Paseo user said:\nSecond Paseo message', requestId: 'paseo-request-2' },
   ])
   assert.deepEqual(handler.pendingCount(), { queued: 0, processing: 0, elapsedMs: null })
 })

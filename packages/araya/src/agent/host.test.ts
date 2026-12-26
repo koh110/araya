@@ -2559,6 +2559,71 @@ test('agent host: 実行中の作業 session には追加の指示を差し込�
   }
 }, 30_000)
 
+test('agent host: 同時に届いた同じ追加指示は作業 session へ一度だけ受け付ける', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const workerStarted = Promise.withResolvers<void>()
+  const releaseWorker = Promise.withResolvers<void>()
+
+  models.script(async (view) => {
+    if (view.prompt.includes('WORKER-CONCURRENT-STEER')) {
+      workerStarted.resolve()
+      await releaseWorker.promise
+
+      return answer('作業を継続します')
+    }
+
+    if (view.latestPrompt.includes('の報告')) {
+      return answer('報告を受け付けました')
+    }
+
+    return answer('完了しました')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      assert.ok(host.steerWorker !== undefined)
+      const running = host.runWorker({
+        requestId: 'steer-concurrent-duplicate',
+        content: 'WORKER-CONCURRENT-STEER',
+      })
+      await workerStarted.promise
+
+      const accepted = await Promise.all([
+        host.steerWorker({
+          requestId: 'steer-concurrent-duplicate',
+          content: '同じ追加指示',
+        }),
+        host.steerWorker({
+          requestId: 'steer-concurrent-duplicate',
+          content: '同じ追加指示',
+        }),
+      ])
+
+      releaseWorker.resolve()
+      const result = await running
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
+      assert.deepEqual(accepted, [true, false])
+    } finally {
+      releaseWorker.resolve()
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
 test('agent host: 作業 session の shell は本体の checkout の branch を切り替えられない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
