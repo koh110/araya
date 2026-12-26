@@ -643,10 +643,16 @@ function workText(request: LoopInjectRequest, nowMs = Date.now()) {
     return `${request.workOutcome} / model/token: 不明`
   }
 
+  const verification = evidence.verification
+  const verificationText =
+    verification === undefined || verification === null
+      ? 'verification: 未記録'
+      : `verification: target=${verification.target ?? '不明'} / method=${verification.method ?? '不明'} / result=${verification.result ?? '不明'} / artifact=${verification.artifactRef ?? '不明'}`
+
   return (
     `${evidence.outcome} @ ${evidence.finishedAt}` +
     (evidence.durationMs === null ? '' : ` (${Math.floor(evidence.durationMs / 1000)}s)`) +
-    ` / ${modelUsageText(evidence.modelUsage)}`
+    ` / ${modelUsageText(evidence.modelUsage)} / ${verificationText}`
   )
 }
 
