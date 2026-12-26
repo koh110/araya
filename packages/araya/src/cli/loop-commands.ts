@@ -417,7 +417,9 @@ function goalLine(goal: LoopGoal) {
     lines.push(`  constraints: ${goal.constraints.join(' / ')}`)
   }
 
-  lines.push(`  reviewAt: ${goal.reviewAt != null ? toJst(goal.reviewAt) : 'none'}（過ぎていれば自動 paused）`)
+  lines.push(
+    `  reviewAt: ${goal.reviewAt != null ? toJst(goal.reviewAt) : 'none'}（過ぎていれば自動 paused）`,
+  )
   lines.push(
     `  autoDispatch: ${goal.autoDispatch === undefined ? '全体設定を継ぐ' : String(goal.autoDispatch)}（mode=active のときの自動承認）`,
   )
@@ -833,7 +835,9 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
   }
 
   if (before.reviewAt !== after.reviewAt) {
-    lines.push(`  reviewAt: ${before.reviewAt != null ? toJst(before.reviewAt) : 'none'} → ${after.reviewAt != null ? toJst(after.reviewAt) : 'none'}`)
+    lines.push(
+      `  reviewAt: ${before.reviewAt != null ? toJst(before.reviewAt) : 'none'} → ${after.reviewAt != null ? toJst(after.reviewAt) : 'none'}`,
+    )
   }
 
   return lines.length === 0 ? '\n（変更はありませんでした）' : `\n変更内容:\n${lines.join('\n')}`
