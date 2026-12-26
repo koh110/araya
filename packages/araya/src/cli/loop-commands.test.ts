@@ -721,7 +721,7 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     assert.equal(added.ok, true)
     assert.match(added.output, /araya-quality \[active\]/u)
     assert.match(added.output, /constraints: merge は人間の承認後だけ \/ secret を commit しない/u)
-    assert.match(added.output, /reviewAt: 2026-12-01T00:00:00\.000Z（過ぎていれば自動 paused）/u)
+    assert.match(added.output, /reviewAt: 2026\/12\/01 09:00:00（過ぎていれば自動 paused）/u)
 
     const duplicate = await fixture.run([
       'goal',
@@ -745,7 +745,7 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     assert.equal(updated.ok, true)
     assert.match(updated.output, /更新後の objective/u)
     // --review-at を渡さない更新は前の期限を保つ
-    assert.match(updated.output, /reviewAt: 2026-12-01T00:00:00\.000Z/u)
+    assert.match(updated.output, /reviewAt: 2026\/12\/01 09:00:00/u)
 
     const missingUpdate = await fixture.run(['goal', 'update', '--key', 'nope', '--objective', 'x'])
     assert.equal(missingUpdate.ok, false)
@@ -833,7 +833,7 @@ test('loop cli: status / goal add / update / pause / settings set / runs が sta
     assert.match(statusAfter.output, /enabled: true/u)
     assert.match(statusAfter.output, /active goals: 0\/1/u)
     assert.match(statusAfter.output, /araya-quality \[paused\]/u)
-    assert.match(statusAfter.output, /reviewAt: 2026-12-01T00:00:00\.000Z/u)
+    assert.match(statusAfter.output, /reviewAt: 2026\/12\/01 09:00:00/u)
     assert.match(
       statusAfter.output,
       /notifyDecisions: noop, wait, request_human \/ precheck: false \/ watchdogHours: 12/u,
@@ -866,7 +866,7 @@ test('loop cli: goal の review 期限（--review-at の YYYY-MM-DD / ISO / none
       '2026-12-01',
     ])
     assert.equal(dated.ok, true)
-    assert.match(dated.output, /reviewAt: 2026-12-01T00:00:00\.000Z/u)
+    assert.match(dated.output, /reviewAt: 2026\/12\/01 09:00:00/u)
 
     const iso = await fixture.run([
       'goal',
@@ -879,7 +879,7 @@ test('loop cli: goal の review 期限（--review-at の YYYY-MM-DD / ISO / none
       '2026-12-02T09:30:00.000Z',
     ])
     assert.equal(iso.ok, true)
-    assert.match(iso.output, /reviewAt: 2026-12-02T09:30:00\.000Z/u)
+    assert.match(iso.output, /reviewAt: 2026\/12\/02 18:30:00/u)
 
     // --review-at を明示した form だけここで確認する（既定の review 期限は別の test で pin する）
     const none = await fixture.run([
@@ -912,13 +912,13 @@ test('loop cli: goal の review 期限（--review-at の YYYY-MM-DD / ISO / none
     const listed = await fixture.run(['goal', 'list'])
     assert.equal(listed.ok, true)
     assert.match(listed.output, /review-date \[active\]/u)
-    assert.match(listed.output, /reviewAt: 2026-12-01T00:00:00\.000Z（過ぎていれば自動 paused）/u)
+    assert.match(listed.output, /reviewAt: 2026\/12\/01 09:00:00（過ぎていれば自動 paused）/u)
     assert.match(listed.output, /review-iso \[active\]/u)
     assert.match(listed.output, /reviewAt: none（過ぎていれば自動 paused）/u)
 
     const status = await fixture.run(['status'])
     assert.match(status.output, /review-date \[active\]/u)
-    assert.match(status.output, /reviewAt: 2026-12-01T00:00:00\.000Z/u)
+    assert.match(status.output, /reviewAt: 2026\/12\/01 09:00:00/u)
 
     const state = await readLoopState(fixture.dataDir)
     assert.equal(
@@ -952,7 +952,7 @@ test('loop cli: goal add は --review-at を省くと settings.goalReviewDays �
       '既定期限の goal',
     ])
     assert.equal(added.ok, true)
-    assert.match(added.output, /reviewAt: 2\d{3}-\d{2}-\d{2}T/u)
+    assert.match(added.output, /reviewAt: 2\d{3}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}/u)
 
     const state = await readLoopState(fixture.dataDir)
     const reviewAt = state.goals.find((goal) => {
@@ -977,7 +977,7 @@ test('loop cli: goal add は --review-at を省くと settings.goalReviewDays �
       '二つ目の goal',
     ])
     assert.equal(second.ok, true)
-    assert.match(second.output, /reviewAt: 2\d{3}-\d{2}-\d{2}T/u)
+    assert.match(second.output, /reviewAt: 2\d{3}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}/u)
 
     // goalReviewDays: 0 は無期限（reviewAt none）。既存 goal の更新で 0 が足し直されないことも確認する
     assert.equal((await fixture.run(['settings', 'set', '--goal-review-days', '0'])).ok, true)
@@ -1335,7 +1335,7 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
       new RegExp(`${openKey} \\[open\\] request_human goals=araya-quality`, 'u'),
     )
     assert.match(listed.output, /reason: 優先順位を決めてください/u)
-    assert.match(listed.output, /expires: 2026-11-22T09:00:00\.000Z \/ reminders: 0/u)
+    assert.match(listed.output, /expires: 2026\/11\/22 18:00:00 \/ reminders: 0/u)
 
     const resolveWithoutValue = await fixture.run(['proposal', 'resolve', '--key'])
     assert.equal(resolveWithoutValue.ok, false)
@@ -1451,7 +1451,7 @@ test('loop cli proposal history: closed の総数と updatedAt の新しい順�
     assert.equal(history.output.includes('loop-prop-open'), false)
     // 1 件は key・status・decision・goals・reason・created / confirmed / expires / reminders（confirmed は閉じた時刻）
     assert.match(history.output, /\[expired\] request_human/u)
-    assert.match(history.output, /confirmed: 2026-11-19T07:00:00\.000Z/u)
+    assert.match(history.output, /confirmed: 2026\/11\/19 16:00:00/u)
 
     // 読むだけ（並べ替えを state に書き戻さない）
     const after = await readLoopState(fixture.dataDir)
@@ -1627,24 +1627,24 @@ test('loop cli: status に open proposals・conversationRuns・lastModelRunAt・
     assert.match(status.output, /conversationRuns: 3/u)
     assert.match(
       status.output,
-      /lastModelRunAt: 2026-11-19T08:00:02\.000Z \/ lastDigestAt: 2026-11-18T21:00:00\.000Z/u,
+      /lastModelRunAt: 2026\/11\/19 17:00:02 \/ lastDigestAt: 2026\/11\/19 06:00:00/u,
     )
     assert.match(status.output, /open proposals: 2/u)
     assert.match(status.output, /open-proposal \[open\] request_human goals=araya-quality/u)
     assert.match(status.output, /open-proposal-2 \[open\] dispatch goals=araya-quality/u)
     // closed proposal は status に出さない（proposal list で見る）
     assert.equal(status.output.includes('closed-proposal'), false)
-    assert.match(status.output, /reviewAt: 2026-12-19T00:00:00\.000Z/u)
-    assert.match(status.output, /next occurrence: 2026-11-19T09:00:00\.000Z/u)
+    assert.match(status.output, /reviewAt: 2026\/12\/19 09:00:00/u)
+    assert.match(status.output, /next occurrence: 2026\/11\/19 18:00:00/u)
     assert.match(
       status.output,
-      /last run: 2026-11-19T09:00:01\.000Z noop — 観測 fingerprint が前回と同じため model を呼ばない/u,
+      /last run: 2026\/11\/19 18:00:01 noop — 観測 fingerprint が前回と同じため model を呼ばない/u,
     )
 
     const runs = await fixture.run(['runs', '--limit', '1'])
     assert.equal(runs.ok, true)
-    assert.match(runs.output, /2026-11-19T09:00:01\.000Z noop \[loop:2026-11-19T09:00:00\.000Z\]/u)
-    assert.equal(runs.output.includes('2026-11-19T08:00:02.000Z'), false)
+    assert.match(runs.output, /2026\/11\/19 18:00:01 noop \[loop:2026-11-19T09:00:00\.000Z\]/u)
+    assert.equal(runs.output.includes('2026/11/19 17:00:02'), false)
 
     const runsAll = await fixture.run(['runs'])
     assert.match(runsAll.output, /loop:2026-11-19T08:00:00\.000Z/u)
@@ -1741,8 +1741,8 @@ test('loop cli: bot loop と同じ state file を使う（CLI で有効化する
 
     const status = await fixture.run(['status'])
     assert.match(status.output, /loop conversationId: 21 \/ conversationRuns: 1/u)
-    assert.match(status.output, /next occurrence: 2026-11-19T10:00:00\.000Z/u)
-    assert.match(status.output, /reviewAt: 2026-12-01T00:00:00\.000Z/u)
+    assert.match(status.output, /next occurrence: 2026\/11\/19 19:00:00/u)
+    assert.match(status.output, /reviewAt: 2026\/12\/01 09:00:00/u)
 
     const reset = await fixture.run(['reset-schedule'])
     assert.equal(reset.ok, true)
@@ -2035,7 +2035,7 @@ test('loop cli: dispatch --key は inject request を作り、inject list / stat
     assert.match(
       afterProposalHistory.output,
       new RegExp(
-        `inject: 1 件（latest loop-inject:${dispatchKey}:\\d+ \\[injected\\] @ ${LOOP_NOW_ISO}）`,
+        `inject: 1 件（latest loop-inject:${dispatchKey}:\\d+ \\[injected\\] @ 2026/11/19 18:00:00）`,
         'u',
       ),
     )
@@ -2190,7 +2190,7 @@ test('loop cli inject list: running は startedAt と表示時点の経過を出
 
     const result = await fixture.run(['inject', 'list'])
     assert.equal(result.ok, true, result.message)
-    assert.match(result.output, /work: running @ 2026-11-19T08:50:00\.000Z \(10m 0s 経過\)/u)
+    assert.match(result.output, /work: running @ 2026\/11\/19 17:50:00 \(10m 0s 経過\)/u)
     assert.match(result.output, /work: completed/u)
     // 記録が無いものは成功とは言わない
     assert.match(result.output, /work: （記録なし）/u)
@@ -2225,7 +2225,7 @@ test('loop cli evidence: delivery 前後の open list の変化を出す（goal 
     assert.match(result.output, /goal araya-quality/u)
     assert.match(
       result.output,
-      /loop-inject:cli-proposal:1 \[dispatch\] @ 2026-11-19T08:55:00\.000Z/u,
+      /loop-inject:cli-proposal:1 \[dispatch\] @ 2026\/11\/19 17:55:00/u,
     )
     assert.match(result.output, /delivery 時点の観測: loop:2026-11-19T08:00:00\.000Z/u)
     assert.match(result.output, /koh110\/araya: closed issue #10 \/ opened PR #33/u)

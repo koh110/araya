@@ -405,7 +405,7 @@ function assertGoalUpdateTransportLimits(key: string, patch: LoopGoalUpdatePatch
 
 function goalLine(goal: LoopGoal) {
   const lines = [
-    `- ${goal.key} [${goal.status}] (updated ${goal.updatedAt})`,
+    `- ${goal.key} [${goal.status}] (updated ${toJst(goal.updatedAt)})`,
     `  objective: ${goal.objective}`,
   ]
 
@@ -417,7 +417,7 @@ function goalLine(goal: LoopGoal) {
     lines.push(`  constraints: ${goal.constraints.join(' / ')}`)
   }
 
-  lines.push(`  reviewAt: ${goal.reviewAt ?? 'none'}（過ぎていれば自動 paused）`)
+  lines.push(`  reviewAt: ${goal.reviewAt != null ? toJst(goal.reviewAt) : 'none'}（過ぎていれば自動 paused）`)
   lines.push(
     `  autoDispatch: ${goal.autoDispatch === undefined ? '全体設定を継ぐ' : String(goal.autoDispatch)}（mode=active のときの自動承認）`,
   )
@@ -425,7 +425,7 @@ function goalLine(goal: LoopGoal) {
     `  permission: ${goal.permission ?? '未指定（作業可・merge/deploy 不可）'}（inject で許す操作）`,
   )
   lines.push(
-    `  lastPatrolAt: ${goal.lastPatrolAt ?? '（未巡査）'}（goalPatrolMinutes 間隔の定期巡査の基準時刻）`,
+    `  lastPatrolAt: ${goal.lastPatrolAt != null ? toJst(goal.lastPatrolAt) : '（未巡査）'}（goalPatrolMinutes 間隔の定期巡査の基準時刻）`,
   )
 
   return lines.join('\n')
@@ -535,7 +535,7 @@ function proposalLine(state: LoopState, proposal: LoopProposal, nowMs = Date.now
   return [
     `- ${proposal.key} [${status}] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
     `  reason: ${proposal.reason}`,
-    `  created: ${proposal.createdAt} / confirmed: ${proposal.updatedAt} / expires: ${proposal.expiresAt} / reminders: ${proposal.reminders}`,
+    `  created: ${toJst(proposal.createdAt)} / confirmed: ${toJst(proposal.updatedAt)} / expires: ${toJst(proposal.expiresAt)} / reminders: ${proposal.reminders}`,
     ...(proposal.closure === undefined
       ? proposal.status === 'open'
         ? []
@@ -566,7 +566,7 @@ function proposalInjectNotes(
     `  inject: ${related.length} 件（latest ${latest?.key ?? '（なし）'} [${latest?.status ?? '（なし）'}]${
       latest?.injectedAt === null || latest?.injectedAt === undefined
         ? ''
-        : ` @ ${latest.injectedAt}`
+        : ` @ ${toJst(latest.injectedAt)}`
     }）`,
   ]
 
@@ -581,6 +581,22 @@ function proposalInjectNotes(
   }
 
   return lines
+}
+
+// ISO 8601 UTC 文字列を JST の「yyyy/MM/dd HH:mm:ss」に変換する。parse 不能なら原文を返す
+function toJst(isoString: string): string {
+  const ms = Date.parse(isoString)
+  if (Number.isNaN(ms)) return isoString
+  return new Intl.DateTimeFormat('ja-JP', {
+    timeZone: 'Asia/Tokyo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(new Date(ms))
 }
 
 // 経過時間は表示時点（nowMs）からの差分。startedAt が未来・parse 不能なら経過は出さない
@@ -599,7 +615,7 @@ function elapsedText(startedAt: string, nowMs: number) {
 function workText(request: LoopInjectRequest, nowMs = Date.now()) {
   if (request.startedAt !== undefined && request.startedAt !== null) {
     // 実行中の進捗の根拠は永続記録された startedAt だけ。tool 単位の進捗は記録していないので出さない
-    return `running @ ${request.startedAt}${elapsedText(request.startedAt, nowMs)}`
+    return `running @ ${toJst(request.startedAt)}${elapsedText(request.startedAt, nowMs)}`
   }
 
   // 記録が無いものは成功とは言わない
@@ -615,8 +631,8 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
 
   return [
     `- ${request.key} [${request.status}] ${request.decision} ${origin} goals=${goalKeysText(state, request.goalKeys)}`,
-    `  authorized: ${request.authorizedBy} @ ${request.authorizedAt} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
-    `  injectedAt: ${request.injectedAt ?? '（まだ）'} / work: ${workText(request, nowMs)}${error}`,
+    `  authorized: ${request.authorizedBy} @ ${toJst(request.authorizedAt)} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
+    `  injectedAt: ${request.injectedAt != null ? toJst(request.injectedAt) : '（まだ）'} / work: ${workText(request, nowMs)}${error}`,
   ].join('\n')
 }
 
@@ -634,7 +650,7 @@ function evidenceGoalLines(evidence: readonly LoopGoalEvidence[]) {
           ? 'delivery までに観測がなく evidence 未取得'
           : `delivery 時点の観測: ${delivery.deliveredEvidenceKey}`
       lines.push(
-        `  inject ${delivery.injectKey} [${delivery.decision}] @ ${delivery.injectedAt}（${evidenceNote}）`,
+        `  inject ${delivery.injectKey} [${delivery.decision}] @ ${toJst(delivery.injectedAt)}（${evidenceNote}）`,
       )
 
       if (delivery.delta.length === 0) {
@@ -698,11 +714,11 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
     `conversationRead: ${settings.conversationRead}（判断 run が main 会話 transcript を read_conversation で読めるか）`,
     `active goals: ${active.length}/${state.goals.length}（max ${MAX_GOALS}）`,
     ...state.goals.map(goalLine),
-    `lastOccurrenceAt: ${state.loop.lastOccurrenceAt ?? '（なし）'}`,
-    `next occurrence: ${next.at}${next.due ? '（now 以降は即実行）' : ''}`,
-    `lastRunAt: ${state.loop.lastRunAt ?? '（なし）'}`,
+    `lastOccurrenceAt: ${state.loop.lastOccurrenceAt != null ? toJst(state.loop.lastOccurrenceAt) : '（なし）'}`,
+    `next occurrence: ${toJst(next.at)}${next.due ? '（now 以降は即実行）' : ''}`,
+    `lastRunAt: ${state.loop.lastRunAt != null ? toJst(state.loop.lastRunAt) : '（なし）'}`,
     `loop conversationId: ${state.loop.conversationId ?? '（まだ作っていません）'} / conversationRuns: ${state.loop.conversationRuns}`,
-    `lastModelRunAt: ${state.loop.lastModelRunAt ?? '（なし）'} / lastDigestAt: ${state.loop.lastDigestAt ?? '（なし）'}`,
+    `lastModelRunAt: ${state.loop.lastModelRunAt != null ? toJst(state.loop.lastModelRunAt) : '（なし）'} / lastDigestAt: ${state.loop.lastDigestAt != null ? toJst(state.loop.lastDigestAt) : '（なし）'}`,
   ]
 
   const openProposals = state.proposals.filter((proposal) => {
@@ -743,7 +759,7 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
     const reads = lastRun.conversationReads
 
     lines.push(
-      `last run: ${lastRun.decidedAt} ${lastRun.decision} — ${lastRun.reason}`,
+      `last run: ${toJst(lastRun.decidedAt)} ${lastRun.decision} — ${lastRun.reason}`,
       `  observed: ${lastRun.observedRepos.join(', ') || '（なし）'}`,
       `  gaps: ${lastRun.observationGaps.join(' / ') || '（なし）'}`,
       `  conversation reads: ${reads.calls} calls / ${reads.entries} entries / ${reads.chars} chars`,
@@ -817,7 +833,7 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
   }
 
   if (before.reviewAt !== after.reviewAt) {
-    lines.push(`  reviewAt: ${before.reviewAt ?? 'none'} → ${after.reviewAt ?? 'none'}`)
+    lines.push(`  reviewAt: ${before.reviewAt != null ? toJst(before.reviewAt) : 'none'} → ${after.reviewAt != null ? toJst(after.reviewAt) : 'none'}`)
   }
 
   return lines.length === 0 ? '\n（変更はありませんでした）' : `\n変更内容:\n${lines.join('\n')}`
@@ -1271,7 +1287,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
               ? `\n  reads: ${run.conversationReads.calls} calls / ${run.conversationReads.entries} entries / ${run.conversationReads.chars} chars`
               : ''
 
-          return `${run.decidedAt} ${run.decision} [${run.occurrenceKey}]\n  reason: ${run.reason}${gaps}${reads}`
+          return `${toJst(run.decidedAt)} ${run.decision} [${run.occurrenceKey}]\n  reason: ${run.reason}${gaps}${reads}`
         })
         .join('\n'),
     )
