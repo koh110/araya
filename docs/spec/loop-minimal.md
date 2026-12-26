@@ -24,12 +24,116 @@ model を呼ぶかどうか・人間に何を返すか・main 会話へ何を流
 
 - 現行 state の `version` は **11**（`LOOP_STATE_VERSION`）。通常runtimeは現行形式だけを受け付け、旧形式を読み込み時に変換しない。deployでは停止後に使い捨ての `scripts/migrate-loop-state-v11.mjs` を一度実行し、version 9/10を現行形式へ移す。version 1〜8向けの互換処理・段階移行は残さない。
 - version 9/10から11への単発移行では、現行形式へversionを進め、旧 `expired` statusを `open` に戻す。曖昧なlegacy staleは `review_required` とし、保留回答を実行可能にしない。移行後の通常runtimeは通知・期限判定を現行schemaで処理する。移行不能または不正なstateならdeployを失敗させる。
-- state は JSON 1 件。壊れた file は **復旧せず** `loop_state_invalid` の誤りとして表面化する（黙って初期化しない）。restore は unit stop → file 差し替え → unit start。
+- state は JSON 1 件。壊れた file は **復旧せず** `loop_state_invalid` の誤りとして表面化する（黙って初期化しない）。backup / 復元は、下記「state のバックアップと復元」の手順に従う。
 - 判断 run の記録（`runs`）は直近 200 件だけ保つ（`MAX_RUNS_KEPT`）。proposals は直近 50 件（`MAX_PROPOSALS_KEPT`。closed を古い順に落として open を残す）。open な proposal は最大 10 件（`MAX_OPEN_PROPOSALS`）。inject request（`injectRequests`）は直近 20 件（`MAX_INJECTS_KEPT`。terminal（`injected` / `failed`）を古い順に落とし、terminal が無いときだけ oldest pending を落とす）。
 - `isLoopStateShape` は現行schemaだけを検証する。stateの各field・上限・statusの定義はこの文書の各節と現行validatorを基準とする。旧versionの形はruntime readで受け付けず、deploy migrationが対象にできるのは明示したversion 9/10だけ。
 - 観測 snapshot（`loop.observations`）は直近 8 occurrence（`OBSERVATION_SNAPSHOTS_KEPT`）に、**delivery が参照している snapshot（`injectRequests[].deliveredEvidenceKey`）を加えて**保つ（`appendObservationSnapshot(observations, snapshot, pinnedEvidenceKeysOf(state))`。合計は `OBSERVATION_SNAPSHOTS_MAX = OBSERVATION_SNAPSHOTS_KEPT + MAX_INJECTS_KEPT` まで。pinned になれる数は inject request の数以下なので bound を越えない）。window だけで切ると delivery 数時間後に before 側が消えて goal への効果を評価できなくなるため。同じ `occurrenceKey` の書き直しは 1 件に揃えて append。**external text（title・body・gap text）は snapshot に残さない**（number・件数・fingerprint・時刻だけ）。会話 transcript を loop の JSON に増やさないという約束を evidence でも守る。
 - 書き込みは `state.json.<rand>.tmp` → rename（atomic）。directory は `0700`、file は `0600`。
 - 会話 transcript は loop の JSON には含めない。loop 専用の Pi durable conversation id（number）だけ保存し、main の Discord 会話とは別に opens する。
+
+## state のバックアップと復元
+
+loop の永続 state は `<dataDir>/loop/state.json` 1 file。`.state.lock` は実行中の排他用なので backup に含めない。state には goal・設定・判断履歴・inject 状態が含まれるため、backup directory は `0700`、backup file は `0600` にし、`<dataDir>` の外へ置く。
+
+次の手順は Araya を動かす同じ OS user で実行する。`araya service status` の `unit:` と `state file:` を使って対象の unit と data directory を確認し、複数の bot がある場合は意図した data directory と一致することを確かめる。以下の `data_dir` / `unit` はその出力に合わせる。unit を止める前に `araya loop inject list --data-dir "$data_dir"` を確認する。
+
+### backup
+
+```bash
+set -euo pipefail
+umask 077
+status="$(araya service status)"
+unit="$(printf '%s\n' "$status" | awk -F': ' '$1 == "unit" { print $2; exit }')"
+discord_state="$(printf '%s\n' "$status" | awk -F': ' '$1 == "state file" { print $2; exit }')"
+test -n "$unit" && test -n "$discord_state"
+data_dir="$(dirname "$(dirname "$discord_state")")"
+loop_state="$data_dir/loop/state.json"
+backup_dir="$HOME/.local/share/araya-backups/loop"
+mkdir -p -- "$backup_dir"
+chmod 700 -- "$backup_dir"
+
+araya loop inject list --data-dir "$data_dir"
+systemctl --user stop "$unit"
+if systemctl --user is-active --quiet "$unit"; then
+  printf 'unit が停止していません: %s\n' "$unit" >&2
+  exit 1
+fi
+test -s "$loop_state"
+araya loop status --data-dir "$data_dir" >/dev/null
+backup="$(mktemp "$backup_dir/loop-state-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+install -m 600 -- "$loop_state" "$backup"
+cmp -- "$loop_state" "$backup"
+printf 'backup: %s\n' "$backup"
+
+systemctl --user start "$unit"
+araya service status
+```
+
+`stop` が完了して unit が inactive になった後にだけ copy する。copy または確認に失敗した場合も、原因を確認した後に unit を再開する。稼働中の hot backup は一貫性を確認していないので使わない。
+
+### restore
+
+restore は backup 時点への巻き戻しであり、後から加えた goal・設定・履歴を統合しない。外部で実行済みの作業も巻き戻らない。実行前に現在の `inject list` と backup 時刻を比較し、`pending`・`unknown` を含む案件は外部の状態を照合するまで進めない（https://github.com/koh110/araya/issues/83）。backup は現行の version 11 であること。version 9/10 の backup は通常 runtime で直接読めないため、この手順で復元しない。
+
+```bash
+set -euo pipefail
+umask 077
+backup='/absolute/path/to/loop-state-backup.json'
+status="$(araya service status)"
+unit="$(printf '%s\n' "$status" | awk -F': ' '$1 == "unit" { print $2; exit }')"
+discord_state="$(printf '%s\n' "$status" | awk -F': ' '$1 == "state file" { print $2; exit }')"
+test -n "$unit" && test -n "$discord_state" && test -s "$backup"
+data_dir="$(dirname "$(dirname "$discord_state")")"
+loop_state="$data_dir/loop/state.json"
+backup_dir="$HOME/.local/share/araya-backups/loop"
+mkdir -p -- "$backup_dir"
+chmod 700 -- "$backup_dir"
+
+# 出力を確認し、外部状態の照合が必要ならここで止める。
+araya loop inject list --data-dir "$data_dir"
+printf 'pending / unknown の外部状態を照合済みなら restore と入力してください: '
+read -r confirmation
+test "$confirmation" = restore
+
+# backup を隔離した data directory で validator に通す。失敗したら続けない。
+validation_dir="$(mktemp -d "$data_dir/.loop-restore.XXXXXX")"
+trap 'rm -rf -- "$validation_dir"' EXIT
+mkdir -p -- "$validation_dir/loop"
+install -m 600 -- "$backup" "$validation_dir/loop/state.json"
+araya loop status --data-dir "$validation_dir" >/dev/null
+rm -rf -- "$validation_dir"
+trap - EXIT
+
+systemctl --user stop "$unit"
+if systemctl --user is-active --quiet "$unit"; then
+  printf 'unit が停止していません: %s\n' "$unit" >&2
+  exit 1
+fi
+rollback="$(mktemp "$backup_dir/loop-state-before-restore-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+install -m 600 -- "$loop_state" "$rollback"
+staged="$data_dir/loop/.state.restore.$$"
+install -m 600 -- "$backup" "$staged"
+mv -f -- "$staged" "$loop_state"
+cmp -- "$backup" "$loop_state"
+araya loop status --data-dir "$data_dir"
+
+systemctl --user start "$unit"
+araya service status
+```
+
+復元後の `araya loop status` が失敗した場合は unit を起動せず、`rollback` を同じ `staged` → `mv` の手順で戻し、再度 status が通ることを確認する。復元後に unit が ready にならない場合も、`araya service status` と log を確認する。`state.json` の書き換えは同じ directory 内の一時 file からの rename で行い、途中の内容を見せない。
+
+rollback の例:
+
+```bash
+staged="$data_dir/loop/.state.restore.$$"
+install -m 600 -- "$rollback" "$staged"
+mv -f -- "$staged" "$loop_state"
+cmp -- "$rollback" "$loop_state"
+araya loop status --data-dir "$data_dir"
+```
+
+rollback 後の validation が通るまで unit は起動しない。
 
 ## settings
 

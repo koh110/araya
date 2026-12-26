@@ -207,6 +207,8 @@ data directory に残った古い version の file（`tasks.sqlite*`、`runner/`
 - 実装済み: main 会話へ delivery した（`injected`）proposal は `finishLoopInject` が `resolved` に寄せる（open のまま再提醒が走ることはない。対応は inject request 側の `proposalKey` / `injectedAt` が持つ）。delivery 前後の open list の差は `araya loop evidence` で読める（goal の完結は評価しない）。
 - 未実装: dispatch した案件の task 台帳・worktree 作成・PR 作成との自動接続（作業 session は依頼文どおりに agent が進めるもので、worktree や PR を自動で作る層はない）。loop の判断 run 自身による `investigate` の実行（判断 run に tool は無く、承認した investigate は作業 session の調査・必要な作業として渡る）。他に webhook などの event-driven wakeup、GitHub 以外の外部ソース監視、通知 channel の分離。
 
+- loop state（`<dataDir>/loop/state.json`）のバックアップと復元は、unit 停止・state 検証・権限保護・inject の外部状態照合を含む [手順](docs/spec/loop-minimal.md)。
+
 ## 1Password Service Account を systemd credential に保存する
 
 `araya service install --auth-mode 1password` は、実行環境の `OP_SERVICE_ACCOUNT_TOKEN` を 1Password CLI 2.18 以降で読み、`.env` を file launcher で解決する unit を作ります。Service Account 以外の認証（1Password Connect token、`OP_SESSION`、Desktop アプリの session）はこの mode では使いません。
