@@ -35,6 +35,13 @@ paths = [
 regexTarget = "line"
 regexes = ['''^\s*const\s+(?:secret|longSecret)\s*=''']
 
+[[rules.allowlists]]
+description = "version 11 migrationテストのproposalKey fixture（指定ファイル・固定値の行のみ。rebase mergeでSHAが変わるためcommitは限定しない）"
+condition = "AND"
+paths = ['''^packages/araya/src/loop/store\.test\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*proposalKey: 'proposal-v11-evidence',\s*$''']
+
 [[rules]]
 id = "jwt"
 
