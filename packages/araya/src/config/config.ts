@@ -81,3 +81,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
 export function paseoHomeFromEnvironment(env: NodeJS.ProcessEnv = process.env) {
   return env.PASEO_HOME || path.join(os.homedir(), '.paseo')
 }
+
+// Paseo は chat の process にだけ agent id を渡す。model 一覧を取るための process には渡さない
+export function isPaseoChatProcess(env: NodeJS.ProcessEnv = process.env) {
+  return env.PASEO_AGENT_ID !== undefined
+}
