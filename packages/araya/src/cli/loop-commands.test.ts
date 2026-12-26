@@ -2199,6 +2199,37 @@ test('loop cli inject list: running は startedAt と表示時点の経過を出
   }
 })
 
+test('loop cli status: worker sessions の集計を出し、inject 一覧の経過は表示時点基準', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        cliInjectFixture({ startedAt: '2026-11-19T08:50:00.000Z' }),
+        cliInjectFixture({
+          key: 'loop-inject:cli-proposal:2',
+          requestId: 'loop-inject:cli-proposal:2',
+          startedAt: null,
+          workOutcome: 'completed',
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:cli-proposal:3',
+          requestId: 'loop-inject:cli-proposal:3',
+          startedAt: null,
+          workOutcome: undefined,
+        }),
+      ],
+    })
+
+    const result = await fixture.run(['status'])
+    assert.equal(result.ok, true, result.message)
+    assert.match(result.output, /worker sessions: running 1 \/ finished 1 \/ no record 1/u)
+    assert.match(result.output, /work: running @ 2026\/11\/19 17:50:00 \(10m 0s 経過\)/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli inject list: model/token usage の既知値と unknown を分けて表示する', async () => {
   const fixture = await makeLoopCliFixture()
 
