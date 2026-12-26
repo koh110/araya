@@ -33,6 +33,7 @@ import {
   type LoopSettings,
   type LoopState,
 } from '../loop/model.ts'
+import { classifyLoopStall } from '../loop/stall.ts'
 import {
   enqueueLoopInject,
   goalEvidenceOf,
@@ -629,7 +630,17 @@ function modelUsageText(usage: LoopModelUsage | null | undefined) {
 function workText(request: LoopInjectRequest, nowMs = Date.now()) {
   if (request.startedAt !== undefined && request.startedAt !== null) {
     // 実行中の進捗の根拠は永続記録された startedAt だけ。tool 単位の進捗は記録していないので出さない
-    return `running @ ${toJst(request.startedAt)}${elapsedText(request.startedAt, nowMs)}`
+    const stall = classifyLoopStall(
+      { status: request.status, startedAt: request.startedAt, lastError: request.lastError },
+      nowMs,
+    )
+    const suffix =
+      stall.kind === 'stalled'
+        ? ' / stalled（閾値超過・要確認）'
+        : stall.kind === 'awaiting_decision'
+          ? ' / awaiting_decision'
+          : ''
+    return `running @ ${toJst(request.startedAt)}${elapsedText(request.startedAt, nowMs)}${suffix}`
   }
 
   // 記録が無いものは成功とは言わない
