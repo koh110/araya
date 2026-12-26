@@ -204,6 +204,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       }
       if (request.op === 'conversation.model') {
         // model を読めない古い Bridge。本物と同じ形で拒否する
+        expectedDisconnects.add(socket)
         socket.end(
           `${JSON.stringify({
             version: 1,
