@@ -21,6 +21,7 @@ import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { createArayaProgressMonitor, PROGRESS_OPERATION_LABELS } from './progress.ts'
+import { detectWorkerStall } from './stall.ts'
 
 function liveView(live: JsonObject) {
   return {
@@ -410,6 +411,33 @@ test('progress monitor: 処理観測前の child は汎用の準備中として�
     assert.ok(child)
     assert.equal(child.operation, 'preparing')
     assert.equal(PROGRESS_OPERATION_LABELS[child.operation], '次の処理を準備中')
+  } finally {
+    await monitor.close()
+  }
+})
+
+test('progress monitor: 繰り返した provider retry を停滞判定へ渡す', async () => {
+  const fixture = makeProgressFixture({
+    graph: reportTaskGraph(REPORT_TASK_ID, 'deliver'),
+    childView: liveView({
+      run: { inputs: ['child-run'] },
+      generation: { attempt: 3 },
+    }),
+    nowMs: () => {
+      return 123_456
+    },
+  })
+  const monitor = await fixture.monitorPromise
+
+  try {
+    monitor.registerChild('worker', CHILD_CONVERSATION_ID, 1_000)
+    await fixture.updateGraph(reportTaskGraph(REPORT_TASK_ID, 'deliver'))
+
+    const child = monitor.snapshot().children[0]
+    assert.ok(child)
+    assert.equal(child.operation, 'generation')
+    assert.equal(child.attempt, 3)
+    assert.equal(detectWorkerStall(child, 123_456)?.kind, 'provider_retry')
   } finally {
     await monitor.close()
   }
