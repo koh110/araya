@@ -98,7 +98,13 @@ export function classifyBridgeClient<T>(
 
 type FrontendBridgeSession = Pick<
   ArayaAgentSession,
-  'describe' | 'history' | 'submissionStatus' | 'subscribeHistory' | 'stopChildConversation'
+  | 'describe'
+  | 'history'
+  | 'submissionStatus'
+  | 'subscribeHistory'
+  | 'stopChildConversation'
+  | 'currentModel'
+  | 'listModels'
 >
 type FrontendBridgeSessionDescription = ReturnType<FrontendBridgeSession['describe']>
 type ProgressView = {
@@ -117,6 +123,7 @@ type BridgeRequest =
       ownerConversationId: number
     }
   | { version: 1; id: string; op: 'conversation.watch'; conversationId?: number }
+  | { version: 1; id: string; op: 'conversation.model'; includeAvailable: boolean }
   | {
       version: 1
       id: string
@@ -473,6 +480,20 @@ function validateRequest(
         ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
       },
     }
+  }
+
+  if (value.op === 'conversation.model') {
+    const includeAvailable = value.includeAvailable ?? false
+    if (
+      Object.keys(value).some((key) => {
+        return !['version', 'id', 'op', 'includeAvailable'].includes(key)
+      }) ||
+      typeof includeAvailable !== 'boolean'
+    ) {
+      return { ok: false, response: errorResponse(id, 'invalid_request') }
+    }
+
+    return { ok: true, request: { version: 1, id, op: 'conversation.model', includeAvailable } }
   }
 
   if (value.op === 'control.execute') {
@@ -1593,6 +1614,32 @@ export function createFrontendBridge(deps: {
     }
   }
 
+  // 会話が今使う model と、選べる model の全件。/araya model の一覧は表示用に件数を絞るので、選択欄には使えない
+  async function sendModel(
+    socket: Socket,
+    request: Extract<BridgeRequest, { op: 'conversation.model' }>,
+  ) {
+    socket.setTimeout(0)
+
+    if (deps.session.currentModel === undefined || deps.session.listModels === undefined) {
+      respondIfConnected(socket, errorResponse(request.id, 'model_unavailable'))
+      return
+    }
+
+    try {
+      respondIfConnected(
+        socket,
+        successResponse(request.id, {
+          conversationId: deps.session.describe().conversationId,
+          current: await deps.session.currentModel(),
+          ...(request.includeAvailable ? { available: await deps.session.listModels() } : {}),
+        }),
+      )
+    } catch {
+      respondIfConnected(socket, errorResponse(request.id, 'model_unavailable'))
+    }
+  }
+
   async function sendHistoryWatch(
     socket: Socket,
     request: Extract<BridgeRequest, { op: 'conversation.watch' }>,
@@ -2007,6 +2054,11 @@ export function createFrontendBridge(deps: {
 
     if (request.op === 'conversation.history') {
       void sendHistory(socket, request)
+      return
+    }
+
+    if (request.op === 'conversation.model') {
+      void sendModel(socket, request)
       return
     }
 

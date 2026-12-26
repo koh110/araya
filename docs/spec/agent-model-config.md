@@ -49,6 +49,25 @@ TUI の `/model` が Pi の `<dataDir>/pi/settings.json` に保存した default
 - thinking level は、設定ファイルの値 → Pi の model ごとの設定 → Pi の default → `medium` の順で決め、選ばれた model の対応範囲に丸めます。設定が `off` のときは Pi 側の最小の thinking に写像します。
 - 設定ファイルの model 指定が無いことを `null` として扱い、source は `araya-config`・`pi-settings` のいずれかとして保持します。
 
+## 実行中の切り替え
+
+main conversation の model は、bot を再起動せずに切り替えられます。
+
+- Discord では `/araya model` の option `model` と `thinking`、Paseo の chat と端末の `araya` では `/araya model <provider>/<model id> [--thinking <level>]`（`--model <provider>/<model id>` の形も可）で切り替えます。ACP provider（`araya acp`）で開いた Paseo の chat では、model の選択欄からも切り替えられます。
+- どの入口も同じ処理を通ります。実行中の turn は前の model のままで、次の依頼から新しい model を使い、`config.json` へ書き戻します。thinking level を指定しなければ `config.json` の値を保ちます。
+- model は共有している会話に 1 つです。どこで切り替えても、動作中のすべての ACP chat の選択欄に反映します。Paseo が止めた chat の表示は、次に使ったときに今の model へ揃います。
+- 選択欄で切り替えたときも、`/araya model` と同じ結果の文を chat に出します。切り替えられなければ、理由を添えたエラーを返します。
+- chat を開く操作では、共有している会話の model を変えません。Paseo の作成画面で選んだ model は適用しないので、開いた後に選択欄で選びます。
+- 使う model は会話が保存します。`config.json` の `agent.model` を手で書き換えて bot を再起動しても、既存の main conversation の model は変わりません。
+
+### ACP client への伝え方
+
+`araya acp` は、使用中の model と選べる model の全件を、ACP の config option（id・category とも `model`）で伝えます。Paseo は、chat を作成・再開した応答に model の選択肢があると、自分が覚えている model を適用し直します。chat を開いただけで共有している会話の model が変わらないよう、伝える時機を分けます。
+
+- 作成（`session/new`）: Paseo の chat として起動されたとき（環境変数 `PASEO_AGENT_ID` がある）は応答に載せず、履歴の再生が終わってから `config_option_update` で伝えます。Paseo が model 一覧を取るための起動と、ほかの ACP client には応答で返します。
+- 再開（`session/load`）: どの client でも応答に載せず、直後の `config_option_update` で伝えます。
+- 稼働中の bot が model の取得（Bridge の `conversation.model`）に対応していなければ、選択欄を出さず、会話と `/araya model` はそのまま使えます。
+
 ## 責務の分担
 
 - `loadConfig(env)` は環境変数と data directory を解決します。`loadConfigFile(configPath)` は設定ファイルを読み、model の値を検証します。

@@ -2,7 +2,14 @@ import { createHash, randomUUID, type Hash } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { Readable, Writable } from 'node:stream'
 
-import { agent, ndJsonStream } from '@agentclientprotocol/sdk'
+import {
+  agent,
+  ndJsonStream,
+  RequestError,
+  type SessionConfigOption,
+} from '@agentclientprotocol/sdk'
+
+import { formatModel } from '../config/model.ts'
 
 const MAX_REQUEST_FRAME_BYTES = 16 * 1024
 const MAX_RESPONSE_FRAME_BYTES = 2 * 1024 * 1024
@@ -10,6 +17,9 @@ const MAX_HISTORY_PAGE_ITEMS = 10
 const MAX_PROMPT_BYTES = 6 * 1024
 const MAX_CONTROL_ARGUMENT_BYTES = 6 * 1024
 const BRIDGE_PROTOCOL_VERSION = 1
+const MODEL_CONFIG_ID = 'model'
+// session/load の直後に model を知らせる回数。Paseo 0.22.4 の実測では、消えるのは先頭の 2 件まで
+const MODEL_NOTICES_AFTER_LOAD = 5
 export const ARAYA_SESSION_ID = 'araya:main'
 
 type BridgeResponse = {
@@ -461,6 +471,19 @@ function parseControlOptions(tokens: string[]) {
   return options
 }
 
+// 一覧の案内どおり model は位置引数でも受ける（`<provider>/<model id> --thinking high` など）
+function parseModelOptions(tokens: string[]) {
+  const named: string[] = []
+  while (tokens.length > 0) {
+    named.push(
+      ...(tokens[0]?.startsWith('--') === true
+        ? tokens.splice(0, 2)
+        : ['--model', ...tokens.splice(0, 1)]),
+    )
+  }
+  return parseControlOptions(named)
+}
+
 function parseControlCommand(content: string, requestId: string, conversationId: number) {
   const commandMatch = /^\/(araya|loop)(?:\s+([\s\S]*))?$/u.exec(content.trim())
   if (commandMatch === null) return undefined
@@ -471,8 +494,7 @@ function parseControlCommand(content: string, requestId: string, conversationId:
     if (first === undefined || !['status', 'stop', 'reset', 'model', 'help'].includes(first)) {
       throw createAcpBridgeError('control_command_invalid')
     }
-    // model だけ --model / --thinking の option を受ける（loop と同じ --key value 規約）。
-    // 他の subcommand は引数を従来どおり拒否する
+    // model だけ引数を受ける。他の subcommand は引数を従来どおり拒否する
     if (first !== 'model' && tokens.length > 0) {
       throw createAcpBridgeError('control_command_invalid')
     }
@@ -483,7 +505,7 @@ function parseControlCommand(content: string, requestId: string, conversationId:
       conversationId,
       subcommandGroup: null,
       subcommand: first,
-      options: first === 'model' ? parseControlOptions(tokens) : {},
+      options: first === 'model' ? parseModelOptions(tokens) : {},
     }
   }
   if (first === undefined) throw createAcpBridgeError('control_command_invalid')
@@ -508,6 +530,13 @@ function asText(value: unknown) {
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return isRecord(value) ? value : undefined
+}
+
+function modelLabel(value: unknown) {
+  const model = asRecord(value)
+  return typeof model?.provider === 'string' && typeof model.id === 'string'
+    ? formatModel({ provider: model.provider, id: model.id })
+    : undefined
 }
 
 function toolKind(name: string): 'read' | 'edit' | 'execute' | 'other' {
@@ -587,6 +616,9 @@ async function emitToolCall(
 type AcpAgentOptions = {
   // 'recent' は末尾の数件から replay する。main session の履歴は長大なので、端末画面は全件を読まない
   history?: 'all' | 'recent'
+  // Paseo の chat は、作成 form に残った前回の model を session/new の直後に適用する。chat を開いただけで
+  // 共有会話の model を変えないよう、true なら選択肢を応答に載せず、replay の後に知らせる
+  deferModelOptions?: boolean
 }
 
 export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}) {
@@ -606,6 +638,8 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
   let historyWatchController: AbortController | undefined
   let historyWatchTask: Promise<void> | undefined
   let historySyncTail: Promise<void> = Promise.resolve()
+  // client に最後に伝えた model
+  let announcedModel: string | undefined
 
   async function attach() {
     const result = resultOf(await requestBridge(socketPath, { op: 'conversation.attach' }))
@@ -651,6 +685,96 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
         limit = Math.max(1, Math.floor(limit / 2))
       }
     }
+  }
+
+  // Bridge が model を扱えないとき（古い resident など）は undefined。選択欄を出さないだけで session は使える
+  async function readModel(includeAvailable: boolean, signal?: AbortSignal) {
+    try {
+      const result = resultOf(
+        await requestBridge(
+          socketPath,
+          { op: 'conversation.model', includeAvailable },
+          15_000,
+          signal,
+        ),
+      )
+      if (result.conversationId !== attachedConversationId) {
+        throw createAcpBridgeError('conversation_identity_changed')
+      }
+      const current = modelLabel(result.current)
+      if (current === undefined) return undefined
+      return {
+        current,
+        available: Array.isArray(result.available)
+          ? result.available.flatMap((candidate) => {
+              return modelLabel(candidate) ?? []
+            })
+          : [],
+      }
+    } catch (error) {
+      if (isAcpBridgeError(error) && error.code !== 'conversation_identity_changed') {
+        return undefined
+      }
+      throw error
+    }
+  }
+
+  // client へ渡す選択肢。渡した model を覚えておき、変わったときだけ syncModel が知らせる
+  async function readModelOptions(signal?: AbortSignal) {
+    const model = await readModel(true, signal)
+    if (model === undefined) return []
+    announcedModel = model.current
+    return [
+      {
+        id: MODEL_CONFIG_ID,
+        name: 'Model',
+        category: 'model',
+        type: 'select' as const,
+        currentValue: model.current,
+        // 認証が切れるなどして一覧から外れていても、使用中の model は選択肢に残す
+        options: [...new Set([...model.available, model.current])].map((label) => {
+          return { value: label, name: label }
+        }),
+      },
+    ]
+  }
+
+  async function notifyModelOptions(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    configOptions: SessionConfigOption[],
+  ) {
+    if (configOptions.length === 0) return
+    await client.notify('session/update', {
+      sessionId,
+      update: { sessionUpdate: 'config_option_update', configOptions },
+    })
+  }
+
+  // Discord や別の画面で model が変わっても、選択欄を実際の model に合わせる
+  async function syncModel(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    signal?: AbortSignal,
+  ) {
+    const model = await readModel(false, signal)
+    if (model === undefined || model.current === announcedModel) return
+    await notifyModelOptions(client, await readModelOptions(signal))
+  }
+
+  // Paseo は session/load の応答に model があると、自分が保存していた model との違いを set_config_option で
+  // 埋める。停止中に変わった共有会話の model が戻ってしまうので、応答には載せず、直後の通知で伝える。
+  // 応答と一緒に届いた通知の先頭は、Paseo が応答を反映するときに消える。一方で、止まっていた chat で
+  // model を選ぶと、反映の数 ms 後には選択肢が要る。時間を空けずに続けて送り、どちらにも間に合わせる
+  function notifyModelAfterLoad(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    configOptions: SessionConfigOption[],
+  ) {
+    setImmediate(() => {
+      void Promise.all(
+        Array.from({ length: MODEL_NOTICES_AFTER_LOAD }, () => {
+          return notifyModelOptions(client, configOptions)
+        }),
+      ).catch(() => {})
+    })
   }
 
   function cursorBeforeTranscriptItem(itemId: string) {
@@ -851,11 +975,13 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
           if (conversationId === undefined) return
           watch = await openHistoryWatch(socketPath, conversationId, signal)
           await syncHistory(client, signal)
+          await syncModel(client, signal)
           retryDelayMs = 250
           while (!signal.aborted) {
             await watch.nextChange()
             if (signal.aborted) return
             await syncHistory(client, signal)
+            await syncModel(client, signal)
           }
         } catch (error) {
           if (signal.aborted) return
@@ -916,7 +1042,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
           {
             name: 'araya',
             description: 'Araya main session を操作',
-            input: { hint: 'status | stop | reset | model | help' },
+            input: { hint: 'status | stop | reset | model [<provider>/<model id>] | help' },
           },
           {
             name: 'loop',
@@ -956,6 +1082,48 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
     void initialReplay.catch(() => {})
   }
 
+  async function sendControlText(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    requestId: string,
+    text: string,
+  ) {
+    if (text === '') return
+    await client.notify('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: requestId,
+        content: { type: 'text', text },
+      },
+    })
+  }
+
+  // /araya model と同じ操作。結果の文は thinking level や設定ファイルへの書き戻しの成否も伝えるので、会話に出す
+  async function switchModel(
+    client: { notify(method: 'session/update', params: unknown): Promise<void> },
+    model: string,
+  ) {
+    const requestId = randomUUID()
+    const text = asText(
+      resultOf(
+        await requestBridge(socketPath, {
+          op: 'control.execute',
+          requestId,
+          commandName: 'araya',
+          conversationId: attachedConversationId,
+          subcommandGroup: null,
+          subcommand: 'model',
+          options: { model },
+        }),
+      ).text,
+    )
+    // 切り替えられなくても Bridge は成功で返し、理由を文で伝える。成否は会話の model で確かめる
+    if ((await readModel(false))?.current !== model) {
+      throw RequestError.internalError(undefined, text)
+    }
+    await sendControlText(client, requestId, text)
+  }
+
   return agent()
     .onConnect(({ signal }) => {
       connectionSignal = signal
@@ -976,8 +1144,9 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
     })
     .onRequest('session/new', async ({ client }) => {
       await attach()
+      const configOptions = options.deferModelOptions === true ? [] : await readModelOptions()
       scheduleInitialReplay(client)
-      return { sessionId }
+      return configOptions.length === 0 ? { sessionId } : { sessionId, configOptions }
     })
     .onRequest('session/load', async ({ params, client }) => {
       if (params.sessionId !== sessionId) throw createAcpBridgeError('session_not_found')
@@ -985,8 +1154,22 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
       const pendingReplay = initialReplay
       if (pendingReplay !== undefined) await pendingReplay.catch(() => {})
       await pauseHistoryWatching()
-      await replay(client)
+      await attach()
+      const configOptions = await readModelOptions()
+      await replay(client, true)
       if (initialReplay === pendingReplay) initialReplay = undefined
+      notifyModelAfterLoad(client, configOptions)
+    })
+    .onRequest('session/set_config_option', async ({ params, client }) => {
+      if (params.sessionId !== sessionId) throw createAcpBridgeError('session_not_found')
+      if (params.configId !== MODEL_CONFIG_ID || typeof params.value !== 'string') {
+        throw RequestError.invalidParams(undefined, `unsupported config option: ${params.configId}`)
+      }
+      await attach()
+      if ((await readModel(false))?.current !== params.value) {
+        await switchModel(client, params.value)
+      }
+      return { configOptions: await readModelOptions() }
     })
     .onRequest('session/prompt', async ({ params, client, signal }) => {
       if (params.sessionId !== sessionId) throw createAcpBridgeError('session_not_found')
@@ -1022,17 +1205,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
           const control = resultOf(
             await requestBridge(socketPath, command, 15_000, cancellation.signal),
           )
-          const text = asText(control.text)
-          if (text !== '') {
-            await client.notify('session/update', {
-              sessionId,
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                messageId: requestId,
-                content: { type: 'text', text },
-              },
-            })
-          }
+          await sendControlText(client, requestId, asText(control.text))
           return { stopReason: 'end_turn' }
         }
 
@@ -1162,7 +1335,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
     })
 }
 
-export async function runAcpAgent(socketPath: string) {
+export async function runAcpAgent(socketPath: string, options: AcpAgentOptions = {}) {
   const inputReader = Readable.toWeb(process.stdin).getReader()
   const input = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -1182,5 +1355,5 @@ export async function runAcpAgent(socketPath: string) {
     },
   })
   const stream = ndJsonStream(Writable.toWeb(process.stdout), input)
-  createAcpAgent(socketPath).connect(stream)
+  createAcpAgent(socketPath, options).connect(stream)
 }
