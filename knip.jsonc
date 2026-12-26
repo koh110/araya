@@ -27,8 +27,5 @@
     "packages/pi-durable-paseo-provider": {
       "entry": ["index.server.ts!", "server/contribute.ts!"],
     },
-    "packages/araya-main-paseo-provider": {
-      "entry": ["index.client.tsx!", "index.server.ts!"],
-    },
   },
 }

@@ -881,13 +881,6 @@ test('deploy: root の npm pack 用 manifest が Discord bot の runtime depende
   const rootFilePaths = rootFiles
   assert.ok(rootFilePaths.includes('packages/pi-durable-paseo-provider/paseo-plugin.json'))
   assert.ok(rootFilePaths.includes('packages/pi-durable-paseo-provider/server'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/paseo-plugin.json'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/README.md'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/index.client.tsx'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/index.server.ts'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/package.json'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/tsconfig.json'))
-  assert.ok(rootFilePaths.includes('packages/araya-main-paseo-provider/server'))
 })
 
 test('deploy: Pi Durable Paseo provider は型依存を含まない事前bundleを同梱する', async () => {
@@ -996,13 +989,6 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
       'packages/pi-durable-paseo-provider/server/contribute.ts',
       'packages/pi-durable-paseo-provider/server/dist/index.server.js',
       'packages/pi-durable-paseo-provider/server/dist/index.server.d.ts',
-      'packages/araya-main-paseo-provider/paseo-plugin.json',
-      'packages/araya-main-paseo-provider/README.md',
-      'packages/araya-main-paseo-provider/index.client.tsx',
-      'packages/araya-main-paseo-provider/index.server.ts',
-      'packages/araya-main-paseo-provider/package.json',
-      'packages/araya-main-paseo-provider/tsconfig.json',
-      'packages/araya-main-paseo-provider/server/provider.ts',
       'scripts/migrate-loop-state-v11.mjs',
       'scripts/migrate-archived-loop-proposals.mjs',
     ]) {
@@ -1014,8 +1000,7 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
     assert.equal(
       packedPaths.some((entry) => {
         return (
-          (entry.startsWith('packages/pi-durable-paseo-provider/') ||
-            entry.startsWith('packages/araya-main-paseo-provider/')) &&
+          entry.startsWith('packages/pi-durable-paseo-provider/') ||
           entry.split('/').includes('node_modules')
         )
       }),

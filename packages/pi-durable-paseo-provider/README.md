@@ -30,7 +30,7 @@ Server entrypoint は Araya の build 時に生成する `server/dist/index.serv
 - `sessions` は既存 conversation を ID 順に列挙し、fork/owned conversation も含めます。
 - session open は同じ conversation の fork-aware history を読み、`Storage.scanEntries()` polling で後続 entry を反映します。
 - provider は `session.list` と `session.persistence` のみを advertise します。新規 conversation の作成、prompt 送信、interrupt、archive、設定変更には対応せず、prompt は `read_only_session` で拒否します。
-- Pi Durable の標準 Pi JSONL import、Araya Main Provider、Araya Bridge 経由の会話継続とは別の経路です。既存会話の継続・書き込みには session owner の Provider/Bridge を使ってください。
+- Pi Durable の標準 Pi JSONL import、`araya acp` による Araya Bridge 経由の会話継続とは別の経路です。既存会話の継続・書き込みには session owner の Provider/Bridge を使ってください。
 
 ## Development
 

@@ -9,11 +9,7 @@ const repoRoot = path.resolve(import.meta.dirname, '../../..')
 // root package.json の `files` と provider 各 package の `files` から検証する。
 // root の `files` に provider の manifest / entry / server が落ちると、
 // 配布物から plugin が消えても気づけないため、ここで固定する。
-const PROVIDER_PACKAGES = [
-  'packages/araya-main-paseo-provider',
-  'packages/pi-durable-paseo-provider',
-  'packages/paseo-session-monitor',
-]
+const PROVIDER_PACKAGES = ['packages/pi-durable-paseo-provider', 'packages/paseo-session-monitor']
 
 async function readJson(file: string): Promise<unknown> {
   const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf8'))
