@@ -463,6 +463,36 @@ test('loop tick: active goal が無ければ model を呼ばない', async () =>
   }
 })
 
+test('loop tick: 同時の tickOnce は同じ occurrence を二重実行しない', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5, notifyDecisions: ['investigate'] },
+    goals: [goalFixture()],
+  })
+
+  try {
+    const outcomes = await Promise.all([fixture.loop.tickOnce(), fixture.loop.tickOnce()])
+
+    assert.deepEqual(
+      outcomes
+        .map((outcome) => {
+          return outcome.kind
+        })
+        .sort(),
+      ['already_running', 'ran'],
+    )
+    assert.equal(
+      outcomes.filter((outcome) => {
+        return outcome.kind === 'ran'
+      }).length,
+      1,
+    )
+    assert.equal(fixture.decideInputs.length, 1)
+    assert.equal((await fixture.readState()).runs.length, 1)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を state に残して通知する', async () => {
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, notifyDecisions: ['investigate'] },

@@ -2350,6 +2350,13 @@ export function createLoop(deps: LoopTickDeps) {
       return { kind: 'already_running' }
     }
 
+    running = true
+    return tickOnceBody().finally(() => {
+      running = false
+    })
+  }
+
+  async function tickOnceBody(): Promise<LoopTickOutcome> {
     const state = await readLoopState(deps.dataDir)
 
     if (!state.settings.enabled) {
@@ -2422,7 +2429,6 @@ export function createLoop(deps: LoopTickDeps) {
 
     const runsToday = modelRunsOfToday(state, now)
 
-    running = true
     const startedAt = now
     // 観測 snapshot は model 判断の成否に関わらず occurrence の事実として残す（失敗 path でも追記する）
     let occurrenceSnapshot: LoopObservationSnapshot | null = null
@@ -2970,8 +2976,6 @@ export function createLoop(deps: LoopTickDeps) {
         consecutiveFailures,
         message: deps.redactor.redact(errorMessage(error)).slice(0, 500),
       }
-    } finally {
-      running = false
     }
   }
 
