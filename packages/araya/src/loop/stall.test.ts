@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'vite-plus/test'
 
 import { classifyLoopStall, LOOP_STALL_THRESHOLD_MS } from './stall.js'
 

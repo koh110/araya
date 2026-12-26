@@ -23,7 +23,10 @@ export type LoopStallInput = {
   thresholdMs?: number
 }
 
-export function classifyLoopStall(input: LoopStallInput, nowMs: number) {
+export function classifyLoopStall(
+  input: LoopStallInput,
+  nowMs: number,
+): LoopStallClassification {
   if (input.status === 'awaiting_verification') {
     return { kind: 'awaiting_decision' }
   }
