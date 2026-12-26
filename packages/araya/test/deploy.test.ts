@@ -1000,7 +1000,7 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
     assert.equal(
       packedPaths.some((entry) => {
         return (
-          entry.startsWith('packages/pi-durable-paseo-provider/') ||
+          entry.startsWith('packages/pi-durable-paseo-provider/') &&
           entry.split('/').includes('node_modules')
         )
       }),
