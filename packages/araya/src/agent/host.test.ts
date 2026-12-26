@@ -1955,6 +1955,66 @@ test('agent host: runWorker は 2 件を並行して実行し、報告は main �
   }
 }, 30_000)
 
+test('agent host: restart 後も同じ requestId の child task に再接続する', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  let workerCalls = 0
+  let reportCalls = 0
+
+  models.script((view) => {
+    if (view.prompt.includes('WORKER-RESTART-ID')) {
+      workerCalls += 1
+      return answer('再接続後も同じ作業結果')
+    }
+
+    return answer('main report')
+  })
+
+  async function openHost() {
+    return await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {
+        reportCalls += 1
+      },
+      context: BACKGROUND_CONTEXT,
+    })
+  }
+
+  try {
+    const firstHost = await openHost()
+    try {
+      assert.ok(firstHost.runWorker !== undefined)
+      const first = await firstHost.runWorker({
+        requestId: 'restart-worker',
+        content: 'WORKER-RESTART-ID',
+      })
+      assert.equal(typeof first === 'string' ? first : first.outcome, 'completed')
+    } finally {
+      await firstHost.close()
+    }
+
+    const restartedHost = await openHost()
+    try {
+      assert.ok(restartedHost.runWorker !== undefined)
+      const resumed = await restartedHost.runWorker({
+        requestId: 'restart-worker',
+        content: 'WORKER-RESTART-ID',
+      })
+      assert.equal(typeof resumed === 'string' ? resumed : resumed.outcome, 'completed')
+      assert.equal(workerCalls, 1)
+      assert.equal(reportCalls, 1)
+    } finally {
+      await restartedHost.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
 test('agent host: runWorker の使用量は child の作業だけを記録し、再接続しても重複しない', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
