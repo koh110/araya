@@ -4646,6 +4646,7 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
         cacheWriteTokens: 0,
         totalTokens: 11,
       },
+      verification: null,
     })
     assert.equal(finished.request.startedAt, null)
 
@@ -4660,6 +4661,28 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
     assert.equal(failed.request.workEvidence?.outcome, 'failed')
     assert.equal(failed.request.workEvidence?.durationMs, 60_000)
     assert.equal(failed.request.workEvidence?.modelUsage, null)
+    assert.equal(failed.request.workEvidence?.verification, null)
+
+    // verification を渡した場合は参照情報のみを根拠に残す
+    const fourthKey = await enqueueOne('evidence-verified', '2026-11-20T04:00:00.000Z')
+    await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T04:01:00.000Z'))
+    const verified = await finishLoopInject(fixture.dataDir, fourthKey, {
+      ok: true,
+      workOutcome: 'completed',
+      verification: {
+        target: '784d5d9',
+        method: 'npm test',
+        result: 'pass',
+        artifactRef: 'https://github.com/koh110/araya/pull/380',
+      },
+      nowMs: Date.parse('2026-11-20T04:02:00.000Z'),
+    })
+    assert.deepEqual(verified.request.workEvidence?.verification, {
+      target: '784d5d9',
+      method: 'npm test',
+      result: 'pass',
+      artifactRef: 'https://github.com/koh110/araya/pull/380',
+    })
 
     // 配送失敗では根拠を残さない
     const thirdKey = await enqueueOne('evidence-delivery-failed', '2026-11-20T03:00:00.000Z')

@@ -2247,6 +2247,7 @@ test('loop cli inject list: model/token usage の既知値と unknown を分け�
     assert.match(listed.output, /model: faux\/faux-1 \/ tokens: 11/u)
     assert.match(listed.output, /model\/token: 不明/u)
     assert.doesNotMatch(listed.output, /tokens: 0/u)
+    assert.match(listed.output, /verification: 未記録/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

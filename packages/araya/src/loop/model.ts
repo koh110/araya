@@ -376,6 +376,17 @@ type LoopWorkEvidence = {
   delivery: 'worker'
   // UsageDoc から当該 worker submission の増分を取れない場合は null（0 として推測しない）
   modelUsage?: LoopModelUsage | null
+  // 対象 revision/fingerprint・確認方法・結果・artifact 参照。供給元が無い場合は
+  // null（未記録）として残し、推測で埋めない。raw transcript・tool 引数/結果は入れない
+  verification?: LoopWorkVerification | null
+}
+
+// 完了の根拠の検証部分。いずれも参照情報のみで、本文や tool の生データを保存しない
+export type LoopWorkVerification = {
+  target: string | null
+  method: string | null
+  result: string | null
+  artifactRef: string | null
 }
 
 export type LoopModelUsage = {
@@ -1619,6 +1630,7 @@ function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
       'attempts',
       'delivery',
       'modelUsage',
+      'verification',
     ])
   ) {
     return false
@@ -1644,24 +1656,33 @@ function isWorkEvidenceShape(value: unknown): value is LoopWorkEvidence {
     return false
   }
 
+  const verificationOk =
+    value.verification === undefined ||
+    value.verification === null ||
+    isLoopWorkVerificationShape(value.verification)
+  const modelUsageOk =
+    value.modelUsage === undefined ||
+    value.modelUsage === null ||
+    isLoopModelUsageShape(value.modelUsage)
+
   if (value.startedAt === null) {
-    return (
-      value.durationMs === null &&
-      (value.modelUsage === undefined ||
-        value.modelUsage === null ||
-        isLoopModelUsageShape(value.modelUsage))
-    )
+    return value.durationMs === null && verificationOk && modelUsageOk
   }
 
   const durationMs = Date.parse(value.finishedAt) - Date.parse(value.startedAt)
 
-  return (
-    value.durationMs === durationMs &&
-    durationMs >= 0 &&
-    (value.modelUsage === undefined ||
-      value.modelUsage === null ||
-      isLoopModelUsageShape(value.modelUsage))
-  )
+  return value.durationMs === durationMs && durationMs >= 0 && verificationOk && modelUsageOk
+}
+
+const MAX_WORK_VERIFICATION_FIELD_CHARS = 500
+
+function isLoopWorkVerificationShape(value: unknown): value is LoopWorkVerification {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['target', 'method', 'result', 'artifactRef'])) {
+    return false
+  }
+  return (['target', 'method', 'result', 'artifactRef'] as const).every((key) => {
+    return value[key] === null || isBoundedText(value[key], MAX_WORK_VERIFICATION_FIELD_CHARS)
+  })
 }
 
 function isLoopModelUsageShape(value: unknown): value is LoopModelUsage {

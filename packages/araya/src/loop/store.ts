@@ -79,6 +79,7 @@ import {
   type LoopSettings,
   type LoopState,
   type LoopWorkOutcome,
+  type LoopWorkVerification,
   defaultState,
   isoUtc,
   isProposalAutoDispatchAllowed,
@@ -1885,6 +1886,7 @@ export async function finishLoopInject(
     error?: string
     workOutcome?: LoopWorkOutcome
     modelUsage?: LoopModelUsage | null
+    verification?: LoopWorkVerification | null
   },
 ): Promise<LoopInjectFinish> {
   return await updateLoopState(dataDir, (state): LoopInjectFinish => {
@@ -1919,6 +1921,7 @@ export async function finishLoopInject(
               attempts: request.attempts,
               delivery: 'worker',
               modelUsage: input.modelUsage ?? null,
+              verification: input.verification ?? null,
             }
       request.startedAt = null
       request.workOutcome = input.workOutcome ?? null
