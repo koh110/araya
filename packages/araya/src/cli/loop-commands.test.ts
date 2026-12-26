@@ -2226,10 +2226,7 @@ test('loop cli evidence: delivery 前後の open list の変化を出す（goal 
       /merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しません/u,
     )
     assert.match(result.output, /goal araya-quality/u)
-    assert.match(
-      result.output,
-      /loop-inject:cli-proposal:1 \[dispatch\] @ 2026\/11\/19 17:55:00/u,
-    )
+    assert.match(result.output, /loop-inject:cli-proposal:1 \[dispatch\] @ 2026\/11\/19 17:55:00/u)
     assert.match(result.output, /delivery 時点の観測: loop:2026-11-19T08:00:00\.000Z/u)
     assert.match(result.output, /koh110\/araya: closed issue #10 \/ opened PR #33/u)
     assert.match(result.output, /loop:2026-11-19T08:00:00\.000Z -> loop:2026-11-19T09:00:00\.000Z/u)
