@@ -29,14 +29,7 @@
     "packages/pi-durable-paseo-provider/index.server.ts",
     "packages/pi-durable-paseo-provider/package.json",
     "packages/pi-durable-paseo-provider/tsconfig.json",
-    "packages/pi-durable-paseo-provider/server",
-    "packages/araya-main-paseo-provider/paseo-plugin.json",
-    "packages/araya-main-paseo-provider/README.md",
-    "packages/araya-main-paseo-provider/index.client.tsx",
-    "packages/araya-main-paseo-provider/index.server.ts",
-    "packages/araya-main-paseo-provider/package.json",
-    "packages/araya-main-paseo-provider/tsconfig.json",
-    "packages/araya-main-paseo-provider/server"
+    "packages/pi-durable-paseo-provider/server"
   ],
   "type": "module",
   "scripts": {
@@ -47,7 +40,7 @@
     "postbuild": "node scripts/copy-package-metadata.mjs && node packages/pi-durable-paseo-provider/scripts/build.mjs",
     "deploy": "sh scripts/deploy.sh",
     "prepack": "npm run build",
-    "test": "npm run build && vp test run --config=./vite.config.ts && npm run typecheck --workspace=paseo-session-monitor && npm run typecheck --workspace=araya-main-paseo-provider",
+    "test": "npm run build && vp test run --config=./vite.config.ts && npm run typecheck --workspace=paseo-session-monitor",
     "typecheck": "npm run build --workspace @araya/shared && tsc -p tsconfig.json",
     "lint": "vp lint",
     "format": "vp fmt",

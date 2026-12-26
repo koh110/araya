@@ -17,7 +17,6 @@ import { readProcessEnvironment } from './config.ts'
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 
 const PROVIDER_IDS: Record<string, string> = {
-  'araya-main-paseo-provider': 'araya-main',
   'pi-durable-paseo-provider': 'pi-durable',
   'paseo-session-monitor': 'session-monitor',
 }
