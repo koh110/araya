@@ -416,12 +416,23 @@ export function createReporterTask(deps: {
           return
         }
 
-        const submission = await child.submit(
-          {
+        const requestId = `araya-send-${runtime.taskId}`
+        await runtime.commit(async (tx) => {
+          await child.admit(tx, {
             type: 'input',
             content: input.message,
-            requestId: `araya-send-${runtime.taskId}`,
-          },
+            requestId,
+          })
+          return undefined
+        }, context)
+
+        // admission は task abort mark と同じ commit line 上で済ませる。stop が先なら
+        // admit を拒否し、admit が先なら child.abort が既存 submission を取り下げる。
+        if (runtime.signal.aborted) return
+
+        // admission 済みの stable request ID を再取得し、その receipt を wait する
+        const submission = await child.submit(
+          { type: 'input', content: input.message, requestId },
           context,
         )
         const settled = await submission.wait(context)
@@ -735,26 +746,34 @@ function createTaskTool(deps: TaskToolDependencies) {
       }
 
       if (action === 'stop') {
-        const conversationId = await api.commit(async (tx) => {
+        const worker = await api.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, api.conversationId)
           const entry = doc.agents[name]
 
-          return entry === undefined ? null : entry.conversationId
+          return entry === undefined
+            ? null
+            : { conversationId: entry.conversationId, taskId: entry.taskId }
         }, context)
 
-        if (conversationId === null) {
+        if (worker === null) {
           return textResult(`task[${name}] はありません。`, true)
         }
 
         const harness = deps.getHarness()
         const child =
-          harness === undefined ? undefined : await harness.conversation(conversationId, context)
+          harness === undefined
+            ? undefined
+            : await harness.conversation(worker.conversationId, context)
 
         if (child === undefined) {
           return textResult('task を中止できませんでした（conversation がありません）。', true)
         }
 
-        await child.abort(context, { background: true })
+        const taskAbort =
+          worker.taskId === undefined || harness === undefined
+            ? Promise.resolve()
+            : harness.abortTask(worker.taskId, context)
+        await Promise.all([child.abort(context, { background: true }), taskAbort])
 
         return textResult(`task[${name}] の中止を要求しました。`)
       }
@@ -2278,17 +2297,23 @@ export async function openArayaAgentHost(
           throw new Error('child_conversation_invalid')
         }
 
-        const isOwnedChild = await root.commit(async (tx) => {
+        const worker = await root.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, root.id)
-          return Object.values(doc.agents).some((entry) => {
-            return entry.conversationId === conversationId
+          const entry = Object.values(doc.agents).find((candidate) => {
+            return candidate.conversationId === conversationId
           })
+
+          return entry === undefined ? null : { taskId: entry.taskId }
         }, input.context)
-        if (!isOwnedChild) throw new Error('child_conversation_not_owned')
+        if (worker === null) throw new Error('child_conversation_not_owned')
 
         const child = await activeHarness.conversation(conversationId, input.context)
         if (child === undefined) throw new Error('child_conversation_unavailable')
-        await child.abort(input.context, { background: true })
+        const taskAbort =
+          worker.taskId === undefined
+            ? Promise.resolve()
+            : activeHarness.abortTask(worker.taskId, input.context)
+        await Promise.all([child.abort(input.context, { background: true }), taskAbort])
       },
       close: async () => {
         hostClosed = true

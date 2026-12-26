@@ -20,6 +20,7 @@ import {
 } from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
 import { answer, createFauxModels, modelError, toolCall } from '../../test/support/faux-shiki.ts'
+import { SubagentsDoc } from './progress.ts'
 import {
   TRANSIENT_REMOVAL_ERROR_CODES,
   fixtureRootExists,
@@ -40,6 +41,14 @@ type ReporterSendTestSeam = {
 type ReporterAbortTestSeam = {
   definition: {
     abort(task: unknown, runtime: unknown, context: unknown): Promise<void>
+  }
+}
+
+type ReporterDeliveryTestSeam = {
+  definition: {
+    phases: {
+      deliver(task: unknown, runtime: unknown, context: unknown): Promise<void>
+    }
   }
 }
 
@@ -232,6 +241,60 @@ test('agent host: abort で送信待ちの task report retention も解除する
   assert.equal(attemptedEvents.length, 2)
   assert.ok(releasedEvents.includes(reportEventId))
   assert.equal(releasedEvents.length, 2)
+})
+
+test('agent host: reporter の child input は task abort と原子的に受け付ける', async () => {
+  const admissions: unknown[] = []
+  const submissions: unknown[] = []
+  let inCommit = false
+  const child = {
+    admit: async (_tx: unknown, draft: unknown) => {
+      assert.equal(inCommit, true, 'child input の admission は task commit 内で行う')
+      admissions.push(draft)
+      return 1
+    },
+    submit: async (draft: unknown) => {
+      assert.equal(inCommit, false, 'commit 後に同じ admission を再取得する')
+      submissions.push(draft)
+      return {
+        wait: async () => {
+          return { status: 'unanswered', reason: 'aborted' }
+        },
+      }
+    },
+  }
+  const reporter: ReporterDeliveryTestSeam = createReporterTask({
+    deliveryRetryMs: 1,
+    deliverReport: async () => {},
+  })
+  const runtime = {
+    signal: new AbortController().signal,
+    conversation: async () => {
+      return child
+    },
+    commit: async (update: (tx: unknown) => unknown) => {
+      inCommit = true
+      try {
+        await update({})
+      } finally {
+        inCommit = false
+      }
+    },
+  }
+  const task = {
+    input: {
+      name: 'worker',
+      childConversationId: 2,
+      mainConversationId: 1,
+      message: 'requested work',
+    },
+    state: { checkpoint: { phase: 'deliver' } },
+  }
+
+  await reporter.definition.phases.deliver(task, runtime, {})
+
+  assert.equal(admissions.length, 1)
+  assert.deepEqual(submissions, admissions)
 })
 
 test('agent host: abort 通知の永続受付に失敗しても handler の中で再試行し、受付できたら terminal 化する', async () => {
@@ -2011,6 +2074,97 @@ test('agent host: restart 後も同じ requestId の child task に再接続す�
       await restartedHost.close()
     }
   } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: 受付直後に child を個別停止すると reporter task も abort される', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const workerStarted = Promise.withResolvers<void>()
+  const reports: string[] = []
+  let workerCalls = 0
+  let harness: Awaited<ReturnType<typeof Harness.open>> | undefined
+  const openHarness = Harness.open
+
+  models.faux.setResponses(
+    Array.from({ length: 6 }, () => {
+      return async (context: { messages: unknown[] }, options?: { signal?: AbortSignal }) => {
+        if (!JSON.stringify(context.messages).includes('WORKER-STOP-AFTER-ACCEPT')) {
+          return answer('main report')
+        }
+
+        workerCalls += 1
+        workerStarted.resolve()
+        await new Promise<never>((_resolve, reject) => {
+          options?.signal?.addEventListener(
+            'abort',
+            () => {
+              reject(new Error('aborted'))
+            },
+            { once: true },
+          )
+        })
+        return answer('unexpected worker completion')
+      }
+    }),
+  )
+
+  vi.spyOn(Harness, 'open').mockImplementation(async (storage, options, context) => {
+    harness = await openHarness(storage, options, context)
+    return harness
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async (_name, _text, _eventId, kind) => {
+        reports.push(kind)
+      },
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const running = host.runWorker({
+        requestId: 'stop-after-acceptance',
+        content: 'WORKER-STOP-AFTER-ACCEPT',
+      })
+      await workerStarted.promise
+
+      assert.ok(harness !== undefined)
+      const root = await harness.root(BACKGROUND_CONTEXT)
+      const worker = await root.commit(async (tx) => {
+        const doc = await tx.doc(SubagentsDoc, root.id)
+        const entry = Object.values(doc.agents).find((candidate) => {
+          return candidate.taskId !== undefined
+        })
+
+        if (entry === undefined) return undefined
+
+        return {
+          conversationId: entry.conversationId,
+          taskId: entry.taskId,
+        }
+      }, BACKGROUND_CONTEXT)
+      assert.ok(worker !== undefined)
+      assert.ok(host.stopChildConversation !== undefined)
+
+      await host.stopChildConversation(worker.conversationId)
+
+      const result = await running
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'stopped')
+      assert.equal(workerCalls, 1)
+      assert.deepEqual(reports, ['task-abort'])
+    } finally {
+      await host.close()
+    }
+  } finally {
+    vi.restoreAllMocks()
     await removeTempFixture(fixture)
   }
 }, 30_000)
