@@ -2,7 +2,12 @@ import os from 'node:os'
 
 import { parseCliArguments } from './arguments.ts'
 import { runAcpAgent } from './acp.ts'
-import { loadConfig, loadPiSdk, withPiEnvironment } from '../config/environment.ts'
+import {
+  isPaseoChatProcess,
+  loadConfig,
+  loadPiSdk,
+  withPiEnvironment,
+} from '../config/environment.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
 import { runDecisionInboxCommand } from './decision-inbox.ts'
 import { loopSubcommandHelp, runLoopCommand } from './loop-commands.ts'
@@ -239,7 +244,9 @@ export async function runCli(
       return
     }
     const config = loadConfig(env)
-    await runAcpAgent(frontendBridgeSocketPath(config.dataDir))
+    await runAcpAgent(frontendBridgeSocketPath(config.dataDir), {
+      deferModelOptions: isPaseoChatProcess(env),
+    })
     return
   }
 

@@ -8,6 +8,7 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Message, ThinkingLevel } from '@earendil-works/pi-ai'
 import { obj, opt, str, int } from '@earendil-works/pi-schema'
 import {
+  AgentDoc,
   CompactionEntry,
   configure,
   createRegistry,
@@ -18,6 +19,7 @@ import {
   type CompactionSettings,
   type Conversation,
   type ConversationId,
+  type ConversationView,
   type EntryId,
   type EntryRecord,
   UsageDoc,
@@ -94,6 +96,11 @@ function isEntryId(value: number): value is EntryId {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// subscribeHistory が知らせる変化。実行中の途中経過でも commit は来るので、最新の entry と model だけを比べる
+function watchedState(view: ConversationView) {
+  return JSON.stringify([view.entries.at(-1)?.id, view.docs[AgentDoc.definition.kind]?.model])
 }
 
 // compaction の実効 reserveTokens。要約出力枠（floor(0.8 × reserveTokens)）と session 起動時
@@ -1192,6 +1199,9 @@ export type ArayaAgentSession = {
   // /araya model（引数なし）: 選択できる model の一覧（設定済み provider の snapshot。ネットワークには行かない）。
   // 古い session fake は未対応でもよい
   listModels?(): Promise<readonly ModelReference[]>
+  // main conversation が次の submit で使う model。会話が保存している値なので、設定ファイルと違うこともある。
+  // 会話に model が無ければ null。古い session fake は未対応でもよい
+  currentModel?(): Promise<ModelReference | null>
   // redacted な durable transcript を entry/message cursor から再生する。古い session fake は未対応でもよい
   history?(input: {
     cursor: string | null
@@ -1199,7 +1209,8 @@ export type ArayaAgentSession = {
     includeTools?: boolean
     chunkLargeItems?: boolean
   }): Promise<ArayaAgentHistory>
-  // Pi Durable のcommitを通知する。初期再生・再接続時の復旧は history cursor を使う
+  // Pi Durable のcommitのうち、新しい entry と model の切り替えを通知する。
+  // 初期再生・再接続時の復旧は history cursor を使う
   subscribeHistory?(listener: () => void): Promise<() => void>
   // Bridge 再起動後に requestId から durable submission を照会する
   submissionStatus?(requestId: string): Promise<ArayaAgentSubmissionStatus>
@@ -1379,12 +1390,12 @@ export async function openArayaAgentHost(
             return
           }
 
-          let latestEntryId = watch.value.entries.at(-1)?.id
+          let latest = watchedState(watch.value)
           watch.start(async (call) => {
             if (hostClosed || call.kind !== 'value') return
-            const nextEntryId = call.value.entries.at(-1)?.id
-            if (nextEntryId === latestEntryId) return
-            latestEntryId = nextEntryId
+            const next = watchedState(call.value)
+            if (next === latest) return
+            latest = next
 
             for (const listener of historyListeners) {
               try {
@@ -2041,6 +2052,11 @@ export async function openArayaAgentHost(
           .sort((a, b) => {
             return `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`)
           })
+      },
+      currentModel: async () => {
+        const model = (await root.agent(input.context)).model
+
+        return model === undefined ? null : { provider: model.provider, id: model.modelId }
       },
       loopDecide: async (request: LoopDecideRequest) => {
         // 使用量は run ごとに零から。前の run の実績を引くと上限が動かなくなる

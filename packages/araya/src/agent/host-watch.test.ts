@@ -81,6 +81,50 @@ test('agent host: Pi Durable の transcript watch は新しい history entry を
   }
 })
 
+test('agent host: transcript watch は、entry が増えない model の切り替えも通知する', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture, { modelIds: ['faux-first', 'faux-second'] })
+  const provider = models.model.provider
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider, modelId: 'faux-first', thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+    let notifications = 0
+
+    try {
+      const { currentModel, setModel, subscribeHistory } = host
+      if (currentModel === undefined || setModel === undefined || subscribeHistory === undefined) {
+        assert.fail('model の操作か購読がありません')
+      }
+      assert.deepEqual(await currentModel(), { provider, id: 'faux-first' })
+
+      await subscribeHistory(() => {
+        notifications += 1
+      })
+      await setModel({ provider, id: 'faux-second', thinkingLevel: null })
+
+      assert.ok(
+        await waitUntil(() => {
+          return notifications > 0
+        }, 5_000),
+        'model の切り替えがsubscriberへ通知される',
+      )
+      assert.deepEqual(await currentModel(), { provider, id: 'faux-second' })
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
 test('agent host: Pi Durable watch の開始失敗後に次の購読で再試行する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)

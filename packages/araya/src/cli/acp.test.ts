@@ -202,6 +202,19 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         )
         return
       }
+      if (request.op === 'conversation.model') {
+        // model を読めない古い Bridge。本物と同じ形で拒否する
+        expectedDisconnects.add(socket)
+        socket.end(
+          `${JSON.stringify({
+            version: 1,
+            id: request.id,
+            ok: false,
+            error: { code: 'unsupported_operation' },
+          })}\n`,
+        )
+        return
+      }
       if (request.op === 'conversation.history') expectedDisconnects.add(socket)
       if (request.op === 'conversation.submit' && request.content === 'cancel me') {
         cancelRequestId = request.requestId
@@ -609,7 +622,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       historyHold = initialReplayHold
       releaseHistoryHolds.push(initialReplayHold.release)
       const session = await connection.agent.request('session/new', { cwd: root, mcpServers: [] })
-      assert.equal(session.sessionId, 'araya:main')
+      assert.deepEqual(session, { sessionId: 'araya:main' })
       sessionRegistered = true
       assert.equal(prematureUpdates.length, 0)
       for (let attempt = 0; attempt < 100 && !initialReplayHold.isHeld(); attempt += 1) {
