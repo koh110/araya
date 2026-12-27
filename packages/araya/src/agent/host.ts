@@ -358,6 +358,7 @@ function workerEvidenceInstructions(requestId: string) {
   return [
     'この依頼は Loop の作業です。最後の報告には、次の形式の構造化根拠 block を必ず1つだけ付けてください。',
     'requestId は変更せず、その依頼の対象を revision または fingerprint で示してください。特定できない場合は target を {"kind":"unknown","reason":"..."} にします。',
+    '変更を伴わない確認や巡査では、確認した対象と確認時刻を target の fingerprint に書きます（例: {"kind":"fingerprint","value":"koh110/araya open-prs 2026-01-01T00:00:00Z"}）。commit が無いことだけを理由に unknown にしません。対象を確認できなかった場合は unknown のままにします。',
     'verification は最終変更後に実行した確認だけを評価し、未解消の失敗や未実施があれば status を passed にせず、failed または unknown にします。raw tool 引数・出力・transcript・秘密情報は含めず、method と result は短い要約にします。',
     '例の値は実測値に置き換えてください。',
     '<araya-work-evidence>',

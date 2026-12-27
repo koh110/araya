@@ -925,6 +925,12 @@ export function createLoop(deps: LoopTickDeps) {
             draftPrs: repo.draftPrs,
             issueNumbers: mapHostArray(repo.issueNumbers, redact),
             prNumbers: mapHostArray(repo.prNumbers, redact),
+            ...(repo.mergedPrNumbers === undefined || repo.closedPrNumbers === undefined
+              ? {}
+              : {
+                  mergedPrNumbers: mapHostArray(repo.mergedPrNumbers, redact),
+                  closedPrNumbers: mapHostArray(repo.closedPrNumbers, redact),
+                }),
             fingerprint: repo.fingerprint === null ? null : redact(repo.fingerprint),
           }
         }),
@@ -1085,6 +1091,8 @@ export function createLoop(deps: LoopTickDeps) {
         const fingerprint = repo.fingerprint
         const issueNumbers = copyPluginStringArray(repo.issueNumbers)
         const prNumbers = copyPluginStringArray(repo.prNumbers)
+        const mergedPrNumbers = repo.mergedPrNumbers
+        const closedPrNumbers = repo.closedPrNumbers
 
         if (
           typeof repoName !== 'string' ||
@@ -1103,6 +1111,13 @@ export function createLoop(deps: LoopTickDeps) {
           draftPrs,
           issueNumbers,
           prNumbers,
+          // closed PR list を取得できなかった repo には両方とも無い。片方だけなら不正として拒否する
+          ...(mergedPrNumbers === undefined && closedPrNumbers === undefined
+            ? {}
+            : {
+                mergedPrNumbers: copyPluginStringArray(mergedPrNumbers),
+                closedPrNumbers: copyPluginStringArray(closedPrNumbers),
+              }),
           fingerprint,
         }
       })

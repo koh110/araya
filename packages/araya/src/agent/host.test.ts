@@ -2258,6 +2258,8 @@ test('agent host: Loop worker の構造化根拠をworker reportの参照と一�
       // compaction で依頼文が要約されても形式が残るよう、system 側に形式の例と request ID を置く
       assert.match(workerSystem, /<araya-work-evidence>/u)
       assert.ok(workerSystem.includes(`"requestId":"${requestId}"`))
+      // 何も変更しない巡査も、確認した対象と時刻を fingerprint にして完了を記録できる
+      assert.match(workerSystem, /変更を伴わない確認.*fingerprint/u)
     } finally {
       await host.close()
     }
