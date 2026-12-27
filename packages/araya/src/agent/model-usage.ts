@@ -1,8 +1,12 @@
-import type { UsageState } from '@earendil-works/pi-durable'
+import type { AssistantMessage } from '@earendil-works/pi-ai'
+import { UsageDoc, type ConversationId, type Tx, type UsageState } from '@earendil-works/pi-durable'
 
 import type { LoopModelUsage } from '../loop/model.ts'
 
 const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const
+// provider が返したときだけある内訳
+const TOKEN_DETAIL_FIELDS = ['cacheWrite1h', 'reasoning', 'imageOutput'] as const
+const COST_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const
 
 type TokenField = (typeof TOKEN_FIELDS)[number]
 
@@ -32,6 +36,38 @@ function tokenDelta(before: ModelCounters | undefined, after: ModelCounters | un
   }
 
   return delta
+}
+
+// pi-durable を通さずに送った request の使用量を、その会話の UsageDoc に加える。
+// pi-durable 1.11.0 以降は、公開 API の recordUsage で置き換えられる
+export async function recordModelUsage(
+  tx: Tx,
+  conversationId: ConversationId,
+  response: Pick<AssistantMessage, 'provider' | 'model' | 'usage'>,
+) {
+  const { usage } = response
+  const { models } = await tx.doc(UsageDoc, conversationId)
+  const key = `${response.provider}/${response.model}`
+  models[key] ??= {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  }
+  const total = models[key]
+
+  for (const field of TOKEN_FIELDS) {
+    total[field] += usage[field]
+  }
+  for (const field of TOKEN_DETAIL_FIELDS) {
+    const added = usage[field]
+    if (added !== undefined) total[field] = (total[field] ?? 0) + added
+  }
+  for (const field of COST_FIELDS) {
+    total.cost[field] += usage.cost[field]
+  }
 }
 
 // UsageDoc は worker の child conversation ごとの累積値。submission 直前の baseline を引き、

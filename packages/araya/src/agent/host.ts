@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -22,6 +22,7 @@ import {
   type ConversationView,
   type EntryId,
   type EntryRecord,
+  LiveDoc,
   UsageDoc,
   type UsageState,
   type ToolExecutionResult,
@@ -73,7 +74,7 @@ import {
 } from './progress.ts'
 import { detectWorkerStall, type STALL_THRESHOLDS_MS, type WorkerStall } from './stall.ts'
 import { installGitGuard } from './git-guard.ts'
-import { modelUsageSince } from './model-usage.ts'
+import { modelUsageSince, recordModelUsage } from './model-usage.ts'
 
 // session-first の Araya agent host。Discord bot の process が pi-durable の Harness を持ち、
 // main conversation が coding tools（read / write / edit / bash）を直接使って作業する。
@@ -263,8 +264,8 @@ type ReporterCheckpoint =
   | {
       phase: 'deliver'
       usageBaseline?: UsageState
-      // baseline 時点の child の最新 head marker（compaction / reset）。無ければ null
-      usageBaselineHead?: EntryId | null
+      // baseline を記録した host の ID。host を開き直すと変わる
+      usageHostId?: string
     }
   // work は子の作業の結末。この項目が無い checkpoint は結果不明として扱う
   | {
@@ -314,24 +315,25 @@ function usageStateSnapshot(usage: UsageState): UsageState {
 }
 
 // worker submission に帰属する model usage。UsageDoc の baseline との差分で求める。
-// Araya の compaction model hook（compaction-model.ts）が行う要約 request の usage は pi-durable の
-// HookApi から UsageDoc に書けないため、作業中に compaction（head marker の変化）があれば合計は不完全で、
-// 推測で埋めず null（不明）にする
+// 応答を受け取っていない request の使用量は UsageDoc に無い。欠けている可能性があれば、途中までの値を
+// 合計とせず null（不明）にする
 async function workerModelUsage(
   tx: Tx,
   childConversationId: ConversationId,
   checkpoint: ReporterCheckpoint,
+  hostId: string,
 ) {
   if (
     checkpoint.phase !== 'deliver' ||
     checkpoint.usageBaseline === undefined ||
-    checkpoint.usageBaselineHead === undefined
+    // 作業の途中で host が再起動した。停止時に実行中だった request の使用量は残っていない
+    checkpoint.usageHostId !== hostId
   ) {
     return null
   }
 
-  const head = await tx.latestHeadMarker(childConversationId)
-  if ((head?.id ?? null) !== checkpoint.usageBaselineHead) {
+  // 作業を止めずに行う要約は、最終回答より後に終わることがある
+  if ((await tx.doc(LiveDoc, childConversationId)).compactions !== undefined) {
     return null
   }
 
@@ -488,6 +490,8 @@ export function createReporterTask(deps: {
   redact: (value: string) => string
   log?: (entry: Record<string, unknown>) => void
 }) {
+  const hostId = randomUUID()
+
   function completed(
     report: string,
     work: LoopWorkOutcome,
@@ -537,14 +541,13 @@ export function createReporterTask(deps: {
         if (input.trackUsage === true && task.state.checkpoint.usageBaseline === undefined) {
           await runtime.commit(async (tx) => {
             const usage = await tx.doc(UsageDoc, input.childConversationId)
-            const head = await tx.latestHeadMarker(input.childConversationId)
 
             return {
               status: 'running',
               checkpoint: {
                 phase: 'deliver',
                 usageBaseline: usageStateSnapshot(usage),
-                usageBaselineHead: head?.id ?? null,
+                usageHostId: hostId,
               },
             }
           }, context)
@@ -620,7 +623,7 @@ export function createReporterTask(deps: {
               : projection.text
           const modelUsage =
             input.trackUsage === true
-              ? await workerModelUsage(tx, input.childConversationId, task.state.checkpoint)
+              ? await workerModelUsage(tx, input.childConversationId, task.state.checkpoint, hostId)
               : null
           const parsedEvidence =
             input.captureWorkEvidence === true && input.requestId !== undefined
@@ -1529,6 +1532,12 @@ export async function openArayaAgentHost(
                   0.8 * effectiveCompactionReserveTokens(input.compaction.policy),
                 ),
                 log: input.log,
+                recordUsage: async (conversationId, response, context) => {
+                  if (harness === undefined) throw new Error('agent harness is not open')
+                  await harness.commit((tx) => {
+                    return recordModelUsage(tx, conversationId, response)
+                  }, context)
+                },
               }),
             ],
           }),

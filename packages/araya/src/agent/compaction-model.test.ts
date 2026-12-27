@@ -93,6 +93,7 @@ test('compaction model helper calls the selected model with bounded output and l
       messages: fixtureMessages(),
       models: faux.runtime,
       context: BACKGROUND_CONTEXT,
+      recordUsage: async () => {},
       log: (entry) => {
         return logs.push(entry)
       },
@@ -122,6 +123,7 @@ test('compaction model helper falls back on a non-summary response without loggi
   summarizer.setResponses([modelError('PRIVATE-PROVIDER-ERROR')])
 
   const logs: Record<string, unknown>[] = []
+  const recorded: string[] = []
 
   try {
     const summary = await summarizeWithCompactionModel({
@@ -132,12 +134,17 @@ test('compaction model helper falls back on a non-summary response without loggi
       messages: fixtureMessages(),
       models: faux.runtime,
       context: BACKGROUND_CONTEXT,
+      recordUsage: async (response) => {
+        recorded.push(response.stopReason)
+      },
       log: (entry) => {
         return logs.push(entry)
       },
     })
 
     assert.equal(summary, undefined)
+    // 要約に採用しない応答の使用量も記録する
+    assert.deepEqual(recorded, ['error'])
     assert.equal(logs[0]?.outcome, 'fallback')
     assert.equal(logs[0]?.reason, 'error')
     assert.doesNotMatch(JSON.stringify(logs), /PRIVATE-PROVIDER-ERROR|PRIVATE-SENTINEL/u)

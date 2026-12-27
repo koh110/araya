@@ -40,7 +40,8 @@ Araya の通常会話モデルを変えず、任意で会話履歴の要約（co
 - built-in compaction の structured summary contract（Goal / Constraints & Preferences / Progress / Key Decisions / Next Steps / Critical Context）を維持する。
 - 応答が clean `stop` で、tool call を含まず、空でない text を返した場合だけ採用する。それ以外（provider error、length、空、tool call）では hook が未決定を返し、built-in compaction に主モデルでの要約を継続させる。
 - abort signal と telemetry context を model request へ伝播する。出力 token ceiling は現行値を維持し、モデル切替・thinking level設定と budget 変更を混在させない。
-- hook 経由の応答は pi-durable 内部の通常 `recordUsage` 経路を通らない。安全な usage 数値を既存 logger が受け取れるイベントとして記録する。prompt/summary等の本文は記録しない。durable usage ledger への統合は依存 package のAPI拡張が必要なため今回の範囲外。
+- hook 経由の応答は pi-durable 内部の通常 `recordUsage` 経路を通らない。安全な usage 数値を既存 logger が受け取れるイベントとして記録する。prompt/summary等の本文は記録しない。
+- hook 経由の応答の使用量は、built-in の要約と同じく会話の `pi.usage` に加える（`recordModelUsage`）。要約に採用しなかった応答の分も含める。pi-durable 1.11.0 以降は公開 API の `recordUsage` で置き換えられる。
 
 ## Error Handling
 
