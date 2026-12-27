@@ -15,6 +15,7 @@ import {
   MAX_INJECTS_PER_DAY_MIN,
   MAX_INJECT_ATTEMPTS,
   MAX_RUNS_KEPT,
+  LOOP_STALL_LABELS,
   TICK_MINUTES_MAX,
   TICK_MINUTES_MIN,
   classifyWorkFollowUp,
@@ -672,10 +673,15 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
       ? `proposal=${request.proposalKey}`
       : `patrol goal=${request.patrolGoalKey}`
 
+  const stall =
+    request.lastStall === undefined || request.lastStall === null
+      ? ''
+      : ` / stall: ${LOOP_STALL_LABELS[request.lastStall.kind]}（${Math.floor(request.lastStall.elapsedMs / 60_000)} 分、${toJst(request.lastStall.detectedAt)}${request.lastStall.detail === null ? '' : ` / ${request.lastStall.detail}`})`
+
   return [
     `- ${request.key} [${request.status}] ${request.decision} ${origin} goals=${goalKeysText(state, request.goalKeys)}`,
     `  authorized: ${request.authorizedBy} @ ${toJst(request.authorizedAt)} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
-    `  injectedAt: ${request.injectedAt != null ? toJst(request.injectedAt) : '（まだ）'} / work: ${workText(request, nowMs)}${error}`,
+    `  injectedAt: ${request.injectedAt != null ? toJst(request.injectedAt) : '（まだ）'} / work: ${workText(request, nowMs)}${stall}${error}`,
   ].join('\n')
 }
 

@@ -365,8 +365,29 @@ export type LoopInjectRequest = {
   lastError: string | null
   // delivery（main 会話への inject）が届いた時点で届いていた観測 occurrence key。失敗した request は null
   deliveredEvidenceKey: string | null
+  // 実行中に既存の検知（agent/stall.ts の detectWorkerStall）が一度でも拾った最後の停滞。
+  // startedAt からの経過時間から推測しない。作業が終われば消す（記録は実行中の診断用）
+  lastStall?: LoopInjectStallRecord | null
   // 未確認 baseline を人が引き受けた時刻。読取失敗を無視する権限ではない
   verificationAcknowledgedAt: string | null
+}
+
+export type LoopInjectStallKind = 'long_tool' | 'provider_retry' | 'model_silent' | 'no_activity'
+
+export const LOOP_STALL_LABELS: Record<LoopInjectStallKind, string> = {
+  long_tool: '同じ tool の実行が続いています',
+  provider_retry: 'model provider の失敗で再試行を繰り返しています',
+  model_silent: 'model の応答がありません',
+  no_activity: '処理が進んでいません',
+}
+
+// 検知結果の永続記録。detail は redaction 済みの 1 行要約のみ（tool 出力・生引数は残さない）
+export type LoopInjectStallRecord = {
+  kind: LoopInjectStallKind
+  operation: string
+  detectedAt: string
+  elapsedMs: number
+  detail: string | null
 }
 
 export type LoopWorkTarget =
@@ -1878,7 +1899,29 @@ function isInjectShapeBase(value: unknown) {
       (typeof value.lastError === 'string' && value.lastError.length <= MAX_INJECT_ERROR_CHARS)) &&
     (value.workEvidence === undefined ||
       value.workEvidence === null ||
-      isWorkEvidenceShape(value.workEvidence))
+      isWorkEvidenceShape(value.workEvidence)) &&
+    (value.lastStall === undefined ||
+      value.lastStall === null ||
+      isInjectStallShape(value.lastStall))
+  )
+}
+
+function isInjectStallShape(value: unknown): value is LoopInjectStallRecord {
+  return (
+    isRecord(value) &&
+    isValueFrom(
+      ['long_tool', 'provider_retry', 'model_silent', 'no_activity'] as const,
+      value.kind,
+    ) &&
+    typeof value.operation === 'string' &&
+    value.operation !== '' &&
+    value.operation.length <= 32 &&
+    isCanonicalIsoUtc(value.detectedAt) &&
+    typeof value.elapsedMs === 'number' &&
+    Number.isInteger(value.elapsedMs) &&
+    value.elapsedMs >= 0 &&
+    (value.detail === null ||
+      (typeof value.detail === 'string' && value.detail.length <= MAX_INJECT_ERROR_CHARS))
   )
 }
 
