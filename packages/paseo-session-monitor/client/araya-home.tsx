@@ -2293,6 +2293,103 @@ function DecisionInboxAnsweredSection({
   );
 }
 
+// 自由記述は一覧の ScrollView 内に置くと、キーボード出現時に入力欄がキーボードに
+// 覆われてしまう。入力欄をタップしたらモーダル（コンパクト時はシート）で編集し、
+// 入力欄を flex:1 でシート高さに追従させ、確定ボタンをその直下に固定することで
+// キーボード表示中も入力欄とボタンがシート内に収まるようにする。
+// Modal.Content はスクロールさせない（scrollable={false}）: 既定のスクロール可能 body
+// ではキーボード出現時に入力欄がスクロール領域の外へ押し出されるため。
+// 入力は uncontrolled（defaultValue）で、キー入力ごとの書き戻しによる日本語 IME
+// 変換の途中確定を避ける。変更は onChangeText だけへ同期する。
+function FreeTextEditorSheet({
+  theme,
+  accessibilityLabel,
+  placeholder,
+  value,
+  onChange,
+  disabled,
+}: {
+  theme: PluginScreenProps["theme"];
+  accessibilityLabel: string;
+  placeholder: string;
+  value: string;
+  onChange(value: string): void;
+  disabled?: boolean;
+}) {
+  const [editorOpen, setEditorOpen] = useState(false);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        disabled={disabled}
+        onPress={() => {
+          setEditorOpen(true);
+        }}
+        style={{
+          backgroundColor: theme.colors.surface1,
+          borderColor: theme.colors.border,
+          borderWidth: 1,
+          borderRadius: 8,
+          padding: 10,
+          minHeight: 44,
+          justifyContent: "center",
+          opacity: disabled ? 0.55 : 1,
+        }}
+      >
+        <Text
+          numberOfLines={3}
+          style={{ color: value === "" ? theme.colors.foregroundMuted : theme.colors.foreground }}
+        >
+          {value === "" ? placeholder : value}
+        </Text>
+      </Pressable>
+      <Modal title={accessibilityLabel} open={editorOpen} onOpenChange={setEditorOpen}>
+        <Modal.Content scrollable={false}>
+          <View style={{ flex: 1, minHeight: 0, gap: 12 }}>
+            {editorOpen ? (
+              <PaseoTextInput
+                accessibilityLabel={accessibilityLabel}
+                placeholder={placeholder}
+                placeholderTextColor={theme.colors.foregroundMuted}
+                multiline
+                defaultValue={value}
+                onChangeText={onChange}
+                style={{
+                  flex: 1,
+                  minHeight: 96,
+                  color: theme.colors.foreground,
+                  backgroundColor: theme.colors.surface1,
+                  borderColor: theme.colors.border,
+                  borderWidth: 1,
+                  borderRadius: 8,
+                  padding: 12,
+                  textAlignVertical: "top",
+                }}
+              />
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setEditorOpen(false);
+              }}
+              style={{
+                alignSelf: "flex-start",
+                backgroundColor: theme.colors.accent,
+                paddingVertical: 9,
+                paddingHorizontal: 14,
+                borderRadius: 7,
+              }}
+            >
+              <Text style={{ color: theme.colors.accentForeground, fontWeight: "700" }}>入力を反映</Text>
+            </Pressable>
+          </View>
+        </Modal.Content>
+      </Modal>
+    </>
+  );
+}
+
 function WorkGroupDecisionCard({
   item,
   theme,
@@ -2409,25 +2506,14 @@ function WorkGroupDecisionCard({
                       );
                     })}
                     {question.allowFreeText ? (
-                      <PaseoTextInput
+                      <FreeTextEditorSheet
                         key={`${question.questionId}:${isChoice ? "choice" : "text"}`}
+                        theme={theme}
                         accessibilityLabel={`${question.question} の自由記述`}
                         placeholder="自由記述"
-                        placeholderTextColor={theme.colors.foregroundMuted}
-                        multiline
-                        defaultValue={isChoice ? "" : field.value}
-                        onChangeText={field.onChange}
-                        editable={!busy}
-                        style={{
-                          color: theme.colors.foreground,
-                          backgroundColor: theme.colors.surface1,
-                          borderColor: theme.colors.border,
-                          borderWidth: 1,
-                          borderRadius: 8,
-                          padding: 10,
-                          minHeight: 72,
-                          textAlignVertical: "top",
-                        }}
+                        value={isChoice ? "" : field.value}
+                        onChange={field.onChange}
+                        disabled={busy}
                       />
                     ) : null}
                     {fieldState.error ? (
@@ -2807,9 +2893,12 @@ function DecisionInboxView({
                       </Pressable>
                     );
                   })}
-                  <PaseoTextInput
+                  <FreeTextEditorSheet
+                    theme={theme}
+                    accessibilityLabel={`${question.ask} の自由記述`}
+                    placeholder="自由記述（任意）"
                     value={answerText[key] ?? currentAnswer?.text ?? ""}
-                    onChangeText={(text) => {
+                    onChange={(text) => {
                       setAnswerText((state) => {
                         return { ...state, [key]: text };
                       });
@@ -2819,7 +2908,6 @@ function DecisionInboxView({
                         return next;
                       });
                     }}
-                    placeholder="自由記述（任意）"
                   />
                   {currentAnswer ? <DecisionAnswerDeliveryStatus theme={theme} answer={currentAnswer} /> : null}
                   {answerMutation.isError &&
