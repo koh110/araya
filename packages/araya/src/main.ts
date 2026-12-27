@@ -1,4 +1,3 @@
-import { isFrontendBridgeEnabled } from './infrastructure/service-contract.ts'
 // Araya process の実行 file・composition root（main）。bin/araya-resident.ts・CLI（araya service run）
 //・test はこの main を直接呼ぶだけで、transport を選ぶ側には何もさせない。
 // process wrapper（logger・process lock・signal 統合）もこの file が所有し、組み立てを線形に書く:
@@ -363,14 +362,7 @@ export async function main(deps: MainDependencies): Promise<number> {
 
     const useDiscord =
       deps.discord?.paseoOnly !== true && hasDiscordSettings(deps.dataDir, deps.env)
-
-    // Discord が無いときの接続口は Paseo bridge だけ。どちらも無ければ起動しない
-    if (!useDiscord && deps.discord?.paseoOnly !== true && !isFrontendBridgeEnabled(deps.env)) {
-      log({ type: 'no_entrypoint', discord: 'not_configured', paseoBridge: 'disabled' })
-
-      return 1
-    }
-
+    // Discord が無いときの接続口は Paseo bridge だけになる
     const plugin = useDiscord
       ? (await import('./discord/transport.ts')).createDiscordPlugin(ctx, deps.discord ?? {})
       : createResidentPlugin(ctx, deps.discord ?? {})

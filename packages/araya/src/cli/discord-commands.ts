@@ -1,7 +1,3 @@
-import {
-  FRONTEND_BRIDGE_ENABLED_ENV_NAME,
-  isFrontendBridgeEnabled,
-} from '../infrastructure/service-contract.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
 // araya discord <init|install|uninstall|run|status>。
 // init: 標準の設定 file（<dataDir>/.env）を作る（既存 file は上書きしない）。
@@ -124,20 +120,6 @@ export type DiscordCommandDependencies = CliCommandDependencies & {
   encryptSystemdCredential?: SystemdCredentialEncryptor
   // 停止通知の REST POST を test で差し替える。既定は global fetch
   fetch?: RestartNoticeFetch
-}
-
-function notConfiguredMessage(envFilePath: string) {
-  return `Discord の設定がありません。araya discord init で ${envFilePath}（mode 0600）を作成し、Bot token と Discord ID を設定してください。1Password の op:// 参照は任意です（README参照）`
-}
-
-async function loadConfiguredOrThrow(config: CliCommandConfig, deps: DiscordCommandDependencies) {
-  const source = await loadDiscordConfig(config.dataDir, deps.env)
-
-  if (!source.enabled) {
-    throw commandError('discord_not_configured', notConfiguredMessage(source.envFilePath))
-  }
-
-  return source
 }
 
 async function runLoopStateMigrationScript(dataDir: string, redactor: Redactor) {
@@ -663,10 +645,7 @@ async function installService(
 
   const unit = serviceUnitName(dataDirHash(dataDirReal))
   const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
-  // Discord なしの接続口は Paseo bridge だけなので有効にする
-  const unitEnv =
-    authMode === 'none' ? { ...deps.env, [FRONTEND_BRIDGE_ENABLED_ENV_NAME]: '1' } : deps.env
-  const environment = selectUnitEnvironment(unitEnv, {
+  const environment = selectUnitEnvironment(deps.env, {
     dataDir: config.dataDir,
     devRoot: config.devRoot,
     piAgentDir: config.piAgentDir,
@@ -1130,11 +1109,6 @@ async function hasEnvFile(dataDir: string) {
 }
 
 async function runForeground(config: CliCommandConfig, deps: DiscordCommandDependencies) {
-  // Paseo bridge が有効なら Discord の設定は無くてよい
-  if (!isFrontendBridgeEnabled(deps.env)) {
-    await loadConfiguredOrThrow(config, deps)
-  }
-
   const controller = new AbortController()
   function onSignal() {
     controller.abort()

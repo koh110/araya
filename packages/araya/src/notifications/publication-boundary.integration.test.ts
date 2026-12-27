@@ -46,7 +46,7 @@ async function preparePaseoOnly(input: {
   const controller = new AbortController()
   const ctx = {
     dataDir: input.dataDir,
-    env: { HOME: input.dataDir, ARAYA_FRONTEND_BRIDGE_ENABLED: '1' },
+    env: { HOME: input.dataDir },
     log: () => {},
     nowMs:
       input.nowMs ??
@@ -80,7 +80,6 @@ async function prepareWithDiscord(input: { dataDir: string; options?: DiscordPlu
       ARAYA_DISCORD_GUILD_ID: '22345678901234567',
       ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
       ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-      ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
     },
     log: () => {},
     nowMs: () => {
@@ -347,7 +346,7 @@ test('Bridge の公開では、伏せ直した title と body も provider の�
   const entries: Record<string, unknown>[] = []
   const task = main({
     dataDir,
-    env: { HOME: dataDir, ARAYA_FRONTEND_BRIDGE_ENABLED: '1', ARAYA_ROTATED_SECRET: SHORT_SECRET },
+    env: { HOME: dataDir, ARAYA_ROTATED_SECRET: SHORT_SECRET },
     stopSignal: controller.signal,
     createChatSession: async () => {
       return {
@@ -413,7 +412,6 @@ test('停止中の Gateway 待ちでは transport を ready にせず、loop を
       ARAYA_DISCORD_GUILD_ID: '22345678901234567',
       ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
       ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-      ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
     },
     stopSignal: controller.signal,
     createChatSession: async () => {
@@ -480,7 +478,6 @@ test('READY の後、connect の完了待ちで停止した場合は、起動完
       ARAYA_DISCORD_GUILD_ID: '22345678901234567',
       ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
       ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-      ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
     },
     stopSignal: controller.signal,
     createChatSession: async () => {

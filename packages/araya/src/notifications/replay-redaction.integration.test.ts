@@ -22,7 +22,6 @@ function paseoOnlyTransport(options: {
     dataDir,
     env: {
       HOME: dataDir,
-      ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       [secretEnvName]: secret,
     },
     nowMs: () => {

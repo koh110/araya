@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'vite-plus/test'
 
+import { createFrontendBridge } from '../src/frontend/bridge.ts'
 import { main } from '../src/main.ts'
 
 const BOT_TOKEN = 'synthetic-token'
@@ -44,11 +45,11 @@ async function makeDataDir() {
   return await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-main-test-')))
 }
 
-test('main: Discord が未設定なら app host を作らずに終了 code 1 を返す', async () => {
+test('main: Discord が未設定なら Bridge だけで起動し、停止で session を閉じる', async () => {
   const dataDir = await makeDataDir()
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
-  let sessionCreated = false
+  const closeCount = { value: 0 }
 
   try {
     const exitCode = await main({
@@ -58,72 +59,28 @@ test('main: Discord が未設定なら app host を作らずに終了 code 1 を
       discord: { verifyUnit: false },
       log: (entry) => {
         entries.push(entry)
+
+        if (entry.type === 'frontend_bridge_started') controller.abort()
       },
       createChatSession: async () => {
-        sessionCreated = true
-
-        return await createInertChatSession({ value: 0 })
+        return await createInertChatSession(closeCount)
       },
     })
 
-    assert.equal(exitCode, 1)
-    assert.deepEqual(
-      entries.map((entry) => {
-        return entry.type
+    assert.equal(exitCode, 0)
+    assert.ok(
+      entries.some((entry) => {
+        return entry.type === 'frontend_bridge_started'
       }),
-      ['no_entrypoint'],
     )
-    assert.equal(
-      sessionCreated,
-      false,
-      'prepare が fail したのに session が作られた（組み立てスキップの破綻）',
-    )
+    assert.equal(closeCount.value, 1)
   } finally {
+    controller.abort()
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
 
-test('main: config が壊れていれば session を作らずに終了 code 1 を返す', async () => {
-  const dataDir = await makeDataDir()
-  const controller = new AbortController()
-  const entries: Record<string, unknown>[] = []
-  let sessionCreated = false
-
-  try {
-    const exitCode = await main({
-      dataDir,
-      // token だけが在って残り absent → validate が reject する
-      env: { ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN },
-      stopSignal: controller.signal,
-      discord: { verifyUnit: false },
-      log: (entry) => {
-        entries.push(entry)
-      },
-      createChatSession: async () => {
-        sessionCreated = true
-
-        return await createInertChatSession({ value: 0 })
-      },
-    })
-
-    assert.equal(exitCode, 1)
-    assert.deepEqual(
-      entries.map((entry) => {
-        return entry.type
-      }),
-      ['discord_config_failed'],
-    )
-    assert.equal(
-      sessionCreated,
-      false,
-      'prepare が fail したのに session が作られた（組み立てスキップの破綻）',
-    )
-  } finally {
-    await fs.rm(dataDir, { recursive: true, force: true })
-  }
-})
-
-test('main: gateway 生成に失敗すれば session を閉じて runtime の終了 code 1 を返す', async () => {
+test('main: Bridge も gateway も使えなければ session を閉じて runtime の終了 code 1 を返す', async () => {
   const dataDir = await makeDataDir()
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
@@ -141,6 +98,14 @@ test('main: gateway 生成に失敗すれば session を閉じて runtime の終
         },
         createGateway: async () => {
           throw new Error('synthetic gateway failure')
+        },
+        frontendBridgeFactory: (dependencies) => {
+          return {
+            ...createFrontendBridge(dependencies),
+            async start() {
+              throw new Error('synthetic bridge failure')
+            },
+          }
         },
       },
       log: (entry) => {

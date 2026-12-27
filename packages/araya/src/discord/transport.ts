@@ -28,7 +28,7 @@ import { type NotificationEvent, type NotificationSinkProgress } from '../notifi
 import { createNotificationFallbackJournal } from '../notifications/fallback-store.ts'
 import { createReportFloorStore } from '../notifications/floor-store.ts'
 import { createNotificationStore } from '../notifications/store.ts'
-import { isFrontendBridgeEnabled, loadDiscordConfig, type DiscordConfig } from './config.ts'
+import { loadDiscordConfig, type DiscordConfig } from './config.ts'
 import {
   CHAT_SHUTDOWN_ABANDONED_REPLY,
   CHAT_SHUTDOWN_UNPROCESSED_REPLY,
@@ -276,7 +276,6 @@ export function createDiscordPlugin(
     processCtx = ctx
     const dataDir = ctx.dataDir
     let paseoOnly = options.paseoOnly === true
-    const bridgeEnabled = isFrontendBridgeEnabled(ctx.env)
 
     if (!paseoOnly) {
       let source: Awaited<ReturnType<typeof loadDiscordConfig>> | undefined
@@ -284,13 +283,11 @@ export function createDiscordPlugin(
         source = await loadDiscordConfig(dataDir, ctx.env)
       } catch (error) {
         logError('discord_config_failed', error)
-        if (!bridgeEnabled) return { ok: false, exitCode: 1 }
         paseoOnly = true
       }
 
       if (!paseoOnly && source !== undefined && !source.enabled) {
         logSafe({ type: 'discord_disabled', reason: 'not_configured' })
-        if (!bridgeEnabled) return { ok: false, exitCode: 1 }
         paseoOnly = true
       }
 
@@ -351,7 +348,6 @@ export function createDiscordPlugin(
         }) ?? newState()
     } catch (error) {
       logError('discord_state_failed', error)
-      if (!bridgeEnabled) return { ok: false, exitCode: 1 }
       logSafe({
         type: 'discord_degraded',
         reason: 'discord_state_unavailable',
@@ -491,11 +487,7 @@ export function createDiscordPlugin(
       }
     }
 
-    async function startFrontendBridge(force = false) {
-      if (!force && !isFrontendBridgeEnabled(ctx.env)) {
-        return false
-      }
-
+    async function startFrontendBridge() {
       frontendBridge = await startResidentFrontendBridge({
         dataDir,
         session: appHost.session(),

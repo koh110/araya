@@ -162,7 +162,7 @@ test('Paseo-only Bridge rejects new submissions before retry-worker shutdown set
   try {
     task = main({
       dataDir,
-      env: { ARAYA_FRONTEND_BRIDGE_ENABLED: '1' },
+      env: {},
       stopSignal: controller.signal,
       discord: {
         paseoOnly: true,

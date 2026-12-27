@@ -76,7 +76,6 @@ test('Paseo notification history re-redacts stored bodies after a new secret is 
       dataDir,
       env: {
         HOME: dataDir,
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
         [secretEnvName]: secret,
       },
       nowMs: () => {

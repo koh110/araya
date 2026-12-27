@@ -59,7 +59,7 @@ test('expired Paseo history is not re-appended for a fallback whose active sink 
 
     mainTask = main({
       dataDir,
-      env: { HOME: dataDir, ARAYA_FRONTEND_BRIDGE_ENABLED: '1' },
+      env: { HOME: dataDir },
       nowMs: () => {
         return nowMs
       },
