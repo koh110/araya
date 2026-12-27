@@ -832,6 +832,8 @@ export type LoopGoalEvidenceDelta = {
   closedPrs: string[]
   // closedPrs のうち after の closed PR list で mergedAt が観測できたもの（区別できた場合のみ）
   mergedPrs: string[]
+  // closedPrs のうち、after の closed PR list が無い・一覧に載っていないため merged / closed を区別できないもの
+  unclassifiedPrs: string[]
   // after の open list にあって before に無い number
   openedIssues: string[]
   openedPrs: string[]
@@ -906,21 +908,19 @@ export function goalEvidenceDeltaText(delta: LoopGoalEvidenceDelta) {
   return parts.join(' / ')
 }
 
-// 作業の結果（workEvidence の verification）と Goal への観測された効果（delivery 後の open list の変化）を
-// 分けて診断する分類（Issue #10）。診断表示のみで、goal の status や inject request の status は動かさない。
-// 効果は merged PR・closed issue の観測だけを数える。closed PR（merge 未観測）・opened は効果の証拠にしない。
-// verification が passed でないものは delta があっても効果とは判定しない（作業の結果が未確認なのに効果を断定しない）。
-// delta が空（比較可能な前後の snapshot が無い）場合は効果の有無を分からず unknown になる。
-export type LoopWorkEffectClassification =
-  | { kind: 'verified_observed_effect' }
-  | { kind: 'verified_no_observed_effect' }
+// 作業の結果（workEvidence の verification）と、作業後に観測された変化を分けて診断する（Issue #10）。
+// 前後の観測の比較なので、変化がその作業によるものとは限らない。診断表示だけに使い、goal や inject request の
+// status は動かさない。変化は merged PR・closed issue だけを数え、merge を区別できない PR が残る間は「なし」としない。
+type LoopWorkFollowUp =
+  | { kind: 'verified_change_observed' }
+  | { kind: 'verified_no_change_observed' }
   | { kind: 'unverified' }
   | { kind: 'unknown'; reason: string }
 
-export function classifyWorkEffect(
+export function classifyWorkFollowUp(
   workEvidence: LoopWorkEvidence | null | undefined,
   deltas: readonly LoopGoalEvidenceDelta[],
-): LoopWorkEffectClassification {
+): LoopWorkFollowUp {
   if (workEvidence === undefined || workEvidence === null) {
     return { kind: 'unknown', reason: 'work evidence が記録されていません' }
   }
@@ -930,19 +930,27 @@ export function classifyWorkEffect(
   }
 
   if (deltas.length === 0) {
-    return {
-      kind: 'unknown',
-      reason: '比較可能な前後の観測 snapshot がありません',
-    }
+    return { kind: 'unknown', reason: '比較可能な前後の観測 snapshot がありません' }
   }
 
-  const observedEffect = deltas.some((delta) => {
+  const changeObserved = deltas.some((delta) => {
     return delta.mergedPrs.length > 0 || delta.closedIssues.length > 0
   })
 
-  return observedEffect
-    ? { kind: 'verified_observed_effect' }
-    : { kind: 'verified_no_observed_effect' }
+  if (changeObserved) {
+    return { kind: 'verified_change_observed' }
+  }
+
+  const unclassified = deltas.some((delta) => {
+    return delta.unclassifiedPrs.length > 0
+  })
+
+  return unclassified
+    ? {
+        kind: 'unknown',
+        reason: 'open でなくなった PR が merge されたかを観測から区別できません',
+      }
+    : { kind: 'verified_no_change_observed' }
 }
 
 // 参照されている evidence key（delivery 済み request が指す occurrence key）。これらの snapshot は window から落とさない

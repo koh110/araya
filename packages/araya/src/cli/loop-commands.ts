@@ -17,7 +17,7 @@ import {
   MAX_RUNS_KEPT,
   TICK_MINUTES_MAX,
   TICK_MINUTES_MIN,
-  classifyWorkEffect,
+  classifyWorkFollowUp,
   goalEvidenceDeltaText,
   isoUtc,
   parseIso,
@@ -679,9 +679,7 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
   ].join('\n')
 }
 
-// delivery 後の観測差（effect evidence）の human readable な block。
-// open list の比較に加えて、after 観測の closed PR list（mergedAt）で merged / closed を区別する。Goal の status は評価しない
-function workEffectText(
+function workFollowUpText(
   state: LoopState,
   injectKey: string,
   delta: readonly LoopGoalEvidenceDelta[],
@@ -689,20 +687,22 @@ function workEffectText(
   const request = state.injectRequests.find((entry) => {
     return entry.key === injectKey
   })
-  const classification = classifyWorkEffect(request?.workEvidence, delta)
+  const followUp = classifyWorkFollowUp(request?.workEvidence, delta)
 
-  switch (classification.kind) {
-    case 'verified_observed_effect':
-      return '作業の結果: verification passed / 観測された効果: merged PR または closed issue あり'
-    case 'verified_no_observed_effect':
-      return '作業の結果: verification passed / 観測された効果: なし（merged PR・closed issue の観測なし）'
+  switch (followUp.kind) {
+    case 'verified_change_observed':
+      return '作業の検証: passed / 作業後に観測された変化: merged PR または closed issue あり（この作業によるものとは限りません）'
+    case 'verified_no_change_observed':
+      return '作業の検証: passed / 作業後に観測された変化: なし（merged PR・closed issue の観測なし）'
     case 'unverified':
-      return '作業の結果: verification が passed ではありません（作業の結果未確認のため効果は判定しません）'
+      return '作業の検証: passed ではありません（作業後の変化は判定しません）'
     case 'unknown':
-      return `作業の結果と効果: 分かりません（${classification.reason}）`
+      return `作業後に観測された変化: 不明（${followUp.reason}）`
   }
 }
 
+// delivery 後の観測差（effect evidence）の human readable な block。
+// open list の比較に加えて、after 観測の closed PR list（mergedAt）で merged / closed を区別する。Goal の status は評価しない
 function evidenceGoalLines(state: LoopState, evidence: readonly LoopGoalEvidence[]) {
   const lines: string[] = []
 
@@ -718,7 +718,7 @@ function evidenceGoalLines(state: LoopState, evidence: readonly LoopGoalEvidence
         `  inject ${delivery.injectKey} [${delivery.decision}] @ ${toJst(delivery.injectedAt)}（${evidenceNote}）`,
       )
 
-      lines.push(`    ${workEffectText(state, delivery.injectKey, delivery.delta)}`)
+      lines.push(`    ${workFollowUpText(state, delivery.injectKey, delivery.delta)}`)
 
       if (delivery.delta.length === 0) {
         lines.push(

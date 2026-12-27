@@ -3376,6 +3376,7 @@ test('loop store evidence: delivery 前後の open list の変化を決定的に
       closedIssues: ['10'],
       closedPrs: [],
       mergedPrs: [],
+      unclassifiedPrs: [],
       openedIssues: [],
       openedPrs: ['33'],
       beforeKey: 'loop:2026-11-20T09:00:00.000Z',
@@ -3402,7 +3403,7 @@ test('loop store evidence: after の closed PR list で merged / closed を区�
     await writeEvidenceState(fixture.dataDir, {
       observations: [
         evidenceSnapshotFixture('2026-11-20T09:00:00.000Z', {
-          prNumbers: ['29', '31', '33'],
+          prNumbers: ['29', '31', '32', '33'],
         }),
         evidenceSnapshotFixture('2026-11-20T10:00:00.000Z', {
           prNumbers: ['33'],
@@ -3426,14 +3427,17 @@ test('loop store evidence: after の closed PR list で merged / closed を区�
     // after は delivery 以降で一番新しい観測なので、closed list の無い 11:00 snapshot が選ばれる
     const deltaAt11 = goalEvidenceOf(state, Date.parse('2026-11-20T11:30:00.000Z'))[0]
       ?.deliveries[0]?.delta[0]
-    assert.deepEqual(deltaAt11?.closedPrs, ['29', '31'])
+    assert.deepEqual(deltaAt11?.closedPrs, ['29', '31', '32'])
     assert.deepEqual(deltaAt11?.mergedPrs, [])
+    assert.deepEqual(deltaAt11?.unclassifiedPrs, ['29', '31', '32'])
 
     // 10:00 の時点では closed PR list があるので merged が区別できる
     const deltaAt10 = goalEvidenceOf(state, Date.parse('2026-11-20T10:30:00.000Z'))[0]
       ?.deliveries[0]?.delta[0]
-    assert.deepEqual(deltaAt10?.closedPrs, ['29', '31'])
+    assert.deepEqual(deltaAt10?.closedPrs, ['29', '31', '32'])
     assert.deepEqual(deltaAt10?.mergedPrs, ['29'])
+    // closed PR list は件数に上限があるので、どちらにも無い PR は区別できないまま残す
+    assert.deepEqual(deltaAt10?.unclassifiedPrs, ['32'])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

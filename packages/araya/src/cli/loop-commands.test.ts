@@ -2314,6 +2314,54 @@ test('loop cli evidence: delivery 前後の open list の変化を出す（goal 
   }
 })
 
+test('loop cli evidence: 作業後の変化を作業の効果と断定せず、merge を区別できなければ不明と出す', async () => {
+  const fixture = await makeLoopCliFixture()
+  const before = cliSnapshotFixture('2026-11-19T08:00:00.000Z', { prNumbers: ['29'] })
+  const after = cliSnapshotFixture('2026-11-19T09:00:00.000Z', { prNumbers: [] })
+  const injectRequests = [
+    cliInjectFixture({
+      workOutcome: 'completed',
+      workEvidence: {
+        outcome: 'completed',
+        startedAt: '2026-11-19T08:40:00.000Z',
+        finishedAt: '2026-11-19T08:55:00.000Z',
+        durationMs: 900_000,
+        attempts: 1,
+        delivery: 'worker',
+        target: { kind: 'fingerprint', value: 'fixture-target' },
+        verification: { status: 'passed', method: 'npm test', result: 'all passed' },
+        reportRef: { conversationId: 42, itemIds: ['13:0'] },
+        modelUsage: null,
+      },
+    }),
+  ]
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, { observations: [before, after], injectRequests })
+    const unclassified = await fixture.run(['evidence'])
+    assert.equal(unclassified.ok, true, unclassified.message)
+    assert.match(
+      unclassified.output,
+      /作業後に観測された変化: 不明（open でなくなった PR が merge/u,
+    )
+
+    const merged = {
+      ...after,
+      repos: after.repos.map((repo) => {
+        return { ...repo, mergedPrNumbers: ['29'], closedPrNumbers: [] }
+      }),
+    }
+    await writeCliEvidenceState(fixture.dataDir, { observations: [before, merged], injectRequests })
+    const observed = await fixture.run(['evidence'])
+    assert.equal(observed.ok, true, observed.message)
+    assert.match(observed.output, /作業後に観測された変化: merged PR または closed issue あり/u)
+    assert.match(observed.output, /この作業によるものとは限りません/u)
+    assert.doesNotMatch(observed.output, /効果/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli evidence: 比較できる snapshot が無いときは空だと言い、 reason で案内する', async () => {
   const fixture = await makeLoopCliFixture()
 
