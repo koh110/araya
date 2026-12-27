@@ -391,7 +391,7 @@ export type LoopWorkEvidencePayload = {
 
 // 作業 session の完了の根拠。durationMs は startedAt と finishedAt の差で、startedAt が無い場合は null
 // の 2 つを同時に持つ。outcome は worker が返した結末そのもの（failed・unknown も完了とは言わない）
-type LoopWorkEvidence = LoopWorkEvidencePayload & {
+export type LoopWorkEvidence = LoopWorkEvidencePayload & {
   outcome: LoopWorkOutcome
   startedAt: string | null
   finishedAt: string
@@ -904,6 +904,45 @@ export function goalEvidenceDeltaText(delta: LoopGoalEvidenceDelta) {
   }
 
   return parts.join(' / ')
+}
+
+// 作業の結果（workEvidence の verification）と Goal への観測された効果（delivery 後の open list の変化）を
+// 分けて診断する分類（Issue #10）。診断表示のみで、goal の status や inject request の status は動かさない。
+// 効果は merged PR・closed issue の観測だけを数える。closed PR（merge 未観測）・opened は効果の証拠にしない。
+// verification が passed でないものは delta があっても効果とは判定しない（作業の結果が未確認なのに効果を断定しない）。
+// delta が空（比較可能な前後の snapshot が無い）場合は効果の有無を分からず unknown になる。
+export type LoopWorkEffectClassification =
+  | { kind: 'verified_observed_effect' }
+  | { kind: 'verified_no_observed_effect' }
+  | { kind: 'unverified' }
+  | { kind: 'unknown'; reason: string }
+
+export function classifyWorkEffect(
+  workEvidence: LoopWorkEvidence | null | undefined,
+  deltas: readonly LoopGoalEvidenceDelta[],
+): LoopWorkEffectClassification {
+  if (workEvidence === undefined || workEvidence === null) {
+    return { kind: 'unknown', reason: 'work evidence が記録されていません' }
+  }
+
+  if (workEvidence.verification.status !== 'passed') {
+    return { kind: 'unverified' }
+  }
+
+  if (deltas.length === 0) {
+    return {
+      kind: 'unknown',
+      reason: '比較可能な前後の観測 snapshot がありません',
+    }
+  }
+
+  const observedEffect = deltas.some((delta) => {
+    return delta.mergedPrs.length > 0 || delta.closedIssues.length > 0
+  })
+
+  return observedEffect
+    ? { kind: 'verified_observed_effect' }
+    : { kind: 'verified_no_observed_effect' }
 }
 
 // 参照されている evidence key（delivery 済み request が指す occurrence key）。これらの snapshot は window から落とさない
