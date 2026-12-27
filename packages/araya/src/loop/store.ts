@@ -2109,6 +2109,7 @@ function evidenceDeltaOf(
       closedIssues: [],
       closedPrs: [],
       mergedPrs: [],
+      unclassifiedPrs: [],
       openedIssues: [],
       openedPrs: [],
       beforeKey: '',
@@ -2124,12 +2125,16 @@ function evidenceDeltaOf(
       : closedPrs.filter((number) => {
           return afterRepo.mergedPrNumbers?.includes(number) === true
         })
+  const unclassifiedPrs = closedPrs.filter((number) => {
+    return !mergedPrs.includes(number) && afterRepo.closedPrNumbers?.includes(number) !== true
+  })
 
   return {
     repo,
     closedIssues: closedNumbers(beforeRepo.issueNumbers, afterRepo.issueNumbers),
     closedPrs,
     mergedPrs,
+    unclassifiedPrs,
     openedIssues: openedNumbers(beforeRepo.issueNumbers, afterRepo.issueNumbers),
     openedPrs: openedNumbers(beforeRepo.prNumbers, afterRepo.prNumbers),
     beforeKey: before === undefined ? '' : before.occurrenceKey,

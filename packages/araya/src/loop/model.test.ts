@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'vite-plus/test'
 
-import { parseDecision } from './model.ts'
+import {
+  classifyWorkFollowUp,
+  parseDecision,
+  type LoopGoalEvidenceDelta,
+  type LoopWorkEvidence,
+} from './model.ts'
 
 const requestContext = {
   questions: [
@@ -103,8 +108,6 @@ test('parseDecision: recommendation が無い proposal question を拒否する'
   assert.equal(parsed.parsed, false)
 })
 
-import { classifyWorkEffect, type LoopGoalEvidenceDelta, type LoopWorkEvidence } from './model.ts'
-
 const passedEvidence: LoopWorkEvidence = {
   target: { kind: 'revision', value: 'abc123' },
   verification: { status: 'passed', method: 'npm test', result: 'all passed' },
@@ -123,6 +126,7 @@ function delta(overrides: Partial<LoopGoalEvidenceDelta> = {}): LoopGoalEvidence
     closedIssues: [],
     closedPrs: [],
     mergedPrs: [],
+    unclassifiedPrs: [],
     openedIssues: [],
     openedPrs: [],
     beforeKey: 'before',
@@ -131,52 +135,65 @@ function delta(overrides: Partial<LoopGoalEvidenceDelta> = {}): LoopGoalEvidence
   }
 }
 
-test('classifyWorkEffect: verification passed と merged PR の観測は verified_observed_effect', () => {
-  assert.deepEqual(classifyWorkEffect(passedEvidence, [delta({ mergedPrs: ['1'] })]), {
-    kind: 'verified_observed_effect',
+test('classifyWorkFollowUp: verification passed と merged PR の観測は verified_change_observed', () => {
+  assert.deepEqual(classifyWorkFollowUp(passedEvidence, [delta({ mergedPrs: ['1'] })]), {
+    kind: 'verified_change_observed',
   })
-  assert.deepEqual(classifyWorkEffect(passedEvidence, [delta({ closedIssues: ['2'] })]), {
-    kind: 'verified_observed_effect',
-  })
-})
-
-test('classifyWorkEffect: verification passed でも merged・closed issue が無ければ verified_no_observed_effect', () => {
-  assert.deepEqual(classifyWorkEffect(passedEvidence, [delta({ closedPrs: ['3'] })]), {
-    kind: 'verified_no_observed_effect',
-  })
-  assert.deepEqual(classifyWorkEffect(passedEvidence, [delta({ openedPrs: ['4'] })]), {
-    kind: 'verified_no_observed_effect',
+  assert.deepEqual(classifyWorkFollowUp(passedEvidence, [delta({ closedIssues: ['2'] })]), {
+    kind: 'verified_change_observed',
   })
 })
 
-test('classifyWorkEffect: verification が passed でないものは delta があっても unverified', () => {
+test('classifyWorkFollowUp: verification passed でも merged・closed issue が無ければ verified_no_change_observed', () => {
+  assert.deepEqual(classifyWorkFollowUp(passedEvidence, [delta({ closedPrs: ['3'] })]), {
+    kind: 'verified_no_change_observed',
+  })
+  assert.deepEqual(classifyWorkFollowUp(passedEvidence, [delta({ openedPrs: ['4'] })]), {
+    kind: 'verified_no_change_observed',
+  })
+})
+
+test('classifyWorkFollowUp: verification が passed でないものは delta があっても unverified', () => {
   const failed = {
     ...passedEvidence,
     verification: { status: 'failed' as const, method: 'npm test', result: '1 failed' },
   }
-  assert.deepEqual(classifyWorkEffect(failed, [delta({ mergedPrs: ['1'] })]), {
+  assert.deepEqual(classifyWorkFollowUp(failed, [delta({ mergedPrs: ['1'] })]), {
     kind: 'unverified',
   })
   const unknownVerification = {
     ...passedEvidence,
     verification: { status: 'unknown' as const, reason: '未実施' },
   }
-  assert.deepEqual(classifyWorkEffect(unknownVerification, [delta({ mergedPrs: ['1'] })]), {
+  assert.deepEqual(classifyWorkFollowUp(unknownVerification, [delta({ mergedPrs: ['1'] })]), {
     kind: 'unverified',
   })
 })
 
-test('classifyWorkEffect: work evidence が無い・比較可能な snapshot が無ければ unknown', () => {
-  assert.deepEqual(classifyWorkEffect(undefined, [delta({ mergedPrs: ['1'] })]), {
+test('classifyWorkFollowUp: work evidence が無い・比較可能な snapshot が無ければ unknown', () => {
+  assert.deepEqual(classifyWorkFollowUp(undefined, [delta({ mergedPrs: ['1'] })]), {
     kind: 'unknown',
     reason: 'work evidence が記録されていません',
   })
-  assert.deepEqual(classifyWorkEffect(null, []), {
+  assert.deepEqual(classifyWorkFollowUp(null, []), {
     kind: 'unknown',
     reason: 'work evidence が記録されていません',
   })
-  assert.deepEqual(classifyWorkEffect(passedEvidence, []), {
+  assert.deepEqual(classifyWorkFollowUp(passedEvidence, []), {
     kind: 'unknown',
     reason: '比較可能な前後の観測 snapshot がありません',
   })
+})
+
+test('classifyWorkFollowUp: merge されたか区別できない PR があれば「変化なし」と断定しない', () => {
+  const unclassified = delta({ closedPrs: ['5'], unclassifiedPrs: ['5'] })
+  assert.deepEqual(classifyWorkFollowUp(passedEvidence, [delta(), unclassified]), {
+    kind: 'unknown',
+    reason: 'open でなくなった PR が merge されたかを観測から区別できません',
+  })
+  // 別の変化を確かに観測できていれば、区別できない PR が残っていても変化ありとする
+  assert.deepEqual(
+    classifyWorkFollowUp(passedEvidence, [unclassified, delta({ closedIssues: ['2'] })]),
+    { kind: 'verified_change_observed' },
+  )
 })
