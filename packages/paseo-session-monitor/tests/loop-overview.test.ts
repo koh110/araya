@@ -255,6 +255,8 @@ test('proposal の理由と inject request の関連内容・metadata を全文�
       injectedAt: null,
       lastError: null,
       deliveredEvidenceKey: null,
+      startedAt: null,
+      workOutcome: null,
       proposalReason,
       proposalEvidenceOccurrenceKeys: proposalEvidenceKeys,
       goals: [relatedGoal],
@@ -276,6 +278,8 @@ test('proposal の理由と inject request の関連内容・metadata を全文�
       injectedAt: null,
       lastError,
       deliveredEvidenceKey: null,
+      startedAt: null,
+      workOutcome: null,
       proposalReason: null,
       proposalEvidenceOccurrenceKeys: [],
       goals: [relatedGoal],
@@ -320,6 +324,50 @@ test('空オブジェクトの state.json でも crash しない', () => {
     expect(overview.available).toBe(true)
     expect(overview.settings.enabled).toBe(null)
     expect(overview.goals).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('workerSessions は全 injectRequest を配送状態とは別に集計し、startedAt/workOutcome を返す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-monitor-worker-'))
+  try {
+    const path = join(dir, 'state.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        injectRequests: [
+          {
+            key: 'running-1',
+            status: 'injected',
+            decision: 'dispatch',
+            injectedAt: '2026-05-31T23:31:00Z',
+            startedAt: '2026-05-31T23:32:00Z',
+            workOutcome: null,
+          },
+          {
+            key: 'finished-1',
+            status: 'injected',
+            decision: 'dispatch',
+            injectedAt: '2026-05-31T23:31:00Z',
+            startedAt: '2026-05-31T23:32:00Z',
+            workOutcome: 'completed',
+          },
+          { key: 'pending-1', status: 'pending', decision: 'investigate', injectedAt: null },
+        ],
+      }),
+      'utf8',
+    )
+    const overview = loopOverview(path, NOW)
+    expect(overview.workerSessions).toEqual({ running: 1, finished: 1, noRecord: 1 })
+    // 未解決のみの表示用一覧は従来どおり pending のみ
+    expect(
+      overview.injectRequests.map((inject) => {
+        return inject.key
+      }),
+    ).toEqual(['pending-1'])
+    expect(overview.injectRequests[0]?.startedAt).toBeNull()
+    expect(overview.injectRequests[0]?.workOutcome).toBeNull()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
