@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-export const CONTROL_COMMANDS = ['status', 'stop', 'reset'] as const
+export const CONTROL_COMMANDS = ['status', 'stop', 'reset', 'outcomes'] as const
 
 export type ControlCommandName = (typeof CONTROL_COMMANDS)[number]
 
@@ -16,6 +16,8 @@ export type ControlRequest = {
   command: ControlCommandName
   source: 'cli'
   createdAt: string
+  // outcomes の集計期間。値の検証は slash command と同じ control kernel が行う
+  days?: string
 }
 
 export type ControlResult = {
@@ -116,6 +118,7 @@ function toControlRequest(value: Record<string, unknown>): ControlRequest | null
     command: value.command,
     source: 'cli',
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
+    ...(typeof value.days === 'string' ? { days: value.days } : {}),
   }
 }
 

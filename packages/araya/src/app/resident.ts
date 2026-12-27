@@ -261,6 +261,8 @@ export function createResidentPlugin(
         session: started.session,
         dataDir: ctx.dataDir,
         nowMs: ctx.nowMs,
+        env: ctx.env,
+        runCommand: options.loopRunCommand,
         redactor,
         log,
       })

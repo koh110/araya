@@ -251,7 +251,7 @@ export type ResidentCliControlDependencies = {
   channelId: string
 }
 
-// CLI からの control request（araya status・stop・reset）を、slash command と同じ runControl へ渡す。
+// CLI からの control request（araya status・stop・reset・outcomes）を、slash command と同じ runControl へ渡す。
 // local file を書ける OS user が許可の境界（接続口の allowlist は通さない）
 export function startResidentCliControl(deps: ResidentCliControlDependencies) {
   try {
@@ -263,7 +263,7 @@ export function startResidentCliControl(deps: ResidentCliControlDependencies) {
       redact: (text) => {
         return deps.redactor.redact(text)
       },
-      run: async (command, requestId) => {
+      run: async ({ command, id, days }) => {
         const chatHandler = deps.chatHandler()
 
         if (chatHandler === null) {
@@ -275,16 +275,21 @@ export function startResidentCliControl(deps: ResidentCliControlDependencies) {
           throw new Error('chat_session_unavailable: 会話 session がまだ ready ではありません')
         }
 
-        const result = await chatHandler.runControl({
-          interactionId: requestId,
-          commandName: SESSION_COMMAND_NAME,
-          userId: CLI_CONTROL_USER,
-          guildId: deps.guildId,
-          channelId: deps.channelId,
-          subcommandGroup: null,
-          subcommand: command,
-          options: {},
-        })
+        const result = await chatHandler.runControl(
+          {
+            interactionId: id,
+            commandName: SESSION_COMMAND_NAME,
+            userId: CLI_CONTROL_USER,
+            guildId: deps.guildId,
+            channelId: deps.channelId,
+            subcommandGroup: null,
+            subcommand: command,
+            options: days === undefined ? {} : { days },
+          },
+          undefined,
+          // 集計は、期間の誤りなどの理由を CLI の失敗として見せる
+          { propagateErrors: command === 'outcomes' },
+        )
 
         // CLI は text 契約のみを使う（card は Paseo などの構造化 edge 向け）
         return result.text

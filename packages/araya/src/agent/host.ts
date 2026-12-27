@@ -46,6 +46,8 @@ import {
   type LoopWorkEvidencePayload,
   type LoopWorkOutcome,
 } from '../loop/model.ts'
+import { githubItemUrlOf } from '../loop/proposal-context.ts'
+import type { LoopWorkRecord } from '../loop/work-outcomes.ts'
 import { loadConfig } from '../config/environment.ts'
 import { loadConfigFile, type ConfigCompactionPolicy } from '../config/file.ts'
 import {
@@ -75,6 +77,7 @@ import {
 import { detectWorkerStall, type STALL_THRESHOLDS_MS, type WorkerStall } from './stall.ts'
 import { installGitGuard } from './git-guard.ts'
 import { modelUsageSince, recordModelUsage } from './model-usage.ts'
+import { loadLoopWorkRecords, REPORTER_TASK_KIND } from './work-records.ts'
 
 // session-first の Araya agent host。Discord bot の process が pi-durable の Harness を持ち、
 // main conversation が coding tools（read / write / edit / bash）を直接使って作業する。
@@ -257,6 +260,8 @@ type ReporterInput = {
   mainConversationId: ConversationId
   message: string
   requestId?: string
+  // どの goal の作業か（Loop の作業だけ）
+  goalKeys?: string[]
   captureWorkEvidence?: boolean
   trackUsage?: boolean
 }
@@ -273,6 +278,7 @@ type ReporterCheckpoint =
       report: string
       work?: LoopWorkOutcome
       workEvidence?: LoopWorkEvidencePayload
+      changedUrls?: string[]
       modelUsage?: LoopModelUsage | null
     }
   | {
@@ -282,12 +288,15 @@ type ReporterCheckpoint =
       sourceItemIds?: readonly string[]
       work?: LoopWorkOutcome
       workEvidence?: LoopWorkEvidencePayload
+      changedUrls?: string[]
       modelUsage?: LoopModelUsage | null
     }
 type ReporterResult = {
   report: string
   work?: LoopWorkOutcome
   workEvidence?: LoopWorkEvidencePayload
+  // 作業が作成・更新したと申告した PR・Issue の URL。申告を読めなければ無い（Issue #10）
+  changedUrls?: string[]
   modelUsage?: LoopModelUsage | null
 }
 
@@ -363,6 +372,7 @@ function workerEvidenceInstructions(requestId: string) {
       method: '<command or read-only check>',
       result: '<short measured summary; do not copy raw output>',
     },
+    changedUrls: ['https://github.com/<owner>/<repo>/pull/<number>'],
   })
 
   return [
@@ -370,6 +380,7 @@ function workerEvidenceInstructions(requestId: string) {
     'requestId は変更せず、その依頼の対象を revision または fingerprint で示してください。特定できない場合は target を {"kind":"unknown","reason":"..."} にします。',
     '変更を伴わない確認や巡査では、確認した対象と確認時刻を target の fingerprint に書きます（例: {"kind":"fingerprint","value":"koh110/araya open-prs 2026-01-01T00:00:00Z"}）。commit が無いことだけを理由に unknown にしません。対象を確認できなかった場合は unknown のままにします。',
     'verification は最終変更後に実行した確認だけを評価し、未解消の失敗や未実施があれば status を passed にせず、failed または unknown にします。raw tool 引数・出力・transcript・秘密情報は含めず、method と result は短い要約にします。',
+    'changedUrls には、この依頼で自分が作成または更新した GitHub の PR・Issue の URL をすべて並べます。commit の追加、comment の追加・編集、本文や状態の変更を更新に含め、読んだだけのものは含めません。無ければ [] にします。',
     '例の値は実測値に置き換えてください。',
     '<araya-work-evidence>',
     example,
@@ -377,15 +388,29 @@ function workerEvidenceInstructions(requestId: string) {
   ].join('\n')
 }
 
+// 申告された URL のうち、PR・Issue を指すものだけを残す。1 件も読めない申告は「無し」と区別して undefined にする
+function changedUrlsOf(value: unknown, redact: (value: string) => string) {
+  if (!Array.isArray(value)) return undefined
+
+  const urls = value.flatMap((entry) => {
+    const url = typeof entry === 'string' ? githubItemUrlOf(redact(entry)) : null
+    return url === null ? [] : [url]
+  })
+
+  return urls.length === 0 && value.length > 0 ? undefined : [...new Set(urls)]
+}
+
 function parseWorkerEvidence(
   report: string,
   requestId: string,
   redact: (value: string) => string,
-): LoopWorkEvidencePayload {
-  const invalid = unknownWorkEvidence('worker report included invalid structured evidence')
+): { evidence: LoopWorkEvidencePayload; changedUrls?: string[] } {
+  const invalid = {
+    evidence: unknownWorkEvidence('worker report included invalid structured evidence'),
+  }
   const blocks = [...report.matchAll(WORK_EVIDENCE_BLOCK_PATTERN)]
   if (blocks.length === 0) {
-    return unknownWorkEvidence('worker report did not include structured evidence')
+    return { evidence: unknownWorkEvidence('worker report did not include structured evidence') }
   }
 
   const json = blocks[0]?.[1]
@@ -406,7 +431,8 @@ function parseWorkerEvidence(
 
   if (
     !isRecord(value) ||
-    Object.keys(value).length !== 3 ||
+    // changedUrls を求める前に始まった作業の報告には、この項目が無い
+    Object.keys(value).length !== (Object.hasOwn(value, 'changedUrls') ? 4 : 3) ||
     !Object.hasOwn(value, 'requestId') ||
     !Object.hasOwn(value, 'target') ||
     !Object.hasOwn(value, 'verification') ||
@@ -434,7 +460,10 @@ function parseWorkerEvidence(
     return invalid
   }
 
-  return { target, verification, reportRef: null }
+  return {
+    evidence: { target, verification, reportRef: null },
+    changedUrls: changedUrlsOf(value.changedUrls, redact),
+  }
 }
 
 // taskId から決める安定event ID。配送リトライでも同じ通知イベントを指す
@@ -497,6 +526,7 @@ export function createReporterTask(deps: {
     work: LoopWorkOutcome,
     modelUsage?: LoopModelUsage | null,
     workEvidence?: LoopWorkEvidencePayload,
+    changedUrls?: string[],
   ) {
     return {
       status: 'terminal',
@@ -507,13 +537,14 @@ export function createReporterTask(deps: {
           work,
           ...(modelUsage === undefined ? {} : { modelUsage }),
           ...(workEvidence === undefined ? {} : { workEvidence }),
+          ...(changedUrls === undefined ? {} : { changedUrls }),
         },
       },
     } as const
   }
 
   return defineTask<ReporterInput, ReporterCheckpoint, ReporterResult>({
-    name: 'araya-task-report',
+    name: REPORTER_TASK_KIND,
     version: 1,
     initial: () => {
       return { phase: 'deliver' }
@@ -625,18 +656,18 @@ export function createReporterTask(deps: {
             input.trackUsage === true
               ? await workerModelUsage(tx, input.childConversationId, task.state.checkpoint, hostId)
               : null
-          const parsedEvidence =
+          const parsed =
             input.captureWorkEvidence === true && input.requestId !== undefined
               ? projection.truncated
-                ? unknownWorkEvidence('worker report was truncated')
+                ? { evidence: unknownWorkEvidence('worker report was truncated') }
                 : parseWorkerEvidence(report, input.requestId, deps.redact)
               : undefined
           // 根拠が読めない報告でも、参照は host が知っているので残す
           const workEvidence =
-            parsedEvidence === undefined
+            parsed === undefined
               ? undefined
               : {
-                  ...parsedEvidence,
+                  ...parsed.evidence,
                   reportRef:
                     projection.sourceItemIds.length === 0
                       ? null
@@ -657,6 +688,7 @@ export function createReporterTask(deps: {
               work:
                 work === 'completed' && (report === '' || projection.truncated) ? 'unknown' : work,
               ...(workEvidence === undefined ? {} : { workEvidence }),
+              ...(parsed?.changedUrls === undefined ? {} : { changedUrls: parsed.changedUrls }),
               ...(input.trackUsage === true ? { modelUsage } : {}),
             },
           }
@@ -698,6 +730,9 @@ export function createReporterTask(deps: {
                 ...(checkpoint.workEvidence === undefined
                   ? {}
                   : { workEvidence: checkpoint.workEvidence }),
+                ...(checkpoint.changedUrls === undefined
+                  ? {}
+                  : { changedUrls: checkpoint.changedUrls }),
                 ...(checkpoint.modelUsage === undefined
                   ? {}
                   : { modelUsage: checkpoint.modelUsage }),
@@ -775,7 +810,13 @@ export function createReporterTask(deps: {
                 : 'unknown'
               : reportedWork
 
-          return completed(checkpoint.report, work, checkpoint.modelUsage, workEvidence)
+          return completed(
+            checkpoint.report,
+            work,
+            checkpoint.modelUsage,
+            workEvidence,
+            checkpoint.changedUrls,
+          )
         }, context)
         if (deps.releaseReport !== undefined) {
           await deps.releaseReport(eventId).catch(() => {})
@@ -1401,6 +1442,7 @@ export type ArayaAgentSession = {
   runWorker?(input: {
     requestId: string
     content: string
+    goalKeys?: readonly string[]
     captureWorkEvidence?: boolean
     // 同じ状態が長く続いた作業を知らせる。1 つの停滞につき 1 回
     onStall?: (stall: WorkerStall) => void
@@ -1417,6 +1459,8 @@ export type ArayaAgentSession = {
   // requestId・停止要求済み・同じ内容の再送では false を返す。受付（durable admission）
   // までで返し、作業の完了は待たない。古い session fake は未対応でもよい
   steerWorker?(input: { requestId: string; content: string }): Promise<boolean>
+  // sinceMs 以降に始まった Loop の作業の記録（Issue #10）。古い session fake は未対応でもよい
+  loopWorkRecords?(sinceMs: number): Promise<LoopWorkRecord[]>
   // main が所有する child conversation の作業を個別に止める。古い session fake は未対応でもよい
   stopChildConversation?(conversationId: number): Promise<void>
   close(): Promise<void>
@@ -2355,7 +2399,7 @@ export async function openArayaAgentHost(
           throw error
         }
       },
-      runWorker: async ({ requestId, content, captureWorkEvidence, onStall }) => {
+      runWorker: async ({ requestId, content, goalKeys, captureWorkEvidence, onStall }) => {
         const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
         const started = await root.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, root.id)
@@ -2392,6 +2436,7 @@ export async function openArayaAgentHost(
               mainConversationId: root.id,
               message: content,
               requestId,
+              ...(goalKeys === undefined ? {} : { goalKeys: [...goalKeys] }),
               captureWorkEvidence,
               trackUsage: true,
             },
@@ -2477,6 +2522,18 @@ export async function openArayaAgentHost(
               }
             : {}),
         }
+      },
+      loopWorkRecords: async (sinceMs) => {
+        return await loadLoopWorkRecords(async (cursor) => {
+          // 1 page ごとに commit を分け、読んでいる間もほかの作業を待たせない
+          return await root.commit(async (tx) => {
+            return await tx.scanTasks(
+              { kind: REPORTER_TASK_KIND, order: 'descending' },
+              100,
+              cursor,
+            )
+          }, input.context)
+        }, sinceMs)
       },
       steerWorker: async ({ requestId, content }) => {
         const trimmed = content.trim()

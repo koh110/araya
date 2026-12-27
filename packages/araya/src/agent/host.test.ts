@@ -2430,6 +2430,136 @@ test('agent host: Loop worker の構造化根拠をworker reportの参照と一�
   }
 }, 30_000)
 
+test('agent host: Loop の作業の記録に、goal と作業が変更した PR・Issue を残す', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  let workerSystem = ''
+
+  function report(requestId: string, extra: Record<string, unknown>) {
+    return answer(
+      `報告\n<araya-work-evidence>${JSON.stringify({
+        requestId,
+        target: { kind: 'fingerprint', value: 'fixture-target' },
+        verification: { status: 'passed', method: 'check', result: 'ok' },
+        ...extra,
+      })}</araya-work-evidence>`,
+    )
+  }
+
+  models.script((view) => {
+    if (view.prompt.includes('WORKER-CHANGED')) {
+      workerSystem = view.system
+      return report('loop-inject:key:1', {
+        changedUrls: [
+          'https://github.com/koh110/araya/pull/1#issuecomment-2',
+          'https://github.com/koh110/araya/pull/1',
+          'https://github.com/koh110/araya/commit/0123456',
+          'https://github.com/koh110/araya/issues/3',
+        ],
+      })
+    }
+    if (view.prompt.includes('WORKER-NO-CHANGE')) {
+      return report('loop-patrol:goal-c:1', { changedUrls: [] })
+    }
+    if (view.prompt.includes('WORKER-UNREADABLE')) {
+      return report('loop-patrol:goal-c:2', { changedUrls: ['PR を更新しました'] })
+    }
+    // changedUrls を求める前に始まった作業の報告
+    if (view.prompt.includes('WORKER-OLD-FORMAT')) return report('loop-patrol:goal-c:3', {})
+    return answer(view.prompt.includes('NOT-A-LOOP-WORK') ? '報告' : 'main report')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined && host.loopWorkRecords !== undefined)
+      const startedAtMs = Date.now()
+      const changed = await host.runWorker({
+        requestId: 'loop-inject:key:1',
+        content: 'WORKER-CHANGED',
+        goalKeys: ['goal-a', 'goal-b'],
+        captureWorkEvidence: true,
+      })
+      await host.runWorker({
+        requestId: 'loop-patrol:goal-c:1',
+        content: 'WORKER-NO-CHANGE',
+        captureWorkEvidence: true,
+      })
+      const unreadable = await host.runWorker({
+        requestId: 'loop-patrol:goal-c:2',
+        content: 'WORKER-UNREADABLE',
+        captureWorkEvidence: true,
+      })
+      await host.runWorker({
+        requestId: 'loop-patrol:goal-c:3',
+        content: 'WORKER-OLD-FORMAT',
+        captureWorkEvidence: true,
+      })
+      await host.runWorker({ requestId: 'not-loop', content: 'NOT-A-LOOP-WORK' })
+
+      const records = await host.loopWorkRecords(startedAtMs)
+      assert.deepEqual(
+        records.map(({ requestId, goalKeys, verification, changedUrls }) => {
+          return { requestId, goalKeys, verification, changedUrls }
+        }),
+        [
+          {
+            requestId: 'loop-patrol:goal-c:3',
+            goalKeys: ['goal-c'],
+            verification: 'passed',
+            changedUrls: null,
+          },
+          {
+            requestId: 'loop-patrol:goal-c:2',
+            goalKeys: ['goal-c'],
+            verification: 'passed',
+            changedUrls: null,
+          },
+          {
+            requestId: 'loop-patrol:goal-c:1',
+            goalKeys: ['goal-c'],
+            verification: 'passed',
+            changedUrls: [],
+          },
+          {
+            requestId: 'loop-inject:key:1',
+            goalKeys: ['goal-a', 'goal-b'],
+            verification: 'passed',
+            changedUrls: [
+              'https://github.com/koh110/araya/pull/1',
+              'https://github.com/koh110/araya/issues/3',
+            ],
+          },
+        ],
+      )
+      const record = records.at(-1)
+      assert.ok(record !== undefined && record.endedAtMs !== null)
+      assert.ok(record.startedAtMs >= startedAtMs && record.endedAtMs >= record.startedAtMs)
+      if (typeof changed === 'string' || typeof unreadable === 'string') {
+        assert.fail('runWorker が構造化根拠を返さなかった')
+      }
+      assert.equal(record.totalTokens, changed.modelUsage?.totalTokens)
+      // URL の申告だけが読めなくても、作業の根拠は採用する
+      assert.equal(unreadable.outcome, 'completed')
+      assert.match(workerSystem, /changedUrls には、この依頼で自分が作成または更新した/u)
+      assert.deepEqual(await host.loopWorkRecords(Date.now() + 60_000), [])
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
 test('agent host: 途中で切れた報告は同じ作業 session に書き直させ、根拠を採用する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)

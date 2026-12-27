@@ -118,6 +118,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           content: string
           notice: string
           requestId: string
+          goalKeys?: readonly string[]
           captureWorkEvidence?: boolean
         }) {
           if (session?.runWorker === undefined) {
@@ -134,6 +135,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
           const result = await session.runWorker({
             requestId: input.requestId,
             content: deps.redactor.redact(input.content),
+            goalKeys: input.goalKeys,
             captureWorkEvidence: input.captureWorkEvidence,
             onStall: (stall) => {
               logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })

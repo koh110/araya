@@ -9,7 +9,9 @@ import {
   MODEL_SWITCH_UNSUPPORTED,
   type ControlCardPayload,
   type ControlCommands,
+  type ControlDependencies,
 } from './control-commands.ts'
+import type { LoopWorkRecord } from '../loop/work-outcomes.ts'
 import {
   EMBED_DESCRIPTION_MAX_CHARS,
   type CommandEmbed,
@@ -460,6 +462,8 @@ type DiscordChatSession = {
   setModel?(model: ConfigModel): Promise<SessionModel>
   // /araya model（引数なし）用: 選択できる model の一覧。古い session は未対応でもよい
   listModels?(): Promise<readonly ModelReference[]>
+  // /araya outcomes 用: Loop の作業の記録。古い session は未対応でもよい
+  loopWorkRecords?(sinceMs: number): Promise<readonly LoopWorkRecord[]>
   // control command の status 表示用。main conversation の durable id を返す
   describe?(): { conversationId: number | null; progress?: ProgressSnapshot | null }
 }
@@ -501,6 +505,9 @@ export type DiscordChatHandlerDependencies = {
   // control command（status / loop ...）が読む state file の位置
   dataDir: string
   nowMs?(): number
+  // control command が gh を実行する環境（loop の観測と同じものを渡す）
+  env?: ControlDependencies['env']
+  runCommand?: ControlDependencies['runCommand']
   // 省略すると createControlCommands を使う（test で差し替え可能）
   control?: ControlCommands
   // Discord / loop / frontend の main conversation input を同じ FIFO に通す
@@ -601,6 +608,8 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       dataDir: deps.dataDir,
       nowMs,
       log: deps.log,
+      env: deps.env,
+      runCommand: deps.runCommand,
     })
 
   function sessionDescription() {
@@ -853,6 +862,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
         session === null || session.listModels === undefined
           ? undefined
           : session.listModels.bind(session),
+      workRecords: session?.loopWorkRecords?.bind(session),
     })
   }
 

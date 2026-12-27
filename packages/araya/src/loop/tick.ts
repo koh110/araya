@@ -148,6 +148,8 @@ export type LoopInjectInput = {
   injectKey: string
   // goal の定期巡査 request かどうか（proposal 経由の inject では null / 未設定）
   patrolGoalKey?: string | null
+  // どの goal の作業か。作業の記録に残し、結果の集計に使う（Issue #10）
+  goalKeys?: readonly string[]
 }
 
 // 判断待ちへの人間の回答を main 会話へ届ける input（Issue #239）。requestId は answer ID から決めるので、
@@ -158,6 +160,8 @@ type LoopAnswerInput = {
   requestId: string
   answerId: string
   proposalKey: string
+  // 回答先の proposal の goal。proposal が state から消えていれば無い
+  goalKeys?: readonly string[]
 }
 
 // 作業 session の結果。main 会話への fallback 配送では結末が無い
@@ -1854,17 +1858,13 @@ export function createLoop(deps: LoopTickDeps) {
   ): Promise<LoopAnswerDeliveryOutcome> {
     // 訂正元の配送状態を文面に反映し、提案の種類は回答時に紐づいた proposal record から導出する
     const fresh = await readLoopState(deps.dataDir)
-    const decision =
-      fresh.proposals.find((proposal) => {
-        return (
-          proposal.key === taken.proposalKey &&
-          taken.proposalCreatedAts.includes(proposal.createdAt)
-        )
-      })?.decision ?? null
+    const proposal = fresh.proposals.find((entry) => {
+      return entry.key === taken.proposalKey && taken.proposalCreatedAts.includes(entry.createdAt)
+    })
     const prompt = buildProposalAnswerPrompt({
       answer: taken,
       answers: fresh.proposalAnswers ?? [],
-      decision,
+      decision: proposal?.decision ?? null,
     })
 
     try {
@@ -1876,6 +1876,7 @@ export function createLoop(deps: LoopTickDeps) {
           requestId: proposalAnswerRequestIdOf(taken.id),
           answerId: taken.id,
           proposalKey: taken.proposalKey,
+          goalKeys: proposal?.goalKeys,
         }),
       )
       const settled = await finishProposalAnswerDelivery(deps.dataDir, taken.id, {
@@ -2145,6 +2146,7 @@ export function createLoop(deps: LoopTickDeps) {
             proposalKey: taken.proposalKey,
             injectKey: taken.key,
             patrolGoalKey: taken.patrolGoalKey,
+            goalKeys: taken.goalKeys,
           }),
         )
       } catch (error) {
@@ -2311,6 +2313,7 @@ export function createLoop(deps: LoopTickDeps) {
           requestId: taken.requestId,
           proposalKey: taken.proposalKey,
           injectKey: taken.key,
+          goalKeys: taken.goalKeys,
         }),
       )
     } catch (error) {

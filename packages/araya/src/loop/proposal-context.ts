@@ -26,7 +26,7 @@ type ProposalContextCommandContext = Pick<
   redact: (text: string) => string
 }
 
-type GitHubIssueReference = {
+export type GitHubIssueReference = {
   kind: 'issue' | 'pr'
   owner: string
   repo: string
@@ -126,6 +126,31 @@ function referenceOf(value: string): GitHubReference | null {
   }
 
   return null
+}
+
+// GitHub の PR・Issue を指す URL だけを読む。Project などほかの URL は null
+export function githubIssueReferenceOf(value: string) {
+  const reference = referenceOf(value)
+
+  if (reference === null || reference.kind === 'project') {
+    return null
+  }
+
+  // 先頭の 0 を除く。GraphQL は 007 を整数として読めず、同じ query のほかの PR・Issue まで読めなくなる
+  return { ...reference, number: String(Number(reference.number)) }
+}
+
+// PR・Issue の URL を、comment の位置などを除いた形にそろえる。ほかの URL は null
+export function githubItemUrlOf(value: string) {
+  const reference = githubIssueReferenceOf(value)
+
+  if (reference === null) {
+    return null
+  }
+
+  const section = reference.kind === 'pr' ? 'pull' : 'issues'
+
+  return `https://github.com/${reference.owner}/${reference.repo}/${section}/${reference.number}`
 }
 
 function sameIssueReference(left: GitHubReference | null, right: GitHubIssueReference) {

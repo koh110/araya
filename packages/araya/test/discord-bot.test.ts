@@ -1599,7 +1599,7 @@ test('discord bot: session が runWorker を持つと loop dispatch は main 会
   const submissions: { content: string; requestId: string }[] = []
   const notices: { content: string; nonce: string }[] = []
   const logs: Record<string, unknown>[] = []
-  const workers: { requestId: string; content: string }[] = []
+  const workers: { requestId: string; content: string; goalKeys?: readonly string[] }[] = []
   const loopPrompts: string[] = []
 
   try {
@@ -1736,6 +1736,7 @@ test('discord bot: session が runWorker を持つと loop dispatch は main 会
     assert.equal(exitCode, 0)
     assert.equal(workers.length, 1)
     assert.match(workers[0]?.requestId ?? '', /^loop-inject:/u)
+    assert.deepEqual(workers[0]?.goalKeys, ['github-scan'])
     assert.match(workers[0]?.content ?? '', /open issue と draft PR を拾う/u)
     // main 会話に入るのは人間の message だけ
     assert.equal(submissions.length, 1)
@@ -2362,6 +2363,141 @@ const DISCORD_EPOCH_MS = 1_420_070_400_000
 function snowflakeAge(ageMs: number) {
   return String((BigInt(Date.now() - ageMs - DISCORD_EPOCH_MS) << 22n) + 1n)
 }
+
+test('discord bot: CLI の araya outcomes に、作業の記録と GitHub の状態から集計を返す', async () => {
+  const dataDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-bot-outcomes-test-')),
+  )
+  const stopController = new AbortController()
+  const createdAt = Date.now()
+  const startedAtMs = createdAt - 60 * 60_000
+  const requestId = controlRequestId(createdAt, 'outcomes:bot-test')
+  const invalidRequestId = controlRequestId(createdAt, 'outcomes:invalid')
+  const since: number[] = []
+
+  await setGoal(dataDir, {
+    key: 'goal-a',
+    objective: '成果を集計する',
+    scope: ['github:koh110/araya'],
+  })
+
+  for (const [id, days] of [
+    [requestId, '3'],
+    [invalidRequestId, '0'],
+  ] as const) {
+    await writeControlRequest(dataDir, {
+      version: 1,
+      id,
+      command: 'outcomes',
+      source: 'cli',
+      createdAt: new Date(createdAt).toISOString(),
+      days,
+    })
+  }
+
+  try {
+    const exitCode = await main({
+      dataDir,
+      env: {
+        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
+        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
+        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
+        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
+      },
+      stopSignal: stopController.signal,
+      createChatSession: async () => {
+        return {
+          ...(await createInertChatSession()),
+          loopWorkRecords: async (sinceMs: number) => {
+            since.push(sinceMs)
+
+            return [
+              {
+                requestId: 'loop-patrol:goal-a:1',
+                goalKeys: ['goal-a'],
+                startedAtMs,
+                endedAtMs: startedAtMs + 10 * 60_000,
+                verification: 'passed' as const,
+                totalTokens: 1_234,
+                changedUrls: ['https://github.com/koh110/araya/pull/1'],
+              },
+            ]
+          },
+        }
+      },
+      log: () => {},
+      discord: {
+        fetch: noticeStubFetch,
+        verifyUnit: false,
+        cliControlPollMs: 40,
+        loopRunCommand: async (_command, args) => {
+          return {
+            ...loopRunCommandResult(args),
+            stdout: JSON.stringify({
+              data: {
+                i0: {
+                  issueOrPullRequest: {
+                    pullRequestState: 'MERGED',
+                    createdAt: new Date(startedAtMs + 60_000).toISOString(),
+                    lastEditedAt: null,
+                    comments: { pageInfo: { hasNextPage: false }, nodes: [] },
+                    timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+                  },
+                },
+              },
+            }),
+          }
+        },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+
+              for (let index = 0; index < 100; index += 1) {
+                if (
+                  (await readControlResult(dataDir, requestId)) !== null &&
+                  (await readControlResult(dataDir, invalidRequestId)) !== null
+                ) {
+                  break
+                }
+
+                await new Promise((resolve) => {
+                  return setTimeout(resolve, 25)
+                })
+              }
+
+              stopController.abort()
+            },
+            async sendText() {},
+            async registerCommands() {
+              return 0
+            },
+            async close() {},
+          }
+        },
+      },
+    })
+
+    assert.equal(exitCode, 0)
+    const result = await readControlResult(dataDir, requestId)
+    assert.equal(result?.ok, true)
+    assert.match(result?.output ?? '', /直近 3 日に始まった作業/u)
+    assert.match(result?.output ?? '', /goal goal-a: 1 件/u)
+    assert.match(result?.output ?? '', /PR: merge 済み 1 \/ open 0/u)
+    assert.match(result?.output ?? '', /token: 合計 1,234/u)
+    assert.equal(since.length, 1)
+    assert.ok((since[0] ?? 0) >= createdAt - 3 * 24 * 60 * 60_000)
+
+    // 期間の誤りは、作業の記録を読む前に理由つきの失敗として返す
+    const invalid = await readControlResult(dataDir, invalidRequestId)
+    assert.equal(invalid?.ok, false)
+    assert.match(invalid?.error ?? '', /days は 1〜90 の整数/u)
+  } finally {
+    stopController.abort()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
 
 test('discord bot: 再起動中に投稿された message を ready 後に history から取り直す', async () => {
   const dataDir = await fs.realpath(
