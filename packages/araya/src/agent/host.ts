@@ -228,7 +228,7 @@ async function answerProjection(tx: Tx, conversationId: ConversationId, entryId:
   const message = messageIndex < 0 ? undefined : entry?.model?.[messageIndex]
 
   if (message === undefined || message.role !== 'assistant') {
-    return { text: '', sourceItemIds: [] }
+    return { text: '', sourceItemIds: [], truncated: false }
   }
 
   const text = message.content
@@ -239,6 +239,7 @@ async function answerProjection(tx: Tx, conversationId: ConversationId, entryId:
   return {
     text,
     sourceItemIds: text.trim() === '' ? [] : [`${entry?.id}:${messageIndex}`],
+    truncated: message.stopReason === 'length',
   }
 }
 
@@ -437,6 +438,15 @@ function reportEventId(taskId: TaskId<ReporterResult>, tag: string) {
 // 待たされるので、永続受付が回復しない状態では長く待たせず、abort 自体を先に終える
 export const ABORT_NOTICE_MAX_ATTEMPTS = 8
 
+// 途中で切れた報告を書き直させる上限回数。provider の都合で切れることがあり、pi-durable は切れた応答も
+// 最終回答として扱うので、host 側で検出する
+export const MAX_REPORT_CONTINUATIONS = 3
+
+const REPORT_CONTINUATION_PROMPT = [
+  '直前の応答は出力の途中で切れました。依頼の作業が残っていれば、済んだ操作を繰り返さずに続けてください。',
+  '作業が終わっていれば、最後の報告を省略せず最初から書き直してください。切れた応答は報告として使われません。',
+].join('\n')
+
 // signal が止まるまで ms だけ待つ。待ち切れたら true、signal で打ち切られたら false
 function waitUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
@@ -535,47 +545,81 @@ export function createReporterTask(deps: {
           return
         }
 
+        const sendAndWait = async (content: string, requestId: string) => {
+          await runtime.commit(async (tx) => {
+            await child.admit(tx, { type: 'input', content, requestId })
+            return undefined
+          }, context)
+
+          // admission は task abort mark と同じ commit line 上で済ませる。stop が先なら
+          // admit を拒否し、admit が先なら child.abort が既存 submission を取り下げる。
+          if (runtime.signal.aborted) return undefined
+
+          // admission 済みの stable request ID を再取得し、その receipt を wait する
+          const submission = await child.submit({ type: 'input', content, requestId }, context)
+          return await submission.wait(context)
+        }
+
         const requestId = `araya-send-${runtime.taskId}`
-        await runtime.commit(async (tx) => {
-          await child.admit(tx, {
-            type: 'input',
-            content: input.message,
-            requestId,
-          })
-          return undefined
-        }, context)
+        let settled = await sendAndWait(input.message, requestId)
+        if (settled === undefined) return
 
-        // admission は task abort mark と同じ commit line 上で済ませる。stop が先なら
-        // admit を拒否し、admit が先なら child.abort が既存 submission を取り下げる。
-        if (runtime.signal.aborted) return
+        // 切れた報告は同じ session に書き直させる。request ID を回数から決めるので、
+        // restart 後にこの phase をやり直しても同じ依頼を重複しない
+        for (let attempt = 1; attempt <= MAX_REPORT_CONTINUATIONS; attempt += 1) {
+          const settledAnswerId = settled.status === 'done' ? settled.answer : undefined
+          if (settledAnswerId === undefined) break
 
-        // admission 済みの stable request ID を再取得し、その receipt を wait する
-        const submission = await child.submit(
-          { type: 'input', content: input.message, requestId },
-          context,
-        )
-        const settled = await submission.wait(context)
-        const answerId = settled.status === 'done' ? settled.answer : undefined
+          let truncated = false
+          await runtime.commit(async (tx) => {
+            truncated = (await answerProjection(tx, input.childConversationId, settledAnswerId))
+              .truncated
+            return undefined
+          }, context)
+          if (!truncated) break
+
+          try {
+            deps.log?.({ type: 'worker_report_truncated', name: input.name, attempt })
+          } catch {
+            // 診断ログの失敗で作業を止めない
+          }
+          settled = await sendAndWait(
+            REPORT_CONTINUATION_PROMPT,
+            `${requestId}:continue:${attempt}`,
+          )
+          if (settled === undefined) return
+        }
+
+        const finalSettled = settled
+        const answerId = finalSettled.status === 'done' ? finalSettled.answer : undefined
 
         // 回答に至らなかった作業を成功にしない。中止と会話の reset は人が止めた扱いにする
         let work: LoopWorkOutcome = 'completed'
-        if (settled.status !== 'done') {
-          work = settled.reason === 'aborted' || settled.reason === 'reset' ? 'stopped' : 'failed'
+        if (finalSettled.status !== 'done') {
+          work =
+            finalSettled.reason === 'aborted' || finalSettled.reason === 'reset'
+              ? 'stopped'
+              : 'failed'
         }
 
         await runtime.commit(async (tx) => {
           const projection =
             answerId === undefined
-              ? { text: '', sourceItemIds: [] }
+              ? { text: '', sourceItemIds: [], truncated: false }
               : await answerProjection(tx, input.childConversationId, answerId)
-          const report = projection.text
+          const report =
+            projection.truncated && projection.text !== ''
+              ? `${projection.text}\n\n（この報告は途中で切れています）`
+              : projection.text
           const modelUsage =
             input.trackUsage === true
               ? await workerModelUsage(tx, input.childConversationId, task.state.checkpoint)
               : null
           const parsedEvidence =
             input.captureWorkEvidence === true && input.requestId !== undefined
-              ? parseWorkerEvidence(report, input.requestId, deps.redact)
+              ? projection.truncated
+                ? unknownWorkEvidence('worker report was truncated')
+                : parseWorkerEvidence(report, input.requestId, deps.redact)
               : undefined
           // 根拠が読めない報告でも、参照は host が知っているので残す
           const workEvidence =
@@ -598,9 +642,10 @@ export function createReporterTask(deps: {
               phase: 'report',
               report:
                 report === ''
-                  ? `（child の回答を取得できませんでした: ${settled.status === 'done' ? 'empty' : settled.reason}）`
+                  ? `（child の回答を取得できませんでした: ${finalSettled.status === 'done' ? 'empty' : finalSettled.reason}）`
                   : report,
-              work: report === '' && work === 'completed' ? 'unknown' : work,
+              work:
+                work === 'completed' && (report === '' || projection.truncated) ? 'unknown' : work,
               ...(workEvidence === undefined ? {} : { workEvidence }),
               ...(input.trackUsage === true ? { modelUsage } : {}),
             },

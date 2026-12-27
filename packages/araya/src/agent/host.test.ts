@@ -12,6 +12,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
 import {
   ABORT_NOTICE_MAX_ATTEMPTS,
+  MAX_REPORT_CONTINUATIONS,
   compactionPolicyFailure,
   createReporterTask,
   effectiveCompactionKeepRecentTokens,
@@ -19,7 +20,13 @@ import {
   openArayaAgentHost as openRawArayaAgentHost,
 } from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
-import { answer, createFauxModels, modelError, toolCall } from '../../test/support/faux-shiki.ts'
+import {
+  answer,
+  createFauxModels,
+  modelError,
+  toolCall,
+  truncatedAnswer,
+} from '../../test/support/faux-shiki.ts'
 import { SubagentsDoc } from './progress.ts'
 import {
   TRANSIENT_REMOVAL_ERROR_CODES,
@@ -2260,6 +2267,136 @@ test('agent host: Loop worker の構造化根拠をworker reportの参照と一�
       assert.ok(workerSystem.includes(`"requestId":"${requestId}"`))
       // 何も変更しない巡査も、確認した対象と時刻を fingerprint にして完了を記録できる
       assert.match(workerSystem, /変更を伴わない確認.*fingerprint/u)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: 途中で切れた報告は同じ作業 session に書き直させ、根拠を採用する', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const requestId = 'truncated-report'
+  const workerPrompts: string[] = []
+  const mainPrompts: string[] = []
+  const logs: Record<string, unknown>[] = []
+  const complete = [
+    '完全な報告',
+    '<araya-work-evidence>',
+    JSON.stringify({
+      requestId,
+      target: { kind: 'fingerprint', value: 'fixture-target' },
+      verification: { status: 'passed', method: 'check', result: 'ok' },
+    }),
+    '</araya-work-evidence>',
+  ].join('\n')
+
+  models.script((view) => {
+    if (!view.prompt.includes('WORKER-TRUNCATED')) {
+      mainPrompts.push(view.latestPrompt)
+      return answer('main report')
+    }
+
+    workerPrompts.push(view.latestPrompt)
+    // 1 回目は本文の途中、2 回目は本文が出る前に切れる
+    if (workerPrompts.length === 1) return truncatedAnswer('途中までの報')
+    return workerPrompts.length === 2 ? truncatedAnswer('') : answer(complete)
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      log: (entry) => {
+        logs.push(entry)
+      },
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const result = await host.runWorker({
+        requestId,
+        content: 'WORKER-TRUNCATED',
+        captureWorkEvidence: true,
+      })
+      if (typeof result === 'string') assert.fail('runWorker が構造化根拠を返さなかった')
+      assert.equal(result.outcome, 'completed')
+      assert.equal(workerPrompts.length, 3)
+      assert.equal(workerPrompts[0], 'WORKER-TRUNCATED')
+      assert.match(workerPrompts[1] ?? '', /途中で切れました/u)
+      // main へ渡すのは書き直した報告だけ
+      assert.equal(mainPrompts.length, 1)
+      assert.match(mainPrompts[0] ?? '', /完全な報告/u)
+      assert.doesNotMatch(mainPrompts[0] ?? '', /途中までの報/u)
+      assert.equal(
+        logs.filter((entry) => {
+          return entry.type === 'worker_report_truncated'
+        }).length,
+        2,
+      )
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: 報告が上限まで切れ続けたら打ち切り、完了にせず理由を残す', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const mainPrompts: string[] = []
+  let workerCalls = 0
+
+  models.script((view) => {
+    if (view.prompt.includes('WORKER-ALWAYS-TRUNCATED')) {
+      workerCalls += 1
+      return truncatedAnswer(`途中までの報告 ${workerCalls}`)
+    }
+
+    mainPrompts.push(view.latestPrompt)
+    return answer('main report')
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const captured = await host.runWorker({
+        requestId: 'always-truncated',
+        content: 'WORKER-ALWAYS-TRUNCATED',
+        captureWorkEvidence: true,
+      })
+      if (typeof captured === 'string') assert.fail('runWorker が構造化根拠を返さなかった')
+      assert.equal(captured.outcome, 'unknown')
+      assert.equal(workerCalls, 1 + MAX_REPORT_CONTINUATIONS)
+      const evidence = JSON.parse(JSON.stringify(captured)).workEvidence
+      assert.deepEqual(evidence.target, { kind: 'unknown', reason: 'worker report was truncated' })
+      assert.notEqual(evidence.reportRef, null)
+      assert.match(mainPrompts[0] ?? '', /途中で切れています/u)
+
+      // 根拠を求めない作業も、切れた報告のまま完了にしない
+      const plain = await host.runWorker({
+        requestId: 'always-truncated-plain',
+        content: 'WORKER-ALWAYS-TRUNCATED',
+      })
+      assert.equal(typeof plain === 'string' ? plain : plain.outcome, 'unknown')
     } finally {
       await host.close()
     }

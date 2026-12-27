@@ -495,6 +495,7 @@ inject は loop 判断 run の model 呼び出しではない（作業 session �
   - `unknown`: 結果を確認できなかった。
 - version 12 の `workEvidence` は、`target`（revision / fingerprint、または unknown）、`verification`（method・resultを含む passed / failed、または unknown）、durable な worker report の `reportRef`（child conversation ID と回答 item ID 群、または null）を保持する。既存の outcome・時刻・所要時間・attempts・usage も併せて保存する。
 - Loop worker の最終回答に、依頼固有の `requestId` と一致する構造化根拠 block が1つだけあり、schema・上限・redactionを通った場合だけ採用する。欠落・重複・不正・別 request の block は unknown とし（block が無い場合と形式不正は `reason` で区別する）、届いた報告への `reportRef` は残す。形式の指示は、依頼文が compaction で要約されても消えないよう作業 session の instructions に置く。提案の作業と定期巡査は同じ形で記録する。raw transcript・tool引数・tool出力・秘密情報は state に複製しない。
+- 作業 session の最終回答が出力の途中で切れた場合（stop reason が `length`）は、同じ session に続きと報告全体の書き直しを依頼する。上限は 3 回（`MAX_REPORT_CONTINUATIONS`）。それでも切れる場合は、報告に途中で切れたことを書き添え、`workOutcome` は `completed` にせず、根拠は理由付きの unknown にする。
 - 変更を伴わない確認や巡査では、確認した対象と確認時刻を `target` の fingerprint に書く。commit が無いことだけを理由に unknown にしない。
 - `target` が unknown、verification が passed 以外、または durable report reference が無い場合、`workOutcome=completed` にはしない。`completed` は回答に至ったという意味であり、目的達成の推定には使わない。
 - 実行中の作業 session が同じ状態のままなら、停滞として通知する（1 つの停滞につき 1 回）。通知と記録だけで、停止や再実行はしない。回復は追加の指示から始め、実行中の作業 session へだけ steer する（`steerWorker`）。新しい作業 session は作らず、終了済みの作業には差し込まない。

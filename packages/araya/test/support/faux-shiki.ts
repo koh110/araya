@@ -82,6 +82,11 @@ export function answer(text: string) {
   return fauxAssistantMessage(text)
 }
 
+// 出力の途中で打ち切られた応答。tool call を含まないので、pi-durable は最終回答として扱う
+export function truncatedAnswer(text: string) {
+  return fauxAssistantMessage(text, { stopReason: 'length' })
+}
+
 // faux の model と、それを登録した ModelRuntime（host と同じ options。実際の Pi の auth は読まない）。
 // reasoning を true にすると、thinking level に対応する model（faux-reasoning-1）にする
 // model が失敗して run が terminal になる応答（pi-durable の model_error 経路）。
