@@ -15,11 +15,11 @@
 
 ### pi-durable
 
-| 項目 | 1.8.0 | 1.11.0 |
-|---|---|---|
-| 抽出 export 数 | 754 | 786 |
-| 追加 | — | 37 |
-| 削除 | — | 5 |
+| 項目           | 1.8.0 | 1.11.0 |
+| -------------- | ----- | ------ |
+| 抽出 export 数 | 754   | 786    |
+| 追加           | —     | 37     |
+| 削除           | —     | 5      |
 
 削除候補: `SearchDocument`, `planSystemEntries`, `rankDocuments`, `resolveToolPath`, `tokenize`
 
@@ -27,11 +27,11 @@
 
 ### chord
 
-| 項目 | 1.8.0 | 1.11.0 |
-|---|---|---|
-| 抽出 export 数 | 2218 | 2341 |
-| 追加 | — | 142 |
-| 削除 | — | 19 |
+| 項目           | 1.8.0 | 1.11.0 |
+| -------------- | ----- | ------ |
+| 抽出 export 数 | 2218  | 2341   |
+| 追加           | —     | 142    |
+| 削除           | —     | 19     |
 
 削除候補: `DirectoryChange`, `DirectoryState`, `FileLook`, `Fingerprints`, `Listed`, `LockAddress`, `Look`, `MISSING`, `MarkSnapshot`, `Omitted`, `ReloadFate`, `UNLISTED`, `buildWorkerBase`, `clearStaleLock`, `clearStaleLockAt`, `discoverPackage`, `entriesNow`, `listedWithout`, `lockAt`
 
