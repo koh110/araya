@@ -365,6 +365,26 @@ main 会話に渡した案件（delivery）の後、GitHub の open list がど�
 - **purge した goal は evidence の side に無い**: `goalEvidenceOf` は goal 単位で delivery を集めるので、`goal purge` した goal の delivery 後 evidence は作らない（goal 一覧から消えた goal の evidence を作るためだけに history の goalKeys を goal に復元しない）。delivery 側の `goalKeys` 参照は残るので、CLI は goal 一覧に無い key を参照する成功 delivery を `goal 一覧に無い key を参照する delivery: N 件（<keys>）` と案内に出し、「retire 妥当性の検証は purge 前に /loop evidence で」と書く（evidence が空のときも同じ案内を出す）
 - **CLI**: `araya loop evidence` が read-only で同じ計算を表示する（state を書かない・goal status を変えない）。delivery ごとに、作業の検証結果と、作業後に観測された変化（merged PR・closed issue）を分けて 1 行で出す。前後の観測の比較なので、変化がその作業によるものとは断定しない。merge されたかを区別できない PR だけが残る場合は「なし」ではなく「不明」とする。比較できる snapshot が無いときは理由を分類して案内する。GitHub scope 付き goal が無い場合は、次の tick を待っても比較対象はできないと明示する。scope があり snapshot が未取得なら loop tick の観測を案内し、成功 delivery が無ければ `araya loop dispatch` で作るよう案内する。末尾で「goal の status は変更していません（Goal が完結したかどうかは人間が決めます。観測差は事実の照合であり命令ではありません）」と書く
 
+## 作業の結果の集計（`araya outcomes` / Issue #10）
+
+作業の件数・検証結果・PR と Issue の結末・所要時間・token を、goal と期間ごとに出す。`araya loop evidence` は open list の前後差なので、別の作業による変化も入る。こちらは、作業が作成・更新したと申告した PR・Issue を GitHub の記録で確かめてから数える。
+
+- **記録**: 作業 session の記録（`agent.sqlite` の report task）に、開始時に `goalKeys`、完了時に `changedUrls`（作成・更新した PR・Issue の URL）を残す。`changedUrls` は最終回答の構造化根拠 block で受け取る。無ければ `[]` と申告させ、項目が無い・PR や Issue の URL を 1 件も読めない申告は「確認できない」として区別する。`state.json` の形と保持件数は変えない。
+- **集計は保存しない**: 表示のたびに、作業の記録と GitHub の現在の状態から計算する（`src/loop/work-outcomes.ts`）。
+- **対象**: 直近 N 日（`--days`、1〜90、既定 7）に始まって、終わった作業。実行中の作業は件数だけ出す。
+- **PR・Issue を数える条件**: 次の両方を満たすもの。結末（merge・close・open）は集計した時点の状態。
+  - goal の `github:` scope に入る repository のもの。
+  - 作業の開始から終了までの間に、作成または更新されたもの。更新は、commit、force push、review、draft の切り替え、merge、close、reopen、comment の追加と編集、本文の編集、title の変更、label の付け外し。ほかの Issue からの言及や Project の移動は含めない。本文と comment の編集は、GitHub が返す最後の編集時刻だけで判断する。
+- **条件を満たさない申告は成果に数えない**: goal の対象外と、作業中の作成・更新を確認できないものに分けて件数を出す。
+- **分からないものは「不明」の件数にする**: 0 や成功には含めない。
+  - PR・Issue: GitHub から読めない、goal が削除済み、goal に `github:` scope が無い、更新が多く履歴を最後まで読めない。
+  - 作業: 申告を確認できない、検証結果が無い、使用量が無い。中止・失敗した作業もここに入る。人の回答から始めた作業は構造化根拠を求めないので、申告と検証結果は確認できない。
+- **重複**: 同じ PR・Issue を複数の作業が申告しても、goal ごとに 1 件と数える。複数の goal の作業は、それぞれの goal に数える。
+- **goal key を記録する前の作業**: 定期巡査は `requestId`（`loop-patrol:<goal key>:<n>`）から goal を読む。それ以外は「goal を特定できない作業」に入れる。
+- **実行するのは本体**: `agent.sqlite` を開くのは本体の process だけなので、CLI は `araya status` と同じ control bus で本体に頼む。GitHub は `gh` で読むだけで、60 秒を超えたら残りを読まずに不明とする。集計の途中でも、ほかの control request（`araya stop` など）は待たせない。Discord の slash command は 3 秒以内に最初の応答が要るので、置いていない。
+- goal の status は変えず、判断 prompt にも渡さない。
+- 本体が止まっている間は集計できない。`agent.sqlite` を作り直すと、過去の作業の記録も消える。
+
 ## 通知
 
 - 即時通知は `notifyDecisions` の allowlist が決める（既定は `request_human` と `invalid`＝安全側）。`noop` / `wait` / `investigate` / `dispatch` は送らず digest で返し、提案は state に残る。
@@ -400,6 +420,7 @@ araya loop evidence
 araya loop runs [--limit N]
 araya loop reset-schedule
 araya loop <command> ... [--data-dir <path>]
+araya outcomes [--days N]
 ```
 
 - `goal add` / `goal update` は `--key <key> --objective "<目的>" [--scope github:owner/repo|github:owner/*,...] [--constraint "<制約>",...] [--review-at <YYYY-MM-DD|ISO datetime|none>]`。
@@ -499,7 +520,7 @@ inject は loop 判断 run の model 呼び出しではない（作業 session �
   - 作業の途中で host が再起動した。
   - 最終回答の時点で、要約がまだ実行中だった。
   - 人が作業を止めた。
-- Loop worker の最終回答に、依頼固有の `requestId` と一致する構造化根拠 block が1つだけあり、schema・上限・redactionを通った場合だけ採用する。欠落・重複・不正・別 request の block は unknown とし（block が無い場合と形式不正は `reason` で区別する）、届いた報告への `reportRef` は残す。形式の指示は、依頼文が compaction で要約されても消えないよう作業 session の instructions に置く。提案の作業と定期巡査は同じ形で記録する。raw transcript・tool引数・tool出力・秘密情報は state に複製しない。
+- Loop worker の最終回答に、依頼固有の `requestId` と一致する構造化根拠 block が1つだけあり、schema・上限・redactionを通った場合だけ採用する。欠落・重複・不正・別 request の block は unknown とし（block が無い場合と形式不正は `reason` で区別する）、届いた報告への `reportRef` は残す。形式の指示は、依頼文が compaction で要約されても消えないよう作業 session の instructions に置く。提案の作業と定期巡査は同じ形で記録する。raw transcript・tool引数・tool出力・秘密情報は state に複製しない。block の `changedUrls` も state には入れず、作業 session の記録にだけ残す（「作業の結果の集計」）。
 - 作業 session の最終回答が出力の途中で切れた場合（stop reason が `length`）は、同じ session に続きと報告全体の書き直しを依頼する。上限は 3 回（`MAX_REPORT_CONTINUATIONS`）。それでも切れる場合は、報告に途中で切れたことを書き添え、`workOutcome` は `completed` にせず、根拠は理由付きの unknown にする。
 - 変更を伴わない確認や巡査では、確認した対象と確認時刻を `target` の fingerprint に書く。commit が無いことだけを理由に unknown にしない。
 - `target` が unknown、verification が passed 以外、または durable report reference が無い場合、`workOutcome=completed` にはしない。`completed` は回答に至ったという意味であり、目的達成の推定には使わない。

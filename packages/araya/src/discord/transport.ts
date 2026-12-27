@@ -444,6 +444,8 @@ export function createDiscordPlugin(
         session: started.session,
         dataDir,
         nowMs,
+        env: ctx.env,
+        runCommand: options.loopRunCommand,
         redactor,
         log: logSafe,
       })
@@ -715,6 +717,8 @@ export function createDiscordPlugin(
             // Discord の message から会話 session と loop を操作する control command（Issue #33）
             dataDir,
             nowMs,
+            env: ctx.env,
+            runCommand: options.loopRunCommand,
           })
         } else {
           currentHandler.setBotUserId(botUserId ?? '')

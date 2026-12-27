@@ -6,6 +6,13 @@ import path from 'node:path'
 import { runLoopCommand } from '../cli/loop-commands.ts'
 import { PROGRESS_OPERATION_LABELS, type ProgressSnapshot } from '../agent/progress.ts'
 import { loadConfigFile, saveAgentModel } from '../config/file.ts'
+import type { ObservationDependencies } from '../loop/observe.ts'
+import { readLoopState } from '../loop/store.ts'
+import {
+  loopWorkOutcomesText,
+  outcomePeriodOf,
+  type LoopWorkRecord,
+} from '../loop/work-outcomes.ts'
 import {
   formatModel,
   isThinkingLevel,
@@ -71,12 +78,17 @@ export type ControlContext = {
   setModel?(model: ConfigModel): Promise<SessionModel>
   // /araya model（引数なし）: 選択できる model の一覧。session が一覧未対応のときは省略される
   listModels?(): Promise<readonly ModelReference[]>
+  // /araya outcomes: sinceMs 以降に始まった Loop の作業の記録。session が未対応のときは省略される
+  workRecords?(sinceMs: number): Promise<readonly LoopWorkRecord[]>
 }
 
 export type ControlDependencies = {
   dataDir: string
   nowMs(): number
   log(entry: Record<string, unknown>): void
+  // /araya outcomes が PR・Issue の状態を読む gh の実行環境。省略時はこの process の環境を使う
+  env?: Readonly<Record<string, string | undefined>>
+  runCommand?: ObservationDependencies['runCommand']
 }
 
 export type ControlCommands = {
@@ -673,6 +685,35 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     )
   }
 
+  // /araya outcomes [days:<n>]: Loop の作業の結果を goal ごとに集計する。失敗は呼び出し元へ返す
+  async function handleOutcomes(request: CommandRequest, context: ControlContext) {
+    const nowMs = deps.nowMs()
+    const period = outcomePeriodOf(optionValue(request.options ?? {}, 'days'), nowMs)
+
+    if (context.workRecords === undefined) {
+      throw new Error('この session は作業の集計に対応していません')
+    }
+
+    const [records, state] = await Promise.all([
+      context.workRecords(period.sinceMs),
+      readLoopState(deps.dataDir),
+    ])
+    const text = await loopWorkOutcomesText({
+      records,
+      goals: state.goals,
+      period,
+      github: {
+        cwd: deps.dataDir,
+        env: deps.env,
+        nowMs: deps.nowMs,
+        runCommand: deps.runCommand,
+      },
+    })
+
+    deps.log({ type: 'control_command', command: 'araya outcomes', works: records.length })
+    await context.send(text)
+  }
+
   async function handle(request: CommandRequest, context: ControlContext) {
     const commandName = (request.commandName ?? '').toLowerCase()
     const subcommand = (request.subcommand ?? '').toLowerCase()
@@ -756,6 +797,12 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
 
       if (subcommand === 'model') {
         await handleModel(request, context)
+
+        return
+      }
+
+      if (subcommand === 'outcomes') {
+        await handleOutcomes(request, context)
 
         return
       }

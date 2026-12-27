@@ -251,6 +251,7 @@ async function makeLoopRunnerFixture(
     requestId: string
     answerId: string
     proposalKey: string
+    goalKeys?: readonly string[]
   }[] = []
   const commandCalls: string[][] = []
 
@@ -420,6 +421,7 @@ test('loop tick: investigate / dispatch の回答を既存の answer delivery �
       assert.equal(dispatched.answerId, created.answer.id)
       assert.equal(dispatched.proposalKey, proposalKey)
       assert.equal(dispatched.requestId, `loop-answer:${created.answer.id}`)
+      assert.deepEqual(dispatched.goalKeys, ['araya-quality'])
       assert.match(dispatched.content, /loop の判断待ち項目の質問 1 件に回答しました/u)
       assert.doesNotMatch(dispatched.content, /request_human/u)
       assert.match(dispatched.content, new RegExp(`${decision}.*別の承認経路`, 'u'))
@@ -2247,6 +2249,7 @@ test('loop tick: injectOnce は pending を 1 件 main 会話へ渡す（goal・
     assert.equal(injected?.proposalKey, DISPATCH_PROPOSAL_KEY)
     // main 会話の submit は requestId を変えていない（同じ案件を繰り返さない）
     assert.equal(injected?.requestId, request.requestId)
+    assert.deepEqual(injected?.goalKeys, ['araya-quality'])
     assert.match(injected?.content ?? '', /araya loop dispatch --key/u)
     assert.match(injected?.content ?? '', /open PR 1 件を main 会話で進める/u)
     assert.match(injected?.content ?? '', /araya-quality/u)
@@ -2616,6 +2619,7 @@ test('loop tick: run() は schedule の gate より先に pending inject を処�
     fixture.loop.stop()
     await started
     assert.equal(fixture.injectInputs.length, 1)
+    assert.deepEqual(fixture.injectInputs[0]?.goalKeys, ['araya-quality'])
     assert.equal(fixture.decideInputs.length, 0)
     assert.equal((await fixture.readState()).injectRequests[0]?.status, 'injected')
   } finally {

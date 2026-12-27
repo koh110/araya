@@ -1,4 +1,5 @@
-// `araya status・stop・reset`（Discord の slash command `/araya status・stop・reset` と同じ operation）。
+// `araya status・stop・reset`（Discord の slash command `/araya status・stop・reset` と同じ operation）と、
+// CLI だけの `araya outcomes`（Loop の作業の結果の集計）。
 // 会話 session を操作できるのは稼働中の Discord bot process だけなので、CLI は file の control request を書き、
 // bot がそれを拾って result を返す（src/infrastructure/control-bus.ts / src/app/cli-control.ts）。
 // 同じ OS user だけが file を書けるので、それで許可の境界になる（agent session の shell も同じ user なので叩ける）
@@ -57,6 +58,7 @@ function controlPositionalsOf(args: readonly string[]) {
     options: {
       'data-dir': { type: 'string' },
       'wait-seconds': { type: 'string' },
+      days: { type: 'string' },
     },
     allowPositionals: true,
     strict: true,
@@ -78,6 +80,10 @@ export async function runControlCommand(
     )
   }
 
+  if (values.days !== undefined && name !== 'outcomes') {
+    throw new Error('--days を指定できるのは araya outcomes だけです')
+  }
+
   const dataDir = values['data-dir'] ?? deps.dataDir
   const requestedWait = Number(values['wait-seconds'])
   const waitMs =
@@ -95,20 +101,34 @@ export async function runControlCommand(
     command,
     source: 'cli',
     createdAt: new Date(deps.nowMs()).toISOString(),
+    ...(values.days === undefined ? {} : { days: values.days }),
   })
 
-  const deadlineMs = deps.nowMs() + waitMs
-  let result = await readControlResult(dataDir, id)
+  async function waitForResult(durationMs: number) {
+    const deadlineMs = deps.nowMs() + durationMs
+    let found = await readControlResult(dataDir, id)
 
-  while (result === null && deps.nowMs() < deadlineMs) {
-    await sleep(pollMs)
-    result = await readControlResult(dataDir, id)
+    while (found === null && deps.nowMs() < deadlineMs) {
+      await sleep(pollMs)
+      found = await readControlResult(dataDir, id)
+    }
+
+    return found
   }
+
+  let result = await waitForResult(waitMs)
 
   if (result === null) {
     // 待ち切れにした要求を後で bot が実行しないように取り消す（期限より先に消す）
-    await cancelControlRequest(dataDir, id)
+    const cancelled = await cancelControlRequest(dataDir, id)
 
+    // 集計は GitHub を読むので時間がかかる。bot が要求を取り出した後なら、待ち時間の指定が無い限り上限まで待つ
+    if (command === 'outcomes' && !cancelled && values['wait-seconds'] === undefined) {
+      result = await waitForResult(CLI_CONTROL_WAIT_MAX_S * 1000)
+    }
+  }
+
+  if (result === null) {
     if (command === 'status') {
       // status は読み取りなので、bot が応答しなくても CLI 側で読める部分を返す
       const loopText = await loopStatusText(dataDir, deps)

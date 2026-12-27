@@ -6,7 +6,7 @@ import {
   finishControlRequest,
   pruneControlFiles,
   readPendingControlRequests,
-  type ControlCommandName,
+  type ControlRequest,
 } from '../infrastructure/control-bus.ts'
 
 export const CLI_CONTROL_POLL_MS = 1000
@@ -21,7 +21,7 @@ export type CliControlLoopDependencies = {
   nowMs(): number
   log(entry: Record<string, unknown>): void
   // bot process 内の control 実行（chat handler の runControl を渡す）。throw すれば result 側へ error として書く
-  run(command: ControlCommandName, requestId: string): Promise<string>
+  run(request: ControlRequest): Promise<string>
   // result file に書く文字列の redaction（chat handler 側でも伏字するが、error 文は bot の code 側から来る）
   redact?(text: string): string
   pollMs?: number
@@ -44,6 +44,38 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
   let timer: ReturnType<typeof setInterval> | undefined
   let ticking = false
 
+  async function execute(claimed: ControlRequest) {
+    const startedAtMs = deps.nowMs()
+
+    try {
+      const output = await deps.run(claimed)
+      await finishControlRequest(deps.dataDir, claimed.id, {
+        command: claimed.command,
+        ok: true,
+        output: redact(output).slice(0, 20_000),
+        finishedAt: new Date(deps.nowMs()).toISOString(),
+      })
+      deps.log({
+        type: 'control_cli',
+        command: claimed.command,
+        ms: deps.nowMs() - startedAtMs,
+      })
+    } catch (error) {
+      await finishControlRequest(deps.dataDir, claimed.id, {
+        command: claimed.command,
+        ok: false,
+        output: '',
+        finishedAt: new Date(deps.nowMs()).toISOString(),
+        error: redact(errorMessage(error)).slice(0, 500),
+      })
+      deps.log({
+        type: 'control_cli_failed',
+        command: claimed.command,
+        message: errorMessage(error).slice(0, 500),
+      })
+    }
+  }
+
   async function drainOnce(): Promise<number> {
     if (ticking) {
       return 0
@@ -63,34 +95,15 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
           continue
         }
 
-        const startedAtMs = deps.nowMs()
+        const finished = execute(claimed)
 
-        try {
-          const output = await deps.run(claimed.command, claimed.id)
-          await finishControlRequest(deps.dataDir, claimed.id, {
-            command: claimed.command,
-            ok: true,
-            output: redact(output).slice(0, 20_000),
-            finishedAt: new Date(deps.nowMs()).toISOString(),
+        if (claimed.command === 'outcomes') {
+          // 集計は GitHub を読むので時間がかかる。終わるのを待たずに stop などを受け付ける
+          void finished.catch(() => {
+            // result を書けなかった失敗。CLI 側は待ち切れとして扱う
           })
-          deps.log({
-            type: 'control_cli',
-            command: claimed.command,
-            ms: deps.nowMs() - startedAtMs,
-          })
-        } catch (error) {
-          await finishControlRequest(deps.dataDir, claimed.id, {
-            command: claimed.command,
-            ok: false,
-            output: '',
-            finishedAt: new Date(deps.nowMs()).toISOString(),
-            error: redact(errorMessage(error)).slice(0, 500),
-          })
-          deps.log({
-            type: 'control_cli_failed',
-            command: claimed.command,
-            message: errorMessage(error).slice(0, 500),
-          })
+        } else {
+          await finished
         }
 
         handled += 1

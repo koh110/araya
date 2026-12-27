@@ -80,6 +80,9 @@ function printHelp() {
     bot が次の poll（既定 1 秒）で実行して <ARAYA_DATA_DIR>/control/results/ に応答を書く。
     [--wait-seconds N]（既定 30、上限 120）。bot が応答しないときは araya service status で稼働を確かめる。
     境界は <ARAYA_DATA_DIR> の control dir を書ける OS user（bot process と同じ user なら agent の shell からも叩ける）。
+  araya outcomes [--days N]
+    直近 N 日（1〜90、既定 7）の Loop の作業を goal ごとに集計する（read-only。CLI 専用）。作業の件数・検証結果・PR と Issue の結末・
+    所要時間・token を出し、確かめられないものは「不明」として数える。稼働中の bot が GitHub を読むので 1 分以上かかることがある。
 
   Discord slash command と CLI の対応（loop は subcommand・option 名まで同じ。slash 側は -- を使わない）:
     /araya status・stop・reset                       = araya status・stop・reset
@@ -301,7 +304,7 @@ export async function runCli(
     return
   }
 
-  // Discord の slash command と同じ operation を CLI にも置く（araya status・stop・reset）。
+  // Discord の slash command と同じ operation を CLI にも置く（araya status・stop・reset。outcomes は CLI だけ）。
   // 会話 session を操作するのは bot process なので、要求は file の control request で渡す
   if (
     CLI_CONTROL_SUBCOMMANDS.some((subcommand) => {

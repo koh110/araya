@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { test } from 'vite-plus/test'
+import { test, vi } from 'vite-plus/test'
 
 import {
   CONTROL_REQUEST_TTL_MS,
@@ -30,7 +30,11 @@ async function tempDataDir(prefix: string) {
   return await fs.mkdtemp(path.join(os.tmpdir(), prefix))
 }
 
-function requestOf(id: string, command: 'status' | 'stop' | 'reset', createdAtMs: number) {
+function requestOf(
+  id: string,
+  command: 'status' | 'stop' | 'reset' | 'outcomes',
+  createdAtMs: number,
+) {
   return {
     version: 1 as const,
     id,
@@ -144,7 +148,7 @@ test('cli control loop: request を拾って run を呼び、result と log を�
     log: (entry) => {
       return logs.push(entry)
     },
-    run: async (command, requestId) => {
+    run: async ({ command, id: requestId }) => {
       calls.push({ command, requestId })
 
       return 'この channel の会話をリセットしました'
@@ -188,6 +192,77 @@ test('cli control loop: run が失敗したら result を ok:false で閉じ、c
   assert.equal(result?.ok, false)
   assert.match(result?.error ?? '', /chat_session_unavailable/)
   assert.equal(logs[0]?.type, 'control_cli_failed')
+})
+
+test('cli control loop: 集計が終わるのを待たずに、ほかの request を処理する', async () => {
+  const dataDir = await tempDataDir('araya-cli-control-loop-outcomes-')
+  const createdAt = Date.now()
+  const outcomesId = controlRequestId(createdAt, 'outcomes:slow')
+  const stopId = controlRequestId(createdAt + 1, 'stop:after-outcomes')
+  const outcomes = Promise.withResolvers<string>()
+
+  await writeControlRequest(dataDir, requestOf(outcomesId, 'outcomes', createdAt))
+  await writeControlRequest(dataDir, requestOf(stopId, 'stop', createdAt + 1))
+
+  const loop = createCliControlLoop({
+    dataDir,
+    nowMs: () => {
+      return Date.now()
+    },
+    log: () => {},
+    run: async ({ command }) => {
+      return command === 'outcomes' ? await outcomes.promise : '中止を要求しました'
+    },
+  })
+
+  assert.equal(await loop.drainOnce(), 2)
+  assert.equal((await readControlResult(dataDir, stopId))?.output, '中止を要求しました')
+  assert.equal(await readControlResult(dataDir, outcomesId), null)
+
+  outcomes.resolve('集計')
+  await vi.waitFor(async () => {
+    assert.equal((await readControlResult(dataDir, outcomesId))?.output, '集計')
+  })
+})
+
+test('araya outcomes: 日数を渡し、bot が受け付けた後は最初の待ち時間を超えても結果を待つ', async () => {
+  const dataDir = await tempDataDir('araya-cli-control-outcomes-')
+  const outputs: string[] = []
+  const deps = {
+    dataDir,
+    stdout: (text: string) => {
+      outputs.push(text)
+    },
+    nowMs: () => {
+      return Date.now()
+    },
+    env: {},
+    waitMs: 1_000,
+    pollMs: 20,
+  }
+  const loop = createCliControlLoop({
+    dataDir,
+    nowMs: deps.nowMs,
+    log: () => {},
+    pollMs: 20,
+    run: async ({ command, days }) => {
+      await sleep(1_300)
+
+      return `${command} days=${days}`
+    },
+  })
+  loop.start()
+
+  try {
+    await runControlCommand(['outcomes', '--days', '30'], deps)
+  } finally {
+    loop.stop()
+  }
+
+  assert.deepEqual(outputs, ['outcomes days=30'])
+  await assert.rejects(async () => {
+    return await runControlCommand(['stop', '--days', '30'], deps)
+  }, /--days を指定できるのは araya outcomes だけです/u)
 })
 
 // bot の poll 役：溜まっている request を拾って応答を書く
@@ -244,7 +319,7 @@ test('araya status・stop・reset: 稼働中の bot の応答を stdout に出�
   assert.match(outputs.join('\n'), /中止を要求しました/)
 })
 
-test('bot が応答しないとき: stop / reset は araya_control_unavailable、status は読み取りだけ返す', async () => {
+test('bot が応答しないとき: stop / reset / outcomes は araya_control_unavailable、status は読み取りだけ返す', async () => {
   const dataDir = await tempDataDir('araya-cli-control-timeout-')
   const outputs: string[] = []
   const deps = {
@@ -265,6 +340,9 @@ test('bot が応答しないとき: stop / reset は araya_control_unavailable�
   }, /araya_control_unavailable/)
   await assert.rejects(async () => {
     return await runControlCommand(['stop'], deps)
+  }, /araya_control_unavailable/)
+  await assert.rejects(async () => {
+    return await runControlCommand(['outcomes'], deps)
   }, /araya_control_unavailable/)
 
   // status は読み取りなので、bot が応答しなくても loop の状態と案内を返す（exit code を壊さない）
@@ -316,8 +394,8 @@ test('bot 側の run は slash command と同じ control kernel を通す（runC
     log: () => {},
     pollMs: 20,
     // transport.ts は chat handler の runControl をここで呼ぶ（fake は同じ応答文を返す）
-    run: async (command, requestId) => {
-      calls.push(`${command}:${requestId}`)
+    run: async ({ command, id }) => {
+      calls.push(`${command}:${id}`)
 
       return command === 'status'
         ? '会話: main conversation #9 / 実行中 0 / 待ち 0'
