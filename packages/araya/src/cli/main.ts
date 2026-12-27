@@ -37,7 +37,7 @@ function printHelp() {
 使い方:
   araya
     引数なし: 稼働中の bot が持つ main session（Discord・Paseo と同じ会話）に接続し、直近の会話から端末で再開する。
-    ARAYA_FRONTEND_BRIDGE_ENABLED=1 の Discord bot か araya paseo run の稼働と、対話端末が必要。
+    常駐の service か araya paseo run の稼働と、対話端末が必要。
     画面では /araya・/loop の command が使える。/quit（Ctrl+D）で閉じても main session は動き続ける。
 
   araya pi [arguments...]
@@ -45,7 +45,7 @@ function printHelp() {
 
   araya acp
     ACP stdio agent として稼働中の Araya main conversation に接続する。
-    ARAYA_FRONTEND_BRIDGE_ENABLED=1 で Discord bot が稼働している必要がある。
+    常駐の service か araya paseo run が稼働している必要がある。
 
   araya --help
     このヘルプを表示する。

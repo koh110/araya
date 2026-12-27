@@ -1,10 +1,8 @@
 import {
   DISCORD_ENV_CREDENTIAL_NAME,
   OP_SERVICE_ACCOUNT_CREDENTIAL_NAME,
-  FRONTEND_BRIDGE_ENABLED_ENV_NAME,
-  isFrontendBridgeEnabled,
 } from '../infrastructure/service-contract.ts'
-export { DISCORD_ENV_CREDENTIAL_NAME, OP_SERVICE_ACCOUNT_CREDENTIAL_NAME, isFrontendBridgeEnabled }
+export { DISCORD_ENV_CREDENTIAL_NAME, OP_SERVICE_ACCOUNT_CREDENTIAL_NAME }
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -78,8 +76,6 @@ export const DISCORD_BOT_RUNTIME_ENVIRONMENT_NAMES = [
   // #69: drain の置き去り基準。unit の Environment= は discord install が ARAYA_DISCORD_* を書かない設計なので、
   // `systemctl edit --user <unit>` の drop-in で渡す。値は bot 側で clamp する（transport.ts の shutdownDrainGiveUpAfterMs）
   'ARAYA_DISCORD_SHUTDOWN_GIVE_UP_MS',
-  // #94: Paseo frontend bridge。既定は off で、必要なときだけ systemd drop-in から `1` を渡す
-  FRONTEND_BRIDGE_ENABLED_ENV_NAME,
 ] as const
 
 export function discordRuntimeEnvironment(sourceEnv: Readonly<Record<string, string | undefined>>) {

@@ -19,7 +19,6 @@ function discordEnv(dataDir: string, extra: Record<string, string> = {}) {
     ARAYA_DISCORD_GUILD_ID: '22345678901234567',
     ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
     ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-    ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
     ...extra,
   }
 }

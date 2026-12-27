@@ -197,7 +197,6 @@ test('Paseo Bridge remains available when Discord configuration or state is inva
         ARAYA_DISCORD_GUILD_ID: '22345678901234567',
         ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
         ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       corruptState: false,
     },
@@ -209,7 +208,6 @@ test('Paseo Bridge remains available when Discord configuration or state is inva
         ARAYA_DISCORD_GUILD_ID: '22345678901234567',
         ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
         ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       corruptState: true,
     },
@@ -315,7 +313,6 @@ test('Discord state failure registers only the Paseo notification sink', async (
     ARAYA_DISCORD_GUILD_ID: '22345678901234567',
     ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
     ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-    ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
   }
 
   try {
@@ -404,7 +401,6 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
         ARAYA_DISCORD_GUILD_ID: '22345678901234567',
         ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
         ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       stopSignal: controller.signal,
       discord: {
@@ -622,7 +618,6 @@ test('Discord gateway failure before READY keeps Bridge submissions on the exist
         ARAYA_DISCORD_GUILD_ID: '22345678901234567',
         ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
         ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       stopSignal: controller.signal,
       discord: {
@@ -723,7 +718,6 @@ test('Discord retries a transient gateway connect failure without restarting the
         ARAYA_DISCORD_GUILD_ID: '22345678901234567',
         ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
         ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       stopSignal: controller.signal,
       discord: {
@@ -814,7 +808,6 @@ test('non-settling Discord gateway startup keeps the Bridge available and shutdo
           ARAYA_DISCORD_GUILD_ID: '22345678901234567',
           ARAYA_DISCORD_CHANNEL_ID: '32345678901234567',
           ARAYA_DISCORD_ALLOWED_USER_IDS: '42345678901234567',
-          ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
           HOME: dataDir,
         },
         stopSignal: controller.signal,
@@ -1151,7 +1144,7 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
     await createNotificationFallbackJournal(dataDir).replace(records)
     mainTask = main({
       dataDir,
-      env: { HOME: dataDir, ARAYA_FRONTEND_BRIDGE_ENABLED: '1' },
+      env: { HOME: dataDir },
       stopSignal: controller.signal,
       discord: {
         paseoOnly: true,

@@ -283,7 +283,7 @@ test('CLI: discord command は config.json を読まない（config file を読�
   await fs.rm(dataDir, { recursive: true, force: true })
 })
 
-test('CLI: 設定が無い discord run は exit code 1 で discord_not_configured を出す', async () => {
+test('CLI: config file が壊れた service run は exit code 1 で理由を log に残す', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-cli-config-test-')),
   )
@@ -315,8 +315,11 @@ test('CLI: 設定が無い discord run は exit code 1 で discord_not_configure
 
     assert.deepEqual(exit, { code: 1, signal: null })
     assert.equal(stdout.join(''), '')
-    assert.match(stderr.join(''), /discord_not_configured/u)
-    assert.deepEqual(await fs.readdir(dataDir), ['config.json'])
+    assert.match(stderr.join(''), /service_run_failed/u)
+    assert.match(
+      await fs.readFile(path.join(dataDir, 'logs', 'araya.log'), 'utf8'),
+      /invalid Araya config file/u,
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

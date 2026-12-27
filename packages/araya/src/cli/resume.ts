@@ -323,7 +323,7 @@ export async function resumeMainSession(input: {
       })
     } catch (error) {
       throw new Error(
-        `main session に接続できません（${errorCodeOf(error)}）。Discord bot（ARAYA_FRONTEND_BRIDGE_ENABLED=1）か araya paseo run が稼働しているか確かめてください。Pi の TUI は araya pi で起動します`,
+        `main session に接続できません（${errorCodeOf(error)}）。常駐の service か araya paseo run が稼働しているか確かめてください。Pi の TUI は araya pi で起動します`,
         { cause: error },
       )
     }

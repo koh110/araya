@@ -66,7 +66,6 @@ test('P1a frontend bridge: status と attach は既存 main session を読み取
         ARAYA_DISCORD_GUILD_ID: GUILD_ID,
         ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       stopSignal: stopController.signal,
       createChatSession: async () => {
@@ -149,7 +148,7 @@ test('P1a frontend bridge: status と attach は既存 main session を読み取
     })
 
     assert.equal(exitCode, 0)
-    assert.equal(bridgeError, undefined, '明示有効時に bridge.status へ接続できる')
+    assert.equal(bridgeError, undefined, '環境変数を渡さなくても bridge.status へ接続できる')
     assert.deepEqual(statusResponse, {
       version: 1,
       id: 'status-1',
@@ -201,85 +200,6 @@ test('P1a frontend bridge: status と attach は既存 main session を読み取
   }
 })
 
-test('P1a frontend bridge: flag なしでは directory も socket も作らない', async () => {
-  const dataDir = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-frontend-bridge-disabled-test-')),
-  )
-  const stopController = new AbortController()
-  const bridgeDirectory = path.join(dataDir, 'frontend')
-  const logs: Record<string, unknown>[] = []
-  let bridgeDirectoryExists: boolean | undefined
-
-  try {
-    const exitCode = await main({
-      dataDir,
-      env: {
-        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
-        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
-        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
-        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
-        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
-      },
-      stopSignal: stopController.signal,
-      createChatSession: async () => {
-        return {
-          describe: () => {
-            return { conversationId: 741 }
-          },
-          async submit() {
-            return ''
-          },
-          async reset() {},
-          async close() {},
-        }
-      },
-      log: (entry) => {
-        logs.push(entry)
-      },
-      discord: {
-        fetch: async () => {
-          return { ok: true }
-        },
-        verifyUnit: false,
-        createGateway: async () => {
-          return {
-            async connect() {
-              try {
-                await fs.lstat(bridgeDirectory)
-                bridgeDirectoryExists = true
-              } catch (error) {
-                if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
-                  throw error
-                }
-                bridgeDirectoryExists = false
-              }
-              stopController.abort()
-            },
-            async sendText() {},
-            async registerCommands() {
-              return 2
-            },
-            async close() {},
-          }
-        },
-      },
-    })
-
-    assert.equal(exitCode, 0)
-    assert.equal(bridgeDirectoryExists, false)
-    assert.equal(
-      logs.some((entry) => {
-        return typeof entry.type === 'string' && entry.type.startsWith('frontend_bridge_')
-      }),
-      false,
-    )
-    await assert.rejects(fs.lstat(bridgeDirectory), { code: 'ENOENT' })
-  } finally {
-    stopController.abort()
-    await fs.rm(dataDir, { recursive: true, force: true })
-  }
-})
-
 test('P1a frontend bridge: unsafe socket directory で起動を拒否しても Discord bot は継続する', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-frontend-bridge-denied-test-')),
@@ -300,7 +220,6 @@ test('P1a frontend bridge: unsafe socket directory で起動を拒否しても D
         ARAYA_DISCORD_GUILD_ID: GUILD_ID,
         ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
         ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
-        ARAYA_FRONTEND_BRIDGE_ENABLED: '1',
       },
       stopSignal: stopController.signal,
       createChatSession: async () => {

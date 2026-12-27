@@ -1658,14 +1658,13 @@ test('discord run: foreground では unit 稼働を確かめずに bot を動か
     for (const key of DISCORD_CONFIG_KEYS) {
       delete installEnv.env[key]
     }
-    await assert.rejects(
-      runDiscord(installEnv, ['run'], fake, {
-        runBot: async () => {
-          return 0
-        },
-      }),
-      errorWithCode('discord_not_configured'),
-    )
+    // Discord の設定が無くても Paseo bridge だけで起動する
+    const withoutDiscord = await runDiscord(installEnv, ['run'], fake, {
+      runBot: async () => {
+        return 0
+      },
+    })
+    assert.deepEqual(withoutDiscord.output, { ok: true })
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }
@@ -1870,7 +1869,6 @@ test('service install: Discord の設定が無ければ Paseo bridge だけの u
 
     const text = await fs.readFile(unitPathOf(installEnv, unit), 'utf8')
     assert.match(text, /ExecStart=.*araya-resident\.ts --data-dir/u)
-    assert.match(text, /Environment=ARAYA_FRONTEND_BRIDGE_ENABLED=1/u)
     assert.doesNotMatch(text, /LoadCredential|ARAYA_DISCORD_/u)
     assert.equal(await exists(unitPathOf(installEnv, legacy)), false)
   } finally {

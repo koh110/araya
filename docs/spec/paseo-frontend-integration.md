@@ -61,7 +61,7 @@ If bot startup currently fails before the Harness is ready, Bridge must remain u
 
 The **wire contract is proposed** here; names below are not current Araya CLI/API operations.
 
-- Transport: owner-restricted Unix domain socket on the same host. No TCP listener by default. Socket is created only after an explicit `frontend.bridge.enabled` setting; socket path remains inside a private directory.
+- Transport: owner-restricted Unix domain socket on the same host. No TCP listener by default. The resident process always creates the socket at startup; there is no setting to disable it. Socket path remains inside a private directory.
 - Separate permissions for read/status and mutation operations. Prefer a dedicated Paseo OS user and narrow socket group/ACL in production. Same-UID Paseo plugins are _unsandboxed_ and cannot be treated as an independent security boundary.
 - Framing: length-delimited JSON or NDJSON with a hard maximum frame size, request IDs, protocol version, and bounded per-subscriber backlog. Reject malformed/oversized requests.
 - All user-controlled values validated. Authenticated principal resolved at the Bridge; do not accept an untrusted user ID or `source` string as authorization evidence.
