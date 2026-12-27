@@ -71,6 +71,7 @@ import {
   type LoopObservationSnapshot,
   type LoopInjectAuthorizer,
   type LoopInjectRequest,
+  type LoopInjectStallRecord,
   type LoopModelUsage,
   type LoopProposal,
   type LoopProposalAnswer,
@@ -1667,10 +1668,37 @@ export async function takePendingInject(
 
     candidate.attempts += 1
     candidate.startedAt = isoUtc(nowMs)
+    // 新しい試行は前の試行の停滞記録を引き継がない
+    candidate.lastStall = null
     candidate.updatedAt = isoUtc(nowMs)
     running.add(candidate.key)
 
     return { ...candidate } satisfies LoopInjectRequest
+  })
+}
+
+// 実行中の停滞検知（agent/stall.ts の結果）を inject request に残す。
+// 実行中でない request（startedAt が無い）への記録は捨てる。検知の有無を推測で埋めない
+// 本関数は失敗しても作業を止めないための診断記録なので、呼び出し側は握りつぶしてよい
+export async function recordLoopInjectStall(
+  dataDir: string,
+  requestId: string,
+  record: LoopInjectStallRecord,
+  nowMs: number,
+): Promise<boolean> {
+  return await updateLoopState(dataDir, (state) => {
+    const request = state.injectRequests.find((entry) => {
+      return entry.requestId === requestId
+    })
+
+    if (request === undefined || request.startedAt === null || request.startedAt === undefined) {
+      return false
+    }
+
+    request.lastStall = record
+    request.updatedAt = isoUtc(nowMs)
+
+    return true
   })
 }
 
@@ -1900,6 +1928,8 @@ export async function finishLoopInject(
 
     const nowIso = isoUtc(input.nowMs)
     request.updatedAt = nowIso
+    // 作業の結末が決まったら実行中の停滞記録は消す（履歴ではなく実行中診断）
+    request.lastStall = null
     request.attempts = Math.max(1, request.attempts)
     let proposalResolved = false
 

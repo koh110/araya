@@ -18,16 +18,9 @@ import { ghProjectDiscoveryPlugin } from './plugins/ghproject.ts'
 import { paseoDiscoveryPlugin } from './plugins/paseo.ts'
 import type { ObservationDependencies } from './observe.ts'
 import { loadConfigFile } from '../config/file.ts'
-import type { LoopWorkEvidencePayload } from './model.ts'
-import { readLoopState } from './store.ts'
+import { LOOP_STALL_LABELS, type LoopWorkEvidencePayload } from './model.ts'
+import { readLoopState, recordLoopInjectStall } from './store.ts'
 import { createLoop, type LoopInjectInput } from './tick.ts'
-
-const STALL_LABELS = {
-  long_tool: '同じ tool の実行が続いています',
-  provider_retry: 'model provider の失敗で再試行を繰り返しています',
-  model_silent: 'model の応答がありません',
-  no_activity: '処理が進んでいません',
-}
 
 export type LoopHostDependencies = {
   dataDir: string
@@ -139,13 +132,32 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
             captureWorkEvidence: input.captureWorkEvidence,
             onStall: (stall) => {
               logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })
+              // inject list で実行中の停滞を確認できるよう、検知結果を request に残す（記録失敗は作業を止めない）
+              void recordLoopInjectStall(
+                deps.dataDir,
+                input.requestId,
+                {
+                  kind: stall.kind,
+                  operation: stall.operation,
+                  detectedAt: new Date().toISOString(),
+                  elapsedMs: stall.elapsedMs,
+                  detail:
+                    stall.detail === null ? null : deps.redactor.redact(stall.detail).slice(0, 300),
+                },
+                Date.now(),
+              ).catch(() => {
+                deps.log({
+                  type: 'loop_notice_publish_failed',
+                  code: 'stall_record_failed',
+                })
+              })
               const minutes = Math.floor(stall.elapsedMs / 60_000)
               const recoveryInstruction = [
                 'Loop からの停滞回復用の追加指示です。同じ request ID の作業 session で、元の依頼を安全に続けてください。',
                 'まず現在の会話・作業ツリー・直前に実行した操作の状態を確認してください。',
                 '完了したか分からない操作をそのまま再実行しないでください。副作用の有無が不明なら、先に外部状態を読み取りで照合してください。',
                 '元の承認範囲を広げず、安全に続けられない場合は推測で変更せず、理由を報告してください。',
-                `停滞の種類: ${STALL_LABELS[stall.kind]}`,
+                `停滞の種類: ${LOOP_STALL_LABELS[stall.kind]}`,
                 ...(stall.detail === null ? [] : [`直前に見えた操作: ${stall.detail}`]),
               ].join('\n')
               const steerWorker = session.steerWorker
@@ -175,7 +187,7 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
                     available: steerWorker !== undefined,
                   })
                   const text = [
-                    `作業 session が止まっている可能性があります: ${STALL_LABELS[stall.kind]}（${minutes} 分）`,
+                    `作業 session が止まっている可能性があります: ${LOOP_STALL_LABELS[stall.kind]}（${minutes} 分）`,
                     accepted
                       ? '同じ作業 session へ安全確認を促す追加指示を受け付けました。作業の再実行ではありません。'
                       : '追加指示は受け付けられませんでした。作業が終了済みか、追加指示に対応していない可能性があります。',
