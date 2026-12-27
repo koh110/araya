@@ -2179,7 +2179,9 @@ test('agent host: 受付直後に child を個別停止すると reporter task �
       await host.stopChildConversation(worker.conversationId)
 
       const result = await running
-      assert.equal(typeof result === 'string' ? result : result.outcome, 'stopped')
+      assert.ok(typeof result === 'object')
+      assert.equal(result.outcome, 'stopped')
+      assert.equal(result.modelUsage, null)
       assert.equal(workerCalls, 1)
       assert.deepEqual(reports, ['task-abort'])
     } finally {
@@ -2600,57 +2602,132 @@ test('agent host: 失敗した worker でも provider が報告した usage は�
   }
 }, 30_000)
 
-test('agent host: worker の作業中に compaction があれば、要約 request の usage を数えられないので unknown にする', async () => {
-  // Araya の compaction model hook は completeSimple を直接呼び、その usage は UsageDoc に入らない
-  // （pi-durable の HookApi は読み取り専用）。不完全な合計を記録せず null（不明）にする
+const COMPACT_SUMMARY = 'compact summary'
+
+// 依頼の大きさで compaction を起こせる worker。要約 request は、compaction 専用モデル（summarizer）か、
+// 専用モデルが無ければ会話のモデルに届く
+async function makeCompactionWorker(summarize = async () => {}) {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
-  const workerCalls: ('tool' | 'compaction' | 'answer')[] = []
-  models.script((view) => {
+  const summarizer = fauxProvider({
+    provider: 'faux-compaction',
+    models: [{ id: 'summary-model', contextWindow: 128_000, maxTokens: 12_000 }],
+  })
+  models.runtime.registerNativeProvider(summarizer.provider)
+  await models.runtime.refresh({ allowNetwork: false })
+  models.script(async (view) => {
+    if (view.system.includes('context summarization assistant')) {
+      await summarize()
+      return answer(COMPACT_SUMMARY)
+    }
     // compaction 後の child の context は要約から始まり、依頼の marker を含まない
-    const isWorker =
-      view.prompt.includes('WORKER-USAGE-COMPACTION') || view.prompt.includes('compact summary')
-    if (!isWorker) return answer('main report')
-    // 1 回目: tool を呼んで compaction の cut 候補（assistant entry）を作る。
-    // 2 回目: 閾値を超えた context の blocking compaction（要約 request）。3 回目: 本回答
-    const step =
-      workerCalls.length === 0 ? 'tool' : workerCalls.length === 1 ? 'compaction' : 'answer'
-    workerCalls.push(step)
-    if (step === 'tool') return toolCall('bash', { command: 'true' })
-    return answer(step === 'compaction' ? 'compact summary' : 'worker answer after compaction')
+    if (!view.prompt.includes('WORKER-USAGE') && !view.prompt.includes(COMPACT_SUMMARY)) {
+      return answer('main report')
+    }
+    // 1 回目に tool を呼び、compaction の cut 候補（assistant entry）を作る
+    return view.toolResults.length === 0
+      ? toolCall('bash', { command: 'true' })
+      : answer('worker answer')
   })
 
-  try {
-    const host = await openArayaAgentHost({
+  async function open(input: { provider?: string; backgroundTokens?: number } = {}) {
+    return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
       models: models.runtime,
       model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
       compaction: {
-        provider: models.model.provider,
-        modelId: models.model.id,
+        provider: input.provider ?? 'faux-compaction',
+        modelId: 'summary-model',
         thinkingLevel: 'low',
-        // keepRecentTokens を小さくし、依頼の user entry ではなく tool 呼び出しの assistant entry で
-        // cut させる（依頼だけの会話は要約できる範囲が無く compaction しない）
-        policy: { reserveTokens: 81_920, keepRecentTokens: 1, backgroundTokens: 0 },
+        // faux の contextWindow は 128,000。keepRecentTokens を小さくし、依頼の user entry ではなく tool 呼び出しの
+        // assistant entry で cut させる（依頼だけの会話は要約できる範囲が無く compaction しない）
+        policy: {
+          reserveTokens: 16_384,
+          keepRecentTokens: 1,
+          backgroundTokens: input.backgroundTokens ?? 0,
+        },
       },
       redactor: createRedactor([]),
       deliverReport: async () => {},
       context: BACKGROUND_CONTEXT,
     })
+  }
+
+  return { fixture, models, summarizer, open }
+}
+
+// 111,616 token（contextWindow - reserveTokens）を超え、作業を止めて要約する依頼
+const BLOCKING_COMPACTION_REQUEST = `WORKER-USAGE ${'x'.repeat(480_000)}`
+
+test('agent host: worker の作業中に compaction があっても、要約 request の usage を合計に含める', async () => {
+  for (const provider of ['faux-compaction', 'faux-missing']) {
+    const { fixture, models, summarizer, open } = await makeCompactionWorker()
+    const mainModel = `${models.model.provider}/${models.model.id}`
+    summarizer.setResponses([answer(COMPACT_SUMMARY)])
+
+    try {
+      // 専用モデルが見つからない場合は、pi-durable が会話のモデルで要約する
+      const host = await open({ provider })
+
+      try {
+        assert.ok(host.runWorker !== undefined)
+        const plain = await host.runWorker({ requestId: 'plain', content: 'WORKER-USAGE' })
+        const compacted = await host.runWorker({
+          requestId: 'compacted',
+          content: BLOCKING_COMPACTION_REQUEST,
+        })
+        if (typeof plain === 'string' || typeof compacted === 'string') {
+          assert.fail('runWorker が usage を返さなかった')
+        }
+
+        assert.equal(compacted.outcome, 'completed')
+        assert.equal(summarizer.state.callCount, provider === 'faux-compaction' ? 1 : 0)
+        assert.ok(plain.modelUsage && compacted.modelUsage, provider)
+        assert.deepEqual(plain.modelUsage.models, [mainModel])
+        assert.deepEqual(
+          compacted.modelUsage.models,
+          provider === 'faux-compaction'
+            ? ['faux-compaction/summary-model', mainModel]
+            : [mainModel],
+        )
+        // 2 つの作業の応答は同じなので、出力の差は要約だけになる
+        assert.equal(
+          compacted.modelUsage.outputTokens - plain.modelUsage.outputTokens,
+          Math.ceil(COMPACT_SUMMARY.length / 4),
+        )
+        // cache を使わない入力は要約 request だけ
+        assert.ok(compacted.modelUsage.inputTokens - plain.modelUsage.inputTokens > 120_000)
+      } finally {
+        await host.close()
+      }
+    } finally {
+      await removeTempFixture(fixture)
+    }
+  }
+}, 30_000)
+
+test('agent host: worker の終了時に要約がまだ実行中なら、使用量を unknown にする', async () => {
+  const summarizing = Promise.withResolvers<void>()
+  const { fixture, open } = await makeCompactionWorker(async () => {
+    await summarizing.promise
+  })
+
+  try {
+    // 51,616 token を超えると、作業を止めずに要約する
+    const host = await open({ provider: 'faux-missing', backgroundTokens: 60_000 })
 
     try {
       assert.ok(host.runWorker !== undefined)
-      // faux の contextWindow 128,000 - reserve 81,920 を超える依頼
       const result = await host.runWorker({
-        requestId: 'usage-compaction',
-        content: `WORKER-USAGE-COMPACTION ${'x'.repeat(220_000)}`,
+        requestId: 'in-flight',
+        content: `WORKER-USAGE ${'x'.repeat(220_000)}`,
       })
       if (typeof result === 'string') assert.fail('runWorker が usage を返さなかった')
       assert.equal(result.outcome, 'completed')
-      assert.deepEqual(workerCalls, ['tool', 'compaction', 'answer'])
       assert.equal(result.modelUsage, null)
     } finally {
+      summarizing.resolve()
       await host.close()
     }
   } finally {
@@ -2658,7 +2735,7 @@ test('agent host: worker の作業中に compaction があれば、要約 reques
   }
 }, 30_000)
 
-test('agent host: 実行中に閉じた runWorker は、reopen 後に同じ requestId で同じ作業に繋ぎ直す', async () => {
+test('agent host: 実行中に閉じた runWorker は、reopen 後に同じ requestId で同じ作業に繋ぎ直し、使用量を unknown にする', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const prompts: string[] = []
@@ -2719,8 +2796,11 @@ test('agent host: 実行中に閉じた runWorker は、reopen 後に同じ requ
     release = true
     const second = await open()
     try {
-      await second.runWorker?.({ requestId: 'r', content: 'WORKER-REQUEST' })
+      const result = await second.runWorker?.({ requestId: 'r', content: 'WORKER-REQUEST' })
       assert.equal(prompts.length, 2)
+      // 停止時に実行中だった request の使用量は記録に残らない
+      assert.ok(typeof result === 'object')
+      assert.equal(result.modelUsage, null)
     } finally {
       await second.close()
     }

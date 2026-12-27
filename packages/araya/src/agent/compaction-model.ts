@@ -1,7 +1,7 @@
-import type { Message } from '@earendil-works/pi-ai'
+import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import type { Context } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
-import { CompactionTask, hook } from '@earendil-works/pi-durable'
+import { CompactionTask, hook, type ConversationId } from '@earendil-works/pi-durable'
 
 import type { ThinkingLevel } from '../config/model.ts'
 
@@ -57,6 +57,7 @@ type CompactionSummaryInput = CompactionModelInput & {
   messages: readonly Message[]
   models: Pick<Models, 'getModel' | 'completeSimple'>
   context: Context
+  recordUsage: (response: AssistantMessage) => Promise<void>
 }
 
 function contentText(content: Message['content']) {
@@ -164,7 +165,15 @@ function logFallback(input: CompactionModelInput, reason: string) {
   })
 }
 
-export function createCompactionModelHook(input: CompactionModelInput) {
+export function createCompactionModelHook(
+  input: CompactionModelInput & {
+    recordUsage: (
+      conversationId: ConversationId,
+      response: AssistantMessage,
+      context: Context,
+    ) => Promise<void>
+  },
+) {
   return hook(CompactionTask, {
     beforeCompact: async ({ messages }, api, context) => {
       const summary = await summarizeWithCompactionModel({
@@ -172,6 +181,9 @@ export function createCompactionModelHook(input: CompactionModelInput) {
         messages,
         models: api.models,
         context,
+        recordUsage: async (response) => {
+          await input.recordUsage(api.conversationId, response, context)
+        },
       })
 
       return summary === undefined ? undefined : { kind: 'summary', summary }
@@ -211,6 +223,8 @@ export async function summarizeWithCompactionModel(input: CompactionSummaryInput
         telemetry: input.context.telemetry,
       },
     )
+    // 要約として採用しない応答でも、使用量は発生している
+    await input.recordUsage(response)
     input.context.abortSignal?.throwIfAborted()
 
     const summary = summaryText(response)
