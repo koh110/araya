@@ -136,6 +136,8 @@ export type DiscordPluginOptions = {
   frontendBridgeStartTimeoutMs?: number
   // fallback journal の再試行 backoff の初項（ms）。既定 15000。test で短くする
   notificationRetryBackoffMs?: number
+  // 送信先への 1 回の配送の期限（ms）。既定 15000。test で短くする
+  notificationSinkTimeoutMs?: number
   // 通知投稿の REST fetch を test で差し替える。既定は global fetch
   fetch?: RestartNoticeFetch
   frontendBridgeFactory?: typeof createFrontendBridge
@@ -377,6 +379,7 @@ export function createDiscordPlugin(
         },
       ],
       retryBackoffMs: options.notificationRetryBackoffMs,
+      sinkTimeoutMs: options.notificationSinkTimeoutMs,
       storeFactory: options.notificationStoreFactory,
       fallbackJournalFactory: options.notificationFallbackJournalFactory,
       reportFloorStoreFactory: options.reportFloorStoreFactory,

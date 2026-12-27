@@ -39,7 +39,11 @@ export function withinTransportTimeout<T>(
   })
 }
 
-const NOTIFICATION_SINK_TIMEOUT_MS = 5_000
+// 履歴・journal など local file の読み書きの期限
+const NOTIFICATION_STORE_TIMEOUT_MS = 5_000
+// 送信先への 1 回の配送の期限。名前解決の packet が失われると resolver は 5 秒後に再試行するため、
+// 5 秒で打ち切ると直後に届く送信まで失敗にする。再試行 2 回分と送信時間を見込む
+const NOTIFICATION_SINK_TIMEOUT_MS = 15_000
 const MAX_PENDING_FALLBACK_NOTIFICATION_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_FALLBACK_NOTIFICATION_COUNT = 10_000
 // 登録されない sink（縮退起動・設定削除）の配送義務を fallback journal に保持する期間
@@ -68,6 +72,8 @@ export type NotificationServiceDependencies = {
   // Paseo 以外の送信先（接続口の adapter が足す）。planHash は分割送信する sink だけが持つ
   sinks: readonly (NotificationSink & { planHash?: (event: NotificationEvent) => string })[]
   retryBackoffMs?: number
+  // 送信先への 1 回の配送の期限（ms）。既定 15000。test で短くする
+  sinkTimeoutMs?: number
   storeFactory?: typeof createNotificationStore
   fallbackJournalFactory?: typeof createNotificationFallbackJournal
   reportFloorStoreFactory?: typeof createReportFloorStore
@@ -148,7 +154,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
 
     const loadTask = (async () => {
       try {
-        const records = await withinTransportTimeout(journal.load(), NOTIFICATION_SINK_TIMEOUT_MS)
+        const records = await withinTransportTimeout(journal.load(), NOTIFICATION_STORE_TIMEOUT_MS)
         const restoredBytes = records.reduce((total, record) => {
           return total + fallbackEventBytes(record.event)
         }, 0)
@@ -216,7 +222,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
         notificationFallbackJournal.replace(
           [...pendingFallbackNotifications.values()].map(toFallbackJournalRecord),
         ),
-        NOTIFICATION_SINK_TIMEOUT_MS,
+        NOTIFICATION_STORE_TIMEOUT_MS,
       )
       notificationFallbackJournalDirty = false
       return true
@@ -499,7 +505,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
   // 公開できる下限が確定しないので、配送せず NotificationPersistenceError にして再試行へ回す
   async function withReportFloor<T>(operation: Promise<T>): Promise<T> {
     try {
-      return await withinTransportTimeout(operation, NOTIFICATION_SINK_TIMEOUT_MS)
+      return await withinTransportTimeout(operation, NOTIFICATION_STORE_TIMEOUT_MS)
     } catch (error) {
       if (error instanceof Error && error.message === 'notification_id_conflict') throw error
       throw createNotificationPersistenceError()
@@ -561,7 +567,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
     const pinnedReport = retain
       ? await withinTransportTimeout(
           store.reconcilePinnedReport(floorEvent),
-          NOTIFICATION_SINK_TIMEOUT_MS,
+          NOTIFICATION_STORE_TIMEOUT_MS,
         ).catch((error: unknown) => {
           if (error instanceof Error && error.message === 'notification_transport_timeout') {
             return undefined
@@ -631,7 +637,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
         if (fallback !== undefined) await restoreFallbackProgress(safeEvent.id, fallback)
         return stored
       },
-      appendTimeoutMs: NOTIFICATION_SINK_TIMEOUT_MS,
+      appendTimeoutMs: NOTIFICATION_STORE_TIMEOUT_MS,
       isPersistenceFailure: (error) => {
         return (
           isNotificationPersistenceError(error) ||
@@ -1116,7 +1122,8 @@ export async function createNotificationService(deps: NotificationServiceDepende
     ],
     tracker: notificationStore,
     nowMs,
-    sinkTimeoutMs: NOTIFICATION_SINK_TIMEOUT_MS,
+    sinkTimeoutMs: deps.sinkTimeoutMs ?? NOTIFICATION_SINK_TIMEOUT_MS,
+    trackerTimeoutMs: NOTIFICATION_STORE_TIMEOUT_MS,
     log: logSafe,
   })
 
