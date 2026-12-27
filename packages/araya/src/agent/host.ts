@@ -783,6 +783,14 @@ export function createReporterTask(deps: {
       },
     },
     abort: async (task, runtime, context) => {
+      // loop の作業 session は main の所有ではないので、main を止めるだけでは止まらない。下の通知は受付まで
+      // 待つことがあるため、先に止め始める。途中で process が落ちても、再起動後にこの handler がやり直す
+      const childStopped = (
+        await runtime.conversation(task.input.childConversationId, context)
+      )?.abort(context, { background: true })
+      // 通知を待つ間に close されると reject する。未処理の reject にしないためで、失敗は下の await が受け取る
+      void childStopped?.catch(() => {})
+
       const checkpoint = task.state.checkpoint
       const report =
         checkpoint.phase === 'report' || checkpoint.phase === 'send' ? checkpoint.report : ''
@@ -814,6 +822,8 @@ export function createReporterTask(deps: {
           if (!(await waitUnlessAborted(deps.deliveryRetryMs, runtime.signal))) return
         }
       }
+      // 作業が動いている間は、止まったことにしない
+      await childStopped
       await runtime.commit(() => {
         return {
           status: 'terminal',
@@ -2561,6 +2571,7 @@ export async function openArayaAgentHost(
           })
         }, input.context)
         await root.abort(input.context, { background: true })
+        // 作業 session は報告 task が止める。報告 task が先に終わった作業 session が残っていれば、ここで止める
         for (const conversationId of workers) {
           const child = await activeHarness.conversation(conversationId, input.context)
           await child?.abort(input.context, { background: true })

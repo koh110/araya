@@ -231,6 +231,9 @@ test('agent host: abort で送信待ちの task report retention も解除する
   })
   const runtime = {
     taskId: 'test-reporter-task',
+    conversation: async () => {
+      return undefined
+    },
     now: () => {
       return 1_700_000_000_000
     },
@@ -332,6 +335,9 @@ test('agent host: abort 通知の永続受付に失敗しても handler の中�
   })
   const runtime = {
     taskId: 'test-reporter-task',
+    conversation: async () => {
+      return undefined
+    },
     now: () => {
       return 1_700_000_000_000
     },
@@ -383,6 +389,9 @@ test('agent host: abort 通知の受付待ち中に signal が止まったら te
   })
   const runtime = {
     taskId: 'test-reporter-task',
+    conversation: async () => {
+      return undefined
+    },
     now: () => {
       return 1_700_000_000_000
     },
@@ -433,6 +442,9 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
   })
   const runtime = {
     taskId: 'test-reporter-task',
+    conversation: async () => {
+      return undefined
+    },
     now: () => {
       return 1_700_000_000_000
     },
@@ -466,6 +478,66 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
     },
   ])
   assert.doesNotMatch(JSON.stringify(logs), /partial report|main answer|secret-detail/u)
+})
+
+test('agent host: 中止の通知を受け付けた後も、作業 session が止まり終わるまで完了にしない', async () => {
+  const childStopped = Promise.withResolvers<void>()
+  const notified: string[] = []
+  const committedStates: Array<{ status: string }> = []
+  const reporter: ReporterAbortTestSeam = createReporterTask({
+    deliveryRetryMs: 1,
+    redact: (value) => {
+      return value
+    },
+    deliverReport: async (_name, _text, _eventId, kind) => {
+      notified.push(kind)
+    },
+  })
+  const running = reporter.definition.abort(
+    {
+      input: { name: 'worker', childConversationId: 42 },
+      state: { checkpoint: { phase: 'deliver' } },
+    },
+    {
+      taskId: 'test-reporter-task',
+      conversation: async (id: number) => {
+        assert.equal(id, 42)
+        return {
+          abort: async () => {
+            await childStopped.promise
+          },
+        }
+      },
+      signal: new AbortController().signal,
+      commit: async (update: () => { status: string }) => {
+        const next = update()
+        committedStates.push(next)
+        return next
+      },
+    },
+    {},
+  )
+  assert.ok(
+    await waitUntil(() => {
+      return notified.length > 0
+    }, 5_000),
+    '中止の通知が送られなかった',
+  )
+  // 完了にする処理が先に進むなら、この間に commit される
+  await new Promise((resolve) => {
+    setTimeout(resolve, 50)
+  })
+  assert.equal(committedStates.length, 0)
+
+  childStopped.resolve()
+  await running
+  assert.deepEqual(notified, ['task-abort'])
+  assert.deepEqual(
+    committedStates.map((state) => {
+      return state.status
+    }),
+    ['terminal'],
+  )
 })
 
 test('agent host: main 会話は lease なしで bash / write / edit を実行できる', async () => {
@@ -2189,6 +2261,87 @@ test('agent host: 受付直後に child を個別停止すると reporter task �
     }
   } finally {
     vi.restoreAllMocks()
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+test('agent host: stop は中止の通知を受け付けられない間も作業 session を止め、再起動後も続きを実行しない', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const events: string[] = []
+  let accepting = false
+
+  models.faux.setResponses(
+    Array.from({ length: 4 }, () => {
+      return async (_context: unknown, options?: { signal?: AbortSignal }) => {
+        events.push('作業の開始')
+        await new Promise<never>((_resolve, reject) => {
+          options?.signal?.addEventListener(
+            'abort',
+            () => {
+              events.push('作業の停止')
+              reject(new Error('aborted'))
+            },
+            { once: true },
+          )
+        })
+        return answer('unexpected worker completion')
+      }
+    }),
+  )
+
+  async function open() {
+    return await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      // 上限回数まで使い切らず、再試行を待つ間に close する
+      deliveryRetryMs: 30_000,
+      deliverReport: async (_name, _text, _eventId, kind) => {
+        events.push(kind)
+        if (!accepting) throw new Error('persistence rejected')
+      },
+      context: BACKGROUND_CONTEXT,
+    })
+  }
+
+  try {
+    const first = await open()
+    assert.ok(first.runWorker !== undefined && first.stop !== undefined)
+    const interrupted = assert.rejects(
+      first.runWorker({ requestId: 'stop-order', content: '作業' }),
+    )
+    try {
+      await waitUntil(() => {
+        return events.includes('作業の開始')
+      }, 10_000)
+      // stop は通知を受け付けられるまで戻らないので待たない
+      first.stop().catch(() => {})
+      assert.ok(
+        await waitUntil(() => {
+          return events.includes('task-abort') && events.includes('作業の停止')
+        }, 5_000),
+        `通知の再試行を待つ間に作業 session が止まらなかった: ${events.join(' → ')}`,
+      )
+    } finally {
+      await first.close()
+      await interrupted
+    }
+
+    accepting = true
+    events.length = 0
+    const second = await open()
+    try {
+      assert.ok(second.runWorker !== undefined)
+      const result = await second.runWorker({ requestId: 'stop-order', content: '作業' })
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'stopped')
+      assert.deepEqual(events, ['task-abort'])
+    } finally {
+      await second.close()
+    }
+  } finally {
     await removeTempFixture(fixture)
   }
 }, 30_000)

@@ -486,6 +486,7 @@ inject は loop 判断 run の model 呼び出しではない（作業 session �
 - 同時実行は `config.json` の `loop.maxConcurrentWorkers`（既定 2、1〜8、起動時に読む）まで。同じ goal の作業は重ねない。
 - 取り出し順は、中断した実行の再開、人が承認した提案、自動承認の提案、定期巡査。同じ順位は古い順（`loop/queue.ts`）。
 - 再起動後は同じ `requestId` の作業に繋ぎ直す。完了報告は `task` tool の報告と同じく main 会話に届く。
+- 停止は、中止の通知を受け付けられるまで待たずに作業 session へ伝える。停止の途中で再起動しても、続きは実行しない。
 - 保持上限で削るのは終了した履歴だけで、待ちが上限に達したら `queue_full` で積まない。
 - 人の回答は、回答ごとの作業 session で実行し、完了報告が main 会話に届く。定期巡査などに待たされないよう、回答は別の枠（上限は同じ `loop.maxConcurrentWorkers`）で並行させる。
 - 作業 session の結末は、依頼と回答の `workOutcome` に残す。配送の状態（`injected` / `delivered`）は作業の成功を意味しない。
