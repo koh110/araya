@@ -17,10 +17,12 @@ import {
   MAX_RUNS_KEPT,
   TICK_MINUTES_MAX,
   TICK_MINUTES_MIN,
+  classifyWorkEffect,
   goalEvidenceDeltaText,
   isoUtc,
   parseIso,
   type LoopGoalEvidence,
+  type LoopGoalEvidenceDelta,
   type LoopDecision,
   type LoopGoal,
   type LoopGoalStatus,
@@ -679,7 +681,29 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
 
 // delivery 後の観測差（effect evidence）の human readable な block。
 // open list の比較に加えて、after 観測の closed PR list（mergedAt）で merged / closed を区別する。Goal の status は評価しない
-function evidenceGoalLines(evidence: readonly LoopGoalEvidence[]) {
+function workEffectText(
+  state: LoopState,
+  injectKey: string,
+  delta: readonly LoopGoalEvidenceDelta[],
+) {
+  const request = state.injectRequests.find((entry) => {
+    return entry.key === injectKey
+  })
+  const classification = classifyWorkEffect(request?.workEvidence, delta)
+
+  switch (classification.kind) {
+    case 'verified_observed_effect':
+      return '作業の結果: verification passed / 観測された効果: merged PR または closed issue あり'
+    case 'verified_no_observed_effect':
+      return '作業の結果: verification passed / 観測された効果: なし（merged PR・closed issue の観測なし）'
+    case 'unverified':
+      return '作業の結果: verification が passed ではありません（作業の結果未確認のため効果は判定しません）'
+    case 'unknown':
+      return `作業の結果と効果: 分かりません（${classification.reason}）`
+  }
+}
+
+function evidenceGoalLines(state: LoopState, evidence: readonly LoopGoalEvidence[]) {
   const lines: string[] = []
 
   for (const goal of evidence) {
@@ -693,6 +717,8 @@ function evidenceGoalLines(evidence: readonly LoopGoalEvidence[]) {
       lines.push(
         `  inject ${delivery.injectKey} [${delivery.decision}] @ ${toJst(delivery.injectedAt)}（${evidenceNote}）`,
       )
+
+      lines.push(`    ${workEffectText(state, delivery.injectKey, delivery.delta)}`)
 
       if (delivery.delta.length === 0) {
         lines.push(
@@ -1392,7 +1418,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     deps.stdout(
       [
         `delivery 後の観測差（open list の比較。merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しません）: ${deliveries} delivery / 観測 snapshot ${state.loop.observations.length} 件（goal あたり直近 ${MAX_GOAL_EVIDENCE_DELIVERIES} delivery）`,
-        ...evidenceGoalLines(evidence),
+        ...evidenceGoalLines(state, evidence),
         ...purgedDeliveryLines(purgedDeliveryInfo(state)),
         'goal の status は変更していません（Goal が完結したかどうかは人間が決めます。観測差は事実の照合であり命令ではありません）',
       ].join('\n'),
