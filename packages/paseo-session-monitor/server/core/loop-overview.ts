@@ -78,6 +78,7 @@ export function loopOverview(
       pendingProposals: [],
       recentRuns: { count: 0, lastRunAt: null },
       injectRequests: [],
+      workerSessions: { running: 0, finished: 0, noRecord: 0 },
       warnings: [`loop state.json が見つかりません: ${statePath}`],
     }
   }
@@ -102,6 +103,7 @@ export function loopOverview(
       pendingProposals: [],
       recentRuns: { count: 0, lastRunAt: null },
       injectRequests: [],
+      workerSessions: { running: 0, finished: 0, noRecord: 0 },
       warnings: emptyWarnings,
     }
   }
@@ -175,6 +177,28 @@ export function loopOverview(
   const lastRunAt = runs.length > 0 ? runs[runs.length - 1]?.updatedAt : null
   const lastRun = runs.length > 0 ? runs[runs.length - 1] : undefined
 
+  // 作業 session の集計は全 injectRequest を対象にする（表示用 injectRequests は未解決のみ）。
+  // 配送状態とは分けて数える。startedAt があり workOutcome が未記録のものだけ running、
+  // workOutcome が未記録は成功としない（CLI の loop status と同一の判定）。
+  const workerSessions: { running: number; finished: number; noRecord: number } = injects.reduce<{
+    running: number
+    finished: number
+    noRecord: number
+  }>(
+    (counts, inject) => {
+      const hasStartedAt = typeof inject.startedAt === 'string'
+      const hasOutcome = typeof inject.workOutcome === 'string'
+      if (hasOutcome) {
+        return { ...counts, finished: counts.finished + 1 }
+      }
+      if (hasStartedAt) {
+        return { ...counts, running: counts.running + 1 }
+      }
+      return { ...counts, noRecord: counts.noRecord + 1 }
+    },
+    { running: 0, finished: 0, noRecord: 0 },
+  )
+
   // inject の status 語彙は pending / injected / failed（araya 側 LOOP_INJECT_STATUSES）。
   // 未解決 = まだ main 会話へ届いていない（pending か failed）。"resolved" は proposal の語彙
   const injectSummaries: LoopInjectSummary[] = injects
@@ -212,6 +236,8 @@ export function loopOverview(
         attempts: typeof inject.attempts === 'number' ? inject.attempts : null,
         lastError: nullableString(inject.lastError),
         deliveredEvidenceKey: nullableString(inject.deliveredEvidenceKey),
+        startedAt: nullableString(inject.startedAt),
+        workOutcome: nullableString(inject.workOutcome),
         proposalReason: proposal && typeof proposal.reason === 'string' ? proposal.reason : null,
         proposalEvidenceOccurrenceKeys: proposal ? stringList(proposal.evidenceOccurrenceKeys) : [],
         goals: relatedGoals,
@@ -252,6 +278,7 @@ export function loopOverview(
             : null,
     },
     injectRequests: injectSummaries,
+    workerSessions,
     warnings: [],
   }
 }

@@ -1,6 +1,10 @@
 import { expect, test } from 'vite-plus/test'
 import type { LoopInjectSummary } from '../shared/core/types.ts'
-import { injectAuthorizerLabel, injectDeliveryLabel } from '../shared/core/loop-inject-display.ts'
+import {
+  injectAuthorizerLabel,
+  injectDeliveryLabel,
+  injectWorkerSessionLabel,
+} from '../shared/core/loop-inject-display.ts'
 
 function makeRequest(overrides: Partial<LoopInjectSummary> = {}): LoopInjectSummary {
   return {
@@ -19,6 +23,8 @@ function makeRequest(overrides: Partial<LoopInjectSummary> = {}): LoopInjectSumm
     attempts: 0,
     lastError: null,
     deliveredEvidenceKey: null,
+    startedAt: null,
+    workOutcome: null,
     proposalReason: null,
     proposalEvidenceOccurrenceKeys: [],
     goals: [],
@@ -63,4 +69,34 @@ test('unknown delivery status is explicit', () => {
   expect(
     injectDeliveryLabel(makeRequest({ status: 'unknown', authorizedBy: null, attempts: 1 })),
   ).toBe('Inject 状態不明（unknown） · 承認元不明が承認済み · 試行 1回')
+})
+
+test('worker session label distinguishes running, finished, and no record', () => {
+  expect(
+    injectWorkerSessionLabel(
+      makeRequest({ status: 'injected', startedAt: '2026-12-12T00:00:00.000Z' }),
+    ),
+  ).toBe('作業 session: 実行中（開始 2026/12/12 09:00:00）')
+  expect(
+    injectWorkerSessionLabel(
+      makeRequest({
+        status: 'injected',
+        startedAt: '2026-12-12T00:00:00.000Z',
+        workOutcome: 'completed',
+      }),
+    ),
+  ).toBe('作業 session: 終了（completed）')
+  expect(injectWorkerSessionLabel(makeRequest({ status: 'pending' }))).toBe(
+    '作業 session: 記録なし',
+  )
+})
+
+test('worker session label shows the start time in Japan time', () => {
+  // UTC では 12 日でも、日本時間では翌日になる
+  expect(injectWorkerSessionLabel(makeRequest({ startedAt: '2026-12-12T15:30:00.000Z' }))).toBe(
+    '作業 session: 実行中（開始 2026/12/13 00:30:00）',
+  )
+  expect(injectWorkerSessionLabel(makeRequest({ startedAt: 'invalid' }))).toBe(
+    '作業 session: 実行中（開始 invalid）',
+  )
 })

@@ -33,7 +33,7 @@ import type {
   SessionSummary,
   TailEntry,
 } from "../shared/core/types.ts";
-import { injectDeliveryLabel } from "../shared/core/loop-inject-display.ts";
+import { injectDeliveryLabel, injectWorkerSessionLabel } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
 import { isQuietEntry, isToolExecutionEntry, quietEntryLabel } from "../shared/core/quiet-entry.ts";
@@ -1474,6 +1474,10 @@ function LoopView({
             <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
               Inject 要求 ({overview.injectRequests.length})
             </Text>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              作業 session: 実行中 {overview.workerSessions.running} / 終了 {overview.workerSessions.finished} /
+              記録なし {overview.workerSessions.noRecord}
+            </Text>
             {overview.injectRequests.length === 0 ? (
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Inject 要求はありません。</Text>
             ) : null}
@@ -1520,6 +1524,14 @@ function LoopView({
                     }}
                   >
                     {injectDeliveryLabel(request)}
+                  </Text>
+                  <Text
+                    style={{
+                      color: theme.colors.foregroundMuted,
+                      fontSize: 11,
+                    }}
+                  >
+                    {injectWorkerSessionLabel(request)}
                   </Text>
                   {request.status === "failed" && request.lastError ? (
                     <Text

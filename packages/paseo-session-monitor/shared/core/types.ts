@@ -86,6 +86,10 @@ export type LoopInjectSummary = {
   readonly attempts: number | null
   readonly lastError: string | null
   readonly deliveredEvidenceKey: string | null
+  /** 作業 session の開始時刻。未記録は null（配送状態とは分ける）。 */
+  readonly startedAt: string | null
+  /** 作業 session の完了の根拠。未記録は null で、成功としない。 */
+  readonly workOutcome: string | null
   readonly proposalReason: string | null
   readonly proposalEvidenceOccurrenceKeys: string[]
   /** requestの関連Goalと、別参照のpatrol Goalを重複なく含む全文とmetadata。 */
@@ -112,5 +116,11 @@ export type LoopOverview = {
   readonly pendingProposals: LoopProposalSummary[]
   readonly recentRuns: { readonly count: number; readonly lastRunAt: string | null }
   readonly injectRequests: LoopInjectSummary[]
+  /** 全 injectRequest を配送状態とは別に数えた作業 session の集計。 */
+  readonly workerSessions: {
+    readonly running: number
+    readonly finished: number
+    readonly noRecord: number
+  }
   readonly warnings: string[]
 }
