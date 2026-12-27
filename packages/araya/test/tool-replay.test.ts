@@ -47,3 +47,17 @@ test.each([
     })
   },
 )
+
+// 停止は保存されてから各 task に伝わる。その間に落ちても、同じ request ID で繋ぎ直した側は
+// 続きを実行しない。通常は再実行される safe の tool も、停止した後は再実行しない。
+test.each(['unsafe', 'safe'] as const)(
+  'tool replay=%s / 停止の保存直後に強制終了: 再開しても続きを実行しない',
+  async (replay) => {
+    expect(await crashAndResume(replay, 'after-stop')).toEqual({
+      status: 'unanswered',
+      reason: 'aborted',
+      toolResults: [{ isError: true }],
+      effects: 1,
+    })
+  },
+)

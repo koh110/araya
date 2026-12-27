@@ -4,7 +4,7 @@ Issue https://github.com/koh110/araya/issues/281 の実機検証の結果を集�
 
 ## 前提
 
-- 実測版: `@earendil-works/pi-durable` / `@earendil-works/chord` **1.10.0**（2026-12-11 公開）。repo の lockfile はまだ 1.8.0 で、この文書は「1.10.0 で実測した能力」の記録であり、依存の更新ではありません。
+- 実測版: `@earendil-works/pi-durable` / `@earendil-works/chord` **1.10.0**（2026-12-11 公開）。実測を始めた時点の lockfile は 1.8.0 で、2026-12-24 に 1.10.0 へ更新済みです。「tool の再実行・停止と副作用」は更新後の lockfile で実測しました。
 - provider は **faux** のみ。実 provider（Strata / cloud）は API key 未設定のため未測定です。
 - 最新 upstream **1.11.0**（2026-12-21T22:18Z 公開）は `.npmrc` の `min-release-age=7` により **2026-12-28T22:18Z まで採用不可**です。1.10.0 → 1.11.0 の dist diff では新規モジュール追加（`codemode/deadline`、`codemode/nested-status` 等）のみで既存公開 API の削除は見当たらず、実行互換性は未検証です。**1.10.0 の結果を 1.11.0 に外挿しません。**
 - `supported` は下記の実行実測で確認済み、`unsupported` は実測で使えなかった（または明示的に区別が必要な）挙動、`unknown` は未実測です。
@@ -27,6 +27,45 @@ Issue https://github.com/koh110/araya/issues/281 の実機検証の結果を集�
 | `Conversation.abort()`                                                                    | supported | queued 取り下げに加えて実行中 run を停止する（`unanswered`）。`Submission.abort()` と区別できる。                                                   |
 | 実 provider の usage / cache / latency / RAM / 費用 baseline                              | unknown   | API key 未設定のため faux のみ。                                                                                                                    |
 | 1.11.0 での互換性                                                                         | unknown   | dist diff で既存公開 API 削除なし。実行未検証。2026-12-28 以降に固定版で再実測する。                                                                |
+
+## tool の再実行・停止と副作用（#83）
+
+https://github.com/koh110/araya/issues/83 の実測結果です。faux provider を使い、強制終了は実際の process に SIGKILL を送って確かめました。結果は次の test で固定しており、依存を更新したときの確認にもそのまま使えます。
+
+- `packages/araya/test/tool-replay.test.ts`
+- `packages/araya/test/real-bash-replay.test.ts`
+- `packages/araya/test/real-file-tools-replay.test.ts`
+- `packages/araya/test/run-stop-boundary.test.ts`
+
+| 状況                                                       | 状態                  | 実測の要点                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 実行中に process が落ちた tool（既定の `unsafe`）          | supported             | 再実行しない。model には「途中まで実行した可能性がある」という error を返す。副作用は 0 回か 1 回で、error だけではどちらか分からない。                                                                                                      |
+| 実行中に process が落ちた tool（`replay: 'safe'`）         | supported（制限あり） | 再実行する。副作用の後、結果を保存する前に落ちると、副作用は 2 回起きる。読み取りや冪等な操作にだけ指定する。                                                                                                                                |
+| 結果を保存した後に process が落ちた tool                   | supported             | `safe` でも再実行しない。                                                                                                                                                                                                                    |
+| 実際の `read` / `write` / `edit` / `bash`                  | supported             | `replay` の指定がなく、すべて `unsafe` として扱われる。起きた副作用は落ちた時点のまま残る。                                                                                                                                                  |
+| 落ちる前の途中出力                                         | supported（制限あり） | 保存済みの出力は error と一緒に model へ返る。保存は最大でおよそ 1 秒（既定）遅れるため、直前の出力は失われることがある。                                                                                                                    |
+| 落ちた後に残った `bash` の command の後始末                | unsupported           | command は親と別の process group で動き、runtime は止めない。再開が終わった後に副作用を起こすことがある。常駐の unit では systemd（`KillMode=control-group`）が止める。`araya service run` と `araya paseo run` の foreground 起動では残る。 |
+| 待機の中断（`Submission.wait()` の context を中断）        | supported             | 待つ側だけがやめ、実行は続く。同じ submission をもう一度待てる。実行が始まった後の `Submission.abort()` も実行を止めない（`already_placed`）。                                                                                               |
+| 停止（`Conversation.abort()`）                             | supported             | 実行中の `bash` の command も止め、submission は `unanswered`（`aborted`）で終わる。起きた副作用は戻らない。終わった後に届いた停止は結果を変えない。                                                                                         |
+| 停止の保存直後に process が落ちた場合                      | supported             | 再開して同じ `requestId` で繋ぎ直しても、続きを実行しない。`safe` の tool も再実行しない。                                                                                                                                                   |
+| 外部の副作用をちょうど 1 回にすること                      | unsupported           | 上のとおり、0 回・1 回・2 回のどれも起こりうる。外部の冪等キーか、状態の照合が要る。                                                                                                                                                         |
+| 入れ子の tool 呼び出し（`executeTool()`・Code Mode）の中断 | unknown               | Araya は使っていないため未測定。                                                                                                                                                                                                             |
+| 実 provider での中断と再開                                 | unknown               | faux のみ。                                                                                                                                                                                                                                  |
+
+`KillMode` の違いは、2026-12-27 に実 `bash` tool を `systemd-run --user` で起動し、親だけを SIGKILL して比べました。`control-group` では残った command の副作用が起きず、`process` では起きました。CI では、unit に `KillMode=control-group` を書くことだけを確かめています。
+
+### 作業 session の回復に使える操作（#229）
+
+https://github.com/koh110/araya/issues/229 の自動回復で使える操作と、使わない操作は次のとおりです。
+
+| 操作                                  | 状態                | 扱い                                                                                                                                                                                                                                          |
+| ------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 停止                                  | supported           | 停止を受け付けた作業は、再起動しても続きを実行しない。                                                                                                                                                                                        |
+| 再起動後に同じ `requestId` で繋ぎ直す | supported           | 受付済みの作業を二重に始めない。                                                                                                                                                                                                              |
+| 実行中の作業 session への追加の指示   | supported           | 停滞を検知したときの回復に使う。新しい作業 session は作らない。                                                                                                                                                                               |
+| 中断した tool の自動再実行            | unsupported         | 副作用が起きたか分からないため行わない。                                                                                                                                                                                                      |
+| 起きたか分からない副作用の自動照合    | unsupported         | 共通の照合手段はない。追加の指示で、作業 session に読み取りでの照合を求める。                                                                                                                                                                 |
+| 停止した作業を続きから始める          | supported（未使用） | runtime は `type: 'continue'` の submission で、依頼文なしに続きから始められる。止めた tool は再実行せず、元の submission は `unanswered` のまま残る。Araya は使っておらず、同じ `requestId` を再送しても終わった結果が返るだけで再開しない。 |
 
 ## Chord
 
@@ -67,6 +106,6 @@ Issue https://github.com/koh110/araya/issues/281 の実機検証の結果を集�
 
 ## 次の段階（証拠待ち）
 
-1. 2026-12-28T22:18Z 以降に 1.11.0 固定版で起動 / 終了 / restart と fault injection（#83 初期分）を再実測し、この文書の 1.11.0 行を更新する。
+1. 2026-12-28T22:18Z 以降に 1.11.0 固定版で起動 / 終了 / restart と fault injection（「tool の再実行・停止と副作用」の test）を再実測し、この文書の 1.11.0 行を更新する。
 2. 実 provider の key が揃ったら usage / cache / latency / RAM / 費用の baseline を測る。
 3. Paseo/CLI 接続、hot backup、upgrade/rollback を実機で実測する。
