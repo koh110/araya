@@ -2768,6 +2768,44 @@ test('loop tick: 観測 snapshot を loop.observations に保持し、precheck n
   }
 })
 
+test('loop tick: closed PR list の merged / closed の区別を保存する snapshot に残す', async () => {
+  let closedListFails = false
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5 },
+    goals: [goalFixture()],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 1 }
+    },
+    command: (args) => {
+      if (!args.includes('closed')) return ghResult([])
+      if (closedListFails) return { ...ghResult([]), exitCode: 1 }
+
+      return ghResult([
+        { number: 28, updatedAt: '2026-11-19T00:00:00Z', mergedAt: '2026-11-19T00:00:00Z' },
+        { number: 27, updatedAt: '2026-11-18T00:00:00Z', mergedAt: null },
+      ])
+    },
+  })
+
+  try {
+    await fixture.loop.tickOnce()
+    const first = (await fixture.readState()).loop.observations.at(-1)?.repos[0]
+    assert.deepEqual(first?.mergedPrNumbers, ['28'])
+    assert.deepEqual(first?.closedPrNumbers, ['27'])
+
+    // 取得できなかった観測は、空の一覧ではなく「区別できない」のまま残す
+    closedListFails = true
+    fixture.setNow('2026-11-19T09:05:00.000Z')
+    await fixture.loop.tickOnce()
+    const second = (await fixture.readState()).loop.observations.at(-1)
+    assert.equal(second?.occurrenceKey, 'loop:2026-11-19T09:05:00.000Z')
+    assert.equal(second?.repos[0]?.mergedPrNumbers, undefined)
+    assert.equal(second?.repos[0]?.closedPrNumbers, undefined)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: snapshot の保持は直近 OBSERVATION_SNAPSHOTS_KEPT 件（delivery 後の evidence が無制限に伸びない）', async () => {
   const prefilled = Array.from({ length: OBSERVATION_SNAPSHOTS_KEPT }, (_entry, index) => {
     return tickSnapshotFixture(`2026-11-19T0${index}:30:00.000Z`, { issueNumbers: [String(index)] })
