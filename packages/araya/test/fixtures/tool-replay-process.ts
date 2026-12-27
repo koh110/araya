@@ -1,5 +1,5 @@
 // tool 実行の途中で process を SIGKILL し、再起動後の再実行範囲を観測する子 process。
-// 引数: <dataDir> <start|resume> <safe|unsafe> <before-effect|after-effect|after-result>
+// 引数: <dataDir> <start|resume> <safe|unsafe> <before-effect|after-effect|after-result|after-stop>
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -23,6 +23,7 @@ function crashAt(point: string): void {
   }
 }
 
+const effectDone = Promise.withResolvers<void>()
 const effect = defineTool({
   name: 'effect',
   description: '効果を 1 行追記する',
@@ -32,6 +33,11 @@ const effect = defineTool({
     crashAt('before-effect')
     appendFileSync(join(dir, 'effects.log'), 'effect\n')
     crashAt('after-effect')
+    if (mode === 'start' && crashPoint === 'after-stop') {
+      effectDone.resolve()
+      // 停止の通知を無視して動き続ける。停止が保存された時点で process ごと落ちる
+      await new Promise(() => {})
+    }
     return { output: [{ type: 'text', text: 'done' }] }
   },
 })
@@ -68,6 +74,17 @@ const submission = await conversation.submit(
   { type: 'input', content: 'run', requestId: 'req-1' },
   BACKGROUND_CONTEXT,
 )
+if (mode === 'start' && crashPoint === 'after-stop') {
+  ;(await harness.watchTaskGraph(BACKGROUND_CONTEXT)).start(async (call) => {
+    if (call.kind !== 'value') return
+    const stopStored = Object.values(call.value.tasks).some((task) => {
+      return task.abortRequested
+    })
+    if (stopStored) crashAt('after-stop')
+  })
+  await effectDone.promise
+  void conversation.abort(BACKGROUND_CONTEXT)
+}
 const settled = await submission.wait(BACKGROUND_CONTEXT)
 const history = await conversation.entries({}, 50, undefined, BACKGROUND_CONTEXT)
 const toolResults = history.items.flatMap((entry) => {
@@ -78,6 +95,7 @@ const toolResults = history.items.flatMap((entry) => {
 process.stdout.write(
   JSON.stringify({
     status: settled.status,
+    reason: settled.reason,
     toolResults: toolResults.map((message) => {
       return { isError: message.isError }
     }),
