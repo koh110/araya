@@ -6,7 +6,7 @@ Issue: https://github.com/koh110/araya/issues/185
 
 Arayaは通知を一度だけ `NotificationEvent` として生成し、共通dispatcherへ渡す。eventは安定ID、種別、生成時刻、optional title、redaction済みbodyで構成する。現在の種別はtask report、task abort、progress、loop notice。transport固有のnonce、分割、UI schemaはevent契約へ含めない。eventは任意で`sourceItemIds`（main conversationのtranscript item ID、1〜8件・重複なし）を持てる。通知本文がそのtranscript itemと同じ内容の場合（agentの回答など）だけ付け、Paseoで同じ内容をtranscriptとnotification cardに二重表示しない単一表示の関連付けとして使う。dispatch・patrolの受付案内のように、transcript itemと内容が異なる通知には付けない。
 
-dispatcherは登録済みadapterすべてへ並行配送し、結果をsinkごとに扱う。一方の失敗で他sinkの配送を取り消さない。ログに本文・例外本文を記録せず、通知ID・種別・sink・成功/失敗だけを記録する。
+dispatcherは登録済みadapterすべてへ並行配送し、結果をsinkごとに扱う。一方の失敗で他sinkの配送を取り消さない。ログに本文・例外本文を記録せず、通知ID・種別・sink・成功/失敗と、失敗の分類`reason`（`timeout`: 送信の期限切れ、`tracker_timeout`: 配送状態の読み書きの期限切れ、`error`: それ以外）だけを記録する。`timeout`は未達を意味せず、処理が後から成功すれば配送済みになる。
 
 loop通知（reminder・digest・run結果など）では、main conversationへの注入（`inject` port。requestIdは通知event IDと同じ）とviewer向けの通知event発行（`publishNotice` port）を別portとして扱う。loopの`deliver`はまずmain会話のFIFOへ注入し、注入の完了または失敗の後に、通知を`publishNotice`で一度だけ発行する。注入が成功した場合は、そのturnの入力（user）transcript item IDを`sourceItemIds`として通知eventへ付け、Paseoが同じ内容をtranscriptと通知cardに二重表示しないようにする。item IDはturnの完了後にしか確定しないため、発行はturnの完了後になる（Issue #185の未決事項「`loop notice`の既存main conversation injectionとfan-out eventの境界、および単一表示にするdedupe規則」に対する決定）。注入が失敗した場合も通知は関連付けなしで発行し、`deliver`は注入のエラーをloopへ返して再試行させる。通知を永続受付できなかった場合（`publishNotice`の失敗）も`deliver`はエラーを返し、回答のbroadcastは行わない。同じrequestIdの再試行は記録済みの回答を返すだけで新しいturnを始めず、通知はevent IDで冪等に受け付けられる（再試行で`sourceItemIds`が後から付く場合も同じeventとして扱う）。回答は通知の後に別のevent ID（`<requestId>:answer`）で配送する。dispatch・patrolの受付案内は入力promptと内容が異なるため`sourceItemIds`を付けない。
 
@@ -27,6 +27,8 @@ task reportのdurable retryに加えてprocess内のoutbox workerが未配送eve
 history v2では`deliveries`にsink IDごとの状態（`pending` / `delivered` / `queued`）、試行回数、次回retry時刻を保存する。v1のDiscord配送状態を保持したまま読み替え、既存Paseo historyはqueue済みとして移行する。retry workerはpendingかつ期限到来したsinkだけを再実行し、既に成功・queue済みのsinkへ再送しない。各sinkの失敗は独立して記録し、backoffは15秒から始まり最大1時間。task report/abortはdurable taskがterminalになるまでevent IDとsink状態をreplay historyとは別に保持し、terminal commit後に保持を解除する。
 
 task report・task abortのdurable retryは未redactionの本文をcheckpointに持ち、再試行のたびに現在の秘密設定で伏せ直す。秘密設定が削除・ローテーションされた後の再試行が、一度伏せた値を平文で公開しないよう、配送前に公開するredactionの下限（floor）を`<dataDir>/notifications/report-floors.json`（directory 0700・file 0600）へ保存し、再試行ではredaction markerの多い側を採用する。比較はtitle・bodyのfieldごとで、下限にも現在の秘密設定を適用してから比べ、markerの数が同じなら下限を採用する。このため、再試行の間に秘密設定の追加と削除が同時に起きてmarkerの数が揃っても、下限がすでに伏せた範囲と現在の秘密設定の範囲の両方が伏せられる。floorはhistoryとは独立した小さなfileで、historyの読込障害やtimeoutの間も確認できる。floorを書けない・読めない場合は配送せず、retryableな永続化エラーとして再試行に回す。floorの件数は2,000件までで、上限に達している間は新しいevent IDのfloorを記録できず、そのeventは配送せず再試行に回す（既存のfloorの確認・更新は続けられる）。floorはterminal commit後の保持解除で削除し、保持解除に失敗しても最後の更新から180日で回収する。historyのpin（terminalまでの保持）も同じ180日を上限とし、保持解除が失敗しても無期限には残らない。
+
+sinkへの1回の配送の期限は15秒、local fileの読み書きの期限は5秒とする。名前解決のpacketが失われるとresolverは5秒後に再試行するため、送信の期限を5秒にすると、直後に届く送信を失敗と判定してしまう。
 
 同じevent ID・sink IDのattemptがtimeoutしても、timeoutは実処理の取消しを意味しない。元のsink処理とtracker I/Oがsettleするまで同じ組合せの次attemptを開始せず、late completionがchunk進捗や配送状態へ反映される順序を保つ。処理がsettleしない間はそのevent/sinkのretryも止まる。他sinkのattemptは独立して進むが、別eventのattemptも共有tracker/storageの障害の影響を受ける。shutdown signal後のretry workerは、進行中I/Oの完了後に新しい配送attemptを開始しない。既に開始したI/Oはtimeout後も完了する場合がある。
 

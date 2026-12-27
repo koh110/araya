@@ -667,6 +667,7 @@ test('a late fallback sink success is journaled before the next retry can start'
     discord: {
       verifyUnit: false,
       notificationRetryBackoffMs: 50,
+      notificationSinkTimeoutMs: 5_000,
       shutdownWaits: { notificationRetryMs: 2_000 },
       notificationStoreFactory: (storeDataDir, options) => {
         const store = createNotificationStore(storeDataDir, options)
@@ -809,6 +810,7 @@ test('reissuing a report while its attempt is hung keeps the delayed success in 
     discord: {
       verifyUnit: false,
       notificationRetryBackoffMs: 50,
+      notificationSinkTimeoutMs: 5_000,
       shutdownWaits: { notificationRetryMs: 2_000 },
       notificationStoreFactory: (storeDataDir, options) => {
         const store = createNotificationStore(storeDataDir, options)
@@ -1192,6 +1194,7 @@ test('a hung Discord attempt does not block Paseo fallback retry', async () => {
     discord: {
       verifyUnit: false,
       notificationRetryBackoffMs: 50,
+      notificationSinkTimeoutMs: 5_000,
       shutdownWaits: { notificationRetryMs: 100 },
       notificationStoreFactory: (storeDataDir, options) => {
         const actual = createNotificationStore(storeDataDir, options)

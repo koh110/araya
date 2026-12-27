@@ -267,11 +267,22 @@ export type NotificationDeliveryTracker = {
   ): Promise<readonly (NotificationEvent & { sequence: number })[]>
 }
 
+// log に残す失敗の分類。例外本文は秘密や通知本文を含み得るので残さない
+function deliveryFailureReason(error: unknown) {
+  if (!(error instanceof Error)) return 'error'
+  if (error.message === 'notification_sink_timeout') return 'timeout'
+  if (error.message === 'notification_tracker_timeout') return 'tracker_timeout'
+
+  return 'error'
+}
+
 export function createNotificationDispatcher(input: {
   sinks: readonly NotificationSink[]
   tracker?: NotificationDeliveryTracker
   nowMs?: () => number
   sinkTimeoutMs?: number
+  // 配送状態の読み書き（local file）の期限。既定は sinkTimeoutMs と同じ
+  trackerTimeoutMs?: number
   log?: (entry: Record<string, unknown>) => void
 }) {
   const sinkIds = new Set<string>()
@@ -280,6 +291,12 @@ export function createNotificationDispatcher(input: {
 
   if (!Number.isSafeInteger(sinkTimeoutMs) || sinkTimeoutMs < 1) {
     throw new Error('notification_sink_timeout_invalid')
+  }
+
+  const trackerTimeoutMs = input.trackerTimeoutMs ?? sinkTimeoutMs
+
+  if (!Number.isSafeInteger(trackerTimeoutMs) || trackerTimeoutMs < 1) {
+    throw new Error('notification_tracker_timeout_invalid')
   }
 
   for (const sink of input.sinks) {
@@ -293,7 +310,7 @@ export function createNotificationDispatcher(input: {
   const sinkAttempts = new Map<string, { eventId: string; sinkId: string }>()
 
   function withTrackerTimeout<T>(promise: Promise<T>): Promise<T> {
-    return withinTimeout(promise, sinkTimeoutMs, () => {
+    return withinTimeout(promise, trackerTimeoutMs, () => {
       return new Error('notification_tracker_timeout')
     })
   }
@@ -330,7 +347,7 @@ export function createNotificationDispatcher(input: {
         function withAttemptTrackerTimeout<T>(promise: Promise<T>): Promise<T> {
           const operation = Promise.resolve(promise)
           trackerOperations.push(operation)
-          return withinTimeout(operation, sinkTimeoutMs, () => {
+          return withinTimeout(operation, trackerTimeoutMs, () => {
             return new Error('notification_tracker_timeout')
           })
         }
@@ -484,6 +501,7 @@ export function createNotificationDispatcher(input: {
           notificationId: event.id,
           kind: event.kind,
           sink: sink.id,
+          reason: deliveryFailureReason(result.reason),
         })
       }
     }

@@ -476,3 +476,51 @@ test('notification dispatcher bounds tracker waits before dispatch and during sh
   await assert.rejects(stateTimeoutDispatcher.deliver(event), /notification_delivery_incomplete/u)
   assert.equal(sinkDispatched, false)
 })
+
+test('notification dispatcher: 失敗の log は期限切れと送信エラーを区別し、例外本文は残さない', async () => {
+  const logs: Record<string, unknown>[] = []
+  const dispatcher = createNotificationDispatcher({
+    sinks: [
+      {
+        id: 'slow',
+        delivery: 'immediate',
+        deliver: () => {
+          return new Promise<void>(() => {})
+        },
+      },
+      {
+        id: 'broken',
+        delivery: 'immediate',
+        deliver: async () => {
+          throw new Error('private transport error')
+        },
+      },
+    ],
+    sinkTimeoutMs: 5,
+    log: (entry) => {
+      logs.push(entry)
+    },
+  })
+
+  await assert.rejects(
+    dispatcher.deliver({
+      id: 'event-reason',
+      kind: 'progress',
+      createdAtMs: 1,
+      title: null,
+      body: '本文',
+    }),
+    /notification_delivery_incomplete/u,
+  )
+
+  assert.deepEqual(
+    logs.map((entry) => {
+      return [entry['sink'], entry['reason']]
+    }),
+    [
+      ['slow', 'timeout'],
+      ['broken', 'error'],
+    ],
+  )
+  assert.equal(JSON.stringify(logs).includes('private transport error'), false)
+})
