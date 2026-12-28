@@ -84,7 +84,7 @@ https://github.com/koh110/araya/issues/229 の自動回復で使える操作と�
 | version 遷移（`accepts`）                                                  | supported（条件付き） | `load` は version が違う run をすべて `blocked` にし、`accepts` は `reload` 時（`retryBlocked`）にだけ適用される。cold 起動で v1 → v2 に上げる場合は `host.load` の後に**新しい facet 定義で** `host.reload` を 1 回呼ぶと、中断した v1 run が完走する（state 保持、args は `accepts` で変換）。同じ facet インスタンスでの reload では再開しない。同じ version の再 open は reload なしで完走する。現時点の Araya は `defineJob` 未使用。 |
 | Document / Store / Transaction の深部                                      | unknown               | persisted state document は上記で確認済み。Transaction・Store の深部は実行未実測。                                                                                                                                                                                                                                                                                                                                                         |
 | Plugin reload（`host.reload`）                                             | supported             | 1.10.0・同一プロセスで `local` contract のみを持つ plugin を実測（`packages/araya/test/chord-plugin-reload.test.ts`、3/3 PASS）。変更した facet では返り値が v1 → v2 に切り替わり、setup が throw する facet では古いコードが残り report に `failed` が出る。plugin を取り除くと object は `ended` になり、参照は `readyTimeout` 内に失敗する。                                                                                            |
-| Worker / RPC                                                               | unknown               | 実行未実測。Worker はプロセスを分ける構成のため、Plugin reload とは別段階で測る。                                                                                                                                                                                                                                                                                                                                                          |
+| Worker / RPC                                                               | supported（条件付き） | link 越しの RPC は Chord 1.10.0 で実測済み（`packages/araya/test/chord-link-rpc.test.ts`、2/2 PASS）。2 host を `memoryLinkPair()` でつなぎ、`remote` contract の `method` を呼ぶと往復する。link の一方を閉じると、その後の呼び出しは `the link closed` で reject する。実 worker プロセス（`createWorkers`、plugin build 前提）は未実測。                                                                                                                                                         |
 | 原子 claim・認証・失効・周期 wake・worker 不在                             | unknown               | 実行未実測。                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ## バックアップ / 復旧
@@ -106,10 +106,11 @@ https://github.com/koh110/araya/issues/229 の自動回復で使える操作と�
 ## Go / No-go（2026-12-24 時点の判断材料）
 
 - **Go（条件付き）**: Pi Durable-first の中核（Harness・hooks・task graph・Code Mode・独立 Session・冪等性・cancel/abort・cursor・reopen 復元）は 1.10.0 で実測済み。薄い Araya Host の実装はこの範囲に限定して開始できる。
-- **No-go（未確認のため進めない）**: Chord の Transaction / Worker / RPC への依存設計、Paseo/CLI 接続、実 provider の usage/cache 計測、hot backup・upgrade/rollback。未測定の能力は保証しない。
+- **No-go（未確認のため進めない）**: Chord の Transaction / 実 worker プロセスへの依存設計、Paseo/CLI 接続、実 provider の usage/cache 計測、hot backup・upgrade/rollback。link 越しの RPC と Plugin reload は上記の範囲で実測済み。未測定の能力は保証しない。
 
 ## 次の段階（証拠待ち）
 
 1. 2026-12-28T22:18Z 以降に 1.11.0 固定版で起動 / 終了 / restart と fault injection（「tool の再実行・停止と副作用」の test）を再実測し、この文書の 1.11.0 行を更新する。
 2. 実 provider の key が揃ったら usage / cache / latency / RAM / 費用の baseline を測る。
 3. Paseo/CLI 接続、hot backup、upgrade/rollback を実機で実測する。
+4. 実 worker プロセス（`createWorkers`）の起動・RPC・停止を、plugin build を含めて実測する。link 越しの RPC（`memoryLinkPair()`）は実測済みだが、worker プロセス境界の挙動は未確認。
