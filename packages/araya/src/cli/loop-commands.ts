@@ -629,10 +629,18 @@ function modelUsageText(usage: LoopModelUsage | null | undefined) {
   )
 }
 
+function stallText(stall: LoopInjectRequest['stall']) {
+  if (stall === undefined || stall === null) {
+    return ''
+  }
+
+  return ` / stall: ${LOOP_STALL_LABELS[stall.kind]}（${stall.operation}、${Math.floor(stall.elapsedMs / 60_000)} 分、${toJst(stall.detectedAt)} 時点）`
+}
+
 function workText(request: LoopInjectRequest, nowMs = Date.now()) {
   if (request.startedAt !== undefined && request.startedAt !== null) {
-    // 実行中の進捗の根拠は永続記録された startedAt だけ。tool 単位の進捗は記録していないので出さない
-    return `running @ ${toJst(request.startedAt)}${elapsedText(request.startedAt, nowMs)}`
+    // 実行中について出すのは、永続記録された startedAt と続いている停滞だけ。tool 単位の進捗は記録していないので出さない
+    return `running @ ${toJst(request.startedAt)}${elapsedText(request.startedAt, nowMs)}${stallText(request.stall)}`
   }
 
   // 記録が無いものは成功とは言わない
@@ -673,15 +681,10 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
       ? `proposal=${request.proposalKey}`
       : `patrol goal=${request.patrolGoalKey}`
 
-  const stall =
-    request.lastStall === undefined || request.lastStall === null
-      ? ''
-      : ` / stall: ${LOOP_STALL_LABELS[request.lastStall.kind]}（${Math.floor(request.lastStall.elapsedMs / 60_000)} 分、${toJst(request.lastStall.detectedAt)}${request.lastStall.detail === null ? '' : ` / ${request.lastStall.detail}`})`
-
   return [
     `- ${request.key} [${request.status}] ${request.decision} ${origin} goals=${goalKeysText(state, request.goalKeys)}`,
     `  authorized: ${request.authorizedBy} @ ${toJst(request.authorizedAt)} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
-    `  injectedAt: ${request.injectedAt != null ? toJst(request.injectedAt) : '（まだ）'} / work: ${workText(request, nowMs)}${stall}${error}`,
+    `  injectedAt: ${request.injectedAt != null ? toJst(request.injectedAt) : '（まだ）'} / work: ${workText(request, nowMs)}${error}`,
   ].join('\n')
 }
 

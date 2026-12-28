@@ -2199,6 +2199,44 @@ test('loop cli inject list: running は startedAt と表示時点の経過を出
   }
 })
 
+test('loop cli inject list: 実行中の作業に続いている停滞だけを、検知した時点の経過とともに出す', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        cliInjectFixture({
+          status: 'pending',
+          startedAt: '2026-11-19T08:20:00.000Z',
+          stall: {
+            kind: 'long_tool',
+            operation: 'bash',
+            detectedAt: '2026-11-19T08:55:00.000Z',
+            elapsedMs: 1_830_000,
+          },
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:cli-proposal:2',
+          requestId: 'loop-inject:cli-proposal:2',
+          status: 'pending',
+          startedAt: '2026-11-19T08:50:00.000Z',
+          stall: null,
+        }),
+      ],
+    })
+
+    const result = await fixture.run(['inject', 'list'])
+    assert.equal(result.ok, true, result.message)
+    assert.match(
+      result.output,
+      /work: running @ 2026\/11\/19 17:20:00 \(40m 0s 経過\) \/ stall: 同じ tool の実行が続いています（bash、30 分、2026\/11\/19 17:55:00 時点）/u,
+    )
+    assert.equal(result.output.match(/stall:/gu)?.length, 1)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli status: worker sessions の集計を出し、inject 一覧の経過は表示時点基準', async () => {
   const fixture = await makeLoopCliFixture()
 

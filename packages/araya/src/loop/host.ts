@@ -18,7 +18,12 @@ import { ghProjectDiscoveryPlugin } from './plugins/ghproject.ts'
 import { paseoDiscoveryPlugin } from './plugins/paseo.ts'
 import type { ObservationDependencies } from './observe.ts'
 import { loadConfigFile } from '../config/file.ts'
-import { LOOP_STALL_LABELS, type LoopWorkEvidencePayload } from './model.ts'
+import {
+  LOOP_STALL_LABELS,
+  isoUtc,
+  type LoopInjectStall,
+  type LoopWorkEvidencePayload,
+} from './model.ts'
 import { readLoopState, recordLoopInjectStall } from './store.ts'
 import { createLoop, type LoopInjectInput } from './tick.ts'
 
@@ -125,31 +130,31 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
             deps.log({ type: 'loop_notice_publish_failed', code: 'notification_delivery_failed' })
           }
 
-          const result = await session.runWorker({
+          // 停滞と解消を検知した順に書く。記録できなくても作業は止めない
+          let stallRecorded = Promise.resolve()
+
+          function recordStall(stall: LoopInjectStall | null) {
+            stallRecorded = stallRecorded
+              .then(async () => {
+                await recordLoopInjectStall(deps.dataDir, input.requestId, stall, deps.nowMs())
+              })
+              .catch((error: unknown) => {
+                logError('loop_worker_stall_record_failed', error)
+              })
+          }
+
+          const work = session.runWorker({
             requestId: input.requestId,
             content: deps.redactor.redact(input.content),
             goalKeys: input.goalKeys,
             captureWorkEvidence: input.captureWorkEvidence,
             onStall: (stall) => {
               logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })
-              // inject list で実行中の停滞を確認できるよう、検知結果を request に残す（記録失敗は作業を止めない）
-              void recordLoopInjectStall(
-                deps.dataDir,
-                input.requestId,
-                {
-                  kind: stall.kind,
-                  operation: stall.operation,
-                  detectedAt: new Date().toISOString(),
-                  elapsedMs: stall.elapsedMs,
-                  detail:
-                    stall.detail === null ? null : deps.redactor.redact(stall.detail).slice(0, 300),
-                },
-                Date.now(),
-              ).catch(() => {
-                deps.log({
-                  type: 'loop_notice_publish_failed',
-                  code: 'stall_record_failed',
-                })
+              recordStall({
+                kind: stall.kind,
+                operation: stall.operation,
+                detectedAt: isoUtc(deps.nowMs()),
+                elapsedMs: stall.elapsedMs,
               })
               const minutes = Math.floor(stall.elapsedMs / 60_000)
               const recoveryInstruction = [
@@ -206,6 +211,14 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
                   })
                 })
             },
+            onStallResolved: () => {
+              logRedacted({ type: 'loop_worker_stall_resolved', requestId: input.requestId })
+              recordStall(null)
+            },
+          })
+          // 記録を書き終えてから試行を終える。先に終えると、遅れた記録が次の試行に付く
+          const result = await work.finally(() => {
+            return stallRecorded
           })
           if (typeof result === 'string') {
             return input.captureWorkEvidence === true

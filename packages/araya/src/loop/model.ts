@@ -365,29 +365,28 @@ export type LoopInjectRequest = {
   lastError: string | null
   // delivery（main 会話への inject）が届いた時点で届いていた観測 occurrence key。失敗した request は null
   deliveredEvidenceKey: string | null
-  // 実行中に既存の検知（agent/stall.ts の detectWorkerStall）が一度でも拾った最後の停滞。
-  // startedAt からの経過時間から推測しない。作業が終われば消す（記録は実行中の診断用）
-  lastStall?: LoopInjectStallRecord | null
+  // 続いている停滞（agent/stall.ts の検知結果）。作業が動き出すか試行が終わると消す
+  stall?: LoopInjectStall | null
   // 未確認 baseline を人が引き受けた時刻。読取失敗を無視する権限ではない
   verificationAcknowledgedAt: string | null
 }
 
-export type LoopInjectStallKind = 'long_tool' | 'provider_retry' | 'model_silent' | 'no_activity'
-
-export const LOOP_STALL_LABELS: Record<LoopInjectStallKind, string> = {
+// 作業 session が止まって見える理由。回復の手段が違うので区別する
+export const LOOP_STALL_LABELS = {
   long_tool: '同じ tool の実行が続いています',
   provider_retry: 'model provider の失敗で再試行を繰り返しています',
   model_silent: 'model の応答がありません',
   no_activity: '処理が進んでいません',
-}
+} as const
 
-// 検知結果の永続記録。detail は redaction 済みの 1 行要約のみ（tool 出力・生引数は残さない）
-export type LoopInjectStallRecord = {
-  kind: LoopInjectStallKind
+export type LoopStallKind = keyof typeof LOOP_STALL_LABELS
+
+// 停滞を検知した時点の記録。tool の引数（command や path）は state に複製しない
+export type LoopInjectStall = {
+  kind: LoopStallKind
   operation: string
   detectedAt: string
   elapsedMs: number
-  detail: string | null
 }
 
 export type LoopWorkTarget =
@@ -1899,29 +1898,19 @@ function isInjectShapeBase(value: unknown) {
       (typeof value.lastError === 'string' && value.lastError.length <= MAX_INJECT_ERROR_CHARS)) &&
     (value.workEvidence === undefined ||
       value.workEvidence === null ||
-      isWorkEvidenceShape(value.workEvidence)) &&
-    (value.lastStall === undefined ||
-      value.lastStall === null ||
-      isInjectStallShape(value.lastStall))
+      isWorkEvidenceShape(value.workEvidence))
   )
 }
 
-function isInjectStallShape(value: unknown): value is LoopInjectStallRecord {
+function isInjectStallShape(value: unknown) {
   return (
     isRecord(value) &&
-    isValueFrom(
-      ['long_tool', 'provider_retry', 'model_silent', 'no_activity'] as const,
-      value.kind,
-    ) &&
-    typeof value.operation === 'string' &&
-    value.operation !== '' &&
-    value.operation.length <= 32 &&
+    hasOnlyKeys(value, ['kind', 'operation', 'detectedAt', 'elapsedMs']) &&
+    typeof value.kind === 'string' &&
+    Object.hasOwn(LOOP_STALL_LABELS, value.kind) &&
+    isBoundedText(value.operation, 32) &&
     isCanonicalIsoUtc(value.detectedAt) &&
-    typeof value.elapsedMs === 'number' &&
-    Number.isInteger(value.elapsedMs) &&
-    value.elapsedMs >= 0 &&
-    (value.detail === null ||
-      (typeof value.detail === 'string' && value.detail.length <= MAX_INJECT_ERROR_CHARS))
+    isBoundedInt(value.elapsedMs, 0, Number.MAX_SAFE_INTEGER)
   )
 }
 
@@ -1945,6 +1934,11 @@ function isInjectShape(value: unknown): value is LoopInjectRequest {
   const evidenceKey = value.deliveredEvidenceKey
 
   if (!(evidenceKey === null || isOccurrenceKey(evidenceKey))) {
+    return false
+  }
+
+  // 巡査の依頼は次の分岐で判定が終わるので、その前に確かめる
+  if (value.stall !== undefined && value.stall !== null && !isInjectStallShape(value.stall)) {
     return false
   }
 
