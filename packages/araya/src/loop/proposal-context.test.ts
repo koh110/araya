@@ -172,7 +172,19 @@ test('captureProposalContext: model 由来の判断文脈を永続化前に reda
   assert.equal(question.recommendation?.reason, 'recommendation [REDACTED]')
 })
 
-test('refreshProposalContext: close 済み PR の質問を resolved にする', async () => {
+test.each([
+  {
+    name: 'close 済み',
+    finished: { state: 'CLOSED', mergedAt: null },
+    expected: /^CLOSED・updatedAt /u,
+  },
+  {
+    // gh は merge 済みの PR に CLOSED ではなく MERGED を返す
+    name: 'merge 済み',
+    finished: { state: 'MERGED', mergedAt: '2026-12-15T09:30:00Z' },
+    expected: /^MERGED・mergedAt 2026-12-15T09:30:00\.000Z・updatedAt /u,
+  },
+])('refreshProposalContext: $name PR の質問を resolved にする', async ({ finished, expected }) => {
   const results = [
     {
       state: 'OPEN',
@@ -183,10 +195,9 @@ test('refreshProposalContext: close 済み PR の質問を resolved にする', 
       url: 'https://github.com/koh110/araya/pull/187',
     },
     {
-      state: 'CLOSED',
+      ...finished,
       updatedAt: '2026-12-15T09:30:00.000Z',
       mergeStateStatus: 'UNKNOWN',
-      mergedAt: null,
       isDraft: false,
       url: 'https://github.com/koh110/araya/pull/187',
     },
@@ -221,7 +232,7 @@ test('refreshProposalContext: close 済み PR の質問を resolved にする', 
 
   assert.equal(refreshed.questions[0]?.status, 'resolved')
   assert.equal(refreshed.questions[0]?.items[0]?.status, 'resolved')
-  assert.match(refreshed.questions[0]?.items[0]?.currentState ?? '', /^CLOSED/u)
+  assert.match(refreshed.questions[0]?.items[0]?.currentState ?? '', expected)
 })
 
 test('refreshProposalContext: 参照先を読めないときは有効性と最後に確認した状態を保持する', async () => {
