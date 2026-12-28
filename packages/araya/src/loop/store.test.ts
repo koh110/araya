@@ -19,6 +19,8 @@ import {
   prepareGoalDeletion,
   purgeGoal,
   readLoopState,
+  readLoopStateJson,
+  replaceLoopStateJson,
   reviewLoopProposal,
   recordLoopDigest,
   recordLoopInjectStall,
@@ -4915,6 +4917,49 @@ test('loop store: 停滞の記録に決めた項目以外を含む state は、�
         JSON.stringify(stall),
       )
     }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 項目の形式が壊れた巡査の依頼は、JSON 編集で保存できない（#402）', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    await enqueuePatrolFixture(fixture.dataDir, Date.parse('2026-11-20T01:40:00.000Z'))
+    const state = await readLoopState(fixture.dataDir)
+    const before = await readLoopStateJson(fixture.dataDir)
+
+    for (const broken of [
+      { status: 'other' },
+      // 取り出されないまま実行待ちに残り、その goal の次の巡査も止める
+      { attempts: 'many' },
+      { requestId: '' },
+      { createdAt: 1 },
+      { lastError: 1 },
+      { startedAt: '2026-11-20' },
+      { workOutcome: 'other' },
+      { workEvidence: 1 },
+      // 提案も、巡査する goal も無い依頼
+      { patrolGoalKey: null },
+    ]) {
+      await assert.rejects(
+        replaceLoopStateJson(
+          fixture.dataDir,
+          JSON.stringify({
+            ...state,
+            injectRequests: state.injectRequests.map((request) => {
+              return { ...request, ...broken }
+            }),
+          }),
+          before.revision,
+        ),
+        /loop_state_invalid/u,
+        JSON.stringify(broken),
+      )
+    }
+
+    assert.deepEqual(await readLoopStateJson(fixture.dataDir), before)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

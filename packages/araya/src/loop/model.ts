@@ -1858,7 +1858,7 @@ function isLoopModelUsageShape(value: unknown): value is LoopModelUsage {
   )
 }
 
-function isInjectShapeBase(value: unknown) {
+function isInjectShape(value: unknown): value is LoopInjectRequest {
   if (!isRecord(value)) {
     return false
   }
@@ -1879,6 +1879,8 @@ function isInjectShapeBase(value: unknown) {
     typeof value.key === 'string' &&
     value.key !== '' &&
     typeof value.proposalKey === 'string' &&
+    // 提案を持たない依頼は定期巡査なので、対象の goal が要る
+    (value.proposalKey !== '' || patrolGoalKey !== null) &&
     isStringArray(value.goalKeys, MAX_GOALS, 64) &&
     isValueFrom(LOOP_DECISIONS, value.decision) &&
     isValueFrom(LOOP_INJECT_AUTHORIZERS, value.authorizedBy) &&
@@ -1896,9 +1898,16 @@ function isInjectShapeBase(value: unknown) {
       isCanonicalIsoUtc(value.verificationAcknowledgedAt)) &&
     (value.lastError === null ||
       (typeof value.lastError === 'string' && value.lastError.length <= MAX_INJECT_ERROR_CHARS)) &&
+    (value.startedAt === undefined ||
+      value.startedAt === null ||
+      isCanonicalIsoUtc(value.startedAt)) &&
+    (value.workOutcome === undefined ||
+      value.workOutcome === null ||
+      isValueFrom(LOOP_WORK_OUTCOMES, value.workOutcome)) &&
     (value.workEvidence === undefined ||
       value.workEvidence === null ||
-      isWorkEvidenceShape(value.workEvidence))
+      isWorkEvidenceShape(value.workEvidence)) &&
+    (value.stall === undefined || value.stall === null || isInjectStallShape(value.stall))
   )
 }
 
@@ -1912,41 +1921,6 @@ function isInjectStallShape(value: unknown) {
     isCanonicalIsoUtc(value.detectedAt) &&
     isBoundedInt(value.elapsedMs, 0, Number.MAX_SAFE_INTEGER)
   )
-}
-
-function isInjectShape(value: unknown): value is LoopInjectRequest {
-  if (!isRecord(value)) {
-    return false
-  }
-
-  const patrolGoalKey = value.patrolGoalKey
-
-  if (
-    patrolGoalKey !== undefined &&
-    !(
-      patrolGoalKey === null ||
-      (typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey))
-    )
-  ) {
-    return false
-  }
-
-  const evidenceKey = value.deliveredEvidenceKey
-
-  if (!(evidenceKey === null || isOccurrenceKey(evidenceKey))) {
-    return false
-  }
-
-  // 巡査の依頼は次の分岐で判定が終わるので、その前に確かめる
-  if (value.stall !== undefined && value.stall !== null && !isInjectStallShape(value.stall)) {
-    return false
-  }
-
-  if (typeof value.proposalKey === 'string' && value.proposalKey === '') {
-    return typeof patrolGoalKey === 'string' && LOOP_GOAL_KEY_PATTERN.test(patrolGoalKey)
-  }
-
-  return isInjectShapeBase(value)
 }
 
 function isRunShapeBase(value: unknown): value is Record<string, unknown> {
