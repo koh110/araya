@@ -10,7 +10,9 @@ import { Echo, WorkerKind } from './chord-worker-contract.ts'
 
 const entry = fileURLToPath(new URL('./chord-worker-entry.ts', import.meta.url))
 
-function pidOf(state: { readonly status: string; readonly pid?: number } | undefined): number | undefined {
+function pidOf(
+  state: { readonly status: string; readonly pid?: number } | undefined,
+): number | undefined {
   return state?.status === 'running' ? state.pid : undefined
 }
 
