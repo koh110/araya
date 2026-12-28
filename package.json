@@ -59,15 +59,15 @@
     "@earendil-works/pi-tui": "1.10.0",
     "discord.js": "^14.28.1",
     "proper-lockfile": "4.1.2",
-    "react-hook-form": "7.93.0"
+    "react-hook-form": "7.94.0"
   },
   "devDependencies": {
-    "@babel/parser": "^8.1.8",
+    "@babel/parser": "^8.1.9",
     "@types/node": "^26.6.12",
     "esbuild": "0.28.2",
-    "knip": "6.56.2",
-    "typescript": "^7.0.2",
-    "vite-plus": "^1.11.0"
+    "knip": "6.57.0",
+    "typescript": "^7.1.2",
+    "vite-plus": "^1.11.1"
   },
   "overrides": {
     "zod": "4.6.7"
