@@ -1446,6 +1446,8 @@ export type ArayaAgentSession = {
     captureWorkEvidence?: boolean
     // 同じ状態が長く続いた作業を知らせる。1 つの停滞につき 1 回
     onStall?: (stall: WorkerStall) => void
+    // 知らせた停滞から作業が動き出した。作業が終わるまで続いた停滞では呼ばない
+    onStallResolved?: () => void
   }): Promise<
     | LoopWorkOutcome
     | {
@@ -2399,7 +2401,14 @@ export async function openArayaAgentHost(
           throw error
         }
       },
-      runWorker: async ({ requestId, content, goalKeys, captureWorkEvidence, onStall }) => {
+      runWorker: async ({
+        requestId,
+        content,
+        goalKeys,
+        captureWorkEvidence,
+        onStall,
+        onStallResolved,
+      }) => {
         const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
         const started = await root.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, root.id)
@@ -2467,14 +2476,24 @@ export async function openArayaAgentHost(
           const activity = progressMonitor?.snapshot().children.find((child) => {
             return child.name === name
           })
-          const stall =
-            activity === undefined
-              ? null
-              : detectWorkerStall(activity, Date.now(), input.stallThresholdsMs)
-          const key = stall === null ? '' : `${stall.kind}:${activity?.phaseStartedAtMs}`
 
-          if (stall !== null && key !== notified) {
-            notified = key
+          // 進捗を読めない間は、止まったとも動き出したとも言えない
+          if (activity === undefined) {
+            return
+          }
+
+          const stall = detectWorkerStall(activity, Date.now(), input.stallThresholdsMs)
+          const key = stall === null ? '' : `${stall.kind}:${activity.phaseStartedAtMs}`
+
+          if (key === notified) {
+            return
+          }
+
+          notified = key
+
+          if (stall === null) {
+            onStallResolved?.()
+          } else {
             onStall?.(stall)
           }
         }, input.stallPollMs ?? 60_000)

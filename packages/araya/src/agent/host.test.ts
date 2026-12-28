@@ -3192,6 +3192,90 @@ test('agent host: 実行中の作業 session が同じ状態のままなら、�
   }
 }, 30_000)
 
+test('agent host: 停滞を知らせた作業 session が動き出したら、解消を 1 回だけ知らせる', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const toolReleasePath = path.join(fixture.devRoot, 'stall-tool-release')
+  const modelRelease = Promise.withResolvers<void>()
+  const events: string[] = []
+
+  models.script(async (view) => {
+    if (!view.prompt.includes('WORKER-RESUME')) {
+      return answer('main report')
+    }
+    if (view.toolResults.length > 0) {
+      return answer('終わりました')
+    }
+    await modelRelease.promise
+
+    // file ができるまで終わらない tool。閾値より短いので、動いている間は停滞ではない
+    return toolCall('bash', {
+      command: `while [ ! -f ${toolReleasePath} ]; do sleep 0.02; done`,
+    })
+  })
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+      stallPollMs: 20,
+      stallThresholdsMs: { tool: 60_000, model: 300, idle: 60_000 },
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined)
+      const running = host.runWorker({
+        requestId: 'stall-resume',
+        content: 'WORKER-RESUME',
+        onStall: (stall) => {
+          events.push(stall.kind)
+        },
+        onStallResolved: () => {
+          events.push('resolved')
+        },
+      })
+      await vi.waitFor(
+        () => {
+          assert.deepEqual(events, ['model_silent'])
+        },
+        { timeout: 10_000 },
+      )
+      // 停滞が続いている間は、解消を知らせない
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100)
+      })
+      assert.deepEqual(events, ['model_silent'])
+
+      modelRelease.resolve()
+      await vi.waitFor(
+        () => {
+          assert.deepEqual(events, ['model_silent', 'resolved'])
+        },
+        { timeout: 10_000 },
+      )
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100)
+      })
+      assert.deepEqual(events, ['model_silent', 'resolved'])
+
+      await fs.writeFile(toolReleasePath, '')
+      const result = await running
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
+    } finally {
+      modelRelease.resolve()
+      await fs.writeFile(toolReleasePath, '')
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
 test('agent host: 実行中の作業 session には追加の指示を差し込め、終了後は拒否する（steerWorker）', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)

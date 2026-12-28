@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { test, vi } from 'vite-plus/test'
@@ -13,7 +14,12 @@ import {
 } from '../notifications/delivery.ts'
 import { createLoopHost } from './host.ts'
 import { defaultState, defaultSettings, type LoopProposalAnswer } from './model.ts'
-import { loopStateFilePath, readLoopState, writeLoopState } from './store.ts'
+import {
+  enqueueGoalPatrolInject,
+  loopStateFilePath,
+  readLoopState,
+  writeLoopState,
+} from './store.ts'
 
 function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSession {
   return {
@@ -497,4 +503,246 @@ test('loop host: 判断待ちへの回答は作業 session で実行し、main �
   assert.match(steers[0]?.content ?? '', /元の承認範囲を広げず/u)
   assert.match(workers[0]?.requestId ?? '', /^loop-answer:/u)
   assert.match(workers[0]?.content ?? '', /この作業 session で最後まで/u)
+})
+
+// 巡査の依頼が 1 件待っている state を作る
+async function writePatrolState(dataDir: string, nowMs: number) {
+  const nowIso = new Date(nowMs).toISOString()
+  await writeLoopState(dataDir, {
+    ...defaultState(),
+    settings: { ...defaultSettings(), enabled: true, mode: 'active' },
+    goals: [
+      {
+        key: 'quality',
+        objective: '停滞の記録を確認する',
+        scope: ['github:example/repo'],
+        constraints: [],
+        status: 'active',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        reviewAt: null,
+        lastPatrolAt: null,
+      },
+    ],
+  })
+  await enqueueGoalPatrolInject(dataDir, 'quality', nowMs)
+}
+
+async function rejectExternalCommand(): Promise<never> {
+  throw new Error('この test は外部 command を実行しない')
+}
+
+const STATE_WAIT = { timeout: 5_000 } as const
+
+test('loop host: 続いている作業の停滞を state に残し、動き出したら消す。操作の内容は通知だけに載せる', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-stall-'))
+  // 実時刻より 1 日遅れた時計を渡し、記録が host の時計を使うことを確かめる
+  function nowMs() {
+    return Date.now() - 86_400_000
+  }
+  await writePatrolState(dataDir, nowMs())
+  const resumed = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<void>()
+  const notices: string[] = []
+  const { deps } = hostDependencies({
+    dataDir,
+    nowMs,
+    runCommand: rejectExternalCommand,
+    publishNotice: async (text) => {
+      notices.push(text)
+    },
+    session: fakeSession({
+      runWorker: async (input) => {
+        input.onStall?.({
+          kind: 'long_tool',
+          operation: 'bash',
+          detail: 'npm run test',
+          elapsedMs: 1_800_000,
+        })
+        await resumed.promise
+        input.onStallResolved?.()
+        await finished.promise
+
+        return 'completed'
+      },
+    }),
+  })
+  const host = createLoopHost(deps)
+
+  async function currentRequest() {
+    const state = await readLoopState(dataDir)
+
+    return state.injectRequests[0]
+  }
+
+  try {
+    await host.start()
+    const stall = await vi.waitFor(async () => {
+      const request = await currentRequest()
+      assert.ok(request?.stall)
+
+      return request.stall
+    }, STATE_WAIT)
+    assert.deepEqual(
+      { kind: stall.kind, operation: stall.operation, elapsedMs: stall.elapsedMs },
+      { kind: 'long_tool', operation: 'bash', elapsedMs: 1_800_000 },
+    )
+    assert.ok(Date.parse(stall.detectedAt) <= nowMs())
+
+    await vi.waitFor(() => {
+      assert.ok(
+        notices.some((text) => {
+          return text.includes('実行中: npm run test')
+        }),
+      )
+    }, STATE_WAIT)
+    const savedJson = await fs.readFile(loopStateFilePath(dataDir), 'utf8')
+    assert.doesNotMatch(savedJson, /npm run test/u)
+
+    resumed.resolve()
+    await vi.waitFor(async () => {
+      const request = await currentRequest()
+      assert.equal(request?.stall, null)
+      assert.ok(request?.startedAt, '作業はまだ終わっていない')
+    }, STATE_WAIT)
+
+    finished.resolve()
+    await vi.waitFor(async () => {
+      const request = await currentRequest()
+      assert.equal(request?.status, 'injected')
+    }, STATE_WAIT)
+  } finally {
+    resumed.resolve()
+    finished.resolve()
+    host.stop()
+    await host.settle(1_000)
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('loop host: 書き込みが遅れた停滞を、次の試行に付けない', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-stall-late-'))
+  await writePatrolState(dataDir, Date.now())
+  const properLockfile: {
+    lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
+  } = createRequire(import.meta.url)('proper-lockfile')
+  const originalLock = properLockfile.lock
+  const delayed = Promise.withResolvers<void>()
+  const written = Promise.withResolvers<void>()
+  const retried = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<void>()
+  let attempts = 0
+  const { deps } = hostDependencies({
+    dataDir,
+    runCommand: rejectExternalCommand,
+    session: fakeSession({
+      runWorker: async (input) => {
+        attempts += 1
+
+        if (attempts > 1) {
+          retried.resolve()
+          await finished.promise
+
+          return 'completed'
+        }
+
+        // 停滞の書き込みを待たせたまま、作業を失敗させる
+        await new Promise<void>((resolve) => {
+          properLockfile.lock = async (target, options) => {
+            properLockfile.lock = originalLock
+            resolve()
+            await delayed.promise
+            const release = await originalLock.call(properLockfile, target, options)
+
+            return async () => {
+              await release()
+              written.resolve()
+            }
+          }
+          input.onStall?.({
+            kind: 'long_tool',
+            operation: 'bash',
+            detail: null,
+            elapsedMs: 1_800_000,
+          })
+        })
+        throw new Error('boom')
+      },
+    }),
+  })
+  const host = createLoopHost(deps)
+
+  try {
+    await host.start()
+    // 書き込みを待たずに試行を終えると、この間に次の試行が始まる
+    await Promise.race([
+      retried.promise,
+      new Promise((resolve) => {
+        setTimeout(resolve, 500)
+      }),
+    ])
+    delayed.resolve()
+    await Promise.all([written.promise, retried.promise])
+    const state = await readLoopState(dataDir)
+    assert.equal(state.injectRequests[0]?.attempts, 2)
+    assert.equal(state.injectRequests[0]?.stall, null)
+  } finally {
+    properLockfile.lock = originalLock
+    delayed.resolve()
+    finished.resolve()
+    host.stop()
+    await host.settle(1_000)
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('loop host: 停滞を state に記録できなくても、通知して作業を続ける', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-stall-failed-'))
+  await writePatrolState(dataDir, Date.now())
+  const notices: string[] = []
+  const { deps, logs } = hostDependencies({
+    dataDir,
+    runCommand: rejectExternalCommand,
+    publishNotice: async (text) => {
+      notices.push(text)
+    },
+    session: fakeSession({
+      runWorker: async (input) => {
+        // 整数でない経過時間は state の形式に合わず、書き込みが拒否される
+        input.onStall?.({
+          kind: 'long_tool',
+          operation: 'bash',
+          detail: null,
+          elapsedMs: 1_800_000.5,
+        })
+        await vi.waitFor(() => {
+          assert.ok(
+            logs.some((entry) => {
+              return entry.type === 'loop_worker_stall_record_failed'
+            }),
+          )
+        }, STATE_WAIT)
+
+        return 'completed'
+      },
+    }),
+  })
+  const host = createLoopHost(deps)
+
+  try {
+    await host.start()
+    await vi.waitFor(async () => {
+      const state = await readLoopState(dataDir)
+      assert.equal(state.injectRequests[0]?.status, 'injected')
+    }, STATE_WAIT)
+    assert.ok(
+      notices.some((text) => {
+        return text.includes('作業 session が止まっている可能性があります')
+      }),
+    )
+  } finally {
+    host.stop()
+    await host.settle(1_000)
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
 })

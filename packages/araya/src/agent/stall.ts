@@ -1,10 +1,8 @@
+import type { LoopStallKind } from '../loop/model.ts'
 import type { ProgressActivity } from './progress.ts'
 
-// 作業 session が止まって見える理由。回復の手段が違うので区別する
-type WorkerStallKind = 'long_tool' | 'provider_retry' | 'model_silent' | 'no_activity'
-
 export type WorkerStall = {
-  kind: WorkerStallKind
+  kind: LoopStallKind
   operation: ProgressActivity['operation']
   detail: string | null
   elapsedMs: number
@@ -30,7 +28,7 @@ export function detectWorkerStall(
   }
 
   const elapsedMs = nowMs - activity.phaseStartedAtMs
-  const stall = (kind: WorkerStallKind) => {
+  const stall = (kind: LoopStallKind) => {
     return { kind, operation: activity.operation, detail: activity.detail ?? null, elapsedMs }
   }
 

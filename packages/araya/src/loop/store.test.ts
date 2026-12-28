@@ -4831,76 +4831,90 @@ test('loop store: finishLoopInject は worker の結末に完了の根拠を残�
   }
 })
 
-test('loop store: 実行中の停滞検知を inject request に残し、結末では消す（#229）', async () => {
+const STALL_FIXTURE = {
+  kind: 'long_tool',
+  operation: 'bash',
+  detectedAt: '2026-11-20T01:40:00.000Z',
+  elapsedMs: 1_800_000,
+} as const
+
+async function enqueuePatrolFixture(dataDir: string, nowMs: number) {
+  await setGoal(dataDir, {
+    key: 'quality',
+    objective: 'quality の objective',
+    scope: ['github:koh110/araya'],
+  })
+  await updateSettings(dataDir, { mode: 'active', injectCooldownMinutes: 0 })
+  const enqueued = await enqueueGoalPatrolInject(dataDir, 'quality', nowMs)
+
+  return enqueued.request?.key ?? ''
+}
+
+test('loop store: 続いている停滞を inject request に残し、動き出すか試行が終わると消す（#229）', async () => {
+  const fixture = await makeLoopFixture()
+  const nowMs = Date.parse('2026-11-20T01:40:00.000Z')
+
+  try {
+    const key = await enqueuePatrolFixture(fixture.dataDir, nowMs)
+
+    async function record(stall: typeof STALL_FIXTURE | null) {
+      const recorded = await recordLoopInjectStall(fixture.dataDir, key, stall, nowMs)
+      const state = await readLoopState(fixture.dataDir)
+
+      return { recorded, stall: state.injectRequests[0]?.stall }
+    }
+
+    // 始まっていない作業の検知は残さない
+    assert.deepEqual(await record(STALL_FIXTURE), { recorded: false, stall: undefined })
+
+    await takePendingInject(fixture.dataDir, nowMs)
+    assert.deepEqual(await record(STALL_FIXTURE), { recorded: true, stall: STALL_FIXTURE })
+    assert.deepEqual(await record(null), { recorded: true, stall: null })
+
+    // 停滞中に再起動しても、繋ぎ直した試行へ引き継がない
+    await record(STALL_FIXTURE)
+    const retaken = await takePendingInject(fixture.dataDir, nowMs)
+    assert.equal(retaken?.key, key)
+    assert.equal(retaken?.stall, null)
+
+    // 試行が終わったら消し、遅れて届いた検知は残さない
+    await record(STALL_FIXTURE)
+    const failed = await finishLoopInject(fixture.dataDir, key, { ok: false, nowMs, error: 'boom' })
+    assert.equal(failed.request.stall, null)
+    assert.deepEqual(await record(STALL_FIXTURE), { recorded: false, stall: null })
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 停滞の記録に決めた項目以外を含む state は、巡査の依頼でも読まない（#229）', async () => {
   const fixture = await makeLoopFixture()
 
   try {
-    await updateSettings(fixture.dataDir, { mode: 'active', injectCooldownMinutes: 0 })
-    await upsertProposal(fixture.dataDir, {
-      key: 'stall-record',
-      decision: 'dispatch',
-      goalKeys: ['quality'],
-      reason: '停滞記録',
-      occurrenceKey: 'loop:2026-11-20T01:00:00.000Z',
-      nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
-    })
-    const enqueued = await enqueueLoopInject(fixture.dataDir, {
-      proposalKey: 'stall-record',
-      authorizedBy: 'human',
-      nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
-    })
-    const key = enqueued.request?.key ?? ''
+    await enqueuePatrolFixture(fixture.dataDir, Date.parse('2026-11-20T01:40:00.000Z'))
+    const state = await readLoopState(fixture.dataDir)
 
-    // 実行中でない request への記録は捨てる
-    assert.equal(
-      await recordLoopInjectStall(
-        fixture.dataDir,
-        key,
-        {
-          kind: 'long_tool',
-          operation: 'bash',
-          detectedAt: '2026-11-20T01:05:00.000Z',
-          elapsedMs: 30 * 60_000,
-          detail: 'pnpm test',
-        },
-        Date.parse('2026-11-20T01:05:00.000Z'),
-      ),
-      false,
-    )
-
-    const taken = await takePendingInject(fixture.dataDir, Date.parse('2026-11-20T01:10:00.000Z'))
-    assert.equal(taken?.key, key)
-    assert.equal(
-      await recordLoopInjectStall(
-        fixture.dataDir,
-        key,
-        {
-          kind: 'long_tool',
-          operation: 'bash',
-          detectedAt: '2026-11-20T01:40:00.000Z',
-          elapsedMs: 30 * 60_000,
-          detail: 'pnpm test',
-        },
-        Date.parse('2026-11-20T01:40:00.000Z'),
-      ),
-      true,
-    )
-    const during = await readLoopState(fixture.dataDir)
-    assert.deepEqual(during.injectRequests[0]?.lastStall, {
-      kind: 'long_tool',
-      operation: 'bash',
-      detectedAt: '2026-11-20T01:40:00.000Z',
-      elapsedMs: 30 * 60_000,
-      detail: 'pnpm test',
-    })
-
-    // 失敗で pending に戻っても記録は消す（次の試行の診断と混同しない）
-    const failed = await finishLoopInject(fixture.dataDir, key, {
-      ok: false,
-      nowMs: Date.parse('2026-11-20T01:41:00.000Z'),
-      error: 'boom',
-    })
-    assert.equal(failed.request.lastStall, null)
+    for (const stall of [
+      // tool の引数（command や path）は state に複製しない
+      { ...STALL_FIXTURE, detail: 'npm run test' },
+      { ...STALL_FIXTURE, kind: 'other' },
+      { ...STALL_FIXTURE, operation: '' },
+      { ...STALL_FIXTURE, detectedAt: '2026-11-20' },
+      { ...STALL_FIXTURE, elapsedMs: -1 },
+    ]) {
+      const injectRequests = state.injectRequests.map((request) => {
+        return { ...request, stall }
+      })
+      await fs.writeFile(
+        loopStateFilePath(fixture.dataDir),
+        JSON.stringify({ ...state, injectRequests }),
+      )
+      await assert.rejects(
+        readLoopState(fixture.dataDir),
+        /loop_state_invalid/u,
+        JSON.stringify(stall),
+      )
+    }
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
