@@ -2,7 +2,7 @@ import { configDefaults, defineConfig } from 'vite-plus'
 
 export default defineConfig({
   fmt: {
-    ignorePatterns: ['**/dist/**'],
+    ignorePatterns: ['**/dist/**', '.worktree/**', '.wt/**'],
     singleQuote: true,
     semi: false,
     trailingComma: 'all',
@@ -11,7 +11,7 @@ export default defineConfig({
     ],
   },
   lint: {
-    ignorePatterns: ['**/dist/**', '**/src/generated/**'],
+    ignorePatterns: ['**/dist/**', '**/src/generated/**', '.worktree/**', '.wt/**'],
     plugins: ['typescript', 'unicorn', 'oxc', 'node'],
     jsPlugins: ['./lint/plugin.mjs'],
     rules: {
