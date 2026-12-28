@@ -232,7 +232,10 @@ async function issueSnapshot(
   if (
     !isRecord(data) ||
     !sameIssueReference(referenceOf(String(data.url ?? '')), reference) ||
-    (data.state !== 'OPEN' && data.state !== 'CLOSED') ||
+    (data.state !== 'OPEN' &&
+      data.state !== 'CLOSED' &&
+      // gh は merge 済みの PR に CLOSED ではなく MERGED を返す。Issue には無い状態なので受け付けない
+      (data.state !== 'MERGED' || reference.kind !== 'pr')) ||
     typeof data.updatedAt !== 'string'
   ) {
     return { status: 'unavailable', failureCode: 'invalid_response' }
@@ -268,10 +271,10 @@ async function issueSnapshot(
     return { status: 'unavailable', failureCode: 'invalid_response' }
   }
 
-  const resolved = state === 'CLOSED' || mergedAt !== null
+  const resolved = state !== 'OPEN' || mergedAt !== null
   const statusText = resolved
     ? mergedAt === null
-      ? 'CLOSED'
+      ? state
       : `MERGED・mergedAt ${mergedAt}`
     : `OPEN・mergeStateStatus ${mergeStateStatus}・${isDraft ? 'draft' : 'not draft'}`
 

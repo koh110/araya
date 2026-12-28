@@ -738,7 +738,7 @@ test('loop tick: model run 上限中も完了済みPRを再確認してpending�
     ],
     proposalCommand: () => {
       return ghResult({
-        state: 'CLOSED',
+        state: 'MERGED',
         updatedAt: '2026-11-19T08:58:00Z',
         mergeStateStatus: 'UNKNOWN',
         mergedAt: '2026-11-19T08:58:00Z',
