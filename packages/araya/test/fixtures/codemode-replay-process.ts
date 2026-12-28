@@ -1,6 +1,7 @@
 // Code Mode script の途中で親 process を SIGKILL し、再起動後の再開を観測する子 process。
-// 引数: <dir> <start|resume> <probeReplay> <crashPoint>
-// script は tools.probe({label:'first'}) → tools.probe({label:'second'}) を順に呼び、
+// 引数: <dir> <start|resume> <probeReplay> <crashPoint> [throw|catch]
+// script は tools.probe({label:'first'}) → tools.probe({label:'second'}) を順に呼ぶ。
+// 最後の引数が catch なら、script は呼び出しごとに error を捕まえて次へ進む（既定は捕まえない）。
 // crashPoint は probe の effect 内: before-first|after-first|before-second|after-second
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -19,7 +20,7 @@ import { createCodemodeExtension, createCodemodeTool } from '@earendil-works/pi-
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { obj, str } from '@earendil-works/pi-schema'
 
-const [dir = '', mode, probeReplay, crashPoint] = process.argv.slice(2)
+const [dir = '', mode, probeReplay, crashPoint, onError = 'throw'] = process.argv.slice(2)
 
 function crashAt(point: string): void {
   if (mode === 'start' && crashPoint === point) {
@@ -44,20 +45,16 @@ const probeExtension = defineExtension({ name: 'codemode-probe', tools: [probe] 
 const codemodeExtension = createCodemodeExtension({ sandbox: new CodemodeSandbox() })
 const codemodeTool = createCodemodeTool({ sandbox: new CodemodeSandbox() })
 
+const catchError = onError === 'catch' ? '.catch((error) => `caught(${error.message})`)' : ''
+const script =
+  `const first = await tools.probe({ label: 'first' })${catchError}\n` +
+  `const second = await tools.probe({ label: 'second' })${catchError}\n` +
+  'return `done ${first} ${second}`'
+
 const faux = fauxProvider({ models: [{ id: 'faux-1' }] })
 faux.setResponses([
   ...(mode === 'start'
-    ? [
-        fauxAssistantMessage(
-          fauxToolCall('codemode', {
-            code:
-              "const first = await tools.probe({ label: 'first' })\n" +
-              "const second = await tools.probe({ label: 'second' })\n" +
-              'return `done ${first} ${second}`',
-          }),
-          { stopReason: 'toolUse' },
-        ),
-      ]
+    ? [fauxAssistantMessage(fauxToolCall('codemode', { code: script }), { stopReason: 'toolUse' })]
     : []),
   () => {
     return fauxAssistantMessage('finished')
