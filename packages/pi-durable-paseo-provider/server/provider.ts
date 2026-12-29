@@ -69,7 +69,7 @@ type DurablePersistence = {
 
 type PiDurableProviderError = Error & { code: string; kind: 'PiDurableProviderError' }
 
-function createPiDurableProviderError(code: string, message: string): PiDurableProviderError {
+function createPiDurableProviderError(code: string, message: string) {
   const error: PiDurableProviderError = Object.assign(new Error(message), {
     code,
     kind: 'PiDurableProviderError' as const,
@@ -301,7 +301,7 @@ type ProviderSession = {
   toolCalls: Map<string, { id: string; name: string; input: unknown }>
 }
 
-function persistenceFor(session: ProviderSession): ProviderPersistence {
+function persistenceFor(session: ProviderSession) {
   return {
     version: PERSISTENCE_VERSION,
     data: {
@@ -309,10 +309,10 @@ function persistenceFor(session: ProviderSession): ProviderPersistence {
       conversationId: session.conversationId,
       ...(session.lastEntryId === undefined ? {} : { lastEntryId: session.lastEntryId }),
     },
-  }
+  } satisfies ProviderPersistence
 }
 
-function parsePersistence(persistence: ProviderPersistence | undefined): DurablePersistence {
+function parsePersistence(persistence: ProviderPersistence | undefined) {
   const data = persistence?.data
   if (persistence?.version !== PERSISTENCE_VERSION || !isRecord(data)) {
     throw createPiDurableProviderError(
@@ -340,7 +340,7 @@ function parsePersistence(persistence: ProviderPersistence | undefined): Durable
     databaseIdentity,
     conversationId,
     ...(lastEntryId === undefined ? {} : { lastEntryId }),
-  }
+  } satisfies DurablePersistence
 }
 
 function isDurableId<I extends number>(value: unknown): value is I {
@@ -349,7 +349,7 @@ function isDurableId<I extends number>(value: unknown): value is I {
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
-function safeJson(value: unknown): JsonValue {
+function safeJson(value: unknown) {
   try {
     const serialized = JSON.stringify(value)
     if (serialized === undefined) return null
@@ -376,7 +376,7 @@ function textContent(message: unknown) {
     .join('')
 }
 
-function messageContentBlocks(message: unknown): unknown[] {
+function messageContentBlocks(message: unknown) {
   return isRecord(message) && Array.isArray(message.content) ? message.content : []
 }
 
@@ -390,7 +390,7 @@ function projectMessage(
   message: unknown,
   messageIndex: number,
   role: 'user' | 'assistant',
-): ProviderTimelineItem[] {
+) {
   const items: ProviderTimelineItem[] = []
   const blocks = messageContentBlocks(message)
   const text = textContent(message)
@@ -434,7 +434,7 @@ function projectToolResult(
   entry: EntryRecord,
   message: unknown,
   messageIndex: number,
-): ProviderTimelineItem[] {
+) {
   if (!isRecord(message) || typeof message.toolCallId !== 'string') return []
   const call = session.toolCalls.get(message.toolCallId)
   const text = textContent(message)
@@ -453,11 +453,13 @@ function projectToolResult(
   }
   session.toolCalls.delete(message.toolCallId)
   return isError
-    ? [{ ...item, status: 'failed', error: { message: errorText ?? 'Tool call failed.' } }]
-    : [{ ...item, status: 'completed', error: null }]
+    ? ([
+        { ...item, status: 'failed', error: { message: errorText ?? 'Tool call failed.' } },
+      ] satisfies ProviderTimelineItem[])
+    : ([{ ...item, status: 'completed', error: null }] satisfies ProviderTimelineItem[])
 }
 
-function projectEntry(session: ProviderSession, entry: EntryRecord): ProviderTimelineItem[] {
+function projectEntry(session: ProviderSession, entry: EntryRecord) {
   const messages = entry.model ?? []
   const result: ProviderTimelineItem[] = []
 
@@ -503,11 +505,7 @@ function conversationDescription(conversation: ConversationRecord) {
   return 'Pi Durable conversation'
 }
 
-function sessionSummary(
-  conversation: ConversationRecord,
-  databaseIdentity: string,
-  cwd: string,
-): ProviderSessionSummary {
+function sessionSummary(conversation: ConversationRecord, databaseIdentity: string, cwd: string) {
   return {
     persistence: {
       version: PERSISTENCE_VERSION,
@@ -519,7 +517,7 @@ function sessionSummary(
     cwd,
     title: `Pi Durable ${conversation.id}`,
     description: conversationDescription(conversation),
-  }
+  } satisfies ProviderSessionSummary
 }
 
 function readDatabasePath(
@@ -853,7 +851,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
             }
           }
         },
-      }
+      } satisfies ProviderRegistration
     },
   }
 }
