@@ -68,7 +68,11 @@ export type ParsedLoopArguments = {
   options: Record<string, string>
 }
 
-export function parseLoopArguments(args: readonly string[]): ParsedLoopArguments {
+function typed<T>(value: T) {
+  return value
+}
+
+export function parseLoopArguments(args: readonly string[]) {
   const positionals: string[] = []
   const options: Record<string, string> = {}
 
@@ -96,7 +100,7 @@ export function parseLoopArguments(args: readonly string[]): ParsedLoopArguments
     index += 1
   }
 
-  return { positionals, options }
+  return typed<ParsedLoopArguments>({ positionals, options })
 }
 
 const GOAL_WRITE_OPTIONS = [
