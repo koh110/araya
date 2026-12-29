@@ -401,10 +401,7 @@ async function observeRepo(repo: string, deps: ObservationDependencies) {
 
 // loop.observations に保持する snapshot に絞る。title・gap text など external text は入れない
 // （open 件数・number list・fingerprint・観測時刻だけ）。fingerprint は observe の値をそのまま保持する
-export function observationSnapshotOf(
-  occurrenceKey: string,
-  observation: LoopObservation,
-): LoopObservationSnapshot {
+export function observationSnapshotOf(occurrenceKey: string, observation: LoopObservation) {
   return {
     occurrenceKey,
     observedAt: observation.collectedAt,
@@ -425,19 +422,21 @@ export function observationSnapshotOf(
         fingerprint: repo.fingerprint,
       }
     }),
-  }
+  } satisfies LoopObservationSnapshot
 }
 
 export async function collectGitHubObservations(
   repos: readonly string[],
   deps: ObservationDependencies,
-): Promise<LoopObservation> {
-  const selected = [...new Set(repos)].slice(0, OBSERVATION_REPOS_MAX)
+) {
   const collected: LoopRepoObservation[] = []
 
-  for (const repo of selected) {
+  for (const repo of [...new Set(repos)].slice(0, OBSERVATION_REPOS_MAX)) {
     collected.push(await observeRepo(repo, deps))
   }
 
-  return { collectedAt: new Date(deps.nowMs()).toISOString(), repos: collected }
+  return {
+    collectedAt: new Date(deps.nowMs()).toISOString(),
+    repos: collected,
+  } satisfies LoopObservation
 }

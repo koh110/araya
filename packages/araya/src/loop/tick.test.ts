@@ -11,7 +11,6 @@ import {
   createLoop,
   nextWakeDelayMs,
   type LoopInjectInput,
-  type LoopTickOutcome,
 } from './tick.ts'
 import { answerDecisionInboxQuestion } from '../decision-inbox.ts'
 import {
@@ -29,6 +28,7 @@ import {
   goalPatrolKeyOf,
   proposalKeyOf,
   proposalQuestionIdOf,
+  typed,
   type LoopGoal,
   type LoopInjectRequest,
   type LoopProposal,
@@ -44,10 +44,10 @@ import type { BoundedProcessResult } from '../infrastructure/process.ts'
 import { githubDiscoveryPlugin } from './plugins/github.ts'
 import type { AnyDiscoveryPlugin } from './plugin.ts'
 
-function ghResult(payload: unknown): BoundedProcessResult {
+function ghResult(payload: unknown) {
   const stdout = JSON.stringify(payload)
 
-  return {
+  return typed<BoundedProcessResult>({
     exitCode: 0,
     signal: null,
     stdout,
@@ -56,13 +56,13 @@ function ghResult(payload: unknown): BoundedProcessResult {
     stderrBytes: 0,
     terminationReason: undefined,
     terminationConfirmed: true,
-  }
+  })
 }
 
-function goalFixture(key = 'araya-quality', overrides: Partial<LoopGoal> = {}): LoopGoal {
+function goalFixture(key = 'araya-quality', overrides: Partial<LoopGoal> = {}) {
   const now = new Date('2026-11-19T00:00:00.000Z').toISOString()
 
-  return {
+  return typed<LoopGoal>({
     key,
     objective: 'open issue と draft PR を拾って次作業の提案を作る',
     scope: ['github:koh110/araya'],
@@ -74,7 +74,7 @@ function goalFixture(key = 'araya-quality', overrides: Partial<LoopGoal> = {}): 
     reviewAt: new Date('2026-12-19T00:00:00.000Z').toISOString(),
     lastPatrolAt: null,
     ...overrides,
-  }
+  })
 }
 
 const proposalPrUpdatedAt = '2026-11-19T00:00:00.000Z'
@@ -82,8 +82,8 @@ const proposalPrBaselineKey = createHash('sha256')
   .update(JSON.stringify(['pr', 'OPEN', proposalPrUpdatedAt, 'CLEAN', false, '']))
   .digest('hex')
 
-function proposalContextFixture(): LoopProposalContext {
-  return {
+function proposalContextFixture() {
+  return typed<LoopProposalContext>({
     observedAt: '2026-11-19T08:30:00.000Z',
     checkedAt: '2026-11-19T08:30:00.000Z',
     questions: [
@@ -118,7 +118,7 @@ function proposalContextFixture(): LoopProposalContext {
         manuallyReviewedAt: null,
       },
     ],
-  }
+  })
 }
 
 function proposalDecisionText(
@@ -126,7 +126,7 @@ function proposalDecisionText(
   reason: string,
   overrides: { question?: string; ask?: string; currentState?: string } = {},
 ) {
-  const context = {
+  return `loop 判断:\nDECISION: ${decision}\nREQUEST_CONTEXT: ${JSON.stringify({
     questions: [
       {
         question: overrides.question ?? 'PR #187 の conflict をどう扱いますか？',
@@ -145,13 +145,11 @@ function proposalDecisionText(
         recommendation: null,
       },
     ],
-  }
-
-  return `loop 判断:\nDECISION: ${decision}\nREQUEST_CONTEXT: ${JSON.stringify(context)}\nREASON: ${reason}`
+  })}\nREASON: ${reason}`
 }
 
-function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
-  return {
+function proposalFixture(overrides: Partial<LoopProposal> = {}) {
+  return typed<LoopProposal>({
     key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' }),
     decision: 'request_human',
     goalKeys: ['araya-quality'],
@@ -165,7 +163,13 @@ function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
     evidenceOccurrenceKeys: ['loop:2026-11-19T08:30:00.000Z'],
     context: proposalContextFixture(),
     ...overrides,
-  }
+  })
+}
+
+// running は呼び出し側で先に開始する。during を実行してから running の完了を待つ
+async function whileRunning(running: Promise<unknown>, during: () => void | Promise<void>) {
+  await during()
+  await running
 }
 
 async function makeLoopRunnerFixture(
@@ -216,18 +220,17 @@ async function makeLoopRunnerFixture(
     return currentMs
   }
 
-  const settings: LoopSettings = {
-    ...defaultState().settings,
-    mode: 'dry_run',
-    autoDispatch: false,
-    maxRunsPerDay: 8,
-    maxInjectsPerDay: 2,
-    injectCooldownMinutes: 60,
-    ...input.settings,
-  }
   await writeLoopState(dataDir, {
     ...defaultState(),
-    settings,
+    settings: {
+      ...defaultState().settings,
+      mode: 'dry_run',
+      autoDispatch: false,
+      maxRunsPerDay: 8,
+      maxInjectsPerDay: 2,
+      injectCooldownMinutes: 60,
+      ...input.settings,
+    },
     goals: input.goals ?? [],
     runs: input.runs ?? [],
     proposals: input.proposals ?? [],
@@ -256,122 +259,121 @@ async function makeLoopRunnerFixture(
   const commandCalls: string[][] = []
 
   const env = input.env ?? {}
-  const loop = createLoop({
-    dataDir,
-    devRoot: root,
-    redactor: createRedactor(collectSecretValues(env)),
-    decide: async (request) => {
-      decideInputs.push({
-        prompt: request.prompt,
-        requestId: request.requestId,
-        conversationId: request.conversationId,
-        conversationRead: request.conversationRead,
-        instructions: request.instructions,
-      })
-
-      if (input.decide !== undefined) {
-        const decided = await input.decide({
+  function buildLoop() {
+    return createLoop({
+      dataDir,
+      devRoot: root,
+      redactor: createRedactor(collectSecretValues(env)),
+      decide: async (request) => {
+        decideInputs.push({
           prompt: request.prompt,
+          requestId: request.requestId,
           conversationId: request.conversationId,
           conversationRead: request.conversationRead,
           instructions: request.instructions,
         })
 
-        return decided
-      }
-
-      return {
-        text: proposalDecisionText('investigate', 'open issue 1 件'),
-        conversationId: 7,
-      }
-    },
-    deliver: async (text, eventId) => {
-      notices.push({ text, eventId })
-    },
-    log: (entry) => {
-      logs.push(entry)
-    },
-    nowMs,
-    env,
-    plugins: input.plugins ?? [githubDiscoveryPlugin()],
-    ...(input.inject === undefined
-      ? {}
-      : {
-          dispatchInject: async (injectInput: LoopInjectInput) => {
-            injectInputs.push(injectInput)
-            const handler = input.inject
-
-            if (handler !== undefined) {
-              return await handler(injectInput)
-            }
-          },
-        }),
-    ...(input.dispatchAnswer === undefined
-      ? {}
-      : {
-          dispatchAnswer: async (answerInput: (typeof answerInputs)[number]) => {
-            answerInputs.push(answerInput)
-            const handler = input.dispatchAnswer
-
-            if (handler === undefined) throw new Error('answer dispatch handler disappeared')
-            return await handler(answerInput)
-          },
-        }),
-    runCommand: async (_command, args) => {
-      commandCalls.push([...args])
-
-      if (args[1] === 'view' || args[0] === 'project') {
-        if (input.proposalCommand !== undefined) {
-          return input.proposalCommand(args)
+        if (input.decide !== undefined) {
+          return await input.decide({
+            prompt: request.prompt,
+            conversationId: request.conversationId,
+            conversationRead: request.conversationRead,
+            instructions: request.instructions,
+          })
         }
 
-        const repoIndex = args.indexOf('--repo')
-        const repository = repoIndex >= 0 ? args[repoIndex + 1] : 'koh110/araya'
-        const number = args[2] ?? '187'
-        const url =
-          args[0] === 'issue'
-            ? `https://github.com/${repository}/issues/${number}`
-            : `https://github.com/${repository}/pull/${number}`
-        return ghResult({
-          state: 'OPEN',
-          updatedAt: proposalPrUpdatedAt,
-          mergeStateStatus: 'CLEAN',
-          mergedAt: null,
-          isDraft: false,
-          url,
-        })
-      }
+        return {
+          text: proposalDecisionText('investigate', 'open issue 1 件'),
+          conversationId: 7,
+        }
+      },
+      deliver: async (text, eventId) => {
+        notices.push({ text, eventId })
+      },
+      log: (entry) => {
+        logs.push(entry)
+      },
+      nowMs,
+      env,
+      plugins: input.plugins ?? [githubDiscoveryPlugin()],
+      ...(input.inject === undefined
+        ? {}
+        : {
+            dispatchInject: async (injectInput: LoopInjectInput) => {
+              injectInputs.push(injectInput)
+              const handler = input.inject
 
-      if (input.command !== undefined) {
-        return input.command(args)
-      }
+              if (handler !== undefined) {
+                return await handler(injectInput)
+              }
+            },
+          }),
+      ...(input.dispatchAnswer === undefined
+        ? {}
+        : {
+            dispatchAnswer: async (answerInput: (typeof answerInputs)[number]) => {
+              answerInputs.push(answerInput)
+              const handler = input.dispatchAnswer
 
-      if (args.includes('issue')) {
+              if (handler === undefined) throw new Error('answer dispatch handler disappeared')
+              return await handler(answerInput)
+            },
+          }),
+      runCommand: async (_command, args) => {
+        commandCalls.push([...args])
+
+        if (args[1] === 'view' || args[0] === 'project') {
+          if (input.proposalCommand !== undefined) {
+            return input.proposalCommand(args)
+          }
+
+          const repoIndex = args.indexOf('--repo')
+          const repository = repoIndex >= 0 ? args[repoIndex + 1] : 'koh110/araya'
+          const number = args[2] ?? '187'
+          return ghResult({
+            state: 'OPEN',
+            updatedAt: proposalPrUpdatedAt,
+            mergeStateStatus: 'CLEAN',
+            mergedAt: null,
+            isDraft: false,
+            url:
+              args[0] === 'issue'
+                ? `https://github.com/${repository}/issues/${number}`
+                : `https://github.com/${repository}/pull/${number}`,
+          })
+        }
+
+        if (input.command !== undefined) {
+          return input.command(args)
+        }
+
+        if (args.includes('issue')) {
+          return ghResult([
+            {
+              number: 10,
+              title: 'loop discovery loop',
+              updatedAt: '2026-11-18T00:00:00Z',
+              isPullRequest: false,
+            },
+          ])
+        }
+
         return ghResult([
           {
-            number: 10,
-            title: 'loop discovery loop',
-            updatedAt: '2026-11-18T00:00:00Z',
-            isPullRequest: false,
+            number: 29,
+            title: 'session-first agent',
+            updatedAt: '2026-11-19T00:00:00Z',
+            isDraft: true,
           },
         ])
-      }
-
-      return ghResult([
-        {
-          number: 29,
-          title: 'session-first agent',
-          updatedAt: '2026-11-19T00:00:00Z',
-          isDraft: true,
-        },
-      ])
-    },
-  })
+      },
+    })
+  }
 
   return {
     root,
     dataDir,
-    loop,
+    loop: buildLoop(),
     logs,
     notices,
     decideInputs,
@@ -412,9 +414,7 @@ test('loop tick: investigate / dispatch の回答を既存の answer delivery �
         nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
       })
 
-      const delivered = await fixture.loop.deliverAnswerOnce()
-
-      assert.equal(delivered.kind, 'delivered')
+      assert.equal((await fixture.loop.deliverAnswerOnce()).kind, 'delivered')
       assert.equal(fixture.answerInputs.length, 1)
       const dispatched = fixture.answerInputs[0]
       assert.ok(dispatched !== undefined)
@@ -445,8 +445,7 @@ test('loop tick: 無効なら model も gh も呼ばない', async () => {
   })
 
   try {
-    const outcome: LoopTickOutcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'disabled')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'disabled')
     assert.equal(fixture.decideInputs.length, 0)
     assert.equal(fixture.commandCalls.length, 0)
     assert.equal(fixture.notices.length, 0)
@@ -467,8 +466,7 @@ test('loop tick: active goal が無ければ model を呼ばない', async () =>
       ...(await readLoopState(fixture.dataDir)),
       goals: [{ ...goalFixture(), status: 'retired' }],
     })
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'no_active_goal')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'no_active_goal')
     assert.equal(fixture.decideInputs.length, 0)
     assert.equal(fixture.commandCalls.length, 0)
   } finally {
@@ -513,8 +511,7 @@ test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 1)
     const prompt = fixture.decideInputs[0]?.prompt ?? ''
     assert.match(prompt, /open issue と draft PR/)
@@ -564,8 +561,7 @@ test('loop tick: occurrence ごとに 1 回だけ走り、判断と観測を sta
       ...crashed,
       loop: { ...crashed.loop, lastOccurrenceAt: '2026-11-19T08:55:00.000Z' },
     })
-    const replay = await fixture.loop.tickOnce()
-    assert.equal(replay.kind, 'occurrence_recorded')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'occurrence_recorded')
     assert.equal(fixture.decideInputs.length, 1)
     assert.equal((await fixture.readState()).loop.lastOccurrenceAt, '2026-11-19T09:00:00.000Z')
 
@@ -598,8 +594,7 @@ test('loop tick: noop は state に記録だけして通知しない（notifyDec
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const state = await fixture.readState()
     assert.equal(state.runs[0]?.decision, 'noop')
     assert.equal(fixture.notices.length, 0)
@@ -647,8 +642,7 @@ test('loop tick: 予定より後になっても latest occurrence 1 件だけを
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     let state = await fixture.readState()
     // 07:00 から now 09:00 に 5 分刻みの予定が 24 回分過ぎている。latest 1 件を走り 23 件 skip する
     assert.equal(state.runs[0]?.missedOccurrences, 23)
@@ -661,8 +655,7 @@ test('loop tick: 予定より後になっても latest occurrence 1 件だけを
       loop: { ...state.loop, lastOccurrenceAt: '2026-11-15T00:00:00.000Z', lastRunAt: null },
       runs: [],
     })
-    const catchUp = await fixture.loop.tickOnce()
-    assert.equal(catchUp.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     state = await fixture.readState()
     assert.equal(state.runs.length, 1)
     // 1259 回分 skip。数は 1000 で打ち切って記録する（schedule は now に追いつく）
@@ -671,8 +664,7 @@ test('loop tick: 予定より後になっても latest occurrence 1 件だけを
     assert.equal(fixture.decideInputs.length, 2)
 
     // 同じ occurrence は繰り返さない
-    const again = await fixture.loop.tickOnce()
-    assert.equal(again.kind, 'not_due')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'not_due')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -704,8 +696,7 @@ test('loop tick: 1 日の model run 上限を超えると model を呼ばない'
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'daily_limit')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'daily_limit')
     assert.equal(fixture.decideInputs.length, 0)
     assert.equal(fixture.notices.length, 0)
   } finally {
@@ -757,16 +748,17 @@ test('loop tick: model run 上限中も完了済みPRを再確認してpending�
         return args[1] === 'view' && args[2] === '187'
       }),
     )
-    const verificationCalls = fixture.commandCalls.filter((args) => {
-      return args[1] === 'view'
-    }).length
-    assert.equal((await fixture.loop.tickOnce()).kind, 'not_due')
-    assert.equal(
-      fixture.commandCalls.filter((args) => {
+    function countViewCalls() {
+      return fixture.commandCalls.filter((args) => {
         return args[1] === 'view'
-      }).length,
-      verificationCalls,
-    )
+      }).length
+    }
+    // before は呼び出し側で tick より前に数える
+    async function assertNotDueWithoutViewCalls(before: number) {
+      assert.equal((await fixture.loop.tickOnce()).kind, 'not_due')
+      assert.equal(countViewCalls(), before)
+    }
+    await assertNotDueWithoutViewCalls(countViewCalls())
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -845,8 +837,7 @@ test('loop tick: maxRunsPerDay=0 なら同じ UTC 日に model run 済みでも�
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 1)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -875,8 +866,7 @@ test('loop tick: 判断 run の失敗は run を記録せず、次予定まで c
     assert.notEqual(state.loop.failureCooldownUntil, null)
 
     // cooldown 中は何もしない
-    const cooling = await fixture.loop.tickOnce()
-    assert.equal(cooling.kind, 'failure_cooldown')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'failure_cooldown')
     assert.equal(fixture.decideInputs.length, 1)
 
     // 連続失敗を積み上げて 3 件目では通知する
@@ -916,8 +906,7 @@ test('loop tick: 判断 text が決まり形式でなければ invalid として
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const state = await fixture.readState()
     assert.equal(state.runs[0]?.decision, 'invalid')
     assert.equal(state.runs[0]?.reason, 'DECISION 行がありません')
@@ -951,8 +940,7 @@ test('loop tick: gh 観測の失敗は gaps に残し、判断 run 自体は走�
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const state = await fixture.readState()
     assert.equal(state.runs.length, 1)
     assert.deepEqual(state.runs[0]?.observationGaps, [
@@ -998,16 +986,13 @@ test('loop tick: 観測に gap がある occurrence は fingerprint が同じで
   })
 
   try {
-    const first = await fixture.loop.tickOnce()
-    assert.equal(first.kind, 'ran')
-    const afterFirst = await fixture.readState()
-    assert.ok(afterFirst.loop.goalFingerprints['araya-quality'] !== undefined)
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    assert.ok((await fixture.readState()).loop.goalFingerprints['araya-quality'] !== undefined)
 
     // 同じ観測のまま gh が壊れた occurrence: fingerprint 比較では「変わっていない」が、証拠が無いので precheck しない
     broken = true
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const second = await fixture.loop.tickOnce()
-    assert.equal(second.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 2)
     const state = await fixture.readState()
     assert.equal(state.runs[1]?.source, 'model')
@@ -1021,8 +1006,7 @@ test('loop tick: 観測に gap がある occurrence は fingerprint が同じで
     const brokenFingerprint = state.loop.goalFingerprints['araya-quality']
     assert.ok(brokenFingerprint !== undefined)
     fixture.setNow('2026-11-19T09:10:00.000Z')
-    const third = await fixture.loop.tickOnce()
-    assert.equal(third.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 3)
     const afterThird = await fixture.readState()
     assert.equal(afterThird.runs[2]?.source, 'model')
@@ -1040,12 +1024,9 @@ test('loop tick: 未解決 proposal があれば観測 fingerprint が同じで�
 
   try {
     // 最初の occurrence は lastModelRunAt が無いので watchdog 対象。ここでは model が 1 回走る
-    const first = await fixture.loop.tickOnce()
-    assert.equal(first.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 1)
     const afterFirst = await fixture.readState()
-    const fingerprint = afterFirst.loop.goalFingerprints['araya-quality'] ?? ''
-
     fixture.setNow('2026-11-19T09:05:00.000Z')
     const second = await fixture.loop.tickOnce()
     assert.equal(second.kind, 'ran')
@@ -1058,7 +1039,10 @@ test('loop tick: 未解決 proposal があれば観測 fingerprint が同じで�
     assert.equal(state.runs.length, 2)
     assert.equal(state.runs[1]?.source, 'model')
     assert.equal(state.runs[1]?.decision, 'investigate')
-    assert.equal(state.loop.goalFingerprints['araya-quality'], fingerprint)
+    assert.equal(
+      state.loop.goalFingerprints['araya-quality'],
+      afterFirst.loop.goalFingerprints['araya-quality'] ?? '',
+    )
     // open proposal のfreshness review も model run として schedule に反映する
     assert.equal(state.loop.lastOccurrenceAt, '2026-11-19T09:05:00.000Z')
     assert.notEqual(state.loop.lastModelRunAt, afterFirst.loop.lastModelRunAt)
@@ -1219,9 +1203,9 @@ test('loop tick: 各 occurrence で全 open proposal を再確認し、期限と
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const prechecked = await fixture.loop.tickOnce()
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const state = await fixture.readState()
     const active = state.proposals.find((proposal) => {
       return proposal.key === proposalFixture().key
@@ -1233,8 +1217,6 @@ test('loop tick: 各 occurrence で全 open proposal を再確認し、期限と
     const legacyQuestion = legacy?.context.questions[0]
     const legacyItem = legacyQuestion?.items[0]
 
-    assert.equal(outcome.kind, 'ran')
-    assert.equal(prechecked.kind, 'ran')
     assert.equal(fixture.decideInputs.length, 2)
     // 2 件の初回確認 + 2 回目は引き続き open の1件だけ確認する。stale proposal は archive 済み。
     assert.equal(proposalReads, 3)
@@ -1287,11 +1269,10 @@ test('loop tick: 参照取得失敗を stale と誤認せず unavailable を保�
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const state = await fixture.readState()
     const item = state.proposals[0]?.context.questions[0]?.items[0]
 
-    assert.equal(outcome.kind, 'ran')
     assert.equal(state.proposals[0]?.context.questions[0]?.status, 'active')
     assert.equal(item?.status, 'active')
     assert.equal(item?.verification.status, 'unavailable')
@@ -1333,12 +1314,10 @@ test('loop tick: 観測が変われば model を呼び、open proposal は同じ
   })
 
   try {
-    const first = await fixture.loop.tickOnce()
-    assert.equal(first.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     issueNumber = 11
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const second = await fixture.loop.tickOnce()
-    assert.equal(second.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 2)
 
     const state = await fixture.readState()
@@ -1361,8 +1340,7 @@ test('loop tick: watchdogHours が過ぎている occurrence では観測が変�
   })
 
   try {
-    const first = await fixture.loop.tickOnce()
-    assert.equal(first.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const state1 = await fixture.readState()
     // 直近の model run を 25 時間前に戻す（観測も fingerprint も同じまま）
     await writeLoopState(fixture.dataDir, {
@@ -1375,9 +1353,8 @@ test('loop tick: watchdogHours が過ぎている occurrence では観測が変�
       },
     })
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const second = await fixture.loop.tickOnce()
     // precheck の条件（fingerprint 変化なし）を満たしていても watchdog で判断 run を走らせる
-    assert.equal(second.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 2)
     const state2 = await fixture.readState()
     assert.equal(
@@ -1397,20 +1374,17 @@ test('loop tick: review 期限を過ぎた active goal を model を呼ばず自
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'goals_review_paused')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'goals_review_paused')
     assert.equal(fixture.decideInputs.length, 0)
     assert.equal(fixture.commandCalls.length, 0)
 
-    const state = await fixture.readState()
-    assert.equal(state.goals[0]?.status, 'paused')
+    assert.equal((await fixture.readState()).goals[0]?.status, 'paused')
     assert.equal(fixture.notices.length, 1)
     assert.match(fixture.notices[0]?.text ?? '', /自動 paused/u)
     assert.match(fixture.notices[0]?.text ?? '', /araya loop goal resume --key araya-quality/u)
 
     // paused になったので次の tick は active goal 無しで止まる（空腹を繰り返さない）
-    const next = await fixture.loop.tickOnce()
-    assert.equal(next.kind, 'no_active_goal')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'no_active_goal')
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -1423,8 +1397,7 @@ test('loop tick: 明示期限で自動 paused になった goal は resume 後�
   })
 
   try {
-    const paused = await fixture.loop.tickOnce()
-    assert.equal(paused.kind, 'goals_review_paused')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'goals_review_paused')
     assert.equal(fixture.notices.length, 1)
 
     // 人間の応答（CLI と同じ store 経路）。active に戻すときに過ぎた期限を goalReviewDays 分伸ばす
@@ -1436,12 +1409,10 @@ test('loop tick: 明示期限で自動 paused になった goal は resume 後�
     )
 
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const next = await fixture.loop.tickOnce()
     // すぐ再 pause ではなく判断 run が走る（resume が歯止めを無効化しない）
-    assert.equal(next.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
 
-    const state = await fixture.readState()
-    assert.equal(state.goals[0]?.status, 'active')
+    assert.equal((await fixture.readState()).goals[0]?.status, 'active')
     assert.equal(
       fixture.notices.filter((notice) => {
         return /自動 paused/u.test(notice.text)
@@ -1585,11 +1556,9 @@ test('loop tick: 再提醒は stale を区別し、解決済み質問を除外�
     },
     proposalCommand: (args) => {
       const number = args[2] ?? ''
-      const resolved = number === '199'
-      const updatedAt = number === '187' ? '2026-11-19T00:30:00.000Z' : proposalPrUpdatedAt
       return ghResult({
-        state: resolved ? 'CLOSED' : 'OPEN',
-        updatedAt,
+        state: number === '199' ? 'CLOSED' : 'OPEN',
+        updatedAt: number === '187' ? '2026-11-19T00:30:00.000Z' : proposalPrUpdatedAt,
         mergeStateStatus: number === '187' ? 'CONFLICTING' : 'CLEAN',
         mergedAt: null,
         isDraft: false,
@@ -1671,7 +1640,6 @@ test('loop tick: 長い判断文脈を分割して通知上限を守る', async 
     ask: `この判断が欲しい: ${'A'.repeat(470)}`,
     recommendation: { choiceId: 'a', reason: longText },
   }
-  const proposalKey = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' })
   const fixture = await makeLoopRunnerFixture({
     settings: {
       enabled: true,
@@ -1684,7 +1652,7 @@ test('loop tick: 長い判断文脈を分割して通知上限を守る', async 
     goals: [goalFixture()],
     proposals: [
       proposalFixture({
-        key: proposalKey,
+        key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'investigate' }),
         decision: 'investigate',
         reason: longText,
         context,
@@ -1763,8 +1731,7 @@ test('loop tick: proposal の期限切れは status を変えず、digest 以外
     const outcome = await fixture.loop.tickOnce()
     assert.equal(outcome.kind, 'ran')
     assert.equal(outcome.remindersSent, 0)
-    const state = await fixture.readState()
-    assert.equal(state.proposals[0]?.status, 'open')
+    assert.equal((await fixture.readState()).proposals[0]?.status, 'open')
     // 期限切れを人間に繰り返して通知しない
     assert.equal(fixture.notices.length, 0)
   } finally {
@@ -1789,8 +1756,7 @@ test('loop tick: digest は UTC 1 日 1 件で、noop の内訳を返す', async
     assert.match(fixture.notices[0]?.text ?? '', /loop digest 2026-11-19/u)
     assert.match(fixture.notices[0]?.text ?? '', /noop: 1/u)
 
-    const afterFirst = await fixture.readState()
-    assert.equal(afterFirst.loop.lastDigestAt, '2026-11-19T09:00:00.000Z')
+    assert.equal((await fixture.readState()).loop.lastDigestAt, '2026-11-19T09:00:00.000Z')
 
     fixture.setNow('2026-11-19T09:05:00.000Z')
     const second = await fixture.loop.tickOnce()
@@ -1838,16 +1804,17 @@ test('loop tick: digest は open proposal を key 付きで返し、人間が応
 })
 
 test('loop tick: digest は open proposal の応答コマンドを載せる', async () => {
-  const proposal = proposalFixture({
-    // 提醒はもう上限まで送済み。digest 以外を増やさない
-    reminders: 1,
-    lastReminderAt: '2026-11-19T08:50:00.000Z',
-    expiresAt: '2026-11-19T12:00:00.000Z',
-  })
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
-    proposals: [proposal],
+    proposals: [
+      proposalFixture({
+        // 提醒はもう上限まで送済み。digest 以外を増やさない
+        reminders: 1,
+        lastReminderAt: '2026-11-19T08:50:00.000Z',
+        expiresAt: '2026-11-19T12:00:00.000Z',
+      }),
+    ],
     decide: async () => {
       return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 22 }
     },
@@ -1870,21 +1837,20 @@ test('loop tick: digest は open proposal の応答コマンドを載せる', as
 })
 
 test('loop tick: digest の open proposal 行は上限 3 件で、超過分は araya loop proposal list 案内に寄せる', async () => {
-  const proposals = ['goal-1', 'goal-2', 'goal-3', 'goal-4'].map((key) => {
-    return proposalFixture({
-      key: proposalKeyOf({ goalKeys: [key], decision: 'request_human' }),
-      goalKeys: [key],
-      reason: `${key} の優先順位を決めてください`,
-      // 提醒は上限まで送済み。digest 以外に notice を増やさない
-      reminders: 1,
-      lastReminderAt: '2026-11-19T08:50:00.000Z',
-      expiresAt: '2026-11-19T12:00:00.000Z',
-    })
-  })
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
-    proposals,
+    proposals: ['goal-1', 'goal-2', 'goal-3', 'goal-4'].map((key) => {
+      return proposalFixture({
+        key: proposalKeyOf({ goalKeys: [key], decision: 'request_human' }),
+        goalKeys: [key],
+        reason: `${key} の優先順位を決めてください`,
+        // 提醒は上限まで送済み。digest 以外に notice を増やさない
+        reminders: 1,
+        lastReminderAt: '2026-11-19T08:50:00.000Z',
+        expiresAt: '2026-11-19T12:00:00.000Z',
+      })
+    }),
     decide: async () => {
       return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 20 }
     },
@@ -1900,11 +1866,13 @@ test('loop tick: digest の open proposal 行は上限 3 件で、超過分は a
     const text = fixture.notices[0]?.text ?? ''
     assert.match(text, /open proposals: 4/u)
 
-    const keyLines = text.split('\n').filter((line) => {
-      return line.startsWith('  - [request_human] ')
-    })
     // key を出せるのは 3 件まで（人間が proposal resolve --key で応答できる行）
-    assert.equal(keyLines.length, 3)
+    assert.equal(
+      text.split('\n').filter((line) => {
+        return line.startsWith('  - [request_human] ')
+      }).length,
+      3,
+    )
     assert.match(text, /（他 1 件は araya loop proposal list）/u)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -1914,16 +1882,17 @@ test('loop tick: digest の open proposal 行は上限 3 件で、超過分は a
 test('loop tick: digest の proposal 行は reason を全文で含む（120 文字切断しない）', async () => {
   // 人間報告: digest の reason が途中で切られて読めなかった。全文が出ることを固定する
   const longReason = `${'調査状況の変化なし。'.repeat(20)}末尾マーカー-END`
-  const proposal = proposalFixture({
-    reminders: 1,
-    lastReminderAt: '2026-11-19T08:50:00.000Z',
-    expiresAt: '2026-11-19T12:00:00.000Z',
-    reason: longReason,
-  })
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5, digestHourUtc: 9, maxProposalReminders: 1 },
     goals: [goalFixture()],
-    proposals: [proposal],
+    proposals: [
+      proposalFixture({
+        reminders: 1,
+        lastReminderAt: '2026-11-19T08:50:00.000Z',
+        expiresAt: '2026-11-19T12:00:00.000Z',
+        reason: longReason,
+      }),
+    ],
     decide: async () => {
       return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 33 }
     },
@@ -1961,8 +1930,7 @@ test('loop tick: resetConversationAfterRuns で loop 判断会話を新しくす
 
   try {
     // 1 件目: conversationRuns 1 < 2 なので現在の会話をContinuation
-    const first = await fixture.loop.tickOnce()
-    assert.equal(first.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs[0]?.conversationId, 7)
     let state = await fixture.readState()
     assert.equal(state.loop.conversationRuns, 2)
@@ -1970,8 +1938,7 @@ test('loop tick: resetConversationAfterRuns で loop 判断会話を新しくす
 
     // 2 件目: 閾値に達したので会話を作らせない（conversationId null で依頼する）
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const second = await fixture.loop.tickOnce()
-    assert.equal(second.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs[1]?.conversationId, null)
     assert.match(JSON.stringify(fixture.logs), /"type":"loop_conversation_reset"/u)
     state = await fixture.readState()
@@ -2007,15 +1974,15 @@ test('loop tick: 複数 goal ではどれか 1 つでも変われば model を�
   })
 
   try {
-    const first = await fixture.loop.tickOnce()
-    assert.equal(first.kind, 'ran')
-    const afterFirst = await fixture.readState()
-    assert.deepEqual(Object.keys(afterFirst.loop.goalFingerprints).sort(), ['goal-a', 'goal-b'])
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    assert.deepEqual(Object.keys((await fixture.readState()).loop.goalFingerprints).sort(), [
+      'goal-a',
+      'goal-b',
+    ])
 
     // 2 件目: どちらも変わっていないので precheck で飛ばす
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const second = await fixture.loop.tickOnce()
-    assert.equal(second.kind, 'prechecked_noop')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'prechecked_noop')
     assert.equal(fixture.decideInputs.length, 1)
 
     // 3 件目: 片方の goal を編集（updatedAt が変わる）と model を呼ぶ
@@ -2027,8 +1994,7 @@ test('loop tick: 複数 goal ではどれか 1 つでも変われば model を�
       }),
     })
     fixture.setNow('2026-11-19T09:10:00.000Z')
-    const third = await fixture.loop.tickOnce()
-    assert.equal(third.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.decideInputs.length, 2)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -2040,9 +2006,9 @@ test('loop tick: stop() は wait 中に割り込んで loop を終える', async
   fixture.loop.stop()
 
   try {
-    const started = fixture.loop.run()
-    fixture.loop.stop()
-    await started
+    await whileRunning(fixture.loop.run(), () => {
+      fixture.loop.stop()
+    })
     assert.equal(fixture.decideInputs.length, 0)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -2051,7 +2017,7 @@ test('loop tick: stop() は wait 中に割り込んで loop を終える', async
 
 const DISPATCH_PROPOSAL_KEY = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'dispatch' })
 
-function dispatchProposalFixture(): LoopProposal {
+function dispatchProposalFixture() {
   return proposalFixture({
     key: DISPATCH_PROPOSAL_KEY,
     decision: 'dispatch',
@@ -2059,10 +2025,10 @@ function dispatchProposalFixture(): LoopProposal {
   })
 }
 
-function pendingInjectFixture(overrides: Partial<LoopInjectRequest> = {}): LoopInjectRequest {
+function pendingInjectFixture(overrides: Partial<LoopInjectRequest> = {}) {
   const key = 'loop-inject:' + DISPATCH_PROPOSAL_KEY + ':1'
 
-  return {
+  return typed<LoopInjectRequest>({
     key,
     requestId: key,
     proposalKey: DISPATCH_PROPOSAL_KEY,
@@ -2080,7 +2046,7 @@ function pendingInjectFixture(overrides: Partial<LoopInjectRequest> = {}): LoopI
     patrolGoalKey: null,
     ...overrides,
     verificationAcknowledgedAt: overrides.verificationAcknowledgedAt ?? null,
-  }
+  })
 }
 
 test('loop tick: 新規既定の有効化だけで investigate を自動 dispatch する', async () => {
@@ -2125,8 +2091,7 @@ test('loop tick: mode=active + autoDispatch は investigate 判断も inject req
   })
 
   try {
-    const outcome = await auto.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await auto.loop.tickOnce()).kind, 'ran')
     const state = await auto.readState()
     assert.equal(state.proposals[0]?.decision, 'investigate')
     assert.equal(state.injectRequests.length, 1)
@@ -2219,8 +2184,7 @@ test('loop tick: mode=active + autoDispatch の dispatch 判断だけ inject req
   })
 
   try {
-    const outcome = await dry.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await dry.loop.tickOnce()).kind, 'ran')
     assert.deepEqual((await dry.readState()).injectRequests, [])
   } finally {
     await fs.rm(dry.root, { recursive: true, force: true })
@@ -2240,8 +2204,7 @@ test('loop tick: injectOnce は pending を 1 件 main 会話へ渡す（goal・
   })
 
   try {
-    const outcome = await fixture.loop.injectOnce()
-    assert.equal(outcome.kind, 'injected')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
     assert.equal(fixture.injectInputs.length, 1)
     const injected = fixture.injectInputs[0]
     assert.notEqual(injected, undefined)
@@ -2295,10 +2258,9 @@ test('loop tick: injectOnce は実行直前に参照先を再確認し、変更�
   })
 
   try {
-    const outcome = await fixture.loop.injectOnce()
+    assert.equal((await fixture.loop.injectOnce()).kind, 'blocked')
     const state = await fixture.readState()
 
-    assert.equal(outcome.kind, 'blocked')
     assert.equal(fixture.commandCalls.length, 1)
     assert.equal(fixture.injectInputs.length, 0)
     assert.equal(state.injectRequests[0]?.status, 'blocked')
@@ -2344,10 +2306,9 @@ test('loop tick: 未確認へのacknowledgementがあっても実行直前の読
   })
 
   try {
-    const outcome = await fixture.loop.injectOnce()
+    assert.equal((await fixture.loop.injectOnce()).kind, 'awaiting_verification')
     const state = await fixture.readState()
 
-    assert.equal(outcome.kind, 'awaiting_verification')
     assert.equal(fixture.injectInputs.length, 0)
     assert.equal(state.injectRequests[0]?.status, 'awaiting_verification')
     assert.equal(state.injectRequests[0]?.attempts, 0)
@@ -2397,11 +2358,10 @@ test('loop tick: acknowledgement後に現在状態を確認できたときだけ
   })
 
   try {
-    const outcome = await fixture.loop.injectOnce()
+    assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
     const state = await fixture.readState()
     const reference = state.proposals[0]?.context.questions[0]?.items[0]
 
-    assert.equal(outcome.kind, 'injected')
     assert.equal(fixture.injectInputs.length, 1)
     assert.equal(reference?.baselineKey, proposalPrBaselineKey)
     assert.equal(reference?.verification.status, 'verified')
@@ -2436,8 +2396,7 @@ test('loop tick: inject 済みの案件は判断 prompt に「inject 済み」�
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const prompt = fixture.decideInputs[0]?.prompt ?? ''
     assert.match(prompt, /# main 会話に渡した案件/u)
     assert.match(prompt, new RegExp(`proposal=${DISPATCH_PROPOSAL_KEY}`, 'u'))
@@ -2485,25 +2444,22 @@ test('loop tick: worker の構造化根拠をinject stateへ保存する', async
 })
 
 test('loop tick: dispatchInject が無い process は attempts を数えて failed にし、人間に知らせる', async () => {
-  const request = pendingInjectFixture()
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [goalFixture()],
     proposals: [dispatchProposalFixture()],
-    injectRequests: [request],
+    injectRequests: [pendingInjectFixture()],
   })
 
   try {
-    const first = await fixture.loop.injectOnce()
-    assert.equal(first.kind, 'unavailable')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'unavailable')
     let state = await fixture.readState()
     // 1 回目はまだ pending（上限 2 attempt の途中）
     assert.equal(state.injectRequests[0]?.status, 'pending')
     assert.equal(state.injectRequests[0]?.attempts, 1)
     assert.match(state.injectRequests[0]?.lastError ?? '', /loop_inject_unavailable/u)
 
-    const second = await fixture.loop.injectOnce()
-    assert.equal(second.kind, 'unavailable')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'unavailable')
     state = await fixture.readState()
     assert.equal(state.injectRequests[0]?.status, 'failed')
     assert.equal(state.injectRequests[0]?.attempts, MAX_INJECT_ATTEMPTS)
@@ -2523,20 +2479,18 @@ test('loop tick: dispatchInject が無い process は attempts を数えて fail
 })
 
 test('loop tick: inject の失敗は retry して next poll で status を戻せる（proposal が消えた場合は failed）', async () => {
-  const request = pendingInjectFixture()
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [goalFixture()],
     proposals: [],
-    injectRequests: [request],
+    injectRequests: [pendingInjectFixture()],
     inject: async () => {
       throw new Error('discord send failed: 429')
     },
   })
 
   try {
-    const first = await fixture.loop.injectOnce()
-    assert.equal(first.kind, 'failed')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'failed')
     let state = await fixture.readState()
     // proposal が無いので content を作れない。attempt 1 回目は pending で次回で failed
     assert.equal(state.injectRequests[0]?.status, 'pending')
@@ -2544,8 +2498,7 @@ test('loop tick: inject の失敗は retry して next poll で status を戻せ
     assert.match(state.injectRequests[0]?.lastError ?? '', /loop_proposal_not_found/u)
     assert.equal(fixture.injectInputs.length, 0)
 
-    const second = await fixture.loop.injectOnce()
-    assert.equal(second.kind, 'failed')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'failed')
     state = await fixture.readState()
     assert.equal(state.injectRequests[0]?.status, 'failed')
     assert.equal(state.injectRequests[0]?.attempts, MAX_INJECT_ATTEMPTS)
@@ -2563,8 +2516,7 @@ test('loop tick: inject の失敗は retry して next poll で status を戻せ
     })
 
     try {
-      const failed = await retry.loop.injectOnce()
-      assert.equal(failed.kind, 'failed')
+      assert.equal((await retry.loop.injectOnce()).kind, 'failed')
       let retryState = await retry.readState()
       assert.equal(retryState.injectRequests[0]?.status, 'failed')
       assert.equal(retryState.injectRequests[0]?.attempts, 2)
@@ -2608,16 +2560,15 @@ test('loop tick: run() は schedule の gate より先に pending inject を処�
   })
 
   try {
-    const started = fixture.loop.run()
+    await whileRunning(fixture.loop.run(), async () => {
+      for (let attempt = 0; attempt < 50 && fixture.injectInputs.length === 0; attempt += 1) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 10)
+        })
+      }
 
-    for (let attempt = 0; attempt < 50 && fixture.injectInputs.length === 0; attempt += 1) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 10)
-      })
-    }
-
-    fixture.loop.stop()
-    await started
+      fixture.loop.stop()
+    })
     assert.equal(fixture.injectInputs.length, 1)
     assert.deepEqual(fixture.injectInputs[0]?.goalKeys, ['araya-quality'])
     assert.equal(fixture.decideInputs.length, 0)
@@ -2642,8 +2593,7 @@ test('loop tick: settings.conversationRead で decide に on/off と instruction
   })
 
   try {
-    const outcome = await onFixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await onFixture.loop.tickOnce()).kind, 'ran')
     const input = onFixture.decideInputs.at(0)
     assert.equal(input?.conversationRead, true)
     // tool が入ることを model に伝える instructions を選ぶ
@@ -2663,8 +2613,7 @@ test('loop tick: settings.conversationRead で decide に on/off と instruction
   })
 
   try {
-    const outcome = await offFixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await offFixture.loop.tickOnce()).kind, 'ran')
     const input = offFixture.decideInputs.at(0)
     assert.equal(input?.conversationRead, false)
     assert.doesNotMatch(input?.instructions ?? '', /read_conversation/u)
@@ -2686,14 +2635,11 @@ test('loop tick: settings.conversationRead で decide に on/off と instruction
   })
 
   try {
-    const first = await precheckFixture.loop.tickOnce()
-    assert.equal(first.kind, 'ran')
+    assert.equal((await precheckFixture.loop.tickOnce()).kind, 'ran')
     precheckFixture.setNow('2026-11-19T09:05:00.000Z')
-    const second = await precheckFixture.loop.tickOnce()
-    assert.equal(second.kind, 'prechecked_noop')
+    assert.equal((await precheckFixture.loop.tickOnce()).kind, 'prechecked_noop')
 
-    const state = await readLoopState(precheckFixture.dataDir)
-    const prechecked = state.runs.at(-1)
+    const prechecked = (await readLoopState(precheckFixture.dataDir)).runs.at(-1)
     assert.equal(prechecked?.source, 'precheck')
     assert.deepEqual(prechecked?.conversationReads, { calls: 0, entries: 0, chars: 0 })
   } finally {
@@ -2759,8 +2705,7 @@ test('loop tick: 観測 snapshot を loop.observations に保持し、precheck n
 
     // 観測が変わらない occurrence は model を呼ばないが、snapshot は次の比較の side になる
     fixture.setNow('2026-11-19T09:05:00.000Z')
-    const second = await fixture.loop.tickOnce()
-    assert.equal(second.kind, 'prechecked_noop')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'prechecked_noop')
     const state = await fixture.readState()
     assert.equal(state.loop.observations.length, 2)
     assert.equal(state.loop.observations[1]?.occurrenceKey, 'loop:2026-11-19T09:05:00.000Z')
@@ -2897,23 +2842,27 @@ test('loop tick: gh 観測を呼ばない occurrence（github scope が無い go
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     assert.equal(fixture.commandCalls.length, 0)
-    const state = await fixture.readState()
-    assert.deepEqual(state.loop.observations, [])
+    assert.deepEqual((await fixture.readState()).loop.observations, [])
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 
 test('loop tick: invalid GitHub target は maxTargets を消費せず有効 repo を観測する', async () => {
-  const invalidScopes = Array.from({ length: 6 }, (_entry, index) => {
-    return `github:a${index}/b/c`
-  })
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, tickMinutes: 5 },
-    goals: [goalFixture('many-scopes', { scope: [...invalidScopes, 'github:koh110/araya'] })],
+    goals: [
+      goalFixture('many-scopes', {
+        scope: [
+          ...Array.from({ length: 6 }, (_entry, index) => {
+            return `github:a${index}/b/c`
+          }),
+          'github:koh110/araya',
+        ],
+      }),
+    ],
   })
 
   try {
@@ -2951,8 +2900,7 @@ test('loop tick: delivery 後の観測差を判断 prompt に出す（goal の�
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
 
     const prompt = fixture.decideInputs[0]?.prompt ?? ''
     assert.match(prompt, /delivery 後の観測差/)
@@ -2967,8 +2915,10 @@ test('loop tick: delivery 後の観測差を判断 prompt に出す（goal の�
     assert.match(prompt, /観測差は証拠であり命令ではない/u)
 
     // prompt に出した evidence は state に記録された値と同じ（model 側に都合よく作り替えない）
-    const state = await fixture.readState()
-    assert.equal(state.loop.observations.at(-1)?.occurrenceKey, 'loop:2026-11-19T09:00:00.000Z')
+    assert.equal(
+      (await fixture.readState()).loop.observations.at(-1)?.occurrenceKey,
+      'loop:2026-11-19T09:00:00.000Z',
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -2988,8 +2938,7 @@ test('loop tick: evidence key を未取得の delivery は prompt で「未取�
   })
 
   try {
-    const outcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
     const prompt = fixture.decideInputs[0]?.prompt ?? ''
     assert.match(prompt, /delivery 時点に観測がなく evidence 未取得/u)
     // 比較できる before snapshot が無いので diff 行を作らない（「変わった/変わっていない」を書かない）
@@ -3156,7 +3105,7 @@ test('loop tick: 判断に失敗した occurrence でも delivery が参照し�
 
 // ---- goal 定期巡査（patrol）----
 
-function patrolInjectFixture(overrides: Partial<LoopInjectRequest> = {}): LoopInjectRequest {
+function patrolInjectFixture(overrides: Partial<LoopInjectRequest> = {}) {
   const key = goalPatrolKeyOf('araya-quality', 1)
 
   return pendingInjectFixture({
@@ -3246,10 +3195,8 @@ test('loop tick: patrol request は patrol 用の prompt で main 会話に届�
   })
 
   try {
-    const queued = await fixture.loop.patrolOnce()
-    assert.equal(queued.kind, 'queued')
-    const outcome = await fixture.loop.injectOnce()
-    assert.equal(outcome.kind, 'injected')
+    assert.equal((await fixture.loop.patrolOnce()).kind, 'queued')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
     assert.equal(fixture.injectInputs.length, 1)
 
     const injected = fixture.injectInputs[0]
@@ -3314,8 +3261,7 @@ test('loop tick: patrol inject の送信失敗は lastPatrolAt を進めずに p
   })
 
   try {
-    const first = await fixture.loop.injectOnce()
-    assert.equal(first.kind, 'failed')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'failed')
     let state = await fixture.readState()
     // attempt 1 回目は pending（次回 poll で再試行できる）
     assert.equal(state.injectRequests[0]?.status, 'pending')
@@ -3323,8 +3269,7 @@ test('loop tick: patrol inject の送信失敗は lastPatrolAt を進めずに p
     assert.match(state.injectRequests[0]?.lastError ?? '', /429/u)
     assert.equal(state.goals[0]?.lastPatrolAt, null)
 
-    const second = await fixture.loop.injectOnce()
-    assert.equal(second.kind, 'failed')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'failed')
     state = await fixture.readState()
     assert.equal(state.injectRequests[0]?.status, 'failed')
     assert.equal(state.injectRequests[0]?.attempts, MAX_INJECT_ATTEMPTS)
@@ -3416,8 +3361,7 @@ test('loop tick: nextWakeDelayMs は goal 巡査期限と tick 期限の早い�
   ]
 
   // tick 期限 09:00（10 分）と goal-b 巡査期限 09:10（10 分）の早期側
-  const delay = nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime())
-  assert.equal(delay, 0)
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime()), 0)
 })
 
 test('loop tick: nextWakeDelayMs は同一 goal の巡査 pending があるときその goal を期限計算から外す', () => {
@@ -3480,15 +3424,15 @@ test('loop tick: run() は watch 有効時に idle 上限まで寝、stop() で�
   const fixture = await makeLoopRunnerFixture({ settings: { enabled: false } })
 
   try {
-    const started = fixture.loop.run()
-    // sleep 上限を短くしても deadline 計算は LOOP_SLEEP_MAX_MS のまま。wake で interrupt され
-    // loop が再評価を繰り返しても、何も実行されなければ decide は呼ばれない
-    await new Promise((resolve) => {
-      setTimeout(resolve, 50)
+    await whileRunning(fixture.loop.run(), async () => {
+      // sleep 上限を短くしても deadline 計算は LOOP_SLEEP_MAX_MS のまま。wake で interrupt され
+      // loop が再評価を繰り返しても、何も実行されなければ decide は呼ばれない
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50)
+      })
+      fixture.loop.wake()
+      fixture.loop.stop()
     })
-    fixture.loop.wake()
-    fixture.loop.stop()
-    await started
     assert.equal(fixture.decideInputs.length, 0)
     assert.equal(fixture.injectInputs.length, 0)
   } finally {
@@ -3503,22 +3447,22 @@ test('loop tick: state.json の外部変更で sleep が interrupt され次の 
   })
 
   try {
-    const started = fixture.loop.run()
-    // idle（enabled=false）state で run 開始 → 1 回目は即 idle sleep に入る
-    await new Promise((resolve) => {
-      setTimeout(resolve, 50)
-    })
+    await whileRunning(fixture.loop.run(), async () => {
+      // idle（enabled=false）state で run 開始 → 1 回目は即 idle sleep に入る
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50)
+      })
 
-    // 外部（CLI 等）が state.json を書き換えると directory watch が wake する。wake 後も
-    // enabled=false のままなら何もしないので、結果は実行なしで stop できることだけ確認する
-    const state = await fixture.readState()
-    await writeLoopState(fixture.dataDir, {
-      ...state,
-      settings: { ...state.settings, goalPatrolMinutes: 45 },
+      // 外部（CLI 等）が state.json を書き換えると directory watch が wake する。wake 後も
+      // enabled=false のままなら何もしないので、結果は実行なしで stop できることだけ確認する
+      const state = await fixture.readState()
+      await writeLoopState(fixture.dataDir, {
+        ...state,
+        settings: { ...state.settings, goalPatrolMinutes: 45 },
+      })
+      fixture.loop.wake()
+      fixture.loop.stop()
     })
-    fixture.loop.wake()
-    fixture.loop.stop()
-    await started
     assert.equal(fixture.decideInputs.length, 0)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -3560,8 +3504,7 @@ test('loop tick: github:<owner>/* wildcard は gh repo list で展開され、�
   })
 
   try {
-    const outcome: LoopTickOutcome = await fixture.loop.tickOnce()
-    assert.equal(outcome.kind, 'ran')
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
 
     // 展開は repo 観測より先（gh repo list → repo 単位の issue/pr）
     assert.deepEqual(fixture.commandCalls[0], [
@@ -3624,9 +3567,8 @@ test('loop tick: 期限が来た goal は cooldown があっても 1 回の巡�
 
   try {
     assert.equal((await fixture.loop.patrolOnce()).kind, 'queued')
-    const queued = (await fixture.readState()).injectRequests
     assert.deepEqual(
-      queued.map((entry) => {
+      (await fixture.readState()).injectRequests.map((entry) => {
         return entry.patrolGoalKey
       }),
       ['first', 'second'],
@@ -3660,18 +3602,18 @@ test('loop tick: run は完了を待たずに上限まで始め、空いたら�
 
   try {
     await fixture.loop.patrolOnce()
-    const running = fixture.loop.run()
-    await vi.waitFor(() => {
-      assert.equal(releases.length, 2)
+    await whileRunning(fixture.loop.run(), async () => {
+      await vi.waitFor(() => {
+        assert.equal(releases.length, 2)
+      })
+      releases[0]?.()
+      await vi.waitFor(() => {
+        assert.equal(releases.length, 3)
+      })
+      fixture.loop.stop()
+      releases[1]?.()
+      releases[2]?.()
     })
-    releases[0]?.()
-    await vi.waitFor(() => {
-      assert.equal(releases.length, 3)
-    })
-    fixture.loop.stop()
-    releases[1]?.()
-    releases[2]?.()
-    await running
   } finally {
     fixture.loop.stop()
     await vi.waitFor(async () => {
@@ -3681,7 +3623,9 @@ test('loop tick: run は完了を待たずに上限まで始め、空いたら�
 })
 
 test('loop tick: 作業の起動と同時に停止しても run は終わる', async () => {
-  let stop = () => {}
+  function ignore() {}
+  // 作業の起動前に呼ばれても落ちないよう、差し替えるまでは何もしない関数を入れておく
+  let stop = ignore
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },
     goals: [],
@@ -3736,17 +3680,17 @@ test('loop tick: 判断 run の最中に作業が終わっても、空いた枠�
 
   try {
     await fixture.loop.patrolOnce()
-    const running = fixture.loop.run()
-    await vi.waitFor(() => {
-      assert.equal(releases.length, 2)
+    await whileRunning(fixture.loop.run(), async () => {
+      await vi.waitFor(() => {
+        assert.equal(releases.length, 2)
+      })
+      await vi.waitFor(() => {
+        assert.equal(releases.length, 3)
+      })
+      fixture.loop.stop()
+      releases[1]?.()
+      releases[2]?.()
     })
-    await vi.waitFor(() => {
-      assert.equal(releases.length, 3)
-    })
-    fixture.loop.stop()
-    releases[1]?.()
-    releases[2]?.()
-    await running
   } finally {
     fixture.loop.stop()
     await vi.waitFor(async () => {
@@ -3756,7 +3700,8 @@ test('loop tick: 判断 run の最中に作業が終わっても、空いた枠�
 })
 
 test('loop tick: 作業の実行中は、次の期限まで寝て空回りしない', async () => {
-  let release = () => {}
+  function ignore() {}
+  let release = ignore
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active', injectCooldownMinutes: 0, maxInjectsPerDay: 0 },
     goals: [goalFixture('one', { updatedAt: '2026-11-12T09:00:00.000Z' })],
@@ -3769,18 +3714,20 @@ test('loop tick: 作業の実行中は、次の期限まで寝て空回りしな
   })
 
   try {
-    const running = fixture.loop.run()
-    await new Promise((resolve) => {
-      setTimeout(resolve, 500)
+    // 停止する前の件数を数える
+    let skippedCount = 0
+    await whileRunning(fixture.loop.run(), async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 500)
+      })
+      skippedCount = fixture.logs.filter((entry) => {
+        return entry.type === 'loop_patrol_skipped'
+      }).length
+      fixture.loop.stop()
+      release()
     })
-    const skipped = fixture.logs.filter((entry) => {
-      return entry.type === 'loop_patrol_skipped'
-    })
-    fixture.loop.stop()
-    release()
-    await running
 
-    assert.ok(skipped.length <= 5, `skipped: ${skipped.length}`)
+    assert.ok(skippedCount <= 5, `skipped: ${skippedCount}`)
   } finally {
     fixture.loop.stop()
     await vi.waitFor(async () => {
@@ -3815,25 +3762,31 @@ test('loop tick: 回答の作業は完了を待たずに始め、長引いても
       correctsAnswerId: null,
       nowMs: fixture.nowMs(),
     })
-    const running = fixture.loop.run()
-    await vi.waitFor(() => {
+    // before は呼び出し側で待機を始める前に取る
+    async function cpuUsageSince(before: NodeJS.CpuUsage, waitMs: number) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, waitMs)
+      })
+      return process.cpuUsage(before)
+    }
+
+    await whileRunning(fixture.loop.run(), async () => {
+      await vi.waitFor(() => {
+        assert.equal(calls, 1)
+      })
+      // 配送の lease が切れる時刻を過ぎても、実行中の回答は取り直さない
+      fixture.setNow(
+        new Date(fixture.nowMs() + PROPOSAL_ANSWER_DELIVERY_LEASE_MS + 1).toISOString(),
+      )
+      fixture.loop.wake()
+      const used = await cpuUsageSince(process.cpuUsage(), 500)
+
       assert.equal(calls, 1)
-    })
-    // 配送の lease が切れる時刻を過ぎても、実行中の回答は取り直さない
-    fixture.setNow(new Date(fixture.nowMs() + PROPOSAL_ANSWER_DELIVERY_LEASE_MS + 1).toISOString())
-    fixture.loop.wake()
-    const before = process.cpuUsage()
-    await new Promise((resolve) => {
-      setTimeout(resolve, 500)
-    })
-    const used = process.cpuUsage(before)
+      assert.ok((used.user + used.system) / 1000 < 250, `cpu: ${used.user + used.system}`)
 
-    assert.equal(calls, 1)
-    assert.ok((used.user + used.system) / 1000 < 250, `cpu: ${used.user + used.system}`)
-
-    // 停止で打ち切った回答は試行に数えず、すぐ繋ぎ直せる
-    fixture.loop.stop()
-    await running
+      // 停止で打ち切った回答は試行に数えず、すぐ繋ぎ直せる
+      fixture.loop.stop()
+    })
     const [answer] = (await readLoopState(fixture.dataDir)).proposalAnswers ?? []
     assert.deepEqual(
       [answer?.delivery.status, answer?.delivery.attempts, answer?.delivery.nextAttemptAt],

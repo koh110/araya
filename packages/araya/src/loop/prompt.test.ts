@@ -26,7 +26,7 @@ import type { LoopObservation } from './observe.ts'
 const NOW_MS = Date.parse('2026-11-20T00:00:00.000Z')
 const PROPOSAL_KEY = proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'dispatch' })
 
-function goalFixture(): LoopGoal {
+function goalFixture() {
   const now = '2026-11-19T00:00:00.000Z'
 
   return {
@@ -39,10 +39,10 @@ function goalFixture(): LoopGoal {
     updatedAt: now,
     reviewAt: '2026-12-19T00:00:00.000Z',
     lastPatrolAt: null,
-  }
+  } satisfies LoopGoal
 }
 
-function proposalContextFixture(): LoopProposalContext {
+function proposalContextFixture() {
   return {
     observedAt: '2026-11-19T08:30:00.000Z',
     checkedAt: '2026-11-19T08:30:00.000Z',
@@ -78,10 +78,10 @@ function proposalContextFixture(): LoopProposalContext {
         manuallyReviewedAt: null,
       },
     ],
-  }
+  } satisfies LoopProposalContext
 }
 
-function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
+function proposalFixture(overrides: Partial<LoopProposal> = {}) {
   return {
     key: PROPOSAL_KEY,
     decision: 'dispatch',
@@ -96,13 +96,10 @@ function proposalFixture(overrides: Partial<LoopProposal> = {}): LoopProposal {
     evidenceOccurrenceKeys: ['loop:2026-11-19T08:30:00.000Z'],
     context: proposalContextFixture(),
     ...overrides,
-  }
+  } satisfies LoopProposal
 }
 
-function injectFixture(
-  index: number,
-  overrides: Partial<LoopInjectRequest> = {},
-): LoopInjectRequest {
+function injectFixture(index: number, overrides: Partial<LoopInjectRequest> = {}) {
   const key = `loop-inject:${PROPOSAL_KEY}:${index}`
 
   return {
@@ -123,11 +120,11 @@ function injectFixture(
     verificationAcknowledgedAt: null,
     patrolGoalKey: null,
     ...overrides,
-  }
+  } satisfies LoopInjectRequest
 }
 
-function observationFixture(): LoopObservation {
-  return { collectedAt: '2026-11-20T00:00:00.000Z', repos: [] }
+function observationFixture() {
+  return { collectedAt: '2026-11-20T00:00:00.000Z', repos: [] } satisfies LoopObservation
 }
 
 test('loop prompt: request_human のとき REASON を自己完結で書くよう指示する', () => {
@@ -208,30 +205,31 @@ test('loop prompt: main 会話の task 報告を判断前に読み、具体的�
 
 test('loop prompt: 全質問が stale な open proposal は回答可能な pending と誤認させない', () => {
   const context = proposalContextFixture()
-  const staleProposal = proposalFixture({
-    key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' }),
-    decision: 'request_human',
-    context: {
-      ...context,
-      questions: context.questions.map((question) => {
-        return {
-          ...question,
-          items: question.items.map((item) => {
-            return { ...item, status: 'stale' }
-          }),
-          status: 'stale',
-          statusReason: '参照先の状態が変わりました',
-          statusReasonCode: 'decision-relevant-change',
-        }
-      }),
-    },
-  })
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
     observation: observationFixture(),
     recentRuns: [],
-    openProposals: [staleProposal],
+    openProposals: [
+      proposalFixture({
+        key: proposalKeyOf({ goalKeys: ['araya-quality'], decision: 'request_human' }),
+        decision: 'request_human',
+        context: {
+          ...context,
+          questions: context.questions.map((question) => {
+            return {
+              ...question,
+              items: question.items.map((item) => {
+                return { ...item, status: 'stale' }
+              }),
+              status: 'stale',
+              statusReason: '参照先の状態が変わりました',
+              statusReasonCode: 'decision-relevant-change',
+            }
+          }),
+        },
+      }),
+    ],
     nowMs: NOW_MS,
   })
 
@@ -263,15 +261,12 @@ test('loop prompt: 未解決 proposal の最新質問と対象状態を見せ、
 })
 
 test('loop prompt: inject 済み案件は open proposal とは別の「inject 済み」block で出す', () => {
-  const base = {
+  const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
     observation: observationFixture(),
     recentRuns: [],
     nowMs: NOW_MS,
-  }
-  const prompt = buildDecisionPrompt({
-    ...base,
     openProposals: [],
     recentInjects: [injectFixture(1)],
   })
@@ -325,10 +320,7 @@ test('loop prompt: inject 済みがないと同じ block を出さない（promp
 
 // ---- delivery 後の観測差（effect evidence）block（Issue #10 acceptance 5）----
 
-function goalEvidenceFixture(
-  goalKey: string,
-  overrides: Partial<LoopGoalEvidence> = {},
-): LoopGoalEvidence {
+function goalEvidenceFixture(goalKey: string, overrides: Partial<LoopGoalEvidence> = {}) {
   return {
     goalKey,
     deliveries: [
@@ -354,7 +346,7 @@ function goalEvidenceFixture(
       },
     ],
     ...overrides,
-  }
+  } satisfies LoopGoalEvidence
 }
 
 test('loop prompt: delivery 後の観測差 block を inject 済み block の後ろに出す（merged は after の closed PR list で判別）', () => {
@@ -395,37 +387,38 @@ test('loop prompt: delivery 後の観測差 block を inject 済み block の後
 })
 
 test('loop prompt: merged と判別できた PR は merged PR として出し、closed のみは closed PR として出す', () => {
-  const evidence = goalEvidenceFixture('araya-quality', {
-    deliveries: [
-      {
-        injectKey: 'loop-inject:' + PROPOSAL_KEY + ':4',
-        proposalKey: PROPOSAL_KEY,
-        decision: 'dispatch',
-        injectedAt: '2026-11-19T08:55:00.000Z',
-        deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
-        delta: [
-          {
-            repo: 'koh110/araya',
-            closedIssues: [],
-            closedPrs: ['29', '31'],
-            mergedPrs: ['29'],
-            unclassifiedPrs: [],
-            openedIssues: [],
-            openedPrs: [],
-            beforeKey: 'loop:2026-11-19T08:00:00.000Z',
-            afterKey: 'loop:2026-11-19T09:00:00.000Z',
-          },
-        ],
-      },
-    ],
-  })
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
     observation: observationFixture(),
     recentRuns: [],
     nowMs: NOW_MS,
-    goalEvidence: [evidence],
+    goalEvidence: [
+      goalEvidenceFixture('araya-quality', {
+        deliveries: [
+          {
+            injectKey: 'loop-inject:' + PROPOSAL_KEY + ':4',
+            proposalKey: PROPOSAL_KEY,
+            decision: 'dispatch',
+            injectedAt: '2026-11-19T08:55:00.000Z',
+            deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
+            delta: [
+              {
+                repo: 'koh110/araya',
+                closedIssues: [],
+                closedPrs: ['29', '31'],
+                mergedPrs: ['29'],
+                unclassifiedPrs: [],
+                openedIssues: [],
+                openedPrs: [],
+                beforeKey: 'loop:2026-11-19T08:00:00.000Z',
+                afterKey: 'loop:2026-11-19T09:00:00.000Z',
+              },
+            ],
+          },
+        ],
+      }),
+    ],
   })
 
   assert.ok(prompt.includes('merged PR #29'))
@@ -435,38 +428,39 @@ test('loop prompt: merged と判別できた PR は merged PR として出し、
 })
 
 test('loop prompt: 観測差がない delivery は「open list の変化なし」と事実だけ書く', () => {
-  const evidence = goalEvidenceFixture('araya-quality', {
-    deliveries: [
-      {
-        injectKey: 'loop-inject:' + PROPOSAL_KEY + ':2',
-        proposalKey: PROPOSAL_KEY,
-        decision: 'investigate',
-        injectedAt: '2026-11-19T08:55:00.000Z',
-        // delivery 時点で観測が未取得
-        deliveredEvidenceKey: null,
-        delta: [
-          {
-            repo: 'koh110/araya',
-            closedIssues: [],
-            closedPrs: [],
-            mergedPrs: [],
-            unclassifiedPrs: [],
-            openedIssues: [],
-            openedPrs: [],
-            beforeKey: 'loop:2026-11-19T08:00:00.000Z',
-            afterKey: 'loop:2026-11-19T09:00:00.000Z',
-          },
-        ],
-      },
-    ],
-  })
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
     observation: observationFixture(),
     recentRuns: [],
     nowMs: NOW_MS,
-    goalEvidence: [evidence],
+    goalEvidence: [
+      goalEvidenceFixture('araya-quality', {
+        deliveries: [
+          {
+            injectKey: 'loop-inject:' + PROPOSAL_KEY + ':2',
+            proposalKey: PROPOSAL_KEY,
+            decision: 'investigate',
+            injectedAt: '2026-11-19T08:55:00.000Z',
+            // delivery 時点で観測が未取得
+            deliveredEvidenceKey: null,
+            delta: [
+              {
+                repo: 'koh110/araya',
+                closedIssues: [],
+                closedPrs: [],
+                mergedPrs: [],
+                unclassifiedPrs: [],
+                openedIssues: [],
+                openedPrs: [],
+                beforeKey: 'loop:2026-11-19T08:00:00.000Z',
+                afterKey: 'loop:2026-11-19T09:00:00.000Z',
+              },
+            ],
+          },
+        ],
+      }),
+    ],
   })
 
   assert.match(prompt, /open list の変化なし/u)
@@ -518,45 +512,46 @@ test('loop prompt: 比較できる前後の観測が無い delivery は「観測
 })
 
 test('loop prompt: 観測差の number list と goal 数に bound がある（prompt を伸ばさない）', () => {
-  const many = goalEvidenceFixture('araya-quality', {
-    deliveries: [
-      {
-        injectKey: 'loop-inject:' + PROPOSAL_KEY + ':3',
-        proposalKey: PROPOSAL_KEY,
-        decision: 'dispatch',
-        injectedAt: '2026-11-19T08:55:00.000Z',
-        deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
-        delta: [
-          {
-            repo: 'koh110/araya',
-            closedIssues: Array.from(
-              { length: MAX_EVIDENCE_NUMBERS_SHOWN + 4 },
-              (_entry, index) => {
-                return String(index + 1)
-              },
-            ),
-            closedPrs: [],
-            mergedPrs: [],
-            unclassifiedPrs: [],
-            openedIssues: [],
-            openedPrs: [],
-            beforeKey: 'loop:2026-11-19T08:00:00.000Z',
-            afterKey: 'loop:2026-11-19T09:00:00.000Z',
-          },
-        ],
-      },
-    ],
-  })
-  const goals = Array.from({ length: PROMPT_EVIDENCE_GOALS + 2 }, (_entry, index) => {
-    return goalEvidenceFixture(`goal-${index}`)
-  })
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],
     settings: defaultState().settings,
     observation: observationFixture(),
     recentRuns: [],
     nowMs: NOW_MS,
-    goalEvidence: [...goals, many],
+    goalEvidence: [
+      ...Array.from({ length: PROMPT_EVIDENCE_GOALS + 2 }, (_entry, index) => {
+        return goalEvidenceFixture(`goal-${index}`)
+      }),
+      goalEvidenceFixture('araya-quality', {
+        deliveries: [
+          {
+            injectKey: 'loop-inject:' + PROPOSAL_KEY + ':3',
+            proposalKey: PROPOSAL_KEY,
+            decision: 'dispatch',
+            injectedAt: '2026-11-19T08:55:00.000Z',
+            deliveredEvidenceKey: 'loop:2026-11-19T08:00:00.000Z',
+            delta: [
+              {
+                repo: 'koh110/araya',
+                closedIssues: Array.from(
+                  { length: MAX_EVIDENCE_NUMBERS_SHOWN + 4 },
+                  (_entry, index) => {
+                    return String(index + 1)
+                  },
+                ),
+                closedPrs: [],
+                mergedPrs: [],
+                unclassifiedPrs: [],
+                openedIssues: [],
+                openedPrs: [],
+                beforeKey: 'loop:2026-11-19T08:00:00.000Z',
+                afterKey: 'loop:2026-11-19T09:00:00.000Z',
+              },
+            ],
+          },
+        ],
+      }),
+    ],
   })
 
   // 表示する number は bound まで。残りは件数だけ
@@ -650,11 +645,10 @@ test('loop prompt: goalEvidence を渡さない prompt は従来と同じ（evid
 })
 
 test('loop prompt: 全 goal の inject 文面と判断 prompt に、最小の段階へ分けて進める既定の指示が入る', () => {
-  const request = injectFixture(1, { status: 'pending', injectedAt: null })
   const content = buildInjectPrompt({
     goals: [goalFixture()],
     proposal: proposalFixture(),
-    request,
+    request: injectFixture(1, { status: 'pending', injectedAt: null }),
   }).content
 
   // permission が未指定の goal にも入る（goal の constraints に依存しない）
@@ -663,15 +657,14 @@ test('loop prompt: 全 goal の inject 文面と判断 prompt に、最小の段
   assert.match(content, /Refs で結び、対象全体が終わるまで Closes は使わないで/u)
   assert.match(content, /待つ条件を記録してください。他の実行可能な段階は進めます/u)
 
-  const decision = buildDecisionPrompt({
-    settings: defaultState().settings,
-    goals: [goalFixture()],
-    observation: observationFixture(),
-    recentRuns: [],
-    nowMs: NOW_MS,
-  })
   assert.match(
-    decision,
+    buildDecisionPrompt({
+      settings: defaultState().settings,
+      goals: [goalFixture()],
+      observation: observationFixture(),
+      recentRuns: [],
+      nowMs: NOW_MS,
+    }),
     /最初の段階を課題として扱います。「全体を 1 つの PR で終えられない」だけを理由に noop・wait にしません/u,
   )
 })
@@ -679,15 +672,17 @@ test('loop prompt: 全 goal の inject 文面と判断 prompt に、最小の段
 test('loop prompt: buildInjectPrompt は goal の permission を進め方に反映し、最も狭い指定に従う（Issue #243）', () => {
   const request = injectFixture(1, { status: 'pending', injectedAt: null })
   function build(...permissions: Array<LoopGoal['permission']>) {
-    const goals = permissions.map((permission, index) => {
-      return {
-        ...goalFixture(),
-        key: `g${index}`,
-        ...(permission === undefined ? {} : { permission }),
-      }
-    })
-
-    return buildInjectPrompt({ goals, proposal: proposalFixture(), request }).content
+    return buildInjectPrompt({
+      goals: permissions.map((permission, index) => {
+        return {
+          ...goalFixture(),
+          key: `g${index}`,
+          ...(permission === undefined ? {} : { permission }),
+        }
+      }),
+      proposal: proposalFixture(),
+      request,
+    }).content
   }
 
   // 未指定は従来どおり。許可の行を足さない
@@ -791,14 +786,16 @@ test('loop prompt: buildGoalPatrolPrompt は前回巡査時刻と review 期限�
     lastPatrolAt: '2026-11-19T08:00:00.000Z',
     reviewAt: '2026-12-19T00:00:00.000Z',
   }
-  const request = injectFixture(1, { patrolGoalKey: goal.key, proposalKey: '', decision: 'noop' })
-  const prompt = buildGoalPatrolPrompt({ goal, request })
+  const prompt = buildGoalPatrolPrompt({
+    goal,
+    request: injectFixture(1, { patrolGoalKey: goal.key, proposalKey: '', decision: 'noop' }),
+  })
 
   assert.match(prompt.content, /前回巡査: 2026-11-19T08:00:00\.000Z/u)
   assert.match(prompt.content, /review 期限: 2026-12-19T00:00:00\.000Z/u)
 })
 
-function proposalAnswerFixture(): LoopProposalAnswer {
+function proposalAnswerFixture() {
   return {
     id: 'answer-1',
     requestId: 'answer-request-1',
@@ -832,7 +829,7 @@ function proposalAnswerFixture(): LoopProposalAnswer {
       lastError: null,
       responseItemId: null,
     },
-  }
+  } satisfies LoopProposalAnswer
 }
 
 test('loop prompt: answer prompt は investigate / dispatch の承認範囲と迂回した gate を伝える', () => {

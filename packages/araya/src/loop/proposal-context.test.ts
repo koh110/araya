@@ -42,7 +42,7 @@ test('captureProposalContext: PR の状態を GitHub から読み直し、初期
     command: string,
     args: readonly string[],
     _options: BoundedCommandOptions,
-  ): Promise<BoundedProcessResult> {
+  ) {
     assert.equal(command, 'gh')
     commands.push([...args])
     return {
@@ -61,7 +61,7 @@ test('captureProposalContext: PR の状態を GitHub から読み直し、初期
       stderrBytes: 0,
       terminationReason: undefined,
       terminationConfirmed: true,
-    }
+    } satisfies BoundedProcessResult
   }
 
   const context = await captureProposalContext(
@@ -86,7 +86,7 @@ test('captureProposalContext: PR の状態を GitHub から読み直し、初期
 })
 
 test('captureProposalContext: gh の秒精度の時刻でも active として扱いミリ秒へ正規化する', async () => {
-  async function runCommand(): Promise<BoundedProcessResult> {
+  async function runCommand() {
     return {
       exitCode: 0,
       signal: null,
@@ -103,16 +103,16 @@ test('captureProposalContext: gh の秒精度の時刻でも active として扱
       stderrBytes: 0,
       terminationReason: undefined,
       terminationConfirmed: true,
-    }
+    } satisfies BoundedProcessResult
   }
 
-  const context = await captureProposalContext(
-    contextInput,
-    { cwd: '/repo', runCommand, redact: identityRedact },
-    Date.parse(observedAt),
-  )
-
-  const question = context.questions[0]
+  const question = (
+    await captureProposalContext(
+      contextInput,
+      { cwd: '/repo', runCommand, redact: identityRedact },
+      Date.parse(observedAt),
+    )
+  ).questions[0]
   assert.ok(question)
   assert.equal(question.status, 'active')
   assert.equal(
@@ -126,43 +126,43 @@ test('captureProposalContext: model 由来の判断文脈を永続化前に reda
   const marker = ['private', 'marker'].join('-')
   const baseQuestion = contextInput.questions[0]
   assert.ok(baseQuestion)
-  const input: LoopProposalContextInput = {
-    questions: [
+  const question = (
+    await captureProposalContext(
       {
-        ...baseQuestion,
-        question: `question ${marker}`,
-        items: baseQuestion.items.map((item) => {
-          return {
-            ...item,
-            label: `label ${marker}`,
-            currentState: `observed ${marker}`,
-          }
-        }),
-        choices: baseQuestion.choices.map((choice) => {
-          return {
-            ...choice,
-            meaning: `choice ${marker}`,
-          }
-        }),
-        ask: `ask ${marker}`,
-        recommendation: { choiceId: 'a', reason: `recommendation ${marker}` },
+        questions: [
+          {
+            ...baseQuestion,
+            question: `question ${marker}`,
+            items: baseQuestion.items.map((item) => {
+              return {
+                ...item,
+                label: `label ${marker}`,
+                currentState: `observed ${marker}`,
+              }
+            }),
+            choices: baseQuestion.choices.map((choice) => {
+              return {
+                ...choice,
+                meaning: `choice ${marker}`,
+              }
+            }),
+            ask: `ask ${marker}`,
+            recommendation: { choiceId: 'a', reason: `recommendation ${marker}` },
+          },
+        ],
       },
-    ],
-  }
-  const context = await captureProposalContext(
-    input,
-    {
-      cwd: '/repo',
-      runCommand: async () => {
-        throw new Error('offline')
+      {
+        cwd: '/repo',
+        runCommand: async () => {
+          throw new Error('offline')
+        },
+        redact: (text) => {
+          return text.replaceAll(marker, '[REDACTED]')
+        },
       },
-      redact: (text) => {
-        return text.replaceAll(marker, '[REDACTED]')
-      },
-    },
-    Date.parse(observedAt),
-  )
-  const question = context.questions[0]
+      Date.parse(observedAt),
+    )
+  ).questions[0]
   assert.ok(question)
   assert.equal(question.question, 'question [REDACTED]')
   assert.equal(question.items[0]?.label, 'label [REDACTED]')
@@ -206,7 +206,7 @@ test.each([
     _command: string,
     _args: readonly string[],
     _options: BoundedCommandOptions,
-  ): Promise<BoundedProcessResult> {
+  ) {
     const data = results.shift()
     assert.ok(data)
     const stdout = JSON.stringify(data)
@@ -219,13 +219,12 @@ test.each([
       stderrBytes: 0,
       terminationReason: undefined,
       terminationConfirmed: true,
-    }
+    } satisfies BoundedProcessResult
   }
   const commandContext = { cwd: '/repo', runCommand, redact: identityRedact }
-  const initial = await captureProposalContext(contextInput, commandContext, Date.parse(observedAt))
 
   const refreshed = await refreshProposalContext(
-    initial,
+    await captureProposalContext(contextInput, commandContext, Date.parse(observedAt)),
     commandContext,
     Date.parse('2026-12-15T09:31:00.000Z'),
   )
@@ -237,7 +236,7 @@ test.each([
 
 test('refreshProposalContext: 参照先を読めないときは有効性と最後に確認した状態を保持する', async () => {
   let attempt = 0
-  async function runCommand(): Promise<BoundedProcessResult> {
+  async function runCommand() {
     attempt += 1
     if (attempt > 1) {
       return {
@@ -249,7 +248,7 @@ test('refreshProposalContext: 参照先を読めないときは有効性と最�
         stderrBytes: 0,
         terminationReason: undefined,
         terminationConfirmed: true,
-      }
+      } satisfies BoundedProcessResult
     }
     const stdout = JSON.stringify({
       state: 'OPEN',
@@ -268,19 +267,16 @@ test('refreshProposalContext: 参照先を読めないときは有効性と最�
       stderrBytes: 0,
       terminationReason: undefined,
       terminationConfirmed: true,
-    }
+    } satisfies BoundedProcessResult
   }
   const commandContext = { cwd: '/repo', runCommand, redact: identityRedact }
   const initial = await captureProposalContext(contextInput, commandContext, Date.parse(observedAt))
   const initialItem = initial.questions[0]?.items[0]
   assert.ok(initialItem)
 
-  const refreshed = await refreshProposalContext(
-    initial,
-    commandContext,
-    Date.parse('2026-12-15T09:31:00.000Z'),
-  )
-  const question = refreshed.questions[0]
+  const question = (
+    await refreshProposalContext(initial, commandContext, Date.parse('2026-12-15T09:31:00.000Z'))
+  ).questions[0]
   const item = question?.items[0]
   assert.ok(question)
   assert.ok(item)
@@ -297,23 +293,22 @@ test('refreshProposalContext: 参照先を読めないときは有効性と最�
 test('captureProposalContext: GitHub Project item の URL と status を確認する', async () => {
   const baseQuestion = contextInput.questions[0]
   assert.ok(baseQuestion)
-  const input: LoopProposalContextInput = {
-    questions: [
-      {
-        ...baseQuestion,
-        items: [
-          {
-            label: 'Project item PVTI_ab12',
-            url: 'https://github.com/orgs/koh110/projects/42?itemId=PVTI_ab12',
-            currentState: 'Review',
-          },
-        ],
-      },
-    ],
-  }
   let commandArgs: readonly string[] = []
   const context = await captureProposalContext(
-    input,
+    {
+      questions: [
+        {
+          ...baseQuestion,
+          items: [
+            {
+              label: 'Project item PVTI_ab12',
+              url: 'https://github.com/orgs/koh110/projects/42?itemId=PVTI_ab12',
+              currentState: 'Review',
+            },
+          ],
+        },
+      ],
+    },
     {
       cwd: '/repo',
       redact: identityRedact,
@@ -345,23 +340,22 @@ test('captureProposalContext: GitHub Project item の URL と status を確認�
 test('captureProposalContext: 未対応 memo URL は未確認として active のまま保持する', async () => {
   const baseQuestion = contextInput.questions[0]
   assert.ok(baseQuestion)
-  const input: LoopProposalContextInput = {
-    questions: [
-      {
-        ...baseQuestion,
-        items: [
-          {
-            label: 'memo 42',
-            url: 'https://notes.example.test/memos/42',
-            currentState: '未アーカイブ',
-          },
-        ],
-      },
-    ],
-  }
   let commandCount = 0
   const context = await captureProposalContext(
-    input,
+    {
+      questions: [
+        {
+          ...baseQuestion,
+          items: [
+            {
+              label: 'memo 42',
+              url: 'https://notes.example.test/memos/42',
+              currentState: '未アーカイブ',
+            },
+          ],
+        },
+      ],
+    },
     {
       cwd: '/repo',
       redact: identityRedact,
@@ -385,7 +379,7 @@ test('captureProposalContext: 未対応 memo URL は未確認として active �
   )
 })
 
-function ghResult(stdout: string, exitCode = 0): BoundedProcessResult {
+function ghResult(stdout: string, exitCode = 0) {
   return {
     exitCode,
     signal: null,
@@ -395,7 +389,7 @@ function ghResult(stdout: string, exitCode = 0): BoundedProcessResult {
     stderrBytes: 0,
     terminationReason: undefined,
     terminationConfirmed: true,
-  }
+  } satisfies BoundedProcessResult
 }
 
 const openPr = JSON.stringify({
@@ -457,20 +451,24 @@ test('gh の取得失敗は stale ではなく未検証として扱い、質問�
   )
 
   // 取得できて状態が変わっていれば、従来どおり stale になる
-  const changed = await refreshProposalContext(
-    acknowledged,
-    {
-      cwd: '/repo',
-      runCommand: async () => {
-        return ghResult(
-          JSON.stringify({ ...JSON.parse(openPr), updatedAt: '2026-12-15T09:30:00.000Z' }),
-        )
-      },
-      redact: identityRedact,
-    },
-    Date.parse(observedAt) + 180_000,
+  assert.equal(
+    (
+      await refreshProposalContext(
+        acknowledged,
+        {
+          cwd: '/repo',
+          runCommand: async () => {
+            return ghResult(
+              JSON.stringify({ ...JSON.parse(openPr), updatedAt: '2026-12-15T09:30:00.000Z' }),
+            )
+          },
+          redact: identityRedact,
+        },
+        Date.parse(observedAt) + 180_000,
+      )
+    ).questions[0]?.status,
+    'stale',
   )
-  assert.equal(changed.questions[0]?.status, 'stale')
 })
 
 test('markProposalContextUnavailable: 例外時もstale理由と最後の確認値を保持する', async () => {
@@ -489,37 +487,34 @@ test('markProposalContextUnavailable: 例外時もstale理由と最後の確認�
   assert.ok(priorQuestion)
   const priorItem = priorQuestion.items[0]
   assert.ok(priorItem)
-  const legacyStale = {
-    ...captured,
-    questions: [
-      {
-        ...priorQuestion,
-        status: 'stale' as const,
-        statusReason: '人間の確認が必要です',
-        statusReasonCode: 'manual-review' as const,
-        manuallyReviewedAt: null,
-        items: [
-          {
-            ...priorItem,
-            baselineKey: null,
-            currentState: 'last known state',
-            status: 'stale' as const,
-            verification: {
-              ...priorItem.verification,
-              status: 'review_required' as const,
-              lastVerifiedAt: null,
+  const question = markProposalContextUnavailable(
+    {
+      ...captured,
+      questions: [
+        {
+          ...priorQuestion,
+          status: 'stale' as const,
+          statusReason: '人間の確認が必要です',
+          statusReasonCode: 'manual-review' as const,
+          manuallyReviewedAt: null,
+          items: [
+            {
+              ...priorItem,
+              baselineKey: null,
+              currentState: 'last known state',
+              status: 'stale' as const,
+              verification: {
+                ...priorItem.verification,
+                status: 'review_required' as const,
+                lastVerifiedAt: null,
+              },
             },
-          },
-        ],
-      },
-    ],
-  }
-
-  const unavailable = markProposalContextUnavailable(
-    legacyStale,
+          ],
+        },
+      ],
+    },
     Date.parse('2026-12-15T10:00:00.000Z'),
-  )
-  const question = unavailable.questions[0]
+  ).questions[0]
   const item = question?.items[0]
   assert.ok(question)
   assert.ok(item)

@@ -12,7 +12,7 @@ const BEFORE_WORK = '2026-12-27T09:59:00Z'
 const DURING_WORK = '2026-12-27T10:15:00Z'
 const AFTER_WORK = '2026-12-27T10:31:00Z'
 
-function goalFixture(key: string, scope: string[]): LoopGoal {
+function goalFixture(key: string, scope: string[]) {
   return {
     key,
     objective: '目的',
@@ -23,12 +23,12 @@ function goalFixture(key: string, scope: string[]): LoopGoal {
     updatedAt: '2026-12-01T00:00:00.000Z',
     reviewAt: null,
     lastPatrolAt: null,
-  }
+  } satisfies LoopGoal
 }
 
 const GOAL_A = goalFixture('goal-a', ['github:koh110/araya', 'ghproject:koh110/1'])
 
-function workFixture(overrides: Partial<LoopWorkRecord> = {}): LoopWorkRecord {
+function workFixture(overrides: Partial<LoopWorkRecord> = {}) {
   return {
     requestId: 'loop-patrol:goal-a:1',
     goalKeys: ['goal-a'],
@@ -38,7 +38,7 @@ function workFixture(overrides: Partial<LoopWorkRecord> = {}): LoopWorkRecord {
     totalTokens: 1_000,
     changedUrls: [],
     ...overrides,
-  }
+  } satisfies LoopWorkRecord
 }
 
 function prUrl(number: number) {
@@ -79,17 +79,15 @@ function githubFixture(items: Record<string, unknown>) {
       nowMs: () => {
         return NOW_MS
       },
-      runCommand: async (
-        _command: string,
-        args: readonly string[],
-      ): Promise<BoundedProcessResult> => {
+      runCommand: async (_command: string, args: readonly string[]) => {
         const query = args.at(-1) ?? ''
         queries.push(query)
-        const matches = query.matchAll(
-          /(i\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{\s+issueOrPullRequest\(number: (\d+)\)/gu,
-        )
         const data = Object.fromEntries(
-          [...matches].map(([, alias, owner, repo, number]) => {
+          [
+            ...query.matchAll(
+              /(i\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{\s+issueOrPullRequest\(number: (\d+)\)/gu,
+            ),
+          ].map(([, alias, owner, repo, number]) => {
             const item = items[`${owner}/${repo}#${number}`]
 
             return [alias, item === undefined ? null : { issueOrPullRequest: item }]
@@ -106,7 +104,7 @@ function githubFixture(items: Record<string, unknown>) {
           stderrBytes: 0,
           terminationReason: undefined,
           terminationConfirmed: true,
-        }
+        } satisfies BoundedProcessResult
       },
     },
   }
@@ -130,28 +128,28 @@ test('loop outcomes: 作業中に作成・更新された PR・Issue だけを�
       comments: [{ createdAt: AFTER_WORK, lastEditedAt: null }, { createdAt: BEFORE_WORK }],
     }),
   })
-  const text = await loopWorkOutcomesText({
-    records: [
-      workFixture({
-        changedUrls: [
-          prUrl(1),
-          prUrl(2),
-          prUrl(3),
-          issueUrl(4),
-          issueUrl(5),
-          issueUrl(6),
-          'https://github.com/other/repo/pull/7',
-          issueUrl(8),
-        ],
-      }),
-    ],
-    goals: [GOAL_A],
-    period: PERIOD,
-    github: github.context,
-  })
-
   assert.equal(
-    text.split('\n\n')[1],
+    (
+      await loopWorkOutcomesText({
+        records: [
+          workFixture({
+            changedUrls: [
+              prUrl(1),
+              prUrl(2),
+              prUrl(3),
+              issueUrl(4),
+              issueUrl(5),
+              issueUrl(6),
+              'https://github.com/other/repo/pull/7',
+              issueUrl(8),
+            ],
+          }),
+        ],
+        goals: [GOAL_A],
+        period: PERIOD,
+        github: github.context,
+      })
+    ).split('\n\n')[1],
     [
       'goal goal-a: 1 件',
       '  検証: 成功 1 / 失敗 0 / 不明 0',
@@ -175,24 +173,24 @@ test('loop outcomes: 作業中に作成・更新された PR・Issue だけを�
 })
 
 test('loop outcomes: 同じ PR は goal ごとに 1 件とし、更新を確かめられた作業の結果を採る', async () => {
-  const github = githubFixture({
-    'koh110/araya#1': itemFixture({ pullRequestState: 'MERGED' }, [{ createdAt: DURING_WORK }]),
-  })
-  const text = await loopWorkOutcomesText({
-    records: [
-      workFixture({ goalKeys: ['goal-a', 'goal-b'], changedUrls: [prUrl(1)] }),
-      workFixture({
-        startedAtMs: Date.parse('2026-12-27T11:00:00.000Z'),
-        endedAtMs: Date.parse('2026-12-27T11:10:00.000Z'),
-        // GraphQL が整数として読めない番号の書き方も、同じ PR として読む
-        changedUrls: ['https://github.com/koh110/araya/pull/001'],
-      }),
-    ],
-    goals: [GOAL_A, goalFixture('goal-b', ['github:koh110/*'])],
-    period: PERIOD,
-    github: github.context,
-  })
-  const [, goalA, goalB] = text.split('\n\n')
+  const [, goalA, goalB] = (
+    await loopWorkOutcomesText({
+      records: [
+        workFixture({ goalKeys: ['goal-a', 'goal-b'], changedUrls: [prUrl(1)] }),
+        workFixture({
+          startedAtMs: Date.parse('2026-12-27T11:00:00.000Z'),
+          endedAtMs: Date.parse('2026-12-27T11:10:00.000Z'),
+          // GraphQL が整数として読めない番号の書き方も、同じ PR として読む
+          changedUrls: ['https://github.com/koh110/araya/pull/001'],
+        }),
+      ],
+      goals: [GOAL_A, goalFixture('goal-b', ['github:koh110/*'])],
+      period: PERIOD,
+      github: githubFixture({
+        'koh110/araya#1': itemFixture({ pullRequestState: 'MERGED' }, [{ createdAt: DURING_WORK }]),
+      }).context,
+    })
+  ).split('\n\n')
 
   assert.match(goalA ?? '', /^goal goal-a: 2 件$/mu)
   assert.match(goalA ?? '', /PR: merge 済み 1 \/ open 0/u)
@@ -202,21 +200,23 @@ test('loop outcomes: 同じ PR は goal ごとに 1 件とし、更新を確か�
 })
 
 test('loop outcomes: 対象の repository が分からない goal の PR は、対象外ではなく不明にする', async () => {
-  const github = githubFixture({
-    'koh110/araya#1': itemFixture({ pullRequestState: 'MERGED' }, [{ createdAt: DURING_WORK }]),
-  })
   const changedUrls = [prUrl(1)]
-  const text = await loopWorkOutcomesText({
-    records: [
-      workFixture({ goalKeys: [], changedUrls }),
-      workFixture({ goalKeys: ['purged'], changedUrls }),
-      workFixture({ goalKeys: ['project-only'], changedUrls }),
-    ],
-    goals: [GOAL_A, goalFixture('project-only', ['ghproject:koh110/1'])],
-    period: PERIOD,
-    github: github.context,
-  })
-  const sections = text.split('\n\n').slice(1, 4)
+  const sections = (
+    await loopWorkOutcomesText({
+      records: [
+        workFixture({ goalKeys: [], changedUrls }),
+        workFixture({ goalKeys: ['purged'], changedUrls }),
+        workFixture({ goalKeys: ['project-only'], changedUrls }),
+      ],
+      goals: [GOAL_A, goalFixture('project-only', ['ghproject:koh110/1'])],
+      period: PERIOD,
+      github: githubFixture({
+        'koh110/araya#1': itemFixture({ pullRequestState: 'MERGED' }, [{ createdAt: DURING_WORK }]),
+      }).context,
+    })
+  )
+    .split('\n\n')
+    .slice(1, 4)
 
   assert.deepEqual(
     sections.map((section) => {
@@ -233,26 +233,27 @@ test('loop outcomes: 対象の repository が分からない goal の PR は、�
 })
 
 test('loop outcomes: 分からない検証結果・申告・使用量は、0 や成功に含めず件数で示す', async () => {
-  const text = await loopWorkOutcomesText({
-    records: [
-      workFixture({ totalTokens: 1_234_567 }),
-      workFixture({
-        verification: 'failed',
-        endedAtMs: Date.parse('2026-12-27T11:45:00.000Z'),
-      }),
-      workFixture({
-        verification: 'unknown',
-        totalTokens: null,
-        changedUrls: null,
-        endedAtMs: Date.parse('2026-12-27T10:00:20.000Z'),
-      }),
-      workFixture({ endedAtMs: null, verification: 'unknown', totalTokens: null }),
-    ],
-    goals: [GOAL_A],
-    period: PERIOD,
-    github: githubFixture({}).context,
-  })
-  const [summary, goalA] = text.split('\n\n')
+  const [summary, goalA] = (
+    await loopWorkOutcomesText({
+      records: [
+        workFixture({ totalTokens: 1_234_567 }),
+        workFixture({
+          verification: 'failed',
+          endedAtMs: Date.parse('2026-12-27T11:45:00.000Z'),
+        }),
+        workFixture({
+          verification: 'unknown',
+          totalTokens: null,
+          changedUrls: null,
+          endedAtMs: Date.parse('2026-12-27T10:00:20.000Z'),
+        }),
+        workFixture({ endedAtMs: null, verification: 'unknown', totalTokens: null }),
+      ],
+      goals: [GOAL_A],
+      period: PERIOD,
+      github: githubFixture({}).context,
+    })
+  ).split('\n\n')
 
   assert.match(summary ?? '', /直近 7 日に始まった作業（2026-12-20T12:00:00\.000Z 以降）/u)
   assert.match(summary ?? '', /終わった作業 3 件（ほかに実行中 1 件）/u)
