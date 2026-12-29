@@ -851,7 +851,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
             }
           }
         },
-      } satisfies ProviderRegistration
+      }
     },
   }
 }
