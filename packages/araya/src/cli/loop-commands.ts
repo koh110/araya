@@ -170,7 +170,7 @@ const SETTINGS_SET_HELP = [
 ].join('\n')
 
 /** --help が指す subcommand 単位のヘルプ。該当がなければ null（呼び出し側が全体ヘルプを出す） */
-export function loopSubcommandHelp(args: readonly string[]): string | null {
+export function loopSubcommandHelp(args: readonly string[]) {
   const positionals = args.filter((arg) => {
     return !arg.startsWith('-')
   })
@@ -206,8 +206,7 @@ function assertKnownOptions(
       continue
     }
 
-    const candidates = [camelToKebab(name), name.replace(/s$/u, '')]
-    const suggestion = candidates.find((candidate) => {
+    const suggestion = [camelToKebab(name), name.replace(/s$/u, '')].find((candidate) => {
       return candidate !== name && known.includes(candidate)
     })
     throw new Error(
@@ -392,17 +391,21 @@ function assertGoalUpdateTransportLimits(key: string, patch: LoopGoalUpdatePatch
     }
   }
 
-  const frame = `${JSON.stringify({
-    version: 1,
-    id: SAMPLE_LOOP_REQUEST_ID,
-    op: 'control.execute',
-    requestId: SAMPLE_LOOP_REQUEST_ID,
-    commandName: 'loop',
-    subcommandGroup: 'goal',
-    subcommand: 'update',
-    options,
-  })}\n`
-  if (Buffer.byteLength(frame, 'utf8') > MAX_LOOP_GOAL_FRAME_BYTES) {
+  if (
+    Buffer.byteLength(
+      `${JSON.stringify({
+        version: 1,
+        id: SAMPLE_LOOP_REQUEST_ID,
+        op: 'control.execute',
+        requestId: SAMPLE_LOOP_REQUEST_ID,
+        commandName: 'loop',
+        subcommandGroup: 'goal',
+        subcommand: 'update',
+        options,
+      })}\n`,
+      'utf8',
+    ) > MAX_LOOP_GOAL_FRAME_BYTES
+  ) {
     throw new Error('loop_invalid_argument: goal update の要求全体は32 KiB以内にしてください')
   }
 }
@@ -448,11 +451,11 @@ function goalKeysText(state: LoopState, goalKeys: readonly string[]) {
 
   return goalKeys
     .map((entry) => {
-      const known = state.goals.some((goal) => {
+      return state.goals.some((goal) => {
         return goal.key === entry
       })
-
-      return known ? entry : `${entry}${MISSING_GOAL_KEY_MARK}`
+        ? entry
+        : `${entry}${MISSING_GOAL_KEY_MARK}`
     })
     .join(', ')
 }
@@ -530,16 +533,16 @@ function goalPurgeLines(purged: LoopGoalPurge) {
 }
 
 function proposalLine(state: LoopState, proposal: LoopProposal, nowMs = Date.now()) {
-  const status =
-    proposal.status !== 'open'
-      ? proposal.status
-      : isLoopProposalExpired(proposal, nowMs)
-        ? 'expired'
-        : isLoopProposalPending(proposal, nowMs)
-          ? 'open'
-          : 'stale'
   return [
-    `- ${proposal.key} [${status}] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
+    `- ${proposal.key} [${
+      proposal.status !== 'open'
+        ? proposal.status
+        : isLoopProposalExpired(proposal, nowMs)
+          ? 'expired'
+          : isLoopProposalPending(proposal, nowMs)
+            ? 'open'
+            : 'stale'
+    }] ${proposal.decision} goals=${goalKeysText(state, proposal.goalKeys)}`,
     `  reason: ${proposal.reason}`,
     `  created: ${toJst(proposal.createdAt)} / confirmed: ${toJst(proposal.updatedAt)} / expires: ${toJst(proposal.expiresAt)} / reminders: ${proposal.reminders}`,
     ...(proposal.closure === undefined
@@ -590,7 +593,7 @@ function proposalInjectNotes(
 }
 
 // ISO 8601 UTC 文字列を JST の「yyyy/MM/dd HH:mm:ss」に変換する。parse 不能なら原文を返す
-function toJst(isoString: string): string {
+function toJst(isoString: string) {
   const ms = Date.parse(isoString)
   if (Number.isNaN(ms)) return isoString
   return new Intl.DateTimeFormat('ja-JP', {
@@ -654,37 +657,42 @@ function workText(request: LoopInjectRequest, nowMs = Date.now()) {
     return `${request.workOutcome} / model/token: 不明`
   }
 
-  const targetText =
-    evidence.target.kind === 'unknown'
-      ? `target: unknown (${evidence.target.reason})`
-      : `target: ${evidence.target.kind} ${evidence.target.value}`
-  const verificationText =
-    evidence.verification.status === 'unknown'
-      ? `verification: unknown (${evidence.verification.reason})`
-      : `verification: ${evidence.verification.status} / ${evidence.verification.method} / ${evidence.verification.result}`
-  const reportText =
-    evidence.reportRef === null
-      ? 'report: unavailable'
-      : `report: conversation ${evidence.reportRef.conversationId} items ${evidence.reportRef.itemIds.join(', ')}`
-
   return (
     `${evidence.outcome} @ ${evidence.finishedAt}` +
     (evidence.durationMs === null ? '' : ` (${Math.floor(evidence.durationMs / 1000)}s)`) +
-    ` / ${modelUsageText(evidence.modelUsage)} / ${targetText} / ${verificationText} / ${reportText}`
+    ` / ${modelUsageText(evidence.modelUsage)} / ${evidenceTargetText(evidence)} / ${evidenceVerificationText(evidence)} / ${evidenceReportText(evidence)}`
   )
 }
 
-function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.now()) {
-  const error = request.lastError === null ? '' : ` / lastError: ${request.lastError}`
-  const origin =
-    request.patrolGoalKey === null
-      ? `proposal=${request.proposalKey}`
-      : `patrol goal=${request.patrolGoalKey}`
+type InjectWorkEvidence = NonNullable<LoopInjectRequest['workEvidence']>
 
+function evidenceTargetText(evidence: InjectWorkEvidence) {
+  return evidence.target.kind === 'unknown'
+    ? `target: unknown (${evidence.target.reason})`
+    : `target: ${evidence.target.kind} ${evidence.target.value}`
+}
+
+function evidenceVerificationText(evidence: InjectWorkEvidence) {
+  return evidence.verification.status === 'unknown'
+    ? `verification: unknown (${evidence.verification.reason})`
+    : `verification: ${evidence.verification.status} / ${evidence.verification.method} / ${evidence.verification.result}`
+}
+
+function evidenceReportText(evidence: InjectWorkEvidence) {
+  return evidence.reportRef === null
+    ? 'report: unavailable'
+    : `report: conversation ${evidence.reportRef.conversationId} items ${evidence.reportRef.itemIds.join(', ')}`
+}
+
+function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.now()) {
   return [
-    `- ${request.key} [${request.status}] ${request.decision} ${origin} goals=${goalKeysText(state, request.goalKeys)}`,
+    `- ${request.key} [${request.status}] ${request.decision} ${
+      request.patrolGoalKey === null
+        ? `proposal=${request.proposalKey}`
+        : `patrol goal=${request.patrolGoalKey}`
+    } goals=${goalKeysText(state, request.goalKeys)}`,
     `  authorized: ${request.authorizedBy} @ ${toJst(request.authorizedAt)} / attempts: ${request.attempts}/${MAX_INJECT_ATTEMPTS}`,
-    `  injectedAt: ${request.injectedAt != null ? toJst(request.injectedAt) : '（まだ）'} / work: ${workText(request, nowMs)}${error}`,
+    `  injectedAt: ${request.injectedAt != null ? toJst(request.injectedAt) : '（まだ）'} / work: ${workText(request, nowMs)}${request.lastError === null ? '' : ` / lastError: ${request.lastError}`}`,
   ].join('\n')
 }
 
@@ -693,10 +701,12 @@ function workFollowUpText(
   injectKey: string,
   delta: readonly LoopGoalEvidenceDelta[],
 ) {
-  const request = state.injectRequests.find((entry) => {
-    return entry.key === injectKey
-  })
-  const followUp = classifyWorkFollowUp(request?.workEvidence, delta)
+  const followUp = classifyWorkFollowUp(
+    state.injectRequests.find((entry) => {
+      return entry.key === injectKey
+    })?.workEvidence,
+    delta,
+  )
 
   switch (followUp.kind) {
     case 'verified_change_observed':
@@ -719,12 +729,12 @@ function evidenceGoalLines(state: LoopState, evidence: readonly LoopGoalEvidence
     lines.push(`goal ${goal.goalKey}`)
 
     for (const delivery of goal.deliveries) {
-      const evidenceNote =
-        delivery.deliveredEvidenceKey === null
-          ? 'delivery までに観測がなく evidence 未取得'
-          : `delivery 時点の観測: ${delivery.deliveredEvidenceKey}`
       lines.push(
-        `  inject ${delivery.injectKey} [${delivery.decision}] @ ${toJst(delivery.injectedAt)}（${evidenceNote}）`,
+        `  inject ${delivery.injectKey} [${delivery.decision}] @ ${toJst(delivery.injectedAt)}（${
+          delivery.deliveredEvidenceKey === null
+            ? 'delivery までに観測がなく evidence 未取得'
+            : `delivery 時点の観測: ${delivery.deliveredEvidenceKey}`
+        }）`,
       )
 
       lines.push(`    ${workFollowUpText(state, delivery.injectKey, delivery.delta)}`)
@@ -768,9 +778,6 @@ function nextOccurrenceOf(state: LoopState, nowMs: number) {
 
 function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
   const settings = state.settings
-  const active = state.goals.filter((goal) => {
-    return goal.status === 'active'
-  })
   const next = nextOccurrenceOf(state, nowMs)
   const lastRun = state.runs.at(-1)
   const lines = [
@@ -788,7 +795,11 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
     `digestHourUtc: ${settings.digestHourUtc ?? 'none'} / resetConversationAfterRuns: ${settings.resetConversationAfterRuns} / goalReviewDays: ${settings.goalReviewDays} / goalPatrolMinutes: ${settings.goalPatrolMinutes}`,
     `inject: autoDispatch=${settings.autoDispatch} / maxInjectsPerDay=${settings.maxInjectsPerDay} / cooldown=${settings.injectCooldownMinutes}分`,
     `conversationRead: ${settings.conversationRead}（判断 run が main 会話 transcript を read_conversation で読めるか）`,
-    `active goals: ${active.length}/${state.goals.length}（max ${MAX_GOALS}）`,
+    `active goals: ${
+      state.goals.filter((goal) => {
+        return goal.status === 'active'
+      }).length
+    }/${state.goals.length}（max ${MAX_GOALS}）`,
     ...state.goals.map(goalLine),
     `lastOccurrenceAt: ${state.loop.lastOccurrenceAt != null ? toJst(state.loop.lastOccurrenceAt) : '（なし）'}`,
     `next occurrence: ${toJst(next.at)}${next.due ? '（now 以降は即実行）' : ''}`,
@@ -928,6 +939,38 @@ function goalUpdateDiffLines(before: LoopGoal | undefined, after: LoopGoal) {
   return lines.length === 0 ? '\n（変更はありませんでした）' : `\n変更内容:\n${lines.join('\n')}`
 }
 
+// inject request を作らなかった理由ごとの案内
+const INJECT_SKIP_GUIDANCE: Record<string, string> = {
+  cooldown:
+    '前の inject からの cooldown 中です（araya loop settings set --inject-cooldown-minutes <分> / Discord の /loop settings set inject-cooldown-minutes:<分>）',
+  daily_limit:
+    '1 UTC 日の inject 上限です（araya loop settings set --max-injects-per-day <件数>、0 で無制限 / Discord の /loop settings set max-injects-per-day:<件数>）',
+  already_pending: '同じ proposal への inject がまだ未完了です（araya loop inject list）',
+  auto_dispatch_off: 'autoDispatch=false では人間の dispatch だけが inject されます',
+  verification_required:
+    '参照先の確認が必要です。利用できない間は実行されず、明示承認後に再確認します',
+}
+
+function recentRunsText(runs: LoopState['runs'], limit: number) {
+  if (runs.length === 0) {
+    return '判断 run の記録はありません'
+  }
+
+  return runs
+    .slice(-Math.max(1, Math.min(100, limit)))
+    .reverse()
+    .map((run) => {
+      return `${toJst(run.decidedAt)} ${run.decision} [${run.occurrenceKey}]\n  reason: ${run.reason}${
+        run.observationGaps.length > 0 ? ` gaps: ${run.observationGaps.join(' / ')}` : ''
+      }${
+        run.conversationReads.calls > 0
+          ? `\n  reads: ${run.conversationReads.calls} calls / ${run.conversationReads.entries} entries / ${run.conversationReads.chars} chars`
+          : ''
+      }`
+    })
+    .join('\n')
+}
+
 export async function runLoopCommand(args: readonly string[], deps: LoopCommandDependencies) {
   const { positionals, options } = parseLoopArguments(args)
   // --data-dir を明示指定しない限り ARAYA_DATA_DIR / config の resolution を使う（常駐 process と同じ file）
@@ -938,8 +981,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
   const key = options.key
 
   if (command === 'status') {
-    const state = await readLoopState(dataDir)
-    deps.stdout(formatLoopStatus(state, deps.nowMs(), dataDir))
+    deps.stdout(formatLoopStatus(await readLoopState(dataDir), deps.nowMs(), dataDir))
 
     return
   }
@@ -977,11 +1019,11 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
       }
 
       if (subcommand === 'add') {
-        const state = await readLoopState(dataDir)
-        const exists = state.goals.some((goal) => {
-          return goal.key === key
-        })
-        if (exists) {
+        if (
+          (await readLoopState(dataDir)).goals.some((goal) => {
+            return goal.key === key
+          })
+        ) {
           throw new Error(
             `loop_goal_exists: goal key ${key} は既にあります（update を使ってください）`,
           )
@@ -990,20 +1032,25 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
           throw new Error('loop_invalid_argument: --objective が必要です')
         }
 
-        const result = await setGoal(
-          dataDir,
-          {
-            key,
-            objective: requestedObjective,
-            scope: goalListOf(options.scope) ?? [],
-            constraints: goalListOf(options.constraint) ?? [],
-            reviewAt: options['review-at'],
-            ...goalAutoDispatchOf(options['auto-dispatch']),
-            ...goalPermissionOf(options.permission),
-          },
-          { replace: false },
+        deps.stdout(
+          `追加しました:\n${goalLine(
+            (
+              await setGoal(
+                dataDir,
+                {
+                  key,
+                  objective: requestedObjective,
+                  scope: goalListOf(options.scope) ?? [],
+                  constraints: goalListOf(options.constraint) ?? [],
+                  reviewAt: options['review-at'],
+                  ...goalAutoDispatchOf(options['auto-dispatch']),
+                  ...goalPermissionOf(options.permission),
+                },
+                { replace: false },
+              )
+            ).goal,
+          )}`,
         )
-        deps.stdout(`追加しました:\n${goalLine(result.goal)}`)
 
         return
       }
@@ -1073,10 +1120,21 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         )
       }
 
-      const status: LoopGoalStatus =
-        subcommand === 'pause' ? 'paused' : subcommand === 'resume' ? 'active' : 'retired'
-      const goal = await setGoalStatus(dataDir, key, status)
-      deps.stdout(`goal ${key} の status を ${goal.status} にしました`)
+      deps.stdout(
+        `goal ${key} の status を ${
+          (
+            await setGoalStatus(
+              dataDir,
+              key,
+              (subcommand === 'pause'
+                ? 'paused'
+                : subcommand === 'resume'
+                  ? 'active'
+                  : 'retired') satisfies LoopGoalStatus,
+            )
+          ).status
+        } にしました`,
+      )
 
       return
     }
@@ -1101,8 +1159,7 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
 
   if (command === 'settings') {
     if (subcommand === undefined || subcommand === 'show') {
-      const state = await readLoopState(dataDir)
-      deps.stdout(settingsSummary(state.settings))
+      deps.stdout(settingsSummary((await readLoopState(dataDir)).settings))
 
       return
     }
@@ -1126,40 +1183,43 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
         throw new Error('loop_invalid_argument: --mode は dry_run または active')
       }
 
-      const settings = await updateSettings(dataDir, {
-        enabled: booleanOf('enabled', options.enabled),
-        mode,
-        tickMinutes: integerOf('tick-minutes', options['tick-minutes']),
-        maxRunsPerDay: integerOf('max-runs-per-day', options['max-runs-per-day']),
-        notifyDecisions: decisionsOf(options['notify-decisions']),
-        precheckObservation: booleanOf('precheck', options.precheck),
-        watchdogHours: integerOf('watchdog-hours', options['watchdog-hours']),
-        digestHourUtc:
-          options['digest-hour-utc'] === undefined
-            ? undefined
-            : options['digest-hour-utc'].trim().toLowerCase() === 'none'
-              ? null
-              : integerOf('digest-hour-utc', options['digest-hour-utc']),
-        resetConversationAfterRuns: integerOf(
-          'reset-conversation-after-runs',
-          options['reset-conversation-after-runs'],
-        ),
-        goalReviewDays: integerOf('goal-review-days', options['goal-review-days']),
-        goalPatrolMinutes: integerOf('goal-patrol-minutes', options['goal-patrol-minutes']),
-        proposalTtlHours: integerOf('proposal-ttl-hours', options['proposal-ttl-hours']),
-        maxProposalReminders: integerOf(
-          'max-proposal-reminders',
-          options['max-proposal-reminders'],
-        ),
-        autoDispatch: booleanOf('auto-dispatch', options['auto-dispatch']),
-        conversationRead: booleanOf('conversation-read', options['conversation-read']),
-        maxInjectsPerDay: integerOf('max-injects-per-day', options['max-injects-per-day']),
-        injectCooldownMinutes: integerOf(
-          'inject-cooldown-minutes',
-          options['inject-cooldown-minutes'],
-        ),
-      })
-      deps.stdout(`settings を更新しました:\n${settingsSummary(settings)}`)
+      deps.stdout(
+        `settings を更新しました:\n${settingsSummary(
+          await updateSettings(dataDir, {
+            enabled: booleanOf('enabled', options.enabled),
+            mode,
+            tickMinutes: integerOf('tick-minutes', options['tick-minutes']),
+            maxRunsPerDay: integerOf('max-runs-per-day', options['max-runs-per-day']),
+            notifyDecisions: decisionsOf(options['notify-decisions']),
+            precheckObservation: booleanOf('precheck', options.precheck),
+            watchdogHours: integerOf('watchdog-hours', options['watchdog-hours']),
+            digestHourUtc:
+              options['digest-hour-utc'] === undefined
+                ? undefined
+                : options['digest-hour-utc'].trim().toLowerCase() === 'none'
+                  ? null
+                  : integerOf('digest-hour-utc', options['digest-hour-utc']),
+            resetConversationAfterRuns: integerOf(
+              'reset-conversation-after-runs',
+              options['reset-conversation-after-runs'],
+            ),
+            goalReviewDays: integerOf('goal-review-days', options['goal-review-days']),
+            goalPatrolMinutes: integerOf('goal-patrol-minutes', options['goal-patrol-minutes']),
+            proposalTtlHours: integerOf('proposal-ttl-hours', options['proposal-ttl-hours']),
+            maxProposalReminders: integerOf(
+              'max-proposal-reminders',
+              options['max-proposal-reminders'],
+            ),
+            autoDispatch: booleanOf('auto-dispatch', options['auto-dispatch']),
+            conversationRead: booleanOf('conversation-read', options['conversation-read']),
+            maxInjectsPerDay: integerOf('max-injects-per-day', options['max-injects-per-day']),
+            injectCooldownMinutes: integerOf(
+              'inject-cooldown-minutes',
+              options['inject-cooldown-minutes'],
+            ),
+          }),
+        )}`,
+      )
 
       return
     }
@@ -1295,19 +1355,9 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
 
     if (enqueued.request === null) {
       const reason = enqueued.skipped ?? 'unknown'
-      const guidance: Record<string, string> = {
-        cooldown:
-          '前の inject からの cooldown 中です（araya loop settings set --inject-cooldown-minutes <分> / Discord の /loop settings set inject-cooldown-minutes:<分>）',
-        daily_limit:
-          '1 UTC 日の inject 上限です（araya loop settings set --max-injects-per-day <件数>、0 で無制限 / Discord の /loop settings set max-injects-per-day:<件数>）',
-        already_pending: '同じ proposal への inject がまだ未完了です（araya loop inject list）',
-        auto_dispatch_off: 'autoDispatch=false では人間の dispatch だけが inject されます',
-        verification_required:
-          '参照先の確認が必要です。利用できない間は実行されず、明示承認後に再確認します',
-      }
 
       deps.stdout(
-        `inject request を作りませんでした（${reason}）\n  ${guidance[reason] ?? ''}`.trimEnd(),
+        `inject request を作りませんでした（${reason}）\n  ${INJECT_SKIP_GUIDANCE[reason] ?? ''}`.trimEnd(),
       )
 
       return
@@ -1355,30 +1405,8 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
   }
 
   if (command === 'runs') {
-    const state = await readLoopState(dataDir)
-    const limit = integerOf('limit', options.limit) ?? 10
-
-    if (state.runs.length === 0) {
-      deps.stdout('判断 run の記録はありません')
-
-      return
-    }
-
-    const shown = state.runs.slice(-Math.max(1, Math.min(100, limit))).reverse()
-
     deps.stdout(
-      shown
-        .map((run) => {
-          const gaps =
-            run.observationGaps.length > 0 ? ` gaps: ${run.observationGaps.join(' / ')}` : ''
-          const reads =
-            run.conversationReads.calls > 0
-              ? `\n  reads: ${run.conversationReads.calls} calls / ${run.conversationReads.entries} entries / ${run.conversationReads.chars} chars`
-              : ''
-
-          return `${toJst(run.decidedAt)} ${run.decision} [${run.occurrenceKey}]\n  reason: ${run.reason}${gaps}${reads}`
-        })
-        .join('\n'),
+      recentRunsText((await readLoopState(dataDir)).runs, integerOf('limit', options.limit) ?? 10),
     )
 
     return
@@ -1388,10 +1416,6 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     // 読むだけ。Goal の status も inject request も state も変更しない（docs/spec/loop-minimal.md）
     const state = await readLoopState(dataDir)
     const evidence = goalEvidenceOf(state, deps.nowMs())
-    const deliveries = evidence.reduce((total, goal) => {
-      return total + goal.deliveries.length
-    }, 0)
-
     if (evidence.length === 0) {
       const githubScopedGoalKeys = new Set(
         state.goals
@@ -1413,21 +1437,18 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
           })
         )
       })
-      const guidance =
-        githubScopedGoalKeys.size === 0
-          ? 'GitHub scope 付き goal に比較対象となる成功 delivery がありません（goal の scope を追加してください）'
-          : !hasSuccessfulGitHubDelivery && state.loop.observations.length === 0
-            ? `loop tick が gh 観測を走らせると snapshot が記録されます（観測は直近 ${OBSERVATION_SNAPSHOTS_KEPT} occurrence）。成功 delivery は araya loop dispatch --key <proposal key> で作成します`
-            : !hasSuccessfulGitHubDelivery
-              ? 'GitHub scope 付き goal の成功 delivery がありません（araya loop dispatch --key <proposal key> / Discord の /loop dispatch key:<proposal key>）'
-              : 'GitHub scope 付き goal と成功 delivery はありますが、比較可能な before / after snapshot がありません（delivery 時点の観測と delivery 以降の観測を確認してください）'
-
       deps.stdout(
         [
           'delivery 前後を比較できる観測 snapshot がまだありません（観測は直近 ' +
             OBSERVATION_SNAPSHOTS_KEPT +
             ' occurrence だけ保持します）',
-          guidance,
+          githubScopedGoalKeys.size === 0
+            ? 'GitHub scope 付き goal に比較対象となる成功 delivery がありません（goal の scope を追加してください）'
+            : !hasSuccessfulGitHubDelivery && state.loop.observations.length === 0
+              ? `loop tick が gh 観測を走らせると snapshot が記録されます（観測は直近 ${OBSERVATION_SNAPSHOTS_KEPT} occurrence）。成功 delivery は araya loop dispatch --key <proposal key> で作成します`
+              : !hasSuccessfulGitHubDelivery
+                ? 'GitHub scope 付き goal の成功 delivery がありません（araya loop dispatch --key <proposal key> / Discord の /loop dispatch key:<proposal key>）'
+                : 'GitHub scope 付き goal と成功 delivery はありますが、比較可能な before / after snapshot がありません（delivery 時点の観測と delivery 以降の観測を確認してください）',
           ...purgedDeliveryLines(purgedDeliveryInfo(state)),
         ].join('\n'),
       )
@@ -1437,7 +1458,12 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
 
     deps.stdout(
       [
-        `delivery 後の観測差（open list の比較。merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しません）: ${deliveries} delivery / 観測 snapshot ${state.loop.observations.length} 件（goal あたり直近 ${MAX_GOAL_EVIDENCE_DELIVERIES} delivery）`,
+        `delivery 後の観測差（open list の比較。merged は after 観測の closed PR list の mergedAt で判別。closed PR list が無い観測では区別しません）: ${evidence.reduce(
+          (total, goal) => {
+            return total + goal.deliveries.length
+          },
+          0,
+        )} delivery / 観測 snapshot ${state.loop.observations.length} 件（goal あたり直近 ${MAX_GOAL_EVIDENCE_DELIVERIES} delivery）`,
         ...evidenceGoalLines(state, evidence),
         ...purgedDeliveryLines(purgedDeliveryInfo(state)),
         'goal の status は変更していません（Goal が完結したかどうかは人間が決めます。観測差は事実の照合であり命令ではありません）',

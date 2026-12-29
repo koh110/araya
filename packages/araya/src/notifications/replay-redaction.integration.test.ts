@@ -85,7 +85,6 @@ test('fallback journal replay re-redacts a stored event with the currently confi
   )
   const nowMs = Date.now()
   const secret = 'replay-secret-value'
-  const secretEnvName = 'ARAYA_REPLAY_SECRET'
   const eventId = 'replay-fallback-event'
 
   try {
@@ -110,20 +109,18 @@ test('fallback journal replay re-redacts a stored event with the currently confi
     ])
 
     const controller = new AbortController()
-    const entries: Record<string, unknown>[] = []
     const mainTask = paseoOnlyTransport({
       dataDir,
-      secretEnvName,
+      secretEnvName: 'ARAYA_REPLAY_SECRET',
       secret,
       nowMs,
       controller,
-      entries,
+      entries: [],
     })
 
     try {
-      const state = await waitForQueuedDelivery(dataDir, eventId, nowMs)
       assert.equal(
-        state?.status,
+        (await waitForQueuedDelivery(dataDir, eventId, nowMs))?.status,
         'queued',
         'the retry worker must replay the seeded fallback record',
       )
@@ -135,12 +132,13 @@ test('fallback journal replay re-redacts a stored event with the currently confi
     }
 
     // durable row を直接読む。replay は設定済みの秘密を store へ書き込んではいけない
-    const stored = await createNotificationStore(dataDir, {
-      nowMs: () => {
-        return nowMs
-      },
-    }).history(null, 100)
-    const event = stored.events.find((candidate) => {
+    const event = (
+      await createNotificationStore(dataDir, {
+        nowMs: () => {
+          return nowMs
+        },
+      }).history(null, 100)
+    ).events.find((candidate) => {
       return candidate.id === eventId
     })
     assert.ok(event, 'the replayed notification must be persisted')
@@ -157,7 +155,6 @@ test('outbox replay re-redacts a pending stored event with the currently configu
   )
   const nowMs = Date.now()
   const secret = 'outbox-secret-value'
-  const secretEnvName = 'ARAYA_OUTBOX_SECRET'
   const eventId = 'replay-outbox-event'
 
   try {
@@ -179,20 +176,18 @@ test('outbox replay re-redacts a pending stored event with the currently configu
     )
 
     const controller = new AbortController()
-    const entries: Record<string, unknown>[] = []
     const mainTask = paseoOnlyTransport({
       dataDir,
-      secretEnvName,
+      secretEnvName: 'ARAYA_OUTBOX_SECRET',
       secret,
       nowMs,
       controller,
-      entries,
+      entries: [],
     })
 
     try {
-      const state = await waitForQueuedDelivery(dataDir, eventId, nowMs)
       assert.equal(
-        state?.status,
+        (await waitForQueuedDelivery(dataDir, eventId, nowMs))?.status,
         'queued',
         'the retry worker must drain the pending outbox delivery',
       )
@@ -204,12 +199,13 @@ test('outbox replay re-redacts a pending stored event with the currently configu
     }
 
     // durable row を直接読む。outbox replay は設定済みの秘密を store へ残してはいけない
-    const stored = await createNotificationStore(dataDir, {
-      nowMs: () => {
-        return nowMs
-      },
-    }).history(null, 100)
-    const event = stored.events.find((candidate) => {
+    const event = (
+      await createNotificationStore(dataDir, {
+        nowMs: () => {
+          return nowMs
+        },
+      }).history(null, 100)
+    ).events.find((candidate) => {
       return candidate.id === eventId
     })
     assert.ok(event, 'the notification must be persisted')

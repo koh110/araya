@@ -53,7 +53,7 @@ function isStringOrNull(value: unknown): value is string | null {
 
 type AcpBridgeError = Error & { code: string; kind: 'AcpBridgeError' }
 
-function createAcpBridgeError(code: string): AcpBridgeError {
+function createAcpBridgeError(code: string) {
   const error: AcpBridgeError = Object.assign(new Error(code), {
     code,
     kind: 'AcpBridgeError' as const,
@@ -132,9 +132,11 @@ async function requestBridge(
       }
       const result = parsed
       if (!result.ok) {
-        const code =
-          typeof result.error?.code === 'string' ? result.error.code : 'bridge_request_failed'
-        fail(createAcpBridgeError(code))
+        fail(
+          createAcpBridgeError(
+            typeof result.error?.code === 'string' ? result.error.code : 'bridge_request_failed',
+          ),
+        )
         return
       }
       settled = true
@@ -155,11 +157,7 @@ type BridgeHistoryWatch = {
   close(): void
 }
 
-function openHistoryWatch(
-  socketPath: string,
-  conversationId: number,
-  signal?: AbortSignal,
-): Promise<BridgeHistoryWatch> {
+function openHistoryWatch(socketPath: string, conversationId: number, signal?: AbortSignal) {
   const id = randomUUID()
   const frame = Buffer.from(
     `${JSON.stringify({ version: BRIDGE_PROTOCOL_VERSION, id, op: 'conversation.watch', conversationId })}\n`,
@@ -168,7 +166,7 @@ function openHistoryWatch(
     return Promise.reject(createAcpBridgeError('bridge_request_too_large'))
   }
 
-  return new Promise((resolve, reject) => {
+  return new Promise<BridgeHistoryWatch>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const waiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>()
     let response = Buffer.alloc(0)
@@ -283,6 +281,12 @@ function openHistoryWatch(
       wake()
     }
 
+    // 取り出し済みの frame を buffer から落としてから、呼び出し側へ渡す
+    function consumeThrough(newline: number, line: Buffer) {
+      response = response.subarray(newline + 1)
+      return line
+    }
+
     handshakeTimer = setTimeout(() => {
       return finish(createAcpBridgeError('bridge_timeout'))
     }, 15_000)
@@ -299,9 +303,7 @@ function openHistoryWatch(
           finish(createAcpBridgeError('bridge_response_too_large'))
           return
         }
-        const line = response.subarray(0, newline)
-        response = response.subarray(newline + 1)
-        receiveFrame(line)
+        receiveFrame(consumeThrough(newline, response.subarray(0, newline)))
         if (closed) return
       }
       if (response.byteLength > MAX_RESPONSE_FRAME_BYTES) {
@@ -340,7 +342,7 @@ function resultOf(response: BridgeResponse) {
   return response.result
 }
 
-function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal) {
   if (signal.aborted) return Promise.reject(createAcpBridgeError('bridge_request_cancelled'))
 
   return new Promise<T>((resolve, reject) => {
@@ -384,16 +386,17 @@ function textPrompt(blocks: unknown) {
     if (typeof content.uri !== 'string' || typeof content.name !== 'string') {
       throw createAcpBridgeError('prompt_content_invalid')
     }
-    const details = [
-      '[ACP resource link]',
-      `Name: ${content.name}`,
-      `URI: ${content.uri}`,
-      ...(typeof content.title === 'string' ? [`Title: ${content.title}`] : []),
-      ...(typeof content.description === 'string' ? [`Description: ${content.description}`] : []),
-      ...(typeof content.mimeType === 'string' ? [`MIME type: ${content.mimeType}`] : []),
-      ...(typeof content.size === 'number' ? [`Size: ${content.size}`] : []),
-    ]
-    texts.push(details.join('\n'))
+    texts.push(
+      [
+        '[ACP resource link]',
+        `Name: ${content.name}`,
+        `URI: ${content.uri}`,
+        ...(typeof content.title === 'string' ? [`Title: ${content.title}`] : []),
+        ...(typeof content.description === 'string' ? [`Description: ${content.description}`] : []),
+        ...(typeof content.mimeType === 'string' ? [`MIME type: ${content.mimeType}`] : []),
+        ...(typeof content.size === 'number' ? [`Size: ${content.size}`] : []),
+      ].join('\n'),
+    )
   }
   const content = texts.join('\n')
   if (Buffer.byteLength(content, 'utf8') > MAX_PROMPT_BYTES)
@@ -512,7 +515,6 @@ function parseControlCommand(content: string, requestId: string, conversationId:
   const group = ['inject', 'goal', 'settings', 'proposal'].includes(first) ? first : null
   const subcommand = (group === null ? first : tokens.shift())?.toLowerCase()
   if (subcommand === undefined) throw createAcpBridgeError('control_command_invalid')
-  const options = parseControlOptions(tokens)
   return {
     op: 'control.execute',
     requestId,
@@ -520,7 +522,7 @@ function parseControlCommand(content: string, requestId: string, conversationId:
     conversationId,
     subcommandGroup: group,
     subcommand,
-    options,
+    options: parseControlOptions(tokens),
   }
 }
 
@@ -528,7 +530,7 @@ function asText(value: unknown) {
   return typeof value === 'string' ? value : ''
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
+function asRecord(value: unknown) {
   return isRecord(value) ? value : undefined
 }
 
@@ -539,7 +541,7 @@ function modelLabel(value: unknown) {
     : undefined
 }
 
-function toolKind(name: string): 'read' | 'edit' | 'execute' | 'other' {
+function toolKind(name: string) {
   if (name === 'read') return 'read'
   if (name === 'write' || name === 'edit') return 'edit'
   if (name === 'bash') return 'execute'
@@ -805,8 +807,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
           : candidate.role === 'assistant'
             ? 'agent_message_chunk'
             : null
-      const textOffset = typeof candidate.textOffset === 'number' ? candidate.textOffset : 0
-      const messageKey = `${candidate.id}:${candidate.role}:${textOffset}`
+      const messageKey = `${candidate.id}:${candidate.role}:${typeof candidate.textOffset === 'number' ? candidate.textOffset : 0}`
       const messageId = typeof candidate.messageId === 'string' ? candidate.messageId : candidate.id
       const historyMessageKey = `${messageId}:${candidate.role}`
       if (candidate.role === 'assistant') {
@@ -948,10 +949,14 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
     })
   }
 
-  async function pauseHistoryWatching() {
-    const controller = historyWatchController
+  // 参照を手放してから返すので、abort の処理中には historyWatchController が空になっている
+  function releaseWatchController(controller: AbortController | undefined) {
     historyWatchController = undefined
-    controller?.abort()
+    return controller
+  }
+
+  async function pauseHistoryWatching() {
+    releaseWatchController(historyWatchController)?.abort()
     const task = historyWatchTask
     if (task !== undefined) await task.catch(() => {})
   }
@@ -1022,8 +1027,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
     const seenCursors = new Set<string>()
     for (;;) {
       const history = await readHistory(cursor)
-      const items = Array.isArray(history.items) ? history.items : []
-      await emitHistoryItems(client, items)
+      await emitHistoryItems(client, Array.isArray(history.items) ? history.items : [])
       if (typeof history.cursor === 'string') transcriptCursor = history.cursor
       if (history.hasMore === false) break
       const nextCursor = typeof history.cursor === 'string' ? history.cursor : null
@@ -1124,6 +1128,17 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
     await sendControlText(client, requestId, text)
   }
 
+  // model の選択肢は replay の前に読み、通知は replay の後に行う
+  async function replayLoadedSession(
+    client: Parameters<typeof replay>[0] & Parameters<typeof notifyModelAfterLoad>[0],
+    pendingReplay: typeof initialReplay,
+    configOptions: Parameters<typeof notifyModelAfterLoad>[1],
+  ) {
+    await replay(client, true)
+    if (initialReplay === pendingReplay) initialReplay = undefined
+    notifyModelAfterLoad(client, configOptions)
+  }
+
   return agent()
     .onConnect(({ signal }) => {
       connectionSignal = signal
@@ -1155,10 +1170,7 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
       if (pendingReplay !== undefined) await pendingReplay.catch(() => {})
       await pauseHistoryWatching()
       await attach()
-      const configOptions = await readModelOptions()
-      await replay(client, true)
-      if (initialReplay === pendingReplay) initialReplay = undefined
-      notifyModelAfterLoad(client, configOptions)
+      await replayLoadedSession(client, pendingReplay, await readModelOptions())
     })
     .onRequest('session/set_config_option', async ({ params, client }) => {
       if (params.sessionId !== sessionId) throw createAcpBridgeError('session_not_found')
@@ -1202,10 +1214,13 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
           throw createAcpBridgeError('conversation_unavailable')
         const command = parseControlCommand(content, requestId, controlConversationId)
         if (command !== undefined) {
-          const control = resultOf(
-            await requestBridge(socketPath, command, 15_000, cancellation.signal),
+          await sendControlText(
+            client,
+            requestId,
+            asText(
+              resultOf(await requestBridge(socketPath, command, 15_000, cancellation.signal)).text,
+            ),
           )
-          await sendControlText(client, requestId, asText(control.text))
           return { stopReason: 'end_turn' }
         }
 
@@ -1269,11 +1284,11 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
         const messageKey = `${messageId}:assistant`
         const emittedText = emittedHistoryTexts.get(messageKey)
         if (answer !== '' && emittedHistoryMessages.has(messageKey)) {
-          const digest = emittedText?.hash.copy().digest('hex')
           if (
             emittedText === undefined ||
             emittedText.length !== answer.length ||
-            digest !== createHash('sha256').update(answer).digest('hex')
+            emittedText.hash.copy().digest('hex') !==
+              createHash('sha256').update(answer).digest('hex')
           ) {
             throw createAcpBridgeError('history_answer_mismatch')
           }
@@ -1281,11 +1296,11 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
         if (answer !== '' && !emittedHistoryMessages.has(messageKey)) {
           const emittedLength = emittedText?.length ?? 0
           const emittedPrefix = answer.slice(0, emittedLength)
-          const emittedPrefixHash = createHash('sha256').update(emittedPrefix).digest('hex')
           if (
             emittedPrefix.length !== emittedLength ||
             (emittedText !== undefined &&
-              emittedPrefixHash !== emittedText.hash.copy().digest('hex'))
+              createHash('sha256').update(emittedPrefix).digest('hex') !==
+                emittedText.hash.copy().digest('hex'))
           ) {
             throw createAcpBridgeError('history_answer_mismatch')
           }
@@ -1335,25 +1350,31 @@ export function createAcpAgent(socketPath: string, options: AcpAgentOptions = {}
     })
 }
 
+function stdioStream(input: ReadableStream<Uint8Array>) {
+  return ndJsonStream(Writable.toWeb(process.stdout), input)
+}
+
 export async function runAcpAgent(socketPath: string, options: AcpAgentOptions = {}) {
   const inputReader = Readable.toWeb(process.stdin).getReader()
-  const input = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const { done, value } = await inputReader.read()
-      if (done) {
-        controller.close()
-        return
-      }
-      if (!(value instanceof Uint8Array)) {
-        controller.error(new TypeError('ACP input stream emitted a non-byte chunk'))
-        return
-      }
-      controller.enqueue(value)
-    },
-    cancel(reason) {
-      return inputReader.cancel(reason)
-    },
-  })
-  const stream = ndJsonStream(Writable.toWeb(process.stdout), input)
-  createAcpAgent(socketPath, options).connect(stream)
+  createAcpAgent(socketPath, options).connect(
+    stdioStream(
+      new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const { done, value } = await inputReader.read()
+          if (done) {
+            controller.close()
+            return
+          }
+          if (!(value instanceof Uint8Array)) {
+            controller.error(new TypeError('ACP input stream emitted a non-byte chunk'))
+            return
+          }
+          controller.enqueue(value)
+        },
+        cancel(reason) {
+          return inputReader.cancel(reason)
+        },
+      }),
+    ),
+  )
 }

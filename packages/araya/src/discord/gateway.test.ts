@@ -284,47 +284,42 @@ function makeFakeSlashCommandInteraction(options: {
     })
   }
 
-  const interaction: DiscordChatInputCommandRouteInput = {
-    commandName: options.commandName,
-    id: 'interaction-1',
-    user: { id: 'user-1' },
-    guildId: 'guild-1',
-    channelId: 'channel-1',
-    options: {
-      data: options.leafOptions.map((entry) => {
-        return { type: 3, ...entry }
-      }),
-      getSubcommandGroup: (required = true) => {
-        if (required) {
-          throw new Error('subcommand group が無い interaction')
-        }
+  return {
+    replies,
+    interaction: {
+      commandName: options.commandName,
+      id: 'interaction-1',
+      user: { id: 'user-1' },
+      guildId: 'guild-1',
+      channelId: 'channel-1',
+      options: {
+        data: options.leafOptions.map((entry) => {
+          return { type: 3, ...entry }
+        }),
+        getSubcommandGroup: (required = true) => {
+          if (required) {
+            throw new Error('subcommand group が無い interaction')
+          }
 
-        return null
+          return null
+        },
+        getSubcommand: () => {
+          return options.subcommand
+        },
       },
-      getSubcommand: () => {
-        return options.subcommand
+      reply: async (payload: FakeCommandPayload) => {
+        capture(payload)
       },
-    },
-    reply: async (payload: FakeCommandPayload) => {
-      capture(payload)
-    },
-    followUp: async (payload: FakeCommandPayload) => {
-      capture(payload)
-    },
+      followUp: async (payload: FakeCommandPayload) => {
+        capture(payload)
+      },
+    } satisfies DiscordChatInputCommandRouteInput,
   }
-
-  return { replies, interaction }
 }
 
 test('discord gateway: interactionCreate 配線は撤去済み command に ephemeral の撤去案内を返し option 値を混ぜない', async () => {
   let interactionListener: ((interaction: Interaction) => void) | undefined
 
-  const client = {
-    on(event: 'interactionCreate', listener: (interaction: Interaction) => void) {
-      assert.equal(event, 'interactionCreate')
-      interactionListener = listener
-    },
-  }
   const errors: string[] = []
   const handlers: DiscordGatewayHandlers = {
     onReady: () => {},
@@ -334,7 +329,15 @@ test('discord gateway: interactionCreate 配線は撤去済み command に ephem
     },
   }
 
-  wireSlashCommandInteractions(client, handlers)
+  wireSlashCommandInteractions(
+    {
+      on(event: 'interactionCreate', listener: (interaction: Interaction) => void) {
+        assert.equal(event, 'interactionCreate')
+        interactionListener = listener
+      },
+    },
+    handlers,
+  )
   assert.ok(
     interactionListener !== undefined,
     'wireSlashCommandInteractions は client.on("interactionCreate") を配線する',
@@ -365,13 +368,6 @@ test('discord gateway: interactionCreate 配線は撤去済み command に ephem
 test('discord gateway: onInteraction の reply は embeds を渡されると ephemeral embed を 1 回で送り、text は followUp する', async () => {
   let interactionListener: ((interaction: Interaction) => void) | undefined
 
-  const client = {
-    on(event: 'interactionCreate', listener: (interaction: Interaction) => void) {
-      assert.equal(event, 'interactionCreate')
-      interactionListener = listener
-    },
-  }
-
   const handlers: DiscordGatewayHandlers = {
     onReady: () => {},
     onMessage: () => {},
@@ -381,7 +377,15 @@ test('discord gateway: onInteraction の reply は embeds を渡されると eph
       await reply('2 回目')
     },
   }
-  wireSlashCommandInteractions(client, handlers)
+  wireSlashCommandInteractions(
+    {
+      on(event: 'interactionCreate', listener: (interaction: Interaction) => void) {
+        assert.equal(event, 'interactionCreate')
+        interactionListener = listener
+      },
+    },
+    handlers,
+  )
 
   const command = makeFakeSlashCommandInteraction({
     commandName: 'araya',
@@ -416,7 +420,7 @@ function makeFakeMessageCreate(options: {
   isBot?: boolean
   isSystem?: boolean
   content?: string
-}): DiscordMessageCreateEvent {
+}) {
   return {
     id: options.id,
     guildId: gatewayConfig.guildId,
@@ -444,11 +448,11 @@ function makeFakeMessageCreate(options: {
     reply: async () => {
       return {}
     },
-  }
+  } satisfies DiscordMessageCreateEvent
 }
 
 const fakeTypingIndicator = {
-  run: async <T>(_target: DiscordTypingChannel, operation: () => Promise<T> | T): Promise<T> => {
+  run: async <T>(_target: DiscordTypingChannel, operation: () => Promise<T> | T) => {
     return await operation()
   },
   close: () => {},
@@ -461,32 +465,33 @@ function makeGatewayHandlerCapture() {
     failures: string[]
   }[] = []
   const errors: string[] = []
-  const handlers: DiscordGatewayHandlers = {
-    onReady: () => {},
-    onMessage: (message) => {
-      messages.push(message)
-    },
-    onError: (message) => {
-      errors.push(message)
-    },
-    onIgnored: (metadata, failures) => {
-      ignored.push({ metadata, failures })
-    },
+  return {
+    messages,
+    ignored,
+    errors,
+    handlers: {
+      onReady: () => {},
+      onMessage: (message) => {
+        messages.push(message)
+      },
+      onError: (message) => {
+        errors.push(message)
+      },
+      onIgnored: (metadata, failures) => {
+        ignored.push({ metadata, failures })
+      },
+    } satisfies DiscordGatewayHandlers,
   }
-
-  return { messages, ignored, errors, handlers }
 }
 
 test('discord gateway: 許可条件に落ちる message は onIgnored に messageId と failures を渡し本文を渡さない', () => {
   const capture = makeGatewayHandlerCapture()
-  const message = makeFakeMessageCreate({
-    id: '92345678901234611',
-    channelId: '62345678901234567',
-    content: '別 channel の投稿',
-  })
-
   handleDiscordMessageCreate(
-    message,
+    makeFakeMessageCreate({
+      id: '92345678901234611',
+      channelId: '62345678901234567',
+      content: '別 channel の投稿',
+    }),
     gatewayConfig,
     capture.handlers,
     fakeTypingIndicator,
@@ -503,10 +508,8 @@ test('discord gateway: 許可条件に落ちる message は onIgnored に messag
 
 test('discord gateway: 許可された message は onMessage に渡り onIgnored を呼ばない', () => {
   const capture = makeGatewayHandlerCapture()
-  const message = makeFakeMessageCreate({ id: '92345678901234612', content: 'hello' })
-
   handleDiscordMessageCreate(
-    message,
+    makeFakeMessageCreate({ id: '92345678901234612', content: 'hello' }),
     gatewayConfig,
     capture.handlers,
     fakeTypingIndicator,
@@ -522,15 +525,13 @@ test('discord gateway: 許可された message は onMessage に渡り onIgnored
 
 test('discord gateway: bot 自身の message echo は onMessage に渡さず is_bot 理由で onIgnored に記録する（M1）', () => {
   const capture = makeGatewayHandlerCapture()
-  const message = makeFakeMessageCreate({
-    id: '92345678901234613',
-    userId: '12345678901234567',
-    isBot: true,
-    content: 'Araya の返信 echo',
-  })
-
   handleDiscordMessageCreate(
-    message,
+    makeFakeMessageCreate({
+      id: '92345678901234613',
+      userId: '12345678901234567',
+      isBot: true,
+      content: 'Araya の返信 echo',
+    }),
     gatewayConfig,
     capture.handlers,
     fakeTypingIndicator,
@@ -546,10 +547,8 @@ test('discord gateway: bot 自身の message echo は onMessage に渡さず is_
 
 test('discord gateway: Araya 自身の user id の message（bot flag なし）は self_message 理由で onIgnored に記録する（M1）', () => {
   const capture = makeGatewayHandlerCapture()
-  const message = makeFakeMessageCreate({ id: '92345678901234614', userId: '42345678901234567' })
-
   handleDiscordMessageCreate(
-    message,
+    makeFakeMessageCreate({ id: '92345678901234614', userId: '42345678901234567' }),
     gatewayConfig,
     capture.handlers,
     fakeTypingIndicator,
@@ -582,20 +581,19 @@ test('discord gateway: onIgnored を持たない handlers でも許可外 messag
 
 test('discord gateway: onMessage の失敗は onError に message を渡す', async () => {
   const errors: string[] = []
-  const handlers: DiscordGatewayHandlers = {
-    onReady: () => {},
-    onMessage: () => {
-      throw new Error('model submit failed')
-    },
-    onError: (message) => {
-      errors.push(message)
-    },
-  }
 
   handleDiscordMessageCreate(
     makeFakeMessageCreate({ id: '92345678901234616' }),
     gatewayConfig,
-    handlers,
+    {
+      onReady: () => {},
+      onMessage: () => {
+        throw new Error('model submit failed')
+      },
+      onError: (message) => {
+        errors.push(message)
+      },
+    },
     fakeTypingIndicator,
     '12345678901234567',
   )
@@ -642,46 +640,45 @@ function modelDiscordNonceDedupe(sends: NonceSend[], windowMs: number) {
 
 function makeCapturingFakeMessageCreate(options: { id: string; content?: string }) {
   const payloads: { content: string; nonce?: string; enforceNonce?: boolean }[] = []
-  const event: DiscordMessageCreateEvent = {
-    ...makeFakeMessageCreate(options),
-    reply: async (payload) => {
-      payloads.push({
-        content: payload.content,
-        nonce: payload.nonce,
-        enforceNonce: payload.enforceNonce,
-      })
+  return {
+    event: {
+      ...makeFakeMessageCreate(options),
+      reply: async (payload) => {
+        payloads.push({
+          content: payload.content,
+          nonce: payload.nonce,
+          enforceNonce: payload.enforceNonce,
+        })
 
-      return {}
-    },
+        return {}
+      },
+    } satisfies DiscordMessageCreateEvent,
+    payloads,
   }
-
-  return { event, payloads }
 }
 
 test('discord gateway: 同じ message の同じ chunk index は同じ nonce で 1 通にまとまり、chunk が違えば別の message になる', async () => {
-  const messageId = '1574711804037308467'
   const { event, payloads } = makeCapturingFakeMessageCreate({
-    id: messageId,
+    id: '1574711804037308467',
     content: '取り直しの対象',
   })
-  const handlers: DiscordGatewayHandlers = {
-    onReady: () => {},
-    onError: () => {},
-    onIgnored: () => {},
-    // 実接线と同じ形: chat.ts が chunk 順で reply(content, discordChatReplyNonce(messageId, index)) を呼び、
-    // gateway が discordNotificationPayload(content, nonce) を message.reply へ渡す
-    onMessage: async (message, reply) => {
-      await reply('応答 chunk 0', discordChatReplyNonce(message.messageId, 0))
-      // 同じ message をもう一度取り直した（同じ chunk index なので同じ nonce）
-      await reply('応答 chunk 0', discordChatReplyNonce(message.messageId, 0))
-      await reply('応答 chunk 1', discordChatReplyNonce(message.messageId, 1))
-    },
-  }
 
   handleDiscordMessageCreate(
     event,
     gatewayConfig,
-    handlers,
+    {
+      onReady: () => {},
+      onError: () => {},
+      onIgnored: () => {},
+      // 実接线と同じ形: chat.ts が chunk 順で reply(content, discordChatReplyNonce(messageId, index)) を呼び、
+      // gateway が discordNotificationPayload(content, nonce) を message.reply へ渡す
+      onMessage: async (message, reply) => {
+        await reply('応答 chunk 0', discordChatReplyNonce(message.messageId, 0))
+        // 同じ message をもう一度取り直した（同じ chunk index なので同じ nonce）
+        await reply('応答 chunk 0', discordChatReplyNonce(message.messageId, 0))
+        await reply('応答 chunk 1', discordChatReplyNonce(message.messageId, 1))
+      },
+    },
     fakeTypingIndicator,
     '12345678901234567',
   )
@@ -704,25 +701,23 @@ test('discord gateway: 同じ message の同じ chunk index は同じ nonce で 
   assert.notEqual(first, otherChunk, 'chunk が違えば別の nonce（別の message として残る）')
 
   const postedAt = Date.UTC(2026, 10, 24, 9, 2, 30)
-  const deduped = modelDiscordNonceDedupe(
-    [
-      { nonce: first, atMs: postedAt },
-      { nonce: repeated, atMs: postedAt + 10_000 },
-      { nonce: otherChunk, atMs: postedAt + 10_000 },
-    ],
-    5 * 60_000,
-  )
 
   assert.deepEqual(
-    deduped,
+    modelDiscordNonceDedupe(
+      [
+        { nonce: first, atMs: postedAt },
+        { nonce: repeated, atMs: postedAt + 10_000 },
+        { nonce: otherChunk, atMs: postedAt + 10_000 },
+      ],
+      5 * 60_000,
+    ),
     { createdMessages: 2, collapsedSends: 1 },
     '同じ nonce の再送は 1 通にまとまり、違う chunk は別の message になる（取り直しの応答が消えない）',
   )
 })
 
 test('discord gateway: enforce_nonce の check は数分のあいだだけなので時間を置いた再送は 2 通になる（restart 後の重複は state.json で抑える）', () => {
-  const messageId = '1574795431291125812'
-  const nonce = discordChatReplyNonce(messageId, 0)
+  const nonce = discordChatReplyNonce('1574795431291125812', 0)
   const windowMs = 5 * 60_000
 
   assert.deepEqual(

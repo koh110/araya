@@ -15,30 +15,30 @@ test('notification service: 名前解決の再試行（5 秒）を挟んだ送�
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
   try {
-    const service = await createNotificationService({
-      dataDir,
-      redactor: createRedactor([]),
-      log: (entry) => {
-        logs.push(entry)
-      },
-      nowMs: Date.now,
-      sleep: async () => {},
-      stopSignal: new AbortController().signal,
-      sinks: [
-        {
-          id: 'discord',
-          delivery: 'immediate',
-          deliver: async () => {
-            const sent = new Promise<void>((resolve) => {
-              setTimeout(resolve, 5_400)
-            })
-            started.resolve()
-            await sent
-          },
+    const delivery = (
+      await createNotificationService({
+        dataDir,
+        redactor: createRedactor([]),
+        log: (entry) => {
+          logs.push(entry)
         },
-      ],
-    })
-    const delivery = service.deliverProgress('本文', 'progress-dns-retry')
+        nowMs: Date.now,
+        sleep: async () => {},
+        stopSignal: new AbortController().signal,
+        sinks: [
+          {
+            id: 'discord',
+            delivery: 'immediate',
+            deliver: async () => {
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 5_400)
+                started.resolve()
+              })
+            },
+          },
+        ],
+      })
+    ).deliverProgress('本文', 'progress-dns-retry')
     // 先に reject しても unhandled rejection にせず、下の await で判定する
     delivery.catch(() => {})
     await started.promise

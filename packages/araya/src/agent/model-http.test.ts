@@ -55,30 +55,15 @@ function isCodexModel(model: Model<Api>): model is Model<'openai-codex-responses
 }
 
 async function setup() {
-  const faux = fauxProvider({ models: [{ id: 'primary' }, { id: 'fallback' }] })
-  const models = faux.models.map((model) => {
-    return {
-      ...model,
-      api: 'openai-completions' as const,
-      provider: 'test',
-      baseUrl: 'https://example.invalid/v1',
-    }
-  })
-  const runtime = await createModelRuntime(
-    models,
-    (model, context, options?: Parameters<ModelRuntime['streamSimple']>[2]) => {
-      if (!isCompletionsModel(model)) {
-        throw new Error('Unexpected model API for OpenAI completions test')
+  const models = fauxProvider({ models: [{ id: 'primary' }, { id: 'fallback' }] }).models.map(
+    (model) => {
+      return {
+        ...model,
+        api: 'openai-completions' as const,
+        provider: 'test',
+        baseUrl: 'https://example.invalid/v1',
       }
-
-      return streamSimple(model, normalizeContext(context), options)
     },
-  )
-  const wrapped = withAgentModelFallbacks(
-    runtime,
-    models.map(({ provider, id }) => {
-      return { provider, id }
-    }),
   )
   const primary = models.find((model) => {
     return model.id === 'primary'
@@ -88,13 +73,30 @@ async function setup() {
     throw new Error('Faux provider did not return the primary model')
   }
 
-  return { wrapped, primary }
+  return {
+    wrapped: withAgentModelFallbacks(
+      await createModelRuntime(
+        models,
+        (model, context, options?: Parameters<ModelRuntime['streamSimple']>[2]) => {
+          if (!isCompletionsModel(model)) {
+            throw new Error('Unexpected model API for OpenAI completions test')
+          }
+
+          return streamSimple(model, normalizeContext(context), options)
+        },
+      ),
+      models.map(({ provider, id }) => {
+        return { provider, id }
+      }),
+    ),
+    primary,
+  }
 }
 
 test('Pi OpenAI HTTP 429 は構造化 status で次候補に切り替える', async () => {
   const { wrapped, primary } = await setup()
   const calls: string[] = []
-  const fetchStub: typeof fetch = async (_input, init) => {
+  async function fetchStub(_input: unknown, init?: RequestInit) {
     const model = modelFromRequest(init)
     calls.push(model)
     if (model === 'primary')
@@ -109,9 +111,8 @@ test('Pi OpenAI HTTP 429 は構造化 status で次候補に切り替える', as
       model: 'fallback',
       choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }],
     }
-    const end = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }
     return new Response(
-      `data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(end)}\n\ndata: [DONE]\n\n`,
+      `data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
       { status: 200, headers: { 'content-type': 'text/event-stream' } },
     )
   }
@@ -130,7 +131,7 @@ test('Pi OpenAI HTTP 429 は構造化 status で次候補に切り替える', as
 test('Pi OpenAI HTTP 404 の構造化 model_not_found を認識する', async () => {
   const { wrapped, primary } = await setup()
   const calls: string[] = []
-  const fetchStub: typeof fetch = async (_input, init) => {
+  async function fetchStub(_input: unknown, init?: RequestInit) {
     const model = modelFromRequest(init)
     calls.push(model)
     return new Response(
@@ -160,7 +161,7 @@ test('キャンセルされた場合は保存済み429でも次候補を実行�
   const { wrapped, primary } = await setup()
   const controller = new AbortController()
   let calls = 0
-  const fetchStub: typeof fetch = async () => {
+  async function fetchStub() {
     calls += 1
     controller.abort()
     return new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded' } }), {
@@ -179,30 +180,15 @@ test('キャンセルされた場合は保存済み429でも次候補を実行�
 })
 
 test('Pi Codex は既定のSSEでHTTP 429を捕捉して次候補を試す', async () => {
-  const faux = fauxProvider({ models: [{ id: 'primary' }, { id: 'fallback' }] })
-  const models = faux.models.map((model) => {
-    return {
-      ...model,
-      api: 'openai-codex-responses' as const,
-      provider: 'test',
-      baseUrl: 'https://example.invalid',
-    }
-  })
-  const runtime = await createModelRuntime(
-    models,
-    (model, context, options?: Parameters<ModelRuntime['streamSimple']>[2]) => {
-      if (!isCodexModel(model)) {
-        throw new Error('Unexpected model API for Codex responses test')
+  const models = fauxProvider({ models: [{ id: 'primary' }, { id: 'fallback' }] }).models.map(
+    (model) => {
+      return {
+        ...model,
+        api: 'openai-codex-responses' as const,
+        provider: 'test',
+        baseUrl: 'https://example.invalid',
       }
-
-      return codexStream(model, normalizeContext(context), options)
     },
-  )
-  const wrapped = withAgentModelFallbacks(
-    runtime,
-    models.map(({ provider, id }) => {
-      return { provider, id }
-    }),
   )
   const primary = models.find((model) => {
     return model.id === 'primary'
@@ -213,7 +199,7 @@ test('Pi Codex は既定のSSEでHTTP 429を捕捉して次候補を試す', asy
   }
 
   let calls = 0
-  const fetchStub: typeof fetch = async () => {
+  async function fetchStub() {
     calls += 1
     return new Response(
       JSON.stringify({
@@ -222,14 +208,31 @@ test('Pi Codex は既定のSSEでHTTP 429を捕捉して次候補を試す', asy
       { status: calls === 1 ? 429 : 400, headers: { 'content-type': 'application/json' } },
     )
   }
-  const payload = Buffer.from(
-    JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } }),
-  ).toString('base64url')
-  await wrapped
+  await withAgentModelFallbacks(
+    await createModelRuntime(
+      models,
+      (model, context, options?: Parameters<ModelRuntime['streamSimple']>[2]) => {
+        if (!isCodexModel(model)) {
+          throw new Error('Unexpected model API for Codex responses test')
+        }
+
+        return codexStream(model, normalizeContext(context), options)
+      },
+    ),
+    models.map(({ provider, id }) => {
+      return { provider, id }
+    }),
+  )
     .streamSimple(
       primary,
       { messages: [{ role: 'user', content: 'hello', timestamp: 1 }] },
-      { apiKey: `fixture.${payload}.fixture`, fetch: fetchStub, maxRetries: 0 },
+      {
+        apiKey: `fixture.${Buffer.from(
+          JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } }),
+        ).toString('base64url')}.fixture`,
+        fetch: fetchStub,
+        maxRetries: 0,
+      },
     )
     .result()
   assert.equal(calls, 2)
@@ -238,7 +241,7 @@ test('Pi Codex は既定のSSEでHTTP 429を捕捉して次候補を試す', asy
 test('Pi OpenAI HTTP 400 は message が rate limit でも切り替えない', async () => {
   const { wrapped, primary } = await setup()
   let calls = 0
-  const fetchStub: typeof fetch = async () => {
+  async function fetchStub() {
     calls += 1
     return new Response(
       JSON.stringify({ error: { code: 'invalid_request_error', message: 'rate limit' } }),

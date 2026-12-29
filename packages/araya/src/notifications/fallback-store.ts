@@ -144,18 +144,19 @@ function validateState(value: unknown): value is JournalState {
     ).size !== records.length
   )
     return false
-  const eventBytes = records.reduce((total, record) => {
-    return (
-      total +
-      Buffer.byteLength(record.event.id, 'utf8') +
-      Buffer.byteLength(record.event.title ?? '', 'utf8') +
-      Buffer.byteLength(record.event.body, 'utf8') +
-      (record.event.sourceItemIds ?? []).reduce((bytes, itemId) => {
-        return bytes + Buffer.byteLength(itemId, 'utf8')
-      }, 0)
-    )
-  }, 0)
-  return eventBytes <= MAX_FALLBACK_EVENT_BYTES
+  return (
+    records.reduce((total, record) => {
+      return (
+        total +
+        Buffer.byteLength(record.event.id, 'utf8') +
+        Buffer.byteLength(record.event.title ?? '', 'utf8') +
+        Buffer.byteLength(record.event.body, 'utf8') +
+        (record.event.sourceItemIds ?? []).reduce((bytes, itemId) => {
+          return bytes + Buffer.byteLength(itemId, 'utf8')
+        }, 0)
+      )
+    }, 0) <= MAX_FALLBACK_EVENT_BYTES
+  )
 }
 
 export function createNotificationFallbackJournal(dataDir: string) {
@@ -163,7 +164,7 @@ export function createNotificationFallbackJournal(dataDir: string) {
   const filePath = path.join(directory, 'fallback.json')
   let operationQueue = Promise.resolve()
 
-  function serialize<T>(operation: () => Promise<T>): Promise<T> {
+  function serialize<T>(operation: () => Promise<T>) {
     const current = operationQueue.then(operation)
     operationQueue = current.then(
       () => {},
@@ -172,12 +173,13 @@ export function createNotificationFallbackJournal(dataDir: string) {
     return current
   }
 
-  async function load(): Promise<NotificationFallbackRecord[]> {
+  async function load() {
     return await serialize(async () => {
       let raw: string
       try {
-        const stat = await fs.stat(filePath)
-        if (stat.size > MAX_JOURNAL_BYTES) throw new Error('notification_fallback_journal_invalid')
+        if ((await fs.stat(filePath)).size > MAX_JOURNAL_BYTES) {
+          throw new Error('notification_fallback_journal_invalid')
+        }
         raw = await fs.readFile(filePath, 'utf8')
       } catch (error) {
         if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
@@ -194,7 +196,7 @@ export function createNotificationFallbackJournal(dataDir: string) {
     })
   }
 
-  async function replace(records: readonly NotificationFallbackRecord[]): Promise<void> {
+  async function replace(records: readonly NotificationFallbackRecord[]) {
     await serialize(async () => {
       const state: JournalState = { version: 1, records: [...records] }
       if (!validateState(state)) throw new Error('notification_fallback_journal_invalid')

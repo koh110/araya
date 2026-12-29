@@ -25,10 +25,10 @@ test('作業 session の git は、本体の checkout を書き換えず、workt
       devRoot,
       path: process.env.PATH,
     })
-    const git = (cwd: string, ...args: string[]) => {
+    function git(cwd: string, ...args: string[]) {
       return spawnSync('git', args, { cwd, env: { ...process.env, PATH }, encoding: 'utf8' })
     }
-    const branch = () => {
+    function branch() {
       return git(repo, 'branch', '--show-current').stdout.trim()
     }
 

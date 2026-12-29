@@ -55,37 +55,35 @@ export type AgentModelChainResolution =
   | { ok: false; message: string }
 
 // model 一覧にあって認証も使える model を引く。無ければ利用不可の理由を message で返す
-function lookupUsableModel(models: ModelLookup, provider: string, id: string): UsableModelLookup {
+function lookupUsableModel(models: ModelLookup, provider: string, id: string) {
   const found = models.getModel(provider, id)
 
   if (found === undefined) {
     return {
       ok: false,
       message: `${formatModel({ provider, id })} は Pi の model 一覧にありません`,
-    }
+    } satisfies UsableModelLookup
   }
 
-  const usable =
+  if (!(
     models.hasConfiguredAuth(provider) ||
     models.getAvailableSnapshot().some((candidate) => {
       return candidate.provider === provider && candidate.id === id
     })
-
-  if (!usable) {
+  )) {
     return {
       ok: false,
       message: `${formatModel({ provider, id })} の認証がありません。araya pi で /login を実行してください`,
-    }
+    } satisfies UsableModelLookup
   }
 
-  return { ok: true, model: found }
+  return { ok: true, model: found } satisfies UsableModelLookup
 }
 
 // Pi の agent 設定に 'off' は無い。設定が 'off' のときは最小の thinking に写像する。
 // model が対応しない level は clamp してから返す（clamp 後 'off' なら 'minimal'）
-function resolveThinkingLevel(model: PiModel, requestedRaw: ThinkingLevel): PiThinkingLevel {
-  const requested = requestedRaw === 'off' ? 'minimal' : requestedRaw
-  const clamped = clampThinkingLevel(model, requested)
+function resolveThinkingLevel(model: PiModel, requestedRaw: ThinkingLevel) {
+  const clamped = clampThinkingLevel(model, requestedRaw === 'off' ? 'minimal' : requestedRaw)
 
   return clamped === 'off' ? 'minimal' : clamped
 }
@@ -112,20 +110,18 @@ export function resolveAgentModel(
     return lookup
   }
 
-  const thinkingLevel = resolveThinkingLevel(
-    lookup.model,
-    configured?.thinkingLevel ??
-      piSettings.getModelThinkingLevel(provider, id) ??
-      piSettings.getDefaultThinkingLevel() ??
-      DEFAULT_THINKING_LEVEL,
-  )
-
   return {
     ok: true,
     model: {
       provider,
       id,
-      thinkingLevel,
+      thinkingLevel: resolveThinkingLevel(
+        lookup.model,
+        configured?.thinkingLevel ??
+          piSettings.getModelThinkingLevel(provider, id) ??
+          piSettings.getDefaultThinkingLevel() ??
+          DEFAULT_THINKING_LEVEL,
+      ),
       source: configured === null ? 'pi-settings' : 'araya-config',
     },
   }
@@ -138,30 +134,28 @@ export function resolveConfiguredModel(
   models: ModelLookup,
   configured: ConfigModel,
   piSettings?: PiModelSettings,
-): AgentModelResolution {
+) {
   const lookup = lookupUsableModel(models, configured.provider, configured.id)
 
   if (!lookup.ok) {
     return lookup
   }
 
-  const thinkingLevel = resolveThinkingLevel(
-    lookup.model,
-    configured.thinkingLevel ??
-      piSettings?.getModelThinkingLevel(configured.provider, configured.id) ??
-      piSettings?.getDefaultThinkingLevel() ??
-      DEFAULT_THINKING_LEVEL,
-  )
-
   return {
     ok: true,
     model: {
       provider: configured.provider,
       id: configured.id,
-      thinkingLevel,
+      thinkingLevel: resolveThinkingLevel(
+        lookup.model,
+        configured.thinkingLevel ??
+          piSettings?.getModelThinkingLevel(configured.provider, configured.id) ??
+          piSettings?.getDefaultThinkingLevel() ??
+          DEFAULT_THINKING_LEVEL,
+      ),
       source: 'araya-config',
     },
-  }
+  } satisfies AgentModelResolution
 }
 
 export function resolveAgentModelFallback(
@@ -169,7 +163,7 @@ export function resolveAgentModelFallback(
   candidate: ConfigModelReference,
   configured: ConfigModel | null,
   piSettings: PiModelSettings,
-): AgentModelResolution {
+) {
   return resolveAgentModel(
     models,
     { ...candidate, thinkingLevel: configured?.thinkingLevel ?? null },
@@ -222,7 +216,10 @@ export function resolveAgentModelChain(
     const attempt = resolveAgentModelFallback(models, candidate, configured, piSettings)
 
     if (attempt.ok) {
-      return { ...attempt, candidates: remainingFallbacks.slice(index) }
+      return {
+        ...attempt,
+        candidates: remainingFallbacks.slice(index),
+      }
     }
 
     last = attempt
@@ -231,11 +228,13 @@ export function resolveAgentModelChain(
   return last
 }
 
-function createModelFailure(
-  model: Parameters<ModelRuntime['stream']>[0],
-  errorMessage: string,
-): AssistantMessage {
-  return {
+// satisfies では stopReason が literal に絞られて後から書き換えられないため、引数の型で AssistantMessage に揃える
+function toAssistantMessage(message: AssistantMessage) {
+  return message
+}
+
+function createModelFailure(model: Parameters<ModelRuntime['stream']>[0], errorMessage: string) {
+  return toAssistantMessage({
     role: 'assistant',
     content: [],
     api: model.api,
@@ -252,16 +251,31 @@ function createModelFailure(
     stopReason: 'error',
     errorMessage,
     timestamp: Date.now(),
-  }
+  })
 }
 
 function createTerminalErrorStream(model: Parameters<ModelRuntime['stream']>[0], cause: unknown) {
-  const message = cause instanceof Error ? cause.message : String(cause)
-  const failure = createModelFailure(model, message)
+  const failure = createModelFailure(model, cause instanceof Error ? cause.message : String(cause))
   const output = createAssistantMessageEventStream()
   output.push({ type: 'error', reason: 'error', error: failure })
   output.end(failure)
   return output
+}
+
+type StreamStart =
+  | { ok: true; response: ReturnType<ModelRuntime['stream']> }
+  | { ok: false; cause: unknown }
+
+// stream の開始時の同期例外だけを捕まえる。引数の組み立ては呼び出し側（try の外）で終わらせる
+function settleStreamStart(
+  startStream: ModelRuntime['stream'],
+  ...args: Parameters<ModelRuntime['stream']>
+) {
+  try {
+    return { ok: true, response: startStream(...args) } satisfies StreamStart
+  } catch (cause) {
+    return { ok: false, cause } satisfies StreamStart
+  }
 }
 
 // Pi Durable の generation は models.streamSimple() を呼ぶため、response error の前に fallback stream を試す。
@@ -338,18 +352,19 @@ export function withAgentModelFallbacks(
             ? options
             : { ...options, reasoning: fallbackReasoning }
         const evidence = createFallbackEvidence(targetOptions?.fetch ?? globalThis.fetch)
-        const observedApis = new Set([
-          'openai-completions',
-          'openai-responses',
-          'openai-codex-responses',
-          'azure-openai-responses',
-          'anthropic-messages',
-          'mistral-conversations',
-          'pi-messages',
-        ])
-        const observedOptions: Parameters<ModelRuntime['stream']>[2] = {
+        const started = settleStreamStart(startStream, targetModel, context, {
           ...targetOptions,
-          ...(observedApis.has(targetModel.api) ? { fetch: evidence.fetch } : {}),
+          ...(new Set([
+            'openai-completions',
+            'openai-responses',
+            'openai-codex-responses',
+            'azure-openai-responses',
+            'anthropic-messages',
+            'mistral-conversations',
+            'pi-messages',
+          ]).has(targetModel.api)
+            ? { fetch: evidence.fetch }
+            : {}),
           ...(targetModel.api === 'openai-codex-responses' && targetOptions?.transport === undefined
             ? { transport: 'sse' as const }
             : {}),
@@ -357,14 +372,13 @@ export function withAgentModelFallbacks(
             evidence.recordStatus(response.status)
             await targetOptions?.onResponse?.(response, model)
           },
-        }
-        let response: ReturnType<typeof startStream>
-        try {
-          response = startStream(targetModel, context, observedOptions)
-        } catch (cause) {
-          const message = cause instanceof Error ? cause.message : String(cause)
-          const failure = createModelFailure(targetModel, message)
-          evidence.recordFailure(cause)
+        })
+        if (!started.ok) {
+          const failure = createModelFailure(
+            targetModel,
+            started.cause instanceof Error ? started.cause.message : String(started.cause),
+          )
+          evidence.recordFailure(started.cause)
           if (
             index < chain.length - 1 &&
             !targetOptions?.signal?.aborted &&
@@ -381,7 +395,7 @@ export function withAgentModelFallbacks(
         let emitted = false
         let useFallback = false
 
-        for await (const event of response) {
+        for await (const event of started.response) {
           if (
             event.type === 'error' &&
             event.reason !== 'aborted' &&
@@ -395,14 +409,13 @@ export function withAgentModelFallbacks(
           }
 
           if (!emitted) {
-            const hasContent =
-              event.type === 'text_delta' ||
+            if (
+              !(event.type === 'text_delta' ||
               event.type === 'thinking_delta' ||
               event.type === 'toolcall_delta'
                 ? event.delta.length > 0
-                : event.type === 'toolcall_end' || event.type === 'done' || event.type === 'error'
-
-            if (!hasContent) {
+                : event.type === 'toolcall_end' || event.type === 'done' || event.type === 'error')
+            ) {
               pendingEvents.push(event)
               continue
             }
@@ -417,7 +430,7 @@ export function withAgentModelFallbacks(
           output.push(event)
         }
 
-        const finalMessage = await response.result()
+        const finalMessage = await started.response.result()
 
         if (useFallback) {
           lastRetryableFailure = finalMessage

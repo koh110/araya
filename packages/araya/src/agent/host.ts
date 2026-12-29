@@ -116,9 +116,7 @@ function watchedState(view: ConversationView) {
 // compaction の実効 reserveTokens。要約出力枠（floor(0.8 × reserveTokens)）と session 起動時
 // validation の基準値。policy 未指定時は既存配線（modelOverrides の 81_920）、policy 指定時は
 // 設定値、reserveTokens 欠落時は pi-durable の既定
-export function effectiveCompactionReserveTokens(
-  policy: ConfigCompactionPolicy | undefined,
-): number {
+export function effectiveCompactionReserveTokens(policy: ConfigCompactionPolicy | undefined) {
   if (policy === undefined) {
     return ARAYA_COMPACTION_RESERVE_TOKENS
   }
@@ -128,9 +126,7 @@ export function effectiveCompactionReserveTokens(
 
 // compaction の実効 keepRecentTokens。session 起動時 validation の基準値。policy 未指定時・
 // keepRecentTokens 欠落時は pi-durable の既定（20_000）
-export function effectiveCompactionKeepRecentTokens(
-  policy: ConfigCompactionPolicy | undefined,
-): number {
+export function effectiveCompactionKeepRecentTokens(policy: ConfigCompactionPolicy | undefined) {
   return policy?.keepRecentTokens ?? PI_DEFAULT_COMPACTION_KEEP_RECENT_TOKENS
 }
 
@@ -145,7 +141,7 @@ export function compactionPolicyFailure(
   contextWindow: number,
   reserveTokens: number,
   keepRecentTokens: number,
-): string | undefined {
+) {
   if (contextWindow <= 0) {
     return `main model ${modelLabel} の contextWindow を解決できない（${contextWindow}）。compaction が発火しない session は起動しない`
   }
@@ -167,7 +163,7 @@ export function compactionPolicyFailure(
 function compactionHarnessSettings(
   model: { provider: string; modelId: string },
   policy: ConfigCompactionPolicy | undefined,
-): CompactionSettings {
+) {
   if (policy === undefined) {
     return {
       modelOverrides: {
@@ -175,14 +171,14 @@ function compactionHarnessSettings(
           reserveTokens: ARAYA_COMPACTION_RESERVE_TOKENS,
         },
       },
-    }
+    } satisfies CompactionSettings
   }
 
   return {
     ...(policy.reserveTokens === undefined ? {} : { reserveTokens: policy.reserveTokens }),
     ...(policy.keepRecentTokens === undefined ? {} : { keepRecentTokens: policy.keepRecentTokens }),
     ...(policy.backgroundTokens === undefined ? {} : { backgroundTokens: policy.backgroundTokens }),
-  }
+  } satisfies CompactionSettings
 }
 
 type CodingTool = ToolRegistration
@@ -230,8 +226,9 @@ function textResult(text: string, isError = false) {
 }
 
 async function answerProjection(tx: Tx, conversationId: ConversationId, entryId: EntryId) {
-  const page = await tx.scanEntries({ conversationId, minEntryId: entryId, maxEntryId: entryId }, 1)
-  const entry: EntryRecord | undefined = page.items[0]
+  const entry: EntryRecord | undefined = (
+    await tx.scanEntries({ conversationId, minEntryId: entryId, maxEntryId: entryId }, 1)
+  ).items[0]
   const messageIndex =
     entry?.model?.findLastIndex((candidate) => {
       return candidate.role === 'assistant'
@@ -300,7 +297,7 @@ type ReporterResult = {
   modelUsage?: LoopModelUsage | null
 }
 
-function usageStateSnapshot(usage: UsageState): UsageState {
+function usageStateSnapshot(usage: UsageState) {
   const models: UsageState['models'] = {}
 
   for (const [modelId, counters] of Object.entries(usage.models)) {
@@ -320,7 +317,7 @@ function usageStateSnapshot(usage: UsageState): UsageState {
     }
   }
 
-  return { models, tools: {} }
+  return { models, tools: {} } satisfies UsageState
 }
 
 // worker submission に帰属する model usage。UsageDoc の baseline との差分で求める。
@@ -355,26 +352,20 @@ async function workerModelUsage(
 const WORK_EVIDENCE_BLOCK_PATTERN = /<araya-work-evidence>\s*([\s\S]*?)\s*<\/araya-work-evidence>/gu
 const WORK_EVIDENCE_BLOCK_MAX_BYTES = 8_192
 
-function unknownWorkEvidence(reason: string): LoopWorkEvidencePayload {
-  return {
+// satisfies では reportRef が null 型に絞られるため、引数の型で payload に揃える
+function toWorkEvidencePayload(payload: LoopWorkEvidencePayload) {
+  return payload
+}
+
+function unknownWorkEvidence(reason: string) {
+  return toWorkEvidencePayload({
     target: { kind: 'unknown', reason },
     verification: { status: 'unknown', reason },
     reportRef: null,
-  }
+  })
 }
 
 function workerEvidenceInstructions(requestId: string) {
-  const example = JSON.stringify({
-    requestId,
-    target: { kind: 'revision', value: '<commit SHA or artifact fingerprint>' },
-    verification: {
-      status: 'passed',
-      method: '<command or read-only check>',
-      result: '<short measured summary; do not copy raw output>',
-    },
-    changedUrls: ['https://github.com/<owner>/<repo>/pull/<number>'],
-  })
-
   return [
     'この依頼は Loop の作業です。最後の報告には、次の形式の構造化根拠 block を必ず1つだけ付けてください。',
     'requestId は変更せず、その依頼の対象を revision または fingerprint で示してください。特定できない場合は target を {"kind":"unknown","reason":"..."} にします。',
@@ -383,7 +374,16 @@ function workerEvidenceInstructions(requestId: string) {
     'changedUrls には、この依頼で自分が作成または更新した GitHub の PR・Issue の URL をすべて並べます。commit の追加、comment の追加・編集、本文や状態の変更を更新に含め、読んだだけのものは含めません。無ければ [] にします。',
     '例の値は実測値に置き換えてください。',
     '<araya-work-evidence>',
-    example,
+    JSON.stringify({
+      requestId,
+      target: { kind: 'revision', value: '<commit SHA or artifact fingerprint>' },
+      verification: {
+        status: 'passed',
+        method: '<command or read-only check>',
+        result: '<short measured summary; do not copy raw output>',
+      },
+      changedUrls: ['https://github.com/<owner>/<repo>/pull/<number>'],
+    }),
     '</araya-work-evidence>',
   ].join('\n')
 }
@@ -400,17 +400,23 @@ function changedUrlsOf(value: unknown, redact: (value: string) => string) {
   return urls.length === 0 && value.length > 0 ? undefined : [...new Set(urls)]
 }
 
-function parseWorkerEvidence(
-  report: string,
-  requestId: string,
-  redact: (value: string) => string,
-): { evidence: LoopWorkEvidencePayload; changedUrls?: string[] } {
-  const invalid = {
+// どの分岐の返り値も、changedUrls を省略できる同じ形に揃える
+function toParsedWorkerEvidence(parsed: {
+  evidence: LoopWorkEvidencePayload
+  changedUrls?: string[]
+}) {
+  return parsed
+}
+
+function parseWorkerEvidence(report: string, requestId: string, redact: (value: string) => string) {
+  const invalid = toParsedWorkerEvidence({
     evidence: unknownWorkEvidence('worker report included invalid structured evidence'),
-  }
+  })
   const blocks = [...report.matchAll(WORK_EVIDENCE_BLOCK_PATTERN)]
   if (blocks.length === 0) {
-    return { evidence: unknownWorkEvidence('worker report did not include structured evidence') }
+    return toParsedWorkerEvidence({
+      evidence: unknownWorkEvidence('worker report did not include structured evidence'),
+    })
   }
 
   const json = blocks[0]?.[1]
@@ -460,10 +466,10 @@ function parseWorkerEvidence(
     return invalid
   }
 
-  return {
+  return toParsedWorkerEvidence({
     evidence: { target, verification, reportRef: null },
     changedUrls: changedUrlsOf(value.changedUrls, redact),
-  }
+  })
 }
 
 // taskId から決める安定event ID。配送リトライでも同じ通知イベントを指す
@@ -486,8 +492,8 @@ const REPORT_CONTINUATION_PROMPT = [
 ].join('\n')
 
 // signal が止まるまで ms だけ待つ。待ち切れたら true、signal で打ち切られたら false
-function waitUnlessAborted(ms: number, signal: AbortSignal): Promise<boolean> {
-  return new Promise((resolve) => {
+function waitUnlessAborted(ms: number, signal: AbortSignal) {
+  return new Promise<boolean>((resolve) => {
     if (signal.aborted) {
       resolve(false)
       return
@@ -571,13 +577,13 @@ export function createReporterTask(deps: {
 
         if (input.trackUsage === true && task.state.checkpoint.usageBaseline === undefined) {
           await runtime.commit(async (tx) => {
-            const usage = await tx.doc(UsageDoc, input.childConversationId)
-
             return {
               status: 'running',
               checkpoint: {
                 phase: 'deliver',
-                usageBaseline: usageStateSnapshot(usage),
+                usageBaseline: usageStateSnapshot(
+                  await tx.doc(UsageDoc, input.childConversationId),
+                ),
                 usageHostId: hostId,
               },
             }
@@ -586,9 +592,13 @@ export function createReporterTask(deps: {
           return
         }
 
-        const sendAndWait = async (content: string, requestId: string) => {
+        async function sendAndWait(
+          target: NonNullable<typeof child>,
+          content: string,
+          requestId: string,
+        ) {
           await runtime.commit(async (tx) => {
-            await child.admit(tx, { type: 'input', content, requestId })
+            await target.admit(tx, { type: 'input', content, requestId })
             return undefined
           }, context)
 
@@ -597,12 +607,13 @@ export function createReporterTask(deps: {
           if (runtime.signal.aborted) return undefined
 
           // admission 済みの stable request ID を再取得し、その receipt を wait する
-          const submission = await child.submit({ type: 'input', content, requestId }, context)
-          return await submission.wait(context)
+          return await (
+            await target.submit({ type: 'input', content, requestId }, context)
+          ).wait(context)
         }
 
         const requestId = `araya-send-${runtime.taskId}`
-        let settled = await sendAndWait(input.message, requestId)
+        let settled = await sendAndWait(child, input.message, requestId)
         if (settled === undefined) return
 
         // 切れた報告は同じ session に書き直させる。request ID を回数から決めるので、
@@ -625,6 +636,7 @@ export function createReporterTask(deps: {
             // 診断ログの失敗で作業を止めない
           }
           settled = await sendAndWait(
+            child,
             REPORT_CONTINUATION_PROMPT,
             `${requestId}:continue:${attempt}`,
           )
@@ -652,10 +664,6 @@ export function createReporterTask(deps: {
             projection.truncated && projection.text !== ''
               ? `${projection.text}\n\n（この報告は途中で切れています）`
               : projection.text
-          const modelUsage =
-            input.trackUsage === true
-              ? await workerModelUsage(tx, input.childConversationId, task.state.checkpoint, hostId)
-              : null
           const parsed =
             input.captureWorkEvidence === true && input.requestId !== undefined
               ? projection.truncated
@@ -689,7 +697,16 @@ export function createReporterTask(deps: {
                 work === 'completed' && (report === '' || projection.truncated) ? 'unknown' : work,
               ...(workEvidence === undefined ? {} : { workEvidence }),
               ...(parsed?.changedUrls === undefined ? {} : { changedUrls: parsed.changedUrls }),
-              ...(input.trackUsage === true ? { modelUsage } : {}),
+              ...(input.trackUsage === true
+                ? {
+                    modelUsage: await workerModelUsage(
+                      tx,
+                      input.childConversationId,
+                      task.state.checkpoint,
+                      hostId,
+                    ),
+                  }
+                : {}),
             },
           }
         }, context)
@@ -702,16 +719,17 @@ export function createReporterTask(deps: {
         let sourceItemIds: readonly string[] | undefined
 
         if (main !== undefined) {
-          const submission = await main.submit(
-            {
-              type: 'input',
-              content: `task[${input.name}] の報告:\n${checkpoint.report}`,
-              requestId: `araya-report-${runtime.taskId}`,
-              whenBusy: 'followUp',
-            },
-            context,
-          )
-          const settled = await submission.wait(context)
+          const settled = await (
+            await main.submit(
+              {
+                type: 'input',
+                content: `task[${input.name}] の報告:\n${checkpoint.report}`,
+                requestId: `araya-report-${runtime.taskId}`,
+                whenBusy: 'followUp',
+              },
+              context,
+            )
+          ).wait(context)
           const answerId = settled.status === 'done' ? settled.answer : undefined
 
           await runtime.commit(async (tx) => {
@@ -761,17 +779,14 @@ export function createReporterTask(deps: {
       send: async (task, runtime, context) => {
         const input = task.input
         const checkpoint = task.state.checkpoint
-        const text =
-          checkpoint.answer === ''
-            ? `task[${input.name}] の報告を main 側で処理できませんでした`
-            : checkpoint.answer
-
         // 配送完了を確かめてから terminal 化する。途中終了でも resume は同じ event ID で再送する
         const eventId = reportEventId(runtime.taskId, 'send')
         try {
           await deps.deliverReport(
             input.name,
-            text,
+            checkpoint.answer === ''
+              ? `task[${input.name}] の報告を main 側で処理できませんでした`
+              : checkpoint.answer,
             eventId,
             'task-report',
             checkpoint.sourceItemIds,
@@ -798,21 +813,19 @@ export function createReporterTask(deps: {
                 : checkpoint.workEvidence
               : undefined
           const reportedWork = checkpoint.work ?? 'unknown'
-          const work =
-            input.captureWorkEvidence === true &&
-            reportedWork === 'completed' &&
-            (workEvidence === undefined ||
-              workEvidence.target.kind === 'unknown' ||
-              workEvidence.verification.status !== 'passed' ||
-              workEvidence.reportRef === null)
-              ? workEvidence?.verification.status === 'failed'
-                ? 'failed'
-                : 'unknown'
-              : reportedWork
 
           return completed(
             checkpoint.report,
-            work,
+            input.captureWorkEvidence === true &&
+              reportedWork === 'completed' &&
+              (workEvidence === undefined ||
+                workEvidence.target.kind === 'unknown' ||
+                workEvidence.verification.status !== 'passed' ||
+                workEvidence.reportRef === null)
+              ? workEvidence?.verification.status === 'failed'
+                ? 'failed'
+                : 'unknown'
+              : reportedWork,
             checkpoint.modelUsage,
             workEvidence,
             checkpoint.changedUrls,
@@ -980,8 +993,7 @@ function createTaskTool(deps: TaskToolDependencies) {
         }
 
         const child = await api.commit(async (tx) => {
-          const doc = await tx.doc(SubagentsDoc, api.conversationId)
-          const entry = doc.agents[name]
+          const entry = (await tx.doc(SubagentsDoc, api.conversationId)).agents[name]
 
           if (entry === undefined) {
             return null
@@ -1016,8 +1028,7 @@ function createTaskTool(deps: TaskToolDependencies) {
 
       if (action === 'stop') {
         const worker = await api.commit(async (tx) => {
-          const doc = await tx.doc(SubagentsDoc, api.conversationId)
-          const entry = doc.agents[name]
+          const entry = (await tx.doc(SubagentsDoc, api.conversationId)).agents[name]
 
           return entry === undefined
             ? null
@@ -1038,28 +1049,32 @@ function createTaskTool(deps: TaskToolDependencies) {
           return textResult('task を中止できませんでした（conversation がありません）。', true)
         }
 
-        const taskAbort =
+        // abortTask を先に呼ぶ
+        await Promise.all([
           worker.taskId === undefined || harness === undefined
             ? Promise.resolve()
-            : harness.abortTask(worker.taskId, context)
-        await Promise.all([child.abort(context, { background: true }), taskAbort])
+            : harness.abortTask(worker.taskId, context),
+          child.abort(context, { background: true }),
+        ])
 
         return textResult(`task[${name}] の中止を要求しました。`)
       }
 
       if (action === 'status') {
-        const agents = await api.commit(async (tx) => {
-          const doc = await tx.doc(SubagentsDoc, api.conversationId)
-
-          return Object.entries(doc.agents).map(([agentName, entry]) => {
-            return {
-              name: agentName,
-              updatedAt: entry.updatedAt,
-            }
-          })
-        }, context)
-
-        return textResult(JSON.stringify({ agents }))
+        return textResult(
+          JSON.stringify({
+            agents: await api.commit(async (tx) => {
+              return Object.entries((await tx.doc(SubagentsDoc, api.conversationId)).agents).map(
+                ([agentName, entry]) => {
+                  return {
+                    name: agentName,
+                    updatedAt: entry.updatedAt,
+                  }
+                },
+              )
+            }, context),
+          }),
+        )
       }
 
       return textResult(
@@ -1107,23 +1122,29 @@ function textChunkEnd(value: string, start: number, maxBytes: number) {
   return end
 }
 
-function redactTranscriptValue(value: unknown, redactor: Redactor): unknown {
+// 再帰の結果は型を宣言した配列に積み、返り値の型が再帰呼び出しに依存しないようにする
+function redactTranscriptValue(value: unknown, redactor: Redactor) {
   if (typeof value === 'string') return redactor.redact(value)
   if (typeof value === 'number') {
     const redacted = redactor.redact(String(value))
     return redacted === String(value) ? value : redacted
   }
-  if (Array.isArray(value))
-    return value.map((item) => {
-      return redactTranscriptValue(item, redactor)
-    })
+  if (Array.isArray(value)) {
+    const items: unknown[] = []
+    // Array.prototype.map と同じく、要素の無い添字は穴のまま、長さは元の配列に揃える
+    for (const index of value.keys()) {
+      if (index in value) items[index] = redactTranscriptValue(value[index], redactor)
+    }
+    items.length = value.length
+    return items
+  }
   if (typeof value !== 'object' || value === null) return value
 
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => {
-      return [redactor.redact(key), redactTranscriptValue(item, redactor)]
-    }),
-  )
+  const entries: [string, unknown][] = []
+  for (const [key, item] of Object.entries(value)) {
+    entries.push([redactor.redact(key), redactTranscriptValue(item, redactor)])
+  }
+  return Object.fromEntries(entries)
 }
 
 // 判断 run 1 回の tool 使用量。loopDecide が run ごとに作り替え、結果を LoopRun に残す
@@ -1133,37 +1154,37 @@ type ConversationReadBudget = {
   chars: number
 }
 
-function emptyConversationReadBudget(): ConversationReadBudget {
-  return { calls: 0, entries: 0, chars: 0 }
+function emptyConversationReadBudget() {
+  return { calls: 0, entries: 0, chars: 0 } satisfies ConversationReadBudget
 }
 
 // entry から会話の user / assistant の text だけを取り出す。
 // tool 実行ログ（tool 引数・stdout）と thinking は会話の「内容」ではないので渡さない
 function conversationEntryMessages(entry: EntryRecord) {
   // compaction の要約は role が user でも誰の発言でもない。user: として読ませると人間の指示と取り違える
-  const messages = entry.kind === CompactionEntry.kind ? [] : (entry.model ?? [])
+  return (entry.kind === CompactionEntry.kind ? [] : (entry.model ?? [])).flatMap(
+    (message, index) => {
+      if (message.role !== 'user' && message.role !== 'assistant') {
+        return []
+      }
 
-  return messages.flatMap((message, index) => {
-    if (message.role !== 'user' && message.role !== 'assistant') {
-      return []
-    }
+      const content = message.content
+      const text =
+        typeof content === 'string'
+          ? content
+          : content
+              .flatMap((block) => {
+                return block.type === 'text' ? [block.text] : []
+              })
+              .join('\n')
 
-    const content = message.content
-    const text =
-      typeof content === 'string'
-        ? content
-        : content
-            .flatMap((block) => {
-              return block.type === 'text' ? [block.text] : []
-            })
-            .join('\n')
+      if (text.trim() === '') {
+        return []
+      }
 
-    if (text.trim() === '') {
-      return []
-    }
-
-    return [{ index, role: message.role, text: text.trim() }]
-  })
+      return [{ index, role: message.role, text: text.trim() }]
+    },
+  )
 }
 
 function conversationEntryText(entry: EntryRecord) {
@@ -1227,9 +1248,7 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
         return textResult('read_conversation: main 会話が見つかりません。', true)
       }
 
-      const callsLeft = CONVERSATION_READ_CALLS_PER_RUN - budget.calls
-
-      if (callsLeft <= 0) {
+      if (CONVERSATION_READ_CALLS_PER_RUN - budget.calls <= 0) {
         return textResult(
           `read_conversation: この判断 run の上限 ${CONVERSATION_READ_CALLS_PER_RUN} 回に到達しました。`,
           true,
@@ -1245,10 +1264,12 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
         )
       }
 
-      const requested = args.limit ?? CONVERSATION_READ_LIMIT_DEFAULT
       const limit = Math.min(
         CONVERSATION_READ_LIMIT_MAX,
-        Math.max(CONVERSATION_READ_LIMIT_MIN, Math.trunc(requested)),
+        Math.max(
+          CONVERSATION_READ_LIMIT_MIN,
+          Math.trunc(args.limit ?? CONVERSATION_READ_LIMIT_DEFAULT),
+        ),
       )
       const match = args.match?.trim().toLowerCase()
       const beforeIdValue = args.before === undefined ? Number.NaN : Number(args.before)
@@ -1257,16 +1278,17 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
       let items: readonly EntryRecord[] = []
 
       try {
-        const page = await main.entries(
-          {
-            order: 'descending',
-            ...(beforeId === undefined ? {} : { maxEntryId: beforeId }),
-          },
-          CONVERSATION_READ_SCAN_LIMIT,
-          undefined,
-          context,
-        )
-        items = page.items
+        items = (
+          await main.entries(
+            {
+              order: 'descending',
+              ...(beforeId === undefined ? {} : { maxEntryId: beforeId }),
+            },
+            CONVERSATION_READ_SCAN_LIMIT,
+            undefined,
+            context,
+          )
+        ).items
       } catch {
         return textResult('read_conversation: transcript を読めませんでした。', true)
       }
@@ -1293,11 +1315,11 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
           continue
         }
 
-        const clipped =
+        const line = `entry ${entry.id}\n${
           text.length > CONVERSATION_READ_ENTRY_CHARS
             ? `${text.slice(0, CONVERSATION_READ_ENTRY_CHARS)}…(truncated)`
             : text
-        const line = `entry ${entry.id}\n${clipped}`
+        }`
 
         if (used + line.length > charsLeft) {
           scannedOlder = true
@@ -1325,15 +1347,17 @@ function createConversationReadTool(deps: ConversationReadToolDependencies) {
       }
 
       const more = scannedOlder || oldestId === undefined ? null : oldestId
-      const header = [
-        `main 会話 transcript（新しい順 ${lines.length} 件）`,
-        `this run: ${budget.calls}/${CONVERSATION_READ_CALLS_PER_RUN} calls / ${budget.chars}/${CONVERSATION_READ_CHARS_PER_RUN} chars`,
-        more === null
-          ? 'older entries: none'
-          : `older entries: nextEntryId=${more}（before:${more} で続ける）`,
-      ].join('\n')
-
-      return textResult(deps.redactor.redact(`${header}\n\n${lines.join('\n\n')}`))
+      return textResult(
+        deps.redactor.redact(
+          `${[
+            `main 会話 transcript（新しい順 ${lines.length} 件）`,
+            `this run: ${budget.calls}/${CONVERSATION_READ_CALLS_PER_RUN} calls / ${budget.chars}/${CONVERSATION_READ_CHARS_PER_RUN} chars`,
+            more === null
+              ? 'older entries: none'
+              : `older entries: nextEntryId=${more}（before:${more} で続ける）`,
+          ].join('\n')}\n\n${lines.join('\n\n')}`,
+        ),
+      )
     },
   })
 }
@@ -1511,9 +1535,21 @@ type LoopDecideResult = {
   conversationReads: ConversationReadBudget
 }
 
-export async function openArayaAgentHost(
-  input: OpenArayaAgentHostInput,
-): Promise<ArayaAgentSession> {
+// run が終わったら（失敗でも）timer を止める
+async function clearingInterval<T>(timer: NodeJS.Timeout, run: () => Promise<T>) {
+  try {
+    return await run()
+  } finally {
+    clearInterval(timer)
+  }
+}
+
+// method の引数の型を推論させつつ、公開する型を ArayaAgentSession に揃える
+function toArayaAgentSession(session: ArayaAgentSession) {
+  return session
+}
+
+export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
   const directory = path.join(input.dataDir, 'agent')
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   await fs.chmod(directory, 0o700)
@@ -1530,17 +1566,16 @@ export async function openArayaAgentHost(
       createEditTool(),
       createBashTool(),
     ]
-    // deliveryRetryMs は有限な正値だけ受け、NaN・Infinity・負値は既定に戻す
-    const deliveryRetryMs =
-      typeof input.deliveryRetryMs === 'number' &&
-      Number.isFinite(input.deliveryRetryMs) &&
-      input.deliveryRetryMs > 0
-        ? input.deliveryRetryMs
-        : 15_000
     const reporterTask = createReporterTask({
       deliverReport: input.deliverReport,
       releaseReport: input.releaseReport,
-      deliveryRetryMs,
+      // deliveryRetryMs は有限な正値だけ受け、NaN・Infinity・負値は既定に戻す
+      deliveryRetryMs:
+        typeof input.deliveryRetryMs === 'number' &&
+        Number.isFinite(input.deliveryRetryMs) &&
+        input.deliveryRetryMs > 0
+          ? input.deliveryRetryMs
+          : 15_000,
       redact: (value) => {
         return input.redactor.redact(value)
       },
@@ -1625,11 +1660,9 @@ export async function openArayaAgentHost(
         // filesystem の owner と Discord の allowlist のsideだけで持つ）
         env: ({ cwd, conversationId }) => {
           // main 会話は人の指示で本体の checkout を扱う。それ以外（作業 session など）は git を制限する
-          const isMain = conversationId === mainConversation?.id
-
           return new NodeExecutionEnv({
             cwd: cwd ?? input.devRoot,
-            ...(isMain ? {} : { shellEnv: { PATH: guardedPath } }),
+            ...(conversationId === mainConversation?.id ? {} : { shellEnv: { PATH: guardedPath } }),
           })
         },
       },
@@ -1763,10 +1796,11 @@ export async function openArayaAgentHost(
         } else {
           try {
             // loop state に number で保存した id。pi-durable の ConversationId は branded number
-            const resumed = await activeHarness.conversation(request.conversationId, input.context)
             // state の conversationId がこの storage に無い（dataDir を書き換えた等）ときは新しい会話で続ける。
             // 失敗を繰り返させない。id の変化は tick 側が state に書き直す
-            conversation = resumed ?? (await startLoopConversation())
+            conversation =
+              (await activeHarness.conversation(request.conversationId, input.context)) ??
+              (await startLoopConversation())
           } catch {
             conversation = await startLoopConversation()
           }
@@ -1793,7 +1827,7 @@ export async function openArayaAgentHost(
       return conversation
     }
 
-    return {
+    return toArayaAgentSession({
       submit: async (
         content: string,
         requestId: string,
@@ -1828,18 +1862,11 @@ export async function openArayaAgentHost(
           throw new Error('araya_agent_unanswered')
         }
 
-        const messages = (await root.context(input.context, { at: settled.answer })).messages
-        const last = messages.findLast((candidate) => {
-          return candidate.role === 'assistant'
-        })
-        const text =
-          last === undefined || last.role !== 'assistant'
-            ? ''
-            : last.content
-                .flatMap((block) => {
-                  return block.type === 'text' ? [block.text] : []
-                })
-                .join('')
+        const last = (await root.context(input.context, { at: settled.answer })).messages.findLast(
+          (candidate) => {
+            return candidate.role === 'assistant'
+          },
+        )
 
         try {
           onCompleted?.({
@@ -1861,9 +1888,17 @@ export async function openArayaAgentHost(
           // durable answer は確定済み。timeline projection の失敗で完了済み turn を失敗扱いにしない。
         }
 
-        return input.redactor.redact(text)
+        return input.redactor.redact(
+          last === undefined || last.role !== 'assistant'
+            ? ''
+            : last.content
+                .flatMap((block) => {
+                  return block.type === 'text' ? [block.text] : []
+                })
+                .join(''),
+        )
       },
-      submissionStatus: async (requestId: string): Promise<ArayaAgentSubmissionStatus> => {
+      submissionStatus: async (requestId: string) => {
         const record = await root.commit(async (tx) => {
           return await tx.submissionByRequest(root.id, requestId)
         }, input.context)
@@ -1899,12 +1934,13 @@ export async function openArayaAgentHost(
           ),
           root.context(input.context, { at: record.answer }),
         ])
-        const userEntry = userPage.items.find((entry) => {
-          return entry.id === record.entry
-        })
-        const userMessage = userEntry?.model?.find((message) => {
-          return message.role === 'user'
-        })
+        const userMessage = userPage.items
+          .find((entry) => {
+            return entry.id === record.entry
+          })
+          ?.model?.find((message) => {
+            return message.role === 'user'
+          })
         const assistantMessage = answerContext.messages.findLast((message) => {
           return message.role === 'assistant'
         })
@@ -1914,31 +1950,31 @@ export async function openArayaAgentHost(
         }
 
         const userContent = userMessage.content
-        const userText =
-          typeof userContent === 'string'
-            ? userContent
-            : userContent
-                .flatMap((block) => {
-                  return block.type === 'text' ? [block.text] : []
-                })
-                .join('\n')
         const assistantText = assistantMessage.content
           .flatMap((block) => {
             return block.type === 'text' ? [block.text] : []
           })
           .join('\n')
           .trim()
-        const projection: ArayaAgentSubmissionProjection = {
-          userItemId: `${record.entry}:0`,
-          userText: input.redactor.redact(userText.trim()),
-          assistantItemId: `${record.answer}:0`,
-          assistantText: input.redactor.redact(assistantText),
-        }
 
         return {
           status: 'done',
           receipt,
-          projection,
+          projection: {
+            userItemId: `${record.entry}:0`,
+            userText: input.redactor.redact(
+              (typeof userContent === 'string'
+                ? userContent
+                : userContent
+                    .flatMap((block) => {
+                      return block.type === 'text' ? [block.text] : []
+                    })
+                    .join('\n')
+              ).trim(),
+            ),
+            assistantItemId: `${record.answer}:0`,
+            assistantText: input.redactor.redact(assistantText),
+          },
           result: input.redactor.redact(assistantText),
         }
       },
@@ -2025,14 +2061,12 @@ export async function openArayaAgentHost(
                 } else if (message.role === 'assistant') {
                   for (const [blockIndex, block] of message.content.entries()) {
                     if (block.type !== 'toolCall') continue
-                    const key = `${entry.id}:${messageIndex}:${blockIndex}`
                     const calls = pendingToolCalls.get(block.id) ?? []
-                    calls.push(key)
+                    calls.push(`${entry.id}:${messageIndex}:${blockIndex}`)
                     pendingToolCalls.set(block.id, calls)
                   }
                 } else if (message.role === 'toolResult') {
-                  const calls = pendingToolCalls.get(message.toolCallId)
-                  const key = calls?.shift()
+                  const key = pendingToolCalls.get(message.toolCallId)?.shift()
                   if (key !== undefined) {
                     toolResults.set(key, message)
                     unresolvedTargetToolCalls.delete(key)
@@ -2155,18 +2189,6 @@ export async function openArayaAgentHost(
                       }
                     }
                     const result = toolResults.get(`${entry.id}:${index}:${blockIndex}`)
-                    const output =
-                      result === undefined
-                        ? null
-                        : input.redactor
-                            .redact(
-                              result.content
-                                .flatMap((part) => {
-                                  return part.type === 'text' ? [part.text] : []
-                                })
-                                .join('\n'),
-                            )
-                            .slice(0, TRANSCRIPT_TOOL_OUTPUT_MAX_CHARS)
                     return [
                       {
                         id: `araya-${entry.id}-${index}-${blockIndex}`,
@@ -2174,7 +2196,18 @@ export async function openArayaAgentHost(
                           .redact(block.name)
                           .slice(0, TRANSCRIPT_TOOL_NAME_MAX_CHARS),
                         input: safeInput,
-                        output,
+                        output:
+                          result === undefined
+                            ? null
+                            : input.redactor
+                                .redact(
+                                  result.content
+                                    .flatMap((part) => {
+                                      return part.type === 'text' ? [part.text] : []
+                                    })
+                                    .join('\n'),
+                                )
+                                .slice(0, TRANSCRIPT_TOOL_OUTPUT_MAX_CHARS),
                         isError: result?.isError ?? false,
                       },
                     ]
@@ -2211,13 +2244,12 @@ export async function openArayaAgentHost(
               const end = chunked
                 ? textChunkEnd(safeText, offset, TRANSCRIPT_HISTORY_CHUNK_BYTES)
                 : safeText.length
-              const text = safeText.slice(offset, end)
               const nextTextOffset = chunked && end < safeText.length ? end : undefined
               items.push({
                 id: `${entry.id}:${index}`,
                 entryId: entry.id,
                 role: message.role,
-                text,
+                text: safeText.slice(offset, end),
                 ...(chunked
                   ? {
                       messageId: `${entry.id}:${index}`,
@@ -2362,22 +2394,22 @@ export async function openArayaAgentHost(
           throw new Error('araya_loop_unanswered')
         }
 
-        const messages = (await conversation.context(input.context, { at: settled.answer }))
-          .messages
-        const last = messages.findLast((candidate) => {
+        const last = (
+          await conversation.context(input.context, { at: settled.answer })
+        ).messages.findLast((candidate) => {
           return candidate.role === 'assistant'
         })
-        const text =
-          last === undefined || last.role !== 'assistant'
-            ? ''
-            : last.content
-                .flatMap((block) => {
-                  return block.type === 'text' ? [block.text] : []
-                })
-                .join('')
 
         return {
-          text: input.redactor.redact(text),
+          text: input.redactor.redact(
+            last === undefined || last.role !== 'assistant'
+              ? ''
+              : last.content
+                  .flatMap((block) => {
+                    return block.type === 'text' ? [block.text] : []
+                  })
+                  .join(''),
+          ),
           conversationId: conversation.id,
           conversationReads: { ...readBudget },
         }
@@ -2472,7 +2504,7 @@ export async function openArayaAgentHost(
         }, input.context)
         progressMonitor?.registerChild(name, started.conversationId, started.updatedAt)
         let notified = ''
-        const stallTimer = setInterval(() => {
+        function checkStall() {
           const activity = progressMonitor?.snapshot().children.find((child) => {
             return child.name === name
           })
@@ -2496,17 +2528,14 @@ export async function openArayaAgentHost(
           } else {
             onStall?.(stall)
           }
-        }, input.stallPollMs ?? 60_000)
-        let settled: Awaited<ReturnType<typeof activeHarness.waitForTask<ReporterResult>>>
-
-        try {
-          settled = await activeHarness.waitForTask(started.taskId, input.context)
-        } finally {
-          clearInterval(stallTimer)
         }
 
         // 人が止めた作業はやり直さない（中止は報告 task が通知する）
-        const { outcome } = settled.state
+        const { outcome } = (
+          await clearingInterval(setInterval(checkStall, input.stallPollMs ?? 60_000), () => {
+            return activeHarness.waitForTask<ReporterResult>(started.taskId, input.context)
+          })
+        ).state
         if (outcome.status === 'aborted') {
           return {
             outcome: 'stopped',
@@ -2563,11 +2592,9 @@ export async function openArayaAgentHost(
 
         const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
         // 既存の chain に繋いで直列化し、同じ requestId への同時 steer の競合を避ける
-        const previous = steerChains.get(requestId) ?? Promise.resolve()
-        const run = previous.then(async () => {
+        const run = (steerChains.get(requestId) ?? Promise.resolve()).then(async () => {
           const entry = await root.commit(async (tx) => {
-            const doc = await tx.doc(SubagentsDoc, root.id)
-            const found = doc.agents[name]
+            const found = (await tx.doc(SubagentsDoc, root.id)).agents[name]
 
             return found?.taskId === undefined
               ? null
@@ -2641,16 +2668,18 @@ export async function openArayaAgentHost(
       // main の実行中 run・queued input と、その background child まで止める
       stop: async () => {
         const workers = await root.commit(async (tx) => {
-          const doc = await tx.doc(SubagentsDoc, root.id)
-          return Object.entries(doc.agents).flatMap(([name, entry]) => {
-            return name.startsWith('loop-') ? [entry.conversationId] : []
-          })
+          return Object.entries((await tx.doc(SubagentsDoc, root.id)).agents).flatMap(
+            ([name, entry]) => {
+              return name.startsWith('loop-') ? [entry.conversationId] : []
+            },
+          )
         }, input.context)
         await root.abort(input.context, { background: true })
         // 作業 session は報告 task が止める。報告 task が先に終わった作業 session が残っていれば、ここで止める
         for (const conversationId of workers) {
-          const child = await activeHarness.conversation(conversationId, input.context)
-          await child?.abort(input.context, { background: true })
+          await (
+            await activeHarness.conversation(conversationId, input.context)
+          )?.abort(input.context, { background: true })
         }
       },
       stopChildConversation: async (conversationId: number) => {
@@ -2659,10 +2688,11 @@ export async function openArayaAgentHost(
         }
 
         const worker = await root.commit(async (tx) => {
-          const doc = await tx.doc(SubagentsDoc, root.id)
-          const entry = Object.values(doc.agents).find((candidate) => {
-            return candidate.conversationId === conversationId
-          })
+          const entry = Object.values((await tx.doc(SubagentsDoc, root.id)).agents).find(
+            (candidate) => {
+              return candidate.conversationId === conversationId
+            },
+          )
 
           return entry === undefined ? null : { taskId: entry.taskId }
         }, input.context)
@@ -2670,11 +2700,13 @@ export async function openArayaAgentHost(
 
         const child = await activeHarness.conversation(conversationId, input.context)
         if (child === undefined) throw new Error('child_conversation_unavailable')
-        const taskAbort =
+        // abortTask を先に呼ぶ
+        await Promise.all([
           worker.taskId === undefined
             ? Promise.resolve()
-            : activeHarness.abortTask(worker.taskId, input.context)
-        await Promise.all([child.abort(input.context, { background: true }), taskAbort])
+            : activeHarness.abortTask(worker.taskId, input.context),
+          child.abort(input.context, { background: true }),
+        ])
       },
       close: async () => {
         hostClosed = true
@@ -2684,7 +2716,7 @@ export async function openArayaAgentHost(
         await progressMonitor?.close()
         await activeHarness.close(input.context)
       },
-    }
+    })
   } catch (error) {
     await progressMonitor?.close()
 
@@ -2728,12 +2760,10 @@ export async function createDefaultArayaAgentSession(input: {
     agentDir: config.piAgentDir,
     settingsDir: path.join(config.dataDir, 'agent', 'agent-settings'),
   })
-  const fallbackCandidates =
-    ('fallbackModels' in agentConfig ? agentConfig.fallbackModels : undefined) ?? []
   const resolved = resolveAgentModelChain(
     runtime,
     agentConfig.agentModel,
-    fallbackCandidates,
+    ('fallbackModels' in agentConfig ? agentConfig.fallbackModels : undefined) ?? [],
     piSettings,
   )
 
@@ -2744,10 +2774,9 @@ export async function createDefaultArayaAgentSession(input: {
   // compaction は session に必須の不変条件（compactionPolicyFailure 参照）。contextWindow は
   // threshold 計算と同じ Pi の解決値を使い、実効 reserveTokens で validation する（policy 未指定なら
   // 既存配線の 81_920）。fail-closed: 解決できない session は起動しない
-  const mainModelDefinition = runtime.getModel(resolved.model.provider, resolved.model.id)
   const policyFailure = compactionPolicyFailure(
     formatModel(resolved.model),
-    mainModelDefinition?.contextWindow ?? 0,
+    runtime.getModel(resolved.model.provider, resolved.model.id)?.contextWindow ?? 0,
     effectiveCompactionReserveTokens(agentConfig.compaction?.policy),
     effectiveCompactionKeepRecentTokens(agentConfig.compaction?.policy),
   )
@@ -2756,16 +2785,6 @@ export async function createDefaultArayaAgentSession(input: {
     throw new Error(`araya_compaction_policy_invalid: ${policyFailure}`)
   }
 
-  const agentModels = withAgentModelFallbacks(runtime, resolved.candidates, (candidate) => {
-    const attempt = resolveAgentModelFallback(
-      runtime,
-      candidate,
-      agentConfig.agentModel,
-      piSettings,
-    )
-
-    return attempt.ok ? attempt.model.thinkingLevel : undefined
-  })
   let compaction:
     | {
         provider: string
@@ -2801,7 +2820,16 @@ export async function createDefaultArayaAgentSession(input: {
     dataDir: config.dataDir,
     devRoot: config.devRoot,
     shellPath: input.env.PATH,
-    models: agentModels,
+    models: withAgentModelFallbacks(runtime, resolved.candidates, (candidate) => {
+      const attempt = resolveAgentModelFallback(
+        runtime,
+        candidate,
+        agentConfig.agentModel,
+        piSettings,
+      )
+
+      return attempt.ok ? attempt.model.thinkingLevel : undefined
+    }),
     model: {
       provider: resolved.model.provider,
       modelId: resolved.model.id,

@@ -125,6 +125,25 @@ test('agent host: transcript watch は、entry が増えない model の切り�
   }
 })
 
+// run の成否にかかわらず spy を戻し、fixture を消す
+async function restoreAfter(
+  spy: { mockRestore: () => void },
+  fixture: Parameters<typeof removeTempFixture>[0],
+  run: () => Promise<void>,
+) {
+  try {
+    await run()
+  } finally {
+    spy.mockRestore()
+    await removeTempFixture(fixture)
+  }
+}
+
+async function unsubscribeAfter(unsubscribe: () => void, run: () => Promise<void>) {
+  await run()
+  unsubscribe()
+}
+
 test('agent host: Pi Durable watch の開始失敗後に次の購読で再試行する', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
@@ -134,72 +153,78 @@ test('agent host: Pi Durable watch の開始失敗後に次の購読で再試行
   let watchStarts = 0
   let watchStops = 0
   const originalOpen = Harness.open.bind(Harness)
-  const openSpy = vi.spyOn(Harness, 'open').mockImplementation(async (...args) => {
-    const harness = await originalOpen(...args)
-    const originalRoot = harness.root.bind(harness)
-    harness.root = async (...rootArgs) => {
-      const conversation = await originalRoot(...rootArgs)
-      const originalWatch = conversation.watch.bind(conversation)
-      conversation.watch = async (...watchArgs) => {
-        const watch = await originalWatch(...watchArgs)
-        const start = watch.start.bind(watch)
-        const stop = watch.stop.bind(watch)
-        watch.start = (listener) => {
-          watchStarts += 1
-          if (watchStarts === 2) throw new Error('watch_start_failed')
-          return start(listener)
+  await restoreAfter(
+    vi.spyOn(Harness, 'open').mockImplementation(async (...args) => {
+      const harness = await originalOpen(...args)
+      const originalRoot = harness.root.bind(harness)
+      harness.root = async (...rootArgs) => {
+        const conversation = await originalRoot(...rootArgs)
+        const originalWatch = conversation.watch.bind(conversation)
+        conversation.watch = async (...watchArgs) => {
+          const watch = await originalWatch(...watchArgs)
+          const start = watch.start.bind(watch)
+          const stop = watch.stop.bind(watch)
+          watch.start = (listener) => {
+            watchStarts += 1
+            if (watchStarts === 2) throw new Error('watch_start_failed')
+            return start(listener)
+          }
+          watch.stop = async () => {
+            watchStops += 1
+            return await stop()
+          }
+          return watch
         }
-        watch.stop = async () => {
-          watchStops += 1
-          return await stop()
-        }
-        return watch
+        return conversation
       }
-      return conversation
-    }
-    return harness
-  })
-
-  try {
-    const host = await openArayaAgentHost({
-      dataDir: fixture.dataDir,
-      devRoot: fixture.devRoot,
-      models: models.runtime,
-      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
-      redactor: createRedactor([]),
-      deliverReport: async () => {},
-      context: BACKGROUND_CONTEXT,
-    })
-    let notifications = 0
-
-    try {
-      const subscribeHistory = Reflect.get(host, 'subscribeHistory')
-      assert.equal(typeof subscribeHistory, 'function')
-      if (typeof subscribeHistory !== 'function') assert.fail('subscribeHistory is unavailable')
-      await assert.rejects(
-        subscribeHistory.call(host, () => {}),
-        /watch_start_failed/u,
-      )
-      assert.equal(watchStarts, 2)
-
-      const unsubscribe = await subscribeHistory.call(host, () => {
-        notifications += 1
+      return harness
+    }),
+    fixture,
+    async () => {
+      const host = await openArayaAgentHost({
+        dataDir: fixture.dataDir,
+        devRoot: fixture.devRoot,
+        models: models.runtime,
+        model: {
+          provider: models.model.provider,
+          modelId: models.model.id,
+          thinkingLevel: 'medium',
+        },
+        redactor: createRedactor([]),
+        deliverReport: async () => {},
+        context: BACKGROUND_CONTEXT,
       })
-      assert.equal(watchStarts, 3, '次の購読で新しいwatchを開始する')
-      assert.equal(watchStops, 1, '失敗したwatch handleを破棄する')
-      await host.submit('watch after retry', 'history-watch-retry-1')
-      assert.ok(
-        await waitUntil(() => {
-          return notifications > 0
-        }, 5_000),
-        '再試行後のPi Durable commitがsubscriberへ通知される',
-      )
-      unsubscribe()
-    } finally {
-      await host.close()
-    }
-  } finally {
-    openSpy.mockRestore()
-    await removeTempFixture(fixture)
-  }
+      let notifications = 0
+
+      try {
+        const subscribeHistory = Reflect.get(host, 'subscribeHistory')
+        assert.equal(typeof subscribeHistory, 'function')
+        if (typeof subscribeHistory !== 'function') assert.fail('subscribeHistory is unavailable')
+        await assert.rejects(
+          subscribeHistory.call(host, () => {}),
+          /watch_start_failed/u,
+        )
+        assert.equal(watchStarts, 2)
+
+        await unsubscribeAfter(
+          await subscribeHistory.call(host, () => {
+            notifications += 1
+          }),
+          async () => {
+            assert.equal(watchStarts, 3, '次の購読で新しいwatchを開始する')
+            assert.equal(watchStops, 1, '失敗したwatch handleを破棄する')
+            await host.submit('watch after retry', 'history-watch-retry-1')
+            assert.ok(
+              await waitUntil(() => {
+                return notifications > 0
+              }, 5_000),
+              '再試行後のPi Durable commitがsubscriberへ通知される',
+            )
+          },
+        )
+      } finally {
+        await host.close()
+      }
+    },
+  )
 })

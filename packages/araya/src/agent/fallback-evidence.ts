@@ -31,7 +31,7 @@ export type ProviderFailureClassification = {
   retryAfterMs?: number
 }
 
-function parseRetryAfterMs(header: string | null, now: number): number | undefined {
+function parseRetryAfterMs(header: string | null, now: number) {
   if (header === undefined || header === null || header === '') return undefined
   if (/^\d+$/.test(header.trim())) return Number(header.trim()) * 1000
   const date = Date.parse(header)
@@ -39,43 +39,48 @@ function parseRetryAfterMs(header: string | null, now: number): number | undefin
   return Math.max(0, date - now)
 }
 
-function isAbortError(value: unknown): boolean {
+function isAbortError(value: unknown) {
   if (typeof value !== 'object' || value === null) return false
   return Reflect.get(value, 'name') === 'AbortError' || codeOf(value) === 'ABORT_ERR'
 }
 
-function codeOf(value: unknown): string | undefined {
+function codeOf(value: unknown) {
   if (typeof value !== 'object' || value === null) return undefined
   const code: unknown = Reflect.get(value, 'code')
   return typeof code === 'string' ? code : undefined
 }
 
-async function readErrorCode(response: Response): Promise<string | undefined> {
+async function readErrorCode(response: Response) {
   if (!response.body || !response.headers.get('content-type')?.includes('json')) return undefined
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let text = ''
   let size = 0
-  const timer = setTimeout(() => {
-    void reader.cancel().catch(() => {})
-  }, 500)
-  try {
-    while (true) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      size += chunk.value.byteLength
-      if (size > 65536) return undefined
-      text += decoder.decode(chunk.value, { stream: true })
+  // 応答が終わらない場合に備え、読み取りは時間で打ち切る
+  async function readCodeUntil(timer: NodeJS.Timeout) {
+    try {
+      while (true) {
+        const chunk = await reader.read()
+        if (chunk.done) break
+        size += chunk.value.byteLength
+        if (size > 65536) return undefined
+        text += decoder.decode(chunk.value, { stream: true })
+      }
+      const payload: unknown = JSON.parse(text + decoder.decode())
+      if (typeof payload !== 'object' || payload === null) return undefined
+      return codeOf(Reflect.get(payload, 'error'))
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      void reader.cancel().catch(() => {})
     }
-    const payload: unknown = JSON.parse(text + decoder.decode())
-    if (typeof payload !== 'object' || payload === null) return undefined
-    return codeOf(Reflect.get(payload, 'error'))
-  } catch {
-    return undefined
-  } finally {
-    clearTimeout(timer)
-    void reader.cancel().catch(() => {})
   }
+  return readCodeUntil(
+    setTimeout(() => {
+      void reader.cancel().catch(() => {})
+    }, 500),
+  )
 }
 
 export function createFallbackEvidence(originalFetch: typeof fetch) {
@@ -84,7 +89,7 @@ export function createFallbackEvidence(originalFetch: typeof fetch) {
   let networkCode: string | undefined
   let retryAfterMs: number | undefined
   let aborted = false
-  const observedFetch: typeof fetch = async (input, init) => {
+  async function observedFetch(...[input, init]: Parameters<typeof fetch>) {
     status = undefined
     code = undefined
     networkCode = undefined
@@ -105,7 +110,7 @@ export function createFallbackEvidence(originalFetch: typeof fetch) {
     }
   }
   return {
-    fetch: observedFetch,
+    fetch: observedFetch satisfies typeof fetch,
     recordStatus(value: number) {
       status = value
     },
@@ -122,24 +127,26 @@ export function createFallbackEvidence(originalFetch: typeof fetch) {
      * 観測した失敗を種別へ分類する。`shouldFallback` の判定は変えず、
      * route health / failback の policy が後段で参照できる観測事実だけを返す。
      */
-    classify(): ProviderFailureClassification {
+    classify() {
       const base: Omit<ProviderFailureClassification, 'kind'> = {
         ...(status !== undefined ? { status } : {}),
         ...(code !== undefined ? { code } : {}),
         ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
       }
-      if (aborted) return { ...base, kind: 'aborted' }
-      if (status === 429) return { ...base, kind: 'quota' }
-      if (status === 401 || status === 403) return { ...base, kind: 'unusable' }
-      if (status === 404 && code !== undefined && MODEL_CODES.has(code))
-        return { ...base, kind: 'unfit' }
+      function classified(kind: ProviderFailureKind) {
+        return { ...base, kind }
+      }
+      if (aborted) return classified('aborted')
+      if (status === 429) return classified('quota')
+      if (status === 401 || status === 403) return classified('unusable')
+      if (status === 404 && code !== undefined && MODEL_CODES.has(code)) return classified('unfit')
       if (
         (status !== undefined && RETRYABLE_STATUS.has(status)) ||
         (status === undefined && networkCode !== undefined && NETWORK_CODES.has(networkCode))
       )
-        return { ...base, kind: 'transient' }
-      if (status !== undefined || networkCode !== undefined) return { ...base, kind: 'failed' }
-      return { ...base, kind: 'unknown' }
+        return classified('transient')
+      if (status !== undefined || networkCode !== undefined) return classified('failed')
+      return classified('unknown')
     },
     shouldFallback() {
       return (

@@ -56,13 +56,17 @@ test('report floor store refuses a new ID at capacity and keeps the file readabl
     // 拒否しても file は読めるままで、既存の下限の確認も、既存 ID の更新もできる
     assert.equal((await store.get('seed-0'))?.body, 'seed 0')
     assert.equal(await store.get('overflow-report'), undefined)
-    const strengthened = await store.raise('seed-1', {
-      kind: 'task-report',
-      createdAtMs: NOW_MS,
-      title: null,
-      body: 'seed [REDACTED]',
-    })
-    assert.equal(strengthened.body, 'seed [REDACTED]')
+    assert.equal(
+      (
+        await store.raise('seed-1', {
+          kind: 'task-report',
+          createdAtMs: NOW_MS,
+          title: null,
+          body: 'seed [REDACTED]',
+        })
+      ).body,
+      'seed [REDACTED]',
+    )
     assert.equal((await store.get('seed-1'))?.body, 'seed [REDACTED]')
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -90,14 +94,18 @@ test('report floor store accepts a new ID again once a floor is released', async
     )
 
     await store.release('seed-0')
-    const accepted = await store.raise('overflow-report', {
-      kind: 'task-report',
-      createdAtMs: NOW_MS,
-      title: null,
-      body: 'new report',
-    })
 
-    assert.equal(accepted.body, 'new report')
+    assert.equal(
+      (
+        await store.raise('overflow-report', {
+          kind: 'task-report',
+          createdAtMs: NOW_MS,
+          title: null,
+          body: 'new report',
+        })
+      ).body,
+      'new report',
+    )
     assert.equal(await store.get('seed-0'), undefined)
     assert.equal((await store.get('overflow-report'))?.body, 'new report')
   } finally {

@@ -13,30 +13,29 @@ import {
 test('notification dispatcher: fan-out isolates sink failure and reports per-sink status', async () => {
   const received: string[] = []
   const logs: Record<string, unknown>[] = []
-  const dispatcher = createNotificationDispatcher({
-    sinks: [
-      {
-        id: 'discord',
-        delivery: 'immediate',
-        deliver: async (event) => {
-          received.push(`discord:${event.id}`)
-        },
-      },
-      {
-        id: 'paseo',
-        delivery: 'durable-queue',
-        deliver: async () => {
-          throw new Error('private transport error')
-        },
-      },
-    ],
-    log: (entry) => {
-      return logs.push(entry)
-    },
-  })
 
   await assert.rejects(
-    dispatcher.deliver({
+    createNotificationDispatcher({
+      sinks: [
+        {
+          id: 'discord',
+          delivery: 'immediate',
+          deliver: async (event) => {
+            received.push(`discord:${event.id}`)
+          },
+        },
+        {
+          id: 'paseo',
+          delivery: 'durable-queue',
+          deliver: async () => {
+            throw new Error('private transport error')
+          },
+        },
+      ],
+      log: (entry) => {
+        return logs.push(entry)
+      },
+    }).deliver({
       id: 'event-1',
       kind: 'task-report',
       createdAtMs: 1,
@@ -85,52 +84,51 @@ test('notification delivery failure details accept only string arrays', () => {
 
 test('notification dispatcher forwards excluded event ids before limiting pending deliveries', async () => {
   let observedExcludedIds: ReadonlySet<string> | undefined
-  const tracker = {
-    deliveryState: async () => {
-      return undefined
-    },
-    markDelivered: async () => {},
-    markUnitDelivered: async () => {
-      return 0
-    },
-    markFailed: async () => {},
-    pendingDeliveries: async (
-      _sinkId: string,
-      limit: number,
-      excludedIds?: ReadonlySet<string>,
-    ) => {
-      observedExcludedIds = excludedIds
-      return [
-        {
-          id: 'fallback-first',
-          kind: 'task-report' as const,
-          createdAtMs: 1,
-          title: null,
-          body: 'fallback event',
-          sequence: 1,
-        },
-        {
-          id: 'regular-next',
-          kind: 'task-report' as const,
-          createdAtMs: 2,
-          title: null,
-          body: 'regular event',
-          sequence: 2,
-        },
-      ]
-        .filter((event) => {
-          return !excludedIds?.has(event.id)
-        })
-        .slice(0, limit)
-    },
-  }
-  const dispatcher = createNotificationDispatcher({
-    sinks: [{ id: 'discord', delivery: 'immediate', deliver: async () => {} }],
-    tracker,
-  })
-
   assert.deepEqual(
-    (await dispatcher.pending(1, new Set(['fallback-first']))).map(({ id }) => {
+    (
+      await createNotificationDispatcher({
+        sinks: [{ id: 'discord', delivery: 'immediate', deliver: async () => {} }],
+        tracker: {
+          deliveryState: async () => {
+            return undefined
+          },
+          markDelivered: async () => {},
+          markUnitDelivered: async () => {
+            return 0
+          },
+          markFailed: async () => {},
+          pendingDeliveries: async (
+            _sinkId: string,
+            limit: number,
+            excludedIds?: ReadonlySet<string>,
+          ) => {
+            observedExcludedIds = excludedIds
+            return [
+              {
+                id: 'fallback-first',
+                kind: 'task-report' as const,
+                createdAtMs: 1,
+                title: null,
+                body: 'fallback event',
+                sequence: 1,
+              },
+              {
+                id: 'regular-next',
+                kind: 'task-report' as const,
+                createdAtMs: 2,
+                title: null,
+                body: 'regular event',
+                sequence: 2,
+              },
+            ]
+              .filter((event) => {
+                return !excludedIds?.has(event.id)
+              })
+              .slice(0, limit)
+          },
+        },
+      }).pending(1, new Set(['fallback-first']))
+    ).map(({ id }) => {
       return id
     }),
     ['regular-next'],
@@ -140,62 +138,58 @@ test('notification dispatcher forwards excluded event ids before limiting pendin
 
 test('notification dispatcher skips sinks already completed by the fallback journal', async () => {
   const calls: string[] = []
-  const dispatcher = createNotificationDispatcher({
-    sinks: [
-      {
-        id: 'discord',
-        delivery: 'immediate',
-        deliver: async () => {
-          calls.push('discord')
+  assert.deepEqual(
+    await createNotificationDispatcher({
+      sinks: [
+        {
+          id: 'discord',
+          delivery: 'immediate',
+          deliver: async () => {
+            calls.push('discord')
+          },
         },
+        {
+          id: 'paseo',
+          delivery: 'durable-queue',
+          deliver: async () => {
+            calls.push('paseo')
+          },
+        },
+      ],
+    }).deliver(
+      {
+        id: 'fallback-progress-event',
+        kind: 'task-report',
+        createdAtMs: 1,
+        title: null,
+        body: 'already delivered',
       },
       {
-        id: 'paseo',
-        delivery: 'durable-queue',
-        deliver: async () => {
-          calls.push('paseo')
-        },
+        track: false,
+        completedSinks: new Map([
+          ['discord', 'delivered'],
+          ['paseo', 'queued'],
+        ]),
       },
-    ],
-  })
-
-  const result = await dispatcher.deliver(
-    {
-      id: 'fallback-progress-event',
-      kind: 'task-report',
-      createdAtMs: 1,
-      title: null,
-      body: 'already delivered',
-    },
-    {
-      track: false,
-      completedSinks: new Map([
-        ['discord', 'delivered'],
-        ['paseo', 'queued'],
-      ]),
-    },
+    ),
+    { delivered: ['discord'], queued: ['paseo'], failed: [] },
   )
-
   assert.deepEqual(calls, [])
-  assert.deepEqual(result, { delivered: ['discord'], queued: ['paseo'], failed: [] })
 })
 
 test('notification dispatcher resumes untracked sink units from fallback progress', async () => {
   let resumedFrom = -1
-  const dispatcher = createNotificationDispatcher({
+  await createNotificationDispatcher({
     sinks: [
       {
         id: 'discord',
         delivery: 'immediate',
         deliver: async (_event, progress) => {
-          const completedUnits = await progress.prepareUnitPlan?.('stable-plan')
-          resumedFrom = completedUnits ?? progress.completedUnits
+          resumedFrom = (await progress.prepareUnitPlan?.('stable-plan')) ?? progress.completedUnits
         },
       },
     ],
-  })
-
-  await dispatcher.deliver(
+  }).deliver(
     {
       id: 'fallback-progress-units',
       kind: 'task-report',
@@ -267,51 +261,50 @@ test('notification append timeout is ambiguous and does not fall back to deliver
 })
 
 test('a late append failure is reconciled into durable fallback delivery', async () => {
-  const event = {
-    id: 'late-append-failure',
-    kind: 'task-abort' as const,
-    createdAtMs: 1,
-    title: null,
-    body: 'recover after the append settles',
-  }
   let rejectAppend!: (error: unknown) => void
   const append = new Promise<never>((_resolve, reject) => {
     rejectAppend = reject
   })
   let fallbackInvoked = false
   let deliveredTrack: boolean | undefined
-  let resolveRecovery!: () => void
-  const recovered = new Promise<void>((resolve) => {
-    resolveRecovery = resolve
-  })
+  const recovery = Promise.withResolvers<void>()
 
   await assert.rejects(
-    deliverWithPersistenceFallback(event, {
-      append: () => {
-        return append
+    deliverWithPersistenceFallback(
+      {
+        id: 'late-append-failure',
+        kind: 'task-abort',
+        createdAtMs: 1,
+        title: null,
+        body: 'recover after the append settles',
       },
-      appendTimeoutMs: 5,
-      isPersistenceFailure: (error) => {
-        return isNotificationPersistenceError(error)
+      {
+        append: () => {
+          return append
+        },
+        appendTimeoutMs: 5,
+        isPersistenceFailure: (error) => {
+          return isNotificationPersistenceError(error)
+        },
+        deliver: async (_event, track) => {
+          deliveredTrack = track
+          return { delivered: ['paseo'], queued: [], failed: [] }
+        },
+        onPersistenceFailure: () => {
+          fallbackInvoked = true
+        },
+        markFallbackDeliveries: async () => {
+          return recovery.resolve()
+        },
       },
-      deliver: async (_event, track) => {
-        deliveredTrack = track
-        return { delivered: ['paseo'], queued: [], failed: [] }
-      },
-      onPersistenceFailure: () => {
-        fallbackInvoked = true
-      },
-      markFallbackDeliveries: async () => {
-        return resolveRecovery()
-      },
-    }),
+    ),
     /notification_append_timeout_ambiguous/u,
   )
 
   rejectAppend(createNotificationPersistenceError())
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([
-    recovered,
+    recovery.promise,
     new Promise<never>((_resolve, reject) => {
       recoveryTimer = setTimeout(() => {
         return reject(new Error('late append recovery did not finish'))
@@ -338,10 +331,7 @@ test('a late append success resumes tracked delivery without activating fallback
   })
   let fallbackInvoked = false
   let deliveredTrack: boolean | undefined
-  let resolveRecovery!: () => void
-  const recovered = new Promise<void>((resolve) => {
-    resolveRecovery = resolve
-  })
+  const recovery = Promise.withResolvers<void>()
 
   await assert.rejects(
     deliverWithPersistenceFallback(event, {
@@ -354,7 +344,7 @@ test('a late append success resumes tracked delivery without activating fallback
       },
       deliver: async (_event, track) => {
         deliveredTrack = track
-        resolveRecovery()
+        recovery.resolve()
         return { delivered: ['discord'], queued: [], failed: [] }
       },
       onPersistenceFailure: () => {
@@ -368,7 +358,7 @@ test('a late append success resumes tracked delivery without activating fallback
   resolveAppend(event)
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([
-    recovered,
+    recovery.promise,
     new Promise<never>((_resolve, reject) => {
       recoveryTimer = setTimeout(() => {
         return reject(new Error('late append success was not delivered'))
@@ -460,50 +450,51 @@ test('notification dispatcher bounds tracker waits before dispatch and during sh
   await assert.rejects(dispatcher.pending(1), /notification_tracker_timeout/u)
 
   let sinkDispatched = false
-  const stateTimeoutDispatcher = createNotificationDispatcher({
-    sinks: [
-      {
-        id: 'discord',
-        delivery: 'immediate',
-        deliver: async () => {
-          sinkDispatched = true
+  await assert.rejects(
+    createNotificationDispatcher({
+      sinks: [
+        {
+          id: 'discord',
+          delivery: 'immediate',
+          deliver: async () => {
+            sinkDispatched = true
+          },
         },
-      },
-    ],
-    tracker: { ...tracker, deliveryState: pendingForever },
-    sinkTimeoutMs: 5,
-  })
-  await assert.rejects(stateTimeoutDispatcher.deliver(event), /notification_delivery_incomplete/u)
+      ],
+      tracker: { ...tracker, deliveryState: pendingForever },
+      sinkTimeoutMs: 5,
+    }).deliver(event),
+    /notification_delivery_incomplete/u,
+  )
   assert.equal(sinkDispatched, false)
 })
 
 test('notification dispatcher: 失敗の log は期限切れと送信エラーを区別し、例外本文は残さない', async () => {
   const logs: Record<string, unknown>[] = []
-  const dispatcher = createNotificationDispatcher({
-    sinks: [
-      {
-        id: 'slow',
-        delivery: 'immediate',
-        deliver: () => {
-          return new Promise<void>(() => {})
-        },
-      },
-      {
-        id: 'broken',
-        delivery: 'immediate',
-        deliver: async () => {
-          throw new Error('private transport error')
-        },
-      },
-    ],
-    sinkTimeoutMs: 5,
-    log: (entry) => {
-      logs.push(entry)
-    },
-  })
 
   await assert.rejects(
-    dispatcher.deliver({
+    createNotificationDispatcher({
+      sinks: [
+        {
+          id: 'slow',
+          delivery: 'immediate',
+          deliver: () => {
+            return new Promise<void>(() => {})
+          },
+        },
+        {
+          id: 'broken',
+          delivery: 'immediate',
+          deliver: async () => {
+            throw new Error('private transport error')
+          },
+        },
+      ],
+      sinkTimeoutMs: 5,
+      log: (entry) => {
+        logs.push(entry)
+      },
+    }).deliver({
       id: 'event-reason',
       kind: 'progress',
       createdAtMs: 1,

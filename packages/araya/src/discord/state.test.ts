@@ -155,7 +155,6 @@ test('discord state: a v2 file (no unfinished ids) opens with empty id lists wit
 
 test('discord state: unfinished / answered ids survive a write and read round trip', async () => {
   await withTemporaryDataDir(async (dataDir) => {
-    const cursor = messageIdAtAge(60_000)
     const unfinished = [messageIdAtAge(40_000), messageIdAtAge(20_000)]
     const answered = [messageIdAtAge(10_000)]
 
@@ -164,7 +163,7 @@ test('discord state: unfinished / answered ids survive a write and read round tr
       unit: 'araya-discord-test',
       readyId: 'ready-1',
       lastReadyAt: '2026-11-24T00:00:00.000Z',
-      lastSeenMessageId: cursor,
+      lastSeenMessageId: messageIdAtAge(60_000),
       unfinishedMessageIds: unfinished,
       answeredMessageIds: answered,
     })

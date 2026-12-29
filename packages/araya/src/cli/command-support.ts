@@ -65,12 +65,11 @@ export function systemdCommandError(
   result: CommandResult,
   redactor: Redactor,
 ) {
-  const status = result.timedOut ? '時間切れで打ち切り' : `終了 code ${result.exitCode ?? 'なし'}`
   const stderr = redactor.redact(result.stderr.trim()).slice(0, MAX_COMMAND_STDERR_CHARS)
 
   return commandError(
     `${name}_failed`,
-    `${name} ${args.join(' ')} が失敗しました（${status}）${stderr === '' ? '' : `: ${stderr}`}`,
+    `${name} ${args.join(' ')} が失敗しました（${result.timedOut ? '時間切れで打ち切り' : `終了 code ${result.exitCode ?? 'なし'}`}）${stderr === '' ? '' : `: ${stderr}`}`,
   )
 }
 
