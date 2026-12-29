@@ -28,8 +28,7 @@ async function crashAndResume(
       timeout: 30_000,
     })
   }
-  const crashed = run('start')
-  expect(crashed.signal).toBe('SIGKILL')
+  expect(run('start').signal).toBe('SIGKILL')
   const resumed = run('resume')
   expect(resumed.status, resumed.stderr).toBe(0)
   const log = join(dir, 'effects.log')
