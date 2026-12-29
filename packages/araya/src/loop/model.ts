@@ -292,7 +292,11 @@ export type LoopProposalContextInput = {
 }
 
 type LoopProposalReferenceStatus = 'active' | 'stale' | 'resolved'
-type LoopProposalVerificationStatus = 'verified' | 'unavailable' | 'unsupported' | 'review_required'
+export type LoopProposalVerificationStatus =
+  | 'verified'
+  | 'unavailable'
+  | 'unsupported'
+  | 'review_required'
 export type LoopProposalVerificationFailureCode =
   | 'timeout'
   | 'transport_error'
@@ -2483,7 +2487,7 @@ export function isLoopStateShape(value: unknown): value is LoopState {
   return isInjectRequestsShape(value.injectRequests, isInjectShape)
 }
 
-type DecisionParse = {
+export type DecisionParse = {
   decision: LoopDecision
   reason: string
   summary: string
@@ -2531,14 +2535,14 @@ export function parseDecision(text: string) {
   let proposalClosures: LoopProposalClosureInput[] = []
 
   if (proposalClosuresIndexes.length > 1) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
       reason: 'PROPOSAL_CLOSES 行が複数あります',
       summary: '',
       parsed: false,
       proposalContext: null,
       proposalClosures: [],
-    } satisfies DecisionParse
+    })
   }
 
   if (proposalClosuresIndexes.length === 1) {
@@ -2560,14 +2564,14 @@ export function parseDecision(text: string) {
       }
       proposalClosures = parsedClosures
     } catch {
-      return {
+      return typed<DecisionParse>({
         decision: 'invalid',
         reason: 'PROPOSAL_CLOSES の形式が不正です',
         summary: '',
         parsed: false,
         proposalContext: null,
         proposalClosures: [],
-      } satisfies DecisionParse
+      })
     }
   }
 
@@ -2617,41 +2621,41 @@ export function parseDecision(text: string) {
     .slice(0, MAX_SUMMARY_CHARS)
 
   if (decisionIndex < 0) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
       reason: 'DECISION 行がありません',
       summary,
       parsed: false,
       proposalContext: null,
       proposalClosures,
-    } satisfies DecisionParse
+    })
   }
 
   const decision = isValueFrom(LOOP_DECISIONS, token) ? token : undefined
 
   if (decision === undefined) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
       reason: `unknown decision: ${token.slice(0, 40)}`,
       summary,
       parsed: false,
       proposalContext: null,
       proposalClosures,
-    } satisfies DecisionParse
+    })
   }
 
   if (
     PROPOSAL_DECISIONS.includes(decision) &&
     (requestContextIndexes.length !== 1 || proposalContext === null)
   ) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
       reason: 'proposal に必要な REQUEST_CONTEXT の形式が不正です',
       summary,
       parsed: false,
       proposalContext: null,
       proposalClosures,
-    } satisfies DecisionParse
+    })
   }
 
   const reasonLine = lines.slice(decisionIndex + 1).find((line) => {
@@ -2661,12 +2665,12 @@ export function parseDecision(text: string) {
     reasonLine === undefined ? '' : (REASON_LINE_PATTERN.exec(reasonLine)?.[1] ?? '')
   ).trim()
 
-  return {
+  return typed<DecisionParse>({
     decision,
     reason: reason === '' ? 'REASON 行がありません' : reason.slice(0, MAX_REASON_CHARS),
     summary,
     parsed: true,
     proposalContext,
     proposalClosures,
-  } satisfies DecisionParse
+  })
 }
