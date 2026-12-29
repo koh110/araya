@@ -53,15 +53,16 @@ test('parseDecision: 最新確認で閉じる proposal の識別情報と理由�
       reason: '参照先がすでに解決しており、人間の回答が不要です',
     },
   ]
-  const parsed = parseDecision(
-    [
-      `PROPOSAL_CLOSES: ${JSON.stringify(proposalClosures)}`,
-      'DECISION: noop',
-      'REASON: 既存の対応待ちを更新しました',
-    ].join('\n'),
+  assert.deepEqual(
+    parseDecision(
+      [
+        `PROPOSAL_CLOSES: ${JSON.stringify(proposalClosures)}`,
+        'DECISION: noop',
+        'REASON: 既存の対応待ちを更新しました',
+      ].join('\n'),
+    ).proposalClosures,
+    proposalClosures,
   )
-
-  assert.deepEqual(parsed.proposalClosures, proposalClosures)
 })
 
 test('parseDecision: proposal context が不正なら判断待ちを作らない', () => {
@@ -120,7 +121,7 @@ const passedEvidence: LoopWorkEvidence = {
   delivery: 'worker',
 }
 
-function delta(overrides: Partial<LoopGoalEvidenceDelta> = {}): LoopGoalEvidenceDelta {
+function delta(overrides: Partial<LoopGoalEvidenceDelta> = {}) {
   return {
     repo: 'koh110/araya',
     closedIssues: [],
@@ -154,20 +155,26 @@ test('classifyWorkFollowUp: verification passed でも merged・closed issue が
 })
 
 test('classifyWorkFollowUp: verification が passed でないものは delta があっても unverified', () => {
-  const failed = {
-    ...passedEvidence,
-    verification: { status: 'failed' as const, method: 'npm test', result: '1 failed' },
-  }
-  assert.deepEqual(classifyWorkFollowUp(failed, [delta({ mergedPrs: ['1'] })]), {
-    kind: 'unverified',
-  })
-  const unknownVerification = {
-    ...passedEvidence,
-    verification: { status: 'unknown' as const, reason: '未実施' },
-  }
-  assert.deepEqual(classifyWorkFollowUp(unknownVerification, [delta({ mergedPrs: ['1'] })]), {
-    kind: 'unverified',
-  })
+  assert.deepEqual(
+    classifyWorkFollowUp(
+      {
+        ...passedEvidence,
+        verification: { status: 'failed' as const, method: 'npm test', result: '1 failed' },
+      },
+      [delta({ mergedPrs: ['1'] })],
+    ),
+    { kind: 'unverified' },
+  )
+  assert.deepEqual(
+    classifyWorkFollowUp(
+      {
+        ...passedEvidence,
+        verification: { status: 'unknown' as const, reason: '未実施' },
+      },
+      [delta({ mergedPrs: ['1'] })],
+    ),
+    { kind: 'unverified' },
+  )
 })
 
 test('classifyWorkFollowUp: work evidence が無い・比較可能な snapshot が無ければ unknown', () => {
