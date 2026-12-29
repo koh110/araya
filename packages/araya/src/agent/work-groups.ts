@@ -186,19 +186,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function requiredStoredText(value: unknown): string {
+function requiredStoredText(value: unknown) {
   if (typeof value !== 'string') throw new Error('work_group_state_corrupt')
   return value
 }
 
-function requiredStoredNumber(value: unknown): number {
+function requiredStoredNumber(value: unknown) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
     throw new Error('work_group_state_corrupt')
   }
   return value
 }
 
-function parseWorkGroupRow(value: unknown): WorkGroupRow {
+function parseWorkGroupRow(value: unknown) {
   if (!isRecord(value)) throw new Error('work_group_state_corrupt')
   const authorizationBasis = value.authorization_basis
   if (authorizationBasis !== null && typeof authorizationBasis !== 'string') {
@@ -222,22 +222,22 @@ function parseWorkGroupRow(value: unknown): WorkGroupRow {
   }
 }
 
-function optionalWorkGroupRow(value: unknown): WorkGroupRow | undefined {
+function optionalWorkGroupRow(value: unknown) {
   return value === undefined ? undefined : parseWorkGroupRow(value)
 }
 
-function requiredWorkGroupRow(value: unknown): WorkGroupRow {
+function requiredWorkGroupRow(value: unknown) {
   if (value === undefined) throw new Error('work_group_not_found')
   return parseWorkGroupRow(value)
 }
 
-function optionalStoredTextField(value: unknown, field: string): string | undefined {
+function optionalStoredTextField(value: unknown, field: string) {
   if (value === undefined) return undefined
   if (!isRecord(value)) throw new Error('work_group_state_corrupt')
   return requiredStoredText(value[field])
 }
 
-function parseWorkGroupState(value: string): WorkGroupState {
+function parseWorkGroupState(value: string) {
   const state = workGroupStates.find((candidate) => {
     return candidate === value
   })
@@ -245,7 +245,7 @@ function parseWorkGroupState(value: string): WorkGroupState {
   return state
 }
 
-function parseTarget(value: unknown): WorkGroupTarget {
+function parseTarget(value: unknown) {
   if (!isRecord(value)) throw new Error('work_group_state_corrupt')
   const pullRequestUrl = value.pullRequestUrl
   if (pullRequestUrl !== null && typeof pullRequestUrl !== 'string') {
@@ -272,7 +272,7 @@ function parseWorkerIds(value: unknown): string[] {
   return value
 }
 
-function parseWorkerStates(value: unknown): WorkGroupSnapshot['workerStates'] {
+function parseWorkerStates(value: unknown) {
   if (!isRecord(value)) throw new Error('work_group_state_corrupt')
   const result: Record<string, 'pending' | 'completed' | 'failed'> = {}
   for (const [workerId, state] of Object.entries(value)) {
@@ -284,13 +284,13 @@ function parseWorkerStates(value: unknown): WorkGroupSnapshot['workerStates'] {
   return result
 }
 
-function parseAuthorizationBasis(value: string | null): WorkGroupSnapshot['authorizationBasis'] {
+function parseAuthorizationBasis(value: string | null) {
   if (value === null || value === 'human_answer_set' || value === 'no_blocking_questions')
     return value
   throw new Error('work_group_state_corrupt')
 }
 
-function parseQuestion(value: unknown): WorkGroupQuestion {
+function parseQuestion(value: unknown) {
   if (!isRecord(value) || !Array.isArray(value.choices)) throw new Error('work_group_state_corrupt')
   if (
     typeof value.allowFreeText !== 'boolean' ||
@@ -320,12 +320,12 @@ function parseQuestion(value: unknown): WorkGroupQuestion {
   }
 }
 
-function parseQuestions(value: unknown): WorkGroupQuestion[] {
+function parseQuestions(value: unknown) {
   if (!Array.isArray(value)) throw new Error('work_group_state_corrupt')
   return value.map(parseQuestion)
 }
 
-function parseAnswer(value: unknown): WorkGroupAnswer {
+function parseAnswer(value: unknown) {
   if (!isRecord(value)) throw new Error('work_group_state_corrupt')
   const choiceId = value.choiceId
   const text = value.text
@@ -342,7 +342,7 @@ function parseAnswer(value: unknown): WorkGroupAnswer {
   }
 }
 
-function parseAnswerSet(value: unknown): WorkGroupAnswerSet {
+function parseAnswerSet(value: unknown) {
   if (!isRecord(value) || !Array.isArray(value.answers)) throw new Error('work_group_state_corrupt')
   return {
     id: requiredStoredText(value.id),
@@ -354,21 +354,14 @@ function parseAnswerSet(value: unknown): WorkGroupAnswerSet {
   }
 }
 
-function requiredText(value: string, field: string, maxLength: number): string {
+function requiredText(value: string, field: string, maxLength: number) {
   if (typeof value !== 'string' || value.trim() === '' || value.length > maxLength) {
     throw new Error(`work_group_invalid_${field}`)
   }
   return value
 }
 
-function validateInput(input: BeginWorkGroupInput): {
-  requestKey: string
-  coordinatorId: string
-  conflictKey: string
-  target: WorkGroupTarget
-  workerIds: string[]
-  now: number
-} {
+function validateInput(input: BeginWorkGroupInput) {
   const requestKey = requiredText(input.requestKey, 'request_key', 512)
   const coordinatorId = requiredText(input.coordinatorId, 'coordinator_id', 256)
   const repositoryId = requiredText(input.target.repositoryId, 'repository_id', 256)
@@ -396,24 +389,23 @@ function validateInput(input: BeginWorkGroupInput): {
     throw new Error('work_group_duplicate_worker_id')
   }
 
-  const target = {
-    repositoryId,
-    repository,
-    branch,
-    headSha,
-    pullRequestUrl: input.target.pullRequestUrl,
-  }
   return {
     requestKey,
     coordinatorId,
-    target,
+    target: {
+      repositoryId,
+      repository,
+      branch,
+      headSha,
+      pullRequestUrl: input.target.pullRequestUrl,
+    },
     workerIds,
     conflictKey: `github:${repositoryId}:${branch}`,
     now: input.now,
   }
 }
 
-function parseStoredJson(value: string): unknown {
+function parseStoredJson(value: string) {
   try {
     const parsed: unknown = JSON.parse(value)
     return parsed
@@ -460,7 +452,7 @@ function parseSnapshot(row: WorkGroupRow): WorkGroupSnapshot {
   }
 }
 
-function transaction<T>(database: DatabaseSync, action: () => T): T {
+function transaction<T>(database: DatabaseSync, action: () => T) {
   database.exec('BEGIN IMMEDIATE')
   try {
     const result = action()
@@ -758,16 +750,17 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         if (!Array.isArray(activeGroups)) throw new Error('work_group_state_corrupt')
         if (activeGroups.length !== 0) throw new Error('work_group_coordinator_busy')
 
-        const occupied = optionalStoredTextField(
-          database
-            .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
-            .get(validated.conflictKey),
-          'group_id',
-        )
-        const state = occupied === undefined ? 'collecting' : 'queued'
-        const groupId = randomUUID()
+        const state =
+          optionalStoredTextField(
+            database
+              .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
+              .get(validated.conflictKey),
+            'group_id',
+          ) === undefined
+            ? 'collecting'
+            : 'queued'
         const snapshot: WorkGroupSnapshot = {
-          id: groupId,
+          id: randomUUID(),
           state,
           revision: 1,
           conflictKey: validated.conflictKey,
@@ -946,12 +939,15 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         if (status === undefined) throw new Error('work_group_worker_unbound')
         if (status === 'failed') throw new Error('work_group_worker_failed')
         if (status === 'completed') return group
-        const workerStates = { ...group.workerStates, [workerId]: 'completed' as const }
         database
           .prepare(
             'UPDATE work_groups SET worker_status_json = ?, updated_at = ? WHERE group_id = ?',
           )
-          .run(JSON.stringify(workerStates), now, groupId)
+          .run(
+            JSON.stringify({ ...group.workerStates, [workerId]: 'completed' as const }),
+            now,
+            groupId,
+          )
         const updated = requiredWorkGroupRow(
           database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
         )
@@ -999,15 +995,19 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
           return question.revision === expectedRevision
         })
         const decisionRequired = currentQuestions.length > 0
-        const state: WorkGroupState = decisionRequired ? 'awaiting_human' : 'authorized'
-        const authorizationBasis = decisionRequired ? null : 'no_blocking_questions'
         database
           .prepare(`
             UPDATE work_groups
             SET state = ?, decision_required = ?, authorization_basis = ?, updated_at = ?
             WHERE group_id = ?
           `)
-          .run(state, decisionRequired ? 1 : 0, authorizationBasis, now, groupId)
+          .run(
+            decisionRequired ? 'awaiting_human' : 'authorized',
+            decisionRequired ? 1 : 0,
+            decisionRequired ? null : 'no_blocking_questions',
+            now,
+            groupId,
+          )
         const updated = requiredWorkGroupRow(
           database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
         )
@@ -1015,38 +1015,38 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
       })
     },
     listPendingDecisions() {
-      const rows = database
+      return database
         .prepare(`
-        SELECT * FROM work_groups
-        WHERE state = 'awaiting_human' AND decision_required = 1
-        ORDER BY created_at, group_id
+      SELECT * FROM work_groups
+      WHERE state = 'awaiting_human' AND decision_required = 1
+      ORDER BY created_at, group_id
       `)
         .all()
         .map(parseWorkGroupRow)
-      return rows.map((row) => {
-        const group = parseSnapshot(row)
-        const questions = parseQuestions(parseStoredJson(row.questions_json))
-          .filter((question) => {
-            return question.revision === group.revision
-          })
-          .map((question) => {
-            return {
-              questionId: question.questionId,
-              question: question.question,
-              context: question.context,
-              allowFreeText: question.allowFreeText,
-              choices: question.choices,
-            }
-          })
-        if (questions.length === 0) throw new Error('work_group_state_corrupt')
-        return {
-          workGroupId: group.id,
-          revision: group.revision,
-          target: group.target,
-          questions,
-          createdAt: group.createdAt,
-        }
-      })
+        .map((row) => {
+          const group = parseSnapshot(row)
+          const questions = parseQuestions(parseStoredJson(row.questions_json))
+            .filter((question) => {
+              return question.revision === group.revision
+            })
+            .map((question) => {
+              return {
+                questionId: question.questionId,
+                question: question.question,
+                context: question.context,
+                allowFreeText: question.allowFreeText,
+                choices: question.choices,
+              }
+            })
+          if (questions.length === 0) throw new Error('work_group_state_corrupt')
+          return {
+            workGroupId: group.id,
+            revision: group.revision,
+            target: group.target,
+            questions,
+            createdAt: group.createdAt,
+          }
+        })
     },
     answer(input) {
       const groupId = requiredText(input.groupId, 'group_id', 128)
@@ -1299,10 +1299,13 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
           }
         }
 
-        const existing = database
-          .prepare('SELECT group_id FROM work_group_execution_leases WHERE group_id = ?')
-          .get(groupId)
-        if (existing !== undefined) throw new Error('work_group_writer_busy')
+        if (
+          database
+            .prepare('SELECT group_id FROM work_group_execution_leases WHERE group_id = ?')
+            .get(groupId) !== undefined
+        ) {
+          throw new Error('work_group_writer_busy')
+        }
 
         database
           .prepare(`
@@ -1360,21 +1363,24 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
           throw new Error('work_group_lease_head_changed')
         }
         if (active.lease.currentHeadSha === input.nextHeadSha.toLowerCase()) return false
-        const result = database
-          .prepare(`
+        if (
+          database
+            .prepare(`
             UPDATE work_group_execution_leases
             SET current_head_sha = ?
             WHERE group_id = ? AND owner_id = ? AND request_id = ? AND revision = ? AND current_head_sha = ?
           `)
-          .run(
-            input.nextHeadSha.toLowerCase(),
-            active.group.id,
-            ownerId,
-            leaseRequestId,
-            input.expectedRevision,
-            input.expectedHeadSha.toLowerCase(),
-          )
-        if (result.changes !== 1) throw new Error('work_group_lease_head_changed')
+            .run(
+              input.nextHeadSha.toLowerCase(),
+              active.group.id,
+              ownerId,
+              leaseRequestId,
+              input.expectedRevision,
+              input.expectedHeadSha.toLowerCase(),
+            ).changes !== 1
+        ) {
+          throw new Error('work_group_lease_head_changed')
+        }
         return true
       })
     },
@@ -1394,8 +1400,9 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
           database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
         )
         if (row === undefined) throw new Error('work_group_not_found')
-        const group = parseSnapshot(row)
-        if (group.revision !== input.expectedRevision) throw new Error('work_group_revision_stale')
+        if (parseSnapshot(row).revision !== input.expectedRevision) {
+          throw new Error('work_group_revision_stale')
+        }
         const history = database
           .prepare(
             'SELECT owner_id, revision, state FROM work_group_execution_lease_requests WHERE group_id = ? AND request_id = ?',
@@ -1429,20 +1436,26 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         if (requiredStoredNumber(existing.revision) !== input.expectedRevision) {
           throw new Error('work_group_revision_stale')
         }
-        const result = database
-          .prepare(
-            'DELETE FROM work_group_execution_leases WHERE group_id = ? AND owner_id = ? AND request_id = ?',
-          )
-          .run(groupId, ownerId, leaseRequestId)
-        if (result.changes !== 1) throw new Error('work_group_state_corrupt')
-        const historyUpdate = database
-          .prepare(`
+        if (
+          database
+            .prepare(
+              'DELETE FROM work_group_execution_leases WHERE group_id = ? AND owner_id = ? AND request_id = ?',
+            )
+            .run(groupId, ownerId, leaseRequestId).changes !== 1
+        ) {
+          throw new Error('work_group_state_corrupt')
+        }
+        if (
+          database
+            .prepare(`
             UPDATE work_group_execution_lease_requests
             SET state = 'released', released_at = ?
             WHERE group_id = ? AND request_id = ? AND state = 'active'
           `)
-          .run(input.now, groupId, leaseRequestId)
-        if (historyUpdate.changes !== 1) throw new Error('work_group_state_corrupt')
+            .run(input.now, groupId, leaseRequestId).changes !== 1
+        ) {
+          throw new Error('work_group_state_corrupt')
+        }
         return true
       })
     },
@@ -1475,10 +1488,11 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
           if (promotedValue !== null && typeof promotedValue !== 'string') {
             throw new Error('work_group_state_corrupt')
           }
-          const completed = requiredWorkGroupRow(
-            database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+          const group = parseSnapshot(
+            requiredWorkGroupRow(
+              database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+            ),
           )
-          const group = parseSnapshot(completed)
           if (group.state !== 'completed') throw new Error('work_group_state_corrupt')
           return { group, promotedGroupId: promotedValue }
         }
@@ -1539,14 +1553,17 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         database
           .prepare('DELETE FROM conflict_reservations WHERE conflict_key = ? AND group_id = ?')
           .run(group.conflictKey, groupId)
-        const historyUpdate = database
-          .prepare(`
+        if (
+          database
+            .prepare(`
             UPDATE work_group_execution_lease_requests
             SET state = 'completed', released_at = ?
             WHERE group_id = ? AND request_id = ? AND state = 'active'
           `)
-          .run(input.now, groupId, leaseRequestId)
-        if (historyUpdate.changes !== 1) throw new Error('work_group_state_corrupt')
+            .run(input.now, groupId, leaseRequestId).changes !== 1
+        ) {
+          throw new Error('work_group_state_corrupt')
+        }
 
         const queuedRow = optionalWorkGroupRow(
           database
@@ -1581,10 +1598,14 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
             ) VALUES (?, ?, ?, ?, ?, ?)
           `)
           .run(groupId, leaseRequestId, ownerId, input.expectedRevision, input.now, promotedGroupId)
-        const completed = requiredWorkGroupRow(
-          database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
-        )
-        return { group: parseSnapshot(completed), promotedGroupId }
+        return {
+          group: parseSnapshot(
+            requiredWorkGroupRow(
+              database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+            ),
+          ),
+          promotedGroupId,
+        }
       })
     },
     close() {
