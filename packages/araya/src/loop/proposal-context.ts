@@ -8,6 +8,8 @@ import {
   type LoopProposalQuestion,
   type LoopProposalReference,
   type LoopProposalVerificationFailureCode,
+  type LoopProposalVerificationStatus,
+  typed,
 } from './model.ts'
 import { OBSERVATION_TIMEOUT_MS } from './observe.ts'
 import type { PluginContext } from './plugin.ts'
@@ -475,7 +477,7 @@ async function checkProposalContext(
               : item.currentState,
             verification: {
               ...item.verification,
-              status: result.status,
+              status: typed<LoopProposalVerificationStatus>(result.status),
               lastAttemptAt: checkedAt,
               failureCode: result.failureCode,
             },
@@ -635,7 +637,7 @@ export function markProposalContextUnavailable(context: LoopProposalContext, now
   } satisfies LoopProposalContext
 }
 
-type ProposalContextSection = {
+export type ProposalContextSection = {
   questionNumber: number
   status: 'active' | 'stale'
   lines: string[]
@@ -703,7 +705,7 @@ export function proposalContextSections(context: LoopProposalContext) {
         )
       }
 
-      return [
+      return typed<ProposalContextSection[]>([
         {
           questionNumber,
           status,
@@ -713,7 +715,7 @@ export function proposalContextSections(context: LoopProposalContext) {
               ? `この判断が欲しい: ${questionAsk(question.ask)}`
               : 'この質問は stale で、判断対象ではありません。',
         },
-      ] satisfies ProposalContextSection[]
+      ])
     })
     .sort((left, right) => {
       if (left.status !== right.status) return left.status === 'stale' ? -1 : 1
