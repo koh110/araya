@@ -19,7 +19,7 @@ import { expect, onTestFinished, test } from 'vite-plus/test'
 
 // #281: Chord の Store table を self.tx の書き込み（put / update / delete）と
 // 読み出し（tx.get の overlay・table の rows）で 1.10.0・SQLite file store で実測する。
-// tx.check / fence / seal はこの段階では未実測のまま（matrix に明記する）。
+// tx.check は chord-tx-check.test.ts で実測済み。fence / seal は未実測のまま（matrix に明記する）。
 
 const Items = defineTable('probe.items', {
   version: 1,
