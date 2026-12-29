@@ -567,9 +567,7 @@ test('loop host: 続いている作業の停滞を state に残し、動き出�
   const host = createLoopHost(deps)
 
   async function currentRequest() {
-    const state = await readLoopState(dataDir)
-
-    return state.injectRequests[0]
+    return (await readLoopState(dataDir)).injectRequests[0]
   }
 
   try {

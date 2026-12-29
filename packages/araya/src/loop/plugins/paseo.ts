@@ -54,12 +54,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function errorCode(error: unknown): string | undefined {
+function errorCode(error: unknown) {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
   return typeof error.code === 'string' ? error.code : undefined
 }
 
-function sanitizeText(value: unknown, maxChars: number): string | null {
+function sanitizeText(value: unknown, maxChars: number) {
   if (typeof value !== 'string') {
     return null
   }
@@ -69,14 +69,15 @@ function sanitizeText(value: unknown, maxChars: number): string | null {
   return text === '' ? null : text
 }
 
-function resolveAgentsDir(ctx: PluginContext): string {
-  const override = sanitizeText(ctx.env?.ARAYA_PASEO_DIR, 400)
-  const base = override ?? path.join(sanitizeText(ctx.env?.HOME, 400) ?? os.homedir(), '.paseo')
-
-  return path.join(base, 'agents')
+function resolveAgentsDir(ctx: PluginContext) {
+  return path.join(
+    sanitizeText(ctx.env?.ARAYA_PASEO_DIR, 400) ??
+      path.join(sanitizeText(ctx.env?.HOME, 400) ?? os.homedir(), '.paseo'),
+    'agents',
+  )
 }
 
-async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoAgentData> {
+async function collectTarget(target: string, ctx: PluginContext) {
   const agentsDir = resolveAgentsDir(ctx)
 
   let entries: import('node:fs').Dirent[]
@@ -91,7 +92,7 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
         skipped: 0,
         truncated: false,
         note: 'agent dir が存在しない',
-      }
+      } satisfies PaseoAgentData
     }
 
     throw error
@@ -113,7 +114,7 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
       skipped: 0,
       truncated: false,
       note: 'target に一致する agent dir なし',
-    }
+    } satisfies PaseoAgentData
   }
 
   const agents: PaseoAgentState[] = []
@@ -151,11 +152,10 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
       }
 
       read += 1
-      const filePath = path.join(agentsDir, dirName, fileName)
 
       let parsed: unknown
       try {
-        parsed = JSON.parse(await fs.readFile(filePath, 'utf8'))
+        parsed = JSON.parse(await fs.readFile(path.join(agentsDir, dirName, fileName), 'utf8'))
       } catch {
         // 壊れた 1 file が collect 全体を落とさないよう skip として数えるだけ
         skipped += 1
@@ -180,31 +180,32 @@ async function collectTarget(target: string, ctx: PluginContext): Promise<PaseoA
     return left.label.localeCompare(right.label)
   })
 
-  return { matchedDirs, agents, skipped, truncated, note: null }
+  return { matchedDirs, agents, skipped, truncated, note: null } satisfies PaseoAgentData
 }
 
 // fingerprint は「agent label・lastStatus・requiresAttention・attentionReason・skip/truncated 数」だけ。
 // title などの外部 text は入れない（title の変更だけで「変化あり」にならない。precheck 経路を reuse する）
-function agentFingerprint(target: string, data: PaseoAgentData): string {
-  const sorted = [...data.agents]
-    .map((agent) => {
-      return `${agent.label}|${agent.lastStatus ?? ''}|${agent.requiresAttention ? '1' : '0'}|${agent.attentionReason ?? ''}`
-    })
-    .sort()
-    .join('\n')
-  const raw =
-    `paseo:${target}:${data.matchedDirs.join(',')}:${sorted}` +
-    `:skipped=${data.skipped}:truncated=${data.truncated ? '1' : '0'}:note=${data.note ?? ''}`
-
-  return createHash('sha256').update(raw).digest('hex').slice(0, 16)
+function agentFingerprint(target: string, data: PaseoAgentData) {
+  return createHash('sha256')
+    .update(
+      `paseo:${target}:${data.matchedDirs.join(',')}:${[...data.agents]
+        .map((agent) => {
+          return `${agent.label}|${agent.lastStatus ?? ''}|${agent.requiresAttention ? '1' : '0'}|${agent.attentionReason ?? ''}`
+        })
+        .sort()
+        .join('\n')}` +
+        `:skipped=${data.skipped}:truncated=${data.truncated ? '1' : '0'}:note=${data.note ?? ''}`,
+    )
+    .digest('hex')
+    .slice(0, 16)
 }
 
 // `attentionReason === 'finished'` は注意不要（finish 通知は正常終了のしるし）
-function needsAttention(agent: PaseoAgentState): boolean {
+function needsAttention(agent: PaseoAgentState) {
   return agent.requiresAttention && agent.attentionReason !== 'finished'
 }
 
-function agentSummaryLines(target: string, data: PaseoAgentData): string[] {
+function agentSummaryLines(target: string, data: PaseoAgentData) {
   const statusCounts = new Map<string, number>()
 
   for (const agent of data.agents) {
@@ -242,7 +243,7 @@ function agentSummaryLines(target: string, data: PaseoAgentData): string[] {
   return lines
 }
 
-export function paseoDiscoveryPlugin(): DiscoveryPlugin<PaseoAgentData> {
+export function paseoDiscoveryPlugin() {
   return {
     id: 'paseo',
     maxTargets: 4,
@@ -261,11 +262,12 @@ export function paseoDiscoveryPlugin(): DiscoveryPlugin<PaseoAgentData> {
           observations.push({ target, fingerprint: agentFingerprint(target, data), gaps: [], data })
         } catch (error) {
           // dir 不在は空観測として上の path を通るため、ここは予期しない失敗だけ
-          const message = error instanceof Error ? error.message : String(error)
           observations.push({
             target,
             fingerprint: null,
-            gaps: [`paseo: ${target}: ${message.replace(/\s+/gu, ' ').trim().slice(0, 200)}`],
+            gaps: [
+              `paseo: ${target}: ${(error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim().slice(0, 200)}`,
+            ],
           })
         }
       }
@@ -289,7 +291,7 @@ export function paseoDiscoveryPlugin(): DiscoveryPlugin<PaseoAgentData> {
         return null
       }
 
-      const view: PluginOccurrenceView = {
+      return {
         observation: {
           collectedAt:
             observations.find((entry) => {
@@ -299,9 +301,7 @@ export function paseoDiscoveryPlugin(): DiscoveryPlugin<PaseoAgentData> {
           sections,
         },
         snapshot: null,
-      }
-
-      return view
+      } satisfies PluginOccurrenceView
     },
-  }
+  } satisfies DiscoveryPlugin<PaseoAgentData>
 }

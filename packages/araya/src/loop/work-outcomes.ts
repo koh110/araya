@@ -143,19 +143,21 @@ function itemStateOf(repository: unknown) {
     return null
   }
 
-  const times = lists.flatMap((list) => {
-    return list.nodes.flatMap((node) => {
-      return [
-        node.createdAt,
-        node.lastEditedAt,
-        isRecord(node.commit) ? node.commit.committedDate : undefined,
-      ]
-    })
-  })
-
   return {
     outcome,
-    activityMs: [item.createdAt, item.lastEditedAt, ...times].flatMap((time) => {
+    activityMs: [
+      item.createdAt,
+      item.lastEditedAt,
+      ...lists.flatMap((list) => {
+        return list.nodes.flatMap((node) => {
+          return [
+            node.createdAt,
+            node.lastEditedAt,
+            isRecord(node.commit) ? node.commit.committedDate : undefined,
+          ]
+        })
+      }),
+    ].flatMap((time) => {
       const timeMs = typeof time === 'string' ? Date.parse(time) : Number.NaN
 
       return Number.isFinite(timeMs) ? [timeMs] : []
@@ -166,27 +168,43 @@ function itemStateOf(repository: unknown) {
   }
 }
 
-async function readItemStates(items: readonly ItemToRead[], ctx: GitHubReadContext) {
-  const states = new Map<string, GitHubItemState>()
-  const query = `query {\n${items.map(itemQuery).join('\n')}\n}\n${ACTIVITY_FRAGMENT}`
+// 応答を読めなかったときは undefined を返す
+async function graphqlResponseOf(query: string, ctx: GitHubReadContext) {
   let response: unknown
 
   try {
     // 読めない PR・Issue が混ざると gh は失敗で終わるが、読めた分は stdout に入っている。
     // 1 件の誤りで全件を不明にしないよう、終了 code ではなく応答の中身で判断する
-    const result = await (ctx.runCommand ?? runBoundedCommand)(
-      'gh',
-      ['api', 'graphql', '-f', `query=${query}`],
-      {
-        cwd: ctx.cwd,
-        env: ctx.env,
-        timeoutMs: OBSERVATION_TIMEOUT_MS,
-        stdout: { mode: 'strict', limitBytes: QUERY_STDOUT_LIMIT_BYTES },
-        stderr: { mode: 'tail', limitBytes: 1024 },
-      },
+    response = JSON.parse(
+      (
+        await (ctx.runCommand ?? runBoundedCommand)(
+          'gh',
+          ['api', 'graphql', '-f', `query=${query}`],
+          {
+            cwd: ctx.cwd,
+            env: ctx.env,
+            timeoutMs: OBSERVATION_TIMEOUT_MS,
+            stdout: { mode: 'strict', limitBytes: QUERY_STDOUT_LIMIT_BYTES },
+            stderr: { mode: 'tail', limitBytes: 1024 },
+          },
+        )
+      ).stdout,
     )
-    response = JSON.parse(result.stdout)
   } catch {
+    return undefined
+  }
+
+  return response
+}
+
+async function readItemStates(items: readonly ItemToRead[], ctx: GitHubReadContext) {
+  const states = new Map<string, GitHubItemState>()
+  const response = await graphqlResponseOf(
+    `query {\n${items.map(itemQuery).join('\n')}\n}\n${ACTIVITY_FRAGMENT}`,
+    ctx,
+  )
+
+  if (response === undefined) {
     return states
   }
 
@@ -236,8 +254,10 @@ async function readChangedItems(
 
       if (reference !== null && isInScope(repositories, reference)) {
         const key = itemKeyOf(reference)
-        const sinceMs = Math.min(items.get(key)?.sinceMs ?? record.startedAtMs, record.startedAtMs)
-        items.set(key, { ...reference, sinceMs })
+        items.set(key, {
+          ...reference,
+          sinceMs: Math.min(items.get(key)?.sinceMs ?? record.startedAtMs, record.startedAtMs),
+        })
       }
     }
   }
@@ -247,15 +267,16 @@ async function readChangedItems(
   const deadlineMs = ctx.nowMs() + GITHUB_READ_BUDGET_MS
 
   while (pending.length > 0 && ctx.nowMs() < deadlineMs) {
-    const chunks = Array.from({ length: PARALLEL_QUERIES }, () => {
-      return pending.splice(0, ITEMS_PER_QUERY)
-    }).filter((chunk) => {
-      return chunk.length > 0
-    })
     const results = await Promise.all(
-      chunks.map((chunk) => {
-        return readItemStates(chunk, ctx)
-      }),
+      Array.from({ length: PARALLEL_QUERIES }, () => {
+        return pending.splice(0, ITEMS_PER_QUERY)
+      })
+        .filter((chunk) => {
+          return chunk.length > 0
+        })
+        .map((chunk) => {
+          return readItemStates(chunk, ctx)
+        }),
     )
 
     for (const [key, state] of results.flatMap((result) => {
@@ -290,11 +311,11 @@ function itemResultOf(input: {
     return 'unknown'
   }
 
-  const changed = state.activityMs.some((timeMs) => {
-    return timeMs >= startedAtMs && timeMs <= endedAtMs
-  })
-
-  if (changed) {
+  if (
+    state.activityMs.some((timeMs) => {
+      return timeMs >= startedAtMs && timeMs <= endedAtMs
+    })
+  ) {
     return state.outcome
   }
 
@@ -406,16 +427,13 @@ function medianOf(values: readonly number[]) {
 
 function summaryLines(summary: GoalSummary, purged: boolean) {
   const { items, verification } = summary
-  const title =
-    summary.goalKey === null
-      ? 'goal を特定できない作業'
-      : `goal ${summary.goalKey}${purged ? '（削除済み）' : ''}`
-  const totalMs = summary.durationsMs.reduce((total, durationMs) => {
-    return total + durationMs
-  }, 0)
 
   return [
-    `${title}: ${summary.works} 件`,
+    `${
+      summary.goalKey === null
+        ? 'goal を特定できない作業'
+        : `goal ${summary.goalKey}${purged ? '（削除済み）' : ''}`
+    }: ${summary.works} 件`,
     `  検証: 成功 ${verification.passed} / 失敗 ${verification.failed} / 不明 ${verification.unknown}`,
     `  PR: merge 済み ${items.pr_merged} / open ${items.pr_open} / merge せず close ${items.pr_closed}`,
     `  Issue: close 済み ${items.issue_closed} / open ${items.issue_open}`,
@@ -432,7 +450,11 @@ function summaryLines(summary: GoalSummary, purged: boolean) {
       : [
           `  成果に数えない申告: goal の対象外 ${items.out_of_scope} 件 / 作業中の作成・更新を確認できない ${items.unchanged} 件`,
         ]),
-    `  所要時間: 中央値 ${durationText(medianOf(summary.durationsMs))} / 合計 ${durationText(totalMs)}`,
+    `  所要時間: 中央値 ${durationText(medianOf(summary.durationsMs))} / 合計 ${durationText(
+      summary.durationsMs.reduce((total, durationMs) => {
+        return total + durationMs
+      }, 0),
+    )}`,
     `  token: 合計 ${summary.totalTokens.toLocaleString('en-US')}${summary.worksWithoutTokens === 0 ? '' : `（使用量が不明の ${summary.worksWithoutTokens} 件を含まない）`}`,
   ]
 }
@@ -461,24 +483,22 @@ export async function loopWorkOutcomesText(input: {
       return [goal.key, goal]
     }),
   )
-  const sections = [...recordsOf]
-    .toSorted(([left], [right]) => {
-      // goal を特定できない作業は最後に置く
-      return left === null ? 1 : right === null ? -1 : left.localeCompare(right)
-    })
-    .map(([goalKey, records]) => {
-      const goal = goalKey === null ? undefined : goalOf.get(goalKey)
-
-      return summaryLines(
-        summarizeGoal({ goalKey, repositories: repositoriesOf(goal), records, states }),
-        goal === undefined,
-      ).join('\n')
-    })
-
   return [
     `Loop の作業の集計: 直近 ${input.period.days} 日に始まった作業（${isoUtc(input.period.sinceMs)} 以降）\n` +
       `終わった作業 ${finished.length} 件${running === 0 ? '' : `（ほかに実行中 ${running} 件）`}`,
-    ...sections,
+    ...[...recordsOf]
+      .toSorted(([left], [right]) => {
+        // goal を特定できない作業は最後に置く
+        return left === null ? 1 : right === null ? -1 : left.localeCompare(right)
+      })
+      .map(([goalKey, records]) => {
+        const goal = goalKey === null ? undefined : goalOf.get(goalKey)
+
+        return summaryLines(
+          summarizeGoal({ goalKey, repositories: repositoriesOf(goal), records, states }),
+          goal === undefined,
+        ).join('\n')
+      }),
     '複数の goal の作業は、それぞれの goal に数えます。PR・Issue は、goal の対象 repository のもので、作業中に作成・更新されたことを GitHub の記録で確かめたものだけを数えます。',
   ].join('\n\n')
 }

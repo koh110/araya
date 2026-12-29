@@ -13,7 +13,7 @@ import { test } from 'vite-plus/test'
 import { paseoDiscoveryPlugin } from './paseo.ts'
 import type { PluginContext } from '../plugin.ts'
 
-function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
+function pluginCtx(overrides?: Partial<PluginContext>) {
   return {
     cwd: '/tmp',
     env: {},
@@ -22,7 +22,7 @@ function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
     },
     timeoutMs: 5_000,
     ...overrides,
-  }
+  } satisfies PluginContext
 }
 
 type PaseoAgentDataView = {
@@ -55,12 +55,12 @@ function isPaseoAgentDataView(value: unknown): value is PaseoAgentDataView {
   )
 }
 
-function paseoAgentDataView(value: unknown): PaseoAgentDataView {
+function paseoAgentDataView(value: unknown) {
   if (!isPaseoAgentDataView(value)) throw new Error('Paseo plugin data has an invalid shape')
   return value
 }
 
-async function makeTmpDir(prefix: string): Promise<string> {
+async function makeTmpDir(prefix: string) {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))
 }
 
@@ -110,8 +110,7 @@ test('paseo: agent state を集計し attentionReason=finished は attention 扱
   assert.equal(data.agents.length, 2)
   assert.equal(data.skipped, 0)
 
-  const view = plugin.assemble('occ-3', observations, pluginCtx())
-  const section = view?.observation.sections?.[0]
+  const section = plugin.assemble('occ-3', observations, pluginCtx())?.observation.sections?.[0]
   assert.ok(section !== undefined)
   assert.equal(section.section, 'paseo agents (araya)')
   // requiresAttention 2 件のうち finished は Attention 行に出さず 1 件だけ載る
@@ -122,8 +121,11 @@ test('paseo: agent state を集計し attentionReason=finished は attention 扱
   assert.equal(section.lines.join('\n').includes('untrusted title'), false)
 
   // 同一 state なら fingerprint 一致（precheck 経路を reuse）
-  const again = await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }))
-  assert.equal(again[0]?.fingerprint, observations[0]?.fingerprint)
+  assert.equal(
+    (await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } })))[0]
+      ?.fingerprint,
+    observations[0]?.fingerprint,
+  )
 })
 
 test('paseo: 壊れた JSON は skip として数え、collect は成功する', async () => {
@@ -142,8 +144,10 @@ test('paseo: 壊れた JSON は skip として数え、collect は成功する',
   assert.deepEqual(observations[0]?.gaps, [])
   assert.equal(data.agents.length, 1)
   assert.equal(data.skipped, 1)
-  const view = plugin.assemble('occ-4', observations, pluginCtx())
-  assert.match(view?.observation.sections?.[0]?.lines[0] ?? '', /読めない file 1/u)
+  assert.match(
+    plugin.assemble('occ-4', observations, pluginCtx())?.observation.sections?.[0]?.lines[0] ?? '',
+    /読めない file 1/u,
+  )
 })
 
 test('paseo: agent dir 不在は空観測（gap にしない・fingerprint は安定）', async () => {
@@ -158,8 +162,11 @@ test('paseo: agent dir 不在は空観測（gap にしない・fingerprint は�
   assert.deepEqual(observations[0]?.gaps, [])
   assert.equal(data.agents.length, 0)
   assert.match(data.note ?? '', /agent dir/u)
-  const again = await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } }))
-  assert.equal(again[0]?.fingerprint, observations[0]?.fingerprint)
+  assert.equal(
+    (await plugin.collect(['araya'], pluginCtx({ env: { ARAYA_PASEO_DIR: paseoDir } })))[0]
+      ?.fingerprint,
+    observations[0]?.fingerprint,
+  )
 })
 
 test('paseo: dir 読み取りの予期しない失敗は gap + null fingerprint（loop は失敗しない）', async () => {
