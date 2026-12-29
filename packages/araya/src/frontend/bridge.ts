@@ -1463,7 +1463,7 @@ export function createFrontendBridge(deps: {
     state.acceptanceResponders.clear()
   }
 
-  function startSubmission(
+  async function startSubmission(
     socket: Socket,
     request: Extract<BridgeRequest, { op: 'conversation.submit' }>,
   ) {
@@ -1500,6 +1500,40 @@ export function createFrontendBridge(deps: {
       }
 
       return
+    }
+
+    // bridge 再起動後はメモリ上の受付がない。durable に受付があれば submit を
+    // 再呼び出しせず既存の receipt を返す（Pi Durable の再送の意味と一致させる）。
+    // unknown・照会失敗は従来どおり新規受付へ進む。
+    if (deps.session.submissionStatus !== undefined) {
+      try {
+        const durable = await deps.session.submissionStatus(request.requestId)
+        if (durable.status === 'accepted' || durable.status === 'done') {
+          if (
+            request.conversationId !== undefined &&
+            durable.receipt.conversationId !== request.conversationId
+          ) {
+            respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+            return
+          }
+          respondIfConnected(socket, submissionAcceptedResponse(request.id, durable.receipt))
+          return
+        }
+        if (durable.status === 'failed') {
+          respondIfConnected(
+            socket,
+            errorResponse(
+              request.id,
+              /^[a-z0-9_]{1,64}$/u.test(durable.errorCode)
+                ? durable.errorCode
+                : 'submission_failed',
+            ),
+          )
+          return
+        }
+      } catch {
+        // durable 照会の失敗で新規受付を止めない
+      }
     }
 
     const submission = reserveSubmission(request.requestId, contentDigest)
@@ -2170,7 +2204,7 @@ export function createFrontendBridge(deps: {
     }
 
     if (request.op === 'conversation.submit') {
-      startSubmission(socket, request)
+      void startSubmission(socket, request)
       return
     }
 

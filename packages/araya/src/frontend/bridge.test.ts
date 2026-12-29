@@ -312,6 +312,87 @@ function requestFrame(socketPath: string, frame: string | Buffer) {
   })
 }
 
+test('frontend bridge: restart replays a durable submission without calling submit again (#83)', async () => {
+  const dataDir = await makeDataDir('restart-durable-submit')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  let submitCalls = 0
+  const durable = new Map<string, number>()
+  const sessionWithDurable = {
+    describe: () => {
+      return { conversationId: 741 }
+    },
+    submissionStatus: async (requestId: string) => {
+      const submissionId = durable.get(requestId)
+      if (submissionId === undefined) return { status: 'unknown' as const }
+      return {
+        status: 'accepted' as const,
+        receipt: { requestId, submissionId, conversationId: 741 },
+      }
+    },
+  }
+  const submit = async (
+    input: { requestId: string },
+    onAccepted: (receipt: { requestId: string; submissionId: number; conversationId: number }) => void,
+  ) => {
+    submitCalls += 1
+    durable.set(input.requestId, submitCalls)
+    onAccepted({ requestId: input.requestId, submissionId: submitCalls, conversationId: 741 })
+    return 'accepted response'
+  }
+  const first = createFrontendBridge({ dataDir, session: sessionWithDurable, submit })
+  try {
+    await first.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        JSON.stringify({
+          version: 1,
+          id: 'before-restart',
+          op: 'conversation.submit',
+          requestId: 'restart-req-1',
+          content: 'first input',
+        }) + '\n',
+      ),
+      {
+        version: 1,
+        id: 'before-restart',
+        ok: true,
+        result: { status: 'accepted', requestId: 'restart-req-1', submissionId: 1, conversationId: 741 },
+      },
+    )
+    assert.equal(submitCalls, 1)
+  } finally {
+    await first.close()
+  }
+  const second = createFrontendBridge({ dataDir, session: sessionWithDurable, submit })
+  try {
+    await second.start()
+    // 再起動後の再送は durable 照会で既存 receipt を返し、submit を呼ばない
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        JSON.stringify({
+          version: 1,
+          id: 'after-restart',
+          op: 'conversation.submit',
+          requestId: 'restart-req-1',
+          content: 'first input',
+        }) + '\n',
+      ),
+      {
+        version: 1,
+        id: 'after-restart',
+        ok: true,
+        result: { status: 'accepted', requestId: 'restart-req-1', submissionId: 1, conversationId: 741 },
+      },
+    )
+    assert.equal(submitCalls, 1)
+  } finally {
+    await second.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('frontend bridge: submission queue identity change is returned as a hard rejection', async () => {
   const dataDir = await makeDataDir('submit-identity')
   const bridge = createFrontendBridge({
