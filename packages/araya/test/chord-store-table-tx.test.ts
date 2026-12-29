@@ -87,7 +87,7 @@ function loadProbe(host: ReturnType<typeof createHost>) {
                 await self.tx(async (tx) => {
                   tx.delete(table, key('b'))
                 }, ctx)
-                return `${await table.get(key('b'), ctx) === undefined}:${(await table.get(key('a'), ctx))?.count}`
+                return `${(await table.get(key('b'), ctx)) === undefined}:${(await table.get(key('a'), ctx))?.count}`
               },
               abortPut: async (ctx) => {
                 try {
@@ -100,7 +100,7 @@ function loadProbe(host: ReturnType<typeof createHost>) {
                     throw error
                   }
                 }
-                return `${await table.get(key('c'), ctx) === undefined}`
+                return `${(await table.get(key('c'), ctx)) === undefined}`
               },
               readAll: async (ctx) => {
                 const rows: string[] = []
