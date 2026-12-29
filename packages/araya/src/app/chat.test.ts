@@ -35,7 +35,13 @@ function isStringArray(value: unknown): value is string[] {
   )
 }
 
-function proposalContextFixture(): LoopProposalContext {
+// pending を開始してから act を実行し、pending の結果を返す
+async function pendingAfter<T>(pending: Promise<T>, act: () => unknown) {
+  await act()
+  return await pending
+}
+
+function proposalContextFixture() {
   return {
     observedAt: '2026-11-19T08:30:00.000Z',
     checkedAt: '2026-11-19T08:30:00.000Z',
@@ -71,7 +77,7 @@ function proposalContextFixture(): LoopProposalContext {
         manuallyReviewedAt: null,
       },
     ],
-  }
+  } satisfies LoopProposalContext
 }
 
 const config: ChatAdmission = {
@@ -164,13 +170,15 @@ function codeLinesOfCount(count: number) {
 }
 
 test('discord chat: fenced code block を chunk 境界で閉じて次 message で同じ info string で開き直す', () => {
-  const text = `${'前置きの説明です。 '.repeat(40)}
+  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(
+    `${'前置きの説明です。 '.repeat(40)}
 \`\`\`ts
 ${codeBodyOf(40)}
 \`\`\`
 
-${'後続の説明です。 '.repeat(40)}`
-  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(text, 600)
+${'後続の説明です。 '.repeat(40)}`,
+    600,
+  )
 
   assert.ok(chunks.length >= 3)
   assert.ok(fenceReopens >= 1)
@@ -195,10 +203,12 @@ ${'後続の説明です。 '.repeat(40)}`
 })
 
 test('discord chat: 単一の fence が上限を超える時は閉じて開き直し、閉じ行を二重に出さない', () => {
-  const text = `\`\`\`python
+  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(
+    `\`\`\`python
 ${codeBodyOf(60)}
-\`\`\``
-  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(text, 300)
+\`\`\``,
+    300,
+  )
 
   assert.ok(chunks.length >= 4)
   assert.ok(fenceReopens >= 3)
@@ -223,14 +233,16 @@ ${codeBodyOf(60)}
 })
 
 test('discord chat: 上限に収まる fence は割らず、fence の外で message を分ける', () => {
-  const text = `${'前置きの説明です。 '.repeat(40)}
+  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(
+    `${'前置きの説明です。 '.repeat(40)}
 \`\`\`sh
 npm ci
 npm test
 \`\`\`
 
-${'後続の説明です。 '.repeat(40)}`
-  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(text, 400)
+${'後続の説明です。 '.repeat(40)}`,
+    400,
+  )
 
   assert.equal(fenceReopens, 0)
   assert.ok(
@@ -248,7 +260,7 @@ ${'後続の説明です。 '.repeat(40)}`
 test('discord chat: 複数 message に割れた reply は本文を出さず境界の数値だけを log に残す', async () => {
   const logs: Record<string, unknown>[] = []
   const sent: string[] = []
-  const handler = createChatHandler({
+  const { handle } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -264,7 +276,7 @@ test('discord chat: 複数 message に割れた reply は本文を出さず境�
     },
   })
 
-  await handler.handle(
+  await handle(
     { ...message, messageId: '92345678901234607', content: '長い code block をお願いします' },
     async (content) => {
       sent.push(content)
@@ -289,10 +301,12 @@ test('discord chat: 複数 message に割れた reply は本文を出さず境�
 })
 
 test('discord chat: ~~~ fence も info string を保って開き直す', () => {
-  const text = `~~~json
+  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(
+    `~~~json
 ${codeBodyOf(20)}
-~~~`
-  const { chunks, fenceReopens } = splitDiscordChatReplyWithFences(text, 200)
+~~~`,
+    200,
+  )
 
   assert.ok(chunks.length >= 4)
   assert.ok(fenceReopens >= 1)
@@ -456,32 +470,27 @@ test('discord chat: 会話ターンは到着順に直列化する', async () => 
 
   async function reply() {}
 
-  const firstTurn = handler.handle(
-    { ...message, messageId: 'a', content: '<@12345678901234567> first' },
-    reply,
-  )
-  const secondTurn = handler.handle(
-    { ...message, messageId: 'b', content: '<@12345678901234567> second' },
-    reply,
-  )
+  await pendingAfter(
+    Promise.all([
+      handler.handle({ ...message, messageId: 'a', content: '<@12345678901234567> first' }, reply),
+      handler.handle({ ...message, messageId: 'b', content: '<@12345678901234567> second' }, reply),
+    ]),
+    async () => {
+      await Promise.resolve()
+      assert.deepEqual(started, ['first'])
+      if (releaseFirst === undefined) {
+        throw new Error('first turn gate was not initialized')
+      }
 
-  await Promise.resolve()
-  assert.deepEqual(started, ['first'])
-  if (releaseFirst === undefined) {
-    throw new Error('first turn gate was not initialized')
-  }
-
-  releaseFirst()
-  await Promise.all([firstTurn, secondTurn])
+      releaseFirst()
+    },
+  )
   assert.deepEqual(started, ['first', 'second'])
 })
 
 test('discord chat: stopAccepting は受付を止めても進行中のturnをdrainする', async () => {
   let releaseFirst: (() => void) | undefined
-  let signalFirstStarted: (() => void) | undefined
-  const firstStarted = new Promise<void>((resolve) => {
-    signalFirstStarted = resolve
-  })
+  const { promise: firstStarted, resolve: signalFirstStarted } = Promise.withResolvers<void>()
   const firstGate = new Promise<void>((resolve) => {
     releaseFirst = resolve
   })
@@ -495,7 +504,7 @@ test('discord chat: stopAccepting は受付を止めても進行中のturnをdra
     session: {
       submit: async (content) => {
         submitted.push(content)
-        signalFirstStarted?.()
+        signalFirstStarted()
         await firstGate
 
         return 'first reply'
@@ -505,22 +514,25 @@ test('discord chat: stopAccepting は受付を止めても進行中のturnをdra
     log: () => {},
   })
 
-  const firstTurn = handler.handle(
-    { ...message, messageId: 'stop-first', content: '<@12345678901234567> first' },
-    async (content) => {
-      replies.push(content)
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: 'stop-first', content: '<@12345678901234567> first' },
+      async (content) => {
+        replies.push(content)
+      },
+    ),
+    async () => {
+      await firstStarted
+      handler.stopAccepting()
+      await handler.handle(
+        { ...message, messageId: 'stop-second', content: '<@12345678901234567> second' },
+        async (content) => {
+          replies.push(content)
+        },
+      )
+      releaseFirst?.()
     },
   )
-  await firstStarted
-  handler.stopAccepting()
-  await handler.handle(
-    { ...message, messageId: 'stop-second', content: '<@12345678901234567> second' },
-    async (content) => {
-      replies.push(content)
-    },
-  )
-  releaseFirst?.()
-  await firstTurn
   await handler.drain()
 
   assert.equal(submitted.length, 1)
@@ -556,22 +568,26 @@ test('discord chat: stop は受付済みで未開始のキュー内 message を�
   })
   async function noopReply() {}
 
-  const first = handler.handle(
-    { ...message, messageId: '92345678901234561', content: 'SLOW first' },
-    noopReply,
+  await pendingAfter(
+    Promise.all([
+      handler.handle(
+        { ...message, messageId: '92345678901234561', content: 'SLOW first' },
+        noopReply,
+      ),
+      handler.handle(
+        { ...message, messageId: '92345678901234562', content: 'QUEUED second' },
+        noopReply,
+      ),
+    ]),
+    async () => {
+      // queued がまだ開始する前に stop を受け付ける
+      await new Promise((resolve) => {
+        setTimeout(resolve, 30)
+      })
+      // slash command の stop は queue を通さないので、実行中の turn を待たずに効く
+      await handler.handleCommand(commandRequest({ subcommand: 'stop' }), async () => {})
+    },
   )
-  const queued = handler.handle(
-    { ...message, messageId: '92345678901234562', content: 'QUEUED second' },
-    noopReply,
-  )
-  // queued がまだ開始する前に stop を受け付ける
-  await new Promise((resolve) => {
-    setTimeout(resolve, 30)
-  })
-  // slash command の stop は queue を通さないので、実行中の turn を待たずに効く
-  const stopAck = handler.handleCommand(commandRequest({ subcommand: 'stop' }), async () => {})
-
-  await Promise.all([first, queued, stopAck])
 
   assert.equal(stopCalls, 1)
   assert.deepEqual(submitted, ['Discord user 42345678901234567 said:\nSLOW first'])
@@ -582,11 +598,7 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
   const replies: { content: string; nonce: string; sourceItemIds?: readonly string[] }[] = []
   const logs: Record<string, unknown>[] = []
   const loopAnswer = `${'loop answer segment '.repeat(140)}loop-secret`
-  const redactedLoopAnswer = `${'loop answer segment '.repeat(140)}[REDACTED]`
-  let releaseHuman: () => void = () => {}
-  const humanGate = new Promise<void>((resolve) => {
-    releaseHuman = resolve
-  })
+  const { promise: humanGate, resolve: releaseHuman } = Promise.withResolvers<void>()
 
   const handler = createChatHandler({
     config,
@@ -621,23 +633,26 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
     replies.push({ content, nonce, ...(sourceItemIds === undefined ? {} : { sourceItemIds }) })
   }
 
-  const human = handler.handle(
-    { ...message, messageId: '82345678901234567', content: 'human message' },
-    noopReply,
-  )
-  // 人間の message が実行中に loop inject を積んでも、同じ queue で直列化する
-  const injected = handler.inject(
-    {
-      content: 'loop dispatch の承認済み案件 loop-secret',
-      notice: 'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
-      requestId: 'loop-inject:abc:1',
+  const [, answer] = await pendingAfter(
+    Promise.all([
+      handler.handle(
+        { ...message, messageId: '82345678901234567', content: 'human message' },
+        noopReply,
+      ),
+      // 人間の message が実行中に loop inject を積んでも、同じ queue で直列化する
+      handler.inject(
+        {
+          content: 'loop dispatch の承認済み案件 loop-secret',
+          notice: 'loop dispatch を main 会話に渡しました（proposal: abc / 人間の承認）',
+          requestId: 'loop-inject:abc:1',
+        },
+        replyLog,
+      ),
+    ]),
+    () => {
+      releaseHuman()
     },
-    replyLog,
   )
-
-  releaseHuman()
-  const answer = await injected
-  await human
 
   assert.ok(
     logs.some((entry) => {
@@ -666,7 +681,7 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
       nonce: 'loop-inject:abc:1:notice',
     },
     {
-      content: redactedLoopAnswer,
+      content: `${'loop answer segment '.repeat(140)}[REDACTED]`,
       nonce: 'loop-inject:abc:1:answer',
       sourceItemIds: ['17:2'],
     },
@@ -679,7 +694,7 @@ test('discord chat: loop inject は人間の message と同じ session・queue �
 test('discord chat: viewer 通知を永続受付できなかった dispatch は失敗として返し、配送詳細を log へ出さない', async () => {
   const calls: { content: string; eventId: string }[] = []
   const logs: Record<string, unknown>[] = []
-  const handler = createChatHandler({
+  const { inject } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -698,7 +713,7 @@ test('discord chat: viewer 通知を永続受付できなかった dispatch は�
   // 受付できなかった通知を握りつぶすと、loop が dispatch を完了扱いにして再試行元を失う。
   // main の回答は durable なので、同じ requestId の再試行は記録済みの回答から通知だけをやり直せる
   await assert.rejects(
-    handler.inject(
+    inject(
       {
         content: 'dispatch content',
         notice: 'dispatch accepted',
@@ -734,14 +749,8 @@ test('discord chat: 同時の Paseo submit は durable receipt を即座に返�
   const submitted: { content: string; requestId: string }[] = []
   const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
   const paseoWhenBusy: (string | undefined)[] = []
-  let markHumanStarted!: () => void
-  const humanStarted = new Promise<void>((resolve) => {
-    markHumanStarted = resolve
-  })
-  let releaseHuman!: () => void
-  const humanGate = new Promise<void>((resolve) => {
-    releaseHuman = resolve
-  })
+  const { promise: humanStarted, resolve: markHumanStarted } = Promise.withResolvers<void>()
+  const { promise: humanGate, resolve: releaseHuman } = Promise.withResolvers<void>()
 
   const handler = createChatHandler({
     config,
@@ -771,50 +780,56 @@ test('discord chat: 同時の Paseo submit は durable receipt を即座に返�
     log: () => {},
   })
 
-  const human = handler.handle(
-    { ...message, messageId: '92345678901234567', content: 'human message' },
-    async () => {},
-  )
-  await humanStarted
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: '92345678901234567', content: 'human message' },
+      async () => {},
+    ),
+    async () => {
+      await humanStarted
 
-  // human turn 実行中でも inputQueue を経由せず即座に受理される
-  const external = handler.submitExternal(
-    { content: 'Paseo message paseo-secret', requestId: 'paseo-request-1' },
-    (receipt) => {
-      return accepted.push(receipt)
+      assert.deepEqual(
+        await pendingAfter(
+          // human turn 実行中でも inputQueue を経由せず即座に受理される
+          Promise.all([
+            handler.submitExternal(
+              { content: 'Paseo message paseo-secret', requestId: 'paseo-request-1' },
+              (receipt) => {
+                return accepted.push(receipt)
+              },
+            ),
+            handler.submitExternal(
+              { content: 'Second Paseo message', requestId: 'paseo-request-2' },
+              (receipt) => {
+                return accepted.push(receipt)
+              },
+            ),
+          ]),
+          () => {
+            // 両方の durable receipt は human turn の完了を待たずに返る
+            assert.deepEqual(accepted, [
+              { requestId: 'paseo-request-1', submissionId: 77, conversationId: 741 },
+              { requestId: 'paseo-request-2', submissionId: 78, conversationId: 741 },
+            ])
+            // 両方の human input が session.submit へ直接送られ、実行中 run へ注入される
+            assert.deepEqual(
+              submitted.map((item) => {
+                return item.requestId
+              }),
+              ['92345678901234567', 'paseo-request-1', 'paseo-request-2'],
+            )
+            assert.deepEqual(paseoWhenBusy, ['steer', 'steer'])
+            // Paseo は processing counter を占有しない（Discord reply turn 専用）
+            assert.equal(handler.pendingCount().processing, 1)
+            assert.equal(handler.pendingCount().queued, 0)
+          },
+        ),
+        ['answer for paseo-request-1', 'answer for paseo-request-2'],
+      )
+
+      releaseHuman()
     },
   )
-  const concurrentExternal = handler.submitExternal(
-    { content: 'Second Paseo message', requestId: 'paseo-request-2' },
-    (receipt) => {
-      return accepted.push(receipt)
-    },
-  )
-
-  // 両方の durable receipt は human turn の完了を待たずに返る
-  assert.deepEqual(accepted, [
-    { requestId: 'paseo-request-1', submissionId: 77, conversationId: 741 },
-    { requestId: 'paseo-request-2', submissionId: 78, conversationId: 741 },
-  ])
-  // 両方の human input が session.submit へ直接送られ、実行中 run へ注入される
-  assert.deepEqual(
-    submitted.map((item) => {
-      return item.requestId
-    }),
-    ['92345678901234567', 'paseo-request-1', 'paseo-request-2'],
-  )
-  assert.deepEqual(paseoWhenBusy, ['steer', 'steer'])
-  // Paseo は processing counter を占有しない（Discord reply turn 専用）
-  assert.equal(handler.pendingCount().processing, 1)
-  assert.equal(handler.pendingCount().queued, 0)
-
-  assert.deepEqual(await Promise.all([external, concurrentExternal]), [
-    'answer for paseo-request-1',
-    'answer for paseo-request-2',
-  ])
-
-  releaseHuman()
-  await human
 
   assert.deepEqual(submitted, [
     {
@@ -830,7 +845,7 @@ test('discord chat: 同時の Paseo submit は durable receipt を即座に返�
 test('discord chat: Paseo submit は受理時に conversation identity の変化を拒否する', async () => {
   const submittedRequestIds: string[] = []
   let conversationId = 742
-  const handler = createChatHandler({
+  const { submitExternal } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -850,7 +865,7 @@ test('discord chat: Paseo submit は受理時に conversation identity の変化
 
   // conversationId が 742 に変化済み。submitExternal の conversationId:741 が不一致 → 受理時に拒否
   await assert.rejects(
-    handler.submitExternal(
+    submitExternal(
       { content: 'Paseo turn', requestId: 'paseo-identity-changed', conversationId: 741 },
       () => {},
     ),
@@ -865,14 +880,8 @@ test('discord chat: Paseo submit は受理時に conversation identity の変化
 test('discord chat: araya stop は queued な Discord message を取り消し、受理済み Paseo submit と loop inject は残す', async () => {
   const submittedRequestIds: string[] = []
   const accepted: { requestId: string; submissionId: number; conversationId: number }[] = []
-  let markHumanStarted!: () => void
-  const humanStarted = new Promise<void>((resolve) => {
-    markHumanStarted = resolve
-  })
-  let releaseHuman!: () => void
-  const humanGate = new Promise<void>((resolve) => {
-    releaseHuman = resolve
-  })
+  const { promise: humanStarted, resolve: markHumanStarted } = Promise.withResolvers<void>()
+  const { promise: humanGate, resolve: releaseHuman } = Promise.withResolvers<void>()
 
   const handler = createChatHandler({
     config,
@@ -898,39 +907,46 @@ test('discord chat: araya stop は queued な Discord message を取り消し、
     log: () => {},
   })
 
-  const human = handler.handle(
-    { ...message, messageId: '92345678901234580', content: 'active human turn' },
-    async () => {},
-  )
-  await humanStarted
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: '92345678901234580', content: 'active human turn' },
+      async () => {},
+    ),
+    async () => {
+      await humanStarted
 
-  // 2 件目の Discord message は queue 待ち（stop の cancel 対象）
-  const queuedDiscord = handler.handle(
-    { ...message, messageId: '92345678901234581', content: 'queued human turn' },
-    async () => {},
-  )
-  // Paseo submit は即座に受理（durable）。cancel queue には載らない
-  const paseo = handler.submitExternal(
-    { content: 'Paseo turn', requestId: 'accepted-paseo-request' },
-    (receipt) => {
-      return accepted.push(receipt)
+      await pendingAfter(
+        Promise.all([
+          // 2 件目の Discord message は queue 待ち（stop の cancel 対象）
+          handler.handle(
+            { ...message, messageId: '92345678901234581', content: 'queued human turn' },
+            async () => {},
+          ),
+          // Paseo submit は即座に受理（durable）。cancel queue には載らない
+          handler.submitExternal(
+            { content: 'Paseo turn', requestId: 'accepted-paseo-request' },
+            (receipt) => {
+              return accepted.push(receipt)
+            },
+          ),
+          // loop inject は input queue 経由で stop の cancel 対象外（承認済みの案件は消さない）
+          handler.inject(
+            { content: 'approved loop task', notice: 'approved', requestId: 'queued-loop-request' },
+            async () => {},
+          ),
+        ]),
+        async () => {
+          // queued な Discord message の 1 件だけ取り消される。Paseo は受理済みなので対象外
+          assert.match(
+            (await handler.runControl(commandRequest({ subcommand: 'stop' }))).text,
+            /実行待ち 1 件を取り消しました/u,
+          )
+
+          releaseHuman()
+        },
+      )
     },
   )
-  // loop inject は input queue 経由で stop の cancel 対象外（承認済みの案件は消さない）
-  const loop = handler.inject(
-    { content: 'approved loop task', notice: 'approved', requestId: 'queued-loop-request' },
-    async () => {},
-  )
-
-  const stopText = (await handler.runControl(commandRequest({ subcommand: 'stop' }))).text
-  // queued な Discord message の 1 件だけ取り消される。Paseo は受理済みなので対象外
-  assert.match(stopText, /実行待ち 1 件を取り消しました/u)
-
-  releaseHuman()
-  await human
-  await queuedDiscord
-  await paseo
-  await loop
 
   // queued な Discord message は skip され、Paseo と loop inject は durable submit へ進む
   assert.deepEqual(submittedRequestIds, [
@@ -1099,29 +1115,32 @@ test('discord chat: /araya status は実行中のターンを待たずに応答�
     log: () => {},
   })
 
-  const turn = handler.handle(
-    { ...message, messageId: '92345678901234571', content: '長い作業をして' },
-    async (content) => {
-      replies.push(content)
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: '92345678901234571', content: '長い作業をして' },
+      async (content) => {
+        replies.push(content)
+      },
+    ),
+    async () => {
+      // submit が始まるまで待つ（= 会話実行中）
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20)
+      })
+
+      await handler.handleCommand(commandRequest({ subcommand: 'status' }), async (content) => {
+        commandReplies.push(content)
+      })
+
+      assert.equal(commandReplies.length, 1, 'slash command は実行中でも queue を待たずに応答する')
+      assert.match(commandReplies[0] ?? '', /main conversation #42 \/ 実行中 1 \/ 待ち 0/u)
+      assert.match(commandReplies[0] ?? '', /現在の処理: コマンドを実行中/u)
+      assert.match(commandReplies[0] ?? '', /この工程 少なくとも12秒（観測時点から）/u)
+      assert.deepEqual(submitted, ['Discord user 42345678901234567 said:\n長い作業をして'])
+
+      releaseTurn?.()
     },
   )
-  // submit が始まるまで待つ（= 会話実行中）
-  await new Promise((resolve) => {
-    setTimeout(resolve, 20)
-  })
-
-  await handler.handleCommand(commandRequest({ subcommand: 'status' }), async (content) => {
-    commandReplies.push(content)
-  })
-
-  assert.equal(commandReplies.length, 1, 'slash command は実行中でも queue を待たずに応答する')
-  assert.match(commandReplies[0] ?? '', /main conversation #42 \/ 実行中 1 \/ 待ち 0/u)
-  assert.match(commandReplies[0] ?? '', /現在の処理: コマンドを実行中/u)
-  assert.match(commandReplies[0] ?? '', /この工程 少なくとも12秒（観測時点から）/u)
-  assert.deepEqual(submitted, ['Discord user 42345678901234567 said:\n長い作業をして'])
-
-  releaseTurn?.()
-  await turn
   await handler.drain()
   assert.equal(replies.length, 1)
   assert.match(replies[0] ?? '', /長い作業の応答/u)
@@ -1180,7 +1199,7 @@ test('discord chat: /araya reset は interaction id で session を reset し mo
   const commandReplies: string[] = []
   let submitCount = 0
 
-  const handler = createChatHandler({
+  const { handleCommand } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1198,7 +1217,7 @@ test('discord chat: /araya reset は interaction id で session を reset し mo
     log: () => {},
   })
 
-  await handler.handleCommand(
+  await handleCommand(
     commandRequest({ subcommand: 'reset', interactionId: 'interaction-reset-1' }),
     async (content) => {
       commandReplies.push(content)
@@ -1210,7 +1229,7 @@ test('discord chat: /araya reset は interaction id で session を reset し mo
   assert.match(commandReplies.join('\n'), /会話をリセットしました/u)
 
   // session が無ければ reset できない旨を返す
-  const offline = createChatHandler({
+  const { handleCommand: handleOfflineCommand } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1219,7 +1238,7 @@ test('discord chat: /araya reset は interaction id で session を reset し mo
     log: () => {},
   })
   const offlineReplies: string[] = []
-  await offline.handleCommand(commandRequest({ subcommand: 'reset' }), async (content) => {
+  await handleOfflineCommand(commandRequest({ subcommand: 'reset' }), async (content) => {
     offlineReplies.push(content)
   })
   assert.match(offlineReplies.join('\n'), /リセットできませんでした/u)
@@ -1256,24 +1275,30 @@ test('discord chat: /araya stop は queue 内の message を取り消して sess
     log: () => {},
   })
 
-  const first = handler.handle(
-    { ...message, messageId: '92345678901234581', content: '1 件目' },
-    async () => {},
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: '92345678901234581', content: '1 件目' },
+      async () => {},
+    ),
+    async () => {
+      // 1 件目が実行中になってから 2 件目を queue に積む
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20)
+      })
+      await pendingAfter(
+        handler.handle(
+          { ...message, messageId: '92345678901234582', content: '2 件目' },
+          async () => {},
+        ),
+        async () => {
+          await handler.handleCommand(commandRequest({ subcommand: 'stop' }), async (content) => {
+            commandReplies.push(content)
+          })
+          releaseFirst?.()
+        },
+      )
+    },
   )
-  // 1 件目が実行中になってから 2 件目を queue に積む
-  await new Promise((resolve) => {
-    setTimeout(resolve, 20)
-  })
-  const second = handler.handle(
-    { ...message, messageId: '92345678901234582', content: '2 件目' },
-    async () => {},
-  )
-
-  await handler.handleCommand(commandRequest({ subcommand: 'stop' }), async (content) => {
-    commandReplies.push(content)
-  })
-  releaseFirst?.()
-  await Promise.all([first, second])
   await handler.drain()
   assert.equal(stopCount, 1)
   assert.match(commandReplies.join('\n'), /中止を要求/u)
@@ -1489,7 +1514,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
   assert.equal(submitted.length, 0, 'slash command は model に渡さない')
 
   // session が無ても loop の操作は効く
-  const offline = createChatHandler({
+  const { handleCommand: handleOfflineCommand } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir,
@@ -1498,7 +1523,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
     log: () => {},
   })
   const offlineReplies: string[] = []
-  await offline.handleCommand(
+  await handleOfflineCommand(
     commandRequest({ name: 'loop', group: 'inject', subcommand: 'list' }),
     async (content) => {
       offlineReplies.push(content)
@@ -1511,7 +1536,7 @@ test('discord chat: /loop dispatch は inject request を pending にし、sessi
 
 test('discord chat: 受理した message は messageId 付きの received log を残し本文を書かない', async () => {
   const logs: Record<string, unknown>[] = []
-  const handler = createChatHandler({
+  const { handle } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1527,7 +1552,7 @@ test('discord chat: 受理した message は messageId 付きの received log �
     },
   })
 
-  await handler.handle(
+  await handle(
     { ...message, mentionsBot: false, messageId: '92345678901234601', content: '受信証跡の本文' },
     async () => {},
   )
@@ -1549,7 +1574,7 @@ test('discord chat: 受理した message は messageId 付きの received log �
 test('discord chat: mention なし空本文の message は ignored log に messageId と理由を残す', async () => {
   const logs: Record<string, unknown>[] = []
   const submitted: string[] = []
-  const handler = createChatHandler({
+  const { handle } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1567,7 +1592,7 @@ test('discord chat: mention なし空本文の message は ignored log に messa
     },
   })
 
-  await handler.handle(
+  await handle(
     { ...message, mentionsBot: false, messageId: '92345678901234602', content: '   ' },
     async () => {},
   )
@@ -1620,7 +1645,7 @@ test('discord chat: stopAccepting 後の message は ignored log に not_accepti
 test('discord chat: 許可外 message は handle でも ignored log に failures を残す', async () => {
   const logs: Record<string, unknown>[] = []
   let submitCount = 0
-  const handler = createChatHandler({
+  const { handle } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1638,7 +1663,7 @@ test('discord chat: 許可外 message は handle でも ignored log に failures
     },
   })
 
-  await handler.handle(
+  await handle(
     {
       ...message,
       messageId: '92345678901234604',
@@ -1664,7 +1689,7 @@ test('discord chat: 許可外 message は handle でも ignored log に failures
 test('discord chat: 会話 turn 失敗の log に messageId を残す', async () => {
   const logs: Record<string, unknown>[] = []
   const replies: string[] = []
-  const handler = createChatHandler({
+  const { handle } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1680,7 +1705,7 @@ test('discord chat: 会話 turn 失敗の log に messageId を残す', async ()
     },
   })
 
-  await handler.handle(
+  await handle(
     { ...message, messageId: '92345678901234605', content: '失敗する会話' },
     async (content) => {
       replies.push(content)
@@ -1697,7 +1722,7 @@ test('discord chat: 会話 turn 失敗の log に messageId を残す', async ()
 
 test('discord chat: 返信失敗の log に messageId を残す', async () => {
   const logs: Record<string, unknown>[] = []
-  const handler = createChatHandler({
+  const { handle } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1713,7 +1738,7 @@ test('discord chat: 返信失敗の log に messageId を残す', async () => {
     },
   })
 
-  await handler.handle(
+  await handle(
     { ...message, messageId: '92345678901234606', content: '返信が失敗する' },
     async () => {
       throw new Error('discord send failed')
@@ -1765,44 +1790,54 @@ test('discord chat: runControl は CLI の control request を slash command と
   assert.match(statusText, /enabled/)
   assert.equal(stopCalls, 0)
 
-  const stopText = (
-    await handler.runControl(
-      commandRequest({ subcommand: 'stop', userId: 'cli', interactionId: 'cli-stop-1' }),
-    )
-  ).text
+  assert.match(
+    (
+      await handler.runControl(
+        commandRequest({ subcommand: 'stop', userId: 'cli', interactionId: 'cli-stop-1' }),
+      )
+    ).text,
+    /中止を要求/,
+  )
   assert.equal(stopCalls, 1)
-  assert.match(stopText, /中止を要求/)
 
   // reset の requestId は CLI の request id（同じ request を 2 回実行しないための識別子）
-  const resetText = (
-    await handler.runControl(
-      commandRequest({ subcommand: 'reset', userId: 'cli', interactionId: 'cli-reset-1' }),
-    )
-  ).text
+  assert.match(
+    (
+      await handler.runControl(
+        commandRequest({ subcommand: 'reset', userId: 'cli', interactionId: 'cli-reset-1' }),
+      )
+    ).text,
+    /リセットしました/,
+  )
   assert.deepEqual(resetRequestIds, ['cli-reset-1'])
-  assert.match(resetText, /リセットしました/)
 
   // 未知の subcommand は throw せず応答 text になる（CLI 側は ok:true で受け取る）
-  const unknownText = (
-    await handler.runControl(
-      commandRequest({ subcommand: 'dispatch', userId: 'cli', interactionId: 'cli-unknown-1' }),
-    )
-  ).text
-  assert.match(unknownText, /知りません/)
+  assert.match(
+    (
+      await handler.runControl(
+        commandRequest({ subcommand: 'dispatch', userId: 'cli', interactionId: 'cli-unknown-1' }),
+      )
+    ).text,
+    /知りません/,
+  )
 
   // log は command 名だけ（option の値・本文を書かない）。unknown subcommand は control_failed
-  const commands = logs
-    .filter((entry) => {
-      return entry.type === 'control_command'
-    })
-    .map((entry) => {
-      return entry.command
-    })
-  assert.deepEqual(commands, ['araya status', 'araya stop', 'araya reset'])
-  const failed = logs.find((entry) => {
-    return entry.type === 'control_failed'
-  })
-  assert.equal(failed?.command, 'araya dispatch')
+  assert.deepEqual(
+    logs
+      .filter((entry) => {
+        return entry.type === 'control_command'
+      })
+      .map((entry) => {
+        return entry.command
+      }),
+    ['araya status', 'araya stop', 'araya reset'],
+  )
+  assert.equal(
+    logs.find((entry) => {
+      return entry.type === 'control_failed'
+    })?.command,
+    'araya dispatch',
+  )
 })
 
 test('discord chat: runControl は Discord の allowlist を要求しない（CLI 入口の guard と file 権限が境界）', async () => {
@@ -1834,15 +1869,16 @@ test('discord chat: runControl は Discord の allowlist を要求しない（CL
   assert.match(replies.join(''), /使える channel/)
 
   // runControl は bot process 内の control 経路なので Discord の allowlist は通さない（境界は control dir を書ける OS user）
-  const text = (await handler.runControl(commandRequest({ subcommand: 'status', userId: 'cli' })))
-    .text
-  assert.match(text, /main conversation #3/)
+  assert.match(
+    (await handler.runControl(commandRequest({ subcommand: 'status', userId: 'cli' }))).text,
+    /main conversation #3/,
+  )
 })
 
 test('discord chat: runControl は会話切替を検出し stale conversation への stop を拒否する', async () => {
   let describeCalls = 0
   let stopCalls = 0
-  const handler = createChatHandler({
+  const { runControl } = createChatHandler({
     config,
     botUserId: '12345678901234567',
     dataDir: chatDataDir,
@@ -1864,7 +1900,7 @@ test('discord chat: runControl は会話切替を検出し stale conversation �
   })
 
   await assert.rejects(
-    handler.runControl(commandRequest({ subcommand: 'stop', userId: 'cli' }), 7),
+    runControl(commandRequest({ subcommand: 'stop', userId: 'cli' }), 7),
     /conversation_identity_changed/u,
   )
   assert.equal(stopCalls, 0)
@@ -1903,48 +1939,53 @@ test('メイン会話: 実行中の turn が CHAT_STALL_WARN_MS を超えたら 
     },
   })
 
-  const stuck = handler.handle(
-    { ...message, messageId: '92345678901234701', content: '時間のかかる依頼' },
-    async () => {},
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: '92345678901234701', content: '時間のかかる依頼' },
+      async () => {},
+    ),
+    async () => {
+      // tail 上で turn が始まる（processing が 1 になる）まで待つ
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0)
+      })
+      await pendingAfter(
+        handler.handle(
+          { ...message, messageId: '92345678901234702', content: '待ちの依頼' },
+          async () => {},
+        ),
+        () => {
+          // 基準未満の tick では log を出さない
+          handler.tick()
+          assert.deepEqual(
+            logs.filter((entry) => {
+              return entry.type === 'main_conversation_turn_stalled'
+            }),
+            [],
+          )
+          assert.equal(handler.pendingCount().processing, 1)
+          assert.equal(handler.pendingCount().queued, 1)
+
+          clockMs += CHAT_STALL_WARN_MS
+          handler.tick()
+          handler.tick()
+
+          const stalled = logs.filter((entry) => {
+            return entry.type === 'main_conversation_turn_stalled'
+          })
+          assert.equal(stalled.length, 1, '停滞 log は turn ごとに 1 回だけ')
+          assert.equal(stalled[0]?.messageId, '92345678901234701')
+          const elapsedMs = stalled[0]?.elapsedMs
+          assert.ok(typeof elapsedMs === 'number' && elapsedMs >= CHAT_STALL_WARN_MS)
+          assert.equal(stalled[0]?.queued, 1)
+          const pendingElapsedMs = handler.pendingCount().elapsedMs
+          assert.ok(typeof pendingElapsedMs === 'number' && pendingElapsedMs >= CHAT_STALL_WARN_MS)
+
+          releaseTurn?.()
+        },
+      )
+    },
   )
-  // tail 上で turn が始まる（processing が 1 になる）まで待つ
-  await new Promise((resolve) => {
-    setTimeout(resolve, 0)
-  })
-  const waiting = handler.handle(
-    { ...message, messageId: '92345678901234702', content: '待ちの依頼' },
-    async () => {},
-  )
-
-  // 基準未満の tick では log を出さない
-  handler.tick()
-  assert.deepEqual(
-    logs.filter((entry) => {
-      return entry.type === 'main_conversation_turn_stalled'
-    }),
-    [],
-  )
-  assert.equal(handler.pendingCount().processing, 1)
-  assert.equal(handler.pendingCount().queued, 1)
-
-  clockMs += CHAT_STALL_WARN_MS
-  handler.tick()
-  handler.tick()
-
-  const stalled = logs.filter((entry) => {
-    return entry.type === 'main_conversation_turn_stalled'
-  })
-  assert.equal(stalled.length, 1, '停滞 log は turn ごとに 1 回だけ')
-  assert.equal(stalled[0]?.messageId, '92345678901234701')
-  const elapsedMs = stalled[0]?.elapsedMs
-  assert.ok(typeof elapsedMs === 'number' && elapsedMs >= CHAT_STALL_WARN_MS)
-  assert.equal(stalled[0]?.queued, 1)
-  const pendingElapsedMs = handler.pendingCount().elapsedMs
-  assert.ok(typeof pendingElapsedMs === 'number' && pendingElapsedMs >= CHAT_STALL_WARN_MS)
-
-  releaseTurn?.()
-  await stuck
-  await waiting
 
   // turn が終わったら経過時間は null（次回 turn でまた 1 回だけ log に出る）
   assert.equal(handler.pendingCount().elapsedMs, null)
@@ -1982,26 +2023,29 @@ test('メイン会話: loop inject の停滞も main_conversation_turn_stalled �
     },
   })
 
-  const injecting = handler.inject(
-    { content: 'approved loop task', notice: 'approved', requestId: 'loop-inject:stall:1' },
-    async () => {},
+  await pendingAfter(
+    handler.inject(
+      { content: 'approved loop task', notice: 'approved', requestId: 'loop-inject:stall:1' },
+      async () => {},
+    ),
+    async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0)
+      })
+      assert.ok(releaseTurn, 'loop inject の session.submit が始まっている')
+
+      clockMs += CHAT_STALL_WARN_MS
+      handler.tick()
+
+      const stalled = logs.filter((entry) => {
+        return entry.type === 'main_conversation_turn_stalled'
+      })
+      assert.equal(stalled.length, 1)
+      assert.equal(stalled[0]?.messageId, 'loop-inject:stall:1')
+
+      releaseTurn?.()
+    },
   )
-  await new Promise((resolve) => {
-    setTimeout(resolve, 0)
-  })
-  assert.ok(releaseTurn, 'loop inject の session.submit が始まっている')
-
-  clockMs += CHAT_STALL_WARN_MS
-  handler.tick()
-
-  const stalled = logs.filter((entry) => {
-    return entry.type === 'main_conversation_turn_stalled'
-  })
-  assert.equal(stalled.length, 1)
-  assert.equal(stalled[0]?.messageId, 'loop-inject:stall:1')
-
-  releaseTurn?.()
-  await injecting
 })
 
 test('discord chat: abandon は実行中の turn を待たずに置き去りを伝え、後で reject した turn の失敗返信を重ねない', async () => {
@@ -2027,38 +2071,41 @@ test('discord chat: abandon は実行中の turn を待たずに置き去りを�
     },
   })
 
-  const turn = handler.handle(
-    { ...message, messageId: '92345678901234630', content: '時間のかかる作業' },
-    async (content, nonce) => {
-      replies.push({ content, nonce })
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: '92345678901234630', content: '時間のかかる作業' },
+      async (content, nonce) => {
+        replies.push({ content, nonce })
+      },
+    ),
+    async () => {
+      // submit が始まるまで待つ（= 会話実行中）
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20)
+      })
+
+      handler.stopAccepting()
+      await handler.abandon()
+
+      assert.equal(
+        replies.length,
+        1,
+        '実行中の turn を待たずに置き去りを伝えられる（#69 の drain 待ちを避ける）',
+      )
+      assert.equal(replies[0]?.content, CHAT_SHUTDOWN_ABANDONED_REPLY)
+      assert.ok(
+        (replies[0]?.nonce ?? '').startsWith('araya-'),
+        'reply と同じ nonce 形式で gateway の再送抑制が効く',
+      )
+      assert.notEqual(
+        replies[0]?.nonce,
+        discordChatReplyNonce('92345678901234630', 0),
+        'answer の nonce と別。同じなら Discord の enforce_nonce が再起動後の answer を落とす',
+      )
+
+      rejectTurn?.(new Error('session closed during shutdown'))
     },
   )
-  // submit が始まるまで待つ（= 会話実行中）
-  await new Promise((resolve) => {
-    setTimeout(resolve, 20)
-  })
-
-  handler.stopAccepting()
-  await handler.abandon()
-
-  assert.equal(
-    replies.length,
-    1,
-    '実行中の turn を待たずに置き去りを伝えられる（#69 の drain 待ちを避ける）',
-  )
-  assert.equal(replies[0]?.content, CHAT_SHUTDOWN_ABANDONED_REPLY)
-  assert.ok(
-    (replies[0]?.nonce ?? '').startsWith('araya-'),
-    'reply と同じ nonce 形式で gateway の再送抑制が効く',
-  )
-  assert.notEqual(
-    replies[0]?.nonce,
-    discordChatReplyNonce('92345678901234630', 0),
-    'answer の nonce と別。同じなら Discord の enforce_nonce が再起動後の answer を落とす',
-  )
-
-  rejectTurn?.(new Error('session closed during shutdown'))
-  await turn
 
   assert.deepEqual(
     replies.map((entry) => {
@@ -2098,39 +2145,44 @@ test('discord chat: abandon は stopAccepting が決めた未処理の案内も�
     },
   })
 
-  const runningTurn = handler.handle(
-    { ...message, messageId: '92345678901234631', content: '実行中の作業' },
-    async (content) => {
-      replies.push(content)
+  await pendingAfter(
+    handler.handle(
+      { ...message, messageId: '92345678901234631', content: '実行中の作業' },
+      async (content) => {
+        replies.push(content)
+      },
+    ),
+    async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20)
+      })
+      // tail の後ろで待つ message（stopAccepting で未処理のまま打ち切られる）
+      await pendingAfter(
+        handler.handle(
+          { ...message, messageId: '92345678901234632', content: '番兵の message' },
+          async (content) => {
+            replies.push(content)
+          },
+        ),
+        async () => {
+          handler.stopAccepting()
+          await handler.abandon()
+
+          assert.equal(
+            replies.length,
+            2,
+            '実行中の turn の置き去りと、打ち切った queue の案内をどちらも送る',
+          )
+          assert.ok(
+            replies.includes(CHAT_SHUTDOWN_ABANDONED_REPLY) &&
+              replies.includes(CHAT_SHUTDOWN_UNPROCESSED_REPLY),
+            JSON.stringify(replies),
+          )
+          rejectTurn?.(new Error('session closed during shutdown'))
+        },
+      )
     },
   )
-  await new Promise((resolve) => {
-    setTimeout(resolve, 20)
-  })
-  // tail の後ろで待つ message（stopAccepting で未処理のまま打ち切られる）
-  const queuedTurn = handler.handle(
-    { ...message, messageId: '92345678901234632', content: '番兵の message' },
-    async (content) => {
-      replies.push(content)
-    },
-  )
-
-  handler.stopAccepting()
-  await handler.abandon()
-
-  assert.equal(
-    replies.length,
-    2,
-    '実行中の turn の置き去りと、打ち切った queue の案内をどちらも送る',
-  )
-  assert.ok(
-    replies.includes(CHAT_SHUTDOWN_ABANDONED_REPLY) &&
-      replies.includes(CHAT_SHUTDOWN_UNPROCESSED_REPLY),
-    JSON.stringify(replies),
-  )
-  rejectTurn?.(new Error('session closed during shutdown'))
-  await runningTurn
-  await queuedTurn
 
   assert.equal(replies.length, 2, 'turn が片付いても置き去りの message へ返信を重ねない')
   assert.ok(
@@ -2154,7 +2206,7 @@ test('discord chat: handleCommand の model 一覧は embed を 1 回の reply �
     )
 
     const replies: { content: string; embeds?: readonly CommandEmbed[] }[] = []
-    const handler = createChatHandler({
+    const { handleCommand } = createChatHandler({
       config,
       botUserId: '12345678901234567',
       dataDir,
@@ -2174,12 +2226,9 @@ test('discord chat: handleCommand の model 一覧は embed を 1 回の reply �
       log: () => {},
     })
 
-    await handler.handleCommand(
-      commandRequest({ subcommand: 'model' }),
-      async (content, embeds) => {
-        replies.push({ content, ...(embeds === undefined ? {} : { embeds }) })
-      },
-    )
+    await handleCommand(commandRequest({ subcommand: 'model' }), async (content, embeds) => {
+      replies.push({ content, ...(embeds === undefined ? {} : { embeds }) })
+    })
 
     assert.equal(replies.length, 1)
     assert.equal(replies[0]?.content, '')
