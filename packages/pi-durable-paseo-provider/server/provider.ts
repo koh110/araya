@@ -153,9 +153,6 @@ async function openPiDurableReadModel(databasePath: string) {
     )
   }
 
-  const databaseIdentity = createHash('sha256')
-    .update(`${resolvedPath}\0${stat.dev}\0${stat.ino}`)
-    .digest('hex')
   let database: DatabaseSync
   try {
     database = new DatabaseSync(resolvedPath, { readOnly: true })
@@ -201,7 +198,10 @@ async function openPiDurableReadModel(databasePath: string) {
     )
   }
 
-  return createPiDurableReadModel(storage, databaseIdentity)
+  return createPiDurableReadModel(
+    storage,
+    createHash('sha256').update(`${resolvedPath}\0${stat.dev}\0${stat.ino}`).digest('hex'),
+  )
 }
 
 function createPiDurableReadModel(storage: ReadStorage, databaseIdentity: string) {
@@ -229,20 +229,23 @@ function createPiDurableReadModel(storage: ReadStorage, databaseIdentity: string
       )
       scanned += page.items.length
       for (const conversation of page.items) {
-        const searchableText = [
-          `Pi Durable ${conversation.id}`,
-          conversationDescription(conversation),
-          conversation.id,
-          conversation.parent?.conversationId,
-          conversation.owner?.conversationId,
-          conversation.owner?.taskId,
-        ]
-          .filter((value) => {
-            return value !== undefined
-          })
-          .join(' ')
-          .toLocaleLowerCase()
-        if (normalizedQuery !== undefined && !searchableText.includes(normalizedQuery)) {
+        if (
+          normalizedQuery !== undefined &&
+          ![
+            `Pi Durable ${conversation.id}`,
+            conversationDescription(conversation),
+            conversation.id,
+            conversation.parent?.conversationId,
+            conversation.owner?.conversationId,
+            conversation.owner?.taskId,
+          ]
+            .filter((value) => {
+              return value !== undefined
+            })
+            .join(' ')
+            .toLocaleLowerCase()
+            .includes(normalizedQuery)
+        ) {
           continue
         }
         matching.push(conversation)
@@ -349,12 +352,16 @@ function isDurableId<I extends number>(value: unknown): value is I {
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
+// JSON.parse の any を戻り値の型に出さない
+function asJsonValue(value: JsonValue) {
+  return value
+}
+
 function safeJson(value: unknown) {
   try {
     const serialized = JSON.stringify(value)
     if (serialized === undefined) return null
-    const parsed: JsonValue = JSON.parse(serialized)
-    return parsed
+    return asJsonValue(JSON.parse(serialized))
   } catch {
     return null
   }
@@ -393,13 +400,15 @@ function projectMessage(
 ) {
   const items: ProviderTimelineItem[] = []
   const blocks = messageContentBlocks(message)
-  const text = textContent(message)
   const imageCount = blocks.filter((block) => {
     return isRecord(block) && block.type === 'image'
   }).length
-  const imageNotice =
-    imageCount > 0 ? `[${imageCount} image${imageCount === 1 ? '' : 's'} omitted]` : ''
-  const displayText = [text, imageNotice].filter(Boolean).join('\n\n')
+  const displayText = [
+    textContent(message),
+    imageCount > 0 ? `[${imageCount} image${imageCount === 1 ? '' : 's'} omitted]` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
   if (displayText !== '') {
     items.push({
       id: timelineId(entry.id, `message-${messageIndex}`),
@@ -438,8 +447,6 @@ function projectToolResult(
   if (!isRecord(message) || typeof message.toolCallId !== 'string') return []
   const call = session.toolCalls.get(message.toolCallId)
   const text = textContent(message)
-  const isError = message.isError === true
-  const errorText = isError ? text || 'Tool call failed.' : null
   const item = {
     id: call?.id ?? timelineId(entry.id, `tool-result-${messageIndex}`),
     callId: message.toolCallId,
@@ -452,9 +459,9 @@ function projectToolResult(
     type: 'tool_call' as const,
   }
   session.toolCalls.delete(message.toolCallId)
-  return isError
+  return message.isError === true
     ? ([
-        { ...item, status: 'failed', error: { message: errorText ?? 'Tool call failed.' } },
+        { ...item, status: 'failed', error: { message: text || 'Tool call failed.' } },
       ] satisfies ProviderTimelineItem[])
     : ([{ ...item, status: 'completed', error: null }] satisfies ProviderTimelineItem[])
 }
@@ -474,15 +481,21 @@ function projectEntry(session: ProviderSession, entry: EntryRecord) {
 
   const isCompaction = CompactionEntry.is(entry)
   const isUser = UserEntry.is(entry) || ResetEntry.is(entry)
-  const isAssistant = AssistantEntry.is(entry) || isCompaction
-  if (!isUser && !isAssistant) return result
+  if (!isUser && !(AssistantEntry.is(entry) || isCompaction)) return result
 
   for (const [index, message] of messages.entries()) {
     if (!isRecord(message)) continue
-    const role = isCompaction ? 'assistant' : isUser ? 'user' : 'assistant'
     const messageRole: unknown = message.role
     if (messageRole === 'user' || messageRole === 'assistant') {
-      result.push(...projectMessage(session, entry, message, index, role))
+      result.push(
+        ...projectMessage(
+          session,
+          entry,
+          message,
+          index,
+          isCompaction ? 'assistant' : isUser ? 'user' : 'assistant',
+        ),
+      )
     } else if (messageRole === 'toolResult') {
       result.push(...projectToolResult(session, entry, message, index))
     }
@@ -541,14 +554,14 @@ function providerError(error: unknown) {
   }
 }
 
-export function createProvider(options: ProviderOptions = {}): ProviderRegistration {
+export function createProvider(options: ProviderOptions = {}) {
   const pollIntervalMs = Math.max(10, options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS)
 
   return {
     id: PROVIDER_ID,
     label: 'Pi Durable',
     description: 'Read existing Pi Durable conversations without creating or continuing sessions.',
-    async connect(request): Promise<ProviderConnection> {
+    async connect(request) {
       if (!request.versions.includes(PROVIDER_PROTOCOL_VERSION)) {
         throw new Error('pi_durable_provider_protocol_unsupported')
       }
@@ -682,14 +695,17 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
       async function handleList(input: Extract<ProviderInput, { type: 'sessions' }>) {
         try {
           const reader = await getReader()
-          const requestedLimit = Number.isInteger(input.limit)
-            ? Math.max(1, Math.min(input.limit ?? 100, MAX_SESSION_LIMIT))
-            : 100
-          const records = await reader.listConversations(requestedLimit, input.query)
           emit({
             type: 'sessions',
             requestId: input.requestId,
-            sessions: records.map((record) => {
+            sessions: (
+              await reader.listConversations(
+                Number.isInteger(input.limit)
+                  ? Math.max(1, Math.min(input.limit ?? 100, MAX_SESSION_LIMIT))
+                  : 100,
+                input.query,
+              )
+            ).map((record) => {
               return sessionSummary(record, reader.databaseIdentity, input.cwd ?? process.cwd())
             }),
           })
@@ -726,8 +742,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
             )
           }
 
-          const previous = sessions.get(input.sessionId)
-          if (previous !== undefined) await closeSession(input.sessionId)
+          if (sessions.get(input.sessionId) !== undefined) await closeSession(input.sessionId)
 
           const lastEntryId = input.history === 'skip' ? persisted.lastEntryId : undefined
           if (
@@ -761,9 +776,11 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
             cwd: input.config.cwd,
           })
 
-          const replayFrom =
-            input.history === 'skip' && lastEntryId !== undefined ? lastEntryId : undefined
-          await readEntries(reader, session, replayFrom)
+          await readEntries(
+            reader,
+            session,
+            input.history === 'skip' && lastEntryId !== undefined ? lastEntryId : undefined,
+          )
           if (session.controller.signal.aborted || sessions.get(session.sessionId) !== session)
             return
           emitPersistence(session)
@@ -851,7 +868,7 @@ export function createProvider(options: ProviderOptions = {}): ProviderRegistrat
             }
           }
         },
-      }
+      } satisfies ProviderConnection
     },
-  }
+  } satisfies ProviderRegistration
 }

@@ -10,7 +10,7 @@ import path from 'node:path'
 export const PRIVATE_LOG_DIRECTORY_MODE = 0o700
 export const PRIVATE_LOG_FILE_MODE = 0o600
 
-export type PrivateLogFileOutcome =
+type PrivateLogFileOutcome =
   | { ok: true; filePath: string }
   | { ok: false; filePath: string; message: string }
 
@@ -18,22 +18,22 @@ function isErrno(error: unknown, code: string) {
   return error instanceof Error && 'code' in error && error.code === code
 }
 
-function failure(filePath: string, error: unknown, context: string): PrivateLogFileOutcome {
-  const message = error instanceof Error ? error.message : String(error)
-
-  return { ok: false, filePath, message: `${context}: ${message}` }
+function failure(filePath: string, error: unknown, context: string) {
+  return {
+    ok: false,
+    filePath,
+    message: `${context}: ${error instanceof Error ? error.message : String(error)}`,
+  } satisfies PrivateLogFileOutcome
 }
 
 // mode は permission bit だけ見る（setuid 等はこの約束の外）
 async function modeOf(filePath: string) {
-  const stat = await fs.stat(filePath)
-
-  return stat.mode & 0o777
+  return (await fs.stat(filePath)).mode & 0o777
 }
 
 // directory を 0700 で用意する。mkdir の mode は umask で絞られ、既存 directory はそのまま残るので
 // 違った mode（0755 など）は chmod で整える
-async function ensurePrivateDirectory(directory: string): Promise<PrivateLogFileOutcome> {
+async function ensurePrivateDirectory(directory: string) {
   try {
     await fs.mkdir(directory, { recursive: true, mode: PRIVATE_LOG_DIRECTORY_MODE })
 
@@ -44,14 +44,13 @@ async function ensurePrivateDirectory(directory: string): Promise<PrivateLogFile
     return failure(directory, error, 'logs directory を 0700 にできない')
   }
 
-  return { ok: true, filePath: directory }
+  return { ok: true, filePath: directory } satisfies PrivateLogFileOutcome
 }
 
 // filePath の親 directory を 0700 で作り、file が無ければ 0600 で作り、既存 file の mode が 0600 でなければ
 // 0600 に変える。本文は読まない・空にしない
-export async function ensurePrivateLogFile(filePath: string): Promise<PrivateLogFileOutcome> {
-  const directory = path.dirname(filePath)
-  const directoryOutcome = await ensurePrivateDirectory(directory)
+export async function ensurePrivateLogFile(filePath: string) {
+  const directoryOutcome = await ensurePrivateDirectory(path.dirname(filePath))
 
   if (!directoryOutcome.ok) {
     return directoryOutcome
@@ -60,9 +59,7 @@ export async function ensurePrivateLogFile(filePath: string): Promise<PrivateLog
   try {
     try {
       // wx で新規作成（既存 file を空にしない）。同時に作られたら EEXIST を拾って下の mode 確認に進む
-      const handle = await fs.open(filePath, 'wx', PRIVATE_LOG_FILE_MODE)
-
-      await handle.close()
+      await (await fs.open(filePath, 'wx', PRIVATE_LOG_FILE_MODE)).close()
     } catch (error) {
       if (!isErrno(error, 'EEXIST')) throw error
     }
@@ -82,5 +79,5 @@ export async function ensurePrivateLogFile(filePath: string): Promise<PrivateLog
     return failure(filePath, error, 'log file を 0600 にできない')
   }
 
-  return { ok: true, filePath }
+  return { ok: true, filePath } satisfies PrivateLogFileOutcome
 }

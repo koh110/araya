@@ -52,8 +52,7 @@ function makeStrictCapture(
   let failed = false
 
   function consume(chunk: Buffer) {
-    const remaining = Math.max(0, limit - bytes)
-    const accepted = chunk.subarray(0, remaining)
+    const accepted = chunk.subarray(0, Math.max(0, limit - bytes))
     bytes += accepted.byteLength
 
     if (accepted.byteLength > 0 && !failed) {
@@ -168,7 +167,7 @@ export async function runBoundedCommand(
   }
 
   if (options.signal?.aborted === true) {
-    const aborted: BoundedProcessResult = {
+    return {
       exitCode: null,
       signal: null,
       stdout: '',
@@ -177,9 +176,7 @@ export async function runBoundedCommand(
       stderrBytes: 0,
       terminationReason: 'aborted',
       terminationConfirmed: true,
-    }
-
-    return aborted
+    } satisfies BoundedProcessResult
   }
 
   let terminationReason: BoundedProcessResult['terminationReason']
@@ -331,7 +328,7 @@ export async function runBoundedCommand(
     child.stdin.end(options.input, 'utf8')
   }
 
-  const result = await promise
+  await promise
 
   if (spawnError !== undefined) {
     throw Object.assign(
@@ -342,5 +339,5 @@ export async function runBoundedCommand(
     )
   }
 
-  return result
+  return promise
 }

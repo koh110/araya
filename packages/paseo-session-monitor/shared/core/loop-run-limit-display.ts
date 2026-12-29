@@ -1,4 +1,4 @@
-export function dailyModelRunLimitLabel(maxRunsPerDay: number | null): string {
+export function dailyModelRunLimitLabel(maxRunsPerDay: number | null) {
   if (maxRunsPerDay === null) {
     return '不明'
   }

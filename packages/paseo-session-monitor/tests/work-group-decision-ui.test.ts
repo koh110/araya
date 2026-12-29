@@ -19,7 +19,7 @@ test('Araya の既存判断待ち画面で作業グループを一覧・回答�
   const view = source.slice(viewStart, viewEnd)
 
   expect(view).toMatch(/workGroupSnapshot/u)
-  expect(view).toMatch(/workGroupWarnings/u)
+  expect(view).toMatch(/workGroupSnapshot\?\.warnings \?\? \[\]\)\.map/u)
   expect(view).toMatch(/workGroupItems\.map\(\(item\) =>/u)
   expect(view).toMatch(/<WorkGroupDecisionCard/u)
   expect(view).toMatch(/decisionWorkGroupAnswerRpc/u)

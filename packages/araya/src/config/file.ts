@@ -69,10 +69,7 @@ function findUnknownKeys(value: Record<string, unknown>, allowed: readonly strin
 
 // policy field は 0 以上の整数。backgroundTokens: 0 は background 圧縮の無効化（pi-durable の挙動）。
 // 1 field も無いときは undefined（policy 未指定 = 既存配線を維持する判断に使う）
-function parseCompactionPolicy(
-  configPath: string,
-  source: Record<string, unknown>,
-): ConfigCompactionPolicy | undefined {
+function parseCompactionPolicy(configPath: string, source: Record<string, unknown>) {
   const policy: ConfigCompactionPolicy = {}
 
   for (const key of ['reserveTokens', 'keepRecentTokens', 'backgroundTokens'] as const) {
@@ -171,13 +168,13 @@ function parseAgentModel(configPath: string, value: unknown) {
   const unknownTopLevelKeys = findUnknownKeys(value, TOP_LEVEL_KEYS)
 
   if (unknownTopLevelKeys.length > 0) {
-    const migrationHint = unknownTopLevelKeys.includes('development')
-      ? '（`development` は撤去されました。`development.model` を使っていたときは `model` と `thinkingLevel` を `agent` に移してください。file 内の設定が不要なら file を消すと Pi の default model を使います）'
-      : ''
-
     throw invalidConfig(
       configPath,
-      `unknown key(s): ${unknownTopLevelKeys.join(', ')}${migrationHint}`,
+      `unknown key(s): ${unknownTopLevelKeys.join(', ')}${
+        unknownTopLevelKeys.includes('development')
+          ? '（`development` は撤去されました。`development.model` を使っていたときは `model` と `thinkingLevel` を `agent` に移してください。file 内の設定が不要なら file を消すと Pi の default model を使います）'
+          : ''
+      }`,
     )
   }
 
@@ -302,10 +299,8 @@ function parseAgentModel(configPath: string, value: unknown) {
   }
 
   if (!('thinkingLevel' in agent)) {
-    const model: ConfigModel = { ...reference, thinkingLevel: null }
-
     return {
-      agentModel: model,
+      agentModel: { ...reference, thinkingLevel: null } satisfies ConfigModel,
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
       compaction,
     }
@@ -317,10 +312,8 @@ function parseAgentModel(configPath: string, value: unknown) {
     throw invalidConfig(configPath, `agent.thinkingLevel must be ${THINKING_LEVEL_RULE}`)
   }
 
-  const model: ConfigModel = { ...reference, thinkingLevel }
-
   return {
-    agentModel: model,
+    agentModel: { ...reference, thinkingLevel } satisfies ConfigModel,
     ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
     compaction,
   }
@@ -385,9 +378,7 @@ export async function loadConfigFile(configPath: string) {
     throw invalidConfig(configPath, 'the file is not valid JSON')
   }
 
-  const agentConfig = parseAgentModel(configPath, parsed)
-
-  return { ...agentConfig, ...parseLoop(configPath, parsed) }
+  return { ...parseAgentModel(configPath, parsed), ...parseLoop(configPath, parsed) }
 }
 
 // agent.model（と thinkingLevel）を設定ファイルへ書き戻す。/araya model の選択を永続化する

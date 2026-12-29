@@ -6,7 +6,6 @@ import {
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
   type LoopGoalDeleteExpectation,
-  type LoopGoalDeletionPreview,
   type LoopGoalUpdateInput,
 } from '../../shared/monitor.ts'
 
@@ -23,10 +22,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export async function updateLoopGoalThroughBridge(
-  socketPath: string,
-  input: LoopGoalUpdateInput,
-): Promise<void> {
+export async function updateLoopGoalThroughBridge(socketPath: string, input: LoopGoalUpdateInput) {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES
@@ -56,7 +52,7 @@ export async function updateLoopGoalThroughBridge(
       throw new Error(`Loop goal の ${name} option が Araya Bridge の16 KiB上限を超えています`)
     }
   }
-  const request = {
+  const frame = `${JSON.stringify({
     version: BRIDGE_PROTOCOL_VERSION,
     id: requestId,
     op: 'control.execute',
@@ -67,8 +63,7 @@ export async function updateLoopGoalThroughBridge(
     // Legacy Bridges reject this unknown field during validation, before dispatching the CLI.
     requiredCapability: LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY,
     options,
-  }
-  const frame = `${JSON.stringify(request)}\n`
+  })}\n`
   if (Buffer.byteLength(frame, 'utf8') > MAX_BRIDGE_REQUEST_BYTES) {
     throw new Error('Loop goal の更新内容が Araya Bridge の上限を超えています')
   }
@@ -127,13 +122,14 @@ export async function updateLoopGoalThroughBridge(
 
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : {}
-        const message =
-          typeof error.message === 'string'
+        fail(
+          (typeof error.message === 'string'
             ? error.message
             : typeof error.code === 'string'
               ? error.code
               : 'Loop goal を更新できませんでした'
-        fail(message.slice(0, 1_000))
+          ).slice(0, 1_000),
+        )
         return
       }
 
@@ -170,7 +166,7 @@ async function requestLoopGoalDeletionBridge(
   socketPath: string,
   operation: LoopGoalDeleteOperation,
   fields: Record<string, string>,
-): Promise<Record<string, unknown>> {
+) {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES
@@ -240,13 +236,14 @@ async function requestLoopGoalDeletionBridge(
       }
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : {}
-        const message =
-          typeof error.message === 'string'
+        fail(
+          (typeof error.message === 'string'
             ? error.message
             : typeof error.code === 'string'
               ? error.code
               : 'Loop goal の削除操作に失敗しました'
-        fail(message.slice(0, 1_000))
+          ).slice(0, 1_000),
+        )
         return
       }
       if (!isRecord(response.result)) {
@@ -259,20 +256,16 @@ async function requestLoopGoalDeletionBridge(
   })
 }
 
-export async function prepareLoopGoalDeletionThroughBridge(
-  socketPath: string,
-  key: string,
-): Promise<LoopGoalDeletionPreview> {
-  const result = await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.prepare', {
-    key,
-  })
-  return loopGoalDeletionPreviewSchema.parse(result)
+export async function prepareLoopGoalDeletionThroughBridge(socketPath: string, key: string) {
+  return loopGoalDeletionPreviewSchema.parse(
+    await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.prepare', { key }),
+  )
 }
 
 export async function retireLoopGoalThroughBridge(
   socketPath: string,
   input: LoopGoalDeleteExpectation,
-): Promise<{ retired: true }> {
+) {
   const result = await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.retire', input)
   if (
     result.goalRetiredPersisted !== true ||

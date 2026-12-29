@@ -75,11 +75,13 @@ async function readServiceAccountToken(credentialsDirectory: string | undefined)
     throw runnerError('この環境では安全な credential file open を利用できません')
   }
 
-  const credentialPath = path.join(credentialsDirectory, OP_SERVICE_ACCOUNT_CREDENTIAL_NAME)
   let handle
 
   try {
-    handle = await fs.open(credentialPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+    handle = await fs.open(
+      path.join(credentialsDirectory, OP_SERVICE_ACCOUNT_CREDENTIAL_NAME),
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW,
+    )
   } catch {
     throw runnerError('1Password Service Account credential を開けません')
   }
@@ -160,15 +162,16 @@ async function validateDataDir(dataDir: string) {
   }
 
   // op:// 参照だった key だけ crash trace から redact する（PATH などの通常値は見せて診断に使う）
-  const secretKeys = Object.entries(settings)
-    .filter(([, value]) => {
-      return typeof value === 'string' && value.startsWith('op://')
-    })
-    .map(([key]) => {
-      return key
-    })
-
-  return { envFilePath, secretKeys }
+  return {
+    envFilePath,
+    secretKeys: Object.entries(settings)
+      .filter(([, value]) => {
+        return typeof value === 'string' && value.startsWith('op://')
+      })
+      .map(([key]) => {
+        return key
+      }),
+  }
 }
 
 function parseRunnerArguments(args: string[]) {
@@ -233,10 +236,7 @@ async function createResolverRelay() {
   let acceptedConnection = false
   let settled = false
   let timer: NodeJS.Timeout | undefined
-  let resolveResult!: (result: ResolverRelayResult) => void
-  const result = new Promise<ResolverRelayResult>((resolve) => {
-    resolveResult = resolve
-  })
+  const { promise: result, resolve: resolveResult } = Promise.withResolvers<ResolverRelayResult>()
 
   function settle(value: ResolverRelayResult) {
     if (settled) {
@@ -615,14 +615,16 @@ function botEnvironmentFromSnapshot(snapshot: Record<string, string>) {
 }
 
 async function runBot(dataDir: string, env: NodeJS.ProcessEnv, secretValues: readonly string[]) {
-  const botEntrypoint = path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    `araya-resident${path.extname(fileURLToPath(import.meta.url))}`,
-  )
-
   return await launchChildAndWait({
     command: process.execPath,
-    args: [botEntrypoint, '--data-dir', dataDir],
+    args: [
+      path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        `araya-resident${path.extname(fileURLToPath(import.meta.url))}`,
+      ),
+      '--data-dir',
+      dataDir,
+    ],
     env,
     stopWaitMs: launcherStopWaitMs(process.env),
     secretValues,
@@ -631,25 +633,34 @@ async function runBot(dataDir: string, env: NodeJS.ProcessEnv, secretValues: rea
   })
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
 async function main() {
   try {
     const { dataDir, opPath } = parseRunnerArguments(process.argv.slice(2))
     const { envFilePath, secretKeys } = await validateDataDir(dataDir)
-    const token = await readServiceAccountToken(process.env.CREDENTIALS_DIRECTORY)
-    const snapshot = await resolveEnvironment(opPath, envFilePath, token)
-    const isNonEmptyString = (value: unknown): value is string => {
-      return typeof value === 'string' && value !== ''
-    }
-    const secretValues = secretKeys
-      .map((key) => {
-        return snapshot[key]
-      })
-      .filter(isNonEmptyString)
-    const outcome = await runBot(dataDir, botEnvironmentFromSnapshot(snapshot), secretValues)
-    process.exitCode = outcome.exitCode
+    const snapshot = await resolveEnvironment(
+      opPath,
+      envFilePath,
+      await readServiceAccountToken(process.env.CREDENTIALS_DIRECTORY),
+    )
+    process.exitCode = (
+      await runBot(
+        dataDir,
+        botEnvironmentFromSnapshot(snapshot),
+        secretKeys
+          .map((key) => {
+            return snapshot[key]
+          })
+          .filter(isNonEmptyString),
+      )
+    ).exitCode
   } catch (error) {
-    const message = error instanceof Error ? error.message : '初期化に失敗しました'
-    process.stderr.write(`discord-op-runner: ${message}\n`)
+    process.stderr.write(
+      `discord-op-runner: ${error instanceof Error ? error.message : '初期化に失敗しました'}\n`,
+    )
     process.exitCode = 1
   }
 }

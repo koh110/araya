@@ -28,10 +28,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function requestBridge(
-  socketPath: string,
-  operation: Record<string, unknown>,
-): Promise<unknown> {
+async function requestBridge(socketPath: string, operation: Record<string, unknown>) {
   if (!isAbsolute(socketPath) || Buffer.byteLength(socketPath, 'utf8') > MAX_SOCKET_PATH_BYTES) {
     throw new Error('Araya Bridge socket path が不正です')
   }
@@ -80,11 +77,12 @@ async function requestBridge(
         return fail('Araya Bridge の応答形式が不正です')
       }
       if (!response.ok) {
-        const error =
-          isRecord(response.error) && typeof response.error.code === 'string'
+        return fail(
+          (isRecord(response.error) && typeof response.error.code === 'string'
             ? response.error.code
             : 'bridge_request_failed'
-        return fail(error.slice(0, 1_000))
+          ).slice(0, 1_000),
+        )
       }
       settled = true
       resolve(response.result)
@@ -98,9 +96,7 @@ async function requestBridge(
   })
 }
 
-async function attachMainConversation(
-  socketPath: string,
-): Promise<{ conversationId: number; instanceId: string }> {
+async function attachMainConversation(socketPath: string) {
   const result = await requestBridge(socketPath, { op: 'conversation.attach' })
   if (
     !isRecord(result) ||
@@ -135,7 +131,7 @@ function connectConversationWatch(
   socketPath: string,
   conversationId: number,
   handlers: ConversationWatchHandlers,
-): { close(): void } {
+) {
   if (!isAbsolute(socketPath) || Buffer.byteLength(socketPath, 'utf8') > MAX_SOCKET_PATH_BYTES) {
     throw new Error('Araya Bridge socket path が不正です')
   }
@@ -176,11 +172,14 @@ function connectConversationWatch(
       return finishFatal('Araya Bridge の応答形式が不正です')
     }
     if (!response.ok) {
-      const code =
-        isRecord(response.error) && typeof response.error.code === 'string'
-          ? response.error.code
-          : 'bridge_request_failed'
-      return finishFatal(describeWatchErrorCode(code.slice(0, 1_000)))
+      return finishFatal(
+        describeWatchErrorCode(
+          (isRecord(response.error) && typeof response.error.code === 'string'
+            ? response.error.code
+            : 'bridge_request_failed'
+          ).slice(0, 1_000),
+        ),
+      )
     }
     const result = response.result
     if (!isRecord(result)) return finishFatal('Araya Bridge の応答形式が不正です')
@@ -217,9 +216,8 @@ function connectConversationWatch(
     let buffered = Buffer.concat(chunks)
     let newlineIndex = buffered.indexOf(0x0a)
     while (newlineIndex !== -1) {
-      const line = buffered.subarray(0, newlineIndex).toString('utf8')
+      handleFrameLine(buffered.subarray(0, newlineIndex).toString('utf8'))
       buffered = buffered.subarray(newlineIndex + 1)
-      handleFrameLine(line)
       if (finished) return
       newlineIndex = buffered.indexOf(0x0a)
     }
@@ -241,7 +239,7 @@ function connectConversationWatch(
   }
 }
 
-function describeWatchErrorCode(code: string): string {
+function describeWatchErrorCode(code: string) {
   switch (code) {
     case 'conversation_identity_changed':
       return 'Araya main conversation が切り替わりました。履歴を再読み込みしてください。'
@@ -264,7 +262,7 @@ export function registerMainConversationHandlers(
   socketPath: string,
   dbPath: string,
   options: MainConversationHandlerOptions = {},
-): void {
+) {
   server.handle(mainConversationHistoryRpc, async (input) => {
     const identity = await attachMainConversation(socketPath)
     if (
@@ -278,8 +276,12 @@ export function registerMainConversationHandlers(
       beforeEntryId: input.beforeEntryId,
     })
     const hasMore = fetchedEntries.length > HISTORY_PAGE_SIZE
-    const entries = hasMore ? fetchedEntries.slice(1) : fetchedEntries
-    return { ...identity, entries, hasMore, warnings }
+    return {
+      ...identity,
+      entries: hasMore ? fetchedEntries.slice(1) : fetchedEntries,
+      hasMore,
+      warnings,
+    }
   })
   server.handle(mainConversationSubmitRpc, async (input) => {
     if (
@@ -366,11 +368,11 @@ export function registerMainConversationHandlers(
     let flushing = false
     let flushQueued = false
 
-    function failFlush(error: unknown): Error {
+    function failFlush(error: unknown) {
       return error instanceof Error ? error : new Error(String(error))
     }
 
-    async function pushNewEntries(): Promise<void> {
+    async function pushNewEntries() {
       if (flushing) {
         // flush 中の changed 通知はまとまり、完了後に一度だけ再実行する
         flushQueued = true

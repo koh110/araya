@@ -147,23 +147,22 @@ function migratePreviousState(value, filePath) {
       return [proposal.key, proposal]
     }),
   )
-  const injectRequests = value.injectRequests.map((request) => {
-    if (!isRecord(request)) return request
-    return migrateWorkEvidence({
-      ...request,
-      status:
-        request.status === 'pending' &&
-        proposalNeedsVerification(proposalByKey.get(request.proposalKey))
-          ? 'awaiting_verification'
-          : request.status,
-      verificationAcknowledgedAt: null,
-    })
-  })
   const migrated = {
     ...value,
     version: LOOP_STATE_VERSION,
     proposals,
-    injectRequests,
+    injectRequests: value.injectRequests.map((request) => {
+      if (!isRecord(request)) return request
+      return migrateWorkEvidence({
+        ...request,
+        status:
+          request.status === 'pending' &&
+          proposalNeedsVerification(proposalByKey.get(request.proposalKey))
+            ? 'awaiting_verification'
+            : request.status,
+        verificationAcknowledgedAt: null,
+      })
+    }),
   }
 
   if (!isLoopStateShape(migrated)) {
@@ -199,11 +198,13 @@ function migrateV11State(value, filePath) {
 async function migrateLoopState(dataDir) {
   const directory = loopDirectory(dataDir)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  const release = await properLockfile.lock(directory, {
+  const locking = properLockfile.lock(directory, {
     lockfilePath: path.join(directory, '.state.lock'),
     stale: LOOP_LOCK_STALE_MS,
     retries: { retries: 20, factor: 1.6, minTimeout: 40, maxTimeout: 1000 },
   })
+  // lock を取得できなければここで失敗し、解放は行わない
+  await locking
 
   try {
     const filePath = loopStateFilePath(dataDir)
@@ -232,7 +233,9 @@ async function migrateLoopState(dataDir) {
         : migratePreviousState(value, filePath),
     )
   } finally {
-    await release()
+    await (
+      await locking
+    )()
   }
 }
 

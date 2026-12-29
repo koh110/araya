@@ -146,11 +146,11 @@ function stringOf(value: unknown): value is string {
   return typeof value === 'string'
 }
 
-function boundedText(value: string, maxChars: number): string {
+function boundedText(value: string, maxChars: number) {
   return [...value].slice(0, maxChars).join('')
 }
 
-function parseDecisionRequest(value: unknown): AgentDecisionRequest | null {
+function parseDecisionRequest(value: unknown) {
   if (!recordOf(value)) return null
   if (
     !stringOf(value.id) ||
@@ -190,15 +190,15 @@ function parseDecisionRequest(value: unknown): AgentDecisionRequest | null {
     choices,
     createdAt: value.createdAt,
     status: value.status,
-  }
+  } satisfies AgentDecisionRequest
 }
 
-function decodeCursor(cursor: string | null | undefined): Cursor | null {
+function decodeCursor(cursor: string | null | undefined) {
   if (cursor === undefined || cursor === null || cursor === '') return null
   try {
     const value: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
     if (recordOf(value) && stringOf(value.createdAt) && stringOf(value.id)) {
-      return { createdAt: value.createdAt, id: value.id }
+      return { createdAt: value.createdAt, id: value.id } satisfies Cursor
     }
   } catch {
     // Invalid cursor is reported as a source-independent input error below.
@@ -206,24 +206,23 @@ function decodeCursor(cursor: string | null | undefined): Cursor | null {
   throw new Error('decision_inbox_invalid_cursor')
 }
 
-function encodeCursor(cursor: Cursor): string {
+function encodeCursor(cursor: Cursor) {
   return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url')
 }
 
-function agentDecisionDirectory(dataDir: string): string {
+function agentDecisionDirectory(dataDir: string) {
   return path.join(dataDir, 'decision-inbox', 'agent-decisions')
 }
 
-function paseoDecisionInboxArchiveDirectory(dataDir: string): string {
+function paseoDecisionInboxArchiveDirectory(dataDir: string) {
   return path.join(dataDir, 'plugin-data', 'session-monitor', 'decision-inbox-archive')
 }
 
-function decisionInboxArchiveFileName(itemId: string): string {
-  const hash = createHash('sha256').update(itemId, 'utf8').digest('hex')
-  return `${hash}.json`
+function decisionInboxArchiveFileName(itemId: string) {
+  return `${createHash('sha256').update(itemId, 'utf8').digest('hex')}.json`
 }
 
-function parseDecisionInboxArchiveItem(value: unknown): DecisionInboxItem | null {
+function parseDecisionInboxArchiveItem(value: unknown) {
   if (
     !recordOf(value) ||
     (value.source !== 'loop-proposal' && value.source !== 'agent-decision') ||
@@ -266,12 +265,11 @@ function parseDecisionInboxArchiveItem(value: unknown): DecisionInboxItem | null
     }
     choices.push({ id: choice.id, label: choice.label, reply: choice.reply })
   }
-  const maxChoices =
-    value.source === 'loop-proposal'
-      ? MAX_PROPOSAL_CONTEXT_CHOICES * MAX_PROPOSAL_CONTEXT_QUESTIONS
-      : 12
   if (
-    choices.length > maxChoices ||
+    choices.length >
+      (value.source === 'loop-proposal'
+        ? MAX_PROPOSAL_CONTEXT_CHOICES * MAX_PROPOSAL_CONTEXT_QUESTIONS
+        : 12) ||
     !value.goalKeys.every(stringOf) ||
     !value.evidenceOccurrenceKeys.every(stringOf)
   ) {
@@ -292,13 +290,10 @@ function parseDecisionInboxArchiveItem(value: unknown): DecisionInboxItem | null
     dueAt: value.dueAt,
     goalKeys: value.goalKeys,
     evidenceOccurrenceKeys: value.evidenceOccurrenceKeys,
-  }
+  } satisfies DecisionInboxItem
 }
 
-async function readDecisionInboxArchiveRecord(
-  directory: string,
-  fileName: string,
-): Promise<DecisionInboxArchiveEntry> {
+async function readDecisionInboxArchiveRecord(directory: string, fileName: string) {
   if (!/^[0-9a-f]{64}\.json$/u.test(fileName)) {
     throw new Error('decision_inbox_archive_invalid')
   }
@@ -320,12 +315,10 @@ async function readDecisionInboxArchiveRecord(
   if (item === null || decisionInboxArchiveFileName(item.id) !== fileName) {
     throw new Error('decision_inbox_archive_invalid')
   }
-  return { item, archivedAt: value.archivedAt }
+  return { item, archivedAt: value.archivedAt } satisfies DecisionInboxArchiveEntry
 }
 
-async function readPaseoDecisionInboxArchive(
-  dataDir: string,
-): Promise<DecisionInboxArchiveEntry[]> {
+async function readPaseoDecisionInboxArchive(dataDir: string) {
   const directory = paseoDecisionInboxArchiveDirectory(dataDir)
   let entries: string[]
   try {
@@ -345,7 +338,7 @@ async function readPaseoDecisionInboxArchive(
 async function persistPaseoDecisionInboxArchiveEntry(
   dataDir: string,
   entry: DecisionInboxArchiveEntry,
-): Promise<void> {
+) {
   const directory = paseoDecisionInboxArchiveDirectory(dataDir)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   await fs.chmod(directory, 0o700)
@@ -363,8 +356,7 @@ async function persistPaseoDecisionInboxArchiveEntry(
       await fs.link(temporary, filePath)
     } catch (error) {
       if (!recordOf(error) || error.code !== 'EEXIST') throw error
-      const existing = await readDecisionInboxArchiveRecord(directory, fileName)
-      if (existing.item.id !== entry.item.id) {
+      if ((await readDecisionInboxArchiveRecord(directory, fileName)).item.id !== entry.item.id) {
         throw new Error('decision_inbox_archive_id_collision')
       }
     }
@@ -373,7 +365,7 @@ async function persistPaseoDecisionInboxArchiveEntry(
   }
 }
 
-function legacyAgentDecisionDirectory(legacyPaseoHome?: string): string {
+function legacyAgentDecisionDirectory(legacyPaseoHome?: string) {
   return path.join(
     legacyPaseoHome ?? paseoHomeFromEnvironment(),
     'plugin-data',
@@ -382,11 +374,11 @@ function legacyAgentDecisionDirectory(legacyPaseoHome?: string): string {
   )
 }
 
-function isEnoent(error: unknown): boolean {
+function isEnoent(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
-async function copyIfMissing(source: string, target: string): Promise<void> {
+async function copyIfMissing(source: string, target: string) {
   const temp = `${target}.${process.pid}.${randomUUID()}.tmp`
   try {
     await fs.copyFile(source, temp)
@@ -401,10 +393,7 @@ async function copyIfMissing(source: string, target: string): Promise<void> {
   }
 }
 
-async function importLegacyAgentDecisions(
-  dataDir: string,
-  legacyPaseoHome?: string,
-): Promise<void> {
+async function importLegacyAgentDecisions(dataDir: string, legacyPaseoHome?: string) {
   const targetDirectory = agentDecisionDirectory(dataDir)
   const marker = path.join(targetDirectory, '.legacy-imported-v1')
   try {
@@ -457,13 +446,7 @@ async function importLegacyAgentDecisions(
   }
 }
 
-async function readAgentDecisions(
-  dataDir: string,
-  legacyPaseoHome?: string,
-): Promise<{
-  items: DecisionInboxItem[]
-  warnings: string[]
-}> {
+async function readAgentDecisions(dataDir: string, legacyPaseoHome?: string) {
   const directory = agentDecisionDirectory(dataDir)
   const warnings: string[] = []
   try {
@@ -540,23 +523,20 @@ async function readAgentDecisions(
 }
 
 // 集約した過去の提案の件数と最も古い提案の時刻を context に残す。一覧から消えた提案を黙って隠さないため。
-function withSupersededNote(
-  item: DecisionInboxItem,
-  superseded: readonly DecisionInboxItem[],
-): DecisionInboxItem {
+function withSupersededNote(item: DecisionInboxItem, superseded: readonly DecisionInboxItem[]) {
   const oldest = superseded[0]
   if (oldest === undefined) return item
   const note = `同じ確認の過去の提案 ${superseded.length} 件をこの項目に集約しています。最も古い提案: ${oldest.createdAt}`
   return { ...item, context: item.context === '' ? note : `${item.context}\n\n${note}` }
 }
 
-function normalizedConfirmationText(value: string): string {
+function normalizedConfirmationText(value: string) {
   return value.normalize('NFC').replace(/\s+/gu, ' ').trim()
 }
 
 // proposal key は goal 集合と decision の範囲を決める。pending 同士をまとめるときは、
 // 質問と選択肢も一致させ、同じ PR に触れていても別の判断を隠さない。
-function proposalQuestionContentKey(item: DecisionInboxItem): string {
+function proposalQuestionContentKey(item: DecisionInboxItem) {
   return JSON.stringify([
     normalizedConfirmationText(item.question),
     item.choices.map((choice) => {
@@ -575,7 +555,7 @@ type ProposalFoldGroup = {
 // 同じ key の pending は、質問と選択肢まで同じものだけ最新1件へ畳む。
 // 表示だけの集約で source record は変更しない。回答の適用先も同じ集約から決める
 // （代表だけに回答すると、畳まれていた record が未回答の項目として戻るため）。
-function groupSupersededProposalItems(items: readonly DecisionInboxItem[]): ProposalFoldGroup[] {
+function groupSupersededProposalItems(items: readonly DecisionInboxItem[]) {
   const groups = new Map<string, DecisionInboxItem[]>()
   for (const item of items) {
     const group = groups.get(item.sourceKey)
@@ -612,11 +592,13 @@ function groupSupersededProposalItems(items: readonly DecisionInboxItem[]): Prop
     for (const matching of pendingGroups.values()) {
       const representative = matching.at(-1)
       if (representative === undefined) continue
-      const superseded = [
-        ...matching.slice(0, -1),
-        ...(representative.id === latestPending?.id ? stale : []),
-      ].sort(compareDecisionInboxPosition)
-      folded.push({ representative, superseded })
+      folded.push({
+        representative,
+        superseded: [
+          ...matching.slice(0, -1),
+          ...(representative.id === latestPending?.id ? stale : []),
+        ].sort(compareDecisionInboxPosition),
+      })
     }
   }
   return folded
@@ -627,7 +609,7 @@ function groupSupersededProposalItems(items: readonly DecisionInboxItem[]): Prop
 function foldSupersededProposalItems(
   items: readonly DecisionInboxItem[],
   archivedItemIds: ReadonlySet<string> | undefined,
-): DecisionInboxItem[] {
+) {
   return groupSupersededProposalItems(items).map(({ representative, superseded }) => {
     return withSupersededNote(
       representative,
@@ -638,15 +620,19 @@ function foldSupersededProposalItems(
   })
 }
 
-function askTextOf(ask: string): string {
+function askTextOf(ask: string) {
   return ask.replace(/^この判断が欲しい[:：]\s*/u, '')
 }
 
-function proposalItemIdOf(proposal: Pick<LoopProposal, 'key' | 'createdAt'>): string {
+function proposalItemIdOf(proposal: Pick<LoopProposal, 'key' | 'createdAt'>) {
   return `loop-proposal:${proposal.key}:${proposal.createdAt}`
 }
 
-function inboxAnswerOf(answer: LoopProposalAnswer): DecisionInboxAnswer {
+function isNonNullString(value: string | null): value is string {
+  return value !== null
+}
+
+function inboxAnswerOf(answer: LoopProposalAnswer) {
   return {
     id: answer.id,
     choiceId: answer.choiceId,
@@ -660,7 +646,7 @@ function inboxAnswerOf(answer: LoopProposalAnswer): DecisionInboxAnswer {
       lastError: answer.delivery.lastError,
       responseItemId: answer.delivery.responseItemId,
     },
-  }
+  } satisfies DecisionInboxAnswer
 }
 
 // proposal record 1 件を一覧の項目にする。answered は回答で閉じた項目（訂正用）として、
@@ -673,11 +659,10 @@ function proposalItemOf(
     nowMs: number
     answered: boolean
   },
-): DecisionInboxItem {
+) {
   const { injectRequests, nowMs } = input
-  const isArchived = proposal.status === 'archived'
   const context =
-    !input.answered && (isArchived || isLoopProposalExpired(proposal, nowMs))
+    !input.answered && (proposal.status === 'archived' || isLoopProposalExpired(proposal, nowMs))
       ? {
           ...proposal.context,
           questions: proposal.context.questions.map((question) => {
@@ -704,45 +689,9 @@ function proposalItemOf(
     : activeQuestions.length > 0
       ? 'pending'
       : 'stale'
-  const choices = activeQuestions.flatMap(({ question, questionNumber }) => {
-    return question.choices.map((choice) => {
-      return {
-        id: `q${questionNumber}-${choice.id}`,
-        label: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
-        reply: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
-      }
-    })
-  })
   const references = context.questions.flatMap((question) => {
     return question.items
   })
-  const verificationStatus = (
-    ['review_required', 'unavailable', 'unsupported', 'verified'] as const
-  ).find((verification) => {
-    return references.some((reference) => {
-      return reference.verification.status === verification
-    })
-  })
-  const isNonNullString = (value: string | null): value is string => {
-    return value !== null
-  }
-  const lastAttemptAt = references
-    .map((reference) => {
-      return reference.verification.lastAttemptAt
-    })
-    .filter(isNonNullString)
-    .sort()
-    .at(-1)
-  const lastVerifiedAt = references
-    .map((reference) => {
-      return reference.verification.lastVerifiedAt
-    })
-    .filter(isNonNullString)
-    .sort()
-    .at(-1)
-  const failureCode = references.find((reference) => {
-    return reference.verification.failureCode !== null
-  })?.verification.failureCode
   const executionRequest = injectRequests
     .filter((request) => {
       return request.proposalKey === proposal.key
@@ -750,16 +699,16 @@ function proposalItemOf(
     .sort((left, right) => {
       return right.updatedAt.localeCompare(left.updatedAt)
     })[0]
-  const isQuestion = proposal.decision === 'request_human'
   // 回答できるのは人間の応答を待つ提案（request_human・investigate・dispatch）。investigate / dispatch
   // への回答は loop dispatch の承認経路（参照先の確認・cooldown・1日の上限）を通らないため、
   // Main への文面で作業の直前に対象の現在状態を確かめさせる
-  const hasPendingExecution =
-    executionRequest?.status === 'pending' || executionRequest?.status === 'awaiting_verification'
-  const isAnswerable = PROPOSAL_DECISIONS.includes(proposal.decision) && !hasPendingExecution
   const effectiveAnswers = effectiveProposalAnswersOf(input.answers, proposal)
   const questions =
-    isAnswerable && status !== 'stale'
+    PROPOSAL_DECISIONS.includes(proposal.decision) &&
+    !(
+      executionRequest?.status === 'pending' || executionRequest?.status === 'awaiting_verification'
+    ) &&
+    status !== 'stale'
       ? activeQuestions.map(({ question, questionNumber }) => {
           const questionId = proposalQuestionIdOf(question)
           const answer = effectiveAnswers.get(questionId)
@@ -788,29 +737,61 @@ function proposalItemOf(
               return `Q${questionNumber}: ${askTextOf(question.ask)}`
             })
             .join(' / ')
-        : isQuestion
+        : proposal.decision === 'request_human'
           ? proposal.reason
           : `${proposal.decision} の提案（有効な判断質問なし）`,
     context: renderProposalContext(context),
-    choices,
+    choices: activeQuestions.flatMap(({ question, questionNumber }) => {
+      return question.choices.map((choice) => {
+        return {
+          id: `q${questionNumber}-${choice.id}`,
+          label: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+          reply: `Q${questionNumber} (${choice.id}): ${choice.meaning}`,
+        }
+      })
+    }),
     createdAt: proposal.createdAt,
     updatedAt: proposal.updatedAt,
     dueAt: proposal.expiresAt,
-    verificationStatus: verificationStatus ?? null,
-    lastAttemptAt: lastAttemptAt ?? null,
-    lastVerifiedAt: lastVerifiedAt ?? null,
-    failureCode: failureCode ?? null,
+    verificationStatus:
+      (['review_required', 'unavailable', 'unsupported', 'verified'] as const).find(
+        (verification) => {
+          return references.some((reference) => {
+            return reference.verification.status === verification
+          })
+        },
+      ) ?? null,
+    lastAttemptAt:
+      references
+        .map((reference) => {
+          return reference.verification.lastAttemptAt
+        })
+        .filter(isNonNullString)
+        .sort()
+        .at(-1) ?? null,
+    lastVerifiedAt:
+      references
+        .map((reference) => {
+          return reference.verification.lastVerifiedAt
+        })
+        .filter(isNonNullString)
+        .sort()
+        .at(-1) ?? null,
+    failureCode:
+      references.find((reference) => {
+        return reference.verification.failureCode !== null
+      })?.verification.failureCode ?? null,
     executionStatus: executionRequest?.status ?? null,
     ...(questions === undefined ? {} : { questions }),
     goalKeys: [...proposal.goalKeys],
     evidenceOccurrenceKeys: [...proposal.evidenceOccurrenceKeys],
-  }
+  } satisfies DecisionInboxItem
 }
 
 type LoopInboxState = Pick<LoopState, 'goals' | 'proposals' | 'injectRequests' | 'proposalAnswers'>
 
 // open と archived を先に同じ確認単位で畳み、archived は一覧の回答待ちから除く。
-function loopProposalItems(state: LoopInboxState, nowMs: number): DecisionInboxItem[] {
+function loopProposalItems(state: LoopInboxState, nowMs: number) {
   return state.proposals.flatMap((proposal) => {
     if (proposal.status !== 'open' && proposal.status !== 'archived') return []
     return [
@@ -828,7 +809,7 @@ function loopDecisionItems(
   state: LoopInboxState,
   nowMs: number,
   archivedItemIds: ReadonlySet<string> | undefined,
-): DecisionInboxItem[] {
+) {
   const sourceArchivedIds = new Set(
     state.proposals
       .filter((proposal) => {
@@ -836,12 +817,12 @@ function loopDecisionItems(
       })
       .map(proposalItemIdOf),
   )
-  const hiddenItemIds = new Set([...(archivedItemIds ?? []), ...sourceArchivedIds])
-  const items = foldSupersededProposalItems(loopProposalItems(state, nowMs), hiddenItemIds).filter(
-    (item) => {
-      return !sourceArchivedIds.has(item.id)
-    },
-  )
+  const items: DecisionInboxItem[] = foldSupersededProposalItems(
+    loopProposalItems(state, nowMs),
+    new Set([...(archivedItemIds ?? []), ...sourceArchivedIds]),
+  ).filter((item) => {
+    return !sourceArchivedIds.has(item.id)
+  })
   for (const goal of state.goals) {
     if (goal.status === 'retired' || goal.reviewAt === null) continue
     const dueMs = Date.parse(goal.reviewAt)
@@ -873,7 +854,7 @@ function answeredWindowLatestMs(
   proposal: LoopProposal,
   answers: readonly LoopProposalAnswer[] | undefined,
   nowMs: number,
-): number | null {
+) {
   if (
     proposal.status !== 'resolved' ||
     !PROPOSAL_DECISIONS.includes(proposal.decision) ||
@@ -900,7 +881,7 @@ function answeredWindowLatestMs(
     : null
 }
 
-function answeredProposalItems(state: LoopInboxState, nowMs: number): DecisionInboxItem[] {
+function answeredProposalItems(state: LoopInboxState, nowMs: number) {
   return state.proposals
     .flatMap((proposal) => {
       const latestMs = answeredWindowLatestMs(proposal, state.proposalAnswers, nowMs)
@@ -926,22 +907,19 @@ function answeredProposalItems(state: LoopInboxState, nowMs: number): DecisionIn
     })
 }
 
-function answeredArchiveItemOf(item: DecisionInboxItem): DecisionInboxItem {
+function answeredArchiveItemOf(item: DecisionInboxItem) {
   const archived = { ...item }
   delete archived.questions
   return archived
 }
 
 // Sorting and cursor seeking must share the same locale-independent total order.
-function compareDecisionInboxPosition(left: Cursor, right: Cursor): number {
+function compareDecisionInboxPosition(left: Cursor, right: Cursor) {
   if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
 }
 
-export async function listDecisionInbox(
-  dataDir: string,
-  input: DecisionInboxListInput,
-): Promise<DecisionInboxSnapshot> {
+export async function listDecisionInbox(dataDir: string, input: DecisionInboxListInput) {
   const checkedAt = new Date(input.nowMs).toISOString()
   const limit = input.limit ?? DECISION_INBOX_DEFAULT_LIMIT
   if (!Number.isInteger(limit) || limit < 1 || limit > DECISION_INBOX_MAX_LIMIT) {
@@ -986,14 +964,14 @@ export async function listDecisionInbox(
     return !input.archivedItemIds?.has(item.id)
   })
   items.sort(compareDecisionInboxPosition)
-  const totalUnresolved = items.length
+  // cursor で絞り込む前の件数
+  const { length: totalUnresolved } = items
   if (cursor !== null) {
     items = items.filter((item) => {
       return compareDecisionInboxPosition(item, cursor) > 0
     })
   }
   const page = items.slice(0, limit)
-  const hasMore = items.length > page.length
   const last = page.at(-1)
 
   return {
@@ -1001,20 +979,20 @@ export async function listDecisionInbox(
     answered,
     totalUnresolved,
     nextCursor:
-      hasMore && last !== undefined
+      items.length > page.length && last !== undefined
         ? encodeCursor({ createdAt: last.createdAt, id: last.id })
         : null,
     checkedAt,
     complete: warnings.length === 0,
     sources,
-  }
+  } satisfies DecisionInboxSnapshot
 }
 
-export async function listPaseoDecisionInbox(
+async function listDecisionInboxExcluding(
   dataDir: string,
   input: Omit<DecisionInboxListInput, 'archivedItemIds'>,
-): Promise<DecisionInboxSnapshot> {
-  const archive = await readPaseoDecisionInboxArchive(dataDir)
+  archive: readonly DecisionInboxArchiveEntry[],
+) {
   return await listDecisionInbox(dataDir, {
     ...input,
     archivedItemIds: new Set(
@@ -1025,12 +1003,23 @@ export async function listPaseoDecisionInbox(
   })
 }
 
-function decodeArchiveCursor(cursor: string | null | undefined): ArchiveCursor | null {
+export async function listPaseoDecisionInbox(
+  dataDir: string,
+  input: Omit<DecisionInboxListInput, 'archivedItemIds'>,
+) {
+  return await listDecisionInboxExcluding(
+    dataDir,
+    input,
+    await readPaseoDecisionInboxArchive(dataDir),
+  )
+}
+
+function decodeArchiveCursor(cursor: string | null | undefined) {
   if (cursor === undefined || cursor === null || cursor === '') return null
   try {
     const value: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
     if (recordOf(value) && stringOf(value.archivedAt) && stringOf(value.id)) {
-      return { archivedAt: value.archivedAt, id: value.id }
+      return { archivedAt: value.archivedAt, id: value.id } satisfies ArchiveCursor
     }
   } catch {
     // An invalid cursor is an input error, not an empty archive.
@@ -1038,14 +1027,14 @@ function decodeArchiveCursor(cursor: string | null | undefined): ArchiveCursor |
   throw new Error('decision_inbox_archive_invalid_cursor')
 }
 
-function encodeArchiveCursor(cursor: ArchiveCursor): string {
+function encodeArchiveCursor(cursor: ArchiveCursor) {
   return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url')
 }
 
 function compareArchivePosition(
   left: Pick<DecisionInboxArchiveEntry, 'item' | 'archivedAt'>,
   right: ArchiveCursor | Pick<DecisionInboxArchiveEntry, 'item' | 'archivedAt'>,
-): number {
+) {
   if (left.archivedAt !== right.archivedAt) return left.archivedAt > right.archivedAt ? -1 : 1
   const rightId = 'item' in right ? right.item.id : right.id
   return left.item.id < rightId ? -1 : left.item.id > rightId ? 1 : 0
@@ -1054,7 +1043,7 @@ function compareArchivePosition(
 export async function listPaseoDecisionInboxArchive(
   dataDir: string,
   input: { nowMs: number; cursor?: string | null; limit?: number },
-): Promise<DecisionInboxArchiveSnapshot> {
+) {
   const limit = input.limit ?? DECISION_INBOX_DEFAULT_LIMIT
   if (!Number.isInteger(limit) || limit < 1 || limit > DECISION_INBOX_MAX_LIMIT) {
     throw new Error('decision_inbox_invalid_limit')
@@ -1069,37 +1058,36 @@ export async function listPaseoDecisionInboxArchive(
           return compareArchivePosition(entry, cursor) > 0
         })
   const items = afterCursor.slice(0, limit)
-  const hasMore = afterCursor.length > items.length
   const last = items.at(-1)
   return {
     items,
     totalArchived: archive.length,
     nextCursor:
-      hasMore && last !== undefined
+      afterCursor.length > items.length && last !== undefined
         ? encodeArchiveCursor({ archivedAt: last.archivedAt, id: last.item.id })
         : null,
     checkedAt: new Date(input.nowMs).toISOString(),
-  }
+  } satisfies DecisionInboxArchiveSnapshot
 }
 
 export async function archiveAnsweredLoopDecisionInboxItems(
   dataDir: string,
   input: { nowMs: number; answerId?: string },
-): Promise<number> {
-  const state = await readLoopState(dataDir)
-  const answered = answeredProposalItems(state, input.nowMs).filter((item) => {
-    return (
-      input.answerId === undefined ||
-      item.questions?.some((question) => {
-        return question.answer?.id === input.answerId
-      }) === true
-    )
-  })
+) {
+  const answered = answeredProposalItems(await readLoopState(dataDir), input.nowMs).filter(
+    (item) => {
+      return (
+        input.answerId === undefined ||
+        item.questions?.some((question) => {
+          return question.answer?.id === input.answerId
+        }) === true
+      )
+    },
+  )
   if (answered.length === 0) return 0
 
-  const existing = await readPaseoDecisionInboxArchive(dataDir)
   const archivedIds = new Set(
-    existing.map((entry) => {
+    (await readPaseoDecisionInboxArchive(dataDir)).map((entry) => {
       return entry.item.id
     }),
   )
@@ -1122,7 +1110,7 @@ export async function archiveDecisionInboxItem(
   itemId: string,
   nowMs = Date.now(),
   legacyPaseoHome?: string,
-): Promise<void> {
+) {
   if (itemId.length < 1 || Buffer.byteLength(itemId, 'utf8') > 512) {
     throw new Error('decision_inbox_archive_id_invalid')
   }
@@ -1229,9 +1217,7 @@ function answerError(code: DecisionInboxAnswerErrorCode, message: string) {
 }
 
 // UI に理由を返してよい回答の失敗なら code を返す。それ以外（state の破損など）は null
-export function decisionInboxAnswerErrorCodeOf(
-  error: unknown,
-): DecisionInboxAnswerErrorCode | null {
+export function decisionInboxAnswerErrorCodeOf(error: unknown) {
   if (!(error instanceof Error) || !('code' in error)) return null
   return (
     DECISION_INBOX_ANSWER_ERROR_CODES.find((code) => {
@@ -1264,16 +1250,13 @@ type AnswerTarget = {
   pending: boolean
 }
 
-function activeQuestionIndexOf(proposal: LoopProposal, questionId: string): number {
+function activeQuestionIndexOf(proposal: LoopProposal, questionId: string) {
   return proposal.context.questions.findIndex((question) => {
     return question.status === 'active' && proposalQuestionIdOf(question) === questionId
   })
 }
 
-function answerTargetOf(
-  state: LoopState,
-  input: DecisionInboxAnswerInput & { nowMs: number },
-): AnswerTarget {
+function answerTargetOf(state: LoopState, input: DecisionInboxAnswerInput & { nowMs: number }) {
   function recordOf(item: DecisionInboxItem) {
     return state.proposals.find((proposal) => {
       return proposal.key === item.sourceKey && proposal.createdAt === item.createdAt
@@ -1288,13 +1271,14 @@ function answerTargetOf(
 
   if (group !== undefined && group.representative.status === 'pending') {
     const proposal = recordOf(group.representative)
-    const hasPendingExecution = state.injectRequests.some((request) => {
-      return (
-        request.proposalKey === group.representative.sourceKey &&
-        (request.status === 'pending' || request.status === 'awaiting_verification')
-      )
-    })
-    if (hasPendingExecution) {
+    if (
+      state.injectRequests.some((request) => {
+        return (
+          request.proposalKey === group.representative.sourceKey &&
+          (request.status === 'pending' || request.status === 'awaiting_verification')
+        )
+      })
+    ) {
       throw answerError(
         'decision_changed',
         'Main へ渡す実行が保留中です。実行結果を確認してから判断してください',
@@ -1335,7 +1319,7 @@ function answerTargetOf(
       otherMembers: members.filter((member) => {
         return !sameQuestionMembers.includes(member)
       }),
-    }
+    } satisfies AnswerTarget
   }
 
   const proposal = state.proposals.find((candidate) => {
@@ -1366,12 +1350,18 @@ function answerTargetOf(
       '質問が更新されています。一覧を読み直して確認してください',
     )
   }
-  return { proposal, questionIndex, pending: false, appliesTo: [proposal], otherMembers: [] }
+  return {
+    proposal,
+    questionIndex,
+    pending: false,
+    appliesTo: [proposal],
+    otherMembers: [],
+  } satisfies AnswerTarget
 }
 
 // 保持上限を超えた古い回答を整理する。配送待ちと、open な提案の有効な回答は消さない
 // （消すと回答が Main 会話へ届かなくなる、または質問が未回答に戻る）
-function pruneProposalAnswers(state: LoopState): void {
+function pruneProposalAnswers(state: LoopState) {
   const answers = state.proposalAnswers ?? []
   const excess = answers.length - MAX_PROPOSAL_ANSWERS_KEPT
   if (excess <= 0) return
@@ -1406,7 +1396,7 @@ function pruneProposalAnswers(state: LoopState): void {
 export async function answerDecisionInboxQuestion(
   dataDir: string,
   input: DecisionInboxAnswerInput & { nowMs: number },
-): Promise<{ answer: DecisionInboxAnswer; created: boolean }> {
+) {
   const text = input.text.trim()
   if (
     !PROPOSAL_ANSWER_REQUEST_ID_PATTERN.test(input.requestId) ||
