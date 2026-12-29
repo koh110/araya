@@ -13,7 +13,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseRecord(serialized: string): Record<string, unknown> {
+function parseRecord(serialized: string) {
   const parsed: unknown = JSON.parse(serialized)
   assert.ok(isRecord(parsed))
   return parsed
@@ -52,54 +52,71 @@ function nextFrame(
   })
 }
 
+// frame の受信待ちを張ってから send を実行し、その応答を返す
+async function frameAfter(frame: Promise<string>, send: () => unknown) {
+  await send()
+  return await frame
+}
+
 test('frontend bridge: conversation watch streams change frames until the client disconnects', async () => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-watch-')))
-  const socketPath = frontendBridgeSocketPath(dataDir)
   let notify: (() => void) | undefined
   let unsubscribeCount = 0
-  const watchedSession = {
-    describe: () => {
-      return { conversationId: 741 }
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      describe: () => {
+        return { conversationId: 741 }
+      },
+      subscribeHistory: async (listener: () => void) => {
+        notify = listener
+        return () => {
+          unsubscribeCount += 1
+        }
+      },
     },
-    subscribeHistory: async (listener: () => void) => {
-      notify = listener
-      return () => {
-        unsubscribeCount += 1
-      }
-    },
-  }
-  const bridge = createFrontendBridge({ dataDir, session: watchedSession })
+  })
   let closeClient: (() => void) | undefined
 
   try {
     await bridge.start()
-    const socket = createConnection(socketPath)
+    const socket = createConnection(frontendBridgeSocketPath(dataDir))
     const lines = createInterface({ input: socket })
     closeClient = () => {
       socket.destroy()
       lines.close()
     }
-    const readyFrame = nextFrame(socket, lines)
-    await once(socket, 'connect')
-    socket.write(
-      `${JSON.stringify({ version: 1, id: 'history-watch-1', op: 'conversation.watch' })}\n`,
+    assert.deepEqual(
+      JSON.parse(
+        await frameAfter(nextFrame(socket, lines), async () => {
+          await once(socket, 'connect')
+          socket.write(
+            `${JSON.stringify({ version: 1, id: 'history-watch-1', op: 'conversation.watch' })}\n`,
+          )
+        }),
+      ),
+      {
+        version: 1,
+        id: 'history-watch-1',
+        ok: true,
+        result: { ready: true, conversationId: 741 },
+      },
     )
-    assert.deepEqual(JSON.parse(await readyFrame), {
-      version: 1,
-      id: 'history-watch-1',
-      ok: true,
-      result: { ready: true, conversationId: 741 },
-    })
     assert.equal(typeof notify, 'function')
 
-    const changeFrame = nextFrame(socket, lines)
-    notify?.()
-    assert.deepEqual(JSON.parse(await changeFrame), {
-      version: 1,
-      id: 'history-watch-1',
-      ok: true,
-      result: { changed: true, conversationId: 741 },
-    })
+    assert.deepEqual(
+      JSON.parse(
+        await frameAfter(nextFrame(socket, lines), () => {
+          return notify?.()
+        }),
+      ),
+      {
+        version: 1,
+        id: 'history-watch-1',
+        ok: true,
+        result: { changed: true, conversationId: 741 },
+      },
+    )
 
     socket.destroy()
     await once(socket, 'close')
@@ -124,18 +141,20 @@ test('frontend bridge: conversation watch terminates when the attached conversat
   let conversationId = 741
   let notify: (() => void) | undefined
   let unsubscribeCount = 0
-  const watchedSession = {
-    describe: () => {
-      return { conversationId }
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      describe: () => {
+        return { conversationId }
+      },
+      subscribeHistory: async (listener: () => void) => {
+        notify = listener
+        return () => {
+          unsubscribeCount += 1
+        }
+      },
     },
-    subscribeHistory: async (listener: () => void) => {
-      notify = listener
-      return () => {
-        unsubscribeCount += 1
-      }
-    },
-  }
-  const bridge = createFrontendBridge({ dataDir, session: watchedSession })
+  })
   let closeClient: (() => void) | undefined
 
   try {
@@ -146,27 +165,37 @@ test('frontend bridge: conversation watch terminates when the attached conversat
       socket.destroy()
       lines.close()
     }
-    const readyFrame = nextFrame(socket, lines)
-    await once(socket, 'connect')
-    socket.write(
-      `${JSON.stringify({ version: 1, id: 'history-watch-identity', op: 'conversation.watch', conversationId: 741 })}\n`,
+    assert.deepEqual(
+      JSON.parse(
+        await frameAfter(nextFrame(socket, lines), async () => {
+          await once(socket, 'connect')
+          socket.write(
+            `${JSON.stringify({ version: 1, id: 'history-watch-identity', op: 'conversation.watch', conversationId: 741 })}\n`,
+          )
+        }),
+      ),
+      {
+        version: 1,
+        id: 'history-watch-identity',
+        ok: true,
+        result: { ready: true, conversationId: 741 },
+      },
     )
-    assert.deepEqual(JSON.parse(await readyFrame), {
-      version: 1,
-      id: 'history-watch-identity',
-      ok: true,
-      result: { ready: true, conversationId: 741 },
-    })
 
     conversationId = 742
-    const identityError = nextFrame(socket, lines)
-    notify?.()
-    assert.deepEqual(JSON.parse(await identityError), {
-      version: 1,
-      id: 'history-watch-identity',
-      ok: false,
-      error: { code: 'conversation_identity_changed' },
-    })
+    assert.deepEqual(
+      JSON.parse(
+        await frameAfter(nextFrame(socket, lines), () => {
+          return notify?.()
+        }),
+      ),
+      {
+        version: 1,
+        id: 'history-watch-identity',
+        ok: false,
+        error: { code: 'conversation_identity_changed' },
+      },
+    )
     await once(socket, 'close')
     assert.equal(unsubscribeCount, 1)
   } finally {
@@ -181,15 +210,17 @@ test('frontend bridge: long-lived history watches leave capacity for ordinary RP
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-watch-capacity-')),
   )
   const socketPath = frontendBridgeSocketPath(dataDir)
-  const watchedSession = {
-    describe: () => {
-      return { conversationId: 741 }
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      describe: () => {
+        return { conversationId: 741 }
+      },
+      subscribeHistory: async () => {
+        return () => {}
+      },
     },
-    subscribeHistory: async () => {
-      return () => {}
-    },
-  }
-  const bridge = createFrontendBridge({ dataDir, session: watchedSession })
+  })
   const watchClients: {
     socket: ReturnType<typeof createConnection>
     lines: ReturnType<typeof createInterface>
@@ -204,38 +235,47 @@ test('frontend bridge: long-lived history watches leave capacity for ordinary RP
       Array.from({ length: 32 }, async (_, index) => {
         const socket = createConnection(socketPath)
         const lines = createInterface({ input: socket })
-        const responseFrame = nextFrame(socket, lines)
-        await once(socket, 'connect')
-        socket.write(
-          `${JSON.stringify({ version: 1, id: `watch-capacity-${index}`, op: 'conversation.watch' })}\n`,
+        const response = parseRecord(
+          await frameAfter(nextFrame(socket, lines), async () => {
+            await once(socket, 'connect')
+            socket.write(
+              `${JSON.stringify({ version: 1, id: `watch-capacity-${index}`, op: 'conversation.watch' })}\n`,
+            )
+          }),
         )
-        const response = parseRecord(await responseFrame)
         assert.equal(typeof response.ok, 'boolean')
         return { socket, lines, response: { ok: response.ok === true } }
       }),
     )
     watchClients.push(...results)
-    const accepted = results.filter(({ response }) => {
-      return response.ok
-    })
-    const rejected = results.filter(({ response }) => {
-      return !response.ok
-    })
-    assert.equal(accepted.length, 8, 'persistent history watches have a bounded connection budget')
+    assert.equal(
+      results.filter(({ response }) => {
+        return response.ok
+      }).length,
+      8,
+      'persistent history watches have a bounded connection budget',
+    )
     await Promise.all(
-      rejected.map(({ socket }) => {
-        return socket.destroyed ? Promise.resolve() : once(socket, 'close').then(() => {})
-      }),
+      results
+        .filter(({ response }) => {
+          return !response.ok
+        })
+        .map(({ socket }) => {
+          return socket.destroyed ? Promise.resolve() : once(socket, 'close').then(() => {})
+        }),
     )
 
     statusSocket = createConnection(socketPath)
     statusLines = createInterface({ input: statusSocket })
-    const statusFrame = nextFrame(statusSocket, statusLines)
-    await once(statusSocket, 'connect')
-    statusSocket.write(
-      `${JSON.stringify({ version: 1, id: 'status-while-watching', op: 'bridge.status' })}\n`,
+    const connected = statusSocket
+    const status = parseRecord(
+      await frameAfter(nextFrame(connected, statusLines), async () => {
+        await once(connected, 'connect')
+        connected.write(
+          `${JSON.stringify({ version: 1, id: 'status-while-watching', op: 'bridge.status' })}\n`,
+        )
+      }),
     )
-    const status = parseRecord(await statusFrame)
     assert.equal(status.ok, true)
     assert.equal(status.id, 'status-while-watching')
   } finally {
@@ -251,15 +291,18 @@ test('frontend bridge: long-lived history watches leave capacity for ordinary RP
 })
 
 test('frontend bridge: capacity-rejected clients do not consume another client pool', () => {
-  const ordinary = Array.from({ length: 31 }, () => {
-    return {}
-  })
   const watches = Array.from({ length: 8 }, () => {
     return {}
   })
   const rejectedWatch = {}
   const nextOrdinary = {}
-  const clients = new Set([...ordinary, ...watches, rejectedWatch])
+  const clients = new Set([
+    ...Array.from({ length: 31 }, () => {
+      return {}
+    }),
+    ...watches,
+    rejectedWatch,
+  ])
   const watchClients = new Set(watches)
   const unclassifiedClients = new Set([rejectedWatch])
 
@@ -287,15 +330,18 @@ test('frontend bridge: capacity-rejected clients do not consume another client p
   assert.equal(unclassifiedClients.has(rejectedWatch), true)
   assert.equal(unclassifiedClients.has(nextOrdinary), false)
 
-  const ordinaryRpcClients = Array.from({ length: 32 }, () => {
-    return {}
-  })
   const limitedWatches = Array.from({ length: 7 }, () => {
     return {}
   })
   const rejectedRpc = {}
   const nextWatch = {}
-  const rpcClients = new Set([...ordinaryRpcClients, ...limitedWatches, rejectedRpc])
+  const rpcClients = new Set([
+    ...Array.from({ length: 32 }, () => {
+      return {}
+    }),
+    ...limitedWatches,
+    rejectedRpc,
+  ])
   const rpcWatchClients = new Set(limitedWatches)
   const rpcUnclassifiedClients = new Set([rejectedRpc])
 
@@ -330,10 +376,8 @@ test('frontend bridge: unclassified watches do not consume ordinary RPC capacity
   )
   const socketPath = frontendBridgeSocketPath(dataDir)
   let historyCalls = 0
-  let resolveOrdinaryClientsReady!: () => void
-  const ordinaryClientsReady = new Promise<void>((resolve) => {
-    resolveOrdinaryClientsReady = resolve
-  })
+  const { promise: ordinaryClientsReady, resolve: resolveOrdinaryClientsReady } =
+    Promise.withResolvers<void>()
   const heldHistory = new Promise<never>(() => {})
   const bridge = createFrontendBridge({
     dataDir,
@@ -374,32 +418,36 @@ test('frontend bridge: unclassified watches do not consume ordinary RPC capacity
 
     for (let index = 0; index < 8; index += 1) {
       const socket = createConnection(socketPath)
-      const lines = createInterface({ input: socket })
+      pendingWatches.push({ socket, lines: createInterface({ input: socket }) })
       await once(socket, 'connect')
-      pendingWatches.push({ socket, lines })
     }
 
     finalOrdinarySocket = createConnection(socketPath)
     finalOrdinaryLines = createInterface({ input: finalOrdinarySocket })
-    const ordinaryFrame = nextFrame(finalOrdinarySocket, finalOrdinaryLines)
-    await once(finalOrdinarySocket, 'connect')
-    finalOrdinarySocket.write(
-      `${JSON.stringify({ version: 1, id: 'last-in-limit-rpc', op: 'conversation.history', cursor: null, limit: 1 })}\n`,
+    const connected = finalOrdinarySocket
+    const ordinaryResponse = parseRecord(
+      await frameAfter(nextFrame(connected, finalOrdinaryLines), async () => {
+        await once(connected, 'connect')
+        connected.write(
+          `${JSON.stringify({ version: 1, id: 'last-in-limit-rpc', op: 'conversation.history', cursor: null, limit: 1 })}\n`,
+        )
+      }),
     )
-    const ordinaryResponse = parseRecord(await ordinaryFrame)
     assert.equal(ordinaryResponse.ok, true)
     assert.equal(ordinaryResponse.id, 'last-in-limit-rpc')
 
-    const watchFrames = pendingWatches.map(({ socket, lines }, index) => {
-      const responseFrame = nextFrame(socket, lines)
-      socket.write(
-        `${JSON.stringify({ version: 1, id: `classified-watch-${index}`, op: 'conversation.watch' })}\n`,
-      )
-      return responseFrame
-    })
-    const watchResponses = await Promise.all(watchFrames)
     assert.ok(
-      watchResponses.every((response) => {
+      (
+        await Promise.all(
+          pendingWatches.map(({ socket, lines }, index) => {
+            return frameAfter(nextFrame(socket, lines), () => {
+              return socket.write(
+                `${JSON.stringify({ version: 1, id: `classified-watch-${index}`, op: 'conversation.watch' })}\n`,
+              )
+            })
+          }),
+        )
+      ).every((response) => {
         return parseRecord(response).ok === true
       }),
       'all pending watch connections remain eligible for the bounded watch pool',
