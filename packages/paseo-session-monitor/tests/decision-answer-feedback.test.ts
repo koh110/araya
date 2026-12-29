@@ -17,7 +17,7 @@ type Question = NonNullable<AnsweredItem['questions']>[number]
 type Answer = NonNullable<Question['answer']>
 type Delivery = Answer['delivery']
 
-function delivery(input: Partial<Delivery> = {}): Delivery {
+function delivery(input: Partial<Delivery> = {}) {
   return {
     status: 'pending',
     attempts: 0,
@@ -25,10 +25,10 @@ function delivery(input: Partial<Delivery> = {}): Delivery {
     lastError: null,
     responseItemId: null,
     ...input,
-  }
+  } satisfies Delivery
 }
 
-function answer(input: Partial<Answer> = {}): Answer {
+function answer(input: Partial<Answer> = {}) {
   return {
     id: 'answer-1',
     choiceId: 'merge',
@@ -37,10 +37,10 @@ function answer(input: Partial<Answer> = {}): Answer {
     supersedes: null,
     delivery: delivery(),
     ...input,
-  }
+  } satisfies Answer
 }
 
-function question(input: Partial<Question> = {}): Question {
+function question(input: Partial<Question> = {}) {
   return {
     id: 'question-1',
     number: 1,
@@ -51,10 +51,10 @@ function question(input: Partial<Question> = {}): Question {
     ],
     answer: answer(),
     ...input,
-  }
+  } satisfies Question
 }
 
-function answeredItem(questions: Question[]): AnsweredItem {
+function answeredItem(questions: Question[]) {
   return {
     id: 'loop-proposal:answered:2026-12-20T08:00:00.000Z',
     source: 'loop-proposal',
@@ -76,10 +76,10 @@ function answeredItem(questions: Question[]): AnsweredItem {
     goalKeys: [],
     evidenceOccurrenceKeys: [],
     questions,
-  }
+  } satisfies AnsweredItem
 }
 
-function snapshot(input: Partial<DecisionInboxSnapshot> = {}): DecisionInboxSnapshot {
+function snapshot(input: Partial<DecisionInboxSnapshot> = {}) {
   return {
     items: [],
     answered: [],
@@ -89,7 +89,7 @@ function snapshot(input: Partial<DecisionInboxSnapshot> = {}): DecisionInboxSnap
     complete: true,
     sources: [],
     ...input,
-  }
+  } satisfies DecisionInboxSnapshot
 }
 
 test('配送の進み具合を利用者が理解できる語で示し、内部の状態名を出さない', () => {
@@ -166,18 +166,23 @@ test('内容が読み取れない回答を空表示にしない', () => {
 })
 
 test('回答済みの項目に配送待ちがあれば短い間隔で再取得する対象にする', () => {
-  const pending = snapshot({ answered: [answeredItem([question()])] })
-  expect(decisionInboxAwaitsAnswerDelivery([pending])).toBe(true)
+  expect(
+    decisionInboxAwaitsAnswerDelivery([snapshot({ answered: [answeredItem([question()])] })]),
+  ).toBe(true)
 })
 
 test('一部だけ回答した未解決の項目の配送待ちも検出する', () => {
-  const partiallyAnswered = {
-    ...answeredItem([question()]),
-    status: 'pending' as const,
-  }
   expect(
     decisionInboxAwaitsAnswerDelivery([
-      snapshot({ items: [partiallyAnswered], totalUnresolved: 1 }),
+      snapshot({
+        items: [
+          {
+            ...answeredItem([question()]),
+            status: 'pending' as const,
+          },
+        ],
+        totalUnresolved: 1,
+      }),
     ]),
   ).toBe(true)
 })
@@ -188,29 +193,36 @@ test('複数ページのどれかに配送待ちがあれば検出する', () =>
       answeredItem([question({ answer: answer({ delivery: delivery({ status: 'delivered' }) }) })]),
     ],
   })
-  const pending = snapshot({ answered: [answeredItem([question()])] })
   expect(decisionInboxAwaitsAnswerDelivery([settled])).toBe(false)
-  expect(decisionInboxAwaitsAnswerDelivery([settled, pending])).toBe(true)
+  expect(
+    decisionInboxAwaitsAnswerDelivery([
+      settled,
+      snapshot({ answered: [answeredItem([question()])] }),
+    ]),
+  ).toBe(true)
 })
 
 test('届いた・失敗した・置き換えられた回答と未回答は配送待ちに数えない', () => {
-  const settled = snapshot({
-    answered: [
-      answeredItem([
-        question({ answer: answer({ delivery: delivery({ status: 'delivered' }) }) }),
-        question({
-          id: 'question-2',
-          answer: answer({ delivery: delivery({ status: 'failed' }) }),
-        }),
-        question({
-          id: 'question-3',
-          answer: answer({ delivery: delivery({ status: 'superseded' }) }),
-        }),
-        question({ id: 'question-4', answer: null }),
-      ]),
-    ],
-  })
-  expect(decisionInboxAwaitsAnswerDelivery([settled])).toBe(false)
+  expect(
+    decisionInboxAwaitsAnswerDelivery([
+      snapshot({
+        answered: [
+          answeredItem([
+            question({ answer: answer({ delivery: delivery({ status: 'delivered' }) }) }),
+            question({
+              id: 'question-2',
+              answer: answer({ delivery: delivery({ status: 'failed' }) }),
+            }),
+            question({
+              id: 'question-3',
+              answer: answer({ delivery: delivery({ status: 'superseded' }) }),
+            }),
+            question({ id: 'question-4', answer: null }),
+          ]),
+        ],
+      }),
+    ]),
+  ).toBe(false)
   expect(decisionInboxAwaitsAnswerDelivery([])).toBe(false)
 })
 
@@ -266,19 +278,24 @@ test('理由が分からない失敗でも、送れたかを確認する方法�
 })
 
 test('回答済みの項目は answered として受け取れる', () => {
-  const parsed = decisionInboxSnapshotSchema.safeParse(
-    JSON.parse(JSON.stringify(snapshot({ answered: [answeredItem([question()])] }))),
-  )
-  expect(parsed.success).toBe(true)
+  expect(
+    decisionInboxSnapshotSchema.safeParse(
+      JSON.parse(JSON.stringify(snapshot({ answered: [answeredItem([question()])] }))),
+    ).success,
+  ).toBe(true)
 })
 
 test('未解決の項目を回答済みの一覧へ混ぜた応答は受け取らない', () => {
-  const mixed = {
-    ...snapshot(),
-    answered: [{ ...answeredItem([question()]), status: 'pending' }],
-  }
-  const parsed = decisionInboxSnapshotSchema.safeParse(JSON.parse(JSON.stringify(mixed)))
-  expect(parsed.success).toBe(false)
+  expect(
+    decisionInboxSnapshotSchema.safeParse(
+      JSON.parse(
+        JSON.stringify({
+          ...snapshot(),
+          answered: [{ ...answeredItem([question()]), status: 'pending' }],
+        }),
+      ),
+    ).success,
+  ).toBe(false)
 })
 
 const source = readFileSync(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')

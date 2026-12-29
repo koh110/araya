@@ -24,14 +24,12 @@ test('自由記述編集シートは非スクロールで入力欄をシート�
   assertTruthy(sheet.includes('flex: 1,\n                  minHeight: 96,'))
   // 確定ボタンは入力欄の直下に置き、スクロールで入力欄から離れないようにする
   const inputIndex = sheet.indexOf('<PaseoTextInput')
-  const buttonIndex = sheet.indexOf('入力を反映', inputIndex)
-  assertTruthy(inputIndex >= 0 && buttonIndex > inputIndex)
+  assertTruthy(inputIndex >= 0 && sheet.indexOf('入力を反映', inputIndex) > inputIndex)
 })
 
 test('自由記述編集シートはIME変換を途中確定させないuncontrolled入力を使う', () => {
   const start = source.indexOf('function FreeTextEditorSheet')
-  const end = source.indexOf('function WorkGroupDecisionCard', start)
-  const sheet = source.slice(start, end)
+  const sheet = source.slice(start, source.indexOf('function WorkGroupDecisionCard', start))
   assertTruthy(sheet.includes('defaultValue={value}'))
   assertTruthy(sheet.includes('onChangeText={onChange}'))
   assertTruthy(!sheet.includes('value={value}'))
