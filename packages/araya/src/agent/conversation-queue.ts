@@ -11,8 +11,7 @@ export function createArayaInputQueue() {
 
   function enqueue<T>(operation: () => Promise<T>) {
     pending += 1
-    const result = tail.then(operation)
-    const settled = result.finally(() => {
+    const settled = tail.then(operation).finally(() => {
       pending -= 1
     })
     tail = settled.then(

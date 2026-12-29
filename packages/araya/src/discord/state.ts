@@ -129,7 +129,7 @@ export const DISCORD_STATE_KEYS = new Set<string>([
 
 // 読み込んだ object から既知 key だけを持つ state を作る（state file の形を DiscordBotState に一致させる）。
 // 無い key は migration 側で埋める値で埋める
-function toKnownStateKeys(state: DiscordBotState): DiscordBotState {
+function toKnownStateKeys(state: DiscordBotState) {
   return {
     version: DISCORD_STATE_VERSION,
     unit: state.unit,
@@ -138,7 +138,7 @@ function toKnownStateKeys(state: DiscordBotState): DiscordBotState {
     lastSeenMessageId: state.lastSeenMessageId ?? null,
     unfinishedMessageIds: state.unfinishedMessageIds ?? [],
     answeredMessageIds: state.answeredMessageIds ?? [],
-  }
+  } satisfies DiscordBotState
 }
 
 // state.json が無ければ null。形が壊れているときは誤り（bot は restart policy で再起動し、人間が直す）
@@ -190,8 +190,13 @@ export function readDiscordBotState(dataDir: string, onExtraKeys?: (keys: string
   return toKnownStateKeys(value)
 }
 
+// satisfies だと null の property が null 型へ狭まるため、引数の型で DiscordBotState を保つ
+function toDiscordBotState(state: DiscordBotState) {
+  return state
+}
+
 export function newState() {
-  const state: DiscordBotState = {
+  return toDiscordBotState({
     version: DISCORD_STATE_VERSION,
     unit: null,
     readyId: null,
@@ -199,9 +204,7 @@ export function newState() {
     lastSeenMessageId: null,
     unfinishedMessageIds: [],
     answeredMessageIds: [],
-  }
-
-  return state
+  })
 }
 
 // Discord snowflake: 先頭 42 bit が millisecond timestamp。id 単調増加なので比較に使える
@@ -230,10 +233,7 @@ export function isDiscordMessageIdNewer(
 }
 
 // gateway から見た message id を記録する。現在より古い id は無視して state を返す（同じ object なら changes なし）
-export function noteDiscordSeenMessageId(
-  state: DiscordBotState,
-  messageId: string,
-): DiscordBotState {
+export function noteDiscordSeenMessageId(state: DiscordBotState, messageId: string) {
   if (!isDiscordMessageIdNewer(messageId, state.lastSeenMessageId ?? null)) {
     return state
   }
@@ -244,10 +244,7 @@ export function noteDiscordSeenMessageId(
 // cursor を messageId まで進めてよいかの gate。unfinished に messageId より古い id が残っている間は
 // 進めてはいけない。cursor が unfinished を越えると、その id は backfill の取り直し対象から消えて
 // 二度と処理されない（at-least-once の gate）。live（transport.ts）と backfill で同じ判定を使う
-export function canAdvanceCursorPast(
-  unfinishedMessageIds: Iterable<string>,
-  messageId: string,
-): boolean {
+export function canAdvanceCursorPast(unfinishedMessageIds: Iterable<string>, messageId: string) {
   for (const pending of unfinishedMessageIds) {
     if (isDiscordMessageIdNewer(messageId, pending)) {
       return false
@@ -263,9 +260,9 @@ export function canAdvanceCursorPast(
 // 取り直し対象から外れる（取り直しを待って持ち続けると cursor が恒久的に止まる）。unfinished を cursor
 // より新しい間（＝まだ取り直し対象）は残す。起動直後の save での pruning だけは transport.ts で例外にしている
 // （cursor gate 以前に書かれた state の unfinished を、backfill が読む前に消さないため）
-export function idsBehindCursor(ids: Iterable<string>, cursor: string | null): string[] {
+export function idsBehindCursor(ids: Iterable<string>, cursor: string | null) {
   if (cursor === null) {
-    return []
+    return [] satisfies string[]
   }
 
   const behind: string[] = []

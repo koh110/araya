@@ -35,10 +35,7 @@ const config: DiscordConfig = {
   allowedUserIds: [USER_ID],
 }
 
-function historyMessage(
-  messageId: string,
-  overrides: Partial<DiscordHistoryMessage> = {},
-): DiscordHistoryMessage {
+function historyMessage(messageId: string, overrides: Partial<DiscordHistoryMessage> = {}) {
   return {
     guildId: GUILD_ID,
     channelId: CHANNEL_ID,
@@ -50,12 +47,11 @@ function historyMessage(
     messageId,
     content: `message ${messageId}`,
     ...overrides,
-  }
+  } satisfies DiscordHistoryMessage
 }
 
 test('backfill: snowflake id から投稿時刻を復元できる', () => {
-  const id = messageIdAtAge(5_000)
-  const createdMs = discordMessageTimestampMs(id)
+  const createdMs = discordMessageTimestampMs(messageIdAtAge(5_000))
 
   assert.ok(createdMs !== null)
   assert.ok(Math.abs(NOW_MS - 5_000 - createdMs) < 2, `createdMs=${createdMs}`)
@@ -126,18 +122,15 @@ test('backfill: cursor が無い instance は history を処理しない', () =>
 })
 
 test('backfill: 上限より多い history では新しい側を残し、古い側を over_limit で落とす', () => {
-  const cursor = messageIdAtAge(300_000)
-  const ages = Array.from({ length: BACKFILL_MAX_MESSAGES + 3 }, (_unused, index) => {
-    return 5_000 + index * 100
-  })
-
   const selection = selectBackfillMessages({
-    history: ages
+    history: Array.from({ length: BACKFILL_MAX_MESSAGES + 3 }, (_unused, index) => {
+      return 5_000 + index * 100
+    })
       .map((age) => {
         return historyMessage(messageIdAtAge(age))
       })
       .reverse(),
-    cursor,
+    cursor: messageIdAtAge(300_000),
     config,
     botUserId: BOT_USER_ID,
     nowMs: () => {
@@ -185,6 +178,11 @@ type BackfillHarness = {
   chatHandler: ChatHandler
 }
 
+// 空の配列と Set を BackfillHarness の要素型で受ける
+function toBackfillHarness(harness: BackfillHarness) {
+  return harness
+}
+
 function createBackfillHarness(
   history: readonly DiscordHistoryMessage[],
   options: {
@@ -195,78 +193,69 @@ function createBackfillHarness(
     // chatHandler が送る本文。既定では実応答。CHAT_UNAVAILABLE_REPLY など案内だけ送らせるテストで使う
     replyTextFor?: (message: DiscordChatMessage) => string
   } = {},
-): BackfillHarness {
-  const logs: Record<string, unknown>[] = []
-  const saved: string[] = []
+) {
   const handled: BackfillHarness['handled'] = []
   const sent: { content: string; nonce: string }[] = []
-  const answered: string[] = []
-  const unfinishedMessageIds = new Set<string>()
-  const liveProcessingMessageIds = new Set<string>()
 
-  const gateway: DiscordGateway = {
-    async connect() {},
-    async sendText(content, nonce) {
-      sent.push({ content, nonce })
-    },
-    fetchRecentMessages: options.noHistoryApi
-      ? undefined
-      : options.failFetch
-        ? async () => {
-            throw new Error('history fetch failed')
-          }
-        : async () => {
-            return [...history]
-          },
-    async registerCommands() {
-      return 2
-    },
-    async close() {},
-  }
-
-  const chatHandler: ChatHandler = {
-    async handle(message: DiscordChatMessage, reply) {
-      const record: BackfillHarness['handled'][number] = {
-        messageId: message.messageId,
-        content: message.content,
-      }
-      const replyText =
-        options.replyTextFor === undefined ? 'response' : options.replyTextFor(message)
-      // chatHandler は chunk と nonce を決める側。backfill の reply closure が呼ばれる
-      await reply(replyText, `nonce-${message.messageId}`)
-      record.replyText = replyText
-      handled.push(record)
-    },
-    async handleCommand() {},
-    async runControl() {
-      return { text: '' }
-    },
-    async inject() {
-      return { answer: '' }
-    },
-    async submitExternal() {
-      return ''
-    },
-    stopAccepting() {},
-    async drain() {},
-    tick() {},
-    setBotUserId() {},
-    pendingCount: () => {
-      return { queued: 0, processing: 0, elapsedMs: null }
-    },
-  }
-
-  return {
-    logs,
-    saved,
+  return toBackfillHarness({
+    logs: [],
+    saved: [],
     handled,
     sent,
-    answered,
-    unfinishedMessageIds,
-    liveProcessingMessageIds,
-    gateway,
-    chatHandler,
-  }
+    answered: [],
+    unfinishedMessageIds: new Set<string>(),
+    liveProcessingMessageIds: new Set<string>(),
+    gateway: {
+      async connect() {},
+      async sendText(content, nonce) {
+        sent.push({ content, nonce })
+      },
+      fetchRecentMessages: options.noHistoryApi
+        ? undefined
+        : options.failFetch
+          ? async () => {
+              throw new Error('history fetch failed')
+            }
+          : async () => {
+              return [...history]
+            },
+      async registerCommands() {
+        return 2
+      },
+      async close() {},
+    },
+    chatHandler: {
+      async handle(message: DiscordChatMessage, reply) {
+        const record: BackfillHarness['handled'][number] = {
+          messageId: message.messageId,
+          content: message.content,
+        }
+        const replyText =
+          options.replyTextFor === undefined ? 'response' : options.replyTextFor(message)
+        // chatHandler は chunk と nonce を決める側。backfill の reply closure が呼ばれる
+        await reply(replyText, `nonce-${message.messageId}`)
+        record.replyText = replyText
+        handled.push(record)
+      },
+      async handleCommand() {},
+      async runControl() {
+        return { text: '' }
+      },
+      async inject() {
+        return { answer: '' }
+      },
+      async submitExternal() {
+        return ''
+      },
+      stopAccepting() {},
+      async drain() {},
+      tick() {},
+      setBotUserId() {},
+      pendingCount: () => {
+        return { queued: 0, processing: 0, elapsedMs: null }
+      },
+    },
+  })
 }
 
 // transport.ts が backfill へ渡す deps の内、harness 側で決まる部分（テストごとに state・saveState・isHandled を足す）
@@ -395,21 +384,24 @@ test('backfill: live で既に処理した message は取り直さない', async
   const liveHandled = new Set<string>([liveId])
   let state: DiscordBotState = { ...newState(), lastSeenMessageId: cursor }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-    },
-    isHandled: (messageId) => {
-      return liveHandled.has(messageId)
-    },
-    markHandled: (messageId) => {
-      liveHandled.add(messageId)
-    },
-  })
-
-  assert.deepEqual(outcome.handled, [])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+        },
+        isHandled: (messageId) => {
+          return liveHandled.has(messageId)
+        },
+        markHandled: (messageId) => {
+          liveHandled.add(messageId)
+        },
+      })
+    ).handled,
+    [],
+  )
   assert.deepEqual(harness.handled, [])
   assert.equal(state.lastSeenMessageId, cursor, 'live で処理済みの id で cursor を動かし直さない')
   assert.ok(
@@ -424,19 +416,22 @@ test('backfill: history が読めなくても bot の起動を止めない（理
   const harness = createBackfillHarness([], { failFetch: true })
   let state: DiscordBotState = { ...newState(), lastSeenMessageId: cursor }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [],
+  )
   assert.equal(state.lastSeenMessageId, cursor)
   assert.ok(
     harness.logs.some((entry) => {
@@ -446,18 +441,21 @@ test('backfill: history が読めなくても bot の起動を止めない（理
 
   // gateway が history API を持たない（harness の noHistoryApi）場合も飛ばす
   const noApi = createBackfillHarness([], { noHistoryApi: true })
-  const outcomeNoApi = await runDiscordRestartBackfill({
-    ...harnessDeps(noApi),
-    state: newState(),
-    saveState: () => {},
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
   assert.equal(noApi.gateway.fetchRecentMessages, undefined)
-  assert.equal(outcomeNoApi.seeded, false)
+  assert.equal(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(noApi),
+        state: newState(),
+        saveState: () => {},
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).seeded,
+    false,
+  )
   assert.ok(
     noApi.logs.some((entry) => {
       return entry.reason === 'history_api_unavailable'
@@ -488,21 +486,23 @@ test('backfill: 停止中に届いた message は age 上限で捨てられず�
   const cursor = messageIdAtAge(200_000)
   const duringStopId = messageIdAtAge(20_000)
   const harness = createBackfillHarness([historyMessage(duringStopId), historyMessage(cursor)])
-  const state = noteDiscordSeenMessageId(newState(), cursor)
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [duringStopId])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state: noteDiscordSeenMessageId(newState(), cursor),
+        saveState: (next) => {
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [duringStopId],
+  )
 
   const received = harness.logs.find((entry) => {
     return entry.type === 'discord_backfill_received'
@@ -601,20 +601,18 @@ test('backfill: 上限を越えるとき unfinished を over_limit で落とさ�
   )
 
   // unfinished だけで上限を越えているときは、続ける古い順のまま古い側から落とす
-  const allUnfinished = selectBackfillMessages({
-    history,
-    cursor,
-    config,
-    botUserId: BOT_USER_ID,
-    nowMs: () => {
-      return NOW_MS
-    },
-    limit: 2,
-    unfinishedMessageIds: new Set<string>([unfinishedId, others[0]!, others[1]!, others[2]!]),
-  })
-
   assert.deepEqual(
-    allUnfinished.candidates.map((message) => {
+    selectBackfillMessages({
+      history,
+      cursor,
+      config,
+      botUserId: BOT_USER_ID,
+      nowMs: () => {
+        return NOW_MS
+      },
+      limit: 2,
+      unfinishedMessageIds: new Set<string>([unfinishedId, others[0]!, others[1]!, others[2]!]),
+    }).candidates.map((message) => {
       return message.messageId
     }),
     [others[1]!, others[2]!],
@@ -643,20 +641,24 @@ test('backfill: restart 前に受理して turn が終わっていなかった m
     unfinishedMessageIds: [unfinishedId],
   }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [unfinishedId, freshId], '古い順に取り直す')
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [unfinishedId, freshId],
+    '古い順に取り直す',
+  )
   assert.deepEqual(
     harness.handled.map((entry) => {
       return entry.messageId
@@ -700,20 +702,24 @@ test('backfill: history に届かない unfinished は unreachable として log
     unfinishedMessageIds: [unreachableUnfinishedId],
   }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [newerId], 'history にある message は取り直せる')
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [newerId],
+    'history にある message は取り直せる',
+  )
   assert.equal(harness.unfinishedMessageIds.has(unreachableUnfinishedId), false)
   assert.deepEqual(harness.saved, [newerId], 'unreachable な id で cursor を止めたままにしない')
 
@@ -753,19 +759,22 @@ test('backfill: history が 0 件の fetch では unfinished を unreachable に
     unfinishedMessageIds: [unfinishedId],
   }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [],
+  )
   assert.equal(harness.unfinishedMessageIds.has(unfinishedId), true)
   assert.equal(
     harness.logs.some((entry) => {
@@ -792,19 +801,22 @@ test('backfill: fetch 後に live で受理した unfinished は unreachable に
     unfinishedMessageIds: [liveUnfinishedId],
   }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-    },
-    isHandled: (messageId) => {
-      return messageId === liveUnfinishedId
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [olderId])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+        },
+        isHandled: (messageId) => {
+          return messageId === liveUnfinishedId
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [olderId],
+  )
   assert.equal(
     harness.unfinishedMessageIds.has(liveUnfinishedId),
     true,
@@ -827,7 +839,6 @@ test('backfill: over_limit で取り直せなかった unfinished より後ろ�
     unfinishedIds.push(messageIdAtAge(200_000 - index * 1_000))
   }
 
-  const droppedId = unfinishedIds[0]!
   const history: DiscordHistoryMessage[] = [historyMessage(cursor)]
 
   for (const messageId of unfinishedIds) {
@@ -846,21 +857,28 @@ test('backfill: over_limit で取り直せなかった unfinished より後ろ�
     unfinishedMessageIds: [...unfinishedIds],
   }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.equal(outcome.handled.length, BACKFILL_MAX_MESSAGES, '上限分の unfinished は取り直せる')
-  assert.ok(harness.unfinishedMessageIds.has(droppedId), '取り直せなかった id は unfinished に残る')
+  assert.equal(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled.length,
+    BACKFILL_MAX_MESSAGES,
+    '上限分の unfinished は取り直せる',
+  )
+  assert.ok(
+    harness.unfinishedMessageIds.has(unfinishedIds[0]!),
+    '取り直せなかった id は unfinished に残る',
+  )
   assert.equal(state.lastSeenMessageId, cursor, 'cursor を droppedId より後ろへ進めない')
 
   const summary = harness.logs.find((entry) => {
@@ -881,7 +899,6 @@ test('backfill: over_limit で落とした unfinished は stuckUnfinishedMessage
     unfinishedIds.push(messageIdAtAge(200_000 - index * 1_000))
   }
 
-  const droppedId = unfinishedIds[0]!
   const history: DiscordHistoryMessage[] = [historyMessage(cursor)]
 
   for (const messageId of unfinishedIds) {
@@ -918,14 +935,13 @@ test('backfill: over_limit で落とした unfinished は stuckUnfinishedMessage
 
   assert.ok(stuck !== undefined, 'over_limit で落とした unfinished を log に出す')
   assert.equal(stuck.count, 1)
-  assert.deepEqual(stuck.messageIds, [droppedId])
+  assert.deepEqual(stuck.messageIds, [unfinishedIds[0]!])
   assert.equal(stuck.cursor, cursor)
   assert.equal(stuck.maxMessages, BACKFILL_MAX_MESSAGES)
   assert.equal(stuck.fetchLimit, BACKFILL_FETCH_LIMIT)
 })
 
 test('backfill: selectBackfillMessages は unfinished ではない古い側を落としたぶんだけ stuck に出す', () => {
-  const cursor = messageIdAtAge(300_000)
   const ids: string[] = []
 
   for (let index = 0; index < BACKFILL_MAX_MESSAGES + 3; index += 1) {
@@ -933,18 +949,17 @@ test('backfill: selectBackfillMessages は unfinished ではない古い側を�
   }
 
   // 古い 22 件が unfinished、新しい 1 件だけ unfinished ではない（overflow 3 のうち 1 件は捨ててよい古い側）
-  const unfinishedMessageIds = new Set<string>(ids.slice(0, ids.length - 1))
   const selection = selectBackfillMessages({
     history: ids.map((messageId) => {
       return historyMessage(messageId)
     }),
-    cursor,
+    cursor: messageIdAtAge(300_000),
     config,
     botUserId: BOT_USER_ID,
     nowMs: () => {
       return NOW_MS
     },
-    unfinishedMessageIds,
+    unfinishedMessageIds: new Set<string>(ids.slice(0, ids.length - 1)),
   })
 
   assert.equal(selection.candidates.length, BACKFILL_MAX_MESSAGES)
@@ -977,20 +992,23 @@ test('backfill: 会話にならない unfinished（bot 自身・許可外 user�
     unfinishedMessageIds: [selfId, notAllowedId],
   }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [newerId])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [newerId],
+  )
   assert.deepEqual(
     [...harness.unfinishedMessageIds],
     [],
@@ -1007,21 +1025,22 @@ test('backfill: 会話にならない unfinished（bot 自身・許可外 user�
 function createNonceDedupeGateway(harness: BackfillHarness, usedNonces: Set<string>) {
   const delivered: { content: string; nonce: string }[] = []
 
-  const gateway: DiscordGateway = {
-    ...harness.gateway,
-    async sendText(content, nonce) {
-      harness.sent.push({ content, nonce })
+  return {
+    gateway: {
+      ...harness.gateway,
+      async sendText(content, nonce) {
+        harness.sent.push({ content, nonce })
 
-      if (usedNonces.has(nonce)) {
-        return
-      }
+        if (usedNonces.has(nonce)) {
+          return
+        }
 
-      usedNonces.add(nonce)
-      delivered.push({ content, nonce })
-    },
+        usedNonces.add(nonce)
+        delivered.push({ content, nonce })
+      },
+    } satisfies DiscordGateway,
+    delivered,
   }
-
-  return { gateway, delivered }
 }
 
 test('backfill: 取り直しの send は shutdown notice の nonce と衝突しない（Discord は過去数分の同じ nonce だけを 1 通にまとめる）', async () => {
@@ -1035,18 +1054,21 @@ test('backfill: 取り直しの send は shutdown notice の nonce と衝突し�
 
   harness.unfinishedMessageIds.add(replayId)
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    gateway,
-    state: noteDiscordSeenMessageId(newState(), cursor),
-    saveState: () => {},
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [replayId])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        gateway,
+        state: noteDiscordSeenMessageId(newState(), cursor),
+        saveState: () => {},
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [replayId],
+  )
   assert.equal(delivered.length, 1, 'notice と同じ nonce なら answer が Discord 側で落ちる')
   assert.notEqual(
     delivered[0]?.nonce,
@@ -1063,34 +1085,36 @@ test('backfill: 取り直しの複数 chunk に live と違う nonce が順に�
   const cursor = messageIdAtAge(200_000)
   const replayId = messageIdAtAge(60_000)
   const harness = createBackfillHarness([historyMessage(replayId), historyMessage(cursor)])
-  // chatHandler 側が live の answer と同じ nonce（chunk index 順）を渡す想定
-  const chatHandler: ChatHandler = {
-    ...harness.chatHandler,
-    async handle(message, reply) {
-      for (const [index, chunk] of ['1 chunk 目', '2 chunk 目', '3 chunk 目'].entries()) {
-        await reply(chunk, discordChatReplyNonce(message.messageId, index))
-      }
 
-      harness.handled.push({
-        messageId: message.messageId,
-        content: message.content,
-        replyText: '3 chunks',
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        // chatHandler 側が live の answer と同じ nonce（chunk index 順）を渡す想定
+        chatHandler: {
+          ...harness.chatHandler,
+          async handle(message, reply) {
+            for (const [index, chunk] of ['1 chunk 目', '2 chunk 目', '3 chunk 目'].entries()) {
+              await reply(chunk, discordChatReplyNonce(message.messageId, index))
+            }
+
+            harness.handled.push({
+              messageId: message.messageId,
+              content: message.content,
+              replyText: '3 chunks',
+            })
+          },
+        },
+        state: noteDiscordSeenMessageId(newState(), cursor),
+        saveState: () => {},
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
       })
-    },
-  }
-
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    chatHandler,
-    state: noteDiscordSeenMessageId(newState(), cursor),
-    saveState: () => {},
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [replayId])
+    ).handled,
+    [replayId],
+  )
   assert.deepEqual(
     harness.sent.map((entry) => {
       return entry.nonce
@@ -1138,21 +1162,21 @@ test('backfill: unfinished の id は cursor より古い側・age 上限の向�
   harness.unfinishedMessageIds.add(unfinishedBehind)
   let state: DiscordBotState = { ...newState(), lastSeenMessageId: cursor }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
   assert.deepEqual(
-    outcome.handled,
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
     [unfinishedBehind, fresh],
     'cursor より古い unfinished を先に、そのあと cursor より新しい取り直し（古い順）',
   )
@@ -1179,23 +1203,27 @@ test('backfill: live で処理中の id は reason:"live_processing" で飛ば�
   const markHandled: string[] = []
   let state: DiscordBotState = { ...newState(), lastSeenMessageId: cursor }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    // transport.ts の isHandled と同じ形（処理中もここで飛ばす）
-    isHandled: (messageId) => {
-      return harness.liveProcessingMessageIds.has(messageId)
-    },
-    markHandled: (messageId) => {
-      markHandled.push(messageId)
-    },
-  })
-
-  assert.deepEqual(outcome.handled, [], JSON.stringify(harness.logs))
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        // transport.ts の isHandled と同じ形（処理中もここで飛ばす）
+        isHandled: (messageId) => {
+          return harness.liveProcessingMessageIds.has(messageId)
+        },
+        markHandled: (messageId) => {
+          markHandled.push(messageId)
+        },
+      })
+    ).handled,
+    [],
+    JSON.stringify(harness.logs),
+  )
   assert.equal(harness.handled.length, 0, 'live 処理中の message へ backfill が turn を走らせない')
   assert.deepEqual(markHandled, [], 'live 側の処理に任せる')
   assert.ok(
@@ -1218,7 +1246,6 @@ test('backfill: live で処理中の id は reason:"live_processing" で飛ば�
 test('backfill: live 処理中の unfinished が history に届いていないときは unreachable にしない', async () => {
   // history は fetch 時点の快照。fetch より後に届いた live message はここに出ないだけで、message が無い
   // 証拠ではない（案 1 では受理の事実を liveMessageIds に書かないので isHandled にも入っていない）
-  const cursor = messageIdAtAge(60_000)
   const liveId = messageIdAtAge(30_000)
   const goneId = messageIdAtAge(40_000)
   const freshId = messageIdAtAge(10_000)
@@ -1226,22 +1253,25 @@ test('backfill: live 処理中の unfinished が history に届いていない�
   harness.unfinishedMessageIds.add(liveId)
   harness.unfinishedMessageIds.add(goneId)
   harness.liveProcessingMessageIds.add(liveId)
-  let state: DiscordBotState = { ...newState(), lastSeenMessageId: cursor }
+  let state: DiscordBotState = { ...newState(), lastSeenMessageId: messageIdAtAge(60_000) }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [freshId])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [freshId],
+  )
   assert.ok(
     harness.unfinishedMessageIds.has(liveId),
     'live で受理して実行中の id は fetch 結果に無いだけなので対象から出さない',
@@ -1275,20 +1305,23 @@ test('backfill: 案内だけ送った turn は answered に記録しない（not
   })
   let state: DiscordBotState = { ...newState(), lastSeenMessageId: cursor }
 
-  const outcome = await runDiscordRestartBackfill({
-    ...harnessDeps(harness),
-    state,
-    saveState: (next) => {
-      state = next
-      harness.saved.push(next.lastSeenMessageId ?? '')
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.deepEqual(outcome.handled, [noticeId])
+  assert.deepEqual(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(harness),
+        state,
+        saveState: (next) => {
+          state = next
+          harness.saved.push(next.lastSeenMessageId ?? '')
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).handled,
+    [noticeId],
+  )
   assert.deepEqual(harness.answered, [], '案内だけの turn を応答済みとして記録しない')
   assert.deepEqual(
     harness.sent.map((entry) => {
@@ -1306,9 +1339,11 @@ test('backfill: cursor が無い起動で unfinished があるとき、seed は 
   // 残り、selectBackfillMessages の candidate から外れてその後の prune（discord_unfinished_pruned）で
   // state file から消える。seed も同じ gate を通し、進められないなら cursor を null のまま置く
   const unfinishedId = messageIdAtAge(30_000)
-  const newerId = messageIdAtAge(1_000)
   const olderId = messageIdAtAge(90_000)
-  const harness = createBackfillHarness([historyMessage(newerId), historyMessage(unfinishedId)])
+  const harness = createBackfillHarness([
+    historyMessage(messageIdAtAge(1_000)),
+    historyMessage(unfinishedId),
+  ])
 
   harness.unfinishedMessageIds.add(unfinishedId)
 
@@ -1372,19 +1407,22 @@ test('backfill: cursor が無い起動で unfinished があるとき、seed は 
     unfinishedMessageIds: [unfinishedId],
   }
 
-  const olderOnlyOutcome = await runDiscordRestartBackfill({
-    ...harnessDeps(olderOnlyHarness),
-    state: olderOnlyState,
-    saveState: (next) => {
-      olderOnlyState = next
-    },
-    isHandled: () => {
-      return false
-    },
-    markHandled: () => {},
-  })
-
-  assert.equal(olderOnlyOutcome.seeded, true)
+  assert.equal(
+    (
+      await runDiscordRestartBackfill({
+        ...harnessDeps(olderOnlyHarness),
+        state: olderOnlyState,
+        saveState: (next) => {
+          olderOnlyState = next
+        },
+        isHandled: () => {
+          return false
+        },
+        markHandled: () => {},
+      })
+    ).seeded,
+    true,
+  )
   assert.equal(olderOnlyState.lastSeenMessageId, olderId)
   assert.deepEqual(
     [...olderOnlyHarness.unfinishedMessageIds],
@@ -1397,7 +1435,6 @@ test('backfill: unfinished と answered が同時に limit を超えるとき st
   // answered（前回の process で実応答を送った ids）は取り直し対象ではない。上限で落とすのは unfinished では
   // ない古い側からで、stuck（この round で取り直せない取り直し対象）に answered が混ざると log が意味を失う。
   // older-first の candidates: U1 / U2 / A1 / U3、limit 2 で overflow 2
-  const cursor = messageIdAtAge(400_000)
   const u1 = messageIdAtAge(100_000)
   const u2 = messageIdAtAge(90_000)
   const a1 = messageIdAtAge(80_000)
@@ -1405,7 +1442,7 @@ test('backfill: unfinished と answered が同時に limit を超えるとき st
   const selection = selectBackfillMessages({
     // gateway の fetch は新しい順
     history: [historyMessage(u3), historyMessage(a1), historyMessage(u2), historyMessage(u1)],
-    cursor,
+    cursor: messageIdAtAge(400_000),
     config,
     botUserId: BOT_USER_ID,
     nowMs: () => {

@@ -22,14 +22,19 @@ export function detectWorkerStall(
   activity: ProgressActivity,
   nowMs: number,
   thresholds: typeof STALL_THRESHOLDS_MS = STALL_THRESHOLDS_MS,
-): WorkerStall | null {
+) {
   if (activity.phaseStartedAtMs === null) {
     return null
   }
 
   const elapsedMs = nowMs - activity.phaseStartedAtMs
-  const stall = (kind: LoopStallKind) => {
-    return { kind, operation: activity.operation, detail: activity.detail ?? null, elapsedMs }
+  function stall(kind: LoopStallKind) {
+    return {
+      kind,
+      operation: activity.operation,
+      detail: activity.detail ?? null,
+      elapsedMs,
+    } satisfies WorkerStall
   }
 
   if (activity.operation === 'generation') {

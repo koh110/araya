@@ -16,14 +16,14 @@ import {
 
 const SHOW_PROPERTIES = 'ActiveState,SubState,UnitFileState,NRestarts,ExecMainStartTimestamp'
 
-function fakeOps(stdout: string, exitCode = 0): SystemdOps {
+function fakeOps(stdout: string, exitCode = 0) {
   const calls: string[][] = []
 
-  const ops: SystemdOps = {
+  return {
     systemctl: async (args) => {
       calls.push(args.slice())
 
-      const result: CommandResult = {
+      return {
         exitCode,
         stdout,
         stderr:
@@ -31,16 +31,12 @@ function fakeOps(stdout: string, exitCode = 0): SystemdOps {
             ? ''
             : 'Failed to get unit file state for unknown unit: No such device or address',
         timedOut: false,
-      }
-
-      return result
+      } satisfies CommandResult
     },
     loginctl: async () => {
       return { exitCode: 0, stdout: '', stderr: '', timedOut: false }
     },
-  }
-
-  return ops
+  } satisfies SystemdOps
 }
 
 test('araya service status: unit file・systemctl show・ready 記録をまとめて返す（token は読まない）', async () => {
@@ -96,12 +92,13 @@ test('araya service status: unit file・systemctl show・ready 記録をまと�
 
 test('araya service status: unit が無いときは install 前だと案内する（command は失敗しない）', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-status-missing-'))
-  const ops = fakeOps(
-    `ActiveState=inactive\nSubState=dead\nUnitFileState=invalid\nNRestarts=0\n`,
-    1,
-  )
 
-  const report = await readDiscordUnitStatus(ops, dataDir, dataDir, {})
+  const report = await readDiscordUnitStatus(
+    fakeOps(`ActiveState=inactive\nSubState=dead\nUnitFileState=invalid\nNRestarts=0\n`, 1),
+    dataDir,
+    dataDir,
+    {},
+  )
   assert.equal(report.installed, false)
   assert.equal(report.activeState, 'inactive')
   assert.equal(report.restarts, 0)
@@ -115,18 +112,22 @@ test('araya service status: unit が無いときは install 前だと案内す�
 test('araya service status: 読み取る property は state 用の名前一覧に限定する', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-status-props-'))
   const captured: string[][] = []
-  const ops: SystemdOps = {
-    systemctl: async (args) => {
-      captured.push(args.slice())
 
-      return { exitCode: 0, stdout: 'ActiveState=active\n', stderr: '', timedOut: false }
-    },
-    loginctl: async () => {
-      return { exitCode: 0, stdout: '', stderr: '', timedOut: false }
-    },
-  }
+  await readDiscordUnitStatus(
+    {
+      systemctl: async (args) => {
+        captured.push(args.slice())
 
-  await readDiscordUnitStatus(ops, dataDir, dataDir, {})
+        return { exitCode: 0, stdout: 'ActiveState=active\n', stderr: '', timedOut: false }
+      },
+      loginctl: async () => {
+        return { exitCode: 0, stdout: '', stderr: '', timedOut: false }
+      },
+    },
+    dataDir,
+    dataDir,
+    {},
+  )
   const args = captured[0] ?? []
   assert.deepEqual(args.slice(0, 3), ['--user', 'show', `--property=${SHOW_PROPERTIES}`])
   assert.ok(

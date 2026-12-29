@@ -22,6 +22,11 @@ async function makeStoreFixture() {
   return { root, databasePath: path.join(root, 'decision-inbox', 'work-groups.sqlite') }
 }
 
+// before を先に取得してから、read の結果がそれと同じことを確かめる
+async function expectSameAfter<T>(before: T, read: () => T | Promise<T>) {
+  assert.deepEqual(await read(), before)
+}
+
 test('work-group store: 認可後のexecution leaseを一つに制限し、process再起動後も保持する', async () => {
   const fixture = await makeStoreFixture()
   let store = await openWorkGroupStore(fixture.databasePath)
@@ -41,9 +46,14 @@ test('work-group store: 認可後のexecution leaseを一つに制限し、proce
 
     store.completeWorker(group.id, 'worker-1', 1_700_000_000_002)
     store.completeWorker(group.id, 'worker-2', 1_700_000_000_003)
-    const sealed = store.seal(group.id, group.revision, 1_700_000_000_004)
-    const started = store.startExecution(group.id, sealed.group.revision, 1_700_000_000_005)
-    assert.equal(started.state, 'in_progress')
+    assert.equal(
+      store.startExecution(
+        group.id,
+        store.seal(group.id, group.revision, 1_700_000_000_004).group.revision,
+        1_700_000_000_005,
+      ).state,
+      'in_progress',
+    )
 
     const leaseInput = {
       groupId: group.id,
@@ -80,13 +90,15 @@ test('work-group store: 認可後のexecution leaseを一つに制限し、proce
     assert.throws(() => {
       store.acquireExecutionLease(leaseInput)
     }, /work_group_lease_not_active/u)
-    const nextLease = store.acquireExecutionLease({
-      ...leaseInput,
-      ownerId: 'worker-1',
-      leaseRequestId: 'tool-call-4',
-      now: 1_700_000_000_007,
-    })
-    assert.equal(nextLease.ownerId, 'worker-1')
+    assert.equal(
+      store.acquireExecutionLease({
+        ...leaseInput,
+        ownerId: 'worker-1',
+        leaseRequestId: 'tool-call-4',
+        now: 1_700_000_000_007,
+      }).ownerId,
+      'worker-1',
+    )
   } finally {
     store.close()
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -129,16 +141,20 @@ test('work-group store: v1 databaseをlease対応schemaへmigrateしgroup state�
       }),
       sealed.group,
     )
-    const started = store.startExecution(group.id, sealed.group.revision, 1_700_000_000_004)
-    assert.equal(started.state, 'in_progress')
-    const lease = store.acquireExecutionLease({
-      groupId: group.id,
-      ownerId: 'worker-1',
-      expectedRevision: group.revision,
-      leaseRequestId: 'migrated-lease',
-      now: 1_700_000_000_005,
-    })
-    assert.equal(lease.workGroupId, group.id)
+    assert.equal(
+      store.startExecution(group.id, sealed.group.revision, 1_700_000_000_004).state,
+      'in_progress',
+    )
+    assert.equal(
+      store.acquireExecutionLease({
+        groupId: group.id,
+        ownerId: 'worker-1',
+        expectedRevision: group.revision,
+        leaseRequestId: 'migrated-lease',
+        now: 1_700_000_000_005,
+      }).workGroupId,
+      group.id,
+    )
   } finally {
     if (storeOpen) store.close()
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -158,8 +174,11 @@ test('work-group store: v3 migrationはactive leaseをhistoryへ引き継ぐ', a
       workerIds: [],
       now: 1_700_000_000_000,
     })
-    const sealed = store.seal(group.id, group.revision, 1_700_000_000_001)
-    store.startExecution(group.id, sealed.group.revision, 1_700_000_000_002)
+    store.startExecution(
+      group.id,
+      store.seal(group.id, group.revision, 1_700_000_000_001).group.revision,
+      1_700_000_000_002,
+    )
     const leaseInput = {
       groupId: group.id,
       ownerId: 'coordinator',
@@ -167,19 +186,20 @@ test('work-group store: v3 migrationはactive leaseをhistoryへ引き継ぐ', a
       leaseRequestId: 'active-before-migration',
       now: 1_700_000_000_003,
     }
-    const lease = store.acquireExecutionLease(leaseInput)
-    store.close()
-    storeOpen = false
+    await expectSameAfter(store.acquireExecutionLease(leaseInput), async () => {
+      store.close()
+      storeOpen = false
 
-    const legacy = new DatabaseSync(fixture.databasePath)
-    legacy.exec(
-      'DROP TABLE work_group_execution_lease_requests; ALTER TABLE work_group_execution_leases DROP COLUMN current_head_sha; PRAGMA user_version = 3',
-    )
-    legacy.close()
+      const legacy = new DatabaseSync(fixture.databasePath)
+      legacy.exec(
+        'DROP TABLE work_group_execution_lease_requests; ALTER TABLE work_group_execution_leases DROP COLUMN current_head_sha; PRAGMA user_version = 3',
+      )
+      legacy.close()
 
-    store = await openWorkGroupStore(fixture.databasePath)
-    storeOpen = true
-    assert.deepEqual(store.acquireExecutionLease(leaseInput), lease)
+      store = await openWorkGroupStore(fixture.databasePath)
+      storeOpen = true
+      return store.acquireExecutionLease(leaseInput)
+    })
     assert.equal(store.releaseExecutionLease(leaseInput), true)
   } finally {
     if (storeOpen) store.close()
@@ -201,8 +221,11 @@ test('work-group store: write authorizationはlease holderだけに認め、rele
     })
     assert.equal(store.hasActiveExecutionLease('coordinator'), false)
 
-    const sealed = store.seal(group.id, group.revision, 1_700_000_000_001)
-    store.startExecution(group.id, sealed.group.revision, 1_700_000_000_002)
+    store.startExecution(
+      group.id,
+      store.seal(group.id, group.revision, 1_700_000_000_001).group.revision,
+      1_700_000_000_002,
+    )
     const leaseInput = {
       groupId: group.id,
       ownerId: 'coordinator',
@@ -263,15 +286,18 @@ test('work-group store: coordinatorのactive groupはruntime bindingとして一
   const store = await openWorkGroupStore(fixture.databasePath)
 
   try {
-    const group = store.begin({
-      requestKey: 'coordinator:active-binding',
-      coordinatorId: 'coordinator',
-      target: { ...target, branch: 'refs/heads/active-binding' },
-      workerIds: [],
-      now: 1_700_000_000_000,
-    })
-
-    assert.deepEqual(store.getActiveGroupForCoordinator('coordinator'), group)
+    await expectSameAfter(
+      store.begin({
+        requestKey: 'coordinator:active-binding',
+        coordinatorId: 'coordinator',
+        target: { ...target, branch: 'refs/heads/active-binding' },
+        workerIds: [],
+        now: 1_700_000_000_000,
+      }),
+      () => {
+        return store.getActiveGroupForCoordinator('coordinator')
+      },
+    )
     assert.equal(store.getActiveGroupForCoordinator('another-conversation'), undefined)
     assert.throws(() => {
       store.begin({
@@ -311,22 +337,27 @@ test('work-group store: execution完了を冪等に記録し、次のqueued grou
       workerIds: [],
       now: 1_700_000_000_001,
     })
-    const third = store.begin({
-      requestKey: 'coordinator:third',
-      coordinatorId: 'coordinator-3',
-      target: {
-        ...target,
-        branch: 'refs/heads/completion',
-        pullRequestUrl: 'https://github.com/koh110/araya/pull/125',
-      },
-      workerIds: [],
-      now: 1_700_000_000_002,
-    })
+    assert.equal(
+      store.begin({
+        requestKey: 'coordinator:third',
+        coordinatorId: 'coordinator-3',
+        target: {
+          ...target,
+          branch: 'refs/heads/completion',
+          pullRequestUrl: 'https://github.com/koh110/araya/pull/125',
+        },
+        workerIds: [],
+        now: 1_700_000_000_002,
+      }).state,
+      'queued',
+    )
     assert.equal(second.state, 'queued')
-    assert.equal(third.state, 'queued')
 
-    const sealed = store.seal(first.id, first.revision, 1_700_000_000_003)
-    store.startExecution(first.id, sealed.group.revision, 1_700_000_000_004)
+    store.startExecution(
+      first.id,
+      store.seal(first.id, first.revision, 1_700_000_000_003).group.revision,
+      1_700_000_000_004,
+    )
     const completionInput = {
       groupId: first.id,
       ownerId: 'coordinator-1',

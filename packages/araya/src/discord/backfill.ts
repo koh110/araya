@@ -50,7 +50,7 @@ export type BackfillSelection = {
   stuckUnfinishedMessageIds: string[]
 }
 
-export function discordMessageTimestampMs(messageId: string): number | null {
+export function discordMessageTimestampMs(messageId: string) {
   try {
     return Number((BigInt(messageId) >> 22n) + BigInt(DISCORD_EPOCH_MS))
   } catch {
@@ -58,8 +58,15 @@ export function discordMessageTimestampMs(messageId: string): number | null {
   }
 }
 
+// 受信 log に載せる message の経過時間。id から時刻を読めない message は null（nowMs も呼ばない）
+function discordMessageAgeMs(messageId: string, nowMs: () => number) {
+  const createdMs = discordMessageTimestampMs(messageId)
+
+  return createdMs === null ? null : Math.max(0, nowMs() - createdMs)
+}
+
 // 受信できていなかった期間の長さを測るための、history の中で最新の id 時刻。id 単調増加なので比較だけで決まる
-function latestDiscordHistoryTimestampMs(history: readonly DiscordHistoryMessage[]): number | null {
+function latestDiscordHistoryTimestampMs(history: readonly DiscordHistoryMessage[]) {
   let newest: number | null = null
 
   for (const message of history) {
@@ -252,7 +259,7 @@ export function discordBackfillReplyNonce(messageId: string, chunkIndex: number)
   return `araya-${createHash('sha256').update(`backfill:${messageId}:${chunkIndex}`).digest('hex').slice(0, 18)}`
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string) {
   let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
@@ -442,22 +449,18 @@ export async function runDiscordRestartBackfill(
     if (deps.isHandled(message.messageId)) {
       // live gate で飛ばすのは「処理中」か「処理を終えた」id だけ。受理した事実は gate ではないので、
       // unfinished の id はここで飛ばされない（live が処理中の id は live 側が終わるまで待つ）
-      const reason = deps.liveProcessingMessageIds.has(message.messageId)
-        ? 'live_processing'
-        : 'already_handled'
-
-      deps.log({ type: 'discord_backfill_ignored', messageId: message.messageId, reason })
+      deps.log({
+        type: 'discord_backfill_ignored',
+        messageId: message.messageId,
+        reason: deps.liveProcessingMessageIds.has(message.messageId)
+          ? 'live_processing'
+          : 'already_handled',
+      })
 
       continue
     }
 
     deps.markHandled(message.messageId)
-
-    const ageMs = (() => {
-      const createdMs = discordMessageTimestampMs(message.messageId)
-
-      return createdMs === null ? null : Math.max(0, nowMs() - createdMs)
-    })()
 
     deps.log({
       type: 'discord_backfill_received',
@@ -465,7 +468,7 @@ export async function runDiscordRestartBackfill(
       userId: message.userId,
       channelId: message.channelId,
       mentionsBot: message.mentionsBot,
-      ageMs,
+      ageMs: discordMessageAgeMs(message.messageId, nowMs),
     })
 
     // chatHandler が渡す nonce は live の answer と同じ値（discordChatReplyNonce は messageId と chunk

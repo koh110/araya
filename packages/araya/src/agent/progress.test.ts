@@ -83,7 +83,7 @@ function assistantCallEntry(call: {
   id: string
   name: string
   arguments: Record<string, string | number | boolean | null>
-}): EntryRecord {
+}) {
   return {
     id: TEST_ENTRY_ID,
     conversationId: ROOT_CONVERSATION_ID,
@@ -107,7 +107,7 @@ function assistantCallEntry(call: {
         timestamp: 1,
       },
     ],
-  }
+  } satisfies EntryRecord
 }
 
 function callView(
@@ -124,7 +124,7 @@ function callView(
 function toolResultEntry(
   call: { id: string; name: string },
   result: { text?: string; isError?: boolean },
-): EntryRecord {
+) {
   return {
     id: TEST_ENTRY_ID,
     conversationId: ROOT_CONVERSATION_ID,
@@ -139,7 +139,7 @@ function toolResultEntry(
         timestamp: 1,
       },
     ],
-  }
+  } satisfies EntryRecord
 }
 
 /** call を issue した assistant entry と tool 結果を同じ view window に並べた view（assistant entry は省略できる） */
@@ -148,27 +148,33 @@ function completedCallView(
   call: { id: string; name: string; arguments?: Record<string, string | number | boolean | null> },
   result: { text?: string; isError?: boolean },
 ) {
-  const callEntry =
-    call.arguments === undefined
-      ? []
-      : [assistantCallEntry({ id: call.id, name: call.name, arguments: call.arguments })]
-
   return {
     conversation: { id: ROOT_CONVERSATION_ID },
-    entries: [...callEntry, toolResultEntry(call, result)],
+    entries: [
+      ...(call.arguments === undefined
+        ? []
+        : [assistantCallEntry({ id: call.id, name: call.name, arguments: call.arguments })]),
+      toolResultEntry(call, result),
+    ],
     docs: { [LiveDoc.definition.kind]: live },
   } satisfies ConversationView
 }
 
-function nextGenerationLiveDoc(): JsonObject {
-  return { run: { inputs: ['main-run'] }, generation: { attempt: 2 } }
+function nextGenerationLiveDoc() {
+  return { run: { inputs: ['main-run'] }, generation: { attempt: 2 } } satisfies JsonObject
 }
 
 /** fenced code block の本文だけを取り出す（label 行と fence 行を除く） */
 function noticeBody(text: string) {
-  const lines = text.split('\n')
+  return text.split('\n').slice(2, -1).join('\n')
+}
 
-  return lines.slice(2, -1).join('\n')
+async function closeAfter(monitor: { close: () => Promise<unknown> }, body: () => Promise<void>) {
+  try {
+    await body()
+  } finally {
+    await monitor.close()
+  }
 }
 
 function makeProgressFixture(
@@ -655,16 +661,21 @@ test('progress monitor: command 要約は 120 字を超えたら … で切る',
   const monitor = await fixture.monitorPromise
 
   try {
-    const command = `echo ${Array.from({ length: 40 }, (_, index) => {
-      return `arg${index.toString()}`
-    }).join(' ')}`
     await fixture.updateRoot(
       callView(
         {
           run: { inputs: ['main-run'] },
           tools: [{ status: 'running', name: 'bash', callId: 'bash-long' }],
         },
-        { id: 'bash-long', name: 'bash', arguments: { command } },
+        {
+          id: 'bash-long',
+          name: 'bash',
+          arguments: {
+            command: `echo ${Array.from({ length: 40 }, (_, index) => {
+              return `arg${index.toString()}`
+            }).join(' ')}`,
+          },
+        },
       ),
     )
     await new Promise((resolve) => {
@@ -682,9 +693,7 @@ test('progress monitor: command 要約は 120 字を超えたら … で切る',
 
 test('progress monitor: 同一 run の通知は 8 通で打ち切り、log には数値だけ残す', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
-  const monitor = await fixture.monitorPromise
-
-  try {
+  await closeAfter(await fixture.monitorPromise, async () => {
     for (let index = 0; index < 30; index += 1) {
       await fixture.updateRoot(
         callView(
@@ -720,9 +729,7 @@ test('progress monitor: 同一 run の通知は 8 通で打ち切り、log に�
       'skipped',
       'type',
     ])
-  } finally {
-    await monitor.close()
-  }
+  })
 })
 
 test('progress monitor: 自動進捗は 10 秒 window 内の複数の tool call を 1 通にまとめる', async () => {
@@ -736,7 +743,7 @@ test('progress monitor: 自動進捗は 10 秒 window 内の複数の tool call 
   })
   const monitor = await fixture.monitorPromise
 
-  const bashView = (callId: string, command: string) => {
+  function bashView(callId: string, command: string) {
     return callView(
       {
         run: { inputs: ['main-run'] },
@@ -780,14 +787,19 @@ test('progress monitor: bash 実行中 notice は command 全文を fenced code 
   const monitor = await fixture.monitorPromise
 
   try {
-    const command = 'git commit -m "first line\n  second line" && git push origin main'
     await fixture.updateRoot(
       callView(
         {
           run: { inputs: ['main-run'] },
           tools: [{ status: 'running', name: 'bash', callId: 'bash-multiline' }],
         },
-        { id: 'bash-multiline', name: 'bash', arguments: { command } },
+        {
+          id: 'bash-multiline',
+          name: 'bash',
+          arguments: {
+            command: 'git commit -m "first line\n  second line" && git push origin main',
+          },
+        },
       ),
     )
     await new Promise((resolve) => {
@@ -965,9 +977,7 @@ test('progress monitor: bash が完了しても tool 結果の本文はどの no
 
 test('progress monitor: bash 以外の tool（read / write / edit・task・未知 tool）の結果本文も notice に送らない', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
-  const monitor = await fixture.monitorPromise
-
-  try {
+  await closeAfter(await fixture.monitorPromise, async () => {
     // task と未知 tool（Object.prototype の key とぶつかる名前も含む）は name・arguments・result 本文を出さない
     for (const [name, path] of [
       ['read', 'notes.md'],
@@ -990,9 +1000,7 @@ test('progress monitor: bash 以外の tool（read / write / edit・task・未�
     }
 
     assert.deepEqual(fixture.delivered, [])
-  } finally {
-    await monitor.close()
-  }
+  })
 })
 
 test('progress monitor: 実行中 notice の command は env 指定・pipe・リダイレクトを含む全文を末尾まで出す', async () => {
@@ -1041,9 +1049,7 @@ test('progress monitor: 実行中 notice の command は env 指定・pipe・リ
 
 test('progress monitor: tool 結果が混ざっても実行中 notice の per-run cap は 8 通で打ち切る', async () => {
   const fixture = makeProgressFixture({ rootView: liveView({ run: { inputs: ['main-run'] } }) })
-  const monitor = await fixture.monitorPromise
-
-  try {
+  await closeAfter(await fixture.monitorPromise, async () => {
     for (let index = 0; index < 12; index += 1) {
       const call = {
         id: `bash-${index.toString()}`,
@@ -1098,9 +1104,7 @@ test('progress monitor: tool 結果が混ざっても実行中 notice の per-ru
       'skipped',
       'type',
     ])
-  } finally {
-    await monitor.close()
-  }
+  })
 })
 
 test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 window 内の自動進捗は 1 通にまとまる', async () => {
@@ -1114,7 +1118,7 @@ test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 wind
   })
   const monitor = await fixture.monitorPromise
 
-  const bashView = (callId: string, command: string) => {
+  function bashView(callId: string, command: string) {
     return callView(
       {
         run: { inputs: ['main-run'] },
@@ -1124,7 +1128,7 @@ test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 wind
     )
   }
 
-  const completedView = (callId: string, command: string) => {
+  function completedView(callId: string, command: string) {
     return completedCallView(
       nextGenerationLiveDoc(),
       { id: callId, name: 'bash', arguments: { command } },
@@ -1161,8 +1165,7 @@ test('progress monitor: bash 完了の tool 結果が混ざっても 10 秒 wind
       0,
     )
 
-    const status = monitor.snapshot()
-    assert.equal(status.main?.operation, 'generation')
+    assert.equal(monitor.snapshot().main?.operation, 'generation')
   } finally {
     await monitor.close()
   }
@@ -1386,14 +1389,17 @@ test('progress monitor: 設定secretを切り詰め前にredactして断片漏�
   const monitor = await fixture.monitorPromise
 
   try {
-    const command = `echo ${'safe '.repeat(117)}${secret}`
     await fixture.updateRoot(
       callView(
         {
           run: { inputs: ['main-run'] },
           tools: [{ status: 'running', name: 'bash', callId: 'redaction-cutoff' }],
         },
-        { id: 'redaction-cutoff', name: 'bash', arguments: { command } },
+        {
+          id: 'redaction-cutoff',
+          name: 'bash',
+          arguments: { command: `echo ${'safe '.repeat(117)}${secret}` },
+        },
       ),
     )
     await new Promise((resolve) => {

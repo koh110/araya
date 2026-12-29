@@ -35,12 +35,7 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
   let deliverProgress:
     | Parameters<typeof createDefaultArayaAgentSession>[0]['deliverProgress']
     | undefined
-  let resolveDelivered = () => {}
-  let rejectDelivered = (_error: unknown) => {}
-  const delivered = new Promise<void>((resolve, reject) => {
-    resolveDelivered = resolve
-    rejectDelivered = reject
-  })
+  const delivered = Promise.withResolvers<void>()
   let task: Promise<number> | undefined
 
   try {
@@ -90,9 +85,9 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
                   throw new Error('task report transport unavailable')
                 }
                 await deliverReport('worker', abortBody, abortEventId, 'task-abort')
-                resolveDelivered()
+                delivered.resolve()
               } catch (error) {
-                rejectDelivered(error)
+                delivered.reject(error)
                 throw error
               }
             },
@@ -108,7 +103,7 @@ test('tool progress reaches the real Discord and Paseo adapters with one stable 
       },
     })
 
-    await delivered
+    await delivered.promise
     const response = await new Promise<Record<string, unknown>>((resolve, reject) => {
       const socket = createConnection(frontendBridgeSocketPath(dataDir))
       let serialized = ''

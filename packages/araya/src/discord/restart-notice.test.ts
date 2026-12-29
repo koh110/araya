@@ -18,18 +18,19 @@ test('restart notice: 停止通知を permission channel 宛に Bot token 付き
     init: { method: string; headers: Record<string, string>; body: string }
   }[] = []
 
-  const ok = await postDiscordRestartNotice({
-    botToken: BOT_TOKEN,
-    channelId: CHANNEL_ID,
-    text: RESTART_STOPPING_TEXT,
-    fetchImpl: async (url, init) => {
-      calls.push({ url, init })
+  assert.equal(
+    await postDiscordRestartNotice({
+      botToken: BOT_TOKEN,
+      channelId: CHANNEL_ID,
+      text: RESTART_STOPPING_TEXT,
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init })
 
-      return { ok: true }
-    },
-  })
-
-  assert.equal(ok, true)
+        return { ok: true }
+      },
+    }),
+    true,
+  )
   assert.equal(calls.length, 1)
   assert.equal(calls[0]?.url, `https://discord.com/api/v10/channels/${CHANNEL_ID}/messages`)
   assert.equal(calls[0]?.init.method, 'POST')
@@ -38,25 +39,29 @@ test('restart notice: 停止通知を permission channel 宛に Bot token 付き
 })
 
 test('restart notice: POST 失敗は throw せず false を返す（restart を止めない）', async () => {
-  const notOk = await postDiscordRestartNotice({
-    botToken: BOT_TOKEN,
-    channelId: CHANNEL_ID,
-    text: RESTART_STOPPING_TEXT,
-    fetchImpl: async () => {
-      return { ok: false }
-    },
-  })
-  assert.equal(notOk, false)
+  assert.equal(
+    await postDiscordRestartNotice({
+      botToken: BOT_TOKEN,
+      channelId: CHANNEL_ID,
+      text: RESTART_STOPPING_TEXT,
+      fetchImpl: async () => {
+        return { ok: false }
+      },
+    }),
+    false,
+  )
 
-  const threw = await postDiscordRestartNotice({
-    botToken: BOT_TOKEN,
-    channelId: CHANNEL_ID,
-    text: RESTART_STOPPING_TEXT,
-    fetchImpl: async () => {
-      throw new Error('network down')
-    },
-  })
-  assert.equal(threw, false)
+  assert.equal(
+    await postDiscordRestartNotice({
+      botToken: BOT_TOKEN,
+      channelId: CHANNEL_ID,
+      text: RESTART_STOPPING_TEXT,
+      fetchImpl: async () => {
+        throw new Error('network down')
+      },
+    }),
+    false,
+  )
 })
 
 test('restart notice: 前回 ready の有無で起動 message を分ける', () => {

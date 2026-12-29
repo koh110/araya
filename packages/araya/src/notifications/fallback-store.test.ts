@@ -30,13 +30,13 @@ test('notification fallback journal survives restart with per-sink and chunk del
 
   try {
     await createNotificationFallbackJournal(dataDir).replace([record])
-    const restartedJournal = createNotificationFallbackJournal(dataDir)
-    assert.deepEqual(await restartedJournal.load(), [record])
+    assert.deepEqual(await createNotificationFallbackJournal(dataDir).load(), [record])
 
-    const directoryStat = await fs.stat(path.join(dataDir, 'notifications'))
-    const fileStat = await fs.stat(path.join(dataDir, 'notifications', 'fallback.json'))
-    assert.equal(directoryStat.mode & 0o777, 0o700)
-    assert.equal(fileStat.mode & 0o777, 0o600)
+    assert.equal((await fs.stat(path.join(dataDir, 'notifications'))).mode & 0o777, 0o700)
+    assert.equal(
+      (await fs.stat(path.join(dataDir, 'notifications', 'fallback.json'))).mode & 0o777,
+      0o600,
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

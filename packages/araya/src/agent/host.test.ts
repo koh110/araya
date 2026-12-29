@@ -183,8 +183,7 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
     const second = await openHost()
 
     try {
-      const status = await second.submit('STATUS-CHECK', 'message-2')
-      assert.match(status, /"name":"worker-1"/u)
+      assert.match(await second.submit('STATUS-CHECK', 'message-2'), /"name":"worker-1"/u)
 
       // 同じ name の spawn は child を増やさない
       let dupTurn = 0
@@ -331,6 +330,104 @@ test('agent host: abort で送信待ちの task report retention も解除する
   assert.equal(releasedEvents.length, 2)
 })
 
+async function clearTimeoutAfter(timer: NodeJS.Timeout, body: () => Promise<void>) {
+  try {
+    await body()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// body の成否にかかわらず、並走させた処理を cleanup へ渡して片付ける
+async function settleThen(
+  pending: Promise<unknown>,
+  body: () => Promise<void>,
+  cleanup: (pending: Promise<unknown>) => Promise<void>,
+) {
+  try {
+    await body()
+  } finally {
+    await cleanup(pending)
+  }
+}
+
+// reporter の test 用の内部 seam として扱う
+function toDeliverySeam(reporter: ReporterDeliveryTestSeam) {
+  return reporter
+}
+
+function toAbortSeam(reporter: ReporterAbortTestSeam) {
+  return reporter
+}
+
+// 送信途中で abort された reporter task
+function abortingTask() {
+  return {
+    input: { name: 'worker' },
+    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
+  }
+}
+
+function abortRuntime(committedStates: Array<{ status: string }>, signal: AbortSignal) {
+  return {
+    taskId: 'test-reporter-task',
+    conversation: async () => {
+      return undefined
+    },
+    now: () => {
+      return 1_700_000_000_000
+    },
+    signal,
+    commit: async (update: () => { status: string }) => {
+      const next = update()
+      committedStates.push(next)
+      return next
+    },
+  }
+}
+
+// 開始済みの処理を、body で状態を確かめて進めた後に待つ
+async function awaitAfter<T>(pending: Promise<T>, body: () => Promise<void>) {
+  await body()
+  return await pending
+}
+
+// 実行中の run に後続 input を積んでから run を失敗させ、後続 input の決着を返す
+async function settleBehindFailure(input: {
+  failed: Promise<string>
+  waitForRunning: () => Promise<void>
+  queue: () => Promise<string>
+  release: () => Promise<void>
+}) {
+  await input.waitForRunning()
+  return await settleQueued(input.failed, input.queue(), input.release)
+}
+
+async function settleQueued(
+  failed: Promise<string>,
+  queuedBehind: Promise<string>,
+  release: () => Promise<void>,
+) {
+  await release()
+  await assert.rejects(failed, /araya_agent_unanswered/u)
+
+  return await Promise.race([
+    queuedBehind.then(
+      (text) => {
+        return `resolved:${text}`
+      },
+      () => {
+        return 'rejected'
+      },
+    ),
+    new Promise<string>((resolve) => {
+      setTimeout(() => {
+        return resolve('pending')
+      }, 20_000).unref()
+    }),
+  ])
+}
+
 test('agent host: reporter の child input は task abort と原子的に受け付ける', async () => {
   const admissions: unknown[] = []
   const submissions: unknown[] = []
@@ -351,38 +448,40 @@ test('agent host: reporter の child input は task abort と原子的に受け�
       }
     },
   }
-  const reporter: ReporterDeliveryTestSeam = createReporterTask({
-    deliveryRetryMs: 1,
-    redact: (value) => {
-      return value
+  await toDeliverySeam(
+    createReporterTask({
+      deliveryRetryMs: 1,
+      redact: (value) => {
+        return value
+      },
+      deliverReport: async () => {},
+    }),
+  ).definition.phases.deliver(
+    {
+      input: {
+        name: 'worker',
+        childConversationId: 2,
+        mainConversationId: 1,
+        message: 'requested work',
+      },
+      state: { checkpoint: { phase: 'deliver' } },
     },
-    deliverReport: async () => {},
-  })
-  const runtime = {
-    signal: new AbortController().signal,
-    conversation: async () => {
-      return child
+    {
+      signal: new AbortController().signal,
+      conversation: async () => {
+        return child
+      },
+      commit: async (update: (tx: unknown) => unknown) => {
+        inCommit = true
+        try {
+          await update({})
+        } finally {
+          inCommit = false
+        }
+      },
     },
-    commit: async (update: (tx: unknown) => unknown) => {
-      inCommit = true
-      try {
-        await update({})
-      } finally {
-        inCommit = false
-      }
-    },
-  }
-  const task = {
-    input: {
-      name: 'worker',
-      childConversationId: 2,
-      mainConversationId: 1,
-      message: 'requested work',
-    },
-    state: { checkpoint: { phase: 'deliver' } },
-  }
-
-  await reporter.definition.phases.deliver(task, runtime, {})
+    {},
+  )
 
   assert.equal(admissions.length, 1)
   assert.deepEqual(submissions, admissions)
@@ -392,43 +491,28 @@ test('agent host: abort 通知の永続受付に失敗しても handler の中�
   const attemptedEvents: string[] = []
   const releasedEvents: string[] = []
   const committedStates: Array<{ status: string }> = []
-  const reporter: ReporterAbortTestSeam = createReporterTask({
-    deliveryRetryMs: 1,
-    redact: (value) => {
-      return value
-    },
-    deliverReport: async (_name, _text, eventId, kind) => {
-      attemptedEvents.push(eventId)
-      // 最初の 2 回は永続受付が拒否される（journal 容量上限など）。3 回目に受け付けられる
-      if (kind === 'task-abort' && attemptedEvents.length <= 2) {
-        throw new Error('persistence rejected')
-      }
-    },
-    releaseReport: async (eventId) => {
-      releasedEvents.push(eventId)
-    },
-  })
-  const runtime = {
-    taskId: 'test-reporter-task',
-    conversation: async () => {
-      return undefined
-    },
-    now: () => {
-      return 1_700_000_000_000
-    },
-    signal: new AbortController().signal,
-    commit: async (update: () => { status: string }) => {
-      const next = update()
-      committedStates.push(next)
-      return next
-    },
-  }
-  const task = {
-    input: { name: 'worker' },
-    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
-  }
-
-  await reporter.definition.abort(task, runtime, {})
+  await toAbortSeam(
+    createReporterTask({
+      deliveryRetryMs: 1,
+      redact: (value) => {
+        return value
+      },
+      deliverReport: async (_name, _text, eventId, kind) => {
+        attemptedEvents.push(eventId)
+        // 最初の 2 回は永続受付が拒否される（journal 容量上限など）。3 回目に受け付けられる
+        if (kind === 'task-abort' && attemptedEvents.length <= 2) {
+          throw new Error('persistence rejected')
+        }
+      },
+      releaseReport: async (eventId) => {
+        releasedEvents.push(eventId)
+      },
+    }),
+  ).definition.abort(
+    abortingTask(),
+    abortRuntime(committedStates, new AbortController().signal),
+    {},
+  )
 
   // pi-durable は abort handler の sleep を拒否して task を faulted にするので、sleeping へは戻さない。
   // 受付できるまで handler の中で同じ event ID で再送し、受け付けたら terminal 化する
@@ -448,49 +532,33 @@ test('agent host: abort 通知の受付待ち中に signal が止まったら te
   const releasedEvents: string[] = []
   const committedStates: Array<{ status: string }> = []
   const controller = new AbortController()
-  const reporter: ReporterAbortTestSeam = createReporterTask({
-    // 待ち時間より先に signal が止まる（Harness の close）ことを確かめるため、長い待ち時間にする
-    deliveryRetryMs: 60_000,
-    redact: (value) => {
-      return value
+  await awaitAfter(
+    toAbortSeam(
+      createReporterTask({
+        // 待ち時間より先に signal が止まる（Harness の close）ことを確かめるため、長い待ち時間にする
+        deliveryRetryMs: 60_000,
+        redact: (value) => {
+          return value
+        },
+        deliverReport: async (_name, _text, eventId) => {
+          attemptedEvents.push(eventId)
+          throw new Error('persistence rejected')
+        },
+        releaseReport: async (eventId) => {
+          releasedEvents.push(eventId)
+        },
+      }),
+    ).definition.abort(abortingTask(), abortRuntime(committedStates, controller.signal), {}),
+    async () => {
+      assert.ok(
+        await waitUntil(() => {
+          return attemptedEvents.length >= 1
+        }, 5_000),
+        'abort 通知の最初の受付が試されなかった',
+      )
+      controller.abort()
     },
-    deliverReport: async (_name, _text, eventId) => {
-      attemptedEvents.push(eventId)
-      throw new Error('persistence rejected')
-    },
-    releaseReport: async (eventId) => {
-      releasedEvents.push(eventId)
-    },
-  })
-  const runtime = {
-    taskId: 'test-reporter-task',
-    conversation: async () => {
-      return undefined
-    },
-    now: () => {
-      return 1_700_000_000_000
-    },
-    signal: controller.signal,
-    commit: async (update: () => { status: string }) => {
-      const next = update()
-      committedStates.push(next)
-      return next
-    },
-  }
-  const task = {
-    input: { name: 'worker' },
-    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
-  }
-
-  const running = reporter.definition.abort(task, runtime, {})
-  assert.ok(
-    await waitUntil(() => {
-      return attemptedEvents.length >= 1
-    }, 5_000),
-    'abort 通知の最初の受付が試されなかった',
   )
-  controller.abort()
-  await running
 
   // terminal にも sleeping にもせず、retention も解除しない（通知を受け付けていないので）
   assert.deepEqual(committedStates, [])
@@ -502,40 +570,25 @@ test('agent host: abort 通知を受け付けられないまま上限回数に�
   const attemptedEvents: string[] = []
   const committedStates: Array<{ status: string }> = []
   const logs: Record<string, unknown>[] = []
-  const reporter: ReporterAbortTestSeam = createReporterTask({
-    deliveryRetryMs: 0,
-    redact: (value) => {
-      return value
-    },
-    deliverReport: async (_name, _text, eventId) => {
-      attemptedEvents.push(eventId)
-      throw new Error('persistence rejected: secret-detail')
-    },
-    log: (entry) => {
-      return logs.push(entry)
-    },
-  })
-  const runtime = {
-    taskId: 'test-reporter-task',
-    conversation: async () => {
-      return undefined
-    },
-    now: () => {
-      return 1_700_000_000_000
-    },
-    signal: new AbortController().signal,
-    commit: async (update: () => { status: string }) => {
-      const next = update()
-      committedStates.push(next)
-      return next
-    },
-  }
-  const task = {
-    input: { name: 'worker' },
-    state: { checkpoint: { phase: 'send', report: 'partial report', answer: 'main answer' } },
-  }
-
-  await reporter.definition.abort(task, runtime, {})
+  await toAbortSeam(
+    createReporterTask({
+      deliveryRetryMs: 0,
+      redact: (value) => {
+        return value
+      },
+      deliverReport: async (_name, _text, eventId) => {
+        attemptedEvents.push(eventId)
+        throw new Error('persistence rejected: secret-detail')
+      },
+      log: (entry) => {
+        return logs.push(entry)
+      },
+    }),
+  ).definition.abort(
+    abortingTask(),
+    abortRuntime(committedStates, new AbortController().signal),
+    {},
+  )
 
   assert.equal(attemptedEvents.length, ABORT_NOTICE_MAX_ATTEMPTS)
   assert.deepEqual(
@@ -559,53 +612,57 @@ test('agent host: 中止の通知を受け付けた後も、作業 session が�
   const childStopped = Promise.withResolvers<void>()
   const notified: string[] = []
   const committedStates: Array<{ status: string }> = []
-  const reporter: ReporterAbortTestSeam = createReporterTask({
-    deliveryRetryMs: 1,
-    redact: (value) => {
-      return value
-    },
-    deliverReport: async (_name, _text, _eventId, kind) => {
-      notified.push(kind)
-    },
-  })
-  const running = reporter.definition.abort(
-    {
-      input: { name: 'worker', childConversationId: 42 },
-      state: { checkpoint: { phase: 'deliver' } },
-    },
-    {
-      taskId: 'test-reporter-task',
-      conversation: async (id: number) => {
-        assert.equal(id, 42)
-        return {
-          abort: async () => {
-            await childStopped.promise
-          },
-        }
+  await awaitAfter(
+    toAbortSeam(
+      createReporterTask({
+        deliveryRetryMs: 1,
+        redact: (value) => {
+          return value
+        },
+        deliverReport: async (_name, _text, _eventId, kind) => {
+          notified.push(kind)
+        },
+      }),
+    ).definition.abort(
+      {
+        input: { name: 'worker', childConversationId: 42 },
+        state: { checkpoint: { phase: 'deliver' } },
       },
-      signal: new AbortController().signal,
-      commit: async (update: () => { status: string }) => {
-        const next = update()
-        committedStates.push(next)
-        return next
+      {
+        taskId: 'test-reporter-task',
+        conversation: async (id: number) => {
+          assert.equal(id, 42)
+          return {
+            abort: async () => {
+              await childStopped.promise
+            },
+          }
+        },
+        signal: new AbortController().signal,
+        commit: async (update: () => { status: string }) => {
+          const next = update()
+          committedStates.push(next)
+          return next
+        },
       },
-    },
-    {},
-  )
-  assert.ok(
-    await waitUntil(() => {
-      return notified.length > 0
-    }, 5_000),
-    '中止の通知が送られなかった',
-  )
-  // 完了にする処理が先に進むなら、この間に commit される
-  await new Promise((resolve) => {
-    setTimeout(resolve, 50)
-  })
-  assert.equal(committedStates.length, 0)
+      {},
+    ),
+    async () => {
+      assert.ok(
+        await waitUntil(() => {
+          return notified.length > 0
+        }, 5_000),
+        '中止の通知が送られなかった',
+      )
+      // 完了にする処理が先に進むなら、この間に commit される
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50)
+      })
+      assert.equal(committedStates.length, 0)
 
-  childStopped.resolve()
-  await running
+      childStopped.resolve()
+    },
+  )
   assert.deepEqual(notified, ['task-abort'])
   assert.deepEqual(
     committedStates.map((state) => {
@@ -738,8 +795,9 @@ test('agent host: 選択中モデルの要約出力枠を使う compaction reser
   let observedReserveTokens: number | undefined
   const modelKey = `${models.model.provider}/${models.model.id}`
   vi.spyOn(Harness, 'open').mockImplementation(async (storage, options, context) => {
-    const settings = typeof options.settings === 'function' ? options.settings() : options.settings
-    observedReserveTokens = settings?.compaction?.modelOverrides?.[modelKey]?.reserveTokens
+    observedReserveTokens = (
+      typeof options.settings === 'function' ? options.settings() : options.settings
+    )?.compaction?.modelOverrides?.[modelKey]?.reserveTokens
     return await openHarness(storage, options, context)
   })
   let host: Awaited<ReturnType<typeof openArayaAgentHost>> | undefined
@@ -780,8 +838,8 @@ test('agent host: agent.compaction の policy が指定されていれば harnes
       }
     | undefined
   vi.spyOn(Harness, 'open').mockImplementation(async (storage, options, context) => {
-    const settings = typeof options.settings === 'function' ? options.settings() : options.settings
-    observed = settings?.compaction
+    observed = (typeof options.settings === 'function' ? options.settings() : options.settings)
+      ?.compaction
     return await openHarness(storage, options, context)
   })
   let host: Awaited<ReturnType<typeof openArayaAgentHost>> | undefined
@@ -908,46 +966,32 @@ test('agent host: run が model_error で失敗しても後ろに queued の inp
     })
 
     try {
-      const failed = host.submit('CASE-STALLED-RUN', 'message-stalled')
-      let toolStarted = false
-
-      for (let attempt = 0; attempt < 200 && !toolStarted; attempt += 1) {
-        toolStarted = await exists(startedPath)
-
-        if (!toolStarted) {
-          await new Promise((resolve) => {
-            setTimeout(resolve, 100)
-          })
-        }
-      }
-
-      assert.equal(toolStarted, true, 'tool が始まらない')
-
-      // run 実行中に届いた input → queued。この input が失敗後も流れるか
-      const queuedBehind = host.submit('CASE-QUEUED-BEHIND', 'message-queued-behind')
-      await fs.writeFile(releasePath, 'release')
-
-      await assert.rejects(failed, /araya_agent_unanswered/u)
-
-      const settled = await Promise.race([
-        queuedBehind.then(
-          (text) => {
-            return `resolved:${text}`
-          },
-          () => {
-            return 'rejected'
-          },
-        ),
-        new Promise<string>((resolve) => {
-          const timer = setTimeout(() => {
-            return resolve('pending')
-          }, 20_000)
-          timer.unref()
-        }),
-      ])
-
       assert.equal(
-        settled,
+        await settleBehindFailure({
+          failed: host.submit('CASE-STALLED-RUN', 'message-stalled'),
+          waitForRunning: async () => {
+            let toolStarted = false
+
+            for (let attempt = 0; attempt < 200 && !toolStarted; attempt += 1) {
+              toolStarted = await exists(startedPath)
+
+              if (!toolStarted) {
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 100)
+                })
+              }
+            }
+
+            assert.equal(toolStarted, true, 'tool が始まらない')
+          },
+          // run 実行中に届いた input → queued。この input が失敗後も流れるか
+          queue: () => {
+            return host.submit('CASE-QUEUED-BEHIND', 'message-queued-behind')
+          },
+          release: async () => {
+            await fs.writeFile(releasePath, 'release')
+          },
+        }),
         'resolved:queued input の応答',
         'afterFailedRun: continue にしたので失敗 run の後ろの queued input が新しい run で流れる（keep だと pending のまま解鍵されない）',
       )
@@ -1297,18 +1341,15 @@ async function openAbortScenario(input: {
   progress: string[]
   deliveryRetryMs?: number
 }) {
-  let markChildStarted!: () => void
   let releaseChild!: () => void
-  const childStarted = new Promise<void>((resolve) => {
-    markChildStarted = resolve
-  })
+  const childStarted = Promise.withResolvers<void>()
   const childGate = new Promise<void>((resolve) => {
     releaseChild = resolve
   })
   input.models.script((view) => {
     if (view.latestPrompt.includes('CHILD-WORK')) {
       if (view.toolResults.length === 0) {
-        markChildStarted()
+        childStarted.resolve()
         return childGate.then(() => {
           return answer('child 作業完了')
         })
@@ -1328,37 +1369,38 @@ async function openAbortScenario(input: {
     return answer('main 作業完了')
   })
 
-  const host = await openArayaAgentHost({
-    dataDir: input.fixture.dataDir,
-    devRoot: input.fixture.devRoot,
-    models: input.models.runtime,
-    model: {
-      provider: input.models.model.provider,
-      modelId: input.models.model.id,
-      thinkingLevel: 'medium',
-    },
-    redactor: createRedactor([]),
-    deliveryRetryMs: input.deliveryRetryMs ?? 50,
-    deliverReport: input.deliverReport,
-    deliverProgress: async (text: string) => {
-      input.progress.push(text)
-    },
-    progressNoticeMinIntervalMs: 0,
-    context: BACKGROUND_CONTEXT,
-  })
-  return { host, childStarted, releaseChild }
+  return {
+    host: await openArayaAgentHost({
+      dataDir: input.fixture.dataDir,
+      devRoot: input.fixture.devRoot,
+      models: input.models.runtime,
+      model: {
+        provider: input.models.model.provider,
+        modelId: input.models.model.id,
+        thinkingLevel: 'medium',
+      },
+      redactor: createRedactor([]),
+      deliveryRetryMs: input.deliveryRetryMs ?? 50,
+      deliverReport: input.deliverReport,
+      deliverProgress: async (text: string) => {
+        input.progress.push(text)
+      },
+      progressNoticeMinIntervalMs: 0,
+      context: BACKGROUND_CONTEXT,
+    }),
+    childStarted: childStarted.promise,
+    releaseChild,
+  }
 }
 
 test('agent host: main session から所有する child conversation だけを個別に停止できる', async () => {
   const fixture = await makeAgentFixture()
-  const models = await createFauxModels(fixture)
-  const progress: string[] = []
 
   try {
     const scenario = await openAbortScenario({
       fixture,
-      models,
-      progress,
+      models: await createFauxModels(fixture),
+      progress: [],
       deliverReport: async () => {},
     })
     const { host } = scenario
@@ -1387,9 +1429,9 @@ test('agent host: main session から所有する child conversation だけを�
       }
 
       assert.ok(host.stopChildConversation !== undefined)
-      const stopping = host.stopChildConversation(childConversationId)
-      scenario.releaseChild()
-      await stopping
+      await awaitAfter(host.stopChildConversation(childConversationId), async () => {
+        scenario.releaseChild()
+      })
       assert.equal(
         host.describe().conversationId,
         mainConversationId,
@@ -1406,15 +1448,13 @@ test('agent host: main session から所有する child conversation だけを�
 
 test('agent host: 実 Harness の abort handler で、通知の永続受付が失敗しても同じ event ID で再試行して受け付ける', async () => {
   const fixture = await makeAgentFixture()
-  const models = await createFauxModels(fixture)
-  const progress: string[] = []
   const abortAttempts: { eventId: string; text: string }[] = []
 
   try {
     const scenario = await openAbortScenario({
       fixture,
-      models,
-      progress,
+      models: await createFauxModels(fixture),
+      progress: [],
       deliverReport: async (_name, text, eventId, kind) => {
         if (kind !== 'task-abort') return
         abortAttempts.push({ eventId, text })
@@ -1429,9 +1469,9 @@ test('agent host: 実 Harness の abort handler で、通知の永続受付が�
       await scenario.childStarted
 
       assert.ok(host.stop !== undefined, 'host.stop が提供されていない')
-      const stopping = host.stop()
-      scenario.releaseChild()
-      await stopping
+      await awaitAfter(host.stop(), async () => {
+        scenario.releaseChild()
+      })
 
       assert.ok(
         await waitUntil(() => {
@@ -1501,7 +1541,7 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
     }
     assert.equal(firstAttempts.length, 1, 'close 前に上限回数まで使い切ってはならない')
 
-    const secondScenario = await openAbortScenario({
+    const { host: second } = await openAbortScenario({
       fixture,
       models,
       progress,
@@ -1509,7 +1549,6 @@ test('agent host: 実 Harness の abort handler が通知待ち中に close さ�
         if (kind === 'task-abort') secondAttempts.push(eventId)
       },
     })
-    const { host: second } = secondScenario
 
     try {
       // 再起動後に abort handler が再実行され、受け付けられなかった通知が同じ event ID で再送される
@@ -1556,12 +1595,10 @@ test('agent host: tool の shell に agent session の目印を足さない（�
     })
 
     try {
-      const text = await host.submit('MARKER-CHECK', 'marker-message-1')
       // agent host 側が tool の shell に目印を足すことは無い（消した値のまま）
-      assert.equal(text, 'marker=')
+      assert.equal(await host.submit('MARKER-CHECK', 'marker-message-1'), 'marker=')
       // control command の status 表示用の conversation id が取れる
-      const described = host.describe()
-      assert.equal(typeof described.conversationId, 'number')
+      assert.equal(typeof host.describe().conversationId, 'number')
     } finally {
       await host.close()
     }
@@ -1597,15 +1634,14 @@ test('agent host: 同じ requestId の submit は durable で 1 回だけ走り�
     })
 
     try {
-      const first = await host.submit('INJECT-CASE', 'loop-inject:loop-prop-abc:1')
+      assert.equal(await host.submit('INJECT-CASE', 'loop-inject:loop-prop-abc:1'), 'inject 応答')
       // 同じ dedupe key での再 submit（poll の再試行・restart 後の再.poll）は model を走らせない
-      const second = await host.submit('INJECT-CASE-RETRY', 'loop-inject:loop-prop-abc:1')
+      assert.equal(
+        await host.submit('INJECT-CASE-RETRY', 'loop-inject:loop-prop-abc:1'),
+        'inject 応答',
+      )
       // key が違えば別案件として走る
-      const other = await host.submit('INJECT-CASE-2', 'loop-inject:loop-prop-abc:2')
-
-      assert.equal(first, 'inject 応答')
-      assert.equal(second, 'inject 応答')
-      assert.equal(other, 'inject 応答')
+      assert.equal(await host.submit('INJECT-CASE-2', 'loop-inject:loop-prop-abc:2'), 'inject 応答')
       assert.equal(modelRuns, 2)
     } finally {
       await host.close()
@@ -1629,23 +1665,25 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   let stopRecreating = false
   let recreationWorkersStarted = 0
   let recreationOperations = 0
-  const recreating = Promise.all(
-    Array.from({ length: 4 }, async () => {
-      recreationWorkersStarted += 1
+  function recreate() {
+    return Promise.all(
+      Array.from({ length: 4 }, async () => {
+        recreationWorkersStarted += 1
 
-      for (let round = 0; round < 200 && !stopRecreating; round += 1) {
-        recreationOperations += 1
+        for (let round = 0; round < 200 && !stopRecreating; round += 1) {
+          recreationOperations += 1
 
-        try {
-          await fs.mkdir(path.join(fixture.dataDir, 'agent'), { recursive: true })
-          await fs.mkdir(fixture.agentDir, { recursive: true })
-          await fs.writeFile(path.join(fixture.agentDir, 'auth.json'), '{}')
-        } catch {
-          // 削除と競合した側は ENOENT / ENOTDIR になる (teardown 側の検証対象ではない)
+          try {
+            await fs.mkdir(path.join(fixture.dataDir, 'agent'), { recursive: true })
+            await fs.mkdir(fixture.agentDir, { recursive: true })
+            await fs.writeFile(path.join(fixture.agentDir, 'auth.json'), '{}')
+          } catch {
+            // 削除と競合した側は ENOENT / ENOTDIR になる (teardown 側の検証対象ではない)
+          }
         }
-      }
-    }),
-  )
+      }),
+    )
+  }
 
   const failures: TempRemovalFailure[] = []
   function onRetry(failure: TempRemovalFailure) {
@@ -1654,21 +1692,29 @@ test('agent fixture teardown: 削除中に data / pi が recreate されても E
   }
   let removal: TempRemovalResult | undefined
   let sweep: TempRemovalResult | undefined
-  const stopRecreatingTimer = setTimeout(() => {
-    stopRecreating = true
-  }, 1_000)
-
-  try {
-    removal = await removeTempFixture(fixture, { onRetry })
-  } finally {
-    clearTimeout(stopRecreatingTimer)
-    stopRecreating = true
-    await recreating
-    // churn の最後の mkdir で復活した分も helper がスイープできる (idempotent)
-    sweep = await removeTempFixture(fixture, { onRetry })
-  }
+  await settleThen(
+    recreate(),
+    async () => {
+      await clearTimeoutAfter(
+        setTimeout(() => {
+          stopRecreating = true
+        }, 1_000),
+        async () => {
+          removal = await removeTempFixture(fixture, { onRetry })
+        },
+      )
+    },
+    async (recreating) => {
+      stopRecreating = true
+      await recreating
+      // churn の最後の mkdir で復活した分も helper がスイープできる (idempotent)
+      sweep = await removeTempFixture(fixture, { onRetry })
+    },
+  )
 
   // churn が走った後の 1 回目の削除は root が有るので最低 1 試行する
+  assert.ok(removal)
+  assert.ok(sweep)
   assert.equal(removal.removed, true)
   assert.ok(removal.attempts >= 1, `attempts: ${removal.attempts}`)
   assert.equal(recreationWorkersStarted, 4)
@@ -1809,9 +1855,11 @@ test('agent host: stable request ID で durable receipt を再利用し、redact
       const readReopenedHistory = reopened.history
 
       assert.ok(readReopenedHistory)
-      const replay = await readReopenedHistory({ cursor: null, limit: 10 })
 
-      assert.equal(JSON.stringify(replay.items), firstHistoryJson)
+      assert.equal(
+        JSON.stringify((await readReopenedHistory({ cursor: null, limit: 10 })).items),
+        firstHistoryJson,
+      )
     } finally {
       await reopened.close()
     }
@@ -1855,17 +1903,15 @@ test('agent host: history にredacted tool callと結果を含める', async () 
 
     try {
       await host.submit('tool 履歴を記録', 'tool-history-redaction-1')
-      const textHistory = await host.history?.({ cursor: 'latest', limit: 10 })
       assert.ok(
-        textHistory?.items.every((item) => {
+        (await host.history?.({ cursor: 'latest', limit: 10 }))?.items.every((item) => {
           return item.toolCalls === undefined
         }),
       )
       const history = await host.history?.({ cursor: null, limit: 20, includeTools: true })
-      const toolItem = history?.items.find((item) => {
+      const tool = history?.items.find((item) => {
         return item.toolCalls?.length
-      })
-      const tool = toolItem?.toolCalls?.[0]
+      })?.toolCalls?.[0]
 
       assert.equal(tool?.name, 'bash')
       assert.equal(tool?.input.timeout, '[REDACTED]')
@@ -1927,11 +1973,12 @@ test('agent host: 別turnで同じtool call IDを再利用しても結果を混�
       command = "printf 'second-error' >&2; exit 1"
       await host.submit('second turn', 'reused-tool-call-id-2')
 
-      const history = await host.history?.({ cursor: null, limit: 20, includeTools: true })
       const calls =
-        history?.items.flatMap((item) => {
-          return item.toolCalls ?? []
-        }) ?? []
+        (await host.history?.({ cursor: null, limit: 20, includeTools: true }))?.items.flatMap(
+          (item) => {
+            return item.toolCalls ?? []
+          },
+        ) ?? []
 
       assert.equal(calls.length, 2)
       assert.equal(calls[0]?.output, 'first-result')
@@ -1981,15 +2028,16 @@ test('agent host: Paseo keeps a long answer intact in projection and history', a
       assert.ok(projection)
       assert.equal(projection.assistantText, longAnswer)
 
-      const history = await readHistory({ cursor: 'latest', limit: 10 })
-      const assistantTexts = history.items
-        .filter((item) => {
-          return item.role === 'assistant'
-        })
-        .map((item) => {
-          return item.text
-        })
-      assert.deepEqual(assistantTexts, [longAnswer])
+      assert.deepEqual(
+        (await readHistory({ cursor: 'latest', limit: 10 })).items
+          .filter((item) => {
+            return item.role === 'assistant'
+          })
+          .map((item) => {
+            return item.text
+          }),
+        [longAnswer],
+      )
     } finally {
       await host.close()
     }
@@ -2083,11 +2131,12 @@ test('agent host: listModels は選択できる model の一覧を provider/mode
 
   try {
     // 2 つ目の provider を登録して、一覧に複数件ある状態にする
-    const second = fauxProvider({
-      provider: 'faux-second',
-      models: [{ id: 'faux-second-model', reasoning: false }],
-    })
-    models.runtime.registerNativeProvider(second.provider)
+    models.runtime.registerNativeProvider(
+      fauxProvider({
+        provider: 'faux-second',
+        models: [{ id: 'faux-second-model', reasoning: false }],
+      }).provider,
+    )
     await models.runtime.refresh({ allowNetwork: false })
 
     const host = await openArayaAgentHost({
@@ -2165,7 +2214,7 @@ test('agent host: runWorker は 2 件を並行して実行し、報告は main �
     })
 
     try {
-      const run = (requestId: string) => {
+      function run(requestId: string) {
         assert.ok(host.runWorker !== undefined)
         return host.runWorker({ requestId, content: `WORKER-REQUEST ${requestId}` })
       }
@@ -2299,33 +2348,36 @@ test('agent host: 受付直後に child を個別停止すると reporter task �
 
     try {
       assert.ok(host.runWorker !== undefined)
-      const running = host.runWorker({
-        requestId: 'stop-after-acceptance',
-        content: 'WORKER-STOP-AFTER-ACCEPT',
-      })
-      await workerStarted.promise
+      const result = await awaitAfter(
+        host.runWorker({
+          requestId: 'stop-after-acceptance',
+          content: 'WORKER-STOP-AFTER-ACCEPT',
+        }),
+        async () => {
+          await workerStarted.promise
 
-      assert.ok(harness !== undefined)
-      const root = await harness.root(BACKGROUND_CONTEXT)
-      const worker = await root.commit(async (tx) => {
-        const doc = await tx.doc(SubagentsDoc, root.id)
-        const entry = Object.values(doc.agents).find((candidate) => {
-          return candidate.taskId !== undefined
-        })
+          assert.ok(harness !== undefined)
+          const root = await harness.root(BACKGROUND_CONTEXT)
+          const worker = await root.commit(async (tx) => {
+            const entry = Object.values((await tx.doc(SubagentsDoc, root.id)).agents).find(
+              (candidate) => {
+                return candidate.taskId !== undefined
+              },
+            )
 
-        if (entry === undefined) return undefined
+            if (entry === undefined) return undefined
 
-        return {
-          conversationId: entry.conversationId,
-          taskId: entry.taskId,
-        }
-      }, BACKGROUND_CONTEXT)
-      assert.ok(worker !== undefined)
-      assert.ok(host.stopChildConversation !== undefined)
+            return {
+              conversationId: entry.conversationId,
+              taskId: entry.taskId,
+            }
+          }, BACKGROUND_CONTEXT)
+          assert.ok(worker !== undefined)
+          assert.ok(host.stopChildConversation !== undefined)
 
-      await host.stopChildConversation(worker.conversationId)
-
-      const result = await running
+          await host.stopChildConversation(worker.conversationId)
+        },
+      )
       assert.ok(typeof result === 'object')
       assert.equal(result.outcome, 'stopped')
       assert.equal(result.modelUsage, null)
@@ -2385,25 +2437,26 @@ test('agent host: stop は中止の通知を受け付けられない間も作業
   try {
     const first = await open()
     assert.ok(first.runWorker !== undefined && first.stop !== undefined)
-    const interrupted = assert.rejects(
-      first.runWorker({ requestId: 'stop-order', content: '作業' }),
-    )
-    try {
-      await waitUntil(() => {
-        return events.includes('作業の開始')
-      }, 10_000)
-      // stop は通知を受け付けられるまで戻らないので待たない
-      first.stop().catch(() => {})
-      assert.ok(
+    await settleThen(
+      assert.rejects(first.runWorker({ requestId: 'stop-order', content: '作業' })),
+      async () => {
         await waitUntil(() => {
-          return events.includes('task-abort') && events.includes('作業の停止')
-        }, 5_000),
-        `通知の再試行を待つ間に作業 session が止まらなかった: ${events.join(' → ')}`,
-      )
-    } finally {
-      await first.close()
-      await interrupted
-    }
+          return events.includes('作業の開始')
+        }, 10_000)
+        // stop は通知を受け付けられるまで戻らないので待たない
+        first.stop?.().catch(() => {})
+        assert.ok(
+          await waitUntil(() => {
+            return events.includes('task-abort') && events.includes('作業の停止')
+          }, 5_000),
+          `通知の再試行を待つ間に作業 session が止まらなかった: ${events.join(' → ')}`,
+        )
+      },
+      async (interrupted) => {
+        await first.close()
+        await interrupted
+      },
+    )
 
     accepting = true
     events.length = 0
@@ -2769,7 +2822,7 @@ test('agent host: 不正・別request・重複の根拠はunknownにし、採用
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const secret = 'structured-evidence-secret'
-  const workerAnswer = (requestId: string, targetValue: string) => {
+  function workerAnswer(requestId: string, targetValue: string) {
     return [
       '<araya-work-evidence>',
       JSON.stringify({
@@ -3125,7 +3178,7 @@ test('agent host: 実行中に閉じた runWorker は、reopen 後に同じ requ
     }),
   )
 
-  const open = async () => {
+  async function open() {
     return await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -3241,22 +3294,25 @@ test('agent host: 実行中の作業 session が同じ状態のままなら、�
 
     try {
       assert.ok(host.runWorker !== undefined)
-      const running = host.runWorker({
-        requestId: 'stall',
-        content: 'WORKER-STALL',
-        onStall: (stall) => {
-          stalls.push(stall.kind)
+      const result = await awaitAfter(
+        host.runWorker({
+          requestId: 'stall',
+          content: 'WORKER-STALL',
+          onStall: (stall) => {
+            stalls.push(stall.kind)
+          },
+        }),
+        async () => {
+          await vi.waitFor(() => {
+            assert.ok(stalls.length > 0)
+          })
+          await new Promise((resolve) => {
+            setTimeout(resolve, 200)
+          })
+          assert.deepEqual(stalls, ['model_silent'])
+          release.resolve()
         },
-      })
-      await vi.waitFor(() => {
-        assert.ok(stalls.length > 0)
-      })
-      await new Promise((resolve) => {
-        setTimeout(resolve, 200)
-      })
-      assert.deepEqual(stalls, ['model_silent'])
-      release.resolve()
-      const result = await running
+      )
       assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
     } finally {
       release.resolve()
@@ -3304,42 +3360,45 @@ test('agent host: 停滞を知らせた作業 session が動き出したら、�
 
     try {
       assert.ok(host.runWorker !== undefined)
-      const running = host.runWorker({
-        requestId: 'stall-resume',
-        content: 'WORKER-RESUME',
-        onStall: (stall) => {
-          events.push(stall.kind)
-        },
-        onStallResolved: () => {
-          events.push('resolved')
-        },
-      })
-      await vi.waitFor(
-        () => {
+      const result = await awaitAfter(
+        host.runWorker({
+          requestId: 'stall-resume',
+          content: 'WORKER-RESUME',
+          onStall: (stall) => {
+            events.push(stall.kind)
+          },
+          onStallResolved: () => {
+            events.push('resolved')
+          },
+        }),
+        async () => {
+          await vi.waitFor(
+            () => {
+              assert.deepEqual(events, ['model_silent'])
+            },
+            { timeout: 10_000 },
+          )
+          // 停滞が続いている間は、解消を知らせない
+          await new Promise((resolve) => {
+            setTimeout(resolve, 100)
+          })
           assert.deepEqual(events, ['model_silent'])
-        },
-        { timeout: 10_000 },
-      )
-      // 停滞が続いている間は、解消を知らせない
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100)
-      })
-      assert.deepEqual(events, ['model_silent'])
 
-      modelRelease.resolve()
-      await vi.waitFor(
-        () => {
+          modelRelease.resolve()
+          await vi.waitFor(
+            () => {
+              assert.deepEqual(events, ['model_silent', 'resolved'])
+            },
+            { timeout: 10_000 },
+          )
+          await new Promise((resolve) => {
+            setTimeout(resolve, 100)
+          })
           assert.deepEqual(events, ['model_silent', 'resolved'])
-        },
-        { timeout: 10_000 },
-      )
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100)
-      })
-      assert.deepEqual(events, ['model_silent', 'resolved'])
 
-      await fs.writeFile(toolReleasePath, '')
-      const result = await running
+          await fs.writeFile(toolReleasePath, '')
+        },
+      )
       assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
     } finally {
       modelRelease.resolve()
@@ -3386,21 +3445,27 @@ test('agent host: 実行中の作業 session には追加の指示を差し込�
       )
       assert.equal(await host.steerWorker({ requestId: 'steer-1', content: '  ' }), false)
 
-      const running = host.runWorker({ requestId: 'steer-1', content: 'WORKER-STEER' })
-      // child が model 呼び出しに入るまで待つ（その間 task は実行中）
-      await vi.waitFor(async () => {
-        assert.equal(
-          await host.steerWorker?.({ requestId: 'steer-1', content: '方向性を見直してください' }),
-          true,
-        )
-      })
-      // 同じ内容の再送は重複しない
-      assert.equal(
-        await host.steerWorker({ requestId: 'steer-1', content: '方向性を見直してください' }),
-        false,
+      const result = await awaitAfter(
+        host.runWorker({ requestId: 'steer-1', content: 'WORKER-STEER' }),
+        async () => {
+          // child が model 呼び出しに入るまで待つ（その間 task は実行中）
+          await vi.waitFor(async () => {
+            assert.equal(
+              await host.steerWorker?.({
+                requestId: 'steer-1',
+                content: '方向性を見直してください',
+              }),
+              true,
+            )
+          })
+          // 同じ内容の再送は重複しない
+          assert.equal(
+            await host.steerWorker?.({ requestId: 'steer-1', content: '方向性を見直してください' }),
+            false,
+          )
+          release.resolve()
+        },
       )
-      release.resolve()
-      const result = await running
       assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
       // 終了済みの作業には差し込まない
       assert.equal(
@@ -3451,27 +3516,32 @@ test('agent host: 同時に届いた同じ追加指示は作業 session へ一�
     try {
       assert.ok(host.runWorker !== undefined)
       assert.ok(host.steerWorker !== undefined)
-      const running = host.runWorker({
-        requestId: 'steer-concurrent-duplicate',
-        content: 'WORKER-CONCURRENT-STEER',
-      })
-      await workerStarted.promise
-
-      const accepted = await Promise.all([
-        host.steerWorker({
+      const result = await awaitAfter(
+        host.runWorker({
           requestId: 'steer-concurrent-duplicate',
-          content: '同じ追加指示',
+          content: 'WORKER-CONCURRENT-STEER',
         }),
-        host.steerWorker({
-          requestId: 'steer-concurrent-duplicate',
-          content: '同じ追加指示',
-        }),
-      ])
+        async () => {
+          await workerStarted.promise
 
-      releaseWorker.resolve()
-      const result = await running
+          assert.deepEqual(
+            await Promise.all([
+              host.steerWorker?.({
+                requestId: 'steer-concurrent-duplicate',
+                content: '同じ追加指示',
+              }),
+              host.steerWorker?.({
+                requestId: 'steer-concurrent-duplicate',
+                content: '同じ追加指示',
+              }),
+            ]),
+            [true, false],
+          )
+
+          releaseWorker.resolve()
+        },
+      )
       assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
-      assert.deepEqual(accepted, [true, false])
     } finally {
       releaseWorker.resolve()
       await host.close()
@@ -3516,8 +3586,10 @@ test('agent host: 作業 session の shell は本体の checkout の branch を�
       assert.ok(host.runWorker !== undefined)
       await host.runWorker({ requestId: 'guard', content: 'WORKER-GIT' })
       assert.match(results.join(''), /本体の checkout/u)
-      const head = execFileSync('git', ['-C', repo, 'symbolic-ref', '--short', 'HEAD'])
-      assert.equal(String(head).trim(), 'main')
+      assert.equal(
+        String(execFileSync('git', ['-C', repo, 'symbolic-ref', '--short', 'HEAD'])).trim(),
+        'main',
+      )
     } finally {
       await host.close()
     }

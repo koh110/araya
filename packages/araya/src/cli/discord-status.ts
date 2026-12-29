@@ -24,7 +24,7 @@ const STATUS_PROPERTIES = [
   'ExecMainStartTimestamp',
 ] as const
 
-function parseSystemctlProperties(text: string): Record<string, string> {
+function parseSystemctlProperties(text: string) {
   const values: Record<string, string> = {}
 
   for (const line of text.split('\n')) {
@@ -58,7 +58,7 @@ export async function readDiscordUnitStatus(
   dataDir: string,
   homeDir: string,
   env: Readonly<Record<string, string | undefined>>,
-): Promise<DiscordStatusReport> {
+) {
   const unit = serviceUnitName(dataDirHash(await realpathOrResolved(dataDir)))
   const unitPath = unitFilePath(env, homeDir, unit)
   let installed = false
@@ -70,11 +70,14 @@ export async function readDiscordUnitStatus(
     installed = false
   }
 
-  const result = await ops.systemctl(
-    ['--user', 'show', `--property=${STATUS_PROPERTIES.join(',')}`, unit],
-    10_000,
+  const properties = parseSystemctlProperties(
+    (
+      await ops.systemctl(
+        ['--user', 'show', `--property=${STATUS_PROPERTIES.join(',')}`, unit],
+        10_000,
+      )
+    ).stdout,
   )
-  const properties = parseSystemctlProperties(result.stdout)
   let state: DiscordBotState | null = null
 
   try {
@@ -97,14 +100,14 @@ export async function readDiscordUnitStatus(
     lastReadyAt: state?.lastReadyAt ?? null,
     stateFile: discordStateFilePath(dataDir),
     unitFile: unitPath,
-  }
+  } satisfies DiscordStatusReport
 }
 
 function nonEmpty(value: string | undefined) {
   return typeof value === 'string' && value !== ''
 }
 
-export function formatDiscordStatusReport(report: DiscordStatusReport): string {
+export function formatDiscordStatusReport(report: DiscordStatusReport) {
   const lines = [
     `unit: ${report.unit}`,
     `unit file: ${report.unitFile}（${report.installed ? 'あります' : 'ありません'}）`,
