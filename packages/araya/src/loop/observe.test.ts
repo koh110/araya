@@ -14,7 +14,7 @@ import {
 } from './model.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
 
-function ghResult(payload: unknown): BoundedProcessResult {
+function ghResult(payload: unknown) {
   const stdout = JSON.stringify(payload)
 
   return {
@@ -26,10 +26,10 @@ function ghResult(payload: unknown): BoundedProcessResult {
     stderrBytes: 0,
     terminationReason: undefined,
     terminationConfirmed: true,
-  }
+  } satisfies BoundedProcessResult
 }
 
-function ghFailure(text: string): BoundedProcessResult {
+function ghFailure(text: string) {
   return {
     exitCode: 1,
     signal: null,
@@ -39,7 +39,7 @@ function ghFailure(text: string): BoundedProcessResult {
     stderrBytes: Buffer.byteLength(text),
     terminationReason: undefined,
     terminationConfirmed: true,
-  }
+  } satisfies BoundedProcessResult
 }
 
 function issueNumbersPayload(count: number, start = 1) {
@@ -164,29 +164,33 @@ test('loop observe: number list は bound で打ち切り、fingerprint は titl
         : ghResult(prNumbersPayload(2))
     }),
   )
-  const withTitlesB = await collectGitHubObservations(
-    ['koh110/araya'],
-    makeDeps((args) => {
-      if (args.includes('issue')) {
-        return ghResult(
-          issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10).map((entry, index) => {
-            return {
-              ...entry,
-              title: `人間が書き直した title ${index}`,
-            }
-          }),
-        )
-      }
-
-      return ghResult(prNumbersPayload(2))
-    }),
-  )
 
   // list の保持は bound まで（gh が返す long list を state に溜めない）
   assert.equal(withTitlesA.repos[0]?.issueNumbers.length, OBSERVATION_SNAPSHOT_ITEMS_MAX)
   assert.equal(withTitlesA.repos[0]?.prNumbers.length, 2)
   // fingerprint は number 集合と件数だけ。title を直しただけで precheck が空振りしない
-  assert.equal(withTitlesA.repos[0]?.fingerprint, withTitlesB.repos[0]?.fingerprint)
+  assert.equal(
+    withTitlesA.repos[0]?.fingerprint,
+    (
+      await collectGitHubObservations(
+        ['koh110/araya'],
+        makeDeps((args) => {
+          if (args.includes('issue')) {
+            return ghResult(
+              issueNumbersPayload(OBSERVATION_ITEM_LIMIT + 10).map((entry, index) => {
+                return {
+                  ...entry,
+                  title: `人間が書き直した title ${index}`,
+                }
+              }),
+            )
+          }
+
+          return ghResult(prNumbersPayload(2))
+        }),
+      )
+    ).repos[0]?.fingerprint,
+  )
 })
 
 test('loop observe: item に label と PR が閉じる issue を載せ、件数・長さを絞り、fingerprint と snapshot には入れない（Issue #245）', async () => {
@@ -249,15 +253,19 @@ test('loop observe: item に label と PR が閉じる issue を載せ、件数�
   assert.equal(items[2], 'issue #8 updated 2026-12-09: label なし')
 
   // label・参照の変化だけでは fingerprint を動かさない（更新時刻が変わらなければ precheck は noop のまま）
-  const changed = await collect([{ name: 'other' }], [])
-  assert.equal(observed.repos[0]?.fingerprint, changed.repos[0]?.fingerprint)
+  assert.equal(
+    observed.repos[0]?.fingerprint,
+    (await collect([{ name: 'other' }], [])).repos[0]?.fingerprint,
+  )
 
   // snapshot には external text（label 名）を入れない
   assert.doesNotMatch(JSON.stringify(observationSnapshotOf('loop:x', observed)), /design|bug/u)
 
   // label が配列でない gh の応答でも観測は壊れない
-  const malformed = await collect('not-an-array', 'not-an-array')
-  assert.equal(malformed.repos[0]?.items[1], 'issue #7 updated 2026-12-10: 設計が要る')
+  assert.equal(
+    (await collect('not-an-array', 'not-an-array')).repos[0]?.items[1],
+    'issue #7 updated 2026-12-10: 設計が要る',
+  )
 })
 
 test('loop observe: 観測に gap がある repo は number list が空で fingerprint null（snapshot でも比較できない）', async () => {
@@ -310,11 +318,10 @@ test('loop observe: closed PR list の取得失敗では merged / closed list �
 })
 
 test('loop observe: snapshot の repo 数と保持 occurrence 数に bound がある', async () => {
-  const repos = Array.from({ length: OBSERVATION_REPOS_MAX + 3 }, (_entry, index) => {
-    return `koh110/repo-${index}`
-  })
   const observation = await collectGitHubObservations(
-    repos,
+    Array.from({ length: OBSERVATION_REPOS_MAX + 3 }, (_entry, index) => {
+      return `koh110/repo-${index}`
+    }),
     makeDeps((args) => {
       return args.includes('issue')
         ? ghResult(issueNumbersPayload(1))

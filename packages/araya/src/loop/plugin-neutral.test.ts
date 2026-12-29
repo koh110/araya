@@ -12,14 +12,14 @@ import { test } from 'vite-plus/test'
 
 import { createLoop } from './tick.ts'
 import { readLoopState, writeLoopState } from './store.ts'
-import { defaultState, goalFingerprintOf, type LoopGoal } from './model.ts'
+import { defaultState, goalFingerprintOf, typed, type LoopGoal } from './model.ts'
 import type { AnyDiscoveryPlugin, PluginContext, PluginObservation } from './plugin.ts'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
 
-function probeGoal(): LoopGoal {
+function probeGoal() {
   const now = new Date('2026-12-01T00:00:00.000Z').toISOString()
 
-  return {
+  return typed<LoopGoal>({
     key: 'probe-quality',
     objective: 'probe class の観測から次作業の提案を作る',
     scope: ['probe:alpha'],
@@ -29,7 +29,7 @@ function probeGoal(): LoopGoal {
     updatedAt: now,
     reviewAt: new Date('2027-01-01T00:00:00.000Z').toISOString(),
     lastPatrolAt: null,
-  }
+  })
 }
 
 type ProbePluginState = {
@@ -46,8 +46,8 @@ type TestDiscoveryPlugin = AnyDiscoveryPlugin & {
   secretValues(ctx: PluginContext): readonly string[]
 }
 
-function probePlugin(state: ProbePluginState, id = 'probe'): TestDiscoveryPlugin {
-  return {
+function probePlugin(state: ProbePluginState, id = 'probe') {
+  return typed<TestDiscoveryPlugin>({
     id,
     maxTargets: 6,
     acceptsTarget: () => {
@@ -56,7 +56,7 @@ function probePlugin(state: ProbePluginState, id = 'probe'): TestDiscoveryPlugin
     secretValues: () => {
       return state.secretValues ?? []
     },
-    async collect(targets: readonly string[]): Promise<PluginObservation[]> {
+    async collect(targets: readonly string[]) {
       if (state.fail) {
         throw new Error(state.failureMessage ?? 'probe observe failed')
       }
@@ -77,11 +77,11 @@ function probePlugin(state: ProbePluginState, id = 'probe'): TestDiscoveryPlugin
 
       return null
     },
-  }
+  })
 }
 
 function probeProposalDecisionText() {
-  const context = {
+  return `DECISION: request_human\nREQUEST_CONTEXT: ${JSON.stringify({
     questions: [
       {
         question: 'probe observation をどう扱いますか？',
@@ -100,8 +100,7 @@ function probeProposalDecisionText() {
         recommendation: null,
       },
     ],
-  }
-  return `DECISION: request_human\nREQUEST_CONTEXT: ${JSON.stringify(context)}\nREASON: probe の人間判断が必要`
+  })}\nREASON: probe の人間判断が必要`
 }
 
 async function makeProbeLoopFixture(input: {
@@ -127,78 +126,76 @@ async function makeProbeLoopFixture(input: {
 
   const prompts: string[] = []
   const logs: Record<string, unknown>[] = []
-  const loop = createLoop({
-    dataDir,
-    devRoot: root,
-    redactor: createRedactor(collectSecretValues(input.env ?? {})),
-    decide: async (request) => {
-      prompts.push(request.prompt)
+  function buildLoop() {
+    return createLoop({
+      dataDir,
+      devRoot: root,
+      redactor: createRedactor(collectSecretValues(input.env ?? {})),
+      decide: async (request) => {
+        prompts.push(request.prompt)
 
-      return {
-        text: input.decisionText ?? 'DECISION: noop\nREASON: probe 変化なし',
-        conversationId: 11,
-      }
-    },
-    log: (entry) => {
-      return logs.push(entry)
-    },
-    nowMs,
-    env: input.env,
-    plugins: input.plugins ?? [probePlugin(input.pluginState)],
-    runCommand: async (command, args) => {
-      assert.equal(command, 'gh')
-      const number = args[2] ?? '1'
-      const url = `https://github.com/koh110/araya/issues/${number}`
-      const stdout = JSON.stringify({
-        state: 'OPEN',
-        updatedAt: new Date(nowMs()).toISOString(),
-        url,
-      })
-      return {
-        exitCode: 0,
-        signal: null,
-        stdout,
-        stderr: '',
-        stdoutBytes: Buffer.byteLength(stdout),
-        stderrBytes: 0,
-        terminationReason: undefined,
-        terminationConfirmed: true,
-      }
-    },
-  })
+        return {
+          text: input.decisionText ?? 'DECISION: noop\nREASON: probe 変化なし',
+          conversationId: 11,
+        }
+      },
+      log: (entry) => {
+        return logs.push(entry)
+      },
+      nowMs,
+      env: input.env,
+      plugins: input.plugins ?? [probePlugin(input.pluginState)],
+      runCommand: async (command, args) => {
+        assert.equal(command, 'gh')
+        const stdout = JSON.stringify({
+          state: 'OPEN',
+          updatedAt: new Date(nowMs()).toISOString(),
+          url: `https://github.com/koh110/araya/issues/${args[2] ?? '1'}`,
+        })
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout,
+          stderr: '',
+          stdoutBytes: Buffer.byteLength(stdout),
+          stderrBytes: 0,
+          terminationReason: undefined,
+          terminationConfirmed: true,
+        }
+      },
+    })
+  }
 
   function advance(minutes: number) {
     currentMs += minutes * 60_000
   }
 
-  return { dataDir, loop, prompts, logs, advance }
+  return { dataDir, loop: buildLoop(), prompts, logs, advance }
 }
 
 test('probe plugin: fingerprint 変化→model run・同一 fingerprint→precheck noop（gh client 無しで通る）', async () => {
   const pluginState = { fingerprint: 'a'.repeat(16), fail: false }
   const { loop, prompts, advance } = await makeProbeLoopFixture({ pluginState })
 
-  const first = await loop.tickOnce()
-  assert.equal(first.kind, 'ran')
+  assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(prompts.length, 1)
   // prompt には plugin scope と goal が入る（class 固有 client 無しで observation なし）
   assert.match(prompts[0] ?? '', /github:koh110\/araya|probe:alpha/)
 
   advance(60)
-  const second = await loop.tickOnce()
-  assert.equal(second.kind, 'prechecked_noop')
+  assert.equal((await loop.tickOnce()).kind, 'prechecked_noop')
   assert.equal(prompts.length, 1)
 
   pluginState.fingerprint = 'b'.repeat(16)
   advance(60)
-  const third = await loop.tickOnce()
-  assert.equal(third.kind, 'ran')
+  assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(prompts.length, 2)
 })
 
 test('probe plugin: null fingerprint は連続 occurrence でも precheck noop にしない', async () => {
-  const pluginState = { fingerprint: null, fail: false }
-  const { loop, prompts, advance } = await makeProbeLoopFixture({ pluginState })
+  const { loop, prompts, advance } = await makeProbeLoopFixture({
+    pluginState: { fingerprint: null, fail: false },
+  })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   advance(60)
@@ -213,7 +210,6 @@ test('probe plugin: redaction 済み target で内部 fingerprint の照合を�
     fail: false,
     secretValues: [secret],
   }
-  const goal = { ...probeGoal(), scope: [`probe:${secret}`] }
   const plugin = probePlugin(pluginState)
   let assembledTarget: string | undefined
   plugin.assemble = (_occurrenceKey, observations) => {
@@ -222,7 +218,7 @@ test('probe plugin: redaction 済み target で内部 fingerprint の照合を�
   }
   const { loop, advance, prompts } = await makeProbeLoopFixture({
     pluginState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: [`probe:${secret}`] }],
     plugins: [plugin],
   })
 
@@ -260,11 +256,9 @@ test('probe plugin: maxTargets getter failure は plugin failure として隔離
 })
 
 test('未登録 plugin prefix は unknown fingerprint として毎 occurrence model を呼ばない', async () => {
-  const pluginState = { fingerprint: 'a'.repeat(16), fail: false }
-  const goal = { ...probeGoal(), scope: ['market:boj:price-index'] }
   const { loop, prompts, advance } = await makeProbeLoopFixture({
-    pluginState,
-    goals: [goal],
+    pluginState: { fingerprint: 'a'.repeat(16), fail: false },
+    goals: [{ ...probeGoal(), scope: ['market:boj:price-index'] }],
     plugins: [],
   })
 
@@ -285,15 +279,13 @@ test('GitHub の maxTargets 外 scope は legacy unknown fingerprint を維持�
     plugins: [plugin],
   })
   const state = await readLoopState(dataDir)
-  const goalText = createHash('sha256')
-    .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
-    .digest('hex')
-    .slice(0, 16)
-  const legacyFingerprint = createHash('sha256')
-    .update(`${goal.updatedAt}|${goalText}|owner/a:${pluginState.fingerprint};owner/b:unknown`)
-    .digest('hex')
-    .slice(0, 16)
-  state.loop.goalFingerprints[goal.key] = legacyFingerprint
+  function shortHash(text: string) {
+    return createHash('sha256').update(text).digest('hex').slice(0, 16)
+  }
+  // legacy 形式の fingerprint（goal の本文 hash を含む）
+  state.loop.goalFingerprints[goal.key] = shortHash(
+    `${goal.updatedAt}|${shortHash(`${goal.objective}\n${goal.constraints.join('\n')}`)}|owner/a:${pluginState.fingerprint};owner/b:unknown`,
+  )
   state.loop.lastModelRunAt = '2026-12-01T09:00:00.000Z'
   await writeLoopState(dataDir, state)
 
@@ -304,10 +296,9 @@ test('GitHub の maxTargets 外 scope は legacy unknown fingerprint を維持�
 test('異なる plugin が同じ target を使っても各 fingerprint の変更で model run する', async () => {
   const firstState = { fingerprint: 'a'.repeat(16), fail: false }
   const secondState = { fingerprint: 'a'.repeat(16), fail: false }
-  const goal = { ...probeGoal(), scope: ['probe:alpha', 'market:alpha'] }
   const { loop, advance, prompts } = await makeProbeLoopFixture({
     pluginState: firstState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: ['probe:alpha', 'market:alpha'] }],
     plugins: [probePlugin(firstState, 'probe'), probePlugin(secondState, 'market')],
   })
 
@@ -322,9 +313,8 @@ test('異なる plugin が同じ target を使っても各 fingerprint の変更
 })
 
 test('probe plugin: class-neutral observation が人間承認 proposal gate へ届く', async () => {
-  const pluginState = { fingerprint: 'a'.repeat(16), fail: false }
   const { dataDir, loop, prompts } = await makeProbeLoopFixture({
-    pluginState,
+    pluginState: { fingerprint: 'a'.repeat(16), fail: false },
     decisionText: probeProposalDecisionText(),
   })
 
@@ -341,20 +331,17 @@ test('probe plugin: class-neutral observation が人間承認 proposal gate へ�
 
 test('probe plugin: collect 失敗は gap として記録され loop を止めない（失敗 occurrence は noop にならない）', async () => {
   const secret = 'probe-secret-value-123'
-  const env = { DISCOVERY_MATERIAL: secret }
-  const pluginState = {
-    fingerprint: 'a'.repeat(16),
-    fail: true,
-    failureMessage: `probe observe failed ${secret}`,
-    secretValues: [secret],
-  }
   const { dataDir, loop, prompts, logs, advance } = await makeProbeLoopFixture({
-    pluginState,
-    env,
+    pluginState: {
+      fingerprint: 'a'.repeat(16),
+      fail: true,
+      failureMessage: `probe observe failed ${secret}`,
+      secretValues: [secret],
+    },
+    env: { DISCOVERY_MATERIAL: secret },
   })
 
-  const first = await loop.tickOnce()
-  assert.equal(first.kind, 'ran')
+  assert.equal((await loop.tickOnce()).kind, 'ran')
 
   const state = await readLoopState(dataDir)
   const lastRun = state.runs[state.runs.length - 1]
@@ -367,8 +354,7 @@ test('probe plugin: collect 失敗は gap として記録され loop を止め�
   assert.equal(prompts.length, 1)
 
   advance(60)
-  const second = await loop.tickOnce()
-  assert.equal(second.kind, 'ran')
+  assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(prompts.length, 2)
 })
 
@@ -470,13 +456,14 @@ test('probe plugins: collect rejection secret survives a later plugin secret rot
     currentSecrets = [secret]
     throw new Error(`collect rejected ${secret}`)
   }
-  const switchState = { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] }
-  const switchPlugin = probePlugin(switchState, 'other')
+  const switchPlugin = probePlugin(
+    { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] },
+    'other',
+  )
   switchPlugin.assemble = () => {
     currentSecrets = [replacementSecret]
     return null
   }
-  const goal = { ...probeGoal(), scope: [`probe:${secret}`, 'other:alpha'] }
   const assembledTargets: string[] = []
   failingPlugin.assemble = (_occurrenceKey, observations) => {
     assembledTargets.push(
@@ -488,7 +475,7 @@ test('probe plugins: collect rejection secret survives a later plugin secret rot
   }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
     pluginState: failingState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: [`probe:${secret}`, 'other:alpha'] }],
     plugins: [switchPlugin, failingPlugin],
   })
 
@@ -564,15 +551,17 @@ test('probe plugin: observation copy failure でも直前に取得した secret 
     return secretCalls === 2 ? [secret] : []
   }
   plugin.collect = async () => {
-    const brokenObservation: PluginObservation = {
-      target: secret,
-      fingerprint: null,
-      get gaps(): readonly string[] {
-        throw new Error(`probe observation read failed ${secret}`)
+    return typed<PluginObservation[]>([
+      {
+        target: secret,
+        fingerprint: null,
+        get gaps() {
+          // secret は空でないので常に throw する。末尾の return は getter の型を string[] にするため
+          if (secret.length > 0) throw new Error(`probe observation read failed ${secret}`)
+          return []
+        },
       },
-    }
-
-    return [brokenObservation]
+    ])
   }
   const assembledTargets: string[] = []
   plugin.assemble = (_occurrenceKey, observations) => {
@@ -607,8 +596,7 @@ test('probe plugin: observation copy failure でも直前に取得した secret 
 
 test('probe plugins: cross-plugin secrets redact rejected scopes and failure gaps', async () => {
   const secret = 'other_private_token_123'
-  const declaringState = { fingerprint: null, fail: false, secretValues: [secret] }
-  const declaringPlugin = probePlugin(declaringState)
+  const declaringPlugin = probePlugin({ fingerprint: null, fail: false, secretValues: [secret] })
   declaringPlugin.acceptsTarget = () => {
     return false
   }
@@ -620,12 +608,10 @@ test('probe plugins: cross-plugin secrets redact rejected scopes and failure gap
     secretValues: [],
     gapMessage: `${'x'.repeat(180)}${secret}`,
   }
-  const failingPlugin = probePlugin(failingState, secret)
-  const goal = { ...probeGoal(), scope: [`probe:${secret}`, `${secret}:alpha`] }
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState: failingState,
-    goals: [goal],
-    plugins: [declaringPlugin, failingPlugin],
+    goals: [{ ...probeGoal(), scope: [`probe:${secret}`, `${secret}:alpha`] }],
+    plugins: [declaringPlugin, probePlugin(failingState, secret)],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
@@ -642,13 +628,14 @@ test('probe plugins: cross-plugin secrets redact rejected scopes and failure gap
 })
 test('probe plugin: plugin-owned secret is redacted from returned gaps before assembly and persistence', async () => {
   const secret = 'probe-gap-secret-value-123'
-  const pluginState = {
-    fingerprint: 'a'.repeat(16),
-    fail: false,
-    secretValues: [secret],
-    gapMessage: `probe gap ${secret}`,
-  }
-  const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({ pluginState })
+  const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
+    pluginState: {
+      fingerprint: 'a'.repeat(16),
+      fail: false,
+      secretValues: [secret],
+      gapMessage: `probe gap ${secret}`,
+    },
+  })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   const state = await readLoopState(dataDir)
@@ -662,13 +649,14 @@ test('probe plugin: plugin-owned secret is redacted from returned gaps before as
 
 test('probe plugin: 未申告の secret を含む例外は generic gap だけにする', async () => {
   const secret = 'unreported-plugin-secret-123'
-  const pluginState = {
-    fingerprint: 'a'.repeat(16),
-    fail: true,
-    failureMessage: `probe observe failed ${secret}`,
-    secretValues: [],
-  }
-  const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({ pluginState })
+  const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
+    pluginState: {
+      fingerprint: 'a'.repeat(16),
+      fail: true,
+      failureMessage: `probe observe failed ${secret}`,
+      secretValues: [],
+    },
+  })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   const state = await readLoopState(dataDir)
@@ -825,19 +813,20 @@ test('probe plugin: secretValues array method は呼び出さず host-owned iter
 
 test('probe plugins: overlapping secret declarations redact the entire original value before later output', async () => {
   const longSecret = 'fixture-prefix-123-private-tail-456'
-  const shortSecret = 'fixture-prefix-123'
-  const declaringState = { fingerprint: null, fail: false, secretValues: [longSecret] }
   const outputState = {
     fingerprint: 'a'.repeat(16),
     fail: false,
-    secretValues: [shortSecret],
+    // longSecret の先頭部分と重なる短い secret
+    secretValues: ['fixture-prefix-123'],
     gapMessage: longSecret,
   }
-  const goal = { ...probeGoal(), scope: ['probe:alpha', 'other:alpha'] }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
     pluginState: outputState,
-    goals: [goal],
-    plugins: [probePlugin(declaringState), probePlugin(outputState, 'other')],
+    goals: [{ ...probeGoal(), scope: ['probe:alpha', 'other:alpha'] }],
+    plugins: [
+      probePlugin({ fingerprint: null, fail: false, secretValues: [longSecret] }),
+      probePlugin(outputState, 'other'),
+    ],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
@@ -855,17 +844,18 @@ test('probe plugins: overlapping secret declarations redact the entire original 
 test('probe plugin: target と failure gap を連結した後に occurrence secrets を redaction する', async () => {
   const target = 'fixture-prefix-123-private-tail-456'
   const secret = `${target}: plugin collect failed`
-  const declaringState = { fingerprint: null, fail: false, secretValues: [secret] }
   const failingState = {
     fingerprint: null,
     fail: true,
     secretValues: ['fixture-prefix-123'],
   }
-  const goal = { ...probeGoal(), scope: [`probe:${target}`, 'other:alpha'] }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
     pluginState: failingState,
-    goals: [goal],
-    plugins: [probePlugin(declaringState), probePlugin(failingState, 'other')],
+    goals: [{ ...probeGoal(), scope: [`probe:${target}`, 'other:alpha'] }],
+    plugins: [
+      probePlugin({ fingerprint: null, fail: false, secretValues: [secret] }),
+      probePlugin(failingState, 'other'),
+    ],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
@@ -882,18 +872,19 @@ test('probe plugin: target と failure gap を連結した後に occurrence secr
 test('probe plugin: whitespace gap is redacted before normalization and truncation', async () => {
   const secret = 'fixture-key-left  fixture-key-right'
   const normalizedSecret = 'fixture-key-left fixture-key-right'
-  const declaringState = { fingerprint: null, fail: false, secretValues: [normalizedSecret] }
   const outputState = {
     fingerprint: 'a'.repeat(16),
     fail: false,
     secretValues: [],
     gapMessage: `${'x'.repeat(180)}${secret}`,
   }
-  const goal = { ...probeGoal(), scope: ['probe:alpha', 'other:alpha'] }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
     pluginState: outputState,
-    goals: [goal],
-    plugins: [probePlugin(declaringState), probePlugin(outputState, 'other')],
+    goals: [{ ...probeGoal(), scope: ['probe:alpha', 'other:alpha'] }],
+    plugins: [
+      probePlugin({ fingerprint: null, fail: false, secretValues: [normalizedSecret] }),
+      probePlugin(outputState, 'other'),
+    ],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
@@ -919,10 +910,12 @@ test('probe plugins: assemble 前に全 plugin の最新 secret を集約して�
     fail: false,
     secretValues: ['owner/fixture-prefix-123'],
   }
-  const laterState = { fingerprint: 'b'.repeat(16), fail: false, secretValues: [] }
   let laterSecretReads = 0
   const firstPlugin = probePlugin(firstState, 'first')
-  const laterPlugin = probePlugin(laterState, 'later')
+  const laterPlugin = probePlugin(
+    { fingerprint: 'b'.repeat(16), fail: false, secretValues: [] },
+    'later',
+  )
   laterPlugin.secretValues = () => {
     laterSecretReads += 1
     return laterSecretReads >= 3 ? [longSecret] : []
@@ -948,10 +941,9 @@ test('probe plugins: assemble 前に全 plugin の最新 secret を集約して�
       snapshot: null,
     }
   }
-  const goal = { ...probeGoal(), scope: [`first:${target}`, 'later:owner/other'] }
   const { dataDir, loop, logs, prompts } = await makeProbeLoopFixture({
     pluginState: firstState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: [`first:${target}`, 'later:owner/other'] }],
     plugins: [firstPlugin, laterPlugin],
   })
 
@@ -959,23 +951,25 @@ test('probe plugins: assemble 前に全 plugin の最新 secret を集約して�
   assert.equal(prompts.join(' ').includes(target), false)
   assert.equal(prompts.join(' ').includes('private-tail-456'), false)
   assert.equal(JSON.stringify(logs).includes('private-tail-456'), false)
-  const state = await readLoopState(dataDir)
-  assert.equal(JSON.stringify(state.runs[0]).includes('private-tail-456'), false)
+  assert.equal(
+    JSON.stringify((await readLoopState(dataDir)).runs[0]).includes('private-tail-456'),
+    false,
+  )
 })
 
 test('probe plugin: valid fingerprint stays raw for internal precheck when display redaction matches it', async () => {
   const fingerprintSecret = 'a'.repeat(16)
   const primaryState = { fingerprint: fingerprintSecret, fail: false, secretValues: [] }
-  const declaringState = {
-    fingerprint: 'b'.repeat(16),
-    fail: false,
-    secretValues: [fingerprintSecret],
-  }
-  const goal = { ...probeGoal(), scope: ['probe:alpha', 'other:alpha'] }
   const { loop, advance } = await makeProbeLoopFixture({
     pluginState: primaryState,
-    goals: [goal],
-    plugins: [probePlugin(primaryState), probePlugin(declaringState, 'other')],
+    goals: [{ ...probeGoal(), scope: ['probe:alpha', 'other:alpha'] }],
+    plugins: [
+      probePlugin(primaryState),
+      probePlugin(
+        { fingerprint: 'b'.repeat(16), fail: false, secretValues: [fingerprintSecret] },
+        'other',
+      ),
+    ],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
@@ -1018,23 +1012,15 @@ test('probe plugin: assemble view の getter は検証・copy 間に読み直さ
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(gapsReads, 1)
   assert.equal(JSON.stringify(logs).includes(secret), false)
-  const state = await readLoopState(dataDir)
-  assert.equal(state.runs[0]?.source, 'model')
+  assert.equal((await readLoopState(dataDir)).runs[0]?.source, 'model')
 })
 
 test('probe plugins: concatenated repo views are capped to the run schema limit', async () => {
-  const goals = Array.from({ length: 3 }, (_, pluginIndex) => {
-    return {
-      ...probeGoal(),
-      key: `probe-quality-${pluginIndex}`,
-      scope: Array.from({ length: 5 }, (_, repoIndex) => {
-        return `p${pluginIndex}:owner${pluginIndex}/repo${repoIndex}`
-      }),
-    }
-  })
-  const plugins = Array.from({ length: 3 }, (_, pluginIndex) => {
-    const state = { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] }
-    const plugin = probePlugin(state, `p${pluginIndex}`)
+  function buildPlugin(_: unknown, pluginIndex: number) {
+    const plugin = probePlugin(
+      { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] },
+      `p${pluginIndex}`,
+    )
     plugin.assemble = (_occurrenceKey, observations) => {
       return {
         observation: {
@@ -1058,11 +1044,19 @@ test('probe plugins: concatenated repo views are capped to the run schema limit'
       }
     }
     return plugin
-  })
+  }
   const { dataDir, loop } = await makeProbeLoopFixture({
     pluginState: { fingerprint: 'a'.repeat(16), fail: false, secretValues: [] },
-    goals,
-    plugins,
+    goals: Array.from({ length: 3 }, (_, pluginIndex) => {
+      return {
+        ...probeGoal(),
+        key: `probe-quality-${pluginIndex}`,
+        scope: Array.from({ length: 5 }, (_, repoIndex) => {
+          return `p${pluginIndex}:owner${pluginIndex}/repo${repoIndex}`
+        }),
+      }
+    }),
+    plugins: Array.from({ length: 3 }, buildPlugin),
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
@@ -1154,8 +1148,7 @@ test('probe plugin: assemble は core-owned observations を mutate できない
   }
   const plugin = probePlugin(pluginState)
   plugin.assemble = (_occurrenceKey, observations) => {
-    const first = observations[0]
-    const gaps = first?.gaps
+    const gaps = observations[0]?.gaps
     if (gaps !== undefined) {
       Reflect.apply(Array.prototype.push, gaps, [secret])
     }
@@ -1178,14 +1171,15 @@ test('probe plugin: assemble は core-owned observations を mutate できない
 
 test('probe plugin: assemble 失敗は generic gap になり、tick と次 occurrence を止めない', async () => {
   const secret = 'probe-assemble-secret-123'
-  const pluginState = {
-    fingerprint: 'a'.repeat(16),
-    fail: false,
-    failAssembly: true,
-    failureMessage: `probe assemble failed ${secret}`,
-    secretValues: [],
-  }
-  const { dataDir, loop, prompts, logs, advance } = await makeProbeLoopFixture({ pluginState })
+  const { dataDir, loop, prompts, logs, advance } = await makeProbeLoopFixture({
+    pluginState: {
+      fingerprint: 'a'.repeat(16),
+      fail: false,
+      failAssembly: true,
+      failureMessage: `probe assemble failed ${secret}`,
+      secretValues: [],
+    },
+  })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   let state = await readLoopState(dataDir)
@@ -1215,7 +1209,9 @@ test('probe plugin: collect 後に secretValues が変わっても assemble 出�
   const plugin = probePlugin(pluginState)
   plugin.assemble = (occurrenceKey) => {
     const repo = `owner/${secret}`
-    const view = {
+    // 返す view に secret を含めたまま、申告からは先に外す
+    pluginState.secretValues = []
+    return {
       observation: {
         collectedAt: '2026-12-01T09:00:00.000Z',
         repos: [
@@ -1248,8 +1244,6 @@ test('probe plugin: collect 後に secretValues が変わっても assemble 出�
         ],
       },
     }
-    pluginState.secretValues = []
-    return view
   }
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState,
@@ -1258,8 +1252,7 @@ test('probe plugin: collect 後に secretValues が変わっても assemble 出�
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   const state = await readLoopState(dataDir)
-  const serialized = JSON.stringify(state)
-  assert.equal(serialized.includes(secret), false)
+  assert.equal(JSON.stringify(state).includes(secret), false)
   assert.equal(prompts.join(' ').includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
   assert.equal(state.loop.observations.length, 0)
@@ -1277,43 +1270,38 @@ test('probe plugin: all-rejected plugin secrets are refreshed before assemble re
     rejectedState.secretValues = [secret]
     return false
   }
-  const observerState: ProbePluginState = {
-    fingerprint: 'b'.repeat(16),
-    fail: false,
-    secretValues: [],
-    gapMessage: secret,
-  }
-  const goal = {
-    ...probeGoal(),
-    objective: `review ${secret}`,
-    scope: ['reject:owner/rejected', 'observe:owner/observed'],
-  }
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState: rejectedState,
-    goals: [goal],
-    plugins: [rejected, probePlugin(observerState, 'observe')],
+    goals: [
+      {
+        ...probeGoal(),
+        objective: `review ${secret}`,
+        scope: ['reject:owner/rejected', 'observe:owner/observed'],
+      },
+    ],
+    plugins: [
+      rejected,
+      probePlugin(
+        { fingerprint: 'b'.repeat(16), fail: false, secretValues: [], gapMessage: secret },
+        'observe',
+      ),
+    ],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readLoopState(dataDir)
   assert.equal(prompts.join(' ').includes(secret), false)
-  assert.equal(JSON.stringify(state.runs).includes(secret), false)
+  assert.equal(JSON.stringify((await readLoopState(dataDir)).runs).includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
 })
 
 test('probe plugins: late assemble secrets trigger a full-union assemble retry', async () => {
   const fullTarget = 'owner/fixture-prefix-123-private-tail-456'
-  const initialPrefix = 'owner/fixture-prefix-123'
-  const rawGap = `${'x'.repeat(180)}fixture-key-left  fixture-key-right`
-  const goal = {
-    ...probeGoal(),
-    scope: ['first:owner/fixture-prefix-123-private-tail-456', 'later:owner/later'],
-  }
   const firstState: ProbePluginState = {
     fingerprint: 'a'.repeat(16),
     fail: false,
-    secretValues: [initialPrefix],
-    gapMessage: rawGap,
+    // 最初は fullTarget の先頭部分だけを申告し、gap には後で申告される secret を含める
+    secretValues: ['owner/fixture-prefix-123'],
+    gapMessage: `${'x'.repeat(180)}fixture-key-left  fixture-key-right`,
   }
   const laterState: ProbePluginState = {
     fingerprint: 'b'.repeat(16),
@@ -1351,14 +1339,18 @@ test('probe plugins: late assemble secrets trigger a full-union assemble retry',
   }
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState: firstState,
-    goals: [goal],
+    goals: [
+      {
+        ...probeGoal(),
+        scope: ['first:owner/fixture-prefix-123-private-tail-456', 'later:owner/later'],
+      },
+    ],
     plugins: [first, later],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
   assert.equal(firstAssembleCalls, 2)
-  const state = await readLoopState(dataDir)
-  const serialized = JSON.stringify(state.runs)
+  const serialized = JSON.stringify((await readLoopState(dataDir)).runs)
   assert.equal(serialized.includes('private-tail-456'), false)
   assert.equal(serialized.includes('fixture-key-left'), false)
   assert.equal(prompts.join(' ').includes('private-tail-456'), false)
@@ -1374,19 +1366,15 @@ test('probe plugins: every first-pass assemble uses the same pre-assemble secret
     fail: false,
     secretValues: [],
   }
-  const secondState: ProbePluginState = {
-    fingerprint: 'b'.repeat(16),
-    fail: false,
-    secretValues: [],
-    gapMessage: sharedSecret,
-  }
-  const goal = { ...probeGoal(), scope: ['first:owner/first', 'second:owner/second'] }
   const first = probePlugin(firstState, 'first')
   first.assemble = () => {
     firstState.secretValues = [sharedSecret]
     return null
   }
-  const second = probePlugin(secondState, 'second')
+  const second = probePlugin(
+    { fingerprint: 'b'.repeat(16), fail: false, secretValues: [], gapMessage: sharedSecret },
+    'second',
+  )
   let secondInputGap: string | undefined
   second.assemble = (_occurrenceKey, observations) => {
     secondInputGap = observations[0]?.gaps[0]
@@ -1394,7 +1382,7 @@ test('probe plugins: every first-pass assemble uses the same pre-assemble secret
   }
   const { loop } = await makeProbeLoopFixture({
     pluginState: firstState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: ['first:owner/first', 'second:owner/second'] }],
     plugins: [first, second],
   })
 
@@ -1509,14 +1497,15 @@ test('probe plugins: retry failure retains newly captured secrets and suppresses
     laterState.secretValues = [gapSecret]
     return null
   }
-  const goal = {
-    ...probeGoal(),
-    objective: `inspect ${retrySecret}`,
-    scope: ['first:owner/first', 'later:owner/later'],
-  }
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState: firstState,
-    goals: [goal],
+    goals: [
+      {
+        ...probeGoal(),
+        objective: `inspect ${retrySecret}`,
+        scope: ['first:owner/first', 'later:owner/later'],
+      },
+    ],
     plugins: [first, later],
   })
 
@@ -1570,10 +1559,9 @@ test('probe plugins: a null retry view is stable and keeps the raw fingerprint f
     laterState.secretValues = [fingerprintSecret]
     return null
   }
-  const goal = { ...probeGoal(), scope: ['first:owner/first', 'later:owner/later'] }
   const { loop, advance } = await makeProbeLoopFixture({
     pluginState: firstState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: ['first:owner/first', 'later:owner/later'] }],
     plugins: [first, later],
   })
 
@@ -1595,10 +1583,9 @@ test('probe plugin: rejected target run-level secret refresh failure creates a g
     if (secretReads % 2 === 0) throw new Error('do-not-store-this-secret')
     return []
   }
-  const goal = { ...probeGoal(), scope: ['reject:owner/rejected'] }
   const { dataDir, loop, logs, advance } = await makeProbeLoopFixture({
     pluginState: state,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: ['reject:owner/rejected'] }],
     plugins: [plugin],
   })
 
@@ -1658,22 +1645,16 @@ test('probe plugin: 初回 secret 配列の部分取得値も prompt・run・log
       snapshot: { occurrenceKey, observedAt: '2026-12-01T09:00:00.000Z', repos: [] },
     }
   }
-  const goal = {
-    ...probeGoal(),
-    objective: secret,
-    scope: ['failed:owner/failed', 'peer:peer'],
-  }
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState: failedState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), objective: secret, scope: ['failed:owner/failed', 'peer:peer'] }],
     plugins: [failedPlugin, peer],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readLoopState(dataDir)
   assert.equal(prompts.length, 1)
   assert.equal((prompts[0] ?? '').includes(secret), false)
-  assert.equal(JSON.stringify(state.runs).includes(secret), false)
+  assert.equal(JSON.stringify((await readLoopState(dataDir)).runs).includes(secret), false)
   assert.equal(JSON.stringify(logs).includes(secret), false)
 })
 
@@ -1762,13 +1743,14 @@ test('probe plugin: retry failure gap survives the persisted gap limit', async (
     triggerState.secretValues = [triggeringSecret]
     return null
   }
-  const goal = {
-    ...probeGoal(),
-    scope: ['first:owner/first', 'second:owner/second', 'trigger:owner/trigger'],
-  }
   const { dataDir, loop } = await makeProbeLoopFixture({
     pluginState: firstState,
-    goals: [goal],
+    goals: [
+      {
+        ...probeGoal(),
+        scope: ['first:owner/first', 'second:owner/second', 'trigger:owner/trigger'],
+      },
+    ],
     plugins: [first, second, trigger],
   })
 
@@ -1824,20 +1806,15 @@ test('probe plugin: retry failure gap is not truncated by a long target prefix',
     triggerState.secretValues = [triggeringSecret]
     return null
   }
-  const goal = {
-    ...probeGoal(),
-    scope: [`a:${longTarget}`, 'trigger:owner/trigger'],
-  }
   const { dataDir, loop } = await makeProbeLoopFixture({
     pluginState: failedState,
-    goals: [goal],
+    goals: [{ ...probeGoal(), scope: [`a:${longTarget}`, 'trigger:owner/trigger'] }],
     plugins: [failed, trigger],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
-  const state = await readLoopState(dataDir)
   assert.equal(assembleCalls, 2)
-  assert.equal(state.runs[0]?.observationGaps[0], 'plugin assemble failed')
+  assert.equal((await readLoopState(dataDir)).runs[0]?.observationGaps[0], 'plugin assemble failed')
 })
 
 test('probe plugins: a failed retry remains local and preserves collected fingerprints', async () => {
@@ -1939,10 +1916,9 @@ test('probe plugin: id getter failure は隔離し、後続 plugin を実行す�
     },
   })
   const goodState = { fingerprint: 'b'.repeat(16), fail: false }
-  const goodPlugin = probePlugin(goodState)
   const { dataDir, loop, prompts, logs } = await makeProbeLoopFixture({
     pluginState: goodState,
-    plugins: [badPlugin, goodPlugin],
+    plugins: [badPlugin, probePlugin(goodState)],
   })
 
   assert.equal((await loop.tickOnce()).kind, 'ran')
