@@ -69,16 +69,15 @@ test('child launcher: stop wait の default は bot の shutdown budget と unit
   )
 
   // #36 の跨 file 不変条件: runner は bot の drain より先に死なず、unit の SIGKILL より先に諦める
-  const sections = serviceUnitSections({
-    authMode: 'env-file',
-    dataDir: '/tmp/araya-child-launcher-invariant',
-    nodePath: '/usr/bin/node',
-    botEntrypoint: '/usr/bin/node',
-    envFilePath: '/tmp/araya-child-launcher-invariant/.env',
-    environment: [],
-  })
   const timeoutStopSec = Number(
-    sections.service.find(([name]) => {
+    serviceUnitSections({
+      authMode: 'env-file',
+      dataDir: '/tmp/araya-child-launcher-invariant',
+      nodePath: '/usr/bin/node',
+      botEntrypoint: '/usr/bin/node',
+      envFilePath: '/tmp/araya-child-launcher-invariant/.env',
+      environment: [],
+    }).service.find(([name]) => {
       return name === 'TimeoutStopSec'
     })?.[1] ?? '0',
   )

@@ -7,6 +7,10 @@ import { test } from 'vite-plus/test'
 import { loadConfigFile, saveAgentModel } from './file.ts'
 import type { ConfigModel } from './model.ts'
 
+const INVALID_THINKING_LEVEL_MODEL: ConfigModel = JSON.parse(
+  JSON.stringify({ provider: 'openai', id: 'gpt-5.5', thinkingLevel: 'extreme' }),
+)
+
 async function makeTempDir() {
   return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-config-file-test-')))
 }
@@ -66,8 +70,11 @@ test('config file: agent の model と thinkingLevel を読み、model は最初
     })
 
     // 200文字ちょうどの model は受け付ける
-    const longModel = `p/${'m'.repeat(198)}`
-    await fs.writeFile(configPath, JSON.stringify({ agent: { model: longModel } }), 'utf8')
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ agent: { model: `p/${'m'.repeat(198)}` } }),
+      'utf8',
+    )
     assert.deepEqual(await loadConfigFile(configPath), {
       agentModel: { provider: 'p', id: 'm'.repeat(198), thinkingLevel: null },
       compaction: null,
@@ -672,9 +679,6 @@ test('saveAgentModel: 不正な model・thinkingLevel、壊れた既存 file、6
   const root = await makeTempDir()
   const configPath = path.join(root, 'config.json')
   const original = JSON.stringify({ agent: { model: 'openai/gpt-5.5' } })
-  const invalidThinkingLevelModel: ConfigModel = JSON.parse(
-    JSON.stringify({ provider: 'openai', id: 'gpt-5.5', thinkingLevel: 'extreme' }),
-  )
   const cases = [
     {
       name: 'provider の無い model',
@@ -688,7 +692,7 @@ test('saveAgentModel: 不正な model・thinkingLevel、壊れた既存 file、6
     },
     {
       name: '不正な thinkingLevel',
-      model: invalidThinkingLevelModel,
+      model: INVALID_THINKING_LEVEL_MODEL,
       reason: /agent\.thinkingLevel must be/u,
     },
   ]
@@ -735,7 +739,7 @@ test('saveAgentModel: 不正な model・thinkingLevel、壊れた既存 file、6
 test('config file: loop.maxConcurrentWorkers を読み、範囲外と未知の key は拒否する', async () => {
   const root = await makeTempDir()
   const configPath = path.join(root, 'config.json')
-  const write = async (loop: unknown) => {
+  async function write(loop: unknown) {
     await fs.writeFile(configPath, JSON.stringify({ loop }))
   }
 
