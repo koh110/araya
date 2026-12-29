@@ -58,10 +58,12 @@ async function migrateArchivedProposals(dataDir) {
     }
   }
 
-  const needsMigration = current.proposals.some((proposal) => {
-    return proposal.status === 'open' && archivedIds.has(archivedProposalId(proposal))
-  })
-  if (!needsMigration) return
+  if (
+    !current.proposals.some((proposal) => {
+      return proposal.status === 'open' && archivedIds.has(archivedProposalId(proposal))
+    })
+  )
+    return
 
   await updateLoopState(dataDir, (state) => {
     for (const proposal of state.proposals) {

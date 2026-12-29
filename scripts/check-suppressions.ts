@@ -43,11 +43,11 @@ const suppressionPatterns = [
 const suppressionCandidatePattern =
   /actionlint|@ts-|biome|deno-lint|eslint|gitleaks|noqa|nolint|oxlint|prettier|shellcheck|stylelint|tslint|type:|zizmor/i
 
-function isFileNotFound(error: unknown): boolean {
+function isFileNotFound(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
-function sourceComments(source: string, extension: string): CommentRange[] {
+function sourceComments(source: string, extension: string) {
   const plugins: ParserPlugin[] = []
   if (extension === '.ts' || extension === '.tsx' || extension === '.mts' || extension === '.cts') {
     plugins.push('typescript')
@@ -69,7 +69,7 @@ function sourceComments(source: string, extension: string): CommentRange[] {
   })
 }
 
-function slashComments(source: string, allowLineComments: boolean): CommentRange[] {
+function slashComments(source: string, allowLineComments: boolean) {
   const comments: CommentRange[] = []
   let quote: '"' | "'" | null = null
   let escaped = false
@@ -111,7 +111,7 @@ function slashComments(source: string, allowLineComments: boolean): CommentRange
   return comments
 }
 
-function hashCommentStart(line: string): number {
+function hashCommentStart(line: string) {
   let quote: '"' | "'" | null = null
   let escaped = false
 
@@ -153,7 +153,7 @@ function hashCommentStart(line: string): number {
   return -1
 }
 
-function hashComments(source: string): CommentRange[] {
+function hashComments(source: string) {
   const comments: CommentRange[] = []
   let offset = 0
 
@@ -168,7 +168,7 @@ function hashComments(source: string): CommentRange[] {
   return comments
 }
 
-function commentRanges(source: string, extension: string): CommentRange[] {
+function commentRanges(source: string, extension: string) {
   if (sourceExtensions.has(extension)) {
     return sourceComments(source, extension)
   }
@@ -181,7 +181,7 @@ function commentRanges(source: string, extension: string): CommentRange[] {
   return []
 }
 
-async function collectFiles(directory: string, files: string[]): Promise<void> {
+async function collectFiles(directory: string, files: string[]) {
   let entries
   try {
     entries = await readdir(directory, { withFileTypes: true })
@@ -205,16 +205,15 @@ async function collectFiles(directory: string, files: string[]): Promise<void> {
   }
 }
 
-function lineAt(source: string, offset: number): number {
+function lineAt(source: string, offset: number) {
   return source.slice(0, offset).split('\n').length
 }
 
-function findInComments(root: string, absolutePath: string, source: string): SuppressionFinding[] {
+function findInComments(root: string, absolutePath: string, source: string) {
   if (!suppressionCandidatePattern.test(source)) {
     return []
   }
-  const extension = extname(absolutePath).toLowerCase()
-  const comments = commentRanges(source, extension)
+  const comments = commentRanges(source, extname(absolutePath).toLowerCase())
   const file = relative(root, absolutePath).split(sep).join('/')
   const findings: SuppressionFinding[] = []
   const seen = new Set<string>()
@@ -241,7 +240,7 @@ function findInComments(root: string, absolutePath: string, source: string): Sup
   return findings
 }
 
-async function readFindings(root: string, absolutePath: string): Promise<SuppressionFinding[]> {
+async function readFindings(root: string, absolutePath: string) {
   let source: string
   try {
     source = await readFile(absolutePath, 'utf8')
@@ -254,7 +253,7 @@ async function readFindings(root: string, absolutePath: string): Promise<Suppres
   return findInComments(root, absolutePath, source)
 }
 
-export async function findSuppressionDirectives(rootDir: string): Promise<SuppressionFinding[]> {
+export async function findSuppressionDirectives(rootDir: string) {
   const root = resolve(rootDir)
   const files: string[] = []
 
@@ -267,25 +266,26 @@ export async function findSuppressionDirectives(rootDir: string): Promise<Suppre
     }),
   )
 
-  const findings = (
+  return (
     await Promise.all(
       files.map((file) => {
         return readFindings(root, file)
       }),
     )
-  ).flat()
-  return findings.sort((left, right) => {
-    if (left.file !== right.file) {
-      return left.file < right.file ? -1 : 1
-    }
-    if (left.line !== right.line) {
-      return left.line - right.line
-    }
-    return left.directive < right.directive ? -1 : left.directive > right.directive ? 1 : 0
-  })
+  )
+    .flat()
+    .sort((left, right) => {
+      if (left.file !== right.file) {
+        return left.file < right.file ? -1 : 1
+      }
+      if (left.line !== right.line) {
+        return left.line - right.line
+      }
+      return left.directive < right.directive ? -1 : left.directive > right.directive ? 1 : 0
+    })
 }
 
-async function main(): Promise<void> {
+async function main() {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
     options: { help: { type: 'boolean', short: 'h' } },
@@ -301,9 +301,11 @@ async function main(): Promise<void> {
     throw new Error('expected at most one repository-root argument')
   }
 
-  const scriptRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-  const root = positionals[0] === undefined ? scriptRoot : resolve(positionals[0])
-  const findings = await findSuppressionDirectives(root)
+  const findings = await findSuppressionDirectives(
+    positionals[0] === undefined
+      ? resolve(dirname(fileURLToPath(import.meta.url)), '..')
+      : resolve(positionals[0]),
+  )
   for (const finding of findings) {
     console.log(
       `${finding.file}:${finding.line}: comment-based suppression is not allowed (${finding.directive})`,

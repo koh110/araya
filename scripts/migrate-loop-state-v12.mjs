@@ -35,11 +35,13 @@ function migrateReference(reference) {
   if (!isRecord(reference)) return reference
   if (isRecord(reference.verification)) return reference
 
-  const requiresReview = reference.status === 'stale' || reference.baselineKey === null
   return {
     ...reference,
     verification: {
-      status: requiresReview ? 'review_required' : 'verified',
+      status:
+        reference.status === 'stale' || reference.baselineKey === null
+          ? 'review_required'
+          : 'verified',
       // v10 checkedAt は失敗時にも更新されたため lastVerifiedAt に転記しない。
       lastAttemptAt: typeof reference.checkedAt === 'string' ? reference.checkedAt : null,
       lastVerifiedAt: null,
@@ -147,11 +149,13 @@ function migratePreviousState(value, filePath) {
   )
   const injectRequests = value.injectRequests.map((request) => {
     if (!isRecord(request)) return request
-    const proposal = proposalByKey.get(request.proposalKey)
-    const awaitingVerification = request.status === 'pending' && proposalNeedsVerification(proposal)
     return migrateWorkEvidence({
       ...request,
-      status: awaitingVerification ? 'awaiting_verification' : request.status,
+      status:
+        request.status === 'pending' &&
+        proposalNeedsVerification(proposalByKey.get(request.proposalKey))
+          ? 'awaiting_verification'
+          : request.status,
       verificationAcknowledgedAt: null,
     })
   })
@@ -221,11 +225,12 @@ async function migrateLoopState(dataDir) {
       throw loopError('loop_state_invalid', `${filePath} は有効な JSON ではありません`)
     }
     if (isLoopStateShape(value)) return
-    const migrated =
+    await writeLoopState(
+      dataDir,
       isRecord(value) && value.version === 11
         ? migrateV11State(value, filePath)
-        : migratePreviousState(value, filePath)
-    await writeLoopState(dataDir, migrated)
+        : migratePreviousState(value, filePath),
+    )
   } finally {
     await release()
   }
