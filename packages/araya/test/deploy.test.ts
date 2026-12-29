@@ -111,14 +111,6 @@ async function makeDeployFixture() {
     ].join('\n'),
     { mode: 0o600 },
   )
-  const env: NodeJS.ProcessEnv = {
-    HOME: path.join(root, 'home'),
-    TMPDIR: path.join(root, 'tmp'),
-    ARAYA_INSTALL_PREFIX: prefix,
-    ARAYA_DATA_DIR: dataDir,
-    DEPLOY_TEST_LOG: logPath,
-    DEPLOY_TEST_ARAYA: fakeAraya,
-  }
 
   // 元の PATH（npm run deploy を実行した shell の PATH の代わり）。偽物の npm はここにある
   return {
@@ -127,7 +119,14 @@ async function makeDeployFixture() {
     prefix,
     dataDir,
     logPath,
-    env,
+    env: {
+      HOME: path.join(root, 'home'),
+      TMPDIR: path.join(root, 'tmp'),
+      ARAYA_INSTALL_PREFIX: prefix,
+      ARAYA_DATA_DIR: dataDir,
+      DEPLOY_TEST_LOG: logPath,
+      DEPLOY_TEST_ARAYA: fakeAraya,
+    } satisfies NodeJS.ProcessEnv,
     originalPath: [binDir, '/usr/bin', '/bin'].join(':'),
   }
 }
@@ -158,16 +157,19 @@ async function runProcess(command: string, args: string[], env: NodeJS.ProcessEn
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr.push(chunk)
   })
-  const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-    (resolve, reject) => {
-      child.once('error', reject)
-      child.once('close', (code, signal) => {
-        resolve({ code, signal })
-      })
-    },
-  )
 
-  return { exit, stdout: stdout.join(''), stderr: stderr.join('') }
+  return {
+    exit: await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve, reject) => {
+        child.once('error', reject)
+        child.once('close', (code, signal) => {
+          resolve({ code, signal })
+        })
+      },
+    ),
+    stdout: stdout.join(''),
+    stderr: stderr.join(''),
+  }
 }
 
 async function runProviderBuildFixture(specifier: string) {
@@ -178,7 +180,6 @@ async function runProviderBuildFixture(specifier: string) {
   const scriptsDirectory = path.join(pluginDirectory, 'scripts')
   const serverDirectory = path.join(pluginDirectory, 'server')
   const buildScript = path.join(scriptsDirectory, 'build.mjs')
-  const outputPath = path.join(serverDirectory, 'dist', 'index.server.js')
 
   await fs.mkdir(scriptsDirectory, { recursive: true })
   await fs.mkdir(serverDirectory, { recursive: true })
@@ -193,17 +194,19 @@ async function runProviderBuildFixture(specifier: string) {
     `import '${specifier}'\nexport function contribute() { return () => {} }\n`,
   )
 
-  const result = await runProcess('node', [buildScript], testProcessEnvironment(), root)
-
-  return { root, outputPath, result }
+  return {
+    root,
+    outputPath: path.join(serverDirectory, 'dist', 'index.server.js'),
+    result: await runProcess('node', [buildScript], testProcessEnvironment(), root),
+  }
 }
 
-function testProcessEnvironment(): NodeJS.ProcessEnv {
+function testProcessEnvironment() {
   return {
     HOME: readProcessEnvironment('HOME'),
     PATH: readProcessEnvironment('PATH'),
     TMPDIR: readProcessEnvironment('TMPDIR'),
-  }
+  } satisfies NodeJS.ProcessEnv
 }
 
 function runDeployScript(
@@ -237,9 +240,7 @@ async function readCalls(logPath: string) {
     })
     .map((line) => {
       const [command = '', args = '', self = '', pathValue = ''] = line.split('\t')
-      const call: Call = { command, args, self, path: pathValue }
-
-      return call
+      return { command, args, self, path: pathValue } satisfies Call
     })
 }
 
@@ -453,11 +454,14 @@ test('deploy: npm install が失敗したときは、service install を実行�
   const fixture = await makeDeployFixture()
 
   try {
-    const result = await runDeployScript(fixture, fixture.originalPath, {
-      DEPLOY_TEST_NPM_INSTALL: 'fail',
-    })
-
-    assert.notEqual(result.exit.code, 0)
+    assert.notEqual(
+      (
+        await runDeployScript(fixture, fixture.originalPath, {
+          DEPLOY_TEST_NPM_INSTALL: 'fail',
+        })
+      ).exit.code,
+      0,
+    )
     assert.deepEqual(commandsOf(await readCalls(fixture.logPath)), [
       'npm run',
       'npm pack',
@@ -545,22 +549,23 @@ async function runDeployWithRealAraya(
   await fs.mkdir(systemdDir, { recursive: true })
 
   for (const name of ['systemctl', 'loginctl']) {
-    const onlineBranch =
-      systemdMode === 'online'
-        ? `if [ "$2" = 'is-system-running' ]; then printf 'running\\n'; exit 0; fi\n`
-        : ''
     await fs.writeFile(
       path.join(systemdDir, name),
-      `#!/bin/sh\nprintf '%s\\n' "$0 $*" >> ${shellQuote(systemdLog)}\n${onlineBranch}exit 1\n`,
+      `#!/bin/sh\nprintf '%s\\n' "$0 $*" >> ${shellQuote(systemdLog)}\n${
+        systemdMode === 'online'
+          ? `if [ "$2" = 'is-system-running' ]; then printf 'running\\n'; exit 0; fi\n`
+          : ''
+      }exit 1\n`,
       { mode: 0o755 },
     )
   }
 
   const realAraya = path.join(fixture.root, 'real-araya')
-  const setPath = cliPath === null ? '' : `PATH=${shellQuote(cliPath)}\nexport PATH\n`
   await fs.writeFile(
     realAraya,
-    `#!/bin/sh\n${setPath}exec ${shellQuote(process.execPath)} ${shellQuote(CLI_PATH)} "$@"\n`,
+    `#!/bin/sh\n${
+      cliPath === null ? '' : `PATH=${shellQuote(cliPath)}\nexport PATH\n`
+    }exec ${shellQuote(process.execPath)} ${shellQuote(CLI_PATH)} "$@"\n`,
     { mode: 0o755 },
   )
   const dataDir = path.join(fixture.root, 'data')
@@ -581,22 +586,25 @@ async function runDeployWithRealAraya(
   const configHome = path.join(fixture.root, 'xdg-config')
   const runtimeDir = path.join(fixture.root, 'xdg-runtime')
   await fs.mkdir(runtimeDir, { mode: 0o700 })
-  const result = await runProcess(
-    '/bin/sh',
-    [DEPLOY_SCRIPT],
-    {
-      ...fixture.env,
-      PATH: [systemdDir, fixture.originalPath].join(':'),
-      DEPLOY_TEST_ARAYA: realAraya,
-      ARAYA_DATA_DIR: dataDir,
-      ARAYA_CODING_AGENT_DIR: path.join(fixture.root, 'pi-agent'),
-      XDG_CONFIG_HOME: configHome,
-      XDG_RUNTIME_DIR: runtimeDir,
-    },
-    REPO_ROOT,
-  )
-
-  return { result, systemdDir, systemdLog, configHome }
+  return {
+    result: await runProcess(
+      '/bin/sh',
+      [DEPLOY_SCRIPT],
+      {
+        ...fixture.env,
+        PATH: [systemdDir, fixture.originalPath].join(':'),
+        DEPLOY_TEST_ARAYA: realAraya,
+        ARAYA_DATA_DIR: dataDir,
+        ARAYA_CODING_AGENT_DIR: path.join(fixture.root, 'pi-agent'),
+        XDG_CONFIG_HOME: configHome,
+        XDG_RUNTIME_DIR: runtimeDir,
+      },
+      REPO_ROOT,
+    ),
+    systemdDir,
+    systemdLog,
+    configHome,
+  }
 }
 
 test('deploy: 本物の araya の CLI が、systemd の user manager に接続できずに systemd_unavailable で失敗したときも、注意を出して終了 code 0 で終わり、unit file を書かない', async () => {
@@ -674,8 +682,12 @@ test('deploy: .env が無いときは araya を入れたまま、unit を入れ�
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
     assert.match(result.stderr, /araya discord init → araya service install/u)
-    const calls = await readCalls(fixture.logPath)
-    assert.deepEqual(commandsOf(calls), ['npm run', 'npm pack', 'npm pack', 'npm install'])
+    assert.deepEqual(commandsOf(await readCalls(fixture.logPath)), [
+      'npm run',
+      'npm pack',
+      'npm pack',
+      'npm install',
+    ])
     await fs.access(path.join(fixture.prefix, 'bin', 'araya'))
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -782,7 +794,7 @@ test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCO
     await fs.mkdir(path.dirname(credentialFile), { recursive: true, mode: 0o700 })
     // test のダミー（本物の credential ではない）
     await fs.writeFile(credentialFile, 'Y2lwaGVydGV4dA==\n', { mode: 0o600 })
-    const credentialBefore = await fs.stat(credentialFile)
+    const { mtimeMs } = await fs.stat(credentialFile)
     const result = await runDeployScript(fixture, fixture.originalPath)
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
@@ -802,8 +814,7 @@ test('deploy: .env に 1Password の参照（op://）があり、OP_SERVICE_ACCO
     assert.equal(discordInstall.self, path.join(fixture.prefix, 'bin', 'araya'))
     assert.equal(discordInstall.path, fixture.originalPath)
     // deploy は credential file に触れない
-    const credentialAfter = await fs.stat(credentialFile)
-    assert.equal(credentialAfter.mtimeMs, credentialBefore.mtimeMs)
+    assert.equal((await fs.stat(credentialFile)).mtimeMs, mtimeMs)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -839,10 +850,12 @@ test('deploy: .env の op:// がコメント行にしか無いときは、op を
 
   try {
     const envPath = path.join(fixture.dataDir, '.env')
-    const plain = await fs.readFile(envPath, 'utf8')
     await fs.writeFile(
       envPath,
-      ['# ARAYA_DISCORD_BOT_TOKEN=op://deploy-test/discord/token', plain].join('\n'),
+      [
+        '# ARAYA_DISCORD_BOT_TOKEN=op://deploy-test/discord/token',
+        await fs.readFile(envPath, 'utf8'),
+      ].join('\n'),
     )
     await fs.writeFile(path.join(fixture.binDir, 'op'), FAKE_OP, { mode: 0o755 })
     const result = await runDeployScript(fixture, fixture.originalPath)
@@ -890,25 +903,26 @@ test('deploy: Pi Durable Paseo provider は型依存を含まない事前bundle�
   assert.ok(isRecord(rootManifest))
   const rootFilePaths = rootManifest.files
   assert.ok(isStringArray(rootFilePaths))
-  const rootFilePathList = rootFilePaths
-  assert.ok(rootFilePathList.includes('packages/pi-durable-paseo-provider/server'))
+  assert.ok(rootFilePaths.includes('packages/pi-durable-paseo-provider/server'))
   const rootScripts = rootManifest.scripts
   assert.ok(isRecord(rootScripts))
   assert.ok(typeof rootScripts.postbuild === 'string')
   assert.match(rootScripts.postbuild, /packages\/pi-durable-paseo-provider\/scripts\/build\.mjs/)
 
-  const bundle = await fs.readFile(
-    path.join(
-      REPO_ROOT,
-      'packages',
-      'pi-durable-paseo-provider',
-      'server',
-      'dist',
-      'index.server.js',
+  assert.doesNotMatch(
+    await fs.readFile(
+      path.join(
+        REPO_ROOT,
+        'packages',
+        'pi-durable-paseo-provider',
+        'server',
+        'dist',
+        'index.server.js',
+      ),
+      'utf8',
     ),
-    'utf8',
+    /(?:from\s*|import\s*\(|require\s*\()\s*['"]@earendil-works\//,
   )
-  assert.doesNotMatch(bundle, /(?:from\s*|import\s*\(|require\s*\()\s*['"]@earendil-works\//)
 })
 
 test('provider build: double-prefixed Node builtin を拒否する', async () => {
@@ -965,8 +979,7 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
     if (typeof packedFilename !== 'string') {
       throw new Error('npm pack did not return an archive filename')
     }
-    const archivePath = path.join(packDirectory, packedFilename)
-    assert.ok((await fs.stat(archivePath)).size > 0)
+    assert.ok((await fs.stat(path.join(packDirectory, packedFilename))).size > 0)
     const packedFiles = packedPackage.files
     if (!Array.isArray(packedFiles)) {
       throw new Error('npm pack did not return its file list')
