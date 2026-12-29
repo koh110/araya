@@ -4,7 +4,9 @@ import {
   injectAuthorizerLabel,
   injectDeliveryLabel,
   injectWorkerSessionLabel,
+  workSessionEvidenceLabel,
 } from '../shared/core/loop-inject-display.ts'
+import type { LoopWorkSessionSummary } from '../shared/core/types.ts'
 
 function makeRequest(overrides: Partial<LoopInjectSummary> = {}): LoopInjectSummary {
   return {
@@ -98,5 +100,26 @@ test('worker session label shows the start time in Japan time', () => {
   )
   expect(injectWorkerSessionLabel(makeRequest({ startedAt: 'invalid' }))).toBe(
     '作業 session: 実行中（開始 invalid）',
+  )
+})
+
+test('workSessionEvidenceLabel は outcome と verification を区別して出す', () => {
+  const session: LoopWorkSessionSummary = {
+    key: 'done-1',
+    decision: 'dispatch',
+    goalKeys: ['goal-1'],
+    outcome: 'failed',
+    startedAt: '2026-05-31T23:32:00Z',
+    finishedAt: '2026-05-31T23:40:00Z',
+    durationMs: 480000,
+    attempts: 1,
+    targetKind: 'revision',
+    hasReportRef: true,
+    verificationStatus: 'failed',
+    verificationMethod: 'npm test',
+    verificationResult: '1 件失敗',
+  }
+  expect(workSessionEvidenceLabel(session)).toBe(
+    '作業 session: failed · 検証 failed（npm test） · 対象 revision · 所要 480秒 · 終了 2026/06/01 08:40:00',
   )
 })

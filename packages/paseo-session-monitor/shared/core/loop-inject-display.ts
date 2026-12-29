@@ -1,4 +1,4 @@
-import type { LoopInjectSummary } from './types.ts'
+import type { LoopInjectSummary, LoopWorkSessionSummary } from './types.ts'
 
 export function injectAuthorizerLabel(authorizedBy: string | null): string {
   if (authorizedBy === 'human') {
@@ -33,6 +33,19 @@ export function injectWorkerSessionLabel(request: LoopInjectSummary): string {
     return `作業 session: 実行中（開始 ${toJst(request.startedAt)}）`
   }
   return '作業 session: 記録なし'
+}
+
+// 終了した作業 session の根拠を 1 行で表す。verification が passed であっても outcome を置き換えない。
+export function workSessionEvidenceLabel(session: LoopWorkSessionSummary): string {
+  const duration =
+    session.durationMs === null ? '所要時間不明' : `所要 ${Math.round(session.durationMs / 1000)}秒`
+  const verification =
+    session.verificationStatus === 'passed' || session.verificationStatus === 'failed'
+      ? `検証 ${session.verificationStatus}${session.verificationMethod ? `（${session.verificationMethod}）` : ''}`
+      : `検証 ${session.verificationStatus}`
+  const target = session.targetKind === 'unknown' ? '対象不明' : `対象 ${session.targetKind}`
+  const finished = session.finishedAt === null ? '終了時刻不明' : `終了 ${toJst(session.finishedAt)}`
+  return `作業 session: ${session.outcome || '結果不明'} · ${verification} · ${target} · ${duration} · ${finished}`
 }
 
 export function injectDeliveryLabel(request: LoopInjectSummary): string {

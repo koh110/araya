@@ -11,7 +11,9 @@ import type {
   LoopInjectSummary,
   LoopOverview,
   LoopProposalSummary,
+  LoopWorkSessionSummary,
 } from '../../shared/core/types.ts'
+import { redactSecrets, truncate } from './redact.ts'
 
 export type { LoopOverview }
 
@@ -37,6 +39,41 @@ function stringList(value: unknown): string[] {
     }
   }
   return result
+}
+
+// 終了済み作業 session の根拠（workEvidence）を表示用サマリにする。workEvidence が無ければ null。
+// verification の method / result は切り詰め + redaction し、target の value・reportRef の本文は持たせない。
+function workSessionSummary(inject: Record<string, unknown>): LoopWorkSessionSummary | null {
+  const evidence = inject.workEvidence
+  if (!isRecord(evidence)) {
+    return null
+  }
+  const verification = isRecord(evidence.verification) ? evidence.verification : {}
+  const target = isRecord(evidence.target) ? evidence.target : {}
+  const status = nullableString(verification.status)
+  return {
+    key: String(inject.key ?? ''),
+    decision: String(inject.decision ?? ''),
+    goalKeys: stringList(inject.goalKeys),
+    outcome: nullableString(evidence.outcome) ?? nullableString(inject.workOutcome) ?? '',
+    startedAt: nullableString(evidence.startedAt),
+    finishedAt: nullableString(evidence.finishedAt),
+    durationMs: typeof evidence.durationMs === 'number' ? evidence.durationMs : null,
+    attempts: typeof evidence.attempts === 'number' ? evidence.attempts : null,
+    targetKind: nullableString(target.kind) ?? 'unknown',
+    hasReportRef: isRecord(evidence.reportRef),
+    verificationStatus: status ?? 'unknown',
+    verificationMethod:
+      status === 'passed' || status === 'failed'
+        ? truncate(redactSecrets(String(verification.method ?? '')), MAX_TEXT) || null
+        : null,
+    verificationResult:
+      status === 'passed' || status === 'failed'
+        ? truncate(redactSecrets(String(verification.result ?? '')), MAX_TEXT) || null
+        : status === 'unknown'
+          ? truncate(redactSecrets(String(verification.reason ?? '')), MAX_TEXT) || null
+          : null,
+  }
 }
 
 function nullableString(value: unknown): string | null {
@@ -78,6 +115,7 @@ export function loopOverview(
       pendingProposals: [],
       recentRuns: { count: 0, lastRunAt: null },
       injectRequests: [],
+      recentWorkSessions: [],
       workerSessions: { running: 0, finished: 0, noRecord: 0 },
       warnings: [`loop state.json が見つかりません: ${statePath}`],
     }
@@ -103,6 +141,7 @@ export function loopOverview(
       pendingProposals: [],
       recentRuns: { count: 0, lastRunAt: null },
       injectRequests: [],
+      recentWorkSessions: [],
       workerSessions: { running: 0, finished: 0, noRecord: 0 },
       warnings: emptyWarnings,
     }
@@ -278,6 +317,13 @@ export function loopOverview(
             : null,
     },
     injectRequests: injectSummaries,
+    // 終了済み作業 session の根拠は未解決 injectRequests とは別に直近 10 件出す（workEvidence 無しは成功としない）
+    recentWorkSessions: injects
+      .flatMap((inject) => {
+        const summary = workSessionSummary(inject)
+        return summary === null ? [] : [summary]
+      })
+      .slice(-10),
     workerSessions,
     warnings: [],
   }

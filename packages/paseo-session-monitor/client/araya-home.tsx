@@ -33,7 +33,11 @@ import type {
   SessionSummary,
   TailEntry,
 } from "../shared/core/types.ts";
-import { injectDeliveryLabel, injectWorkerSessionLabel } from "../shared/core/loop-inject-display.ts";
+import {
+  injectDeliveryLabel,
+  injectWorkerSessionLabel,
+  workSessionEvidenceLabel,
+} from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
 import { isQuietEntry, isToolExecutionEntry, quietEntryLabel } from "../shared/core/quiet-entry.ts";
@@ -1548,6 +1552,44 @@ function LoopView({
               );
             })}
           </View>
+
+          {overview.recentWorkSessions.length > 0 ? (
+            <View
+              style={{
+                gap: 6,
+                borderColor: theme.colors.border,
+                borderWidth: 1,
+                borderRadius: 8,
+                padding: 10,
+                backgroundColor: theme.colors.surface1,
+              }}
+            >
+              <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
+                終了した作業 session の根拠 ({overview.recentWorkSessions.length})
+              </Text>
+              {overview.recentWorkSessions.map((session) => {
+                return (
+                  <View key={session.key} style={{ gap: 2, borderTopColor: theme.colors.border, borderTopWidth: 1, paddingTop: 6 }}>
+                    <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
+                      {session.goalKeys.length > 0 ? `goal: ${session.goalKeys.join(", ")} · ` : ""}
+                      {session.decision || session.key}
+                    </Text>
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>
+                      {session.key}
+                    </Text>
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                      {workSessionEvidenceLabel(session)}
+                    </Text>
+                    {session.verificationResult ? (
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }} numberOfLines={2}>
+                        {session.verificationResult}
+                      </Text>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
 
           {overview.warnings.map((warning, index) => {
             return (

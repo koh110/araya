@@ -372,3 +372,102 @@ test('workerSessions は全 injectRequest を配送状態とは別に集計し�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('recentWorkSessions は workEvidence を持つ終了済み session の根拠だけを直近 10 件出す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-monitor-work-evidence-'))
+  try {
+    const path = join(dir, 'state.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        injectRequests: [
+          {
+            key: 'done-1',
+            status: 'injected',
+            decision: 'dispatch',
+            goalKeys: ['goal-1'],
+            injectedAt: '2026-05-31T23:31:00Z',
+            startedAt: '2026-05-31T23:32:00Z',
+            workOutcome: 'completed',
+            workEvidence: {
+              outcome: 'completed',
+              startedAt: '2026-05-31T23:32:00Z',
+              finishedAt: '2026-05-31T23:40:00Z',
+              durationMs: 480000,
+              attempts: 1,
+              delivery: 'worker',
+              target: { kind: 'revision', value: 'abc123' },
+              verification: {
+                status: 'passed',
+                method: 'npm test token=supersecretvalue123',
+                result: '全テスト合格 ghp_' + 'a'.repeat(24),
+              },
+              reportRef: { conversationId: 1, itemIds: ['item-1'] },
+            },
+          },
+          {
+            key: 'done-unknown',
+            status: 'injected',
+            decision: 'dispatch',
+            goalKeys: [],
+            workOutcome: 'unknown',
+            workEvidence: {
+              outcome: 'unknown',
+              startedAt: null,
+              finishedAt: '2026-05-31T23:50:00Z',
+              durationMs: null,
+              attempts: 2,
+              delivery: 'worker',
+              target: { kind: 'unknown', reason: '対象が特定できない' },
+              verification: { status: 'unknown', reason: '検証未実施' },
+              reportRef: null,
+            },
+          },
+          // workOutcome だけでは根拠にならない（workEvidence 無しは recentWorkSessions に出さない）
+          {
+            key: 'outcome-only',
+            status: 'injected',
+            decision: 'dispatch',
+            workOutcome: 'completed',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    const overview = loopOverview(path, NOW)
+    expect(overview.recentWorkSessions).toEqual([
+      {
+        key: 'done-1',
+        decision: 'dispatch',
+        goalKeys: ['goal-1'],
+        outcome: 'completed',
+        startedAt: '2026-05-31T23:32:00Z',
+        finishedAt: '2026-05-31T23:40:00Z',
+        durationMs: 480000,
+        attempts: 1,
+        targetKind: 'revision',
+        hasReportRef: true,
+        verificationStatus: 'passed',
+        verificationMethod: 'npm test token=[REDACTED]',
+        verificationResult: '全テスト合格 [REDACTED]',
+      },
+      {
+        key: 'done-unknown',
+        decision: 'dispatch',
+        goalKeys: [],
+        outcome: 'unknown',
+        startedAt: null,
+        finishedAt: '2026-05-31T23:50:00Z',
+        durationMs: null,
+        attempts: 2,
+        targetKind: 'unknown',
+        hasReportRef: false,
+        verificationStatus: 'unknown',
+        verificationMethod: null,
+        verificationResult: '検証未実施',
+      },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

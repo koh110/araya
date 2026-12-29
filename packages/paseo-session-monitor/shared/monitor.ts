@@ -425,6 +425,23 @@ export const loopOverviewRpc = defineRpc({
         lastRunAt: z.string().nullable(),
       }),
       injectRequests: z.array(loopInjectSummarySchema),
+      recentWorkSessions: z.array(
+        z.object({
+          key: z.string(),
+          decision: z.string(),
+          goalKeys: z.array(z.string()),
+          outcome: z.string(),
+          startedAt: z.string().nullable(),
+          finishedAt: z.string().nullable(),
+          durationMs: z.number().int().nullable(),
+          attempts: z.number().int().nullable(),
+          targetKind: z.string(),
+          hasReportRef: z.boolean(),
+          verificationStatus: z.string(),
+          verificationMethod: z.string().nullable(),
+          verificationResult: z.string().nullable(),
+        }),
+      ),
       workerSessions: z.object({
         running: z.number().int(),
         finished: z.number().int(),
