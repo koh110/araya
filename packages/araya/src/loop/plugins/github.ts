@@ -22,7 +22,7 @@ import {
   type LoopRepoObservation,
   type ObservationDependencies,
 } from '../observe.ts'
-import { isoUtc } from '../model.ts'
+import { isoUtc, typed } from '../model.ts'
 import { runBoundedCommand } from '../../infrastructure/process.ts'
 import type { DiscoveryPlugin, PluginContext, PluginObservation } from '../plugin.ts'
 
@@ -38,7 +38,7 @@ const WILDCARD_GAPS_MAX = 16
 
 // wildcard 展開前の target（`owner/*`）は data に展開済み repo observation の配列を載せる。
 // core は data を解釈しないので、assemble だけが両形を読む
-type GitHubPluginData = LoopRepoObservation | readonly LoopRepoObservation[]
+export type GitHubPluginData = LoopRepoObservation | readonly LoopRepoObservation[]
 
 type WildcardExpansion = {
   target: string
@@ -194,7 +194,7 @@ async function expandWildcardTargets(
 }
 
 export function githubDiscoveryPlugin() {
-  return {
+  return typed<DiscoveryPlugin<GitHubPluginData>>({
     id: 'github',
     maxTargets: OBSERVATION_REPOS_MAX,
     acceptsTarget(target: string) {
@@ -324,5 +324,5 @@ export function githubDiscoveryPlugin() {
 
       return { observation, snapshot: observationSnapshotOf(occurrenceKey, observation) }
     },
-  } satisfies DiscoveryPlugin<GitHubPluginData>
+  })
 }

@@ -86,6 +86,7 @@ import {
   isProposalAutoDispatchAllowed,
   normalizeGoalInput,
   parseIso,
+  typed,
 } from './model.ts'
 import { nextQueued } from './queue.ts'
 
@@ -140,7 +141,7 @@ export async function readLoopState(dataDir: string) {
   return await readLoopStateFromDisk(dataDir)
 }
 
-type LoopStateJsonSnapshot = { json: string; revision: string }
+export type LoopStateJsonSnapshot = { json: string; revision: string }
 
 function serializeLoopStateJson(state: LoopState) {
   return `${JSON.stringify(state, null, 2)}\n`
@@ -155,7 +156,7 @@ export async function readLoopStateJson(dataDir: string) {
   if (Buffer.byteLength(json, 'utf8') > MAX_LOOP_STATE_JSON_BYTES) {
     throw loopError('loop_state_invalid', 'Loop state JSON が5 MiBを超えています')
   }
-  return { json, revision: loopStateJsonRevision(json) } satisfies LoopStateJsonSnapshot
+  return typed<LoopStateJsonSnapshot>({ json, revision: loopStateJsonRevision(json) })
 }
 
 export async function replaceLoopStateJson(
@@ -219,10 +220,10 @@ export async function replaceLoopStateJson(
     Object.assign(state, replacement)
     synchronizeProposalStatuses(state)
     const savedJson = serializeLoopStateJson(state)
-    return {
+    return typed<LoopStateJsonSnapshot>({
       json: savedJson,
       revision: loopStateJsonRevision(savedJson),
-    } satisfies LoopStateJsonSnapshot
+    })
   })
 }
 

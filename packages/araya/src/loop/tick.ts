@@ -84,6 +84,7 @@ import {
   type LoopRun,
   type LoopSettings,
   type LoopState,
+  typed,
 } from './model.ts'
 import { nextQueued } from './queue.ts'
 import {
@@ -203,7 +204,7 @@ export type LoopTickDeps = {
   plugins?: readonly AnyDiscoveryPlugin[]
 }
 
-type LoopInjectOutcome =
+export type LoopInjectOutcome =
   | { kind: 'nothing' }
   | {
       kind: 'injected'
@@ -225,19 +226,19 @@ type LoopInjectOutcome =
   | { kind: 'awaiting_verification'; injectKey: string; proposalKey: string; message: string }
 
 // 判断待ちへの回答の配送結果（Issue #239）
-type LoopAnswerDeliveryOutcome =
+export type LoopAnswerDeliveryOutcome =
   | { kind: 'nothing' }
   | { kind: 'delivered'; answerId: string; attempts: number }
   | { kind: 'failed'; answerId: string; attempts: number; final: boolean; message: string }
 
 // goal 定期巡査の enqueue 結果（inject の delivery は injectOnce が別の poll で担う）
-type LoopPatrolOutcome =
+export type LoopPatrolOutcome =
   | { kind: 'disabled' }
   | { kind: 'nothing' }
   | { kind: 'skipped'; goalKey: string; skipped: LoopInjectSkip | null }
   | { kind: 'queued'; goalKey: string; injectKey: string }
 
-type LoopTickOutcome =
+export type LoopTickOutcome =
   | { kind: 'disabled' }
   | { kind: 'no_active_goal' }
   | { kind: 'failure_cooldown'; cooldownUntil: string }
@@ -1856,7 +1857,9 @@ export function createLoop(deps: LoopTickDeps) {
     answersInFlight.add(taken.id)
 
     try {
-      return await deliverAnswer(taken, deps.dispatchAnswer, onDispatch)
+      return typed<LoopAnswerDeliveryOutcome>(
+        await deliverAnswer(taken, deps.dispatchAnswer, onDispatch),
+      )
     } finally {
       answersInFlight.delete(taken.id)
     }
@@ -1990,9 +1993,11 @@ export function createLoop(deps: LoopTickDeps) {
     let takenKey: string | undefined
 
     try {
-      return await runQueued((key) => {
-        takenKey = key
-      }, onDispatch)
+      return typed<LoopInjectOutcome>(
+        await runQueued((key) => {
+          takenKey = key
+        }, onDispatch),
+      )
     } finally {
       if (takenKey !== undefined) {
         inFlight.delete(takenKey)
@@ -2390,9 +2395,11 @@ export function createLoop(deps: LoopTickDeps) {
     }
 
     running = true
-    return tickOnceBody().finally(() => {
-      running = false
-    })
+    return typed<Promise<LoopTickOutcome>>(
+      tickOnceBody().finally(() => {
+        running = false
+      }),
+    )
   }
 
   async function tickOnceBody() {
@@ -3038,12 +3045,11 @@ export function createLoop(deps: LoopTickDeps) {
       )
     }
 
-    return (
+    return typed<LoopPatrolOutcome>(
       outcomes.find((outcome) => {
         return outcome.kind === 'queued'
       }) ??
-      outcomes[0] ??
-      ({ kind: 'nothing' } satisfies LoopPatrolOutcome)
+        outcomes[0] ?? { kind: 'nothing' },
     )
   }
 
