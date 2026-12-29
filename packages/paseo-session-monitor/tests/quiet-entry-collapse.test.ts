@@ -64,7 +64,7 @@ test('Main 会話は system・compaction・reset・tool-call・tool-result を�
   assertTruthy(mainView.includes('<QuietEntryRow'))
   assertTruthy(
     mainView.includes(
-      'const loadFullText = isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined;',
+      'loadFullText={ isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined }',
     ),
   )
   assertTruthy(!mainView.includes('<ExpandableText'))
@@ -81,7 +81,7 @@ test('セッション詳細も system・compaction・reset・tool-call・tool-re
   assertTruthy(sessionsView.includes('<QuietEntryRow'))
   assertTruthy(
     sessionsView.includes(
-      'const loadFullText = isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined;',
+      'loadFullText={ isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined }',
     ),
   )
   assertTruthy(quietBranch < expandable)
@@ -91,7 +91,7 @@ test('畳む対象の全文取得 RPC は Main 会話の読み込み時に発行
   const queries = normalize(
     sliceBetween(
       'const mainConversationTextQueries = useQueries({',
-      'const mainConversationEntriesWithText',
+      'async function loadEntryText(',
     ),
   )
   assertTruthy(

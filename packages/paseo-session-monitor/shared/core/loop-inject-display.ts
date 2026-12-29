@@ -1,6 +1,6 @@
 import type { LoopInjectSummary } from './types.ts'
 
-export function injectAuthorizerLabel(authorizedBy: string | null): string {
+export function injectAuthorizerLabel(authorizedBy: string | null) {
   if (authorizedBy === 'human') {
     return '人間'
   }
@@ -24,7 +24,7 @@ function toJst(isoString: string) {
     .replace('T', ' ')
 }
 
-export function injectWorkerSessionLabel(request: LoopInjectSummary): string {
+export function injectWorkerSessionLabel(request: LoopInjectSummary) {
   // CLI（loop-commands.ts）の判定と同一: startedAt があり workOutcome が未記録のものだけ running。
   if (request.workOutcome !== null) {
     return `作業 session: 終了（${request.workOutcome}）`
@@ -35,7 +35,7 @@ export function injectWorkerSessionLabel(request: LoopInjectSummary): string {
   return '作業 session: 記録なし'
 }
 
-export function injectDeliveryLabel(request: LoopInjectSummary): string {
+export function injectDeliveryLabel(request: LoopInjectSummary) {
   const authorizer = injectAuthorizerLabel(request.authorizedBy)
   const attempts = request.attempts === null ? '不明' : `${request.attempts}回`
   switch (request.status) {

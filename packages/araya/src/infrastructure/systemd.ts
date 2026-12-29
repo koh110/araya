@@ -116,11 +116,9 @@ export function selectUnitEnvironment(
 
   selected.set('ARAYA_CODING_AGENT_DIR', resolved.piAgentDir)
 
-  const environment: UnitEnvironment = [...selected.entries()].sort(([left], [right]) => {
+  return [...selected.entries()].sort(([left], [right]) => {
     return left < right ? -1 : left > right ? 1 : 0
-  })
-
-  return environment
+  }) satisfies UnitEnvironment
 }
 
 function assertUnitFileValue(label: string, value: string) {
@@ -213,33 +211,31 @@ export function serviceUnitSections(input: ServiceUnitFileInput) {
     assertUnitFileValue(`環境変数 ${name}`, value)
   }
 
-  const unit: (readonly [string, string])[] = [
-    ['Description', `araya ${input.dataDir}`],
-    ['StartLimitIntervalSec', '0'],
-  ]
-  const service: (readonly [string, string])[] = [
-    ['Type', 'exec'],
-    ['ExecStart', execStart],
-    ...credential,
-    ['WorkingDirectory', input.dataDir],
-    ...input.environment.map(([name, value]) => {
-      const property: readonly [string, string] = ['Environment', `${name}=${value}`]
-
-      return property
-    }),
-    ['KillMode', 'control-group'],
-    ['Restart', 'always'],
-    ['RestartSec', '1s'],
-    ['RestartSteps', '5'],
-    ['RestartMaxDelaySec', '1min'],
-    ['TimeoutStopSec', '30'],
-    ['StandardInput', 'null'],
-    ['StandardOutput', 'null'],
-    ['StandardError', `append:${path.join(input.dataDir, 'logs', LAUNCHER_LOG_NAME)}`],
-  ]
-  const install: (readonly [string, string])[] = [['WantedBy', 'default.target']]
-
-  return { unit, service, install }
+  return {
+    unit: [
+      ['Description', `araya ${input.dataDir}`],
+      ['StartLimitIntervalSec', '0'],
+    ] satisfies (readonly [string, string])[],
+    service: [
+      ['Type', 'exec'],
+      ['ExecStart', execStart],
+      ...credential,
+      ['WorkingDirectory', input.dataDir],
+      ...input.environment.map(([name, value]) => {
+        return ['Environment', `${name}=${value}`] satisfies readonly [string, string]
+      }),
+      ['KillMode', 'control-group'],
+      ['Restart', 'always'],
+      ['RestartSec', '1s'],
+      ['RestartSteps', '5'],
+      ['RestartMaxDelaySec', '1min'],
+      ['TimeoutStopSec', '30'],
+      ['StandardInput', 'null'],
+      ['StandardOutput', 'null'],
+      ['StandardError', `append:${path.join(input.dataDir, 'logs', LAUNCHER_LOG_NAME)}`],
+    ] satisfies (readonly [string, string])[],
+    install: [['WantedBy', 'default.target']] satisfies (readonly [string, string])[],
+  }
 }
 
 export function buildServiceUnitFile(input: ServiceUnitFileInput) {
@@ -268,16 +264,22 @@ export function buildServiceUnitFile(input: ServiceUnitFileInput) {
 // Discord を使わない unit が直接起動する entrypoint
 export function resolveResidentEntrypoint(moduleUrl: string = import.meta.url) {
   const modulePath = fileURLToPath(moduleUrl)
-  const packageRoot = path.dirname(path.dirname(path.dirname(modulePath)))
 
-  return path.join(packageRoot, 'bin', `araya-resident${path.extname(modulePath)}`)
+  return path.join(
+    path.dirname(path.dirname(path.dirname(modulePath))),
+    'bin',
+    `araya-resident${path.extname(modulePath)}`,
+  )
 }
 
 // Discord の1Password launcher（bin/discord-op-runner）をpackage内から解決する
 export async function resolveDiscordOpRunnerEntrypoint(moduleUrl: string = import.meta.url) {
   const modulePath = fileURLToPath(moduleUrl)
-  const packageRoot = path.dirname(path.dirname(path.dirname(modulePath)))
-  const entrypoint = path.join(packageRoot, 'bin', `discord-op-runner${path.extname(modulePath)}`)
+  const entrypoint = path.join(
+    path.dirname(path.dirname(path.dirname(modulePath))),
+    'bin',
+    `discord-op-runner${path.extname(modulePath)}`,
+  )
   let stat
 
   try {
@@ -306,8 +308,11 @@ export async function resolveDiscordOpRunnerEntrypoint(moduleUrl: string = impor
 // Discord の標準 env-file launcher（bin/discord-env-runner）を package 内から解決する
 export async function resolveDiscordEnvRunnerEntrypoint(moduleUrl: string = import.meta.url) {
   const modulePath = fileURLToPath(moduleUrl)
-  const packageRoot = path.dirname(path.dirname(path.dirname(modulePath)))
-  const entrypoint = path.join(packageRoot, 'bin', `discord-env-runner${path.extname(modulePath)}`)
+  const entrypoint = path.join(
+    path.dirname(path.dirname(path.dirname(modulePath))),
+    'bin',
+    `discord-env-runner${path.extname(modulePath)}`,
+  )
   let stat
 
   try {
@@ -488,7 +493,20 @@ export async function encryptSystemdCredential(
     throw systemdError('systemd_credential_encryption_failed', 'credential の入力が不正です')
   }
 
-  const executable = await (dependencies.resolveExecutable ?? resolveSystemdCredsPath)()
+  return runSystemdCredsEncrypt(
+    await (dependencies.resolveExecutable ?? resolveSystemdCredsPath)(),
+    plaintext,
+    credentialName,
+    dependencies,
+  )
+}
+
+async function runSystemdCredsEncrypt(
+  executable: string,
+  plaintext: string,
+  credentialName: string,
+  dependencies: SystemdCredentialEncryptionDependencies,
+) {
   let result: BoundedProcessResult
 
   try {
@@ -548,7 +566,7 @@ async function runCommand(
       stdout: { mode: 'tail', limitBytes: COMMAND_OUTPUT_BYTES },
       stderr: { mode: 'tail', limitBytes: COMMAND_OUTPUT_BYTES },
     })
-    const commandResult: CommandResult = {
+    return {
       exitCode:
         result.terminationConfirmed && result.terminationReason === undefined
           ? result.exitCode
@@ -562,18 +580,14 @@ async function runCommand(
           ? redactTruncated(result.stderr, 'start')
           : result.stderr,
       timedOut: result.terminationReason === 'timeout',
-    }
-
-    return commandResult
+    } satisfies CommandResult
   } catch (error) {
-    const commandResult: CommandResult = {
+    return {
       exitCode: null,
       stdout: '',
       stderr: error instanceof Error ? error.message : String(error),
       timedOut: false,
-    }
-
-    return commandResult
+    } satisfies CommandResult
   }
 }
 
@@ -596,23 +610,19 @@ export async function createSystemdOps(env: Readonly<Record<string, string | und
     return runCommand(systemctlExecutable, args, env, timeoutMs, redactor.redactTruncated)
   }
 
-  const ops: SystemdOps = {
+  return {
     systemctl,
     async loginctl(args, timeoutMs) {
       if (loginctlPath === null) {
-        const result: CommandResult = {
+        return {
           exitCode: null,
           stdout: '',
           stderr: 'loginctl was not found in PATH',
           timedOut: false,
-        }
-
-        return result
+        } satisfies CommandResult
       }
 
       return runCommand(loginctlPath, args, env, timeoutMs, redactor.redactTruncated)
     },
-  }
-
-  return ops
+  } satisfies SystemdOps
 }

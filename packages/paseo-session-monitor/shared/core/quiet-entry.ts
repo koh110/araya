@@ -21,7 +21,7 @@ const QUIET_ENTRY_LABELS = {
  * 畳んだ行の見出し。畳む対象でない kind は null。
  * assistant entry 内の toolCall はツール名を、tool-result はツール名と失敗状態を見出しに添える。
  */
-export function quietEntryLabel(entry: TailEntry): string | null {
+export function quietEntryLabel(entry: TailEntry) {
   if (entry.kind === 'assistant' && entry.toolName !== null) {
     return `ツール呼び出し: ${entry.toolName}`
   }
@@ -29,20 +29,18 @@ export function quietEntryLabel(entry: TailEntry): string | null {
   if (label === null || entry.kind !== 'tool-result') {
     return label
   }
-  const tool = entry.toolName ? `: ${entry.toolName}` : ''
-  const failed = entry.isError === true ? ' (失敗)' : ''
-  return `${label}${tool}${failed}`
+  return `${label}${entry.toolName ? `: ${entry.toolName}` : ''}${entry.isError === true ? ' (失敗)' : ''}`
 }
 
-export function isQuietEntry(entry: Pick<TailEntry, 'kind' | 'toolName'>): boolean {
+export function isQuietEntry(entry: Pick<TailEntry, 'kind' | 'toolName'>) {
   return isQuietEntryKind(entry.kind) || (entry.kind === 'assistant' && entry.toolName !== null)
 }
 
-export function isToolExecutionEntry(entry: Pick<TailEntry, 'kind' | 'toolName'>): boolean {
+export function isToolExecutionEntry(entry: Pick<TailEntry, 'kind' | 'toolName'>) {
   return entry.kind === 'tool-result' || (entry.kind === 'assistant' && entry.toolName !== null)
 }
 
 /** system・compaction・reset・tool-result のように、kind 単位で既定で畳む entry か。 */
-export function isQuietEntryKind(kind: TailEntryKind): boolean {
+export function isQuietEntryKind(kind: TailEntryKind) {
   return QUIET_ENTRY_LABELS[kind] !== null
 }

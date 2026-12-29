@@ -70,9 +70,7 @@ async function verifyUnitName(
   expectedUnit: string,
   env: Readonly<Record<string, string | undefined>>,
 ) {
-  const invocationId = env.INVOCATION_ID ?? ''
-
-  if (invocationId === '') {
+  if ((env.INVOCATION_ID ?? '') === '') {
     throw Object.assign(
       new Error(
         'service_unit_unverified: INVOCATION_ID がありません。systemd の unit として起動するか、foreground では araya service run を使ってください',
@@ -81,20 +79,20 @@ async function verifyUnitName(
     )
   }
 
-  const cgroup = await fs.promises.readFile('/proc/self/cgroup', 'utf8')
-  const lines = cgroup.trim().split(/\r?\n/u)
-  const unitPathValue =
-    lines
-      .map((line) => {
-        return line.split(':').at(-1) ?? ''
-      })
-      .filter((value) => {
-        return value !== ''
-      })
-      .at(-1) ?? ''
-  const unitName = path.posix.basename(unitPathValue)
-
-  if (unitName !== expectedUnit) {
+  if (
+    path.posix.basename(
+      (await fs.promises.readFile('/proc/self/cgroup', 'utf8'))
+        .trim()
+        .split(/\r?\n/u)
+        .map((line) => {
+          return line.split(':').at(-1) ?? ''
+        })
+        .filter((value) => {
+          return value !== ''
+        })
+        .at(-1) ?? '',
+    ) !== expectedUnit
+  ) {
     throw Object.assign(
       new Error(`service_unit_unverified: unit の名前が一致しません（期待 ${expectedUnit}）`),
       {
@@ -108,8 +106,10 @@ async function verifyUnitName(
 export async function verifyServiceUnit(ctx: ProcessContext, verify: boolean | undefined) {
   if (verify === false) return
 
-  const dataHash = dataDirHash(await fs.promises.realpath(ctx.dataDir))
-  await verifyUnitName(serviceUnitName(dataHash), ctx.env)
+  await verifyUnitName(
+    serviceUnitName(dataDirHash(await fs.promises.realpath(ctx.dataDir))),
+    ctx.env,
+  )
 }
 
 export type ResidentLoopPortDependencies = {
@@ -154,25 +154,29 @@ export function createResidentLoopPorts(deps: ResidentLoopPortDependencies) {
   } satisfies Partial<AppHostLoopPorts>
 }
 
-export function createResidentPlugin(
-  ctx: ProcessContext,
-  options: ResidentOptions = {},
-): TransportPlugin {
+// transportReady の resolver が Promise の executor で差し替わるまでの初期値
+function ignoreTransportReady() {}
+
+export function createResidentPlugin(ctx: ProcessContext, options: ResidentOptions = {}) {
   const waits: ShutdownWaits = { ...SHUTDOWN_WAIT_MS, ...options.shutdownWaits }
   let redactor = createRedactor(collectSecretValues(ctx.env))
   let notifications: NotificationService | undefined
-  let resolveTransportReady: (ready: boolean) => void = () => {}
+  let resolveTransportReady: (ready: boolean) => void = ignoreTransportReady
   const transportReady = new Promise<boolean>((resolve) => {
     resolveTransportReady = resolve
   })
   const chatHandlerRef: { current: ChatHandler | null } = { current: null }
 
   function logError(log: ProcessContext['log'], type: string, error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-    log({ type, message: redactor.redact(message).slice(0, 500) })
+    log({
+      type,
+      message: redactor
+        .redact(error instanceof Error ? error.message : String(error))
+        .slice(0, 500),
+    })
   }
 
-  async function prepare(ctx: ProcessContext): Promise<PreparedProcess> {
+  async function prepare(ctx: ProcessContext) {
     redactor = createRedactor(
       [...new Set([...collectSecretValues(ctx.env), ...(options.secrets ?? [])])].filter(
         (value) => {
@@ -192,7 +196,7 @@ export function createResidentPlugin(
     } catch (error) {
       logError(ctx.log, 'unit_unverified', error)
 
-      return { ok: false, exitCode: 1 }
+      return { ok: false, exitCode: 1 } satisfies PreparedProcess
     }
 
     notifications = await createNotificationService({
@@ -230,7 +234,7 @@ export function createResidentPlugin(
           observationTimeoutMs: options.loopObservationTimeoutMs,
         },
       },
-    }
+    } satisfies PreparedProcess
   }
 
   async function run(ctx: ProcessContext, runtime: ProcessRuntime) {
@@ -376,5 +380,5 @@ export function createResidentPlugin(
     return runtimeExitCode
   }
 
-  return { name: 'araya', prepare, run }
+  return { name: 'araya', prepare, run } satisfies TransportPlugin
 }

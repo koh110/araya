@@ -292,7 +292,7 @@ function pushFlag(args: string[], options: CommandRequest['options'], name: stri
 
 // Discord の option を `araya loop` と同じ引数列にする。--data-dir は Discord からは渡れない
 // （option 定義に無いが、万一来ても拒否して bot process の dataDir を正とする）
-export function loopArgumentsOf(request: CommandRequest): string[] {
+export function loopArgumentsOf(request: CommandRequest) {
   const options = request.options ?? {}
 
   if (optionValue(options, 'data-dir') !== undefined) {
@@ -398,7 +398,7 @@ export function loopArgumentsOf(request: CommandRequest): string[] {
   throw invalid(`/loop ${group} は知りません（/araya help で一覧）`)
 }
 
-export function createControlCommands(deps: ControlDependencies): ControlCommands {
+export function createControlCommands(deps: ControlDependencies) {
   // /araya model の書き戻し先。config.ts の loadConfig と同じ位置の file とする
   const configPath = path.join(deps.dataDir, 'config.json')
 
@@ -417,10 +417,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
   }
 
   function commandLabel(request: CommandRequest) {
-    const group = request.subcommandGroup ?? ''
-    const subcommand = request.subcommand ?? ''
-
-    return `${request.commandName} ${group} ${subcommand}`
+    return `${request.commandName} ${request.subcommandGroup ?? ''} ${request.subcommand ?? ''}`
       .replace(/\s+/gu, ' ')
       .trim()
       .slice(0, 200)
@@ -433,13 +430,12 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
   function modelListLines(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ): string[] {
+  ) {
     const shown = models.slice(0, MODEL_LIST_MAX_ITEMS)
     const lines = shown.map((model) => {
-      const isCurrent =
-        current !== null && current.provider === model.provider && current.id === model.id
-
-      return isCurrent ? `- ${formatModel(model)}（current）` : `- ${formatModel(model)}`
+      return current !== null && current.provider === model.provider && current.id === model.id
+        ? `- ${formatModel(model)}（current）`
+        : `- ${formatModel(model)}`
     })
 
     if (models.length > shown.length) {
@@ -453,18 +449,18 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
   function formatModelListEmbed(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ): CommandEmbed {
+  ) {
     return {
       title: `選択できる model（${String(models.length)}）`,
       description: '```\n' + modelListLines(models, current).join('\n') + '\n```',
-    }
+    } satisfies CommandEmbed
   }
 
   // model 一覧を provider ごとに grouping した構造（上限適用済み）。markdown と card で共有する
   function modelListGroupings(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ): { groups: { provider: string; models: { id: string; current: boolean }[] }[]; shown: number } {
+  ) {
     const groups: { provider: string; models: { id: string; current: boolean }[] }[] = []
     const index = new Map<
       string,
@@ -478,16 +474,16 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       }
       shown += 1
 
-      const isCurrent =
-        current !== null && current.provider === model.provider && current.id === model.id
-
       let group = index.get(model.provider)
       if (group === undefined) {
         group = { provider: model.provider, models: [] }
         index.set(model.provider, group)
         groups.push(group)
       }
-      group.models.push({ id: model.id, current: isCurrent })
+      group.models.push({
+        id: model.id,
+        current: current !== null && current.provider === model.provider && current.id === model.id,
+      })
     }
 
     return { groups, shown }
@@ -498,7 +494,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
   function formatModelListCard(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ): ControlCardPayload {
+  ) {
     const { groups, shown } = modelListGroupings(models, current)
 
     return {
@@ -509,7 +505,7 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       current: current === null ? null : { provider: current.provider, id: current.id },
       groups,
       hint: MODEL_LIST_USAGE_HINT,
-    }
+    } satisfies ControlCardPayload
   }
 
   // bridge（Paseo）向けの text: provider ごとに見出しと code fence で grouping して、
@@ -517,15 +513,15 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
   function formatModelListMarkdown(
     models: readonly ModelReference[],
     current: { provider: string; id: string } | null,
-  ): string {
+  ) {
     const { groups, shown } = modelListGroupings(models, current)
 
     const sections = groups.map((group) => {
-      const lines = group.models.map((model) => {
-        return model.current ? `- ${model.id}（current）` : `- ${model.id}`
-      })
-
-      return `### ${group.provider}（${String(group.models.length)} 件）\n\`\`\`\n${lines.join('\n')}\n\`\`\``
+      return `### ${group.provider}（${String(group.models.length)} 件）\n\`\`\`\n${group.models
+        .map((model) => {
+          return model.current ? `- ${model.id}（current）` : `- ${model.id}`
+        })
+        .join('\n')}\n\`\`\``
     })
 
     if (models.length > shown) {
@@ -568,10 +564,12 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
 
         const models = await context.listModels()
         // （current） mark は best-effort: 設定ファイルが壊れていても一覧だけは成功させる
-        const currentConfig = await loadConfigFile(configPath).catch(() => {
-          return null
-        })
-        const current = currentConfig?.agentModel ?? null
+        const current =
+          (
+            await loadConfigFile(configPath).catch(() => {
+              return null
+            })
+          )?.agentModel ?? null
 
         deps.log({
           type: 'control_command',
@@ -618,11 +616,11 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
 
       // thinking の指定が無いときは設定ファイルの現在の thinkingLevel を保つ（null なら Pi の既定へ委ねる）。
       // file が壊れているときは session も config も触らず、ここで失敗として伝える
-      const current = await loadConfigFile(configPath)
+      const { agentModel } = await loadConfigFile(configPath)
       model = {
         provider: reference.provider,
         id: reference.id,
-        thinkingLevel: thinkingLevel ?? current.agentModel?.thinkingLevel ?? null,
+        thinkingLevel: thinkingLevel ?? agentModel?.thinkingLevel ?? null,
       }
     } catch (error) {
       deps.log({
@@ -671,7 +669,6 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     }
 
     const label = formatModel({ provider: applied.provider, id: applied.id })
-    const thinkingNote = `（thinking: ${applied.thinkingLevel}）`
 
     deps.log({
       type: 'control_command',
@@ -680,15 +677,21 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       thinkingLevel: applied.thinkingLevel,
     })
     await context.send(
-      `model を ${label}${thinkingNote} に切り替えました。実行中の turn は前の model のままで、` +
+      `model を ${label}（thinking: ${applied.thinkingLevel}） に切り替えました。実行中の turn は前の model のままで、` +
         `次の依頼から新しい model を使います。設定ファイルにも書き戻しました${configNote}`,
     )
   }
 
+  // 実行結果を受け取ってから記録し、返信する本文をそのまま返す
+  function logReply(text: string, entry: Record<string, unknown>) {
+    deps.log(entry)
+
+    return text
+  }
+
   // /araya outcomes [days:<n>]: Loop の作業の結果を goal ごとに集計する。失敗は呼び出し元へ返す
   async function handleOutcomes(request: CommandRequest, context: ControlContext) {
-    const nowMs = deps.nowMs()
-    const period = outcomePeriodOf(optionValue(request.options ?? {}, 'days'), nowMs)
+    const period = outcomePeriodOf(optionValue(request.options ?? {}, 'days'), deps.nowMs())
 
     if (context.workRecords === undefined) {
       throw new Error('この session は作業の集計に対応していません')
@@ -698,20 +701,23 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
       context.workRecords(period.sinceMs),
       readLoopState(deps.dataDir),
     ])
-    const text = await loopWorkOutcomesText({
-      records,
-      goals: state.goals,
-      period,
-      github: {
-        cwd: deps.dataDir,
-        env: deps.env,
-        nowMs: deps.nowMs,
-        runCommand: deps.runCommand,
-      },
-    })
 
-    deps.log({ type: 'control_command', command: 'araya outcomes', works: records.length })
-    await context.send(text)
+    await context.send(
+      logReply(
+        await loopWorkOutcomesText({
+          records,
+          goals: state.goals,
+          period,
+          github: {
+            cwd: deps.dataDir,
+            env: deps.env,
+            nowMs: deps.nowMs,
+            runCommand: deps.runCommand,
+          },
+        }),
+        { type: 'control_command', command: 'araya outcomes', works: records.length },
+      ),
+    )
   }
 
   async function handle(request: CommandRequest, context: ControlContext) {
@@ -741,12 +747,6 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
 
       if (subcommand === 'status') {
         deps.log({ type: 'control_command', command: 'araya status' })
-        const session =
-          context.conversationId === null
-            ? '会話 session は開けていません（agent session がありません）'
-            : `会話: main conversation #${context.conversationId.toString()} / 実行中 ${context.runningCount.toString()}${
-                context.runningCount > 0 ? durationLabel(context.runningElapsedMs) : ''
-              } / 待ち ${context.queuedCount.toString()}`
         let loopText: string
 
         try {
@@ -762,7 +762,11 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
 
         await context.send(
           [
-            session,
+            context.conversationId === null
+              ? '会話 session は開けていません（agent session がありません）'
+              : `会話: main conversation #${context.conversationId.toString()} / 実行中 ${context.runningCount.toString()}${
+                  context.runningCount > 0 ? durationLabel(context.runningElapsedMs) : ''
+                } / 待ち ${context.queuedCount.toString()}`,
             ...(context.progress === undefined || context.progress === null
               ? context.runningCount > 0
                 ? ['進捗: 実行中の作業詳細を取得できません']
@@ -788,9 +792,12 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
 
       if (subcommand === 'reset') {
         // interaction id を durable submit の requestId にする（同じ interaction を繰り返さない）
-        const text = await context.resetSession(request.interactionId)
-        deps.log({ type: 'control_command', command: 'araya reset' })
-        await context.send(text)
+        await context.send(
+          logReply(await context.resetSession(request.interactionId), {
+            type: 'control_command',
+            command: 'araya reset',
+          }),
+        )
 
         return
       }
@@ -874,5 +881,5 @@ export function createControlCommands(deps: ControlDependencies): ControlCommand
     await context.send(output === '' ? '出力はありません' : output)
   }
 
-  return { handle }
+  return { handle } satisfies ControlCommands
 }

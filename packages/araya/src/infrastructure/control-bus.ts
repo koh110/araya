@@ -67,11 +67,8 @@ function resultPath(dataDir: string, id: string) {
 }
 
 // 同じ file に衝突しない id（interaction id の代わり reset の requestId に使う）
-export function controlRequestId(nowMs: number, seed: string): string {
-  const stamp = new Date(nowMs).toISOString().replace(/[-:TZ.]/gu, '')
-  const digest = createHash('sha256').update(`${nowMs}:${seed}`).digest('hex').slice(0, 12)
-
-  return `cli-${stamp}-${digest}`
+export function controlRequestId(nowMs: number, seed: string) {
+  return `cli-${new Date(nowMs).toISOString().replace(/[-:TZ.]/gu, '')}-${createHash('sha256').update(`${nowMs}:${seed}`).digest('hex').slice(0, 12)}`
 }
 
 async function ensureDirectory(directory: string) {
@@ -89,7 +86,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseControlJson(text: string): Record<string, unknown> | null {
+function parseControlJson(text: string) {
   try {
     const parsed: unknown = JSON.parse(text)
 
@@ -103,7 +100,7 @@ function parseControlJson(text: string): Record<string, unknown> | null {
   }
 }
 
-function toControlRequest(value: Record<string, unknown>): ControlRequest | null {
+function toControlRequest(value: Record<string, unknown>) {
   if (value.version !== 1 || typeof value.id !== 'string' || typeof value.command !== 'string') {
     return null
   }
@@ -119,18 +116,15 @@ function toControlRequest(value: Record<string, unknown>): ControlRequest | null
     source: 'cli',
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
     ...(typeof value.days === 'string' ? { days: value.days } : {}),
-  }
+  } satisfies ControlRequest
 }
 
-export async function writeControlRequest(dataDir: string, request: ControlRequest): Promise<void> {
+export async function writeControlRequest(dataDir: string, request: ControlRequest) {
   await ensureDirectory(controlRequestsDir(dataDir))
   await writeJson(requestPath(dataDir, request.id), request)
 }
 
-export async function readControlRequest(
-  dataDir: string,
-  id: string,
-): Promise<ControlRequest | null> {
+export async function readControlRequest(dataDir: string, id: string) {
   try {
     const parsed = parseControlJson(await fs.readFile(requestPath(dataDir, id), 'utf8'))
 
@@ -141,15 +135,11 @@ export async function readControlRequest(
 }
 
 // claim は rename を使う（単発の bot process 向けの実質 lock。同じ request を 2 回実行しない）
-export async function claimControlRequest(
-  dataDir: string,
-  id: string,
-): Promise<ControlRequest | null> {
-  const from = requestPath(dataDir, id)
+export async function claimControlRequest(dataDir: string, id: string) {
   const to = claimPath(dataDir, id)
 
   try {
-    await fs.rename(from, to)
+    await fs.rename(requestPath(dataDir, id), to)
   } catch {
     return null
   }
@@ -166,7 +156,7 @@ export async function claimControlRequest(
 }
 
 // CLI が待ち切れにした request を取り消す（bot が後で実行しないように unclaim の分だけ消す）
-export async function cancelControlRequest(dataDir: string, id: string): Promise<boolean> {
+export async function cancelControlRequest(dataDir: string, id: string) {
   try {
     await fs.unlink(requestPath(dataDir, id))
 
@@ -181,7 +171,7 @@ export async function cancelControlRequest(dataDir: string, id: string): Promise
   }
 }
 
-export async function readPendingControlRequests(dataDir: string): Promise<ControlRequest[]> {
+export async function readPendingControlRequests(dataDir: string) {
   let names: string[]
 
   try {
@@ -220,7 +210,7 @@ export async function finishControlRequest(
   dataDir: string,
   id: string,
   result: Omit<ControlResult, 'version' | 'id'>,
-): Promise<ControlResult> {
+) {
   await ensureDirectory(controlResultsDir(dataDir))
 
   const full: ControlResult = { version: 1, id, ...result }
@@ -230,10 +220,7 @@ export async function finishControlRequest(
   return full
 }
 
-export async function readControlResult(
-  dataDir: string,
-  id: string,
-): Promise<ControlResult | null> {
+export async function readControlResult(dataDir: string, id: string) {
   try {
     const parsed = parseControlJson(await fs.readFile(resultPath(dataDir, id), 'utf8'))
 
@@ -241,7 +228,6 @@ export async function readControlResult(
       return null
     }
 
-    const output = typeof parsed.output === 'string' ? parsed.output : ''
     const error = typeof parsed.error === 'string' ? parsed.error : undefined
 
     return {
@@ -252,17 +238,17 @@ export async function readControlResult(
           ? parsed.command
           : 'status',
       ok: parsed.ok === true,
-      output,
+      output: typeof parsed.output === 'string' ? parsed.output : '',
       finishedAt: typeof parsed.finishedAt === 'string' ? parsed.finishedAt : '',
       ...(error === undefined ? {} : { error }),
-    }
+    } satisfies ControlResult
   } catch {
     return null
   }
 }
 
 // 期限切れの request は「実行しませんでした」の result として閉じる（CLI が待つままにしない）
-export async function pruneControlFiles(dataDir: string, nowMs: number): Promise<number> {
+export async function pruneControlFiles(dataDir: string, nowMs: number) {
   const cutoffMs = nowMs - CONTROL_REQUEST_TTL_MS
   const resultCutoffMs = nowMs - CONTROL_RESULT_TTL_MS
   let pruned = 0
@@ -272,22 +258,20 @@ export async function pruneControlFiles(dataDir: string, nowMs: number): Promise
 
     for (const name of names) {
       const filePath = path.join(controlRequestsDir(dataDir), name)
-      const isClaim = name.endsWith('.json.claim')
       const isRequest = name.endsWith('.json')
 
-      if (!isClaim && !isRequest) {
+      if (!name.endsWith('.json.claim') && !isRequest) {
         continue
       }
 
-      const id = name.replace(/\.json(\.claim)?$/u, '')
       // claim file も中身は request の JSON なので同じ parser で読める
       const request = toControlRequest(parseControlJson(await fs.readFile(filePath, 'utf8')) ?? {})
-      const stat = await fs.stat(filePath)
+      const { mtimeMs } = await fs.stat(filePath)
       let createdAtMs = Date.parse(request?.createdAt ?? '')
 
       // createdAt が読めない file も古さでは裁く（mtime を期限に見る）
       if (Number.isNaN(createdAtMs)) {
-        createdAtMs = stat.mtimeMs
+        createdAtMs = mtimeMs
       }
 
       if (createdAtMs >= cutoffMs) {
@@ -296,7 +280,7 @@ export async function pruneControlFiles(dataDir: string, nowMs: number): Promise
 
       // 未 claim の request には「実行しませんでした」を返す（claim 済みは bot が途中で落ちた分）
       if (isRequest) {
-        await finishControlRequest(dataDir, id, {
+        await finishControlRequest(dataDir, name.replace(/\.json(\.claim)?$/u, ''), {
           command: request?.command ?? 'status',
           ok: false,
           output: '',
@@ -322,8 +306,10 @@ export async function pruneControlFiles(dataDir: string, nowMs: number): Promise
         continue
       }
 
-      const filePath = path.join(controlResultsDir(dataDir), name)
-      results.push({ name: name, mtimeMs: (await fs.stat(filePath)).mtimeMs })
+      results.push({
+        name: name,
+        mtimeMs: (await fs.stat(path.join(controlResultsDir(dataDir), name))).mtimeMs,
+      })
     }
 
     results.sort((left, right) => {
@@ -334,12 +320,11 @@ export async function pruneControlFiles(dataDir: string, nowMs: number): Promise
       return entry.mtimeMs < resultCutoffMs
     })
     // 期限切れ以外も、max を超える分は古い順に捨てる
-    const overflowCount = Math.max(0, results.length - expired.length - CONTROL_MAX_FILES)
     const overflow = results
       .filter((entry) => {
         return entry.mtimeMs >= resultCutoffMs
       })
-      .slice(0, overflowCount)
+      .slice(0, Math.max(0, results.length - expired.length - CONTROL_MAX_FILES))
 
     for (const entry of [...expired, ...overflow]) {
       await fs.rm(path.join(controlResultsDir(dataDir), entry.name), { force: true })
