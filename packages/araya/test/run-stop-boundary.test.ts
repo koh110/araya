@@ -21,6 +21,18 @@ const COMMAND = [
   "for i in $(seq 200); do if [ -e release ]; then printf 'finished\\n' >> effects.log; break; fi; sleep 0.05; done",
 ].join('; ')
 
+// ready を待ってから value を返す
+async function returnAfter<T>(value: T, ready: () => Promise<unknown>) {
+  await ready()
+  return value
+}
+
+// pending を開始した後に act を実行して、pending の結果を返す
+async function pendingAfter<T>(pending: Promise<T>, act: () => unknown) {
+  await act()
+  return await pending
+}
+
 async function startCommand() {
   const dir = await mkdtemp(join(tmpdir(), 'araya-run-stop-'))
   const bashTool = createBashTool()
@@ -57,22 +69,25 @@ async function startCommand() {
       cwd: dir,
     },
   })
-  const submission = await conversation.submit(
-    { type: 'input', content: 'run', requestId: 'req-1' },
-    BACKGROUND_CONTEXT,
-  )
   function effects() {
     return readFileSync(join(dir, 'effects.log'), 'utf8')
   }
-  await vi.waitFor(
-    () => {
-      expect(effects()).toBe('started\n')
-    },
-    { timeout: 10_000 },
-  )
   return {
     conversation,
-    submission,
+    submission: await returnAfter(
+      await conversation.submit(
+        { type: 'input', content: 'run', requestId: 'req-1' },
+        BACKGROUND_CONTEXT,
+      ),
+      () => {
+        return vi.waitFor(
+          () => {
+            expect(effects()).toBe('started\n')
+          },
+          { timeout: 10_000 },
+        )
+      },
+    ),
     effects,
     pid: Number(readFileSync(join(dir, 'pid'), 'utf8')),
     release: async () => {
@@ -84,9 +99,11 @@ async function startCommand() {
 test('待つのをやめても実行中の作業は続き、同じ受付をもう一度待てる', async () => {
   const { submission, effects, release } = await startCommand()
   const waiter = new AbortController()
-  const waiting = submission.wait(withAbortSignal(waiter.signal, BACKGROUND_CONTEXT))
-  waiter.abort()
-  await expect(waiting).rejects.toThrow()
+  await expect(
+    pendingAfter(submission.wait(withAbortSignal(waiter.signal, BACKGROUND_CONTEXT)), () => {
+      waiter.abort()
+    }),
+  ).rejects.toThrow()
   // 受付の取り消しも、実行が始まった後には効かない
   expect(await submission.abort(BACKGROUND_CONTEXT)).toBe('already_placed')
 
@@ -117,8 +134,11 @@ test('停止した会話を続きから始めても、止めた command は再�
   await conversation.abort(BACKGROUND_CONTEXT)
   // command が再実行されれば、release があるので最後の行まで書かれる
   await release()
-  const resumed = await conversation.submit({ type: 'continue' }, BACKGROUND_CONTEXT)
-  expect(await resumed.wait(BACKGROUND_CONTEXT)).toMatchObject({ status: 'done' })
+  expect(
+    await (
+      await conversation.submit({ type: 'continue' }, BACKGROUND_CONTEXT)
+    ).wait(BACKGROUND_CONTEXT),
+  ).toMatchObject({ status: 'done' })
   expect(await submission.status(BACKGROUND_CONTEXT)).toMatchObject({
     status: 'unanswered',
     reason: 'aborted',

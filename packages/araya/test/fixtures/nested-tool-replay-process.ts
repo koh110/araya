@@ -18,7 +18,7 @@ import { obj } from '@earendil-works/pi-schema'
 
 const [dir = '', mode, innerReplay, outerReplay, crashPoint] = process.argv.slice(2)
 
-function crashAt(point: string): void {
+function crashAt(point: string) {
   if (mode === 'start' && crashPoint === point) {
     process.kill(process.pid, 'SIGKILL')
   }
@@ -29,11 +29,11 @@ const inner = defineTool({
   description: '入れ子の効果を 1 行追記する',
   parameters: obj({}),
   replay: innerReplay === 'safe' ? 'safe' : 'unsafe',
-  async execute(): Promise<ToolExecutionResult> {
+  async execute() {
     crashAt('before-effect')
     appendFileSync(join(dir, 'effects.log'), 'inner\n')
     crashAt('after-effect')
-    return { output: [{ type: 'text', text: 'inner done' }] }
+    return { output: [{ type: 'text', text: 'inner done' }] } satisfies ToolExecutionResult
   },
 })
 
@@ -42,7 +42,7 @@ const outer = defineTool({
   replay: outerReplay === 'safe' ? 'safe' : 'unsafe',
   description: '入れ子を呼ぶ',
   parameters: obj({}),
-  async execute(_args, api, context): Promise<ToolExecutionResult> {
+  async execute(_args, api, context) {
     const nested = await api.executeTool('inner-effect', {}, context, { key: 'inner' })
     return {
       output: [
@@ -51,7 +51,7 @@ const outer = defineTool({
           text: `outer done isError=${nested.isError} structured=${JSON.stringify(nested.structuredOutput)}`,
         },
       ],
-    }
+    } satisfies ToolExecutionResult
   },
 })
 

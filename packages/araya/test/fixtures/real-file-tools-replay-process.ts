@@ -14,31 +14,34 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools'
 import type { JsonObject } from '@earendil-works/pi-ai'
 import type { Context } from '@earendil-works/chord/context'
-import type { BinaryReader, FileError, Result } from '@earendil-works/pi-durable/env'
 
 const [dir = '', mode, toolName, crashPoint] = process.argv.slice(2)
 
 const TARGET = 'target.txt'
 
-function killSelf(): void {
+function killSelf() {
   process.kill(process.pid, 'SIGKILL')
+}
+
+// 引数の value（書き込みの結果）が得られた後に act を実行して、value をそのまま返す。
+function runThenReturn<T>(value: T, act: () => void) {
+  act()
+  return value
 }
 
 // env 境界で SIGKILL するため writeFile / openBinaryReader を差し替える Proxy。
 function createCrashEnv(cwd: string) {
-  const base = new NodeExecutionEnv({ cwd })
-  return new Proxy(base, {
+  return new Proxy(new NodeExecutionEnv({ cwd }), {
     get(target, property, receiver) {
       if (property === 'writeFile') {
-        return async (
-          path: string,
-          content: string | Uint8Array,
-          context: Context,
-        ): Promise<Result<void, FileError>> => {
+        return async (path: string, content: string | Uint8Array, context: Context) => {
           if (mode === 'start' && crashPoint === 'before-effect') killSelf()
-          const result = await Reflect.apply(target.writeFile, target, [path, content, context])
-          if (mode === 'start' && crashPoint === 'after-effect') killSelf()
-          return result
+          return runThenReturn(
+            await Reflect.apply(target.writeFile, target, [path, content, context]),
+            () => {
+              if (mode === 'start' && crashPoint === 'after-effect') killSelf()
+            },
+          )
         }
       }
       if (property === 'openBinaryReader') {
@@ -46,7 +49,7 @@ function createCrashEnv(cwd: string) {
           path: string,
           options: Parameters<NodeExecutionEnv['openBinaryReader']>[1],
           context: Context,
-        ): Promise<Result<BinaryReader, FileError>> => {
+        ) => {
           if (mode === 'start' && crashPoint === 'during-read') killSelf()
           return Reflect.apply(target.openBinaryReader, target, [path, options, context])
         }

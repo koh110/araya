@@ -28,7 +28,7 @@ const commands: Record<string, string> = {
     "kill -9 $PPID; for i in $(seq 200); do if [ -e release ]; then printf 'effect\\n' >> effects.log; break; fi; sleep 0.05; done",
 }
 
-function crashAt(point: string): void {
+function crashAt(point: string) {
   if (mode === 'start' && crashPoint === point) {
     process.kill(process.pid, 'SIGKILL')
   }
@@ -77,8 +77,12 @@ const conversation = await harness.root(BACKGROUND_CONTEXT, {
 if (mode === 'start' && crashPoint === 'after-output') {
   ;(await conversation.watch(BACKGROUND_CONTEXT)).start(async (call) => {
     if (call.kind !== 'value') return
-    const tools = call.value.docs[LiveDoc.definition.kind]?.tools ?? []
-    if (!JSON.stringify(tools).includes('partial output')) return
+    if (
+      !JSON.stringify(call.value.docs[LiveDoc.definition.kind]?.tools ?? []).includes(
+        'partial output',
+      )
+    )
+      return
     // 出力は watch へ先に届き、保存は最大 1 秒（pi-durable の既定）遅れる。保存された後に自分を殺す
     setTimeout(() => {
       process.kill(process.pid, 'SIGKILL')
