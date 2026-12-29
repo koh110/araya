@@ -225,7 +225,11 @@ test('frontend bridge: restart replays a durable submission without calling subm
   }
   const submit = async (
     input: { requestId: string },
-    onAccepted: (receipt: { requestId: string; submissionId: number; conversationId: number }) => void,
+    onAccepted: (receipt: {
+      requestId: string
+      submissionId: number
+      conversationId: number
+    }) => void,
   ) => {
     submitCalls += 1
     durable.set(input.requestId, submitCalls)
@@ -250,7 +254,12 @@ test('frontend bridge: restart replays a durable submission without calling subm
         version: 1,
         id: 'before-restart',
         ok: true,
-        result: { status: 'accepted', requestId: 'restart-req-1', submissionId: 1, conversationId: 741 },
+        result: {
+          status: 'accepted',
+          requestId: 'restart-req-1',
+          submissionId: 1,
+          conversationId: 741,
+        },
       },
     )
     assert.equal(submitCalls, 1)
@@ -276,7 +285,12 @@ test('frontend bridge: restart replays a durable submission without calling subm
         version: 1,
         id: 'after-restart',
         ok: true,
-        result: { status: 'accepted', requestId: 'restart-req-1', submissionId: 1, conversationId: 741 },
+        result: {
+          status: 'accepted',
+          requestId: 'restart-req-1',
+          submissionId: 1,
+          conversationId: 741,
+        },
       },
     )
     assert.equal(submitCalls, 1)
