@@ -33,15 +33,18 @@ async function makeDirectory() {
   return await fs.mkdtemp(path.join(os.tmpdir(), 'araya-discord-env-runner-test-'))
 }
 
-async function writeCredential(directory: string, token = BOT_TOKEN) {
-  const credentialPath = path.join(directory, DISCORD_ENV_CREDENTIAL_NAME)
-  const content = DISCORD_CONFIG_KEYS.map((key) => {
+function credentialContent(token: string) {
+  return DISCORD_CONFIG_KEYS.map((key) => {
     return `${key}=${SETTINGS[key]}`
   })
     .join('\n')
     .replace(`ARAYA_DISCORD_BOT_TOKEN=${BOT_TOKEN}`, `ARAYA_DISCORD_BOT_TOKEN=${token}`)
+}
 
-  await fs.writeFile(credentialPath, `${content}\n`, { mode: 0o600 })
+async function writeCredential(directory: string, token = BOT_TOKEN) {
+  const credentialPath = path.join(directory, DISCORD_ENV_CREDENTIAL_NAME)
+
+  await fs.writeFile(credentialPath, `${credentialContent(token)}\n`, { mode: 0o600 })
 
   return credentialPath
 }
@@ -61,9 +64,7 @@ test('discord-env-runner: LoadCredential の平文 .env を読み込み、設定
   try {
     await writeCredential(directory)
 
-    const settings = await readDiscordSettings(directory)
-
-    assert.deepEqual(settings, {
+    assert.deepEqual(await readDiscordSettings(directory), {
       botToken: BOT_TOKEN,
       applicationId: APPLICATION_ID,
       guildId: GUILD_ID,
@@ -82,8 +83,11 @@ test('discord-env-runner: .env の設定値を独自解釈せず、通常の検�
     await writeCredential(directory, 'op://vault/item/credential')
     assert.equal((await readDiscordSettings(directory)).botToken, 'op://vault/item/credential')
 
-    const credentialPath = path.join(directory, DISCORD_ENV_CREDENTIAL_NAME)
-    await fs.writeFile(credentialPath, 'ARAYA_DISCORD_BOT_TOKEN=plain-token\n', { mode: 0o600 })
+    await fs.writeFile(
+      path.join(directory, DISCORD_ENV_CREDENTIAL_NAME),
+      'ARAYA_DISCORD_BOT_TOKEN=plain-token\n',
+      { mode: 0o600 },
+    )
     await assert.rejects(
       readDiscordSettings(directory),
       errorContaining('Discord の設定が足りません'),
@@ -125,13 +129,6 @@ test('discord-env-runner: malformed token を含む launcher error に token 値
 })
 
 test('discord-env-runner: bot は Discord 設定と gh CLI config selector を渡し、token とほかの systemd/1Password credentials を除く', () => {
-  const settings = {
-    botToken: BOT_TOKEN,
-    applicationId: APPLICATION_ID,
-    guildId: GUILD_ID,
-    channelId: CHANNEL_ID,
-    allowedUserIds: [USER_ID],
-  }
   const sourceEnv: NodeJS.ProcessEnv = {
     HOME: '/home/araya',
     PATH: '/usr/bin:/bin',
@@ -157,7 +154,16 @@ test('discord-env-runner: bot は Discord 設定と gh CLI config selector を�
     OTHER_VALUE: 'preserved',
   }
 
-  const environment = discordBotEnvironment(settings, sourceEnv)
+  const environment = discordBotEnvironment(
+    {
+      botToken: BOT_TOKEN,
+      applicationId: APPLICATION_ID,
+      guildId: GUILD_ID,
+      channelId: CHANNEL_ID,
+      allowedUserIds: [USER_ID],
+    },
+    sourceEnv,
+  )
 
   assert.equal(environment.HOME, '/home/araya')
   assert.equal(environment.PATH, '/usr/bin:/bin')

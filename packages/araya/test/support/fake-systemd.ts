@@ -18,9 +18,7 @@ export type FakeSystemdOptions = {
 }
 
 export function commandResult(stdout = '', exitCode: number | null = 0, stderr = '') {
-  const result: CommandResult = { exitCode, stdout, stderr, timedOut: false }
-
-  return result
+  return { exitCode, stdout, stderr, timedOut: false } satisfies CommandResult
 }
 
 export function createFakeSystemd(options: FakeSystemdOptions = {}) {
@@ -34,21 +32,19 @@ export function createFakeSystemd(options: FakeSystemdOptions = {}) {
     }
   }
 
-  const ops: SystemdOps = {
-    async systemctl(args, timeoutMs) {
-      record({ type: 'systemctl', args: [...args], timeoutMs })
-
-      return options.systemctl === undefined ? commandResult() : options.systemctl(args)
-    },
-    async loginctl(args, timeoutMs) {
-      record({ type: 'loginctl', args: [...args], timeoutMs })
-
-      return options.loginctl === undefined ? commandResult() : options.loginctl(args)
-    },
-  }
-
   return {
-    ops,
+    ops: {
+      async systemctl(args, timeoutMs) {
+        record({ type: 'systemctl', args: [...args], timeoutMs })
+
+        return options.systemctl === undefined ? commandResult() : options.systemctl(args)
+      },
+      async loginctl(args, timeoutMs) {
+        record({ type: 'loginctl', args: [...args], timeoutMs })
+
+        return options.loginctl === undefined ? commandResult() : options.loginctl(args)
+      },
+    } satisfies SystemdOps,
     records() {
       return [...records]
     },
