@@ -88,29 +88,33 @@ function resolveThinkingLevel(model: PiModel, requestedRaw: ThinkingLevel) {
   return clamped === 'off' ? 'minimal' : clamped
 }
 
+function typed<T>(value: T) {
+  return value
+}
+
 // 設定ファイルの model、無ければ Pi の既定 model を使う。使えない model から別の model へは切り替えない
 export function resolveAgentModel(
   models: ModelLookup,
   configured: ConfigModel | null,
   piSettings: PiModelSettings,
-): AgentModelResolution {
+) {
   const provider = configured === null ? piSettings.getDefaultProvider() : configured.provider
   const id = configured === null ? piSettings.getDefaultModel() : configured.id
 
   if (provider === undefined || id === undefined) {
-    return {
+    return typed<AgentModelResolution>({
       ok: false,
       message: 'model が設定されていません。araya pi で /login と /model を実行してください',
-    }
+    })
   }
 
   const lookup = lookupUsableModel(models, provider, id)
 
   if (!lookup.ok) {
-    return lookup
+    return typed<AgentModelResolution>(lookup)
   }
 
-  return {
+  return typed<AgentModelResolution>({
     ok: true,
     model: {
       provider,
@@ -124,7 +128,7 @@ export function resolveAgentModel(
       ),
       source: configured === null ? 'pi-settings' : 'araya-config',
     },
-  }
+  })
 }
 
 // /araya model など、実行中の session へ切り替える model 選択を解決する。
@@ -176,7 +180,7 @@ export function resolveAgentModelChain(
   configured: ConfigModel | null,
   fallbacks: readonly ConfigModelReference[],
   piSettings: PiModelSettings,
-): AgentModelChainResolution {
+) {
   const primary = resolveAgentModel(models, configured, piSettings)
   const primaryReference =
     configured ??
@@ -196,13 +200,13 @@ export function resolveAgentModelChain(
         })
 
   if (primary.ok) {
-    return {
+    return typed<AgentModelChainResolution>({
       ...primary,
       candidates: [
         { provider: primary.model.provider, id: primary.model.id },
         ...remainingFallbacks,
       ],
-    }
+    })
   }
 
   let last = primary
@@ -216,16 +220,16 @@ export function resolveAgentModelChain(
     const attempt = resolveAgentModelFallback(models, candidate, configured, piSettings)
 
     if (attempt.ok) {
-      return {
+      return typed<AgentModelChainResolution>({
         ...attempt,
         candidates: remainingFallbacks.slice(index),
-      }
+      })
     }
 
     last = attempt
   }
 
-  return last
+  return typed<AgentModelChainResolution>(last)
 }
 
 // satisfies では stopReason が literal に絞られて後から書き換えられないため、引数の型で AssistantMessage に揃える

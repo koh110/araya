@@ -629,23 +629,11 @@ function leaseWithHistory(
   } satisfies ActiveWorkGroupExecution
 }
 
-export async function openWorkGroupStore(databasePath: string): Promise<{
-  begin(input: BeginWorkGroupInput): WorkGroupSnapshot
-  getActiveGroupForCoordinator(coordinatorId: string): WorkGroupSnapshot | undefined
-  propose(input: ProposeWorkQuestionsInput): readonly WorkGroupQuestion[]
-  completeWorker(groupId: string, workerId: string, now: number): WorkGroupSnapshot
-  seal(groupId: string, expectedRevision: number, now: number): SealedWorkGroup
-  listPendingDecisions(): readonly WorkGroupDecisionProjection[]
-  answer(input: SubmitWorkGroupAnswerInput): WorkGroupAnswerResult
-  startExecution(groupId: string, expectedRevision: number, now: number): WorkGroupSnapshot
-  getActiveExecutionForOwner(ownerId: string): ActiveWorkGroupExecution | undefined
-  hasActiveExecutionLease(ownerId: string): boolean
-  acquireExecutionLease(input: AcquireWorkGroupExecutionLeaseInput): WorkGroupExecutionLease
-  updateExecutionHead(input: UpdateWorkGroupExecutionHeadInput): boolean
-  releaseExecutionLease(input: ReleaseWorkGroupExecutionLeaseInput): boolean
-  completeExecution(input: CompleteWorkGroupExecutionInput): CompleteWorkGroupExecutionResult
-  close(): void
-}> {
+function typed<T>(value: T) {
+  return value
+}
+
+export async function openWorkGroupStore(databasePath: string) {
   if (databasePath.trim() === '') throw new Error('work_group_invalid_database_path')
 
   const directory = path.dirname(databasePath)
@@ -810,7 +798,23 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
     throw error
   }
 
-  return {
+  return typed<{
+    begin(input: BeginWorkGroupInput): WorkGroupSnapshot
+    getActiveGroupForCoordinator(coordinatorId: string): WorkGroupSnapshot | undefined
+    propose(input: ProposeWorkQuestionsInput): readonly WorkGroupQuestion[]
+    completeWorker(groupId: string, workerId: string, now: number): WorkGroupSnapshot
+    seal(groupId: string, expectedRevision: number, now: number): SealedWorkGroup
+    listPendingDecisions(): readonly WorkGroupDecisionProjection[]
+    answer(input: SubmitWorkGroupAnswerInput): WorkGroupAnswerResult
+    startExecution(groupId: string, expectedRevision: number, now: number): WorkGroupSnapshot
+    getActiveExecutionForOwner(ownerId: string): ActiveWorkGroupExecution | undefined
+    hasActiveExecutionLease(ownerId: string): boolean
+    acquireExecutionLease(input: AcquireWorkGroupExecutionLeaseInput): WorkGroupExecutionLease
+    updateExecutionHead(input: UpdateWorkGroupExecutionHeadInput): boolean
+    releaseExecutionLease(input: ReleaseWorkGroupExecutionLeaseInput): boolean
+    completeExecution(input: CompleteWorkGroupExecutionInput): CompleteWorkGroupExecutionResult
+    close(): void
+  }>({
     begin(input) {
       const validated = validateInput(input)
       return transaction(database, () => {
@@ -1704,5 +1708,5 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
     close() {
       database.close()
     },
-  }
+  })
 }

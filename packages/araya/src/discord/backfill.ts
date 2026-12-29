@@ -80,6 +80,10 @@ function latestDiscordHistoryTimestampMs(history: readonly DiscordHistoryMessage
   return newest
 }
 
+function typed<T>(value: T) {
+  return value
+}
+
 // cursor より新しい message だけを対象に、live と同じ admission gate を通して古い順に並べ直す。
 // cursor が無い instance は live で何も拾えていないので history を処理しない（seed 側で埋める）
 export function selectBackfillMessages(input: {
@@ -92,14 +96,14 @@ export function selectBackfillMessages(input: {
   limit?: number
   // restart 前に受理して turn が終わっていない ids。含まれる id は age 上限を無視して取り直す
   unfinishedMessageIds?: ReadonlySet<string>
-}): BackfillSelection {
+}) {
   const maxAgeMs = input.maxAgeMs ?? BACKFILL_MAX_AGE_MS
   const limit = input.limit ?? BACKFILL_MAX_MESSAGES
   const unfinishedMessageIds = input.unfinishedMessageIds ?? new Set<string>()
   const skipped: BackfillSkip[] = []
 
   if (input.cursor === null) {
-    return { candidates: [], skipped, stuckUnfinishedMessageIds: [] }
+    return typed<BackfillSelection>({ candidates: [], skipped, stuckUnfinishedMessageIds: [] })
   }
 
   const candidates: DiscordHistoryMessage[] = []
@@ -200,10 +204,10 @@ export function selectBackfillMessages(input: {
       kept.push(message)
     }
 
-    return { candidates: kept, skipped, stuckUnfinishedMessageIds }
+    return typed<BackfillSelection>({ candidates: kept, skipped, stuckUnfinishedMessageIds })
   }
 
-  return { candidates, skipped, stuckUnfinishedMessageIds: [] }
+  return typed<BackfillSelection>({ candidates, skipped, stuckUnfinishedMessageIds: [] })
 }
 
 export type DiscordBackfillOutcome = {
@@ -278,16 +282,14 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 }
 
 // ready 後に 1 回走る。失敗しても会話機能と shutdown を止めない（log に理由を残す）
-export async function runDiscordRestartBackfill(
-  deps: DiscordBackfillDependencies,
-): Promise<DiscordBackfillOutcome> {
+export async function runDiscordRestartBackfill(deps: DiscordBackfillDependencies) {
   const nowMs = deps.nowMs
-  const noop: DiscordBackfillOutcome = {
+  const noop = typed<DiscordBackfillOutcome>({
     handled: [],
     skipped: [],
     seeded: false,
     historyFetched: false,
-  }
+  })
 
   if (deps.gateway.fetchRecentMessages === undefined) {
     deps.log({ type: 'discord_backfill_skipped', reason: 'history_api_unavailable' })
@@ -343,7 +345,12 @@ export async function runDiscordRestartBackfill(
       if (history.length === 0) {
         deps.log({ type: 'discord_backfill_skipped', reason: 'no_history' })
 
-        return { handled: [], skipped: [], seeded: false, historyFetched: true }
+        return typed<DiscordBackfillOutcome>({
+          handled: [],
+          skipped: [],
+          seeded: false,
+          historyFetched: true,
+        })
       }
 
       // history 自体は読めたが、unfinished より後ろへ進める id が 1 件も無かった。cursor を動かさない
@@ -354,7 +361,12 @@ export async function runDiscordRestartBackfill(
         historyCount: history.length,
       })
 
-      return { handled: [], skipped: [], seeded: false, historyFetched: true }
+      return typed<DiscordBackfillOutcome>({
+        handled: [],
+        skipped: [],
+        seeded: false,
+        historyFetched: true,
+      })
     }
 
     const seeded = noteDiscordSeenMessageId(deps.state, newest)
@@ -365,7 +377,12 @@ export async function runDiscordRestartBackfill(
 
     deps.log({ type: 'discord_backfill_seeded', messageId: newest, historyCount: history.length })
 
-    return { handled: [], skipped: [], seeded: true, historyFetched: true }
+    return typed<DiscordBackfillOutcome>({
+      handled: [],
+      skipped: [],
+      seeded: true,
+      historyFetched: true,
+    })
   }
 
   const selection = selectBackfillMessages({
@@ -554,5 +571,10 @@ export async function runDiscordRestartBackfill(
     })
   }
 
-  return { handled, skipped: selection.skipped, seeded: false, historyFetched: true }
+  return typed<DiscordBackfillOutcome>({
+    handled,
+    skipped: selection.skipped,
+    seeded: false,
+    historyFetched: true,
+  })
 }
