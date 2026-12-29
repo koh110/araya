@@ -6,7 +6,7 @@ Issue https://github.com/koh110/araya/issues/281 の実機検証の結果を集�
 
 - 実測版: `@earendil-works/pi-durable` / `@earendil-works/chord` **1.10.0**（2026-12-11 公開）。実測を始めた時点の lockfile は 1.8.0 で、2026-12-24 に 1.10.0 へ更新済みです。「tool の再実行・停止と副作用」は更新後の lockfile で実測しました。
 - provider は **faux** のみ。実 provider（Strata / cloud）は API key 未設定のため未測定です。
-- 最新 upstream **1.11.0**（2026-12-21T22:18Z 公開）は `.npmrc` の `min-release-age=7` により **2026-12-28T22:18Z まで採用不可**です。1.10.0 → 1.11.0 の dist diff では新規モジュール追加（`codemode/deadline`、`codemode/nested-status` 等）のみで既存公開 API の削除は見当たらず、実行互換性は未検証です。**1.10.0 の結果を 1.11.0 に外挿しません。**
+- upstream **1.11.0**（2026-12-21T22:18Z 公開）は 2026-12-29 に typecheck と test を再実測しました（「1.11.0 での互換性」の行）。固定版は 1.10.0 のままで、**各行の 1.10.0 の実測値は、個別の記載がない限り 1.10.0 の結果です。**
 - `supported` は下記の実行実測で確認済み、`unsupported` は実測で使えなかった（または明示的に区別が必要な）挙動、`unknown` は未実測です。
 
 ## Pi Durable（Harness）
