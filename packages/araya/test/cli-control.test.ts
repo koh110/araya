@@ -55,8 +55,7 @@ test('control bus: request を claim して result を返し、同じ request �
   assert.equal(pending[0]?.id, id)
   assert.equal((await readControlRequest(dataDir, id))?.command, 'status')
 
-  const claimed = await claimControlRequest(dataDir, id)
-  assert.equal(claimed?.command, 'status')
+  assert.equal((await claimControlRequest(dataDir, id))?.command, 'status')
   // claim 後は pending に見えない（rename しているので CLI 側の cancel は効かない）
   assert.equal((await readPendingControlRequests(dataDir)).length, 0)
   assert.equal(await claimControlRequest(dataDir, id), null)
@@ -80,8 +79,7 @@ test('control bus: 期限を超えた request は実行せずに「stale」の r
   const id = controlRequestId(createdAt, 'stop:stale')
 
   await writeControlRequest(dataDir, requestOf(id, 'stop', createdAt))
-  const pruned = await pruneControlFiles(dataDir, Date.now())
-  assert.ok(pruned >= 1)
+  assert.ok((await pruneControlFiles(dataDir, Date.now())) >= 1)
   assert.equal((await readPendingControlRequests(dataDir)).length, 0)
 
   const result = await readControlResult(dataDir, id)
@@ -108,9 +106,7 @@ test('control bus: non-string result command falls back to status', async () => 
     'utf8',
   )
 
-  const result = await readControlResult(dataDir, id)
-
-  assert.equal(result?.command, 'status')
+  assert.equal((await readControlResult(dataDir, id))?.command, 'status')
 })
 
 test('control bus: 未知の command の request は読まない（注入された file を実行しない）', async () => {
@@ -174,7 +170,7 @@ test('cli control loop: run が失敗したら result を ok:false で閉じ、c
 
   await writeControlRequest(dataDir, requestOf(id, 'stop', createdAt))
 
-  const loop = createCliControlLoop({
+  const { drainOnce } = createCliControlLoop({
     dataDir,
     nowMs: () => {
       return Date.now()
@@ -187,7 +183,7 @@ test('cli control loop: run が失敗したら result を ok:false で閉じ、c
     },
   })
 
-  assert.equal(await loop.drainOnce(), 1)
+  assert.equal(await drainOnce(), 1)
   const result = await readControlResult(dataDir, id)
   assert.equal(result?.ok, false)
   assert.match(result?.error ?? '', /chat_session_unavailable/)
@@ -204,7 +200,7 @@ test('cli control loop: 集計が終わるのを待たずに、ほかの request
   await writeControlRequest(dataDir, requestOf(outcomesId, 'outcomes', createdAt))
   await writeControlRequest(dataDir, requestOf(stopId, 'stop', createdAt + 1))
 
-  const loop = createCliControlLoop({
+  const { drainOnce } = createCliControlLoop({
     dataDir,
     nowMs: () => {
       return Date.now()
@@ -215,7 +211,7 @@ test('cli control loop: 集計が終わるのを待たずに、ほかの request
     },
   })
 
-  assert.equal(await loop.drainOnce(), 2)
+  assert.equal(await drainOnce(), 2)
   assert.equal((await readControlResult(dataDir, stopId))?.output, '中止を要求しました')
   assert.equal(await readControlResult(dataDir, outcomesId), null)
 
@@ -299,23 +295,23 @@ test('araya status・stop・reset: 稼働中の bot の応答を stdout に出�
   const dataDir = await tempDataDir('araya-cli-control-respond-')
   const outputs: string[] = []
 
-  const bot = fakeBot(dataDir, (command) => {
-    return command === 'stop' ? '実行中・実行待ちの作業があれば中止を要求しました' : 'bot の応答'
-  })
-
-  await runControlCommand(['stop'], {
-    dataDir,
-    stdout: (text) => {
-      return outputs.push(text)
-    },
-    nowMs: () => {
-      return Date.now()
-    },
-    env: {},
-    waitMs: 5_000,
-    pollMs: 20,
-  })
-  await bot
+  await Promise.all([
+    fakeBot(dataDir, (command) => {
+      return command === 'stop' ? '実行中・実行待ちの作業があれば中止を要求しました' : 'bot の応答'
+    }),
+    runControlCommand(['stop'], {
+      dataDir,
+      stdout: (text) => {
+        return outputs.push(text)
+      },
+      nowMs: () => {
+        return Date.now()
+      },
+      env: {},
+      waitMs: 5_000,
+      pollMs: 20,
+    }),
+  ])
   assert.match(outputs.join('\n'), /中止を要求しました/)
 })
 
@@ -434,7 +430,7 @@ test('cli control loop: result file に書く文字列は redact する（error 
 
   await writeControlRequest(dataDir, requestOf(id, 'status', createdAt))
 
-  const loop = createCliControlLoop({
+  const { drainOnce } = createCliControlLoop({
     dataDir,
     nowMs: () => {
       return Date.now()
@@ -448,11 +444,14 @@ test('cli control loop: result file に書く文字列は redact する（error 
     },
   })
 
-  await loop.drainOnce()
+  await drainOnce()
   const result = await readControlResult(dataDir, id)
   assert.equal(result?.ok, false)
   assert.match(result?.error ?? '', /\[REDACTED\]/)
   assert.ok(!JSON.stringify(result).includes('synthetic-bot-token'))
-  const fileText = await fs.readFile(path.join(controlResultsDir(dataDir), `${id}.json`), 'utf8')
-  assert.ok(!fileText.includes('synthetic-bot-token'))
+  assert.ok(
+    !(await fs.readFile(path.join(controlResultsDir(dataDir), `${id}.json`), 'utf8')).includes(
+      'synthetic-bot-token',
+    ),
+  )
 })
