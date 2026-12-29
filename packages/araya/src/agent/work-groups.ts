@@ -260,7 +260,7 @@ function parseTarget(value: unknown) {
   }
 }
 
-function parseWorkerIds(value: unknown): string[] {
+function parseWorkerIds(value: unknown) {
   if (
     !Array.isArray(value) ||
     !value.every((entry: unknown) => {
@@ -299,20 +299,19 @@ function parseQuestion(value: unknown) {
   ) {
     throw new Error('work_group_state_corrupt')
   }
-  const choices = value.choices.map((choice) => {
-    if (!isRecord(choice)) throw new Error('work_group_state_corrupt')
-    return {
-      id: requiredStoredText(choice.id),
-      label: requiredStoredText(choice.label),
-      meaning: requiredStoredText(choice.meaning),
-    }
-  })
   return {
     localId: requiredStoredText(value.localId),
     question: requiredStoredText(value.question),
     context: requiredStoredText(value.context),
     allowFreeText: value.allowFreeText,
-    choices,
+    choices: value.choices.map((choice) => {
+      if (!isRecord(choice)) throw new Error('work_group_state_corrupt')
+      return {
+        id: requiredStoredText(choice.id),
+        label: requiredStoredText(choice.label),
+        meaning: requiredStoredText(choice.meaning),
+      }
+    }),
     questionId: requiredStoredText(value.questionId),
     workerId: requiredStoredText(value.workerId),
     proposalRequestId: requiredStoredText(value.proposalRequestId),
@@ -362,13 +361,27 @@ function requiredText(value: string, field: string, maxLength: number) {
 }
 
 function validateInput(input: BeginWorkGroupInput) {
-  const requestKey = requiredText(input.requestKey, 'request_key', 512)
-  const coordinatorId = requiredText(input.coordinatorId, 'coordinator_id', 256)
-  const repositoryId = requiredText(input.target.repositoryId, 'repository_id', 256)
-  const repository = requiredText(input.target.repository, 'repository', 512)
-  const branch = requiredText(input.target.branch, 'branch', 512)
-  const headSha = requiredText(input.target.headSha, 'head_sha', 128)
+  // 引数は左から評価されるので、項目ごとの検証順はそのまま保たれる
+  return validatedWorkGroup(
+    input,
+    requiredText(input.requestKey, 'request_key', 512),
+    requiredText(input.coordinatorId, 'coordinator_id', 256),
+    requiredText(input.target.repositoryId, 'repository_id', 256),
+    requiredText(input.target.repository, 'repository', 512),
+    requiredText(input.target.branch, 'branch', 512),
+    requiredText(input.target.headSha, 'head_sha', 128),
+  )
+}
 
+function validatedWorkGroup(
+  input: BeginWorkGroupInput,
+  requestKey: string,
+  coordinatorId: string,
+  repositoryId: string,
+  repository: string,
+  branch: string,
+  headSha: string,
+) {
   if (!branch.startsWith('refs/heads/') || branch.length === 'refs/heads/'.length) {
     throw new Error('work_group_invalid_branch')
   }
@@ -405,17 +418,52 @@ function validateInput(input: BeginWorkGroupInput) {
   }
 }
 
+function validatedQuestion(
+  question: ProposeWorkQuestionsInput['questions'][number],
+  localId: string,
+  text: string,
+  context: string,
+) {
+  if (typeof question.allowFreeText !== 'boolean' || question.choices.length > 12) {
+    throw new Error('work_group_invalid_question')
+  }
+  const choices = question.choices.map((choice) => {
+    return {
+      id: requiredText(choice.id, 'choice_id', 80),
+      label: requiredText(choice.label, 'choice_label', 180),
+      meaning: requiredText(choice.meaning, 'choice_meaning', 2000),
+    }
+  })
+  if (
+    new Set(
+      choices.map((choice) => {
+        return choice.id
+      }),
+    ).size !== choices.length
+  ) {
+    throw new Error('work_group_duplicate_choice_id')
+  }
+  if (choices.length === 0 && !question.allowFreeText) {
+    throw new Error('work_group_free_text_required')
+  }
+  return { localId, question: text, context, allowFreeText: question.allowFreeText, choices }
+}
+
 function parseStoredJson(value: string) {
   try {
-    const parsed: unknown = JSON.parse(value)
-    return parsed
+    return toUnknown(JSON.parse(value))
   } catch {
     throw new Error('work_group_state_corrupt')
   }
 }
 
-function parseSnapshot(row: WorkGroupRow): WorkGroupSnapshot {
-  const state = parseWorkGroupState(row.state)
+// JSON.parse の any を呼び出し側へ持ち出さないための受け口
+function toUnknown(value: unknown) {
+  return value
+}
+
+function parseSnapshot(row: WorkGroupRow) {
+  // 以下の parse は失敗時の error がすべて work_group_state_corrupt なので、返り値の組み立てで評価する
   if (
     !Number.isSafeInteger(row.revision) ||
     !Number.isSafeInteger(row.created_at) ||
@@ -424,7 +472,6 @@ function parseSnapshot(row: WorkGroupRow): WorkGroupSnapshot {
   ) {
     throw new Error('work_group_state_corrupt')
   }
-  const target = parseTarget(parseStoredJson(row.target_json))
   const workerIds = parseWorkerIds(parseStoredJson(row.worker_ids_json))
   const workerStates = parseWorkerStates(parseStoredJson(row.worker_status_json))
   parseQuestions(parseStoredJson(row.questions_json))
@@ -438,10 +485,10 @@ function parseSnapshot(row: WorkGroupRow): WorkGroupSnapshot {
   }
   return {
     id: row.group_id,
-    state,
+    state: parseWorkGroupState(row.state),
     revision: row.revision,
     conflictKey: row.conflict_key,
-    target,
+    target: parseTarget(parseStoredJson(row.target_json)),
     coordinatorId: row.coordinator_id,
     workerIds,
     workerStates,
@@ -449,15 +496,18 @@ function parseSnapshot(row: WorkGroupRow): WorkGroupSnapshot {
     authorizationBasis: parseAuthorizationBasis(row.authorization_basis),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-  }
+  } satisfies WorkGroupSnapshot
+}
+
+function commitWith<T>(database: DatabaseSync, result: T) {
+  database.exec('COMMIT')
+  return result
 }
 
 function transaction<T>(database: DatabaseSync, action: () => T) {
   database.exec('BEGIN IMMEDIATE')
   try {
-    const result = action()
-    database.exec('COMMIT')
-    return result
+    return commitWith(database, action())
   } catch (error) {
     try {
       database.exec('ROLLBACK')
@@ -468,10 +518,7 @@ function transaction<T>(database: DatabaseSync, action: () => T) {
   }
 }
 
-function activeExecutionForOwner(
-  database: DatabaseSync,
-  ownerId: string,
-): ActiveWorkGroupExecution | undefined {
+function activeExecutionForOwner(database: DatabaseSync, ownerId: string) {
   const rows = database
     .prepare(`
       SELECT group_id, owner_id, revision, request_id, acquired_at, current_head_sha
@@ -486,12 +533,29 @@ function activeExecutionForOwner(
   }
 
   const leaseRow = rows[0]
-  const groupId = requiredStoredText(leaseRow.group_id)
-  const leaseOwnerId = requiredStoredText(leaseRow.owner_id)
-  const revision = requiredStoredNumber(leaseRow.revision)
-  const requestId = requiredStoredText(leaseRow.request_id)
-  const acquiredAt = requiredStoredNumber(leaseRow.acquired_at)
-  const currentHeadSha = requiredStoredText(leaseRow.current_head_sha)
+  return verifiedExecution(
+    database,
+    ownerId,
+    requiredStoredText(leaseRow.group_id),
+    requiredStoredText(leaseRow.owner_id),
+    requiredStoredNumber(leaseRow.revision),
+    requiredStoredText(leaseRow.request_id),
+    requiredStoredNumber(leaseRow.acquired_at),
+    requiredStoredText(leaseRow.current_head_sha),
+  )
+}
+
+// lease 行が、保存された group・予約・要求履歴と一致することを確認する
+function verifiedExecution(
+  database: DatabaseSync,
+  ownerId: string,
+  groupId: string,
+  leaseOwnerId: string,
+  revision: number,
+  requestId: string,
+  acquiredAt: number,
+  currentHeadSha: string,
+) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(currentHeadSha)) {
     throw new Error('work_group_lease_invalid')
   }
@@ -500,12 +564,37 @@ function activeExecutionForOwner(
   )
   if (groupRow === undefined) throw new Error('work_group_lease_invalid')
   const group = parseSnapshot(groupRow)
-  const reservationGroupId = optionalStoredTextField(
-    database
-      .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
-      .get(group.conflictKey),
-    'group_id',
+  return leaseWithHistory(
+    database,
+    ownerId,
+    group,
+    groupId,
+    leaseOwnerId,
+    revision,
+    requestId,
+    acquiredAt,
+    currentHeadSha,
+    optionalStoredTextField(
+      database
+        .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
+        .get(group.conflictKey),
+      'group_id',
+    ),
   )
+}
+
+function leaseWithHistory(
+  database: DatabaseSync,
+  ownerId: string,
+  group: WorkGroupSnapshot,
+  groupId: string,
+  leaseOwnerId: string,
+  revision: number,
+  requestId: string,
+  acquiredAt: number,
+  currentHeadSha: string,
+  reservationGroupId: string | undefined,
+) {
   const history = database
     .prepare(
       'SELECT owner_id, revision, acquired_at, state FROM work_group_execution_lease_requests WHERE group_id = ? AND request_id = ?',
@@ -537,7 +626,7 @@ function activeExecutionForOwner(
       acquiredAt,
       currentHeadSha,
     },
-  }
+  } satisfies ActiveWorkGroupExecution
 }
 
 export async function openWorkGroupStore(databasePath: string): Promise<{
@@ -700,15 +789,18 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         for (const leaseRow of leases) {
           if (!isRecord(leaseRow)) throw new Error('work_group_state_corrupt')
           const groupId = requiredStoredText(leaseRow.group_id)
-          const group = requiredWorkGroupRow(
-            database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
-          )
-          const headSha = parseSnapshot(group).target.headSha
           database
             .prepare(
               'UPDATE work_group_execution_leases SET current_head_sha = ? WHERE group_id = ?',
             )
-            .run(headSha, groupId)
+            .run(
+              parseSnapshot(
+                requiredWorkGroupRow(
+                  database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+                ),
+              ).target.headSha,
+              groupId,
+            )
         }
         database.exec('PRAGMA user_version = 5')
       })
@@ -839,32 +931,12 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         throw new Error('work_group_invalid_question_count')
       }
       const questions = input.questions.map((question) => {
-        const localId = requiredText(question.localId, 'local_question_id', 128)
-        const text = requiredText(question.question, 'question', 1200)
-        const context = requiredText(question.context, 'question_context', 6000)
-        if (typeof question.allowFreeText !== 'boolean' || question.choices.length > 12) {
-          throw new Error('work_group_invalid_question')
-        }
-        const choices = question.choices.map((choice) => {
-          return {
-            id: requiredText(choice.id, 'choice_id', 80),
-            label: requiredText(choice.label, 'choice_label', 180),
-            meaning: requiredText(choice.meaning, 'choice_meaning', 2000),
-          }
-        })
-        if (
-          new Set(
-            choices.map((choice) => {
-              return choice.id
-            }),
-          ).size !== choices.length
-        ) {
-          throw new Error('work_group_duplicate_choice_id')
-        }
-        if (choices.length === 0 && !question.allowFreeText) {
-          throw new Error('work_group_free_text_required')
-        }
-        return { localId, question: text, context, allowFreeText: question.allowFreeText, choices }
+        return validatedQuestion(
+          question,
+          requiredText(question.localId, 'local_question_id', 128),
+          requiredText(question.question, 'question', 1200),
+          requiredText(question.context, 'question_context', 6000),
+        )
       })
       if (
         new Set(
@@ -910,10 +982,13 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
             revision: group.revision,
           }
         })
-        const allQuestions = [...parseQuestions(parseStoredJson(row.questions_json)), ...stored]
         database
           .prepare('UPDATE work_groups SET questions_json = ?, updated_at = ? WHERE group_id = ?')
-          .run(JSON.stringify(allQuestions), input.now, groupId)
+          .run(
+            JSON.stringify([...parseQuestions(parseStoredJson(row.questions_json)), ...stored]),
+            input.now,
+            groupId,
+          )
         database
           .prepare(`
             INSERT INTO work_group_proposals (
@@ -948,10 +1023,11 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
             now,
             groupId,
           )
-        const updated = requiredWorkGroupRow(
-          database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+        return parseSnapshot(
+          requiredWorkGroupRow(
+            database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+          ),
         )
-        return parseSnapshot(updated)
       })
     },
     seal(groupId, expectedRevision, now) {
@@ -1008,10 +1084,14 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
             now,
             groupId,
           )
-        const updated = requiredWorkGroupRow(
-          database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
-        )
-        return { group: parseSnapshot(updated), questions: currentQuestions }
+        return {
+          group: parseSnapshot(
+            requiredWorkGroupRow(
+              database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+            ),
+          ),
+          questions: currentQuestions,
+        }
       })
     },
     listPendingDecisions() {
@@ -1120,36 +1200,34 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
             return [answer.questionId, answer]
           }),
         )
-        const normalizedAnswers = questions.map((question) => {
-          const answer = answerByQuestion.get(question.questionId)
-          if (answer === undefined) throw new Error('work_group_incomplete_answers')
-          if (answer.choiceId !== null && answer.text !== null) {
-            throw new Error('work_group_invalid_answer_shape')
-          }
-          if (question.choices.length === 0) {
-            if (!question.allowFreeText || answer.choiceId !== null || answer.text === null) {
-              throw new Error('work_group_invalid_answer')
-            }
-          } else if (answer.choiceId !== null) {
-            if (
-              !question.choices.some((choice) => {
-                return choice.id === answer.choiceId
-              })
-            ) {
-              throw new Error('work_group_invalid_choice')
-            }
-          } else if (!question.allowFreeText || answer.text === null) {
-            throw new Error('work_group_invalid_answer')
-          }
-          return answer
-        })
-
         const answerSet: WorkGroupAnswerSet = {
           id: randomUUID(),
           workGroupId: groupId,
           revision: group.revision,
           target: group.target,
-          answers: normalizedAnswers,
+          answers: questions.map((question) => {
+            const answer = answerByQuestion.get(question.questionId)
+            if (answer === undefined) throw new Error('work_group_incomplete_answers')
+            if (answer.choiceId !== null && answer.text !== null) {
+              throw new Error('work_group_invalid_answer_shape')
+            }
+            if (question.choices.length === 0) {
+              if (!question.allowFreeText || answer.choiceId !== null || answer.text === null) {
+                throw new Error('work_group_invalid_answer')
+              }
+            } else if (answer.choiceId !== null) {
+              if (
+                !question.choices.some((choice) => {
+                  return choice.id === answer.choiceId
+                })
+              ) {
+                throw new Error('work_group_invalid_choice')
+              }
+            } else if (!question.allowFreeText || answer.text === null) {
+              throw new Error('work_group_invalid_answer')
+            }
+            return answer
+          }),
           createdAt: input.now,
         }
         database
@@ -1175,10 +1253,15 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
             WHERE group_id = ?
           `)
           .run(answerSet.id, input.now, groupId)
-        const updated = requiredWorkGroupRow(
-          database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
-        )
-        return { group: parseSnapshot(updated), answerSet, created: true }
+        return {
+          group: parseSnapshot(
+            requiredWorkGroupRow(
+              database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+            ),
+          ),
+          answerSet,
+          created: true,
+        }
       })
     },
     startExecution(groupId, expectedRevision, now) {
@@ -1198,23 +1281,27 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         if (group.revision !== expectedRevision) throw new Error('work_group_revision_stale')
         if (group.state === 'in_progress') return group
         if (group.state !== 'authorized') throw new Error('work_group_not_authorized')
-        const reservationOwner = optionalStoredTextField(
-          database
-            .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
-            .get(group.conflictKey),
-          'group_id',
-        )
-        if (reservationOwner !== groupId) throw new Error('work_group_reservation_missing')
+        if (
+          optionalStoredTextField(
+            database
+              .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
+              .get(group.conflictKey),
+            'group_id',
+          ) !== groupId
+        ) {
+          throw new Error('work_group_reservation_missing')
+        }
 
         database
           .prepare(
             "UPDATE work_groups SET state = 'in_progress', updated_at = ? WHERE group_id = ?",
           )
           .run(now, groupId)
-        const updated = requiredWorkGroupRow(
-          database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+        return parseSnapshot(
+          requiredWorkGroupRow(
+            database.prepare('SELECT * FROM work_groups WHERE group_id = ?').get(groupId),
+          ),
         )
-        return parseSnapshot(updated)
       })
     },
     getActiveExecutionForOwner(ownerId) {
@@ -1247,13 +1334,16 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         if (ownerId !== group.coordinatorId && !group.workerIds.includes(ownerId)) {
           throw new Error('work_group_writer_unbound')
         }
-        const reservationOwner = optionalStoredTextField(
-          database
-            .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
-            .get(group.conflictKey),
-          'group_id',
-        )
-        if (reservationOwner !== groupId) throw new Error('work_group_reservation_missing')
+        if (
+          optionalStoredTextField(
+            database
+              .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
+              .get(group.conflictKey),
+            'group_id',
+          ) !== groupId
+        ) {
+          throw new Error('work_group_reservation_missing')
+        }
 
         const requestHistory = database
           .prepare(
@@ -1538,13 +1628,16 @@ export async function openWorkGroupStore(databasePath: string): Promise<{
         if (requiredStoredNumber(lease.revision) !== input.expectedRevision) {
           throw new Error('work_group_revision_stale')
         }
-        const reservationOwner = optionalStoredTextField(
-          database
-            .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
-            .get(group.conflictKey),
-          'group_id',
-        )
-        if (reservationOwner !== groupId) throw new Error('work_group_reservation_missing')
+        if (
+          optionalStoredTextField(
+            database
+              .prepare('SELECT group_id FROM conflict_reservations WHERE conflict_key = ?')
+              .get(group.conflictKey),
+            'group_id',
+          ) !== groupId
+        ) {
+          throw new Error('work_group_reservation_missing')
+        }
 
         database
           .prepare("UPDATE work_groups SET state = 'completed', updated_at = ? WHERE group_id = ?")

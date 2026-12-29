@@ -23,35 +23,35 @@ async function waitUntil(condition: () => boolean, message: () => string) {
 function createFakeTerminal() {
   let output = ''
   let started = false
-  let onInput = (_data: string) => {}
-  const terminal: Terminal = {
-    start: (handleInput) => {
-      started = true
-      onInput = handleInput
-    },
-    stop: () => {
-      started = false
-    },
-    drainInput: async () => {},
-    write: (data) => {
-      output += data
-    },
-    columns: 100,
-    rows: 40,
-    kittyProtocolActive: false,
-    moveBy: () => {},
-    hideCursor: () => {},
-    showCursor: () => {},
-    clearLine: () => {},
-    clearFromCursor: () => {},
-    clearScreen: () => {},
-    setTitle: () => {},
-    setProgress: () => {},
-    setProgramStatus: () => {},
-  }
+  function ignoreInput(_data: string) {}
+  let onInput = ignoreInput
 
   return {
-    terminal,
+    terminal: {
+      start: (handleInput) => {
+        started = true
+        onInput = handleInput
+      },
+      stop: () => {
+        started = false
+      },
+      drainInput: async () => {},
+      write: (data) => {
+        output += data
+      },
+      columns: 100,
+      rows: 40,
+      kittyProtocolActive: false,
+      moveBy: () => {},
+      hideCursor: () => {},
+      showCursor: () => {},
+      clearLine: () => {},
+      clearFromCursor: () => {},
+      clearScreen: () => {},
+      setTitle: () => {},
+      setProgress: () => {},
+      setProgramStatus: () => {},
+    } satisfies Terminal,
     isStarted: () => {
       return started
     },
@@ -72,13 +72,22 @@ async function makeDataDir() {
   return await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-resume-')))
 }
 
+function toTranscriptItem(item: ArayaAgentTranscriptItem) {
+  return item
+}
+
 function transcriptItem(
   entryId: number,
   role: ArayaAgentTranscriptItem['role'],
   text: string,
   toolCalls: ArayaAgentTranscriptItem['toolCalls'] = [],
-): ArayaAgentTranscriptItem {
-  return { id: `${entryId}:0`, entryId, role, text, toolCalls }
+) {
+  return toTranscriptItem({ id: `${entryId}:0`, entryId, role, text, toolCalls })
+}
+
+async function awaitAfter(pending: Promise<unknown>, body: () => Promise<void>) {
+  await body()
+  await pending
 }
 
 test('resume: main session の直近の会話を表示し、入力と command を送り、他経路の応答も追う', async () => {
@@ -162,68 +171,76 @@ test('resume: main session の直近の会話を表示し、入力と command �
 
   try {
     await bridge.start()
-    const session = resumeMainSession({
-      socketPath: bridge.socketPath,
-      agentDir: path.join(dataDir, 'pi'),
-      terminal: fake.terminal,
-    })
-    await shows('直近の回答')
-    await shows('❯ 直近の依頼')
-    await shows('✓ bash npm test')
-    assert.equal(cursors[0], 'latest')
-    assert.ok(!cursors.includes(null), '先頭からの全件読み込みはしない')
-    assert.doesNotMatch(fake.screen(), /古い発言|Paseo user said/u)
+    await awaitAfter(
+      resumeMainSession({
+        socketPath: bridge.socketPath,
+        agentDir: path.join(dataDir, 'pi'),
+        terminal: fake.terminal,
+      }),
+      async () => {
+        await shows('直近の回答')
+        await shows('❯ 直近の依頼')
+        await shows('✓ bash npm test')
+        assert.equal(cursors[0], 'latest')
+        assert.ok(!cursors.includes(null), '先頭からの全件読み込みはしない')
+        assert.doesNotMatch(fake.screen(), /古い発言|Paseo user said/u)
 
-    fake.type('続けて')
-    await shows('❯ 続けて')
-    await shows('受け取りました: 続けて')
-    assert.deepEqual(submitted, ['続けて'])
+        fake.type('続けて')
+        await shows('❯ 続けて')
+        await shows('受け取りました: 続けて')
+        assert.deepEqual(submitted, ['続けて'])
 
-    fake.type('/araya status')
-    await shows('実行中の turn はありません')
-    assert.deepEqual(controlled, ['araya status'])
+        fake.type('/araya status')
+        await shows('実行中の turn はありません')
+        assert.deepEqual(controlled, ['araya status'])
 
-    fake.type('/model')
-    await shows('/model はこの画面では使えません')
-    assert.deepEqual(submitted, ['続けて'])
+        fake.type('/model')
+        await shows('/model はこの画面では使えません')
+        assert.deepEqual(submitted, ['続けて'])
 
-    fake.type('/loop')
-    await shows('処理に失敗しました（control_command_invalid）')
-    assert.deepEqual(controlled, ['araya status'])
+        fake.type('/loop')
+        await shows('処理に失敗しました（control_command_invalid）')
+        assert.deepEqual(controlled, ['araya status'])
 
-    addItems(transcriptItem(6, 'assistant', 'Discord から始まった応答'))
-    await shows('Discord から始まった応答')
+        addItems(transcriptItem(6, 'assistant', 'Discord から始まった応答'))
+        await shows('Discord から始まった応答')
 
-    const report = Array.from({ length: 30 }, (_, index) => {
-      return `子の報告 ${index + 1} 行目`
-    }).join('\n')
-    addItems(transcriptItem(7, 'user', report))
-    await shows('全 30 行')
-    assert.doesNotMatch(fake.screen(), /子の報告 7 行目/u)
+        addItems(
+          transcriptItem(
+            7,
+            'user',
+            Array.from({ length: 30 }, (_, index) => {
+              return `子の報告 ${index + 1} 行目`
+            }).join('\n'),
+          ),
+        )
+        await shows('全 30 行')
+        assert.doesNotMatch(fake.screen(), /子の報告 7 行目/u)
 
-    // 実行中の tool は、完了すると同じ行が結果の表示に変わる
-    const build = {
-      id: 'tool-2',
-      name: 'bash',
-      input: { command: 'npm run build' },
-      isError: false,
-    }
-    addItems(transcriptItem(8, 'assistant', '', [{ ...build, output: null }]))
-    await shows('… bash npm run build')
-    items[items.length - 1] = transcriptItem(8, 'assistant', '', [
-      { ...build, output: 'build が失敗した理由', isError: true },
-    ])
-    for (const listener of listeners) listener()
-    await shows('✗ bash npm run build')
-    await shows('build が失敗した理由')
+        // 実行中の tool は、完了すると同じ行が結果の表示に変わる
+        const build = {
+          id: 'tool-2',
+          name: 'bash',
+          input: { command: 'npm run build' },
+          isError: false,
+        }
+        addItems(transcriptItem(8, 'assistant', '', [{ ...build, output: null }]))
+        await shows('… bash npm run build')
+        items[items.length - 1] = transcriptItem(8, 'assistant', '', [
+          { ...build, output: 'build が失敗した理由', isError: true },
+        ])
+        for (const listener of listeners) listener()
+        await shows('✗ bash npm run build')
+        await shows('build が失敗した理由')
 
-    // 入力がある時の Ctrl+C は入力を消すだけで、閉じない
-    for (const character of '消す入力') fake.press(character)
-    fake.press('\u0003')
-    assert.equal(fake.isStarted(), true)
+        // 入力がある時の Ctrl+C は入力を消すだけで、閉じない
+        for (const character of '消す入力') fake.press(character)
+        fake.press('\u0003')
+        assert.equal(fake.isStarted(), true)
 
-    fake.press('\u0004')
-    await session
+        fake.press('\u0004')
+      },
+    )
     assert.equal(fake.isStarted(), false)
     assert.deepEqual(submitted, ['続けて'])
     await waitUntil(

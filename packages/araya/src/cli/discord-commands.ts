@@ -129,17 +129,18 @@ async function runLoopStateMigrationScript(dataDir: string, redactor: Redactor) 
       maxBuffer: 64 * 1024,
     })
   } catch (error) {
-    const stderr =
-      typeof error === 'object' &&
-      error !== null &&
-      'stderr' in error &&
-      typeof error.stderr === 'string'
-        ? error.stderr.trim()
-        : ''
-    const message = error instanceof Error ? error.message : String(error)
     throw commandError(
       'loop_state_migration_failed',
-      redactor.redact(stderr || message).slice(0, 500),
+      redactor
+        .redact(
+          (typeof error === 'object' &&
+          error !== null &&
+          'stderr' in error &&
+          typeof error.stderr === 'string'
+            ? error.stderr.trim()
+            : '') || (error instanceof Error ? error.message : String(error)),
+        )
+        .slice(0, 500),
     )
   }
 }
@@ -151,17 +152,18 @@ async function runArchivedProposalMigrationScript(dataDir: string, redactor: Red
       maxBuffer: 64 * 1024,
     })
   } catch (error) {
-    const stderr =
-      typeof error === 'object' &&
-      error !== null &&
-      'stderr' in error &&
-      typeof error.stderr === 'string'
-        ? error.stderr.trim()
-        : ''
-    const message = error instanceof Error ? error.message : String(error)
     throw commandError(
       'decision_inbox_archive_migration_failed',
-      redactor.redact(stderr || message).slice(0, 500),
+      redactor
+        .redact(
+          (typeof error === 'object' &&
+          error !== null &&
+          'stderr' in error &&
+          typeof error.stderr === 'string'
+            ? error.stderr.trim()
+            : '') || (error instanceof Error ? error.message : String(error)),
+        )
+        .slice(0, 500),
     )
   }
 }
@@ -271,13 +273,16 @@ async function requireEncryptedUserCredentialSupport(
   ops: Awaited<ReturnType<CliCommandDependencies['createSystemdOps']>>,
   redactor: Redactor,
 ) {
-  const result = await runSystemctl(
-    ops,
-    ['--user', 'show', '--property=Version', '--value'],
-    SYSTEMD_CONNECT_TIMEOUT_MS,
-    redactor,
+  const majorVersion = parseSystemdManagerMajorVersion(
+    (
+      await runSystemctl(
+        ops,
+        ['--user', 'show', '--property=Version', '--value'],
+        SYSTEMD_CONNECT_TIMEOUT_MS,
+        redactor,
+      )
+    ).stdout,
   )
-  const majorVersion = parseSystemdManagerMajorVersion(result.stdout)
 
   if (majorVersion === undefined || majorVersion < SYSTEMD_ENCRYPTED_CREDENTIAL_MIN_VERSION) {
     throw commandError(
@@ -605,10 +610,9 @@ async function installService(
   const state = managerState.stdout.split('\n')[0]?.trim() ?? ''
 
   if (!REACHABLE_MANAGER_STATES.includes(state)) {
-    const stderr = redactor.redact(managerState.stderr.trim()).slice(0, 500)
     throw commandError(
       'systemd_unavailable',
-      `systemd の user manager に接続できません（${state === '' ? stderr || '応答なし' : state}）`,
+      `systemd の user manager に接続できません（${state === '' ? redactor.redact(managerState.stderr.trim()).slice(0, 500) || '応答なし' : state}）`,
     )
   }
 
@@ -666,7 +670,6 @@ async function installService(
   } else if (authMode === '1password') {
     // 3a. install の環境変数を systemd-creds に渡し、ciphertext だけを ~/.araya に保存する
     opCredentialFile = discordOpServiceAccountTokenFilePath(deps.env, deps.homeDir)
-    const legacyPath = legacyDiscordOpServiceAccountTokenFilePath(deps.env, deps.homeDir)
     const [opPath, opRunnerEntrypoint] = await Promise.all([
       (deps.resolveOpCliPath ?? resolveOpCliPath)(deps.env.PATH),
       (deps.resolveDiscordOpRunnerEntrypoint ?? resolveDiscordOpRunnerEntrypoint)(),
@@ -676,9 +679,7 @@ async function installService(
     if (serviceAccountToken === undefined) {
       // token 非指定時: 有効な既存の暗号化 credential があればそれを再利用する（file は書き換えない）。
       // 無ければ op_service_account_token_missing。不正（mode・uid・symlink 等）なら validate が理由を投げる
-      const reusable = await validateOpServiceAccountCredential(opCredentialFile, deps.uid, true)
-
-      if (!reusable) {
+      if (!(await validateOpServiceAccountCredential(opCredentialFile, deps.uid, true))) {
         throw commandError(
           'op_service_account_token_missing',
           `${OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME} を環境変数に設定してください（既存の暗号化 credential ${opCredentialFile} もありません）`,
@@ -690,7 +691,10 @@ async function installService(
       validateOpServiceAccountToken(serviceAccountToken)
     }
 
-    legacyOpCredential = await findLegacyOpServiceAccountCredential(legacyPath, deps.uid)
+    legacyOpCredential = await findLegacyOpServiceAccountCredential(
+      legacyDiscordOpServiceAccountTokenFilePath(deps.env, deps.homeDir),
+      deps.uid,
+    )
 
     content = buildServiceUnitFile({
       authMode: '1password',
@@ -738,14 +742,13 @@ async function installService(
     }
   } else {
     // 3b. 通常の .env mode は systemd LoadCredential で file を launcher に渡す
-    const envRunnerEntrypoint = await (
-      deps.resolveDiscordEnvRunnerEntrypoint ?? resolveDiscordEnvRunnerEntrypoint
-    )()
     content = buildServiceUnitFile({
       authMode: 'env-file',
       dataDir: dataDirReal,
       nodePath: deps.nodePath,
-      botEntrypoint: envRunnerEntrypoint,
+      botEntrypoint: await (
+        deps.resolveDiscordEnvRunnerEntrypoint ?? resolveDiscordEnvRunnerEntrypoint
+      )(),
       envFilePath: envFile,
       environment,
     })
@@ -766,8 +769,15 @@ async function installService(
 
   // 名前を変える前の unit を止めて消してから入れる（同じ dataDir で 2 つ動かさない）
   const legacyUnit = legacyServiceUnitName(dataDirHash(dataDirReal))
-  const removedLegacyUnit =
-    (await isUnitInstalled(deps, legacyUnit)) && (await removeUnit(ops, deps, redactor, legacyUnit))
+  // 結果の報告に載せる項目。消すのは unit file を書く前
+  const legacyRemoval: { removedLegacyUnit?: string } = {}
+
+  if (
+    (await isUnitInstalled(deps, legacyUnit)) &&
+    (await removeUnit(ops, deps, redactor, legacyUnit))
+  ) {
+    legacyRemoval.removedLegacyUnit = legacyUnit
+  }
 
   await writeUnitFile(unitPath, content)
   await runSystemctl(ops, ['--user', 'daemon-reload'], SYSTEMCTL_TIMEOUT_MS, redactor)
@@ -804,14 +814,14 @@ async function installService(
   // #36: 常駐の再起動前に停止通知を出す（再起動の間 message を受信できないことをユーザーへ可視化）。
   // 前回の ready が無い初めての install では送らない。投稿失敗で restart は止めない
   if (discord !== null && previousReadyId !== null) {
-    const noticeSent = await postDiscordRestartNotice({
-      botToken: discord.botToken,
-      channelId: discord.channelId,
-      text: RESTART_STOPPING_TEXT,
-      fetchImpl: deps.fetch,
-    })
-
-    if (!noticeSent) {
+    if (
+      !(await postDiscordRestartNotice({
+        botToken: discord.botToken,
+        channelId: discord.channelId,
+        text: RESTART_STOPPING_TEXT,
+        fetchImpl: deps.fetch,
+      }))
+    ) {
       deps.stderr('warning: 再起動通知の投稿に失敗しました。service の restart は続行します')
     }
   }
@@ -888,7 +898,7 @@ async function installService(
     unitPath,
     ...(authMode === 'none' ? {} : { envFile }),
     authMode,
-    ...(removedLegacyUnit ? { removedLegacyUnit: legacyUnit } : {}),
+    ...legacyRemoval,
     ...(opCredentialFile === undefined ? {} : { opCredentialFile }),
     ...(opCredentialReused ? { opCredentialReused: true } : {}),
     ...(removedLegacyRunnerUnits.length === 0 ? {} : { removedLegacyRunnerUnits }),
@@ -898,10 +908,7 @@ async function installService(
 }
 
 // --auth-mode 省略時、既存 unit の mode を保つ（ExecStart の launcher 名で判別）。unit が無いときは null
-async function detectInstalledAuthMode(
-  config: CliCommandConfig,
-  deps: DiscordCommandDependencies,
-): Promise<DiscordAuthMode | null> {
+async function detectInstalledAuthMode(config: CliCommandConfig, deps: DiscordCommandDependencies) {
   const hash = dataDirHash(await realpathOrResolved(config.dataDir))
 
   return (
@@ -910,15 +917,11 @@ async function detectInstalledAuthMode(
   )
 }
 
-async function authModeOfUnit(
-  deps: DiscordCommandDependencies,
-  unit: string,
-): Promise<DiscordAuthMode | null> {
-  const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
+async function authModeOfUnit(deps: DiscordCommandDependencies, unit: string) {
   let content: string
 
   try {
-    content = await fs.readFile(unitPath, 'utf8')
+    content = await fs.readFile(unitFilePath(deps.env, deps.homeDir, unit), 'utf8')
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
       return null
@@ -953,9 +956,10 @@ async function isUnitInstalled(deps: DiscordCommandDependencies, unit: string) {
 }
 
 async function isServiceServing(ops: SystemdOps, unit: string, dataDir: string) {
-  const active = await ops.systemctl(['--user', 'is-active', unit], SYSTEMCTL_TIMEOUT_MS)
-
-  if (active.stdout.trim() !== 'active') {
+  if (
+    (await ops.systemctl(['--user', 'is-active', unit], SYSTEMCTL_TIMEOUT_MS)).stdout.trim() !==
+    'active'
+  ) {
     return false
   }
 
@@ -974,7 +978,7 @@ async function removeLegacyRunnerUnits(
   ops: SystemdOps,
   deps: DiscordCommandDependencies,
   redactor: Redactor,
-): Promise<string[]> {
+) {
   const listed = await ops.systemctl(
     ['--user', 'list-unit-files', LEGACY_RUNNER_UNIT_LIST_ARG, '--no-legend', '--full'],
     SYSTEMCTL_TIMEOUT_MS,
@@ -1006,10 +1010,8 @@ async function removeLegacyRunnerUnits(
       }
     }
 
-    const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
-
     try {
-      await fs.unlink(unitPath)
+      await fs.unlink(unitFilePath(deps.env, deps.homeDir, unit))
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
         throw error
@@ -1033,7 +1035,6 @@ async function removeUnit(
   redactor: Redactor,
   unit: string,
 ) {
-  const unitPath = unitFilePath(deps.env, deps.homeDir, unit)
   const disableArgs = ['--user', 'disable', '--now', unit]
   const disabled = await ops.systemctl(disableArgs, SYSTEMCTL_RESTART_TIMEOUT_MS)
 
@@ -1057,7 +1058,7 @@ async function removeUnit(
   let removed = false
 
   try {
-    await fs.unlink(unitPath)
+    await fs.unlink(unitFilePath(deps.env, deps.homeDir, unit))
     removed = true
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
@@ -1079,19 +1080,22 @@ async function uninstallService(
   const hash = dataDirHash(await realpathOrResolved(config.dataDir))
   const unit = serviceUnitName(hash)
   await removeUnit(ops, deps, redactor, legacyServiceUnitName(hash))
-  const removed = await removeUnit(ops, deps, redactor, unit)
 
   // state.json と台帳は残す（入れ直すと続きから進む）
-  return { unit, removed, stateFile: discordStateFilePath(config.dataDir) }
+  return {
+    unit,
+    removed: await removeUnit(ops, deps, redactor, unit),
+    stateFile: discordStateFilePath(config.dataDir),
+  }
 }
 
 // .env か ARAYA_DISCORD_* があれば Discord を使う意図とみなす
 async function wantsDiscord(dataDir: string, env: Readonly<Record<string, string | undefined>>) {
-  const fromEnv = Object.entries(env).some(([name, value]) => {
-    return name.startsWith('ARAYA_DISCORD_') && value !== undefined && value !== ''
-  })
-
-  return fromEnv || (await hasEnvFile(dataDir))
+  return (
+    Object.entries(env).some(([name, value]) => {
+      return name.startsWith('ARAYA_DISCORD_') && value !== undefined && value !== ''
+    }) || (await hasEnvFile(dataDir))
+  )
 }
 
 async function hasEnvFile(dataDir: string) {
@@ -1208,9 +1212,16 @@ export async function runDiscordCommand(
       break
     case 'status': {
       // 読-only なので unit が無くても失敗しない（install 前でも状態がわかる）
-      const ops = await deps.createSystemdOps(deps.env)
-      const report = await readDiscordUnitStatus(ops, config.dataDir, deps.homeDir, deps.env)
-      deps.stdout(formatDiscordStatusReport(report))
+      deps.stdout(
+        formatDiscordStatusReport(
+          await readDiscordUnitStatus(
+            await deps.createSystemdOps(deps.env),
+            config.dataDir,
+            deps.homeDir,
+            deps.env,
+          ),
+        ),
+      )
 
       return
     }

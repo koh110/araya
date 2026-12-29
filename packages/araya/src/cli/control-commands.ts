@@ -53,7 +53,7 @@ async function loopStatusText(dataDir: string, deps: CliControlCommandDependenci
 }
 
 function controlPositionalsOf(args: readonly string[]) {
-  const parsed = parseArgs({
+  return parseArgs({
     args: args.slice(),
     options: {
       'data-dir': { type: 'string' },
@@ -63,14 +63,12 @@ function controlPositionalsOf(args: readonly string[]) {
     allowPositionals: true,
     strict: true,
   })
-
-  return parsed
 }
 
 export async function runControlCommand(
   args: readonly string[],
   deps: CliControlCommandDependencies,
-): Promise<void> {
+) {
   const { positionals, values } = controlPositionalsOf(args)
   const name = positionals[0] ?? ''
 
@@ -86,11 +84,6 @@ export async function runControlCommand(
 
   const dataDir = values['data-dir'] ?? deps.dataDir
   const requestedWait = Number(values['wait-seconds'])
-  const waitMs =
-    deps.waitMs ??
-    (Number.isSafeInteger(requestedWait) && requestedWait > 0
-      ? Math.min(requestedWait, CLI_CONTROL_WAIT_MAX_S) * 1000
-      : CLI_CONTROL_WAIT_MS)
   const pollMs = deps.pollMs ?? CLI_CONTROL_POLL_MS
   const command: ControlCommandName = name
   const id = controlRequestId(deps.nowMs(), `${command}:${process.pid}:${randomUUID()}`)
@@ -116,14 +109,21 @@ export async function runControlCommand(
     return found
   }
 
-  let result = await waitForResult(waitMs)
+  let result = await waitForResult(
+    deps.waitMs ??
+      (Number.isSafeInteger(requestedWait) && requestedWait > 0
+        ? Math.min(requestedWait, CLI_CONTROL_WAIT_MAX_S) * 1000
+        : CLI_CONTROL_WAIT_MS),
+  )
 
   if (result === null) {
     // 待ち切れにした要求を後で bot が実行しないように取り消す（期限より先に消す）
-    const cancelled = await cancelControlRequest(dataDir, id)
-
     // 集計は GitHub を読むので時間がかかる。bot が要求を取り出した後なら、待ち時間の指定が無い限り上限まで待つ
-    if (command === 'outcomes' && !cancelled && values['wait-seconds'] === undefined) {
+    if (
+      !(await cancelControlRequest(dataDir, id)) &&
+      command === 'outcomes' &&
+      values['wait-seconds'] === undefined
+    ) {
       result = await waitForResult(CLI_CONTROL_WAIT_MAX_S * 1000)
     }
   }
@@ -131,10 +131,8 @@ export async function runControlCommand(
   if (result === null) {
     if (command === 'status') {
       // status は読み取りなので、bot が応答しなくても CLI 側で読める部分を返す
-      const loopText = await loopStatusText(dataDir, deps)
-
       deps.stdout(
-        `${loopText}\n\n（常駐 process から会話 session の状態応答がありませんでした。unit の稼働状態は araya service status で確認できます）`,
+        `${await loopStatusText(dataDir, deps)}\n\n（常駐 process から会話 session の状態応答がありませんでした。unit の稼働状態は araya service status で確認できます）`,
       )
 
       return

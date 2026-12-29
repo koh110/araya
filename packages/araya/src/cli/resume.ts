@@ -58,16 +58,23 @@ function errorCodeOf(error: unknown) {
 
 type ToolCall = Extract<SessionUpdate, { sessionUpdate: 'tool_call' }>
 
+function statusMark(marks: Record<string, string>, status: string) {
+  return marks[status] ?? styleText('yellow', '…')
+}
+
 function toolText(call: ToolCall) {
-  const marks: Record<string, string> = {
-    completed: styleText('green', '✓'),
-    failed: styleText('red', '✗'),
-  }
   const input = isRecord(call.rawInput) ? call.rawInput : {}
   const target = input.command ?? input.path ?? (Object.keys(input).length > 0 ? input : '')
-  const detail = firstLine(typeof target === 'string' ? target : JSON.stringify(target))
-  const mark = marks[call.status ?? 'pending'] ?? styleText('yellow', '…')
-  const line = `${mark} ${call.title} ${styleText('dim', detail.slice(0, TOOL_DETAIL_CHARS))}`
+  const line = `${statusMark(
+    { completed: styleText('green', '✓'), failed: styleText('red', '✗') },
+    call.status ?? 'pending',
+  )} ${call.title} ${styleText(
+    'dim',
+    firstLine(typeof target === 'string' ? target : JSON.stringify(target)).slice(
+      0,
+      TOOL_DETAIL_CHARS,
+    ),
+  )}`
   const output = typeof call.rawOutput === 'string' ? call.rawOutput : ''
   if (call.status !== 'failed' || output === '') return line
   return `${line}\n${styleText('dim', output.split('\n').slice(0, TOOL_ERROR_LINES).join('\n'))}`

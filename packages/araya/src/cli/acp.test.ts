@@ -9,7 +9,7 @@ import { test } from 'vite-plus/test'
 import { client } from '@agentclientprotocol/sdk'
 import { createAcpAgent } from './acp.ts'
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
+function asRecord(value: unknown) {
   return isRecord(value) ? value : undefined
 }
 
@@ -17,56 +17,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function requireRecord(value: unknown): Record<string, unknown> {
+function requireRecord(value: unknown) {
   const record = asRecord(value)
   if (record === undefined) throw new TypeError('Expected an object record')
   return record
 }
 
-function parseRecord(frame: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(frame)
-  return requireRecord(parsed)
+function parseRecord(frame: string) {
+  return requireRecord(JSON.parse(frame))
 }
 
-function requireUpdateEvent(value: unknown): Record<string, unknown> {
+function requireUpdateEvent(value: unknown) {
   const event = requireRecord(value)
   requireRecord(event.update)
   return event
 }
 
-function getUpdateRecord(event: Record<string, unknown>): Record<string, unknown> {
+function getUpdateRecord(event: Record<string, unknown>) {
   return requireRecord(event.update)
 }
 
-function contentText(update: Record<string, unknown>): string | undefined {
+function contentText(update: Record<string, unknown>) {
   const content = asRecord(update.content)
   return typeof content?.text === 'string' ? content.text : undefined
 }
 
 function makeHistoryHold(cursor: string | null) {
-  let release!: () => void
-  let markHeld!: () => void
   let isHeld = false
-  const held = new Promise<void>((resolve) => {
-    markHeld = () => {
-      isHeld = true
-      resolve()
-    }
-  })
-  const released = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const held = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
 
   return {
     cursor,
-    held,
-    released,
-    release,
-    markHeld,
+    held: held.promise,
+    released: released.promise,
+    release: () => {
+      released.resolve()
+    },
+    markHeld: () => {
+      isHeld = true
+      held.resolve()
+    },
     isHeld: () => {
       return isHeld
     },
   }
+}
+
+async function assertCancelledAfterRelease(
+  early: { stopReason: string } | undefined,
+  release: () => void,
+  pending: Promise<{ stopReason: string }>,
+) {
+  release()
+  assert.equal((early ?? (await pending)).stopReason, 'cancelled')
+}
+
+async function resolveAfter<T>(pending: Promise<T>, body: () => Promise<void>) {
+  await body()
+  return await pending
 }
 
 test('ACP agent attaches to Araya main and replays standard tool-call updates', async () => {
@@ -136,10 +145,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
   }
   let waitAnswer = 'current answer'
   let waitResultItemId: string | null = '9:0'
-  let notifyWaitStarted: () => void = () => {}
-  const waitStarted = new Promise<void>((resolve) => {
-    notifyWaitStarted = resolve
-  })
+  const waitStarted = Promise.withResolvers<void>()
   let historyHold: ReturnType<typeof makeHistoryHold> | undefined
   const releaseHistoryHolds: (() => void)[] = []
   const historyWatchers = new Map<Socket, { id: string; conversationId: number }>()
@@ -253,151 +259,150 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         return
       }
       const cursorParts = String(request.cursor).split(':')
-      const cursorEntry =
-        request.cursor === null
+      const start =
+        (request.cursor === null
           ? -1
           : request.cursor === 'latest'
             ? historyItems.length - 11
-            : Number(cursorParts[0])
-      const startsAtCursorItem = request.cursor !== null && cursorParts[1] === '-1'
-      const start = cursorEntry + (startsAtCursorItem ? 0 : 1)
+            : Number(cursorParts[0])) + (request.cursor !== null && cursorParts[1] === '-1' ? 0 : 1)
       const pageLimit = typeof request.limit === 'number' ? request.limit : 10
       const pageItems = historyItems.slice(start, start + pageLimit)
-      const pagedToolHistoryPage =
-        pagedToolReplay && request.op === 'conversation.history'
-          ? request.cursor === '70:0'
-            ? {
-                items: [],
-                cursor: '70:0',
-                hasMore: false,
-                conversationId: bridgeConversationId,
-              }
-            : (() => {
-                const offset = Number(/:t:(\d+)$/u.exec(String(request.cursor))?.[1] ?? 0)
-                const pageCalls = pagedToolCalls.slice(offset, offset + pageLimit * 16)
-                const groupedItems = Array.from(
-                  { length: Math.ceil(pageCalls.length / 16) },
-                  (_unused, groupIndex) => {
-                    return {
-                      id: '70:0',
-                      role: 'assistant',
-                      text: '',
-                      toolCalls: pageCalls
-                        .slice(groupIndex * 16, (groupIndex + 1) * 16)
-                        .map((tool) => {
-                          return {
-                            ...tool,
-                            output: pagedToolResultsComplete ? `result-${tool.id}` : null,
-                          }
-                        }),
-                    }
-                  },
-                )
-                const nextOffset = offset + pageCalls.length
-                const hasMore = nextOffset < pagedToolCalls.length
-                return {
-                  items: groupedItems,
-                  cursor: hasMore ? `70:0:0:t:${nextOffset}` : '70:0',
-                  hasMore,
-                  conversationId: bridgeConversationId,
-                }
-              })()
-          : undefined
-      const chunkedAnswerHistoryPage =
-        chunkedAnswerToolReplay && request.op === 'conversation.history'
-          ? (() => {
-              if (request.cursor === '67:-1') chunkedAnswerToolCall.output = 'chunked result'
-              if (
-                request.cursor === '66:0' ||
-                request.cursor === '80:0' ||
-                request.cursor === '67:-1'
-              ) {
-                return {
-                  items: [
-                    {
-                      id: '67:0',
-                      messageId: '67:0',
-                      role: 'assistant',
-                      text: chunkedAnswerText,
-                      textOffset: 0,
-                      textComplete: false,
-                      toolCalls: [chunkedAnswerToolCall],
-                    },
-                  ],
-                  cursor: `67:0:${chunkedAnswerText.length}`,
-                  hasMore: true,
-                  conversationId: bridgeConversationId,
-                }
-              }
-              if (request.cursor === `67:0:${chunkedAnswerText.length}`) {
-                return {
-                  items: [
-                    {
-                      id: '67:0',
-                      messageId: '67:0',
-                      role: 'assistant',
-                      text: ' completed answer',
-                      textOffset: chunkedAnswerText.length,
-                      textComplete: true,
-                    },
-                  ],
-                  cursor: '67:0',
+      const replayPages = {
+        pagedTool:
+          pagedToolReplay && request.op === 'conversation.history'
+            ? request.cursor === '70:0'
+              ? {
+                  items: [],
+                  cursor: '70:0',
                   hasMore: false,
                   conversationId: bridgeConversationId,
                 }
-              }
-              return {
-                items: [],
-                cursor: request.cursor,
+              : (() => {
+                  const offset = Number(/:t:(\d+)$/u.exec(String(request.cursor))?.[1] ?? 0)
+                  const pageCalls = pagedToolCalls.slice(offset, offset + pageLimit * 16)
+                  const nextOffset = offset + pageCalls.length
+                  const hasMore = nextOffset < pagedToolCalls.length
+                  return {
+                    items: Array.from(
+                      { length: Math.ceil(pageCalls.length / 16) },
+                      (_unused, groupIndex) => {
+                        return {
+                          id: '70:0',
+                          role: 'assistant',
+                          text: '',
+                          toolCalls: pageCalls
+                            .slice(groupIndex * 16, (groupIndex + 1) * 16)
+                            .map((tool) => {
+                              return {
+                                ...tool,
+                                output: pagedToolResultsComplete ? `result-${tool.id}` : null,
+                              }
+                            }),
+                        }
+                      },
+                    ),
+                    cursor: hasMore ? `70:0:0:t:${nextOffset}` : '70:0',
+                    hasMore,
+                    conversationId: bridgeConversationId,
+                  }
+                })()
+            : undefined,
+        chunkedAnswer:
+          chunkedAnswerToolReplay && request.op === 'conversation.history'
+            ? (() => {
+                if (request.cursor === '67:-1') chunkedAnswerToolCall.output = 'chunked result'
+                if (
+                  request.cursor === '66:0' ||
+                  request.cursor === '80:0' ||
+                  request.cursor === '67:-1'
+                ) {
+                  return {
+                    items: [
+                      {
+                        id: '67:0',
+                        messageId: '67:0',
+                        role: 'assistant',
+                        text: chunkedAnswerText,
+                        textOffset: 0,
+                        textComplete: false,
+                        toolCalls: [chunkedAnswerToolCall],
+                      },
+                    ],
+                    cursor: `67:0:${chunkedAnswerText.length}`,
+                    hasMore: true,
+                    conversationId: bridgeConversationId,
+                  }
+                }
+                if (request.cursor === `67:0:${chunkedAnswerText.length}`) {
+                  return {
+                    items: [
+                      {
+                        id: '67:0',
+                        messageId: '67:0',
+                        role: 'assistant',
+                        text: ' completed answer',
+                        textOffset: chunkedAnswerText.length,
+                        textComplete: true,
+                      },
+                    ],
+                    cursor: '67:0',
+                    hasMore: false,
+                    conversationId: bridgeConversationId,
+                  }
+                }
+                return {
+                  items: [],
+                  cursor: request.cursor,
+                  hasMore: false,
+                  conversationId: bridgeConversationId,
+                }
+              })()
+            : undefined,
+        identifiedAnswer:
+          identifiedAnswerReplay && request.op === 'conversation.history'
+            ? {
+                items: [
+                  {
+                    id: '80:0',
+                    messageId: '80:0',
+                    role: 'assistant',
+                    text: 'unrelated unfinished answer',
+                    textOffset: 0,
+                    textComplete: false,
+                  },
+                  {
+                    id: '81:0',
+                    messageId: '81:0',
+                    role: 'assistant',
+                    text: 'identified successful answer',
+                    textOffset: 0,
+                    textComplete: true,
+                  },
+                ],
+                cursor: '81:0',
                 hasMore: false,
                 conversationId: bridgeConversationId,
               }
-            })()
-          : undefined
-      const identifiedAnswerHistoryPage =
-        identifiedAnswerReplay && request.op === 'conversation.history'
-          ? {
-              items: [
-                {
-                  id: '80:0',
-                  messageId: '80:0',
-                  role: 'assistant',
-                  text: 'unrelated unfinished answer',
-                  textOffset: 0,
-                  textComplete: false,
-                },
-                {
-                  id: '81:0',
-                  messageId: '81:0',
-                  role: 'assistant',
-                  text: 'identified successful answer',
-                  textOffset: 0,
-                  textComplete: true,
-                },
-              ],
-              cursor: '81:0',
-              hasMore: false,
-              conversationId: bridgeConversationId,
-            }
-          : undefined
-      const resolvedIncompleteHistoryPage =
-        resolveIncompleteHistoryReplay && request.op === 'conversation.history'
-          ? {
-              items: [
-                {
-                  id: '80:0',
-                  messageId: '80:0',
-                  role: 'assistant',
-                  text: ' resolved',
-                  textOffset: 'unrelated unfinished answer'.length,
-                  textComplete: true,
-                },
-              ],
-              cursor: '80:0',
-              hasMore: false,
-              conversationId: bridgeConversationId,
-            }
-          : undefined
+            : undefined,
+        resolvedIncomplete:
+          resolveIncompleteHistoryReplay && request.op === 'conversation.history'
+            ? {
+                items: [
+                  {
+                    id: '80:0',
+                    messageId: '80:0',
+                    role: 'assistant',
+                    text: ' resolved',
+                    textOffset: 'unrelated unfinished answer'.length,
+                    textComplete: true,
+                  },
+                ],
+                cursor: '80:0',
+                hasMore: false,
+                conversationId: bridgeConversationId,
+              }
+            : undefined,
+      }
       if (
         boundaryToolReplay &&
         request.op === 'conversation.history' &&
@@ -407,27 +412,14 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       } else if (boundaryToolReplay && request.op === 'conversation.history') {
         boundaryToolCall.output = request.cursor === null ? null : 'boundary result'
       }
-      const historyPage =
-        pagedToolHistoryPage ??
-        resolvedIncompleteHistoryPage ??
-        identifiedAnswerHistoryPage ??
-        chunkedAnswerHistoryPage ??
-        (boundaryToolReplay && request.op === 'conversation.history'
-          ? request.cursor === null
-            ? {
-                items: [
-                  {
-                    id: '20:0',
-                    role: 'assistant',
-                    text: '',
-                    toolCalls: [boundaryToolCall],
-                  },
-                ],
-                cursor: '50:0',
-                hasMore: false,
-                conversationId: bridgeConversationId,
-              }
-            : request.cursor === '20:-1'
+      function selectHistoryPage() {
+        return (
+          replayPages.pagedTool ??
+          replayPages.resolvedIncomplete ??
+          replayPages.identifiedAnswer ??
+          replayPages.chunkedAnswer ??
+          (boundaryToolReplay && request.op === 'conversation.history'
+            ? request.cursor === null
               ? {
                   items: [
                     {
@@ -437,14 +429,11 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
                       toolCalls: [boundaryToolCall],
                     },
                   ],
-                  cursor: '20:0',
+                  cursor: '50:0',
                   hasMore: false,
                   conversationId: bridgeConversationId,
                 }
-              : boundaryIdlePending &&
-                  request.cursor !== null &&
-                  request.cursor !== '20:-1' &&
-                  boundaryToolReplay
+              : request.cursor === '20:-1'
                 ? {
                     items: [
                       {
@@ -454,22 +443,41 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
                         toolCalls: [boundaryToolCall],
                       },
                     ],
-                    cursor: request.cursor,
+                    cursor: '20:0',
                     hasMore: false,
                     conversationId: bridgeConversationId,
                   }
-                : {
-                    items: [],
-                    cursor: request.cursor,
-                    hasMore: false,
-                    conversationId: bridgeConversationId,
-                  }
-          : {
-              items: pageItems,
-              cursor: pageItems.at(-1)?.id ?? request.cursor,
-              hasMore: start + pageItems.length < historyItems.length,
-              conversationId: bridgeConversationId,
-            })
+                : boundaryIdlePending &&
+                    request.cursor !== null &&
+                    request.cursor !== '20:-1' &&
+                    boundaryToolReplay
+                  ? {
+                      items: [
+                        {
+                          id: '20:0',
+                          role: 'assistant',
+                          text: '',
+                          toolCalls: [boundaryToolCall],
+                        },
+                      ],
+                      cursor: request.cursor,
+                      hasMore: false,
+                      conversationId: bridgeConversationId,
+                    }
+                  : {
+                      items: [],
+                      cursor: request.cursor,
+                      hasMore: false,
+                      conversationId: bridgeConversationId,
+                    }
+            : {
+                items: pageItems,
+                cursor: pageItems.at(-1)?.id ?? request.cursor,
+                hasMore: start + pageItems.length < historyItems.length,
+                conversationId: bridgeConversationId,
+              })
+        )
+      }
       const result =
         request.op === 'conversation.attach'
           ? {
@@ -478,7 +486,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
               instanceId: 'a'.repeat(64),
             }
           : request.op === 'conversation.history'
-            ? historyPage
+            ? selectHistoryPage()
             : request.op === 'conversation.submit'
               ? { status: 'accepted', requestId: request.requestId }
               : request.op === 'control.execute'
@@ -494,7 +502,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
                   : { bridgeError: 'unsupported_operation' }
       if (request.op === 'conversation.wait' && request.requestId === cancelRequestId) {
         expectedDisconnects.add(socket)
-        notifyWaitStarted()
+        waitStarted.resolve()
         const delayedResponse = setTimeout(() => {
           delayedResponses.delete(delayedResponse)
           if (!socket.destroyed) {
@@ -601,22 +609,27 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
     const updates: Record<string, unknown>[] = []
     const prematureUpdates: Record<string, unknown>[] = []
     let sessionRegistered = false
-    const clientApp = client().onNotification('session/update', ({ params }) => {
-      if (!sessionRegistered) {
-        prematureUpdates.push(requireUpdateEvent(params))
-        return
-      }
-      updates.push(requireUpdateEvent(params))
-    })
-    const connection = clientApp.connect(createAcpAgent(socketPath))
+    const connection = client()
+      .onNotification('session/update', ({ params }) => {
+        if (!sessionRegistered) {
+          prematureUpdates.push(requireUpdateEvent(params))
+          return
+        }
+        updates.push(requireUpdateEvent(params))
+      })
+      .connect(createAcpAgent(socketPath))
 
     try {
-      const initializeResponse = await connection.agent.request('initialize', {
-        protocolVersion: 2,
-        clientInfo: { name: 'test-client', version: '1.0.0' },
-        clientCapabilities: {},
-      })
-      assert.equal(initializeResponse.protocolVersion, 1)
+      assert.equal(
+        (
+          await connection.agent.request('initialize', {
+            protocolVersion: 2,
+            clientInfo: { name: 'test-client', version: '1.0.0' },
+            clientCapabilities: {},
+          })
+        ).protocolVersion,
+        1,
+      )
       await assert.rejects(connection.agent.request('session/new', { cwd: root, mcpServers: [] }))
       const initialReplayHold = makeHistoryHold(null)
       historyHold = initialReplayHold
@@ -636,18 +649,17 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         prompt: [{ type: 'text', text: 'cancel before replay' }],
       })
       await connection.agent.notify('session/cancel', { sessionId: session.sessionId })
-      const resultBeforeReplayRelease = await Promise.race([
+      await assertCancelledAfterRelease(
+        await Promise.race([
+          cancelledBeforeReplay,
+          new Promise<undefined>((resolve) => {
+            return setTimeout(() => {
+              return resolve(undefined)
+            }, 50)
+          }),
+        ]),
+        initialReplayHold.release,
         cancelledBeforeReplay,
-        new Promise<undefined>((resolve) => {
-          return setTimeout(() => {
-            return resolve(undefined)
-          }, 50)
-        }),
-      ])
-      initialReplayHold.release()
-      assert.equal(
-        (resultBeforeReplayRelease ?? (await cancelledBeforeReplay)).stopReason,
-        'cancelled',
       )
       assert.equal(
         requests.some((request) => {
@@ -656,19 +668,19 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         false,
       )
       for (let attempt = 0; attempt < 400; attempt += 1) {
-        const userMessageCount = updates.filter((event) => {
-          const update = getUpdateRecord(event)
-          return update.sessionUpdate === 'user_message_chunk'
-        }).length
-        const hasToolCall = updates.some((event) => {
-          const update = getUpdateRecord(event)
-          return update.sessionUpdate === 'tool_call'
-        })
-        const hasCommands = updates.some((event) => {
-          const update = getUpdateRecord(event)
-          return update.sessionUpdate === 'available_commands_update'
-        })
-        if (userMessageCount === 50 && hasToolCall && hasCommands) break
+        if (
+          updates.filter((event) => {
+            return getUpdateRecord(event).sessionUpdate === 'user_message_chunk'
+          }).length === 50 &&
+          updates.some((event) => {
+            return getUpdateRecord(event).sessionUpdate === 'tool_call'
+          }) &&
+          updates.some((event) => {
+            return getUpdateRecord(event).sessionUpdate === 'available_commands_update'
+          })
+        ) {
+          break
+        }
         await new Promise((resolve) => {
           return setTimeout(resolve, 5)
         })
@@ -684,8 +696,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       )
       assert.equal(
         updates.filter((event) => {
-          const update = getUpdateRecord(event)
-          return update.sessionUpdate === 'user_message_chunk'
+          return getUpdateRecord(event).sessionUpdate === 'user_message_chunk'
         }).length,
         50,
       )
@@ -731,8 +742,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       )
       assert.equal(
         updates.filter((event) => {
-          const update = getUpdateRecord(event)
-          return update.sessionUpdate === 'user_message_chunk'
+          return getUpdateRecord(event).sessionUpdate === 'user_message_chunk'
         }).length,
         50,
       )
@@ -788,14 +798,17 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       historyItems.push(...burstItems)
       notifyHistoryWatchers()
       for (let attempt = 0; attempt < 100; attempt += 1) {
-        const burstCount = updates.filter((event) => {
-          const update = getUpdateRecord(event)
-          return (
-            update.sessionUpdate === 'user_message_chunk' &&
-            contentText(update)?.startsWith('idle burst ')
-          )
-        }).length
-        if (burstCount === burstItems.length) break
+        if (
+          updates.filter((event) => {
+            const update = getUpdateRecord(event)
+            return (
+              update.sessionUpdate === 'user_message_chunk' &&
+              contentText(update)?.startsWith('idle burst ')
+            )
+          }).length === burstItems.length
+        ) {
+          break
+        }
         await new Promise((resolve) => {
           return setTimeout(resolve, 5)
         })
@@ -882,11 +895,13 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
           return setTimeout(resolve, 5)
         })
       }
-      const lateToolStatuses = updates.flatMap((event) => {
-        const update = getUpdateRecord(event)
-        return update.toolCallId === '63:0:late-tool-1' ? [update.status] : []
-      })
-      assert.deepEqual(lateToolStatuses, ['completed'])
+      assert.deepEqual(
+        updates.flatMap((event) => {
+          const update = getUpdateRecord(event)
+          return update.toolCallId === '63:0:late-tool-1' ? [update.status] : []
+        }),
+        ['completed'],
+      )
 
       boundaryToolReplay = true
       boundaryIdlePending = true
@@ -905,26 +920,30 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
           return setTimeout(resolve, 5)
         })
       }
-      const idleBoundaryStatuses = updates.slice(boundaryIdleUpdateStart).flatMap((event) => {
-        const update = getUpdateRecord(event)
-        return update.toolCallId === '20:0:boundary-load-tool' ? [update.status] : []
-      })
-      assert.deepEqual(idleBoundaryStatuses, ['completed'])
+      assert.deepEqual(
+        updates.slice(boundaryIdleUpdateStart).flatMap((event) => {
+          const update = getUpdateRecord(event)
+          return update.toolCallId === '20:0:boundary-load-tool' ? [update.status] : []
+        }),
+        ['completed'],
+      )
       boundaryIdlePending = false
-      const boundaryReplayUpdateStart = updates.length
-      const boundaryReplayRequestStart = requests.length
+      const { length: boundaryReplayUpdateStart } = updates
+      const { length: boundaryReplayRequestStart } = requests
       await connection.agent.request('session/load', {
         sessionId: session.sessionId,
         cwd: root,
         mcpServers: [],
       })
-      const boundaryToolStatuses = updates.slice(boundaryReplayUpdateStart).flatMap((event) => {
-        const update = getUpdateRecord(event)
-        return update.toolCallId === '20:0:boundary-load-tool'
-          ? [{ status: update.status, rawOutput: update.rawOutput }]
-          : []
-      })
-      assert.deepEqual(boundaryToolStatuses, [])
+      assert.deepEqual(
+        updates.slice(boundaryReplayUpdateStart).flatMap((event) => {
+          const update = getUpdateRecord(event)
+          return update.toolCallId === '20:0:boundary-load-tool'
+            ? [{ status: update.status, rawOutput: update.rawOutput }]
+            : []
+        }),
+        [],
+      )
       assert.equal(
         requests.slice(boundaryReplayRequestStart).some((request) => {
           return request.op === 'conversation.history' && request.cursor === '20:-1'
@@ -955,12 +974,16 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       )
       waitAnswer = largeAnswer
       waitResultItemId = '64:0'
-      const largeAnswerUpdateStart = updates.length
-      const largeAnswerPrompt = await connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'large answer test' }],
-      })
-      assert.equal(largeAnswerPrompt.stopReason, 'end_turn')
+      const { length: largeAnswerUpdateStart } = updates
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'large answer test' }],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       const largeAnswerUpdates = updates.slice(largeAnswerUpdateStart).flatMap((event) => {
         const update = getUpdateRecord(event)
         return update.messageId === '64:0' && update.sessionUpdate === 'agent_message_chunk'
@@ -975,28 +998,36 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       waitAnswer = ''
       omitWaitResult = true
       waitResultItemId = null
-      const whitespaceAnswer = await connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'whitespace answer' }],
-      })
-      assert.equal(whitespaceAnswer.stopReason, 'end_turn')
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'whitespace answer' }],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       omitWaitResult = false
       waitAnswer = 'current answer'
       waitResultItemId = '9:0'
 
-      const promptResult = await connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [
-          { type: 'text', text: 'new request' },
-          {
-            type: 'resource_link',
-            name: 'sample.txt',
-            uri: 'file:///tmp/sample.txt',
-            description: 'reference sample',
-          },
-        ],
-      })
-      assert.equal(promptResult.stopReason, 'end_turn')
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [
+              { type: 'text', text: 'new request' },
+              {
+                type: 'resource_link',
+                name: 'sample.txt',
+                uri: 'file:///tmp/sample.txt',
+                description: 'reference sample',
+              },
+            ],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       assert.ok(
         updates.some((event) => {
           const update = getUpdateRecord(event)
@@ -1029,11 +1060,15 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         'session/load does not replay an already completed tool call',
       )
 
-      const secondPromptResult = await connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'another request' }],
-      })
-      assert.equal(secondPromptResult.stopReason, 'end_turn')
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'another request' }],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       assert.equal(
         updates.filter((event) => {
           const update = getUpdateRecord(event)
@@ -1110,13 +1145,17 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       waitResultItemId = '81:0'
       updates.length = 0
       identifiedAnswerReplay = true
-      const identifiedAnswer = await connection.agent.request('session/prompt', {
-        sessionId: 'araya:main',
-        prompt: [
-          { type: 'text', text: 'complete identified answer with unrelated incomplete item' },
-        ],
-      })
-      assert.equal(identifiedAnswer.stopReason, 'end_turn')
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: 'araya:main',
+            prompt: [
+              { type: 'text', text: 'complete identified answer with unrelated incomplete item' },
+            ],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       assert.ok(
         updates.some((event) => {
           const update = getUpdateRecord(event)
@@ -1145,7 +1184,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       waitResultItemId = null
       chunkedAnswerToolCall.output = null
       updates.length = 0
-      const chunkedAnswerRequestStart = requests.length
+      const { length: chunkedAnswerRequestStart } = requests
       let chunkedAnswerPromptError: unknown
       let chunkedAnswerPrompt: { stopReason: string } | undefined
       try {
@@ -1223,13 +1262,21 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       omitWaitResult = false
       waitResultItemId = '9:0'
 
-      const cancelledPrompt = connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'cancel me' }],
-      })
-      await waitStarted
-      await connection.agent.notify('session/cancel', { sessionId: session.sessionId })
-      assert.equal((await cancelledPrompt).stopReason, 'cancelled')
+      assert.equal(
+        (
+          await resolveAfter(
+            connection.agent.request('session/prompt', {
+              sessionId: session.sessionId,
+              prompt: [{ type: 'text', text: 'cancel me' }],
+            }),
+            async () => {
+              await waitStarted.promise
+              await connection.agent.notify('session/cancel', { sessionId: session.sessionId })
+            },
+          )
+        ).stopReason,
+        'cancelled',
+      )
       assert.equal(
         requests.some((request) => {
           return request.op === 'control.execute' && request.subcommand === 'stop'
@@ -1237,11 +1284,15 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         false,
       )
 
-      const commandResult = await connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: '/araya status' }],
-      })
-      assert.equal(commandResult.stopReason, 'end_turn')
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: '/araya status' }],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       assert.ok(
         requests.some((request) => {
           return (
@@ -1259,16 +1310,20 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         10,
       )
 
-      const modelCommandResult = await connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [
-          {
-            type: 'text',
-            text: '/araya model --model anthropic/claude-sonnet-5 --thinking high',
-          },
-        ],
-      })
-      assert.equal(modelCommandResult.stopReason, 'end_turn')
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [
+              {
+                type: 'text',
+                text: '/araya model --model anthropic/claude-sonnet-5 --thinking high',
+              },
+            ],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       assert.ok(
         requests.some((request) => {
           if (request.op !== 'control.execute' || request.subcommand !== 'model') return false
@@ -1301,11 +1356,15 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         mcpServers: [],
       })
       updates.length = 0
-      const promptAfterReplayRecovery = await connection.agent.request('session/prompt', {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'prompt after replay recovery' }],
-      })
-      assert.equal(promptAfterReplayRecovery.stopReason, 'end_turn')
+      assert.equal(
+        (
+          await connection.agent.request('session/prompt', {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'prompt after replay recovery' }],
+          })
+        ).stopReason,
+        'end_turn',
+      )
       assert.equal(
         updates.some((event) => {
           const update = getUpdateRecord(event)
@@ -1322,11 +1381,14 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       updates.length = 0
       notifyHistoryWatchers()
       for (let attempt = 0; attempt < 200; attempt += 1) {
-        const pendingCount = updates.filter((event) => {
-          const update = getUpdateRecord(event)
-          return update.sessionUpdate === 'tool_call' && update.status === 'in_progress'
-        }).length
-        if (pendingCount === pagedToolCalls.length) break
+        if (
+          updates.filter((event) => {
+            const update = getUpdateRecord(event)
+            return update.sessionUpdate === 'tool_call' && update.status === 'in_progress'
+          }).length === pagedToolCalls.length
+        ) {
+          break
+        }
         await new Promise((resolve) => {
           return setTimeout(resolve, 5)
         })
@@ -1342,11 +1404,14 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       pagedToolResultsComplete = true
       notifyHistoryWatchers()
       for (let attempt = 0; attempt < 200; attempt += 1) {
-        const completedCount = updates.filter((event) => {
-          const update = getUpdateRecord(event)
-          return update.sessionUpdate === 'tool_call_update' && update.status === 'completed'
-        }).length
-        if (completedCount === pagedToolCalls.length) break
+        if (
+          updates.filter((event) => {
+            const update = getUpdateRecord(event)
+            return update.sessionUpdate === 'tool_call_update' && update.status === 'completed'
+          }).length === pagedToolCalls.length
+        ) {
+          break
+        }
         await new Promise((resolve) => {
           return setTimeout(resolve, 5)
         })
@@ -1386,9 +1451,9 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
         'a stale conversation identity is rejected before waiting for a turn',
       )
 
-      const historyRequestCount = requests.filter((request) => {
+      const { length: historyRequestCount } = requests.filter((request) => {
         return request.op === 'conversation.history'
-      }).length
+      })
       assert.ok(historyWatchers.size > 0, 'watch remains attached to the original conversation')
       bridgeConversationId = 88
       historyItems.push({ id: '62:0', role: 'user', text: 'foreign main conversation' })
@@ -1408,8 +1473,7 @@ test('ACP agent attaches to Araya main and replays standard tool-call updates', 
       )
       assert.equal(
         updates.some((event) => {
-          const update = getUpdateRecord(event)
-          return contentText(update) === 'foreign main conversation'
+          return contentText(getUpdateRecord(event)) === 'foreign main conversation'
         }),
         false,
       )

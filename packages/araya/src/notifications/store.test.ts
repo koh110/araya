@@ -29,10 +29,9 @@ test('notification store: append is durable, ordered, cursor-paginated, and idem
 
   const first = await store.append(event)
   nowMs += 1_000
-  const duplicate = await store.append({ ...event, createdAtMs: nowMs })
 
   assert.equal(first.sequence, 1)
-  assert.deepEqual(duplicate, first)
+  assert.deepEqual(await store.append({ ...event, createdAtMs: nowMs }), first)
   await assert.rejects(store.append({ ...event, body: '別内容' }), /notification_id_conflict/u)
 
   const restartedStore = createNotificationStore(dataDir, {
@@ -65,9 +64,8 @@ test('notification store: append is durable, ordered, cursor-paginated, and idem
 })
 
 test('notification store: expires and bounds only progress history, then signals cursor reset', async () => {
-  const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, {
+  const store = createNotificationStore(await makeDataDir(), {
     nowMs: () => {
       return nowMs
     },
@@ -206,9 +204,8 @@ test('notification store: history cap preserves pending report identity for retr
 })
 
 test('notification store excludes fallback events before applying the pending page limit', async () => {
-  const dataDir = await makeDataDir()
   const nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, {
+  const store = createNotificationStore(await makeDataDir(), {
     nowMs: () => {
       return nowMs
     },
@@ -309,21 +306,25 @@ test('notification store: bounds important history and replays from a retention 
   let nowMs = 1_700_000_000_000
   const historyPath = path.join(dataDir, 'notifications', 'history.json')
   await fs.mkdir(path.dirname(historyPath), { recursive: true })
-  const events = Array.from({ length: 1_002 }, (_, index) => {
-    return {
-      id: `retained-${index + 1}`,
-      kind: 'task-report',
-      createdAtMs: nowMs,
-      title: null,
-      body: 'retained',
-      sequence: index + 1,
-      storedAtMs: index === 0 ? nowMs - 90 * 24 * 60 * 60 * 1000 - 1 : nowMs,
-      deliveries: {},
-    }
-  })
   await fs.writeFile(
     historyPath,
-    JSON.stringify({ version: 2, nextSequence: 1_003, droppedThrough: 0, events }),
+    JSON.stringify({
+      version: 2,
+      nextSequence: 1_003,
+      droppedThrough: 0,
+      events: Array.from({ length: 1_002 }, (_, index) => {
+        return {
+          id: `retained-${index + 1}`,
+          kind: 'task-report',
+          createdAtMs: nowMs,
+          title: null,
+          body: 'retained',
+          sequence: index + 1,
+          storedAtMs: index === 0 ? nowMs - 90 * 24 * 60 * 60 * 1000 - 1 : nowMs,
+          deliveries: {},
+        }
+      }),
+    }),
   )
   const store = createNotificationStore(dataDir, {
     nowMs: () => {
@@ -343,8 +344,7 @@ test('notification store: bounds important history and replays from a retention 
       pages.push(...page.events)
     }
 
-    const persisted = JSON.parse(await fs.readFile(historyPath, 'utf8'))
-    assert.equal(persisted.events.length, 1_000)
+    assert.equal(JSON.parse(await fs.readFile(historyPath, 'utf8')).events.length, 1_000)
     assert.equal(pages.length, 1_000)
     assert.equal(pages[0]?.sequence, 3)
     assert.equal(pages.at(-1)?.sequence, 1_002)
@@ -366,21 +366,25 @@ test('notification store: advances pages after sparse retention pruning', async 
   const nowMs = 1_700_000_000_000
   const historyPath = path.join(dataDir, 'notifications', 'history.json')
   await fs.mkdir(path.dirname(historyPath), { recursive: true })
-  const events = Array.from({ length: 102 }, (_, index) => {
-    return {
-      id: `sparse-${index + 1}`,
-      kind: index === 100 ? 'progress' : 'task-report',
-      createdAtMs: nowMs,
-      title: null,
-      body: 'event',
-      sequence: index + 1,
-      storedAtMs: index === 100 ? nowMs - 24 * 60 * 60 * 1000 - 1 : nowMs,
-      deliveries: {},
-    }
-  })
   await fs.writeFile(
     historyPath,
-    JSON.stringify({ version: 2, nextSequence: 103, droppedThrough: 0, events }),
+    JSON.stringify({
+      version: 2,
+      nextSequence: 103,
+      droppedThrough: 0,
+      events: Array.from({ length: 102 }, (_, index) => {
+        return {
+          id: `sparse-${index + 1}`,
+          kind: index === 100 ? 'progress' : 'task-report',
+          createdAtMs: nowMs,
+          title: null,
+          body: 'event',
+          sequence: index + 1,
+          storedAtMs: index === 100 ? nowMs - 24 * 60 * 60 * 1000 - 1 : nowMs,
+          deliveries: {},
+        }
+      }),
+    }),
   )
   const store = createNotificationStore(dataDir, {
     nowMs: () => {
@@ -408,11 +412,10 @@ test('notification store: advances pages after sparse retention pruning', async 
 
 test('notification store: rejects notification bodies above the UTF-8 byte limit', async () => {
   const dataDir = await makeDataDir()
-  const store = createNotificationStore(dataDir)
 
   try {
     await assert.rejects(
-      store.append({
+      createNotificationStore(dataDir).append({
         id: 'oversized-body',
         kind: 'task-report',
         createdAtMs: 1_700_000_000_000,
@@ -434,9 +437,8 @@ test('notification store: limits page size and rejects invalid values', async ()
 })
 
 test('notification store: pins report identity across replay retention until task completion', async () => {
-  const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, {
+  const store = createNotificationStore(await makeDataDir(), {
     nowMs: () => {
       return nowMs
     },
@@ -461,14 +463,14 @@ test('notification store: pins report identity across replay retention until tas
   assert.equal(retry.deliveries.discord?.status, 'delivered')
 
   await store.releaseForRetry(event.id)
-  const released = await store.append({ ...event, createdAtMs: nowMs }, ['discord'])
-  assert.ok(released.sequence > first.sequence)
+  assert.ok(
+    (await store.append({ ...event, createdAtMs: nowMs }, ['discord'])).sequence > first.sequence,
+  )
 })
 
 test('notification store: reconcilePinnedReport keeps a stored redaction when the incoming content is weaker', async () => {
-  const dataDir = await makeDataDir()
   const nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, {
+  const store = createNotificationStore(await makeDataDir(), {
     nowMs: () => {
       return nowMs
     },
@@ -559,18 +561,16 @@ test('notification store: an event excluded from bounded history never reappears
   })
 
   try {
-    const initial = await store.history(0, 100)
     assert.equal(
-      initial.events.some((event) => {
+      (await store.history(0, 100)).events.some((event) => {
         return event.id === 'pinned-report-1'
       }),
       false,
     )
 
     clock += 24 * 60 * 60 * 1_000 + 1
-    const afterProgressExpiry = await store.history(0, 100)
     assert.equal(
-      afterProgressExpiry.events.some((event) => {
+      (await store.history(0, 100)).events.some((event) => {
         return event.id === 'pinned-report-1'
       }),
       false,
@@ -596,12 +596,12 @@ test('notification store: idempotent append keeps the sink obligations decided a
   }
 
   try {
-    const original = await store.append(event, ['discord'])
+    const { sequence: originalSequence } = await store.append(event, ['discord'])
     await store.markDelivered(event.id, 'discord', 'delivered')
     // 後から有効化された sink を、受付済みの通知の配送義務へ加えない
     const retried = await store.append(event, ['discord', 'paseo'])
 
-    assert.equal(retried.sequence, original.sequence)
+    assert.equal(retried.sequence, originalSequence)
     assert.equal(retried.deliveries.discord?.status, 'delivered')
     assert.equal(retried.deliveries.paseo, undefined)
     assert.deepEqual(await store.pendingDeliveries('paseo', 10), [])
@@ -641,17 +641,17 @@ test('notification store: a report pin that was never released expires after its
     // 解除が失敗したまま上限を過ぎた pin は回収され、行も通常の保持規則に従って消える
     nowMs += 90 * 24 * 60 * 60 * 1000
     await store.history(0, 10)
-    const renewed = await store.append({ ...event, createdAtMs: nowMs }, ['discord'])
-    assert.ok(renewed.sequence > first.sequence)
+    assert.ok(
+      (await store.append({ ...event, createdAtMs: nowMs }, ['discord'])).sequence > first.sequence,
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
 
 test('notification store: a progress failure after acceptance stays retryable and survives progress pruning', async () => {
-  const dataDir = await makeDataDir()
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, {
+  const store = createNotificationStore(await makeDataDir(), {
     nowMs: () => {
       return nowMs
     },
@@ -666,12 +666,10 @@ test('notification store: a progress failure after acceptance stays retryable an
   }
 
   // progress 通知は fan-out 前に受理され、両 sink の配送状態が採択時点の obligation として残る
-  const accepted = await store.append(event, ['discord', 'paseo'])
-  assert.equal(accepted.kind, 'progress')
+  assert.equal((await store.append(event, ['discord', 'paseo'])).kind, 'progress')
 
   // Discord 配送が失敗しても pending のまま残り、Paseo は queue 済みで独立して進む
-  const pendingDiscord = await store.pendingDeliveries('discord', 100)
-  assert.equal(pendingDiscord[0]?.id, event.id)
+  assert.equal((await store.pendingDeliveries('discord', 100))[0]?.id, event.id)
   await store.markDelivered(event.id, 'paseo', 'queued')
   const stillDiscord = await store.pendingDeliveries('discord', 100)
   assert.equal(stillDiscord[0]?.id, event.id)
@@ -680,8 +678,7 @@ test('notification store: a progress failure after acceptance stays retryable an
   assert.equal((await store.pendingDeliveries('paseo', 100)).length, 0)
 
   // history を read-back しても、ID・種別・本文が同じ event として返る
-  const history = await store.history(0, 100)
-  const replayed = history.events.find((candidate) => {
+  const replayed = (await store.history(0, 100)).events.find((candidate) => {
     return candidate.id === event.id
   })
   assert.equal(replayed?.kind, 'progress')
@@ -689,9 +686,8 @@ test('notification store: a progress failure after acceptance stays retryable an
 
   // progress の可視 history が expire しても、未配送の sink state は history とは独立して残る
   nowMs += 25 * 60 * 60 * 1000
-  const pruned = await store.history(0, 100)
   assert.equal(
-    pruned.events.some((candidate) => {
+    (await store.history(0, 100)).events.some((candidate) => {
       return candidate.id === event.id
     }),
     false,

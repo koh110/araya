@@ -71,8 +71,13 @@ function validateState(value: unknown): value is FloorState {
 }
 
 // redaction マーカーが多い側を残す。同数なら retained を維持し、同じ入力の繰り返しで内容が揺れない
-function stronger<T extends string | null>(retained: T, incoming: T): T {
+function stronger<T extends string | null>(retained: T, incoming: T) {
   return countRedactionMarkers(incoming) > countRedactionMarkers(retained) ? incoming : retained
+}
+
+// 読み込み結果の型を FloorState にそろえる（空の floors の literal 型へ狭まらないようにする）
+function toFloorState(state: FloorState) {
+  return state
 }
 
 export function createReportFloorStore(dataDir: string, options: { nowMs?: () => number } = {}) {
@@ -81,7 +86,7 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
   const nowMs = options.nowMs ?? Date.now
   let operationQueue: Promise<void> = Promise.resolve()
 
-  function serialize<T>(operation: () => Promise<T>): Promise<T> {
+  function serialize<T>(operation: () => Promise<T>) {
     const current = operationQueue.then(operation)
     operationQueue = current.then(
       () => {},
@@ -90,15 +95,16 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
     return current
   }
 
-  async function load(): Promise<FloorState> {
+  async function load() {
     let raw: string
     try {
-      const stat = await fs.stat(filePath)
-      if (stat.size > MAX_FLOOR_FILE_BYTES) throw new Error('notification_report_floor_invalid')
+      if ((await fs.stat(filePath)).size > MAX_FLOOR_FILE_BYTES) {
+        throw new Error('notification_report_floor_invalid')
+      }
       raw = await fs.readFile(filePath, 'utf8')
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        return { version: 1, floors: {} }
+        return toFloorState({ version: 1, floors: {} })
       }
       throw error
     }
@@ -141,9 +147,47 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
     return changed
   }
 
+  // expired は期限切れの回収で state が変わったか。変わっていれば下限に変化がなくても書き戻す
+  async function raiseLoaded(
+    state: FloorState,
+    expired: boolean,
+    eventId: string,
+    floor: ReportFloor,
+  ) {
+    const existing = state.floors[eventId]
+    if (existing !== undefined && existing.kind !== floor.kind) {
+      throw new Error('notification_id_conflict')
+    }
+    // load は MAX_FLOOR_RECORDS を超える file を拒否する。上限を超える書込みで file 全体を読めなくし、
+    // 既存の下限を含む全 report・abort の配送を止めないよう、新しい ID の記録だけを拒否して再試行へ回す
+    if (existing === undefined && Object.keys(state.floors).length >= MAX_FLOOR_RECORDS) {
+      throw new Error('notification_report_floor_full')
+    }
+    const next: FloorEntry = {
+      kind: floor.kind,
+      createdAtMs: existing?.createdAtMs ?? floor.createdAtMs,
+      title: existing === undefined ? floor.title : stronger(existing.title, floor.title),
+      body: existing === undefined ? floor.body : stronger(existing.body, floor.body),
+      updatedAtMs: existing?.updatedAtMs ?? nowMs(),
+    }
+    const changed =
+      existing === undefined || existing.title !== next.title || existing.body !== next.body
+    if (changed) next.updatedAtMs = nowMs()
+    if (changed || expired) {
+      state.floors[eventId] = next
+      await save(state)
+    }
+    return {
+      kind: next.kind,
+      createdAtMs: next.createdAtMs,
+      title: next.title,
+      body: next.body,
+    }
+  }
+
   return {
     // 読めない・壊れている場合は reject する（呼び出し側は下限を確認できないので配送しない）
-    async get(eventId: string): Promise<ReportFloor | undefined> {
+    async get(eventId: string) {
       if (!NOTIFICATION_ID_PATTERN.test(eventId)) throw new Error('notification_invalid')
       return await serialize(async () => {
         const entry = (await load()).floors[eventId]
@@ -159,7 +203,7 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
 
     // 公開しようとしている title・body を下限として記録し、記録後の下限（既存と比べて各 field で
     // 伏せ字の多い側）を返す。変化がなければ書き込まない
-    async raise(eventId: string, floor: ReportFloor): Promise<ReportFloor> {
+    async raise(eventId: string, floor: ReportFloor) {
       if (
         !NOTIFICATION_ID_PATTERN.test(eventId) ||
         !NOTIFICATION_KINDS.has(floor.kind) ||
@@ -172,45 +216,16 @@ export function createReportFloorStore(dataDir: string, options: { nowMs?: () =>
       }
       return await serialize(async () => {
         const state = await load()
-        const expired = expire(state)
-        const existing = state.floors[eventId]
-        if (existing !== undefined && existing.kind !== floor.kind) {
-          throw new Error('notification_id_conflict')
-        }
-        // load は MAX_FLOOR_RECORDS を超える file を拒否する。上限を超える書込みで file 全体を読めなくし、
-        // 既存の下限を含む全 report・abort の配送を止めないよう、新しい ID の記録だけを拒否して再試行へ回す
-        if (existing === undefined && Object.keys(state.floors).length >= MAX_FLOOR_RECORDS) {
-          throw new Error('notification_report_floor_full')
-        }
-        const next: FloorEntry = {
-          kind: floor.kind,
-          createdAtMs: existing?.createdAtMs ?? floor.createdAtMs,
-          title: existing === undefined ? floor.title : stronger(existing.title, floor.title),
-          body: existing === undefined ? floor.body : stronger(existing.body, floor.body),
-          updatedAtMs: existing?.updatedAtMs ?? nowMs(),
-        }
-        const changed =
-          existing === undefined || existing.title !== next.title || existing.body !== next.body
-        if (changed) next.updatedAtMs = nowMs()
-        if (changed || expired) {
-          state.floors[eventId] = next
-          await save(state)
-        }
-        return {
-          kind: next.kind,
-          createdAtMs: next.createdAtMs,
-          title: next.title,
-          body: next.body,
-        }
+        return await raiseLoaded(state, expire(state), eventId, floor)
       })
     },
 
-    async release(eventId: string): Promise<void> {
+    async release(eventId: string) {
       if (!NOTIFICATION_ID_PATTERN.test(eventId)) throw new Error('notification_invalid')
       await serialize(async () => {
         const state = await load()
-        const expired = expire(state)
-        if (state.floors[eventId] === undefined && !expired) return
+        // expire は state を書き換えるので、対象の有無より先に必ず実行する
+        if (!expire(state) && state.floors[eventId] === undefined) return
         delete state.floors[eventId]
         await save(state)
       })

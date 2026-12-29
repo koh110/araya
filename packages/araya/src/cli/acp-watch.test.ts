@@ -38,6 +38,18 @@ function matchesUpdate(
   )
 }
 
+async function assertUnchangedAfter(
+  initial: number,
+  current: () => number,
+  delayMs: number,
+  message: string,
+) {
+  await new Promise((resolve) => {
+    return setTimeout(resolve, delayMs)
+  })
+  assert.equal(current(), initial, message)
+}
+
 test('ACP agent reads history on Pi Durable watch changes instead of polling', async () => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-acp-watch-')))
   const updates: unknown[] = []
@@ -47,10 +59,7 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
   let toolOutput: string | null = null
   let disconnectedEntryAdded = false
   const historyListeners = new Set<() => void>()
-  let resolvePendingRefresh!: () => void
-  const pendingRefresh = new Promise<void>((resolve) => {
-    resolvePendingRefresh = resolve
-  })
+  const pendingRefresh = Promise.withResolvers<void>()
   const watchedSession = {
     describe: () => {
       return { conversationId: 741 }
@@ -59,7 +68,7 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
       historyCalls += 1
       historyCursors.push(cursor)
       if (cursor === null) return { items: [], cursor: '0:-1', hasMore: false }
-      if (cursor === '1:-1' && toolOutput === null) resolvePendingRefresh()
+      if (cursor === '1:-1' && toolOutput === null) pendingRefresh.resolve()
       if (cursor === '0:-1' && !toolStarted) return { items: [], cursor, hasMore: false }
       if (cursor === '1:0' && disconnectedEntryAdded) {
         return {
@@ -112,16 +121,20 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
 
   try {
     await bridge.start()
-    const clientApp = client().onNotification('session/update', ({ params }) => {
-      updates.push(params)
-    })
-    connection = clientApp.connect(createAcpAgent(bridge.socketPath))
+    connection = client()
+      .onNotification('session/update', ({ params }) => {
+        updates.push(params)
+      })
+      .connect(createAcpAgent(bridge.socketPath))
     await connection.agent.request('initialize', {
       protocolVersion: 2,
       clientInfo: { name: 'watch-test', version: '1.0.0' },
       clientCapabilities: {},
     })
-    const session = await connection.agent.request('session/new', { cwd: dataDir, mcpServers: [] })
+    const { sessionId } = await connection.agent.request('session/new', {
+      cwd: dataDir,
+      mcpServers: [],
+    })
     assert.ok(
       await waitUntil(() => {
         return historyListeners.size > 0
@@ -134,11 +147,14 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
       }, 3_000),
       'watch ready catch-up reads history',
     )
-    const initialReadCount = historyCalls
-    await new Promise((resolve) => {
-      return setTimeout(resolve, 100)
-    })
-    assert.equal(historyCalls, initialReadCount, 'idle ACP session does not poll history')
+    await assertUnchangedAfter(
+      historyCalls,
+      () => {
+        return historyCalls
+      },
+      100,
+      'idle ACP session does not poll history',
+    )
 
     toolStarted = true
     toolOutput = null
@@ -151,7 +167,7 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
       }, 3_000),
       'watch event emits the in-progress command as an ACP tool call',
     )
-    await pendingRefresh
+    await pendingRefresh.promise
 
     toolOutput = 'watched output'
     const callsBeforeReconnect = historyCalls
@@ -207,7 +223,7 @@ test('ACP agent reads history on Pi Durable watch changes instead of polling', a
       1,
       'cursor sync does not redeliver the recovered entry',
     )
-    assert.equal(session.sessionId, 'araya:main')
+    assert.equal(sessionId, 'araya:main')
   } finally {
     connection?.close()
     await bridge.close()

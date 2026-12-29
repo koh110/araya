@@ -7,10 +7,7 @@ import { test } from 'vite-plus/test'
 
 import { main } from '../main.ts'
 import { frontendBridgeSocketPath } from '../frontend/bridge.ts'
-import {
-  createNotificationFallbackJournal,
-  type NotificationFallbackRecord,
-} from './fallback-store.ts'
+import { createNotificationFallbackJournal } from './fallback-store.ts'
 import { createNotificationStore } from './store.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -47,16 +44,18 @@ async function requestBridge(socketPath: string, request: Record<string, unknown
   })
 }
 
+async function measureElapsedMs(startedAtMs: number, run: () => Promise<void>) {
+  await run()
+  return Date.now() - startedAtMs
+}
+
 test('notification retry worker shutdown stays within budget while tracker storage is slow', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-shutdown-')),
   )
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
-  let notifyPendingStarted = () => {}
-  const pendingStarted = new Promise<void>((resolve) => {
-    notifyPendingStarted = resolve
-  })
+  const pendingStarted = Promise.withResolvers<void>()
   let task: Promise<number> | undefined
 
   try {
@@ -78,11 +77,10 @@ test('notification retry worker shutdown stays within budget while tracker stora
           sessionMs: 20,
         },
         notificationStoreFactory: (storeDataDir, options) => {
-          const store = createNotificationStore(storeDataDir, options)
           return {
-            ...store,
+            ...createNotificationStore(storeDataDir, options),
             async pendingDeliveries() {
-              notifyPendingStarted()
+              pendingStarted.resolve()
               await new Promise((resolve) => {
                 return setTimeout(resolve, 250)
               })
@@ -124,12 +122,14 @@ test('notification retry worker shutdown stays within budget while tracker stora
         return entry.type === 'resident_ready'
       }),
     )
-    await pendingStarted
+    await pendingStarted.promise
 
-    const shutdownStartedAt = Date.now()
-    controller.abort('slow tracker shutdown test')
-    assert.equal(await task, 0)
-    assert.ok(Date.now() - shutdownStartedAt < 500)
+    assert.ok(
+      (await measureElapsedMs(Date.now(), async () => {
+        controller.abort('slow tracker shutdown test')
+        assert.equal(await task, 0)
+      })) < 500,
+    )
     assert.ok(
       entries.some((entry) => {
         return entry.type === 'notification_retry_shutdown_timeout' && entry.budgetMs === 40
@@ -148,15 +148,9 @@ test('Paseo-only Bridge rejects new submissions before retry-worker shutdown set
   )
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
-  let notifyPendingStarted = () => {}
-  let releasePending = () => {}
   let submissions = 0
-  const pendingStarted = new Promise<void>((resolve) => {
-    notifyPendingStarted = resolve
-  })
-  const pendingGate = new Promise<void>((resolve) => {
-    releasePending = resolve
-  })
+  const pendingStarted = Promise.withResolvers<void>()
+  const pendingGate = Promise.withResolvers<void>()
   let task: Promise<number> | undefined
 
   try {
@@ -177,12 +171,11 @@ test('Paseo-only Bridge rejects new submissions before retry-worker shutdown set
           sessionMs: 20,
         },
         notificationStoreFactory: (storeDataDir, options) => {
-          const store = createNotificationStore(storeDataDir, options)
           return {
-            ...store,
+            ...createNotificationStore(storeDataDir, options),
             async pendingDeliveries() {
-              notifyPendingStarted()
-              await pendingGate
+              pendingStarted.resolve()
+              await pendingGate.promise
               return []
             },
           }
@@ -223,29 +216,31 @@ test('Paseo-only Bridge rejects new submissions before retry-worker shutdown set
         return entry.type === 'resident_ready'
       }),
     )
-    await pendingStarted
+    await pendingStarted.promise
 
     controller.abort('Bridge shutdown admission test')
     await new Promise((resolve) => {
       return setTimeout(resolve, 25)
     })
-    const response = await requestBridge(frontendBridgeSocketPath(dataDir), {
-      version: 1,
-      id: 'shutdown-submit',
-      op: 'conversation.submit',
-      requestId: 'shutdown-submit',
-      content: 'must not be submitted after shutdown starts',
-    })
 
-    assert.deepEqual(response, {
-      version: 1,
-      id: 'shutdown-submit',
-      ok: false,
-      error: { code: 'bridge_stopping' },
-    })
+    assert.deepEqual(
+      await requestBridge(frontendBridgeSocketPath(dataDir), {
+        version: 1,
+        id: 'shutdown-submit',
+        op: 'conversation.submit',
+        requestId: 'shutdown-submit',
+        content: 'must not be submitted after shutdown starts',
+      }),
+      {
+        version: 1,
+        id: 'shutdown-submit',
+        ok: false,
+        error: { code: 'bridge_stopping' },
+      },
+    )
     assert.equal(submissions, 0)
   } finally {
-    releasePending()
+    pendingGate.resolve()
     controller.abort('test cleanup')
     await task
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -257,44 +252,33 @@ test('notification retry worker does not resume fallback delivery after shutdown
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-shutdown-fallback-')),
   )
   const eventId = 'shutdown-late-fallback'
-  const record: NotificationFallbackRecord = {
-    event: {
-      id: eventId,
-      kind: 'progress',
-      createdAtMs: 1_700_000_000_000,
-      title: null,
-      body: 'fallback remains recoverable',
-    },
-    retainForRetry: false,
-    requiredSinks: ['paseo'],
-    delivered: [],
-    queued: [],
-    unitPlanHashes: {},
-    completedUnitIndexes: {},
-  }
   const controller = new AbortController()
-  let notifyAppendStarted = () => {}
-  const appendStarted = new Promise<void>((resolve) => {
-    notifyAppendStarted = resolve
-  })
-  let notifyAdditionalAppend = () => {}
-  const additionalAppend = new Promise<void>((resolve) => {
-    notifyAdditionalAppend = resolve
-  })
-  let notifyAdditionalAppendFinished = () => {}
-  const additionalAppendFinished = new Promise<void>((resolve) => {
-    notifyAdditionalAppendFinished = resolve
-  })
-  let releaseSlowAppend = () => {}
-  const slowAppend = new Promise<void>((resolve) => {
-    releaseSlowAppend = resolve
-  })
+  const appendStarted = Promise.withResolvers<void>()
+  const additionalAppend = Promise.withResolvers<void>()
+  const additionalAppendFinished = Promise.withResolvers<void>()
+  const slowAppend = Promise.withResolvers<void>()
   let appendCalls = 0
   const entries: Record<string, unknown>[] = []
   let task: Promise<number> | undefined
 
   try {
-    await createNotificationFallbackJournal(dataDir).replace([record])
+    await createNotificationFallbackJournal(dataDir).replace([
+      {
+        event: {
+          id: eventId,
+          kind: 'progress',
+          createdAtMs: 1_700_000_000_000,
+          title: null,
+          body: 'fallback remains recoverable',
+        },
+        retainForRetry: false,
+        requiredSinks: ['paseo'],
+        delivered: [],
+        queued: [],
+        unitPlanHashes: {},
+        completedUnitIndexes: {},
+      },
+    ])
     task = main({
       dataDir,
       env: {},
@@ -320,16 +304,16 @@ test('notification retry worker does not resume fallback delivery after shutdown
               if (event.id === eventId) {
                 appendCalls += 1
                 if (appendCalls === 1) {
-                  notifyAppendStarted()
-                  await slowAppend
+                  appendStarted.resolve()
+                  await slowAppend.promise
                 } else {
-                  notifyAdditionalAppend()
+                  additionalAppend.resolve()
                 }
               }
               try {
                 return await store.append(event, sinkIds, appendOptions)
               } finally {
-                if (event.id === eventId && appendCalls > 1) notifyAdditionalAppendFinished()
+                if (event.id === eventId && appendCalls > 1) additionalAppendFinished.resolve()
               }
             },
           }
@@ -368,14 +352,14 @@ test('notification retry worker does not resume fallback delivery after shutdown
         return entry.type === 'resident_ready'
       }),
     )
-    await appendStarted
+    await appendStarted.promise
 
     controller.abort('stop while fallback append is pending')
     assert.equal(await task, 0)
-    releaseSlowAppend()
+    slowAppend.resolve()
 
     const resumedDelivery = await Promise.race([
-      additionalAppend.then(() => {
+      additionalAppend.promise.then(() => {
         return true
       }),
       new Promise<boolean>((resolve) => {
@@ -385,7 +369,7 @@ test('notification retry worker does not resume fallback delivery after shutdown
       }),
     ])
     if (resumedDelivery) {
-      await additionalAppendFinished
+      await additionalAppendFinished.promise
       await new Promise((resolve) => {
         return setTimeout(resolve, 20)
       })
@@ -400,10 +384,10 @@ test('notification retry worker does not resume fallback delivery after shutdown
     )
   } finally {
     controller.abort('test cleanup')
-    releaseSlowAppend()
+    slowAppend.resolve()
     await task
     if (appendCalls > 1) {
-      await additionalAppendFinished
+      await additionalAppendFinished.promise
       await new Promise((resolve) => {
         return setTimeout(resolve, 20)
       })

@@ -10,8 +10,15 @@ async function makeStoreFixture() {
   const root = await fs.mkdtemp(
     path.join(process.env.TMPDIR ?? os.tmpdir(), 'araya-work-groups-test-'),
   )
-  const databasePath = path.join(root, 'decision-inbox', 'work-groups.sqlite')
-  return { root, databasePath }
+  return { root, databasePath: path.join(root, 'decision-inbox', 'work-groups.sqlite') }
+}
+
+async function closeAfter(store: { close: () => void }, body: () => Promise<void>) {
+  try {
+    await body()
+  } finally {
+    store.close()
+  }
 }
 
 const target = {
@@ -37,14 +44,16 @@ test('work-group store: 同じtargetのgroupを永続予約し、重複request�
     assert.equal(first.state, 'collecting')
     assert.equal(first.conflictKey, 'github:123456:refs/heads/feature/work-groups')
 
-    const replay = store.begin({
-      requestKey: 'conversation-1:tool-call-1',
-      coordinatorId: 'conversation-1',
-      target,
-      workerIds: ['worker-1'],
-      now: 1_700_000_000_001,
-    })
-    assert.deepEqual(replay, first)
+    assert.deepEqual(
+      store.begin({
+        requestKey: 'conversation-1:tool-call-1',
+        coordinatorId: 'conversation-1',
+        target,
+        workerIds: ['worker-1'],
+        now: 1_700_000_000_001,
+      }),
+      first,
+    )
 
     const queued = store.begin({
       requestKey: 'conversation-2:tool-call-1',
@@ -57,14 +66,16 @@ test('work-group store: 同じtargetのgroupを永続予約し、重複request�
     assert.equal(queued.conflictKey, first.conflictKey)
     assert.notEqual(queued.id, first.id)
 
-    const independent = store.begin({
-      requestKey: 'conversation-3:tool-call-1',
-      coordinatorId: 'conversation-3',
-      target: { ...target, branch: 'refs/heads/feature/other' },
-      workerIds: [],
-      now: 1_700_000_000_003,
-    })
-    assert.equal(independent.state, 'collecting')
+    assert.equal(
+      store.begin({
+        requestKey: 'conversation-3:tool-call-1',
+        coordinatorId: 'conversation-3',
+        target: { ...target, branch: 'refs/heads/feature/other' },
+        workerIds: [],
+        now: 1_700_000_000_003,
+      }).state,
+      'collecting',
+    )
 
     store.close()
     store = await openWorkGroupStore(fixture.databasePath)
@@ -114,15 +125,13 @@ test('work-group store: 同じidempotency keyを異なるtargetで再利用し�
 
 test('work-group store: directoryとdatabaseのpermissionをprivateにする', async () => {
   const fixture = await makeStoreFixture()
-  const store = await openWorkGroupStore(fixture.databasePath)
 
   try {
-    const directoryMode = (await fs.stat(path.dirname(fixture.databasePath))).mode & 0o777
-    const databaseMode = (await fs.stat(fixture.databasePath)).mode & 0o777
-    assert.equal(directoryMode, 0o700)
-    assert.equal(databaseMode, 0o600)
+    await closeAfter(await openWorkGroupStore(fixture.databasePath), async () => {
+      assert.equal((await fs.stat(path.dirname(fixture.databasePath))).mode & 0o777, 0o700)
+      assert.equal((await fs.stat(fixture.databasePath)).mode & 0o777, 0o600)
+    })
   } finally {
-    store.close()
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
@@ -139,44 +148,47 @@ test('work-group store: 全worker完了後に質問セットを確定し、回�
       workerIds: ['worker-1', 'worker-2'],
       now: 1_700_000_000_000,
     })
-    const first = store.propose({
-      groupId: group.id,
-      workerId: 'worker-1',
-      expectedRevision: group.revision,
-      proposalRequestId: 'worker-1:proposal-1',
-      now: 1_700_000_000_010,
-      questions: [
-        {
-          localId: 'q-1',
-          question: '既存設定を維持しますか？',
-          context: '変更すると既存利用者へ影響します。',
-          allowFreeText: false,
-          choices: [
-            { id: 'keep', label: '維持する', meaning: '既存設定を変更しない' },
-            { id: 'change', label: '変更する', meaning: '指定した新設定へ変更する' },
-          ],
-        },
-      ],
-    })
-    const second = store.propose({
-      groupId: group.id,
-      workerId: 'worker-2',
-      expectedRevision: group.revision,
-      proposalRequestId: 'worker-2:proposal-1',
-      now: 1_700_000_000_011,
-      questions: [
-        {
-          localId: 'q-2',
-          question: '追加変更も同じ作業へ含めますか？',
-          context: 'この判断は別の設定に影響します。',
-          allowFreeText: true,
-          choices: [],
-        },
-      ],
-    })
-
-    assert.equal(first.length, 1)
-    assert.equal(second.length, 1)
+    assert.equal(
+      store.propose({
+        groupId: group.id,
+        workerId: 'worker-1',
+        expectedRevision: group.revision,
+        proposalRequestId: 'worker-1:proposal-1',
+        now: 1_700_000_000_010,
+        questions: [
+          {
+            localId: 'q-1',
+            question: '既存設定を維持しますか？',
+            context: '変更すると既存利用者へ影響します。',
+            allowFreeText: false,
+            choices: [
+              { id: 'keep', label: '維持する', meaning: '既存設定を変更しない' },
+              { id: 'change', label: '変更する', meaning: '指定した新設定へ変更する' },
+            ],
+          },
+        ],
+      }).length,
+      1,
+    )
+    assert.equal(
+      store.propose({
+        groupId: group.id,
+        workerId: 'worker-2',
+        expectedRevision: group.revision,
+        proposalRequestId: 'worker-2:proposal-1',
+        now: 1_700_000_000_011,
+        questions: [
+          {
+            localId: 'q-2',
+            question: '追加変更も同じ作業へ含めますか？',
+            context: 'この判断は別の設定に影響します。',
+            allowFreeText: true,
+            choices: [],
+          },
+        ],
+      }).length,
+      1,
+    )
     assert.throws(() => {
       return store.seal(group.id, group.revision, 1_700_000_000_012)
     }, /work_group_workers_incomplete/u)

@@ -13,7 +13,7 @@ const SOURCE_LABELS = {
   'agent-decision': 'Agent decision',
 } as const
 
-function renderSnapshot(snapshot: DecisionInboxSnapshot): string {
+function renderSnapshot(snapshot: DecisionInboxSnapshot) {
   const lines = [
     `判断待ち: ${snapshot.totalUnresolved}件${snapshot.complete ? '' : '（一覧不完全）'}`,
     `確認時刻: ${snapshot.checkedAt}`,
@@ -61,7 +61,7 @@ export async function runDecisionInboxCommand(
     stdout: (text: string) => void
     legacyPaseoHome?: string
   },
-): Promise<void> {
+) {
   let values: ReturnType<typeof parseArgs>['values']
   let positionals: string[]
   try {
