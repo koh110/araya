@@ -14,7 +14,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type TestServerHandler = (input: unknown, context?: unknown) => unknown
 
-function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+function createTestServerContext(handlers: Map<string, TestServerHandler>) {
   return {
     addHook: () => {
       return () => {}
@@ -33,8 +33,11 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
         throw new TypeError(`Handler for ${contract.name} must be a function`)
       }
       handlers.set(contract.name, (input, context) => {
-        const args = context === undefined ? [input] : [input, context]
-        return Reflect.apply(registeredHandler, undefined, args)
+        return Reflect.apply(
+          registeredHandler,
+          undefined,
+          context === undefined ? [input] : [input, context],
+        )
       })
     },
     registerProvider: () => {},
@@ -75,8 +78,7 @@ test('Paseo JSON RPCs use the owner Bridge for bounded state reads and writes', 
         socket.destroy(new Error('invalid test request'))
         return
       }
-      const matchesStatePath = request.statePath === expectedStatePath
-      if (!matchesStatePath) {
+      if (request.statePath !== expectedStatePath) {
         socket.end(
           `${JSON.stringify({
             version: 1,
@@ -90,13 +92,18 @@ test('Paseo JSON RPCs use the owner Bridge for bounded state reads and writes', 
       if (request.op === 'loop.state-json.write') {
         writes.push({ statePath: request.statePath, json: request.json })
       }
-      const result =
-        request.op === 'loop.state-json.read' ? { json: initialJson, revision } : { revision }
-      socket.end(`${JSON.stringify({ version: 1, id: request.id, ok: true, result })}\n`)
+      socket.end(
+        `${JSON.stringify({
+          version: 1,
+          id: request.id,
+          ok: true,
+          result:
+            request.op === 'loop.state-json.read' ? { json: initialJson, revision } : { revision },
+        })}\n`,
+      )
     })
   })
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -106,7 +113,7 @@ test('Paseo JSON RPCs use the owner Bridge for bounded state reads and writes', 
     process.env.ARAYA_DATA_DIR = dataDir
     delete process.env.ARAYA_LOOP_STATE
     process.env.ARAYA_FRONTEND_BRIDGE_SOCKET = socketPath
-    registerMonitorHandlers(server)
+    registerMonitorHandlers(createTestServerContext(handlers))
 
     const read = handlers.get('session-monitor.read-loop-state-json')
     const write = handlers.get('session-monitor.write-loop-state-json')
@@ -152,8 +159,7 @@ test('Paseo JSON RPCs use the owner Bridge for bounded state reads and writes', 
 })
 
 test('Goals section exposes an action for editing the Loop state JSON', () => {
-  const clientPath = new URL('../client/araya-home.tsx', import.meta.url)
-  const source = readFileSync(clientPath, 'utf8')
+  const source = readFileSync(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
   expect(source).toMatch(/Loop state JSONを編集/u)
   expect(source).toMatch(/kind: "state-json"/u)
 })

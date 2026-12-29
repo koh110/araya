@@ -6,7 +6,7 @@ import {
   injectWorkerSessionLabel,
 } from '../shared/core/loop-inject-display.ts'
 
-function makeRequest(overrides: Partial<LoopInjectSummary> = {}): LoopInjectSummary {
+function makeRequest(overrides: Partial<LoopInjectSummary> = {}) {
   return {
     key: 'inject-request-1',
     status: 'pending',
@@ -30,7 +30,7 @@ function makeRequest(overrides: Partial<LoopInjectSummary> = {}): LoopInjectSumm
     goals: [],
     patrolGoal: null,
     ...overrides,
-  }
+  } satisfies LoopInjectSummary
 }
 
 test('inject authorizer labels identify known sources and fail closed for unknown values', () => {

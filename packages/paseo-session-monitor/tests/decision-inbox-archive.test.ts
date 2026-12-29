@@ -42,8 +42,10 @@ test('session monitor sends decision inbox archive through the Araya Bridge', as
       bridge.once('error', reject)
       bridge.listen(socketPath, resolve)
     })
-    const module = await import('../server/core/decision-inbox.ts')
-    const archive = Reflect.get(module, 'archiveDecisionInboxThroughBridge')
+    const archive = Reflect.get(
+      await import('../server/core/decision-inbox.ts'),
+      'archiveDecisionInboxThroughBridge',
+    )
     expect(typeof archive).toBe('function')
     await Reflect.apply(archive, undefined, [socketPath, itemId])
     assertTruthy(isRecord(received))
@@ -83,8 +85,7 @@ test('only stale decision cards expose the confirmed archive action', async () =
 })
 
 test('answered decisions are identified as answered in the archive', async () => {
-  const source = await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
-  expect(source).toMatch(
+  expect(await readFile(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')).toMatch(
     /entry\.item\.status === "answered" \? "回答済み · " : "アーカイブ済み · "/u,
   )
 })
