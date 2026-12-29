@@ -169,21 +169,6 @@ async function makeFixture(botScript?: string, opDelayMs = 0) {
     { mode: 0o600 },
   )
 
-  const env: NodeJS.ProcessEnv = {
-    PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
-    HOME: root,
-    INVOCATION_ID: 'service-invocation-id',
-    ARAYA_DATA_DIR: dataDir,
-    CREDENTIALS_DIRECTORY: credentialsDirectory,
-    OP_SERVICE_ACCOUNT_TOKEN: 'ambient-test-token',
-    OP_CONNECT_HOST: 'https://connect.invalid',
-    OP_CONNECT_TOKEN: 'synthetic-connect-token',
-    OP_SESSION: 'synthetic-op-session',
-    OP_ACCOUNT: 'synthetic-account',
-    AWS_SECRET_ACCESS_KEY: 'synthetic-aws-secret',
-    GITHUB_TOKEN: 'synthetic-github-secret',
-  }
-
   return {
     root,
     dataDir,
@@ -194,7 +179,20 @@ async function makeFixture(botScript?: string, opDelayMs = 0) {
     credentialPath,
     opRecordPath,
     botRecordPath,
-    env,
+    env: {
+      PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+      HOME: root,
+      INVOCATION_ID: 'service-invocation-id',
+      ARAYA_DATA_DIR: dataDir,
+      CREDENTIALS_DIRECTORY: credentialsDirectory,
+      OP_SERVICE_ACCOUNT_TOKEN: 'ambient-test-token',
+      OP_CONNECT_HOST: 'https://connect.invalid',
+      OP_CONNECT_TOKEN: 'synthetic-connect-token',
+      OP_SESSION: 'synthetic-op-session',
+      OP_ACCOUNT: 'synthetic-account',
+      AWS_SECRET_ACCESS_KEY: 'synthetic-aws-secret',
+      GITHUB_TOKEN: 'synthetic-github-secret',
+    } satisfies NodeJS.ProcessEnv,
   }
 }
 
@@ -208,7 +206,14 @@ test('discord-op-runner: LoadCredential token を op run にだけ渡し、Araya
       { encoding: 'utf8', env: fixture.env },
     )
 
-    const opRecord: {
+    const {
+      args: opArgs,
+      resolverSocketPath,
+      relayDirectoryMode,
+      relaySocketMode,
+      relayIsSocket,
+      ...opSecurity
+    }: {
       args: string[]
       resolverSocketPath: string
       relayDirectoryMode: number
@@ -225,40 +230,6 @@ test('discord-op-runner: LoadCredential token を op run にだけ渡し、Araya
       awsSecretPresent: boolean
       githubTokenPresent: boolean
     } = JSON.parse(await fs.readFile(fixture.opRecordPath, 'utf8'))
-    const botRecord: {
-      args: string[]
-      botToken: string
-      applicationId: string
-      guildId: string
-      channelId: string
-      allowedUserIds: string
-      serviceTokenPresent: boolean
-      credentialsDirectoryPresent: boolean
-      connectHostPresent: boolean
-      connectTokenPresent: boolean
-      sessionPresent: boolean
-      accountPresent: boolean
-      awsSecretPresent: boolean
-      githubTokenPresent: boolean
-      invocationId: string
-    } = JSON.parse(await fs.readFile(fixture.botRecordPath, 'utf8'))
-
-    const {
-      args: opArgs,
-      resolverSocketPath,
-      relayDirectoryMode,
-      relaySocketMode,
-      relayIsSocket,
-      ...opSecurity
-    } = opRecord
-    const strippedNames = [
-      'CREDENTIALS_DIRECTORY',
-      'OP_CONNECT_HOST',
-      'OP_CONNECT_TOKEN',
-      'OP_SESSION',
-      'OP_ACCOUNT',
-      'OP_SERVICE_ACCOUNT_TOKEN',
-    ]
 
     assert.deepEqual(opSecurity, {
       tokenPresent: true,
@@ -300,7 +271,14 @@ test('discord-op-runner: LoadCredential token を op run にだけ渡し、Araya
     assert.doesNotMatch(resolverScript, /process\.stdout/u)
     assert.deepEqual(
       opArgs.slice(5, 17),
-      strippedNames.flatMap((name) => {
+      [
+        'CREDENTIALS_DIRECTORY',
+        'OP_CONNECT_HOST',
+        'OP_CONNECT_TOKEN',
+        'OP_SESSION',
+        'OP_ACCOUNT',
+        'OP_SERVICE_ACCOUNT_TOKEN',
+      ].flatMap((name) => {
         return ['-u', name]
       }),
     )
@@ -313,7 +291,7 @@ test('discord-op-runner: LoadCredential token を op run にだけ渡し、Araya
     assert.equal(relaySocketMode, 0o600)
     assert.equal(relayIsSocket, true)
     assert.ok(!opArgs.includes(fixture.botPath), 'op run の args に bot を含まない')
-    assert.deepEqual(botRecord, {
+    assert.deepEqual(JSON.parse(await fs.readFile(fixture.botRecordPath, 'utf8')), {
       args: ['--data-dir', fixture.dataDir],
       botToken: 'resolved-by-op',
       applicationId: '12345678901234567',
@@ -427,7 +405,7 @@ test('discord-op-runner: credential directory が無い場合は op を起動し
   const fixture = await makeFixture()
 
   try {
-    const env = { ...fixture.env }
+    const env: NodeJS.ProcessEnv = { ...fixture.env }
     delete env.CREDENTIALS_DIRECTORY
     const result = spawnSync(
       process.execPath,
@@ -598,6 +576,17 @@ async function waitForFile(filePath: string, timeoutMs: number) {
   return false
 }
 
+// child へ SIGTERM を送り、送った時点からの経過時間を読めるようにする
+function sendSigterm(child: ReturnType<typeof spawn>, sentAt = Date.now()) {
+  child.kill('SIGTERM')
+
+  return {
+    elapsedMs() {
+      return Date.now() - sentAt
+    },
+  }
+}
+
 test('discord-op-runner: env 解決中の SIGTERM で private relay を片付ける', async () => {
   const fixture = await makeFixture(undefined, 10_000)
   let relayDirectory: string | undefined
@@ -667,17 +656,18 @@ test('discord-op-runner: SIGTERM を bot に伝えて bot の drain が終わる
     })
 
     assert.ok(await waitForFile(startPath, 15_000), 'bot が起動して env を受け取った')
-    const sigtermAt = Date.now()
-    child.kill('SIGTERM')
-    const code = await new Promise<number | null>((resolve) => {
-      child.once('exit', (exitCode) => {
-        resolve(exitCode)
-      })
-    })
-
-    assert.equal(code, 0, stderr)
+    const { elapsedMs } = sendSigterm(child)
+    assert.equal(
+      await new Promise<number | null>((resolve) => {
+        child.once('exit', (exitCode) => {
+          resolve(exitCode)
+        })
+      }),
+      0,
+      stderr,
+    )
     assert.ok(await waitForFile(stopPath, 2_000), 'bot は SIGTERM を受けて drain を完走した')
-    assert.ok(Date.now() - sigtermAt >= 200, 'runner は bot より先に死んでいない')
+    assert.ok(elapsedMs() >= 200, 'runner は bot より先に死んでいない')
     assert.ok(!stderr.includes('SIGKILL'), 'drain 完了には SIGKILL 不要')
   } finally {
     await fs.rm(startPath, { force: true })
@@ -688,13 +678,12 @@ test('discord-op-runner: SIGTERM を bot に伝えて bot の drain が終わる
 
 test('discord-op-runner: SIGTERM を無視して居座る bot は stop wait 後に SIGKILL して 1 で終了する', async () => {
   const startPath = path.join(os.tmpdir(), `araya-op-stuck-start-${process.pid}.json`)
-  const stuckScript = `import { writeFile } from 'node:fs/promises'
+  const fixture = await makeFixture(`import { writeFile } from 'node:fs/promises'
 
 await writeFile(${JSON.stringify(startPath)}, JSON.stringify({ pid: process.pid }), 'utf8')
 process.on('SIGTERM', () => {})
 setInterval(() => {}, 100)
-`
-  const fixture = await makeFixture(stuckScript)
+`)
 
   try {
     const child = spawn(
@@ -709,17 +698,18 @@ setInterval(() => {}, 100)
     })
 
     assert.ok(await waitForFile(startPath, 15_000), 'bot が起動した')
-    const sigtermAt = Date.now()
-    child.kill('SIGTERM')
-    const code = await new Promise<number | null>((resolve) => {
-      child.once('exit', (exitCode) => {
-        resolve(exitCode)
-      })
-    })
-
-    assert.equal(code, 1, stderr)
+    const { elapsedMs } = sendSigterm(child)
+    assert.equal(
+      await new Promise<number | null>((resolve) => {
+        child.once('exit', (exitCode) => {
+          resolve(exitCode)
+        })
+      }),
+      1,
+      stderr,
+    )
     assert.ok(stderr.includes('SIGKILL'), stderr)
-    assert.ok(Date.now() - sigtermAt >= 300, 'stop wait を待ってから SIGKILL した')
+    assert.ok(elapsedMs() >= 300, 'stop wait を待ってから SIGKILL した')
   } finally {
     await fs.rm(startPath, { force: true })
     await fs.rm(fixture.root, { recursive: true, force: true })
@@ -727,11 +717,11 @@ setInterval(() => {}, 100)
 })
 
 test('discord-op-runner: bot の stderr は resolved secret を redact して launcher log に写す', async () => {
-  const leakingScript = `process.stderr.write('trace with secret resolved-by-op and plain text\\n')
+  const fixture =
+    await makeFixture(`process.stderr.write('trace with secret resolved-by-op and plain text\\n')
 process.stdout.write('stdout is ignored\\n')
 process.exit(0)
-`
-  const fixture = await makeFixture(leakingScript)
+`)
 
   try {
     const result = spawnSync(
