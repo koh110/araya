@@ -18,7 +18,7 @@ type ProviderConnection = Awaited<ReturnType<ReturnType<typeof createProvider>['
 type ProviderEvent = Parameters<Parameters<ProviderConnection['onEvent']>[0]>[0]
 type ProviderInput = Parameters<ProviderConnection['send']>[0]
 
-function persistenceDataObject(data: unknown): Record<string, unknown> {
+function persistenceDataObject(data: unknown) {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     throw new Error('persistence.data must be an object')
   }
@@ -38,7 +38,7 @@ function requireEvent<T extends ProviderEvent['type']>(
   }
 }
 
-function requireFirst<T>(items: readonly T[]): T {
+function requireFirst<T>(items: readonly T[]) {
   const first = items[0]
   if (first === undefined) {
     throw new Error('expected at least one item')
@@ -46,7 +46,7 @@ function requireFirst<T>(items: readonly T[]): T {
   return first
 }
 
-function requireRow(row: unknown): Record<string, unknown> {
+function requireRow(row: unknown) {
   if (typeof row !== 'object' || row === null || Array.isArray(row)) {
     throw new Error('expected a database row')
   }
@@ -102,7 +102,7 @@ function collectEvents(connection: ProviderConnection) {
           waiters.delete(check)
           reject(new Error('Timed out waiting for provider event'))
         }, timeoutMs)
-        const check = (event: ProviderEvent) => {
+        function check(event: ProviderEvent) {
           if (!predicate(event)) return
           clearTimeout(timer)
           waiters.delete(check)
@@ -117,9 +117,8 @@ function collectEvents(connection: ProviderConnection) {
 async function createFixture() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'paseo-pi-durable-'))
   const databasePath = path.join(directory, 'agent.sqlite')
-  const writerStorage = await openNodeSqliteStorage(databasePath)
   const writer = await Harness.open(
-    writerStorage,
+    await openNodeSqliteStorage(databasePath),
     {
       models: createModels(),
       registry: createRegistry(),
@@ -127,11 +126,6 @@ async function createFixture() {
     BACKGROUND_CONTEXT,
   )
   const conversation = await writer.root(BACKGROUND_CONTEXT)
-  const firstEntry = await writer.commit((tx) => {
-    return tx.appendEntry(UserEntry, conversation.id, {
-      model: [userMessage('initial durable message')],
-    })
-  }, BACKGROUND_CONTEXT)
   return {
     async close() {
       await writer.close(BACKGROUND_CONTEXT)
@@ -139,7 +133,11 @@ async function createFixture() {
     },
     conversation,
     databasePath,
-    firstEntry,
+    firstEntry: await writer.commit((tx) => {
+      return tx.appendEntry(UserEntry, conversation.id, {
+        model: [userMessage('initial durable message')],
+      })
+    }, BACKGROUND_CONTEXT),
     writer,
   }
 }
@@ -181,7 +179,7 @@ function openInput(
   history: 'replay' | 'skip' = 'replay',
   sessionId = 'paseo-import-1',
   requestId = 'open-1',
-): ProviderInput {
+) {
   return {
     type: 'session.open',
     requestId,
@@ -195,7 +193,7 @@ function openInput(
     },
     persistence,
     history,
-  }
+  } satisfies ProviderInput
 }
 
 test('Pi Durable Provider lists, replays, polls new entries, and refuses prompts', async () => {
@@ -524,14 +522,15 @@ test('Pi Durable Provider rejects persistence bound to a different database', as
       return event.type === 'sessions' && event.requestId === 'list-identity'
     })
     requireEvent(listed, 'sessions')
-    const persistence = {
-      ...requireFirst(listed.sessions).persistence,
-      data: {
-        ...persistenceDataObject(requireFirst(listed.sessions).persistence.data),
-        databaseIdentity: 'wrong-database',
-      },
-    }
-    await connection.send(openInput(persistence))
+    await connection.send(
+      openInput({
+        ...requireFirst(listed.sessions).persistence,
+        data: {
+          ...persistenceDataObject(requireFirst(listed.sessions).persistence.data),
+          databaseIdentity: 'wrong-database',
+        },
+      }),
+    )
     const failure = await stream.waitFor((event) => {
       return event.type === 'request.failed' && event.requestId === 'open-1'
     })
@@ -557,24 +556,24 @@ test('Pi Durable Provider refuses unknown schema and does not create a missing d
     versions: [1],
     capabilities,
   })
-  const stream = collectEvents(connection)
+  const { waitFor } = collectEvents(connection)
   const missingPath = path.join(directory, 'must-not-be-created.sqlite')
   const missingConnection = await createProvider({ databasePath: missingPath }).connect({
     versions: [1],
     capabilities,
   })
-  const missingStream = collectEvents(missingConnection)
+  const { waitFor: waitForMissing } = collectEvents(missingConnection)
 
   try {
     await connection.send({ type: 'sessions', requestId: 'list-schema', limit: 10 })
-    const schemaFailure = await stream.waitFor((event) => {
+    const schemaFailure = await waitFor((event) => {
       return event.type === 'request.failed' && event.requestId === 'list-schema'
     })
     requireEvent(schemaFailure, 'request.failed')
     assert.equal(schemaFailure.error.code, 'unsupported_database_schema')
 
     await missingConnection.send({ type: 'sessions', requestId: 'list-missing', limit: 10 })
-    const missingFailure = await missingStream.waitFor((event) => {
+    const missingFailure = await waitForMissing((event) => {
       return event.type === 'request.failed' && event.requestId === 'list-missing'
     })
     requireEvent(missingFailure, 'request.failed')
