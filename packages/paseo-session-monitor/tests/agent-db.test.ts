@@ -213,9 +213,8 @@ test('beforeEntryId と limit でページングできる', () => {
     for (let id = 1; id <= 5; id++) {
       insertUserEntry(db, { id, conversationId: 1, timestamp: NOW - id * MIN, text: `msg-${id}` })
     }
-    const page = tailSession(fixture.path, 1, { limit: 2, beforeEntryId: 4 })
     expect(
-      page.entries.map((entry) => {
+      tailSession(fixture.path, 1, { limit: 2, beforeEntryId: 4 }).entries.map((entry) => {
         return entry.entryId
       }),
     ).toEqual([2, 3])
@@ -242,8 +241,7 @@ test('tool-result の preview と全文表示から秘密値を redaction する
     expect(entries[0]?.summary ?? '').not.toMatch(/ghp_abcdefghijklmnopqrstuvwx/u)
     expect(entries[0]?.summary ?? '').toMatch(/GITHUB_TOKEN=\[REDACTED\]/)
 
-    const agentDb = await import('../server/core/agent-db.ts')
-    const readTailEntryText = agentDb['readTailEntryText']
+    const readTailEntryText = (await import('../server/core/agent-db.ts'))['readTailEntryText']
     expect(typeof readTailEntryText).toBe('function')
     if (typeof readTailEntryText !== 'function') {
       return
@@ -273,11 +271,9 @@ test('全文取得は preview の文字数制限を超える redacted 本文を�
       ],
     })
 
-    const preview = tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary
-    expect(preview?.endsWith('…')).toBe(true)
+    expect(tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary?.endsWith('…')).toBe(true)
 
-    const agentDb = await import('../server/core/agent-db.ts')
-    const readTailEntryText = agentDb['readTailEntryText']
+    const readTailEntryText = (await import('../server/core/agent-db.ts'))['readTailEntryText']
     expect(typeof readTailEntryText).toBe('function')
     if (typeof readTailEntryText !== 'function') {
       return
@@ -306,10 +302,8 @@ test('全文取得は tool-call arguments の120文字制限を超えて返す',
       content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: args }],
     })
 
-    const preview = tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary
-    expect(preview?.includes('…')).toBe(true)
-    const agentDb = await import('../server/core/agent-db.ts')
-    const readTailEntryText = agentDb['readTailEntryText']
+    expect(tailSession(fixture.path, 1, { limit: 1 }).entries[0]?.summary?.includes('…')).toBe(true)
+    const readTailEntryText = (await import('../server/core/agent-db.ts'))['readTailEntryText']
     expect(typeof readTailEntryText).toBe('function')
     if (typeof readTailEntryText !== 'function') {
       return
@@ -342,8 +336,7 @@ test('全文取得は user と tool-result の本文も切らない', async () =
       text: toolText,
     })
 
-    const agentDb = await import('../server/core/agent-db.ts')
-    const readTailEntryText = agentDb['readTailEntryText']
+    const readTailEntryText = (await import('../server/core/agent-db.ts'))['readTailEntryText']
     expect(typeof readTailEntryText).toBe('function')
     if (typeof readTailEntryText !== 'function') {
       return
@@ -371,8 +364,7 @@ test('全文取得は別 conversation の entry を返さない', async () => {
     insertUserEntry(db, { id: 1, conversationId: 1, timestamp: NOW, text: '対象外の本文' })
     insertUserEntry(db, { id: 2, conversationId: 2, timestamp: NOW, text: '別の本文' })
 
-    const agentDb = await import('../server/core/agent-db.ts')
-    const readTailEntryText = agentDb['readTailEntryText']
+    const readTailEntryText = (await import('../server/core/agent-db.ts'))['readTailEntryText']
     expect(typeof readTailEntryText).toBe('function')
     if (typeof readTailEntryText !== 'function') {
       return
@@ -403,8 +395,7 @@ test('pi.user の content が文字列でも preview と全文に本文が出る
     expect(entries[0]?.kind).toBe('user')
     expect(entries[0]?.summary ?? '').toMatch(/判断待ちのリンク先がどれだかわからんのだが/)
 
-    const agentDb = await import('../server/core/agent-db.ts')
-    const readTailEntryText = agentDb['readTailEntryText']
+    const readTailEntryText = (await import('../server/core/agent-db.ts'))['readTailEntryText']
     expect(typeof readTailEntryText).toBe('function')
     if (typeof readTailEntryText !== 'function') {
       return
@@ -480,9 +471,8 @@ test('tailEntriesAfter は cursor より新しい entry を昇順で返す', () 
     expect(entries[0].kind).toBe('user')
     expect(tailEntriesAfter(fixture.path, 5, 5, {}).entries).toEqual([])
     expect(tailEntriesAfter(fixture.path, 99, 0, {}).entries).toEqual([])
-    const limited = tailEntriesAfter(fixture.path, 5, 0, { limit: 2 })
     expect(
-      limited.entries.map((entry) => {
+      tailEntriesAfter(fixture.path, 5, 0, { limit: 2 }).entries.map((entry) => {
         return entry.entryId
       }),
     ).toEqual([1, 2])
@@ -517,12 +507,16 @@ test('owner の無い作業 session と loop 判断 run を Main にしない', 
     })
 
     const { sessions } = listSessions(fixture.path, { now: NOW })
-    const summary = Object.fromEntries(
-      sessions.map((session) => {
-        return [session.conversationId, [session.role, session.name, session.parentConversationId]]
-      }),
-    )
-    expect(summary).toEqual({
+    expect(
+      Object.fromEntries(
+        sessions.map((session) => {
+          return [
+            session.conversationId,
+            [session.role, session.name, session.parentConversationId],
+          ]
+        }),
+      ),
+    ).toEqual({
       1: ['main', null, null],
       2: ['child', 'loop-abc', 1],
       3: ['child', 'loop 判断', null],

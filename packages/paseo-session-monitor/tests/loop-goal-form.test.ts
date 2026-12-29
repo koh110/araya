@@ -7,11 +7,10 @@ import * as monitorContract from '../shared/monitor.ts'
 const parseLoopGoalEditorInput = Reflect.get(monitorContract, 'parseLoopGoalEditorInput')
 
 test('Loop goal objective paste reaches validation without native length truncation', () => {
-  const clientPath = fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url))
-  const source = readFileSync(clientPath, 'utf8')
-  const objectiveInput = source.match(
-    /<PaseoTextInput\s+accessibilityLabel="objective"(?<attributes>[\s\S]*?)\/>/u,
-  )
+  const objectiveInput = readFileSync(
+    fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url)),
+    'utf8',
+  ).match(/<PaseoTextInput\s+accessibilityLabel="objective"(?<attributes>[\s\S]*?)\/>/u)
   assertTruthy(objectiveInput)
   expect(/\bmaxLength\s*=/u.test(objectiveInput.groups?.attributes ?? '')).toBe(false)
 
@@ -39,12 +38,11 @@ test('Loop goal editor preserves list values containing punctuation and newlines
     reviewAt: '2026-12-31T23:59:59.000Z',
   }
 
-  const result =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
       ? Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', fields])
-      : null
-
-  expect(result).toEqual({
+      : null,
+  ).toEqual({
     success: true,
     input: {
       key: 'quality',
@@ -57,19 +55,14 @@ test('Loop goal editor preserves list values containing punctuation and newlines
 })
 
 test('Loop goal editor identifies invalid JSON list fields', () => {
-  const fields = {
-    objective: 'Valid objective',
-    scope: 'not json',
-    constraints: '[]',
-    reviewAt: '',
-  }
-
-  const result =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
-      ? Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', fields])
-      : null
-
-  expect(result).toEqual({
+      ? Reflect.apply(parseLoopGoalEditorInput, undefined, [
+          'quality',
+          { objective: 'Valid objective', scope: 'not json', constraints: '[]', reviewAt: '' },
+        ])
+      : null,
+  ).toEqual({
     success: false,
     field: 'scope',
     message: 'scope は文字列のJSON配列で入力してください。',
@@ -77,23 +70,23 @@ test('Loop goal editor identifies invalid JSON list fields', () => {
 })
 
 test('Loop goal editor enforces the RPC field limits', () => {
-  const fields = {
-    objective: 'Valid objective',
-    scope: JSON.stringify(
-      Array.from({ length: 13 }, (_, index) => {
-        return `scope-${index}`
-      }),
-    ),
-    constraints: '[]',
-    reviewAt: '',
-  }
-
-  const result =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
-      ? Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', fields])
-      : null
-
-  expect(result).toEqual({
+      ? Reflect.apply(parseLoopGoalEditorInput, undefined, [
+          'quality',
+          {
+            objective: 'Valid objective',
+            scope: JSON.stringify(
+              Array.from({ length: 13 }, (_, index) => {
+                return `scope-${index}`
+              }),
+            ),
+            constraints: '[]',
+            reviewAt: '',
+          },
+        ])
+      : null,
+  ).toEqual({
     success: false,
     field: 'scope',
     message: 'scope は最大12件、各200文字以内で入力してください。',
@@ -101,36 +94,35 @@ test('Loop goal editor enforces the RPC field limits', () => {
 })
 
 test('Loop goal editor returns only fields supplied for update', () => {
-  const result =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
       ? Reflect.apply(parseLoopGoalEditorInput, undefined, [
           'quality',
           { objective: '更新後の objective' },
         ])
-      : null
-
-  expect(result).toEqual({
+      : null,
+  ).toEqual({
     success: true,
     input: { key: 'quality', objective: '更新後の objective' },
   })
 })
 
 test('Loop goal editor rejects invalid review dates and whitespace-only list entries', () => {
-  const invalidDate =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
       ? Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', { reviewAt: 'not-a-date' }])
-      : null
-  expect(invalidDate).toEqual({
+      : null,
+  ).toEqual({
     success: false,
     field: 'reviewAt',
     message: 'レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。',
   })
 
-  const whitespaceOnly =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
       ? Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', { constraints: '["\\n"]' }])
-      : null
-  expect(whitespaceOnly).toEqual({
+      : null,
+  ).toEqual({
     success: false,
     field: 'constraints',
     message: 'constraints は空白だけの値を含めず、最大12件で入力してください。',
@@ -138,63 +130,66 @@ test('Loop goal editor rejects invalid review dates and whitespace-only list ent
 })
 
 test('Loop goal editor and RPC reject nonexistent calendar dates', () => {
-  const rpc = Reflect.get(monitorContract, 'loopGoalUpdateRpc')
-  const schema = Reflect.get(rpc, 'input')
+  const schema = Reflect.get(Reflect.get(monitorContract, 'loopGoalUpdateRpc'), 'input')
   const safeParse = Reflect.get(schema, 'safeParse')
   expect(typeof safeParse).toBe('function')
 
   for (const reviewAt of ['2026-02-30', '2026-02-30T00:00:00Z']) {
-    const editorResult =
+    expect(
       typeof parseLoopGoalEditorInput === 'function'
         ? Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', { reviewAt }])
-        : null
-    expect(editorResult).toEqual({
+        : null,
+    ).toEqual({
       success: false,
       field: 'reviewAt',
       message: 'レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。',
     })
 
-    const rpcResult = Reflect.apply(safeParse, schema, [{ key: 'quality', reviewAt }])
-    expect(Reflect.get(rpcResult, 'success')).toBe(false)
+    expect(
+      Reflect.get(Reflect.apply(safeParse, schema, [{ key: 'quality', reviewAt }]), 'success'),
+    ).toBe(false)
   }
 })
 
 test('Loop review dates enforce the raw UTF-8 limit before trimming', () => {
-  const rpc = Reflect.get(monitorContract, 'loopGoalUpdateRpc')
-  const schema = Reflect.get(rpc, 'input')
+  const schema = Reflect.get(Reflect.get(monitorContract, 'loopGoalUpdateRpc'), 'input')
   const safeParse = Reflect.get(schema, 'safeParse')
   const overlong = `${' '.repeat(65)}2026-12-31`
 
-  const editorResult =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
       ? Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', { reviewAt: overlong }])
-      : null
-  expect(editorResult).toEqual({
+      : null,
+  ).toEqual({
     success: false,
     field: 'reviewAt',
     message: 'レビュー期限は前後の空白を含めてUTF-8の64 byte以内で入力してください。',
   })
 
-  const rpcResult = Reflect.apply(safeParse, schema, [{ key: 'quality', reviewAt: overlong }])
-  expect(Reflect.get(rpcResult, 'success')).toBe(false)
+  expect(
+    Reflect.get(
+      Reflect.apply(safeParse, schema, [{ key: 'quality', reviewAt: overlong }]),
+      'success',
+    ),
+  ).toBe(false)
 
   const paddedValidDate = ' 2026-12-31 '
-  const acceptedEditorResult = Reflect.apply(parseLoopGoalEditorInput, undefined, [
-    'quality',
-    { reviewAt: paddedValidDate },
-  ])
-  expect(acceptedEditorResult).toEqual({
+  expect(
+    Reflect.apply(parseLoopGoalEditorInput, undefined, ['quality', { reviewAt: paddedValidDate }]),
+  ).toEqual({
     success: true,
     input: { key: 'quality', reviewAt: '2026-12-31' },
   })
-  const acceptedRpcResult = Reflect.apply(safeParse, schema, [
-    { key: 'quality', reviewAt: paddedValidDate },
-  ])
-  expect(Reflect.get(acceptedRpcResult, 'success')).toBe(true)
+  expect(
+    Reflect.get(
+      Reflect.apply(safeParse, schema, [{ key: 'quality', reviewAt: paddedValidDate }]),
+      'success',
+    ),
+  ).toBe(true)
 })
 
 test('Loop goal editor validates serialized option and full Bridge frame byte limits', () => {
-  const optionOverflow =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
       ? Reflect.apply(parseLoopGoalEditorInput, undefined, [
           'quality',
@@ -207,14 +202,14 @@ test('Loop goal editor validates serialized option and full Bridge frame byte li
             ),
           },
         ])
-      : null
-  expect(optionOverflow).toEqual({
+      : null,
+  ).toEqual({
     success: false,
     field: 'constraints',
     message: 'constraints の JSON は Araya Bridge の16 KiB上限を超えています。',
   })
 
-  const frameOverflow =
+  expect(
     typeof parseLoopGoalEditorInput === 'function'
       ? Reflect.apply(parseLoopGoalEditorInput, undefined, [
           'quality',
@@ -232,8 +227,8 @@ test('Loop goal editor validates serialized option and full Bridge frame byte li
             ),
           },
         ])
-      : null
-  expect(frameOverflow).toEqual({
+      : null,
+  ).toEqual({
     success: false,
     field: 'constraints',
     message: 'Loop goal の更新内容が Araya Bridge の32 KiB上限を超えています。',
@@ -241,8 +236,10 @@ test('Loop goal editor validates serialized option and full Bridge frame byte li
 })
 
 test('each Goal row opens its own edit dialog directly', () => {
-  const clientPath = fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url))
-  const source = readFileSync(clientPath, 'utf8')
+  const source = readFileSync(
+    fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url)),
+    'utf8',
+  )
   const goalsStart = source.indexOf('overview.goals.map((goal) =>')
   const proposalsStart = source.indexOf('overview.pendingProposals.map((proposal) =>', goalsStart)
   assertTruthy(goalsStart >= 0)
@@ -257,11 +254,15 @@ test('each Goal row opens its own edit dialog directly', () => {
 })
 
 test('each Goal row exposes lifecycle-aware retirement and deletion with a confirmation target', () => {
-  const clientPath = fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url))
-  const source = readFileSync(clientPath, 'utf8')
+  const source = readFileSync(
+    fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url)),
+    'utf8',
+  )
   const goalsStart = source.indexOf('overview.goals.map((goal) =>')
-  const proposalsStart = source.indexOf('overview.pendingProposals.map((proposal) =>', goalsStart)
-  const goalsRows = source.slice(goalsStart, proposalsStart)
+  const goalsRows = source.slice(
+    goalsStart,
+    source.indexOf('overview.pendingProposals.map((proposal) =>', goalsStart),
+  )
 
   expect(goalsRows).toMatch(/goal\.status === "retired" \? "削除" : "退役"/u)
   expect(goalsRows).toMatch(/goalDeletionPrepareMutation\.mutate\(\{\s*key: goal\.key,?\s*\}\)/u)

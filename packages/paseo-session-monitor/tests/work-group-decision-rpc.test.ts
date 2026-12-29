@@ -13,7 +13,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type TestServerHandler = (input: unknown) => unknown
 
-function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+function createTestServerContext(handlers: Map<string, TestServerHandler>) {
   return {
     addHook: () => {
       return () => {}
@@ -54,7 +54,7 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
 async function withFakeBridge(
   respond: (request: Record<string, unknown>) => Record<string, unknown>,
   run: (handlers: Map<string, TestServerHandler>, received: unknown[]) => Promise<void>,
-): Promise<void> {
+) {
   const directory = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'araya-work-group-rpc-'))
   const socketPath = join(directory, 'bridge.sock')
   const previousPath = process.env.ARAYA_FRONTEND_BRIDGE_SOCKET

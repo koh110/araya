@@ -15,7 +15,7 @@ const QUIET_KINDS = [
 ] as const satisfies readonly TailEntryKind[]
 const VISIBLE_KINDS = ['user', 'assistant', 'unknown'] as const satisfies readonly TailEntryKind[]
 
-function entry(overrides: Partial<TailEntry>): TailEntry {
+function entry(overrides: Partial<TailEntry>) {
   return {
     entryId: 1,
     conversationId: 1,
@@ -25,7 +25,7 @@ function entry(overrides: Partial<TailEntry>): TailEntry {
     toolName: null,
     isError: null,
     ...overrides,
-  }
+  } satisfies TailEntry
 }
 
 test('system・compaction・reset・tool-result は畳む対象にする', () => {

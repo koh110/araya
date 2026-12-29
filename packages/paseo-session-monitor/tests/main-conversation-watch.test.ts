@@ -24,7 +24,7 @@ type FakeBridge = {
 
 type TestServerHandler = (input: unknown, context?: unknown) => unknown
 
-function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+function createTestServerContext(handlers: Map<string, TestServerHandler>) {
   return {
     addHook: () => {
       return () => {}
@@ -43,8 +43,11 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
         throw new TypeError(`Handler for ${contract.name} must be a function`)
       }
       handlers.set(contract.name, (input, context) => {
-        const args = context === undefined ? [input] : [input, context]
-        return Reflect.apply(registeredHandler, undefined, args)
+        return Reflect.apply(
+          registeredHandler,
+          undefined,
+          context === undefined ? [input] : [input, context],
+        )
       })
     },
     registerProvider: () => {},
@@ -70,7 +73,7 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
 async function startWatchBridge(options: {
   readonly conversationId: number
   readonly failWatchWith?: string
-}): Promise<FakeBridge> {
+}) {
   const fixture = createFixtureDb()
   const socketPath = join(dirname(fixture.path), 'bridge.sock')
   const watches = new Map<Socket, string>()
@@ -172,7 +175,7 @@ async function startWatchBridge(options: {
     watchConnectionCount() {
       return watches.size
     },
-  }
+  } satisfies FakeBridge
 }
 
 type WatchHarness = {
@@ -187,8 +190,7 @@ function registeredHandlers(
   options?: { readonly watchReconnectDelayMs?: number },
 ) {
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
-  registerMainConversationHandlers(server, socketPath, dbPath, options)
+  registerMainConversationHandlers(createTestServerContext(handlers), socketPath, dbPath, options)
   return handlers
 }
 
@@ -196,29 +198,29 @@ function startWatch(
   handlers: Map<string, TestServerHandler>,
   input: Record<string, unknown>,
   pushGate?: Promise<void>,
-): WatchHarness {
+) {
   const callback = handlers.get('session-monitor.main-conversation-watch')
   assertTruthy(callback)
   const events: Array<Record<string, unknown>> = []
   const controller = new AbortController()
-  const context = {
-    push: async (event: Record<string, unknown>) => {
-      events.push(event)
-      if (pushGate !== undefined) await pushGate
-    },
-    signal: controller.signal,
-  }
-  const done = Promise.resolve(callback(input, context)).then(() => {
-    return undefined
-  })
-  return { events, controller, done }
+  return {
+    events,
+    controller,
+    done: Promise.resolve(
+      callback(input, {
+        push: async (event: Record<string, unknown>) => {
+          events.push(event)
+          if (pushGate !== undefined) await pushGate
+        },
+        signal: controller.signal,
+      }),
+    ).then(() => {
+      return undefined
+    }),
+  } satisfies WatchHarness
 }
 
-async function waitFor(
-  condition: () => boolean,
-  message: string,
-  timeoutMs = 5_000,
-): Promise<void> {
+async function waitFor(condition: () => boolean, message: string, timeoutMs = 5_000) {
   const start = Date.now()
   while (!condition()) {
     if (Date.now() - start > timeoutMs) {
@@ -230,7 +232,7 @@ async function waitFor(
   }
 }
 
-function seedEntries(db: DatabaseSync, conversationId: number, from: number, to: number): void {
+function seedEntries(db: DatabaseSync, conversationId: number, from: number, to: number) {
   for (let id = from; id <= to; id++) {
     insertUserEntry(db, { id, conversationId, timestamp: id, text: `message-${id}` })
   }
@@ -248,8 +250,7 @@ test('watch は changed 通知後、cursor より新しい entry を push する
   const bridge = await startWatchBridge({ conversationId: identity.conversationId })
   let harness: WatchHarness | null = null
   try {
-    const handlers = registeredHandlers(bridge.socketPath, fixture.path)
-    harness = startWatch(handlers, {
+    harness = startWatch(registeredHandlers(bridge.socketPath, fixture.path), {
       conversationId: identity.conversationId,
       instanceId: identity.instanceId,
       sinceEntryId: 3,
@@ -305,8 +306,7 @@ test('watch は ready 時点で cursor との差をキャッチアップする',
   const bridge = await startWatchBridge({ conversationId: identity.conversationId })
   let harness: WatchHarness | null = null
   try {
-    const handlers = registeredHandlers(bridge.socketPath, fixture.path)
-    harness = startWatch(handlers, {
+    harness = startWatch(registeredHandlers(bridge.socketPath, fixture.path), {
       conversationId: identity.conversationId,
       instanceId: identity.instanceId,
       sinceEntryId: 3,
@@ -315,9 +315,8 @@ test('watch は ready 時点で cursor との差をキャッチアップする',
     await waitFor(() => {
       return harness !== null && harness.events.length === 1
     }, 'ready キャッチアップ push')
-    const event = mainConversationWatchRpc.event.parse(harness.events[0])
     expect(
-      event.entries.map((entry) => {
+      mainConversationWatchRpc.event.parse(harness.events[0]).entries.map((entry) => {
         return entry.entryId
       }),
     ).toEqual([4])
@@ -342,14 +341,16 @@ test('watch は切断中に commit された entry を再接続後にキャッ�
   const bridge = await startWatchBridge({ conversationId: identity.conversationId })
   let harness: WatchHarness | null = null
   try {
-    const handlers = registeredHandlers(bridge.socketPath, fixture.path, {
-      watchReconnectDelayMs: 20,
-    })
-    harness = startWatch(handlers, {
-      conversationId: identity.conversationId,
-      instanceId: identity.instanceId,
-      sinceEntryId: 3,
-    })
+    harness = startWatch(
+      registeredHandlers(bridge.socketPath, fixture.path, {
+        watchReconnectDelayMs: 20,
+      }),
+      {
+        conversationId: identity.conversationId,
+        instanceId: identity.instanceId,
+        sinceEntryId: 3,
+      },
+    )
     await waitFor(() => {
       return bridge.watchConnectionCount() === 1
     }, '初回 watch 接続')
@@ -375,9 +376,8 @@ test('watch は切断中に commit された entry を再接続後にキャッ�
     await waitFor(() => {
       return harness !== null && harness.events.length === 1
     }, '再接続後キャッチアップ push')
-    const event = mainConversationWatchRpc.event.parse(harness.events[0])
     expect(
-      event.entries.map((entry) => {
+      mainConversationWatchRpc.event.parse(harness.events[0]).entries.map((entry) => {
         return entry.entryId
       }),
     ).toEqual([4, 5])
@@ -403,19 +403,17 @@ test('watch は flush 中の changed 通知をまとめて一度だけ再 push �
   const db2 = new DatabaseSync(fixture.path)
   let harness: WatchHarness | null = null
   try {
-    const handlers = registeredHandlers(bridge.socketPath, fixture.path)
     let releaseGate!: () => void
-    const gate = new Promise<void>((resolve) => {
-      releaseGate = resolve
-    })
     harness = startWatch(
-      handlers,
+      registeredHandlers(bridge.socketPath, fixture.path),
       {
         conversationId: identity.conversationId,
         instanceId: identity.instanceId,
         sinceEntryId: 3,
       },
-      gate,
+      new Promise<void>((resolve) => {
+        releaseGate = resolve
+      }),
     )
     await waitFor(() => {
       return bridge.watchConnectionCount() === 1
@@ -436,9 +434,8 @@ test('watch は flush 中の changed 通知をまとめて一度だけ再 push �
     await waitFor(() => {
       return harness !== null && harness.events.length === 2
     }, '2回目の push (queue 後)')
-    const second = mainConversationWatchRpc.event.parse(harness.events[1])
     expect(
-      second.entries.map((entry) => {
+      mainConversationWatchRpc.event.parse(harness.events[1]).entries.map((entry) => {
         return entry.entryId
       }),
     ).toEqual([5])
@@ -455,9 +452,9 @@ test('watch は flush 中の changed 通知をまとめて一度だけ再 push �
 test('watch は identity 未確定の input を拒否する', async () => {
   const bridge = await startWatchBridge({ conversationId: identity.conversationId })
   try {
-    const handlers = registeredHandlers(bridge.socketPath, '/unused/agent.sqlite')
-    const harness = startWatch(handlers, {})
-    await expect(harness.done).rejects.toThrow(/identity がまだ確定していません/u)
+    await expect(
+      startWatch(registeredHandlers(bridge.socketPath, '/unused/agent.sqlite'), {}).done,
+    ).rejects.toThrow(/identity がまだ確定していません/u)
   } finally {
     await bridge.close()
   }
@@ -470,8 +467,7 @@ test('watch は Bridge の恒久エラーフレームで終了する', async () 
       failWatchWith: code,
     })
     try {
-      const handlers = registeredHandlers(bridge.socketPath, '/unused/agent.sqlite')
-      const harness = startWatch(handlers, {
+      const harness = startWatch(registeredHandlers(bridge.socketPath, '/unused/agent.sqlite'), {
         conversationId: identity.conversationId,
         instanceId: identity.instanceId,
       })
@@ -489,12 +485,12 @@ test('watch は Bridge の恒久エラーフレームで終了する', async () 
 test('watch は input の identity が attach 結果と違う場合を拒否する', async () => {
   const bridge = await startWatchBridge({ conversationId: identity.conversationId })
   try {
-    const handlers = registeredHandlers(bridge.socketPath, '/unused/agent.sqlite')
-    const harness = startWatch(handlers, {
-      conversationId: identity.conversationId + 1,
-      instanceId: identity.instanceId,
-    })
-    await expect(harness.done).rejects.toThrow(/Araya main conversation が切り替わりました/u)
+    await expect(
+      startWatch(registeredHandlers(bridge.socketPath, '/unused/agent.sqlite'), {
+        conversationId: identity.conversationId + 1,
+        instanceId: identity.instanceId,
+      }).done,
+    ).rejects.toThrow(/Araya main conversation が切り替わりました/u)
     expect(bridge.watchConnectionCount()).toBe(0)
   } finally {
     await bridge.close()
