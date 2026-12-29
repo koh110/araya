@@ -31,27 +31,26 @@ async function runProcess(command: string, args: string[], env: NodeJS.ProcessEn
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr.push(chunk)
   })
-  const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-    (resolve, reject) => {
-      child.once('error', reject)
-      child.once('close', (code, signal) => {
-        resolve({ code, signal })
-      })
-    },
-  )
 
-  return { exit, stdout: stdout.join(''), stderr: stderr.join('') }
+  return {
+    exit: await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve, reject) => {
+        child.once('error', reject)
+        child.once('close', (code, signal) => {
+          resolve({ code, signal })
+        })
+      },
+    ),
+    stdout: stdout.join(''),
+    stderr: stderr.join(''),
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function packTarball(
-  args: string[],
-  packDirectory: string,
-  env: NodeJS.ProcessEnv,
-): Promise<string> {
+async function packTarball(args: string[], packDirectory: string, env: NodeJS.ProcessEnv) {
   // npm test は先に clean build を実行する。並列 test 中の再 build で生成物を消さないよう
   // script（prepack の build）を抑止する。
   const result = await runProcess(
@@ -101,9 +100,6 @@ test('pack-install: shared と root の tarball を一時 prefix に install す
   }
 
   try {
-    const sharedTarball = await packTarball(['--workspace', '@araya/shared'], packDirectory, env)
-    const arayaTarball = await packTarball([], packDirectory, env)
-
     const install = await runProcess(
       'npm',
       [
@@ -114,8 +110,9 @@ test('pack-install: shared と root の tarball を一時 prefix に install す
         '--no-audit',
         '--no-fund',
         '--force',
-        sharedTarball,
-        arayaTarball,
+        // shared、root の順に pack する
+        await packTarball(['--workspace', '@araya/shared'], packDirectory, env),
+        await packTarball([], packDirectory, env),
       ],
       env,
       root,

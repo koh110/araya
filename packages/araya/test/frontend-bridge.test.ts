@@ -30,8 +30,7 @@ async function requestFrontendBridge(socketPath: string, request: unknown) {
     })
     socket.once('end', () => {
       try {
-        const response: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        resolve(response)
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch (error) {
         reject(error)
       }
@@ -58,96 +57,98 @@ test('P1a frontend bridge: status と attach は既存 main session を読み取
   let bridgeSocketMode: number | undefined
 
   try {
-    const exitCode = await main({
-      dataDir,
-      env: {
-        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
-        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
-        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
-        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
-        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
-      },
-      stopSignal: stopController.signal,
-      createChatSession: async () => {
-        return {
-          describe: () => {
-            return {
-              conversationId: 741,
-              progress: {
-                main: {
-                  operation: 'bash',
-                  detail: progressSecret,
-                  phaseStartedAtMs: 12345,
-                  phaseStartedAtIsEstimated: false,
-                },
-                children: [
-                  {
-                    name: 'synthetic-sensitive-child-name',
-                    operation: 'read',
-                    detail: progressSecret,
-                    phaseStartedAtMs: 23456,
-                    phaseStartedAtIsEstimated: true,
-                    requestStartedAtMs: 10000,
-                  },
-                ],
-              },
-            }
-          },
-          async submit() {
-            return ''
-          },
-          async reset() {
-            resetCount += 1
-          },
-          async stop() {
-            stopCount += 1
-          },
-          async close() {
-            closeCount += 1
-          },
-        }
-      },
-      log: () => {},
-      discord: {
-        fetch: async () => {
-          return { ok: true }
+    assert.equal(
+      await main({
+        dataDir,
+        env: {
+          ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+          ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
+          ARAYA_DISCORD_GUILD_ID: GUILD_ID,
+          ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
+          ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
         },
-        verifyUnit: false,
-        createGateway: async (_config, handlers) => {
+        stopSignal: stopController.signal,
+        createChatSession: async () => {
           return {
-            async connect() {
-              try {
-                await handlers.onReady('998877665544332211')
-                statusResponse = await requestFrontendBridge(socketPath, {
-                  version: 1,
-                  id: 'status-1',
-                  op: 'bridge.status',
-                })
-                attachResponse = await requestFrontendBridge(socketPath, {
-                  version: 1,
-                  id: 'attach-1',
-                  op: 'conversation.attach',
-                })
-                bridgeDirectoryMode = (await fs.stat(path.dirname(socketPath))).mode & 0o777
-                bridgeSocketMode = (await fs.stat(socketPath)).mode & 0o777
-                disconnectState = { closeCount, resetCount, stopCount }
-              } catch (error) {
-                bridgeError = error
-              } finally {
-                stopController.abort()
+            describe: () => {
+              return {
+                conversationId: 741,
+                progress: {
+                  main: {
+                    operation: 'bash',
+                    detail: progressSecret,
+                    phaseStartedAtMs: 12345,
+                    phaseStartedAtIsEstimated: false,
+                  },
+                  children: [
+                    {
+                      name: 'synthetic-sensitive-child-name',
+                      operation: 'read',
+                      detail: progressSecret,
+                      phaseStartedAtMs: 23456,
+                      phaseStartedAtIsEstimated: true,
+                      requestStartedAtMs: 10000,
+                    },
+                  ],
+                },
               }
             },
-            async sendText() {},
-            async registerCommands() {
-              return 2
+            async submit() {
+              return ''
             },
-            async close() {},
+            async reset() {
+              resetCount += 1
+            },
+            async stop() {
+              stopCount += 1
+            },
+            async close() {
+              closeCount += 1
+            },
           }
         },
-      },
-    })
+        log: () => {},
+        discord: {
+          fetch: async () => {
+            return { ok: true }
+          },
+          verifyUnit: false,
+          createGateway: async (_config, handlers) => {
+            return {
+              async connect() {
+                try {
+                  await handlers.onReady('998877665544332211')
+                  statusResponse = await requestFrontendBridge(socketPath, {
+                    version: 1,
+                    id: 'status-1',
+                    op: 'bridge.status',
+                  })
+                  attachResponse = await requestFrontendBridge(socketPath, {
+                    version: 1,
+                    id: 'attach-1',
+                    op: 'conversation.attach',
+                  })
+                  bridgeDirectoryMode = (await fs.stat(path.dirname(socketPath))).mode & 0o777
+                  bridgeSocketMode = (await fs.stat(socketPath)).mode & 0o777
+                  disconnectState = { closeCount, resetCount, stopCount }
+                } catch (error) {
+                  bridgeError = error
+                } finally {
+                  stopController.abort()
+                }
+              },
+              async sendText() {},
+              async registerCommands() {
+                return 2
+              },
+              async close() {},
+            }
+          },
+        },
+      }),
+      0,
+    )
 
-    assert.equal(exitCode, 0)
     assert.equal(bridgeError, undefined, '環境変数を渡さなくても bridge.status へ接続できる')
     assert.deepEqual(statusResponse, {
       version: 1,
@@ -212,52 +213,54 @@ test('P1a frontend bridge: unsafe socket directory で起動を拒否しても D
   await fs.writeFile(bridgeDirectory, originalContent, { mode: 0o600 })
 
   try {
-    const exitCode = await main({
-      dataDir,
-      env: {
-        ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
-        ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
-        ARAYA_DISCORD_GUILD_ID: GUILD_ID,
-        ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
-        ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
-      },
-      stopSignal: stopController.signal,
-      createChatSession: async () => {
-        return {
-          describe: () => {
-            return { conversationId: 741 }
-          },
-          async submit() {
-            return ''
-          },
-          async reset() {},
-          async close() {},
-        }
-      },
-      log: (entry) => {
-        logs.push(entry)
-      },
-      discord: {
-        fetch: async () => {
-          return { ok: true }
+    assert.equal(
+      await main({
+        dataDir,
+        env: {
+          ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+          ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
+          ARAYA_DISCORD_GUILD_ID: GUILD_ID,
+          ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
+          ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
         },
-        verifyUnit: false,
-        createGateway: async () => {
+        stopSignal: stopController.signal,
+        createChatSession: async () => {
           return {
-            async connect() {
-              stopController.abort()
+            describe: () => {
+              return { conversationId: 741 }
             },
-            async sendText() {},
-            async registerCommands() {
-              return 2
+            async submit() {
+              return ''
             },
+            async reset() {},
             async close() {},
           }
         },
-      },
-    })
+        log: (entry) => {
+          logs.push(entry)
+        },
+        discord: {
+          fetch: async () => {
+            return { ok: true }
+          },
+          verifyUnit: false,
+          createGateway: async () => {
+            return {
+              async connect() {
+                stopController.abort()
+              },
+              async sendText() {},
+              async registerCommands() {
+                return 2
+              },
+              async close() {},
+            }
+          },
+        },
+      }),
+      0,
+    )
 
-    assert.equal(exitCode, 0)
     assert.equal(await fs.readFile(bridgeDirectory, 'utf8'), originalContent)
     assert.equal(
       logs.some((entry) => {
