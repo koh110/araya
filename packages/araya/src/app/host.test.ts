@@ -8,7 +8,7 @@ import { createRedactor } from '../infrastructure/redaction.ts'
 import type { ArayaAgentSession } from '../agent/host.ts'
 import { createAppHost } from './host.ts'
 
-function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSession {
+function fakeSession(overrides: Partial<ArayaAgentSession> = {}) {
   return {
     submit: async () => {
       return ''
@@ -19,7 +19,7 @@ function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSess
       return { conversationId: null }
     },
     ...overrides,
-  }
+  } satisfies ArayaAgentSession
 }
 
 function appHostDependencies(overrides: Record<string, unknown> = {}) {
@@ -53,13 +53,13 @@ function appHostDependencies(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
+function delay(ms: number) {
+  return new Promise<void>((resolve) => {
     setTimeout(resolve, ms)
   })
 }
 
-async function waitFor(condition: () => boolean, timeoutMs = 1_000): Promise<boolean> {
+async function waitFor(condition: () => boolean, timeoutMs = 1_000) {
   const deadline = Date.now() + timeoutMs
 
   while (Date.now() < deadline) {
@@ -88,9 +88,7 @@ test('start は session を生成して transport port を agent host へ配線�
     })
     const host = createAppHost({ ...deps, dataDir })
 
-    const result = await host.start()
-
-    assert.equal(result.ok, true)
+    assert.equal((await host.start()).ok, true)
     assert.equal(host.session(), session)
     assert.equal(captured?.dataDir, dataDir)
     // transport の report / progress 配送は core が session factory へそのまま渡す
@@ -243,9 +241,10 @@ test('close が budget を超えると shutdown は timeout を返す', async ()
     const host = createAppHost({ ...deps, dataDir })
 
     await host.start()
-    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 20 })
-
-    assert.equal(outcome.session, 'timeout')
+    assert.equal(
+      (await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 20 })).session,
+      'timeout',
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
@@ -271,9 +270,10 @@ test('loop 実行後の shutdown は stop して settled を返す', async () =>
     await host.startLoop()
 
     // shutdown は stop → settle の順。stop で run を止めるので settle は完走する
-    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
-
-    assert.equal(outcome.loop, 'settled')
+    assert.equal(
+      (await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })).loop,
+      'settled',
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
@@ -294,9 +294,7 @@ test('transportReady が true なら start が loop を自動起動し、shutdow
     })
     const host = createAppHost({ ...deps, dataDir })
 
-    const result = await host.start()
-
-    assert.equal(result.ok, true)
+    assert.equal((await host.start()).ok, true)
     // 自動起動は非同期。loop host の state log appearance を待つ
     assert.equal(
       await waitFor(() => {
@@ -335,9 +333,10 @@ test('transportReady が false なら start は loop を起動しない（gatewa
     // 起動 task の完了を shutdown の budget 待ちに任せず、ここでは少し待ってから確認する
     await delay(50)
 
-    const outcome = await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })
-
-    assert.equal(outcome.loop, 'not_started')
+    assert.equal(
+      (await host.shutdown({ loopBudgetMs: 1_000, sessionBudgetMs: 1_000 })).loop,
+      'not_started',
+    )
     assert.equal(
       logs.some((event) => {
         return event.type === 'loop_state' || event.type === 'loop_disabled'
@@ -367,15 +366,18 @@ test('onQuiesce は loop settle と session close の間に呼ばれる', async 
 
     await host.start()
 
-    const outcome = await host.shutdown({
-      loopBudgetMs: 1_000,
-      sessionBudgetMs: 1_000,
-      onQuiesce: async () => {
-        events.push('quiesce')
-      },
-    })
-
-    assert.equal(outcome.session, 'closed')
+    assert.equal(
+      (
+        await host.shutdown({
+          loopBudgetMs: 1_000,
+          sessionBudgetMs: 1_000,
+          onQuiesce: async () => {
+            events.push('quiesce')
+          },
+        })
+      ).session,
+      'closed',
+    )
     // loop 未起動でも quiesce → session close の順を守る（viewer を先に止める契約）
     assert.deepEqual(events, ['quiesce', 'close'])
   } finally {

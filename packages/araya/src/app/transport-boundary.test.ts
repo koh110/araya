@@ -25,9 +25,9 @@ test('依存方向: discord/ の外の module は discord/ を import しない'
       continue
     }
 
-    const source = await fs.readFile(path.join(SRC, file), 'utf8')
-
-    if (/(?:from |import\()'[./]*\/discord\//u.test(source)) {
+    if (
+      /(?:from |import\()'[./]*\/discord\//u.test(await fs.readFile(path.join(SRC, file), 'utf8'))
+    ) {
       violations.push(file)
     }
   }

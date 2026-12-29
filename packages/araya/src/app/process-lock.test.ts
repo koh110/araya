@@ -17,17 +17,15 @@ import {
 const DEAD_PID = 2_147_483_647
 const MIN_LOCK_AGE_MS = 5_000
 
-async function createDataDir(prefix: string): Promise<string> {
+async function createDataDir(prefix: string) {
   return await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))
 }
 
-async function createLockDir(dataDir: string, mtimeMs: number): Promise<string> {
+async function createLockDir(dataDir: string, mtimeMs: number) {
   const lockPath = processLockPath(dataDir)
   await fs.mkdir(lockPath)
   const when = new Date(mtimeMs)
   await fs.utimes(lockPath, when, when)
-
-  return lockPath
 }
 
 test('process lock: 取得中の holder は alive で、lock はそのまま残る', async () => {
@@ -39,12 +37,11 @@ test('process lock: 取得中の holder は alive で、lock はそのまま残�
     assert.equal(lockOwnerStatus(owner), 'alive')
 
     await writeDiscordLockOwner(dataDir, owner)
-    const ownerStat = await fs.stat(processOwnerPath(dataDir))
-    assert.equal(ownerStat.mode & 0o777, 0o600)
+    assert.equal((await fs.stat(processOwnerPath(dataDir))).mode & 0o777, 0o600)
 
-    const lockPath = await createLockDir(dataDir, Date.now() - 20_000)
+    await createLockDir(dataDir, Date.now() - 20_000)
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.now()
       },
       minLockAgeMs: MIN_LOCK_AGE_MS,
@@ -54,7 +51,7 @@ test('process lock: 取得中の holder は alive で、lock はそのまま残�
     assert.equal(reclaim.reclaimed, false)
     assert.equal(reclaim.ownerPid, process.pid)
     // 生存 holder の lock を奪わない
-    await fs.access(lockPath)
+    await fs.access(processLockPath(dataDir))
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
@@ -64,7 +61,7 @@ test('process lock: 死んだ holder の残留は stale（30 s）を待たずに
   const dataDir = await createDataDir('araya-process-lock-dead-')
 
   try {
-    const lockPath = await createLockDir(dataDir, Date.now() - 20_000)
+    await createLockDir(dataDir, Date.now() - 20_000)
     await writeDiscordLockOwner(dataDir, {
       pid: DEAD_PID,
       starttime: null,
@@ -73,7 +70,7 @@ test('process lock: 死んだ holder の残留は stale（30 s）を待たずに
     })
 
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.now()
       },
       minLockAgeMs: MIN_LOCK_AGE_MS,
@@ -83,7 +80,7 @@ test('process lock: 死んだ holder の残留は stale（30 s）を待たずに
     assert.equal(reclaim.reason, 'reclaimed')
     assert.equal(reclaim.ownerStatus, 'dead')
     assert.ok(reclaim.lockAgeMs >= 19_000)
-    await assert.rejects(fs.access(lockPath), { code: 'ENOENT' })
+    await assert.rejects(fs.access(processLockPath(dataDir)), { code: 'ENOENT' })
     // 回収側が owner record も片付ける（次の起動が古い owner を誤読しない）
     await assert.rejects(fs.access(processOwnerPath(dataDir)), { code: 'ENOENT' })
   } finally {
@@ -95,7 +92,7 @@ test('process lock: mtime が新しい（refresh 中）なら holder が死ん�
   const dataDir = await createDataDir('araya-process-lock-fresh-')
 
   try {
-    const lockPath = await createLockDir(dataDir, Date.now())
+    await createLockDir(dataDir, Date.now())
     await writeDiscordLockOwner(dataDir, {
       pid: DEAD_PID,
       starttime: null,
@@ -104,7 +101,7 @@ test('process lock: mtime が新しい（refresh 中）なら holder が死ん�
     })
 
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.now()
       },
       minLockAgeMs: MIN_LOCK_AGE_MS,
@@ -113,30 +110,31 @@ test('process lock: mtime が新しい（refresh 中）なら holder が死ん�
     assert.equal(reclaim.reason, 'lock_fresh')
     assert.equal(reclaim.reclaimed, false)
     assert.equal(reclaim.ownerStatus, 'dead')
-    await fs.access(lockPath)
+    await fs.access(processLockPath(dataDir))
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
 
 test('process lock: 同じ PID でも starttime が違えば PID 再利用として扱う', () => {
-  const status = lockOwnerStatus({
-    pid: process.pid,
-    starttime: 'not-the-real-starttime',
-    startedAt: new Date().toISOString(),
-    hostname: 'synthetic',
-  })
-
-  assert.equal(status, 'pid_reused')
+  assert.equal(
+    lockOwnerStatus({
+      pid: process.pid,
+      starttime: 'not-the-real-starttime',
+      startedAt: new Date().toISOString(),
+      hostname: 'synthetic',
+    }),
+    'pid_reused',
+  )
 })
 
 test('process lock: owner record が無い残留（古い build）は stale 判定に任せる', async () => {
   const dataDir = await createDataDir('araya-process-lock-no-owner-')
 
   try {
-    const lockPath = await createLockDir(dataDir, Date.now() - 20_000)
+    await createLockDir(dataDir, Date.now() - 20_000)
     const reclaim = await reclaimDeadDiscordProcessLock(dataDir, {
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.now()
       },
       minLockAgeMs: MIN_LOCK_AGE_MS,
@@ -145,7 +143,7 @@ test('process lock: owner record が無い残留（古い build）は stale 判�
     assert.equal(reclaim.reason, 'no_owner_record')
     assert.equal(reclaim.reclaimed, false)
     assert.equal(reclaim.ownerPid, null)
-    await fs.access(lockPath)
+    await fs.access(processLockPath(dataDir))
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }
