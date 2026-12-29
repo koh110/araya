@@ -10,13 +10,11 @@ import { Echo, WorkerKind } from './chord-worker-contract.ts'
 
 const entry = fileURLToPath(new URL('./chord-worker-entry.ts', import.meta.url))
 
-function pidOf(
-  state: { readonly status: string; readonly pid?: number } | undefined,
-): number | undefined {
+function pidOf(state: { readonly status: string; readonly pid?: number } | undefined) {
   return state?.status === 'running' ? state.pid : undefined
 }
 
-async function waitFor(condition: () => boolean, timeoutMs = 15_000): Promise<void> {
+async function waitFor(condition: () => boolean, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs
   while (!condition()) {
     if (Date.now() > deadline) {
@@ -30,7 +28,7 @@ async function waitFor(condition: () => boolean, timeoutMs = 15_000): Promise<vo
 
 test('実 worker プロセス（createWorkers / workerMain）: worker を fork し、RPC でき、stop 後に再起動する', async () => {
   const errors: unknown[] = []
-  const onError = (error: unknown) => {
+  function onError(error: unknown) {
     errors.push(error)
   }
   const server = createHost({
@@ -38,23 +36,22 @@ test('実 worker プロセス（createWorkers / workerMain）: worker を fork �
     principal: { kind: 'server' },
     onError,
   })
-  const plugins = createPlugins(
-    {
-      roots: [],
-      kinds: {
-        worker: { platform: 'node', hostPackages: ['@earendil-works/chord'] },
-      },
-      onError,
-    },
-    BACKGROUND_CONTEXT,
-  )
   const workers = await createWorkers(
     server,
     WorkerKind,
     {
       kind: 'worker',
       entry,
-      plugins,
+      plugins: createPlugins(
+        {
+          roots: [],
+          kinds: {
+            worker: { platform: 'node', hostPackages: ['@earendil-works/chord'] },
+          },
+          onError,
+        },
+        BACKGROUND_CONTEXT,
+      ),
       authorize: () => {
         return true
       },
@@ -90,7 +87,7 @@ test('実 worker プロセス（createWorkers / workerMain）: worker を fork �
   await waitFor(() => {
     return workers.state.value[address.key]?.status === 'running'
   })
-  const firstPid = pidOf(workers.state.value[address.key])
+  const pids = [pidOf(workers.state.value[address.key])]
   first.release()
 
   await workers.stop(address, BACKGROUND_CONTEXT)
@@ -106,7 +103,8 @@ test('実 worker プロセス（createWorkers / workerMain）: worker を fork �
   await waitFor(() => {
     return workers.state.value[address.key]?.status === 'running'
   })
-  expect(pidOf(workers.state.value[address.key])).not.toBe(firstPid)
+  pids.push(pidOf(workers.state.value[address.key]))
+  expect(pids[1]).not.toBe(pids[0])
   second.release()
   expect(errors).toEqual([])
 })

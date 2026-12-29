@@ -78,10 +78,11 @@ test('suppression audit CLI fails when a suppression comment exists', async () =
     await mkdir(join(root, 'packages/araya/src'), { recursive: true })
     await writeFile(join(root, 'packages/araya/src/example.ts'), '// eslint-disable\n')
 
-    const checkerPath = fileURLToPath(
-      new URL('../../../scripts/check-suppressions.ts', import.meta.url),
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('../../../scripts/check-suppressions.ts', import.meta.url)), root],
+      { encoding: 'utf8' },
     )
-    const result = spawnSync(process.execPath, [checkerPath, root], { encoding: 'utf8' })
 
     assert.equal(result.error, undefined)
     assert.equal(result.status, 1)

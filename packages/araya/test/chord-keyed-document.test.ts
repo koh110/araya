@@ -42,21 +42,8 @@ const Probe = local('probe.keyed', {
   },
 })
 
-async function openHost(path: string) {
-  const db = await openNodeSqliteDatabase(path)
-  const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
-  const host = createHost({ principal: { kind: 'test' }, store, onError: () => {} })
-  let closed = false
-  async function close() {
-    if (closed) return
-    closed = true
-    await host.close(BACKGROUND_CONTEXT)
-    await store.close(BACKGROUND_CONTEXT)
-    await db.close()
-  }
-  onTestFinished(close)
-  const staleWrites: ((context: Context) => Promise<void>)[] = []
-  const facet = defineFacet((facetHost) => {
+function probeFacet(staleWrites: ((context: Context) => Promise<void>)[]) {
+  return defineFacet((facetHost) => {
     facetHost.serve(Probe, (_params, self) => {
       const counters = self.document(Counter)
       staleWrites.push((context) => {
@@ -93,8 +80,26 @@ async function openHost(path: string) {
       }
     })
   })
-  const report = await host.load([{ name: 'probe', facet }], BACKGROUND_CONTEXT)
-  expect(report.failed).toEqual([])
+}
+
+async function openHost(path: string) {
+  const db = await openNodeSqliteDatabase(path)
+  const store = await openStore(sqliteBackend(db), BACKGROUND_CONTEXT)
+  const host = createHost({ principal: { kind: 'test' }, store, onError: () => {} })
+  let closed = false
+  async function close() {
+    if (closed) return
+    closed = true
+    await host.close(BACKGROUND_CONTEXT)
+    await store.close(BACKGROUND_CONTEXT)
+    await db.close()
+  }
+  onTestFinished(close)
+  const staleWrites: ((context: Context) => Promise<void>)[] = []
+  expect(
+    (await host.load([{ name: 'probe', facet: probeFacet(staleWrites) }], BACKGROUND_CONTEXT))
+      .failed,
+  ).toEqual([])
   return {
     host,
     close,
@@ -136,6 +141,5 @@ test('reload で取り除いた plugin の古い handle からは書き込めな
   })
   await first.close()
 
-  const second = await openHost(path)
-  expect(await second.ref.read(BACKGROUND_CONTEXT)).toBe('a=1')
+  expect(await (await openHost(path)).ref.read(BACKGROUND_CONTEXT)).toBe('a=1')
 })
