@@ -50,7 +50,7 @@ import { loopOverview } from './core/loop-overview.ts'
 
 export { defaultAgentDbPath, defaultLoopStatePath } from './config.ts'
 
-function assertLoopGoalMutationEnabled(): void {
+function assertLoopGoalMutationEnabled() {
   if (!loopGoalEditingEnabled()) {
     throw new Error(
       '明示的な Loop state path または Bridge socket path が設定されているため、Goal の編集・削除を無効にしています',
@@ -58,7 +58,7 @@ function assertLoopGoalMutationEnabled(): void {
   }
 }
 
-export function registerMonitorHandlers(server: PluginServerContext): void {
+export function registerMonitorHandlers(server: PluginServerContext) {
   registerMainConversationHandlers(server, defaultFrontendBridgeSocketPath(), defaultAgentDbPath())
 
   server.handle(listSessionsRpc, () => {
@@ -78,34 +78,35 @@ export function registerMonitorHandlers(server: PluginServerContext): void {
     return readTailEntryText(defaultAgentDbPath(), input.conversationId, input.entryId)
   })
   server.handle(loopOverviewRpc, () => {
-    const overview = loopOverview(defaultLoopStatePath(), Date.now(), loopGoalEditingEnabled())
-    return { overview }
+    return { overview: loopOverview(defaultLoopStatePath(), Date.now(), loopGoalEditingEnabled()) }
   })
   server.handle(loopStateJsonReadRpc, () => {
     return readLoopStateJsonThroughBridge(defaultFrontendBridgeSocketPath(), defaultLoopStatePath())
   })
   server.handle(loopStateJsonWriteRpc, async (input) => {
-    const snapshot = await writeLoopStateJsonThroughBridge(
+    const { revision } = await writeLoopStateJsonThroughBridge(
       defaultFrontendBridgeSocketPath(),
       defaultLoopStatePath(),
       input.json,
       input.expectedRevision,
     )
-    return { revision: snapshot.revision }
+    return { revision }
   })
   server.handle(decisionInboxRpc, async (input) => {
-    const snapshot = await readDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), {
-      cursor: input.cursor ?? null,
-      limit: input.limit ?? 20,
-    })
-    return { snapshot }
+    return {
+      snapshot: await readDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), {
+        cursor: input.cursor ?? null,
+        limit: input.limit ?? 20,
+      }),
+    }
   })
   server.handle(decisionInboxArchiveListRpc, async (input) => {
-    const snapshot = await readDecisionInboxArchiveThroughBridge(
-      defaultFrontendBridgeSocketPath(),
-      { cursor: input.cursor ?? null, limit: input.limit ?? 20 },
-    )
-    return { snapshot }
+    return {
+      snapshot: await readDecisionInboxArchiveThroughBridge(defaultFrontendBridgeSocketPath(), {
+        cursor: input.cursor ?? null,
+        limit: input.limit ?? 20,
+      }),
+    }
   })
   server.handle(decisionInboxArchiveItemRpc, async (input) => {
     await archiveDecisionInboxThroughBridge(defaultFrontendBridgeSocketPath(), input.itemId)

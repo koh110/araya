@@ -307,12 +307,12 @@ function isControlOptions(value: unknown): value is Record<string, string | numb
   )
 }
 
-function safeProgressActivity(activity: ProgressActivity): ProgressView {
+function safeProgressActivity(activity: ProgressActivity) {
   return {
     operation: activity.operation,
     phaseStartedAtMs: activity.phaseStartedAtMs,
     phaseStartedAtIsEstimated: activity.phaseStartedAtIsEstimated,
-  }
+  } satisfies ProgressView
 }
 
 function statusResult(description: FrontendBridgeSessionDescription) {
@@ -392,698 +392,709 @@ function loopHistoryResult(runs: readonly LoopRun[], cursor: string | null, limi
   }
 }
 
-function validateRequest(
-  value: unknown,
-): { ok: true; request: BridgeRequest } | { ok: false; response: BridgeResponse } {
-  if (!isRecord(value)) {
-    return { ok: false, response: errorResponse(null, 'invalid_request') }
-  }
+type BridgeValidation =
+  | { ok: true; request: BridgeRequest }
+  | { ok: false; response: BridgeResponse }
 
-  const id = typeof value.id === 'string' && REQUEST_ID_PATTERN.test(value.id) ? value.id : null
+// 検証の各 return が BridgeValidation として型付けされるように、callback の型を固定する
+function asBridgeValidation(validate: () => BridgeValidation) {
+  return validate()
+}
 
-  if (value.version !== FRONTEND_BRIDGE_PROTOCOL_VERSION) {
-    return { ok: false, response: errorResponse(id, 'unsupported_version') }
-  }
+function validateRequest(value: unknown) {
+  return asBridgeValidation(() => {
+    if (!isRecord(value)) {
+      return { ok: false, response: errorResponse(null, 'invalid_request') }
+    }
 
-  if (id === null || typeof value.op !== 'string') {
-    return { ok: false, response: errorResponse(id, 'invalid_request') }
-  }
+    const id = typeof value.id === 'string' && REQUEST_ID_PATTERN.test(value.id) ? value.id : null
 
-  if (value.op === 'bridge.status') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op'].includes(key)
-      })
-    ) {
+    if (value.version !== FRONTEND_BRIDGE_PROTOCOL_VERSION) {
+      return { ok: false, response: errorResponse(id, 'unsupported_version') }
+    }
+
+    if (id === null || typeof value.op !== 'string') {
       return { ok: false, response: errorResponse(id, 'invalid_request') }
     }
 
-    return { ok: true, request: { version: 1, id, op: 'bridge.status' } }
-  }
-
-  if (value.op === 'conversation.attach') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op'].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    return { ok: true, request: { version: 1, id, op: 'conversation.attach' } }
-  }
-
-  if (value.op === 'conversation.stop-child') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'conversationId', 'ownerConversationId'].includes(key)
-      }) ||
-      typeof value.conversationId !== 'number' ||
-      !Number.isSafeInteger(value.conversationId) ||
-      value.conversationId < 0 ||
-      typeof value.ownerConversationId !== 'number' ||
-      !Number.isSafeInteger(value.ownerConversationId) ||
-      value.ownerConversationId < 0
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'conversation.stop-child',
-        conversationId: value.conversationId,
-        ownerConversationId: value.ownerConversationId,
-      },
-    }
-  }
-
-  if (value.op === 'conversation.watch') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'conversationId'].includes(key)
-      }) ||
-      (value.conversationId !== undefined &&
-        (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'conversation.watch',
-        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
-      },
-    }
-  }
-
-  if (value.op === 'conversation.model') {
-    const includeAvailable = value.includeAvailable ?? false
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'includeAvailable'].includes(key)
-      }) ||
-      typeof includeAvailable !== 'boolean'
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    return { ok: true, request: { version: 1, id, op: 'conversation.model', includeAvailable } }
-  }
-
-  if (value.op === 'control.execute') {
-    const isLoopGoalUpdate =
-      value.commandName === 'loop' &&
-      value.subcommandGroup === 'goal' &&
-      value.subcommand === 'update'
-
-    if (
-      Object.keys(value).some((key) => {
-        return ![
-          'version',
-          'id',
-          'op',
-          'requestId',
-          'commandName',
-          'conversationId',
-          'subcommandGroup',
-          'subcommand',
-          'requiredCapability',
-          'options',
-        ].includes(key)
-      }) ||
-      (value.requiredCapability !== undefined &&
-        (!isLoopGoalUpdate || value.requiredCapability !== LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY)) ||
-      typeof value.requestId !== 'string' ||
-      !REQUEST_ID_PATTERN.test(value.requestId) ||
-      (value.commandName !== 'araya' && value.commandName !== 'loop') ||
-      (value.conversationId !== undefined &&
-        (typeof value.conversationId !== 'number' ||
-          !Number.isSafeInteger(value.conversationId))) ||
-      (value.subcommandGroup !== null &&
-        (typeof value.subcommandGroup !== 'string' ||
-          !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommandGroup))) ||
-      typeof value.subcommand !== 'string' ||
-      !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommand) ||
-      !isControlOptions(value.options) ||
-      Object.keys(value.options).length > 20 ||
-      Object.entries(value.options).some(([key, option]) => {
-        const maxOptionBytes =
-          isLoopGoalUpdate && key === 'review-at'
-            ? MAX_LOOP_REVIEW_AT_INPUT_BYTES
-            : isLoopGoalUpdate &&
-                ['objective', 'scope', 'constraint', 'constraint-append'].includes(key)
-              ? MAX_LOOP_GOAL_UPDATE_OPTION_BYTES
-              : 1_000
-
-        return (
-          !/^[a-z][a-z0-9_-]{0,31}$/u.test(key) ||
-          (typeof option === 'string' && Buffer.byteLength(option, 'utf8') > maxOptionBytes)
-        )
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'control.execute',
-        requestId: value.requestId,
-        commandName: value.commandName,
-        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
-        subcommandGroup: value.subcommandGroup,
-        subcommand: value.subcommand,
-        options: value.options,
-      },
-    }
-  }
-
-  if (value.op === 'loop.goal.delete.prepare') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'key', 'requiredCapability'].includes(key)
-      }) ||
-      typeof value.key !== 'string' ||
-      !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
-      value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'loop.goal.delete.prepare',
-        key: value.key,
-        requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
-      },
-    }
-  }
-
-  if (value.op === 'loop.goal.delete.retire' || value.op === 'loop.goal.delete.purge') {
-    if (
-      Object.keys(value).some((key) => {
-        return ![
-          'version',
-          'id',
-          'op',
-          'key',
-          'identity',
-          'revision',
-          'requiredCapability',
-        ].includes(key)
-      }) ||
-      typeof value.key !== 'string' ||
-      !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
-      typeof value.identity !== 'string' ||
-      !LOOP_GOAL_IDENTITY_PATTERN.test(value.identity) ||
-      typeof value.revision !== 'string' ||
-      !/^[0-9a-f]{64}$/u.test(value.revision) ||
-      value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: value.op,
-        key: value.key,
-        identity: value.identity,
-        revision: value.revision,
-        requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
-      },
-    }
-  }
-
-  if (value.op === 'loop.state-json.read') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'statePath'].includes(key)
-      }) ||
-      typeof value.statePath !== 'string' ||
-      !path.isAbsolute(value.statePath) ||
-      Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: { version: 1, id, op: 'loop.state-json.read', statePath: value.statePath },
-    }
-  }
-
-  if (value.op === 'loop.state-json.write') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'statePath', 'json', 'expectedRevision'].includes(key)
-      }) ||
-      typeof value.statePath !== 'string' ||
-      !path.isAbsolute(value.statePath) ||
-      Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024 ||
-      typeof value.json !== 'string' ||
-      Buffer.byteLength(value.json, 'utf8') > 5 * 1024 * 1024 ||
-      typeof value.expectedRevision !== 'string' ||
-      !/^[0-9a-f]{64}$/u.test(value.expectedRevision)
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'loop.state-json.write',
-        statePath: value.statePath,
-        json: value.json,
-        expectedRevision: value.expectedRevision,
-      },
-    }
-  }
-
-  if (value.op === 'loop.history') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    const cursor = value.cursor === undefined ? null : value.cursor
-    const limit = value.limit === undefined ? MAX_LOOP_HISTORY_ITEMS : value.limit
-
-    if (
-      (cursor !== null &&
-        (typeof cursor !== 'string' || !LOOP_HISTORY_CURSOR_PATTERN.test(cursor))) ||
-      typeof limit !== 'number' ||
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > MAX_LOOP_HISTORY_ITEMS
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    return { ok: true, request: { version: 1, id, op: 'loop.history', cursor, limit } }
-  }
-
-  if (value.op === 'decision.work-groups.list') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op'].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return { ok: true, request: { version: 1, id, op: 'decision.work-groups.list' } }
-  }
-
-  if (value.op === 'decision.work-groups.answer') {
-    const keys = [
-      'version',
-      'id',
-      'op',
-      'workGroupId',
-      'expectedRevision',
-      'answerRequestId',
-      'answers',
-    ]
-    if (
-      Object.keys(value).some((key) => {
-        return !keys.includes(key)
-      }) ||
-      typeof value.workGroupId !== 'string' ||
-      value.workGroupId.length < 1 ||
-      Buffer.byteLength(value.workGroupId, 'utf8') > 128 ||
-      typeof value.expectedRevision !== 'number' ||
-      !Number.isSafeInteger(value.expectedRevision) ||
-      value.expectedRevision < 1 ||
-      typeof value.answerRequestId !== 'string' ||
-      value.answerRequestId.length < 1 ||
-      Buffer.byteLength(value.answerRequestId, 'utf8') > 512 ||
-      !Array.isArray(value.answers) ||
-      value.answers.length < 1 ||
-      value.answers.length > 12
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    const answers: WorkGroupAnswer[] = []
-    for (const answer of value.answers) {
+    if (value.op === 'bridge.status') {
       if (
-        !isRecord(answer) ||
-        Object.keys(answer).some((key) => {
-          return !['questionId', 'choiceId', 'text'].includes(key)
-        }) ||
-        typeof answer.questionId !== 'string' ||
-        answer.questionId.length < 1 ||
-        Buffer.byteLength(answer.questionId, 'utf8') > 128 ||
-        (answer.choiceId !== null &&
-          (typeof answer.choiceId !== 'string' ||
-            Buffer.byteLength(answer.choiceId, 'utf8') > 80)) ||
-        (answer.text !== null &&
-          (typeof answer.text !== 'string' ||
-            Buffer.byteLength(answer.text, 'utf8') > MAX_DECISION_INBOX_ANSWER_TEXT_BYTES))
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op'].includes(key)
+        })
       ) {
         return { ok: false, response: errorResponse(id, 'invalid_request') }
       }
-      answers.push({
-        questionId: answer.questionId,
-        choiceId: answer.choiceId,
-        text: answer.text,
-      })
-    }
-    if (
-      new Set(
-        answers.map((answer) => {
-          return answer.questionId
-        }),
-      ).size !== answers.length
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'decision.work-groups.answer',
-        workGroupId: value.workGroupId,
-        expectedRevision: value.expectedRevision,
-        answerRequestId: value.answerRequestId,
-        answers,
-      },
-    }
-  }
 
-  if (value.op === 'decision.inbox') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    const cursor = value.cursor === undefined ? null : value.cursor
-    const limit = value.limit === undefined ? DECISION_INBOX_DEFAULT_LIMIT : value.limit
-    if (
-      (cursor !== null &&
-        (typeof cursor !== 'string' ||
-          Buffer.byteLength(cursor, 'utf8') > MAX_DECISION_INBOX_CURSOR_BYTES)) ||
-      typeof limit !== 'number' ||
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > DECISION_INBOX_MAX_LIMIT
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return { ok: true, request: { version: 1, id, op: 'decision.inbox', cursor, limit } }
-  }
-
-  if (value.op === 'decision.inbox.archive.list') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    const cursor = value.cursor === undefined ? null : value.cursor
-    const limit = value.limit === undefined ? DECISION_INBOX_DEFAULT_LIMIT : value.limit
-    if (
-      (cursor !== null &&
-        (typeof cursor !== 'string' ||
-          Buffer.byteLength(cursor, 'utf8') > MAX_DECISION_INBOX_CURSOR_BYTES)) ||
-      typeof limit !== 'number' ||
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > DECISION_INBOX_MAX_LIMIT
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: { version: 1, id, op: 'decision.inbox.archive.list', cursor, limit },
-    }
-  }
-
-  if (value.op === 'decision.inbox.archive') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'itemId'].includes(key)
-      }) ||
-      typeof value.itemId !== 'string' ||
-      value.itemId.length < 1 ||
-      Buffer.byteLength(value.itemId, 'utf8') > 512
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: { version: 1, id, op: 'decision.inbox.archive', itemId: value.itemId },
-    }
-  }
-
-  if (value.op === 'decision.inbox.answer') {
-    const keys = [
-      'version',
-      'id',
-      'op',
-      'itemId',
-      'questionId',
-      'choiceId',
-      'text',
-      'requestId',
-      'correctsAnswerId',
-    ]
-    const { itemId, questionId, choiceId, text, requestId, correctsAnswerId } = value
-    // 内容の検証（選択肢・質問 ID・requestId の形式など）は source 側の回答処理が行う。ここでは型と大きさだけを見る
-    if (
-      Object.keys(value).some((key) => {
-        return !keys.includes(key)
-      }) ||
-      typeof itemId !== 'string' ||
-      itemId.length < 1 ||
-      Buffer.byteLength(itemId, 'utf8') > 512 ||
-      typeof questionId !== 'string' ||
-      questionId.length < 1 ||
-      Buffer.byteLength(questionId, 'utf8') > 128 ||
-      (choiceId !== null && choiceId !== 'a' && choiceId !== 'b' && choiceId !== 'c') ||
-      typeof text !== 'string' ||
-      Buffer.byteLength(text, 'utf8') > MAX_DECISION_INBOX_ANSWER_TEXT_BYTES ||
-      typeof requestId !== 'string' ||
-      requestId.length < 1 ||
-      Buffer.byteLength(requestId, 'utf8') > 128 ||
-      (correctsAnswerId !== null &&
-        (typeof correctsAnswerId !== 'string' ||
-          correctsAnswerId.length < 1 ||
-          Buffer.byteLength(correctsAnswerId, 'utf8') > 128))
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'decision.inbox.answer',
-        itemId,
-        questionId,
-        choiceId,
-        text,
-        requestId,
-        correctsAnswerId,
-      },
-    }
-  }
-
-  if (value.op === 'notifications.history') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    const cursor = value.cursor === undefined ? null : value.cursor
-    const limit = value.limit === undefined ? MAX_NOTIFICATION_HISTORY_ITEMS : value.limit
-    if (
-      (cursor !== null &&
-        (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0)) ||
-      typeof limit !== 'number' ||
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > MAX_NOTIFICATION_HISTORY_ITEMS
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-    return {
-      ok: true,
-      request: { version: 1, id, op: 'notifications.history', cursor, limit },
-    }
-  }
-
-  if (value.op === 'conversation.history') {
-    if (
-      Object.keys(value).some((key) => {
-        return ![
-          'version',
-          'id',
-          'op',
-          'cursor',
-          'limit',
-          'includeTools',
-          'chunkLargeItems',
-        ].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
+      return { ok: true, request: { version: 1, id, op: 'bridge.status' } }
     }
 
-    const cursor = value.cursor === undefined ? null : value.cursor
-    const limit = value.limit === undefined ? DEFAULT_HISTORY_ITEMS : value.limit
+    if (value.op === 'conversation.attach') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op'].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
 
-    if (
-      (cursor !== null &&
-        (typeof cursor !== 'string' ||
-          cursor.length > 64 ||
-          (cursor !== 'latest' && !TRANSCRIPT_HISTORY_CURSOR_PATTERN.test(cursor)))) ||
-      (value.includeTools !== undefined && typeof value.includeTools !== 'boolean') ||
-      (value.chunkLargeItems !== undefined && typeof value.chunkLargeItems !== 'boolean') ||
-      (typeof cursor === 'string' && /:t:\d+$/u.test(cursor) && value.includeTools !== true) ||
-      typeof limit !== 'number' ||
-      !Number.isInteger(limit) ||
-      limit < 1 ||
-      limit > MAX_HISTORY_ITEMS ||
-      (cursor === 'latest' && (value.includeTools === true || value.chunkLargeItems === true))
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
+      return { ok: true, request: { version: 1, id, op: 'conversation.attach' } }
     }
 
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'conversation.history',
-        cursor,
-        limit,
-        ...(value.includeTools === undefined ? {} : { includeTools: value.includeTools }),
-        ...(value.chunkLargeItems === undefined ? {} : { chunkLargeItems: value.chunkLargeItems }),
-      },
-    }
-  }
+    if (value.op === 'conversation.stop-child') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'conversationId', 'ownerConversationId'].includes(key)
+        }) ||
+        typeof value.conversationId !== 'number' ||
+        !Number.isSafeInteger(value.conversationId) ||
+        value.conversationId < 0 ||
+        typeof value.ownerConversationId !== 'number' ||
+        !Number.isSafeInteger(value.ownerConversationId) ||
+        value.ownerConversationId < 0
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
 
-  if (value.op === 'conversation.submit') {
-    if (
-      Object.keys(value).some((key) => {
-        return !['version', 'id', 'op', 'requestId', 'content', 'conversationId'].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
-    }
-
-    if (
-      typeof value.requestId !== 'string' ||
-      !REQUEST_ID_PATTERN.test(value.requestId) ||
-      typeof value.content !== 'string' ||
-      value.content.trim() === '' ||
-      Buffer.byteLength(value.content, 'utf8') > FRONTEND_BRIDGE_MAX_CONTENT_BYTES ||
-      (value.conversationId !== undefined &&
-        (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'conversation.stop-child',
+          conversationId: value.conversationId,
+          ownerConversationId: value.ownerConversationId,
+        },
+      }
     }
 
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'conversation.submit',
-        requestId: value.requestId,
-        content: value.content,
-        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
-      },
-    }
-  }
+    if (value.op === 'conversation.watch') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'conversationId'].includes(key)
+        }) ||
+        (value.conversationId !== undefined &&
+          (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
 
-  if (value.op === 'conversation.wait') {
-    if (
-      Object.keys(value).some((key) => {
-        return ![
-          'version',
-          'id',
-          'op',
-          'requestId',
-          'waitMs',
-          'conversationId',
-          'includeResult',
-        ].includes(key)
-      })
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'conversation.watch',
+          ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
+        },
+      }
     }
 
-    const waitMs = value.waitMs === undefined ? 0 : value.waitMs
+    if (value.op === 'conversation.model') {
+      const includeAvailable = value.includeAvailable ?? false
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'includeAvailable'].includes(key)
+        }) ||
+        typeof includeAvailable !== 'boolean'
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
 
-    if (
-      typeof value.requestId !== 'string' ||
-      !REQUEST_ID_PATTERN.test(value.requestId) ||
-      typeof waitMs !== 'number' ||
-      !Number.isInteger(waitMs) ||
-      waitMs < 0 ||
-      waitMs > MAX_SUBMISSION_WAIT_MS ||
-      (value.conversationId !== undefined &&
-        (typeof value.conversationId !== 'number' ||
-          !Number.isSafeInteger(value.conversationId))) ||
-      (value.includeResult !== undefined && typeof value.includeResult !== 'boolean')
-    ) {
-      return { ok: false, response: errorResponse(id, 'invalid_request') }
+      return { ok: true, request: { version: 1, id, op: 'conversation.model', includeAvailable } }
     }
 
-    return {
-      ok: true,
-      request: {
-        version: 1,
-        id,
-        op: 'conversation.wait',
-        requestId: value.requestId,
-        waitMs,
-        ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
-        ...(value.includeResult === undefined ? {} : { includeResult: value.includeResult }),
-      },
-    }
-  }
+    if (value.op === 'control.execute') {
+      const isLoopGoalUpdate =
+        value.commandName === 'loop' &&
+        value.subcommandGroup === 'goal' &&
+        value.subcommand === 'update'
 
-  return { ok: false, response: errorResponse(id, 'unsupported_operation') }
+      if (
+        Object.keys(value).some((key) => {
+          return ![
+            'version',
+            'id',
+            'op',
+            'requestId',
+            'commandName',
+            'conversationId',
+            'subcommandGroup',
+            'subcommand',
+            'requiredCapability',
+            'options',
+          ].includes(key)
+        }) ||
+        (value.requiredCapability !== undefined &&
+          (!isLoopGoalUpdate ||
+            value.requiredCapability !== LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY)) ||
+        typeof value.requestId !== 'string' ||
+        !REQUEST_ID_PATTERN.test(value.requestId) ||
+        (value.commandName !== 'araya' && value.commandName !== 'loop') ||
+        (value.conversationId !== undefined &&
+          (typeof value.conversationId !== 'number' ||
+            !Number.isSafeInteger(value.conversationId))) ||
+        (value.subcommandGroup !== null &&
+          (typeof value.subcommandGroup !== 'string' ||
+            !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommandGroup))) ||
+        typeof value.subcommand !== 'string' ||
+        !/^[a-z][a-z0-9_-]{0,31}$/u.test(value.subcommand) ||
+        !isControlOptions(value.options) ||
+        Object.keys(value.options).length > 20 ||
+        Object.entries(value.options).some(([key, option]) => {
+          return (
+            !/^[a-z][a-z0-9_-]{0,31}$/u.test(key) ||
+            (typeof option === 'string' &&
+              Buffer.byteLength(option, 'utf8') >
+                (isLoopGoalUpdate && key === 'review-at'
+                  ? MAX_LOOP_REVIEW_AT_INPUT_BYTES
+                  : isLoopGoalUpdate &&
+                      ['objective', 'scope', 'constraint', 'constraint-append'].includes(key)
+                    ? MAX_LOOP_GOAL_UPDATE_OPTION_BYTES
+                    : 1_000))
+          )
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'control.execute',
+          requestId: value.requestId,
+          commandName: value.commandName,
+          ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
+          subcommandGroup: value.subcommandGroup,
+          subcommand: value.subcommand,
+          options: value.options,
+        },
+      }
+    }
+
+    if (value.op === 'loop.goal.delete.prepare') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'key', 'requiredCapability'].includes(key)
+        }) ||
+        typeof value.key !== 'string' ||
+        !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
+        value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'loop.goal.delete.prepare',
+          key: value.key,
+          requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
+        },
+      }
+    }
+
+    if (value.op === 'loop.goal.delete.retire' || value.op === 'loop.goal.delete.purge') {
+      if (
+        Object.keys(value).some((key) => {
+          return ![
+            'version',
+            'id',
+            'op',
+            'key',
+            'identity',
+            'revision',
+            'requiredCapability',
+          ].includes(key)
+        }) ||
+        typeof value.key !== 'string' ||
+        !LOOP_GOAL_KEY_PATTERN.test(value.key) ||
+        typeof value.identity !== 'string' ||
+        !LOOP_GOAL_IDENTITY_PATTERN.test(value.identity) ||
+        typeof value.revision !== 'string' ||
+        !/^[0-9a-f]{64}$/u.test(value.revision) ||
+        value.requiredCapability !== LOOP_GOAL_DELETE_RECEIPT_CAPABILITY
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: value.op,
+          key: value.key,
+          identity: value.identity,
+          revision: value.revision,
+          requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
+        },
+      }
+    }
+
+    if (value.op === 'loop.state-json.read') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'statePath'].includes(key)
+        }) ||
+        typeof value.statePath !== 'string' ||
+        !path.isAbsolute(value.statePath) ||
+        Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: { version: 1, id, op: 'loop.state-json.read', statePath: value.statePath },
+      }
+    }
+
+    if (value.op === 'loop.state-json.write') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'statePath', 'json', 'expectedRevision'].includes(key)
+        }) ||
+        typeof value.statePath !== 'string' ||
+        !path.isAbsolute(value.statePath) ||
+        Buffer.byteLength(value.statePath, 'utf8') > 4 * 1024 ||
+        typeof value.json !== 'string' ||
+        Buffer.byteLength(value.json, 'utf8') > 5 * 1024 * 1024 ||
+        typeof value.expectedRevision !== 'string' ||
+        !/^[0-9a-f]{64}$/u.test(value.expectedRevision)
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'loop.state-json.write',
+          statePath: value.statePath,
+          json: value.json,
+          expectedRevision: value.expectedRevision,
+        },
+      }
+    }
+
+    if (value.op === 'loop.history') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      const cursor = value.cursor === undefined ? null : value.cursor
+      const limit = value.limit === undefined ? MAX_LOOP_HISTORY_ITEMS : value.limit
+
+      if (
+        (cursor !== null &&
+          (typeof cursor !== 'string' || !LOOP_HISTORY_CURSOR_PATTERN.test(cursor))) ||
+        typeof limit !== 'number' ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > MAX_LOOP_HISTORY_ITEMS
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      return { ok: true, request: { version: 1, id, op: 'loop.history', cursor, limit } }
+    }
+
+    if (value.op === 'decision.work-groups.list') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op'].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return { ok: true, request: { version: 1, id, op: 'decision.work-groups.list' } }
+    }
+
+    if (value.op === 'decision.work-groups.answer') {
+      const keys = [
+        'version',
+        'id',
+        'op',
+        'workGroupId',
+        'expectedRevision',
+        'answerRequestId',
+        'answers',
+      ]
+      if (
+        Object.keys(value).some((key) => {
+          return !keys.includes(key)
+        }) ||
+        typeof value.workGroupId !== 'string' ||
+        value.workGroupId.length < 1 ||
+        Buffer.byteLength(value.workGroupId, 'utf8') > 128 ||
+        typeof value.expectedRevision !== 'number' ||
+        !Number.isSafeInteger(value.expectedRevision) ||
+        value.expectedRevision < 1 ||
+        typeof value.answerRequestId !== 'string' ||
+        value.answerRequestId.length < 1 ||
+        Buffer.byteLength(value.answerRequestId, 'utf8') > 512 ||
+        !Array.isArray(value.answers) ||
+        value.answers.length < 1 ||
+        value.answers.length > 12
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      const answers: WorkGroupAnswer[] = []
+      for (const answer of value.answers) {
+        if (
+          !isRecord(answer) ||
+          Object.keys(answer).some((key) => {
+            return !['questionId', 'choiceId', 'text'].includes(key)
+          }) ||
+          typeof answer.questionId !== 'string' ||
+          answer.questionId.length < 1 ||
+          Buffer.byteLength(answer.questionId, 'utf8') > 128 ||
+          (answer.choiceId !== null &&
+            (typeof answer.choiceId !== 'string' ||
+              Buffer.byteLength(answer.choiceId, 'utf8') > 80)) ||
+          (answer.text !== null &&
+            (typeof answer.text !== 'string' ||
+              Buffer.byteLength(answer.text, 'utf8') > MAX_DECISION_INBOX_ANSWER_TEXT_BYTES))
+        ) {
+          return { ok: false, response: errorResponse(id, 'invalid_request') }
+        }
+        answers.push({
+          questionId: answer.questionId,
+          choiceId: answer.choiceId,
+          text: answer.text,
+        })
+      }
+      if (
+        new Set(
+          answers.map((answer) => {
+            return answer.questionId
+          }),
+        ).size !== answers.length
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'decision.work-groups.answer',
+          workGroupId: value.workGroupId,
+          expectedRevision: value.expectedRevision,
+          answerRequestId: value.answerRequestId,
+          answers,
+        },
+      }
+    }
+
+    if (value.op === 'decision.inbox') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      const cursor = value.cursor === undefined ? null : value.cursor
+      const limit = value.limit === undefined ? DECISION_INBOX_DEFAULT_LIMIT : value.limit
+      if (
+        (cursor !== null &&
+          (typeof cursor !== 'string' ||
+            Buffer.byteLength(cursor, 'utf8') > MAX_DECISION_INBOX_CURSOR_BYTES)) ||
+        typeof limit !== 'number' ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > DECISION_INBOX_MAX_LIMIT
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return { ok: true, request: { version: 1, id, op: 'decision.inbox', cursor, limit } }
+    }
+
+    if (value.op === 'decision.inbox.archive.list') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      const cursor = value.cursor === undefined ? null : value.cursor
+      const limit = value.limit === undefined ? DECISION_INBOX_DEFAULT_LIMIT : value.limit
+      if (
+        (cursor !== null &&
+          (typeof cursor !== 'string' ||
+            Buffer.byteLength(cursor, 'utf8') > MAX_DECISION_INBOX_CURSOR_BYTES)) ||
+        typeof limit !== 'number' ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > DECISION_INBOX_MAX_LIMIT
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: { version: 1, id, op: 'decision.inbox.archive.list', cursor, limit },
+      }
+    }
+
+    if (value.op === 'decision.inbox.archive') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'itemId'].includes(key)
+        }) ||
+        typeof value.itemId !== 'string' ||
+        value.itemId.length < 1 ||
+        Buffer.byteLength(value.itemId, 'utf8') > 512
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: { version: 1, id, op: 'decision.inbox.archive', itemId: value.itemId },
+      }
+    }
+
+    if (value.op === 'decision.inbox.answer') {
+      const keys = [
+        'version',
+        'id',
+        'op',
+        'itemId',
+        'questionId',
+        'choiceId',
+        'text',
+        'requestId',
+        'correctsAnswerId',
+      ]
+      const { itemId, questionId, choiceId, text, requestId, correctsAnswerId } = value
+      // 内容の検証（選択肢・質問 ID・requestId の形式など）は source 側の回答処理が行う。ここでは型と大きさだけを見る
+      if (
+        Object.keys(value).some((key) => {
+          return !keys.includes(key)
+        }) ||
+        typeof itemId !== 'string' ||
+        itemId.length < 1 ||
+        Buffer.byteLength(itemId, 'utf8') > 512 ||
+        typeof questionId !== 'string' ||
+        questionId.length < 1 ||
+        Buffer.byteLength(questionId, 'utf8') > 128 ||
+        (choiceId !== null && choiceId !== 'a' && choiceId !== 'b' && choiceId !== 'c') ||
+        typeof text !== 'string' ||
+        Buffer.byteLength(text, 'utf8') > MAX_DECISION_INBOX_ANSWER_TEXT_BYTES ||
+        typeof requestId !== 'string' ||
+        requestId.length < 1 ||
+        Buffer.byteLength(requestId, 'utf8') > 128 ||
+        (correctsAnswerId !== null &&
+          (typeof correctsAnswerId !== 'string' ||
+            correctsAnswerId.length < 1 ||
+            Buffer.byteLength(correctsAnswerId, 'utf8') > 128))
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'decision.inbox.answer',
+          itemId,
+          questionId,
+          choiceId,
+          text,
+          requestId,
+          correctsAnswerId,
+        },
+      }
+    }
+
+    if (value.op === 'notifications.history') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'cursor', 'limit'].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      const cursor = value.cursor === undefined ? null : value.cursor
+      const limit = value.limit === undefined ? MAX_NOTIFICATION_HISTORY_ITEMS : value.limit
+      if (
+        (cursor !== null &&
+          (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < 0)) ||
+        typeof limit !== 'number' ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > MAX_NOTIFICATION_HISTORY_ITEMS
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return {
+        ok: true,
+        request: { version: 1, id, op: 'notifications.history', cursor, limit },
+      }
+    }
+
+    if (value.op === 'conversation.history') {
+      if (
+        Object.keys(value).some((key) => {
+          return ![
+            'version',
+            'id',
+            'op',
+            'cursor',
+            'limit',
+            'includeTools',
+            'chunkLargeItems',
+          ].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      const cursor = value.cursor === undefined ? null : value.cursor
+      const limit = value.limit === undefined ? DEFAULT_HISTORY_ITEMS : value.limit
+
+      if (
+        (cursor !== null &&
+          (typeof cursor !== 'string' ||
+            cursor.length > 64 ||
+            (cursor !== 'latest' && !TRANSCRIPT_HISTORY_CURSOR_PATTERN.test(cursor)))) ||
+        (value.includeTools !== undefined && typeof value.includeTools !== 'boolean') ||
+        (value.chunkLargeItems !== undefined && typeof value.chunkLargeItems !== 'boolean') ||
+        (typeof cursor === 'string' && /:t:\d+$/u.test(cursor) && value.includeTools !== true) ||
+        typeof limit !== 'number' ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > MAX_HISTORY_ITEMS ||
+        (cursor === 'latest' && (value.includeTools === true || value.chunkLargeItems === true))
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'conversation.history',
+          cursor,
+          limit,
+          ...(value.includeTools === undefined ? {} : { includeTools: value.includeTools }),
+          ...(value.chunkLargeItems === undefined
+            ? {}
+            : { chunkLargeItems: value.chunkLargeItems }),
+        },
+      }
+    }
+
+    if (value.op === 'conversation.submit') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'requestId', 'content', 'conversationId'].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      if (
+        typeof value.requestId !== 'string' ||
+        !REQUEST_ID_PATTERN.test(value.requestId) ||
+        typeof value.content !== 'string' ||
+        value.content.trim() === '' ||
+        Buffer.byteLength(value.content, 'utf8') > FRONTEND_BRIDGE_MAX_CONTENT_BYTES ||
+        (value.conversationId !== undefined &&
+          (typeof value.conversationId !== 'number' || !Number.isSafeInteger(value.conversationId)))
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'conversation.submit',
+          requestId: value.requestId,
+          content: value.content,
+          ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
+        },
+      }
+    }
+
+    if (value.op === 'conversation.wait') {
+      if (
+        Object.keys(value).some((key) => {
+          return ![
+            'version',
+            'id',
+            'op',
+            'requestId',
+            'waitMs',
+            'conversationId',
+            'includeResult',
+          ].includes(key)
+        })
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      const waitMs = value.waitMs === undefined ? 0 : value.waitMs
+
+      if (
+        typeof value.requestId !== 'string' ||
+        !REQUEST_ID_PATTERN.test(value.requestId) ||
+        typeof waitMs !== 'number' ||
+        !Number.isInteger(waitMs) ||
+        waitMs < 0 ||
+        waitMs > MAX_SUBMISSION_WAIT_MS ||
+        (value.conversationId !== undefined &&
+          (typeof value.conversationId !== 'number' ||
+            !Number.isSafeInteger(value.conversationId))) ||
+        (value.includeResult !== undefined && typeof value.includeResult !== 'boolean')
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'conversation.wait',
+          requestId: value.requestId,
+          waitMs,
+          ...(value.conversationId === undefined ? {} : { conversationId: value.conversationId }),
+          ...(value.includeResult === undefined ? {} : { includeResult: value.includeResult }),
+        },
+      }
+    }
+
+    return { ok: false, response: errorResponse(id, 'unsupported_operation') }
+  })
 }
 
-function errorResponse(id: string | null, code: string, message?: string): BridgeResponse {
+function errorResponse(id: string | null, code: string, message?: string) {
   return {
     version: FRONTEND_BRIDGE_PROTOCOL_VERSION,
     id,
     ok: false,
     error: message === undefined ? { code } : { code, message },
-  }
+  } satisfies BridgeResponse
 }
 
-function successResponse(id: string, result: Record<string, unknown>): BridgeResponse {
+function successResponse(id: string, result: Record<string, unknown>) {
   return {
     version: FRONTEND_BRIDGE_PROTOCOL_VERSION,
     id,
     ok: true,
     result,
-  }
+  } satisfies BridgeResponse
 }
 
 function encodeResponse(response: BridgeResponse) {
@@ -1146,8 +1157,8 @@ function unrefTimer(timeout: unknown) {
   }
 }
 
-async function probeSocket(socketPath: string): Promise<'active' | 'stale' | 'missing'> {
-  return await new Promise((resolve, reject) => {
+async function probeSocket(socketPath: string) {
+  return await new Promise<'active' | 'stale' | 'missing'>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const timeout = setTimeout(() => {
       socket.destroy()
@@ -1302,7 +1313,7 @@ export function createFrontendBridge(deps: {
     onCompleted: (projection: ArayaAgentSubmissionProjection) => void,
   ) => Promise<string>
   onError?: (code: string) => void
-}): FrontendBridge {
+}) {
   const socketPath = frontendBridgeSocketPath(deps.dataDir)
   let instanceId: string | undefined
   let state: BridgeState = 'new'
@@ -1366,11 +1377,12 @@ export function createFrontendBridge(deps: {
 
   function reserveSubmission(requestId: string, contentDigest: string) {
     pruneSubmissions()
-    const activeCount = [...submissions.values()].filter((submission) => {
-      return submission.status === 'queued' || submission.status === 'accepted'
-    }).length
-
-    if (activeCount >= MAX_ACTIVE_SUBMISSIONS || submissions.size >= MAX_RETAINED_SUBMISSIONS) {
+    if (
+      [...submissions.values()].filter((submission) => {
+        return submission.status === 'queued' || submission.status === 'accepted'
+      }).length >= MAX_ACTIVE_SUBMISSIONS ||
+      submissions.size >= MAX_RETAINED_SUBMISSIONS
+    ) {
       return undefined
     }
 
@@ -1728,18 +1740,22 @@ export function createFrontendBridge(deps: {
       flushChange()
     }
 
+    // 引数で受けてから unsubscribe を外すので、cleanup が再入しても二重に呼ばれない
+    function releaseSubscription(cleanup: () => void) {
+      unsubscribe = undefined
+      try {
+        cleanup()
+      } catch {
+        // disconnect cleanup must not affect the session
+      }
+    }
+
     socket.once('close', stop)
 
     try {
       unsubscribe = await subscribe(onChange)
       if (closed) {
-        const cleanup = unsubscribe
-        unsubscribe = undefined
-        try {
-          cleanup()
-        } catch {
-          // disconnect cleanup must not affect the session
-        }
+        releaseSubscription(unsubscribe)
         return
       }
       if (!isCurrentConversation()) {
@@ -1763,7 +1779,7 @@ export function createFrontendBridge(deps: {
     requestId: string,
     status: ArayaAgentSubmissionStatus,
     includeResult = true,
-  ): BridgeResponse {
+  ) {
     if (status.status === 'unknown') {
       return successResponse(id, {
         requestId,
@@ -1802,15 +1818,13 @@ export function createFrontendBridge(deps: {
     }
 
     if (status.status === 'failed') {
-      const errorCode = /^[a-z0-9_]{1,64}$/u.test(status.errorCode)
-        ? status.errorCode
-        : 'submission_failed'
-
       return successResponse(id, {
         requestId,
         status: 'failed',
         receipt,
-        errorCode,
+        errorCode: /^[a-z0-9_]{1,64}$/u.test(status.errorCode)
+          ? status.errorCode
+          : 'submission_failed',
         result: null,
         userItemId: null,
         userText: null,
@@ -1997,8 +2011,7 @@ export function createFrontendBridge(deps: {
     let value: unknown
 
     try {
-      const parsed: unknown = JSON.parse(frame.subarray(0, newline).toString('utf8'))
-      value = parsed
+      value = JSON.parse(frame.subarray(0, newline).toString('utf8'))
     } catch {
       respond(socket, errorResponse(null, 'invalid_json'))
       return
@@ -2079,10 +2092,13 @@ export function createFrontendBridge(deps: {
           respondIfConnected(socket, successResponse(request.id, { stopped: true }))
         })
         .catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : undefined
           respondIfConnected(
             socket,
-            errorResponse(request.id, 'child_session_stop_failed', message),
+            errorResponse(
+              request.id,
+              'child_session_stop_failed',
+              error instanceof Error ? error.message : undefined,
+            ),
           )
         })
       return
@@ -2146,13 +2162,12 @@ export function createFrontendBridge(deps: {
           // 追えない）。conversation_identity_changed は内部状態の合図なので message を載せない
           const identityChanged =
             error instanceof Error && error.message === 'conversation_identity_changed'
-          const message = identityChanged || !(error instanceof Error) ? undefined : error.message
           respondIfConnected(
             socket,
             errorResponse(
               request.id,
               identityChanged ? 'conversation_identity_changed' : 'control_failed',
-              message,
+              identityChanged || !(error instanceof Error) ? undefined : error.message,
             ),
           )
         }
@@ -2169,8 +2184,10 @@ export function createFrontendBridge(deps: {
       void (async () => {
         try {
           if (request.op === 'loop.goal.delete.prepare') {
-            const preview = await prepareGoalDeletion(deps.dataDir, request.key)
-            respondIfConnected(socket, successResponse(request.id, preview))
+            respondIfConnected(
+              socket,
+              successResponse(request.id, await prepareGoalDeletion(deps.dataDir, request.key)),
+            )
             return
           }
 
@@ -2202,8 +2219,14 @@ export function createFrontendBridge(deps: {
             }),
           )
         } catch (error) {
-          const message = error instanceof Error ? error.message : undefined
-          respondIfConnected(socket, errorResponse(request.id, 'loop_goal_action_failed', message))
+          respondIfConnected(
+            socket,
+            errorResponse(
+              request.id,
+              'loop_goal_action_failed',
+              error instanceof Error ? error.message : undefined,
+            ),
+          )
         }
       })()
       return
@@ -2230,18 +2253,29 @@ export function createFrontendBridge(deps: {
       void (async () => {
         try {
           if (request.op === 'loop.state-json.read') {
-            const snapshot = await loopStateJson.read()
-            respondIfConnected(socket, successResponse(request.id, snapshot))
+            respondIfConnected(socket, successResponse(request.id, await loopStateJson.read()))
             return
           }
-          const snapshot = await loopStateJson.write({
-            json: request.json,
-            expectedRevision: request.expectedRevision,
-          })
-          respondIfConnected(socket, successResponse(request.id, { revision: snapshot.revision }))
+          respondIfConnected(
+            socket,
+            successResponse(request.id, {
+              revision: (
+                await loopStateJson.write({
+                  json: request.json,
+                  expectedRevision: request.expectedRevision,
+                })
+              ).revision,
+            }),
+          )
         } catch (error) {
-          const message = error instanceof Error ? error.message : undefined
-          respondIfConnected(socket, errorResponse(request.id, 'loop_state_json_failed', message))
+          respondIfConnected(
+            socket,
+            errorResponse(
+              request.id,
+              'loop_state_json_failed',
+              error instanceof Error ? error.message : undefined,
+            ),
+          )
         }
       })()
       return
@@ -2352,11 +2386,13 @@ export function createFrontendBridge(deps: {
             )
             return
           }
-          const response: DecisionInboxAnswerResult = {
-            answerId: result.answer.id,
-            deliveryStatus: result.answer.delivery.status,
-          }
-          respondIfConnected(socket, successResponse(request.id, response))
+          respondIfConnected(
+            socket,
+            successResponse(request.id, {
+              answerId: result.answer.id,
+              deliveryStatus: result.answer.delivery.status,
+            } satisfies DecisionInboxAnswerResult),
+          )
         } catch (error) {
           // 回答の検証・競合は理由を返す（UI が読み直しや入力の修正を案内する）。state の破損などは詳細を返さない
           const code = decisionInboxAnswerErrorCodeOf(error)
@@ -2431,11 +2467,15 @@ export function createFrontendBridge(deps: {
           }
           respondIfConnected(socket, successResponse(request.id, { answered: true, ...result }))
         } catch (error) {
-          const code =
-            error instanceof Error && /^work_group_[a-z0-9_]+$/u.test(error.message)
-              ? error.message
-              : 'work_group_decision_answer_failed'
-          respondIfConnected(socket, errorResponse(request.id, code))
+          respondIfConnected(
+            socket,
+            errorResponse(
+              request.id,
+              error instanceof Error && /^work_group_[a-z0-9_]+$/u.test(error.message)
+                ? error.message
+                : 'work_group_decision_answer_failed',
+            ),
+          )
         }
       })()
       return
@@ -2625,6 +2665,12 @@ export function createFrontendBridge(deps: {
     if (signal.aborted) throw bridgeError('FRONTEND_BRIDGE_START_STOPPED')
   }
 
+  // 値を待っている間に停止された場合は、その値を使う前にここで打ち切る
+  function ensureStartActiveFor<T>(signal: AbortSignal, value: T) {
+    ensureStartActive(signal)
+    return value
+  }
+
   async function startInternal(signal: AbortSignal) {
     ensureStartActive(signal)
     if (Buffer.byteLength(socketPath, 'utf8') > SOCKET_PATH_MAX_BYTES) {
@@ -2633,9 +2679,9 @@ export function createFrontendBridge(deps: {
 
     await secureBridgeDirectory(path.dirname(socketPath))
     ensureStartActive(signal)
-    const canonicalDataDir = await fs.realpath(deps.dataDir)
-    ensureStartActive(signal)
-    instanceId = createHash('sha256').update(canonicalDataDir, 'utf8').digest('hex')
+    instanceId = createHash('sha256')
+      .update(ensureStartActiveFor(signal, await fs.realpath(deps.dataDir)), 'utf8')
+      .digest('hex')
     await removeStaleSocket(socketPath)
     ensureStartActive(signal)
 
@@ -2718,22 +2764,27 @@ export function createFrontendBridge(deps: {
       const controller = new AbortController()
       startAbortController = controller
       let abortListener: (() => void) | undefined
-      const stopped = new Promise<never>((_resolve, reject) => {
-        abortListener = () => {
-          const error = bridgeError('FRONTEND_BRIDGE_START_STOPPED')
-          controller.abort(error)
-          reject(error)
-        }
-        if (signal?.aborted) {
-          abortListener()
-        } else {
-          signal?.addEventListener('abort', abortListener, { once: true })
-        }
-      })
-      startPromise = startInternal(controller.signal)
+      // 停止の監視は startInternal より先に始める（中止済みなら中止済みの signal を渡す）
+      function startUnlessStopped(stopped: Promise<never>) {
+        startPromise = startInternal(controller.signal)
+        return Promise.race([startPromise, stopped])
+      }
 
       try {
-        await Promise.race([startPromise, stopped])
+        await startUnlessStopped(
+          new Promise<never>((_resolve, reject) => {
+            abortListener = () => {
+              const error = bridgeError('FRONTEND_BRIDGE_START_STOPPED')
+              controller.abort(error)
+              reject(error)
+            }
+            if (signal?.aborted) {
+              abortListener()
+            } else {
+              signal?.addEventListener('abort', abortListener, { once: true })
+            }
+          }),
+        )
         ensureStartActive(controller.signal)
         state = 'listening'
       } catch (error) {
@@ -2772,5 +2823,5 @@ export function createFrontendBridge(deps: {
       state = 'closed'
       await closeInternal()
     },
-  }
+  } satisfies FrontendBridge
 }

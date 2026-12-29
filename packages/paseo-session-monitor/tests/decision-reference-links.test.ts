@@ -18,7 +18,7 @@ test('判断待ち一覧のquestionとcontextをMarkdownで描画する', () => 
 })
 
 test('アーカイブ一覧のquestionとcontextをMarkdownで描画する', () => {
-  const archiveStart = source.indexOf('archivedItems.map((entry) =>')
+  const archiveStart = source.indexOf('key={`${entry.archivedAt}-${entry.item.id}`}')
   const archiveEnd = source.indexOf('{archiveQuery.hasNextPage ? (', archiveStart)
   expect(archiveStart).not.toBe(-1)
   expect(archiveEnd).not.toBe(-1)

@@ -27,14 +27,14 @@ export type CliControlLoopDependencies = {
   pollMs?: number
 }
 
-export type CliControlLoop = {
+type CliControlLoop = {
   start(): void
   stop(): void
   // test 用に 1 周させる
   drainOnce(): Promise<number>
 }
 
-export function createCliControlLoop(deps: CliControlLoopDependencies): CliControlLoop {
+export function createCliControlLoop(deps: CliControlLoopDependencies) {
   const pollMs = deps.pollMs ?? CLI_CONTROL_POLL_MS
   const redact =
     deps.redact ??
@@ -44,15 +44,12 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
   let timer: ReturnType<typeof setInterval> | undefined
   let ticking = false
 
-  async function execute(claimed: ControlRequest) {
-    const startedAtMs = deps.nowMs()
-
+  async function execute(claimed: ControlRequest, startedAtMs = deps.nowMs()) {
     try {
-      const output = await deps.run(claimed)
       await finishControlRequest(deps.dataDir, claimed.id, {
         command: claimed.command,
         ok: true,
-        output: redact(output).slice(0, 20_000),
+        output: redact(await deps.run(claimed)).slice(0, 20_000),
         finishedAt: new Date(deps.nowMs()).toISOString(),
       })
       deps.log({
@@ -76,7 +73,7 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
     }
   }
 
-  async function drainOnce(): Promise<number> {
+  async function drainOnce() {
     if (ticking) {
       return 0
     }
@@ -135,5 +132,5 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
       }
     },
     drainOnce,
-  }
+  } satisfies CliControlLoop
 }

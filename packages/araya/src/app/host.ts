@@ -90,17 +90,16 @@ export type AppHost = {
   shutdown(options: AppHostShutdownOptions): Promise<AppHostShutdown>
 }
 
-export function createAppHost(deps: AppHostDependencies): AppHost {
+export function createAppHost(deps: AppHostDependencies) {
   let currentSession: ArayaAgentSession | null = null
   let loopHost: LoopHost | null = null
   // transportReady gate 経由の自動 loop 起動。shutdown はこの task を待ってから stop する
   let loopStartTask: Promise<void> | null = null
   let stopping = false
 
-  async function start(): Promise<AppHostStart> {
+  async function start() {
     try {
-      const createSession = deps.createSession ?? createDefaultArayaAgentSession
-      currentSession = await createSession({
+      currentSession = await (deps.createSession ?? createDefaultArayaAgentSession)({
         dataDir: deps.dataDir,
         env: deps.env,
         redactor: deps.redactor,
@@ -116,15 +115,18 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
         loopStartTask = startLoopAfterTransportReady()
       }
 
-      return { ok: true, session: currentSession }
+      return { ok: true, session: currentSession } satisfies AppHostStart
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error : new Error(String(error)) }
+      return {
+        ok: false,
+        error: error instanceof Error ? error : new Error(String(error)),
+      } satisfies AppHostStart
     }
   }
 
   // gate 解決 → loop 起動。失敗は log して握る（session と transport は生かしたままにする）。
   // shutdown が間に合った場合は起動完了後に stop して loop を残さない
-  async function startLoopAfterTransportReady(): Promise<void> {
+  async function startLoopAfterTransportReady() {
     try {
       if (deps.transportReady !== undefined && (await deps.transportReady()) === false) {
         return
@@ -145,7 +147,7 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
     }
   }
 
-  async function startLoop(): Promise<void> {
+  async function startLoop() {
     loopHost = createLoopHost({
       dataDir: deps.dataDir,
       devRoot: deps.devRoot,
@@ -164,15 +166,15 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
     await loopHost.start()
   }
 
-  function session(): ArayaAgentSession | null {
+  function session() {
     return currentSession
   }
 
-  async function closeSession(): Promise<void> {
+  async function closeSession() {
     await currentSession?.close?.()
   }
 
-  async function shutdown(options: AppHostShutdownOptions): Promise<AppHostShutdown> {
+  async function shutdown(options: AppHostShutdownOptions) {
     stopping = true
 
     // gate 解決待ちの loop 起動 task があれば先に終える（budget 付き。gate が永遠に
@@ -185,9 +187,12 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
 
     if (loopHost !== null) {
       loopHost.stop()
-      const settled = await withBudget(loopHost.settle(options.loopBudgetMs), options.loopBudgetMs)
 
-      loop = settled.outcome === 'timeout' ? 'timeout' : 'settled'
+      loop =
+        (await withBudget(loopHost.settle(options.loopBudgetMs), options.loopBudgetMs)).outcome ===
+        'timeout'
+          ? 'timeout'
+          : 'settled'
     }
 
     await options.onQuiesce?.()
@@ -196,14 +201,13 @@ export function createAppHost(deps: AppHostDependencies): AppHost {
       currentSession === null
         ? { outcome: 'done' }
         : await withBudget(closeSession(), options.sessionBudgetMs)
-    const sessionResult = sessionOutcome.outcome === 'timeout' ? 'timeout' : 'closed'
 
     return {
       loop,
-      session: sessionResult,
+      session: sessionOutcome.outcome === 'timeout' ? 'timeout' : 'closed',
       sessionError: sessionOutcome.outcome === 'failed' ? sessionOutcome.error : null,
-    }
+    } satisfies AppHostShutdown
   }
 
-  return { start, startLoop, session, closeSession, shutdown }
+  return { start, startLoop, session, closeSession, shutdown } satisfies AppHost
 }

@@ -302,7 +302,7 @@ test('回答の送信に失敗したら、失敗した質問の下に理由を�
 
 test('配送待ちの回答がある間は一覧を短い間隔で再取得する', () => {
   const queryStart = source.indexOf('const decisionInboxQuery = useInfiniteQuery(')
-  const queryEnd = source.indexOf('const sessions = sessionsQuery.data', queryStart)
+  const queryEnd = source.indexOf('const workGroupDecisionQuery = useQuery(', queryStart)
   expect(queryStart).not.toBe(-1)
   expect(queryEnd).not.toBe(-1)
   const query = source.slice(queryStart, queryEnd)

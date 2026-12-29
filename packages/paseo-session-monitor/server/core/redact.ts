@@ -32,7 +32,7 @@ const PATTERNS: ReadonlyArray<{ pattern: RegExp; replace: string }> = [
   { pattern: /\/\/([^/\s@]+)@/g, replace: `//${REDACTED}@` },
 ]
 
-export function redactSecrets(text: string): string {
+export function redactSecrets(text: string) {
   let out = text
   for (const { pattern, replace } of PATTERNS) {
     out = out.replace(pattern, replace)
@@ -40,7 +40,7 @@ export function redactSecrets(text: string): string {
   return out
 }
 
-export function truncate(text: string, maxLength: number): string {
+export function truncate(text: string, maxLength: number) {
   if (text.length <= maxLength) {
     return text
   }

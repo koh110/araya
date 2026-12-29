@@ -23,7 +23,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export async function readDecisionInboxThroughBridge(
   socketPath: string,
   input: { cursor: string | null; limit: number },
-): Promise<DecisionInboxSnapshot> {
+) {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES ||
@@ -94,8 +94,12 @@ export async function readDecisionInboxThroughBridge(
       }
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : {}
-        const message = typeof error.code === 'string' ? error.code : 'decision_inbox_unavailable'
-        fail(message.slice(0, 1_000))
+        fail(
+          (typeof error.code === 'string' ? error.code : 'decision_inbox_unavailable').slice(
+            0,
+            1_000,
+          ),
+        )
         return
       }
       const parsed = decisionInboxSnapshotSchema.safeParse(response.result)
@@ -118,7 +122,7 @@ export async function readDecisionInboxThroughBridge(
 export async function readDecisionInboxArchiveThroughBridge(
   socketPath: string,
   input: { cursor: string | null; limit: number },
-): Promise<DecisionInboxArchiveSnapshot> {
+) {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES ||
@@ -189,9 +193,12 @@ export async function readDecisionInboxArchiveThroughBridge(
       }
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : {}
-        const message =
-          typeof error.code === 'string' ? error.code : 'decision_inbox_archive_unavailable'
-        fail(message.slice(0, 1_000))
+        fail(
+          (typeof error.code === 'string'
+            ? error.code
+            : 'decision_inbox_archive_unavailable'
+          ).slice(0, 1_000),
+        )
         return
       }
       const parsed = decisionInboxArchiveSnapshotSchema.safeParse(response.result)
@@ -211,10 +218,7 @@ export async function readDecisionInboxArchiveThroughBridge(
   })
 }
 
-export async function archiveDecisionInboxThroughBridge(
-  socketPath: string,
-  itemId: string,
-): Promise<void> {
+export async function archiveDecisionInboxThroughBridge(socketPath: string, itemId: string) {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES ||
@@ -282,9 +286,12 @@ export async function archiveDecisionInboxThroughBridge(
       }
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : {}
-        const message =
-          typeof error.code === 'string' ? error.code : 'decision_inbox_archive_failed'
-        fail(message.slice(0, 1_000))
+        fail(
+          (typeof error.code === 'string' ? error.code : 'decision_inbox_archive_failed').slice(
+            0,
+            1_000,
+          ),
+        )
         return
       }
       if (!isRecord(response.result) || response.result.archived !== true) {
@@ -313,7 +320,7 @@ export async function answerDecisionInboxThroughBridge(
     correctsAnswerId: string | null
     requestId: string
   },
-): Promise<DecisionInboxAnswerResult> {
+) {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES ||
@@ -326,7 +333,7 @@ export async function answerDecisionInboxThroughBridge(
     throw new Error('回答要求が不正です')
   const id = randomUUID()
   const frame = `${JSON.stringify({ version: BRIDGE_PROTOCOL_VERSION, id, op: 'decision.inbox.answer', ...input })}\n`
-  return await new Promise((resolve, reject) => {
+  return await new Promise<DecisionInboxAnswerResult>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
     let settled = false

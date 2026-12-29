@@ -60,11 +60,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// 返り値の型を書かずに、answered を boolean へ広げない
+function asAnswerResult(result: { answered: true; answerSetId: string; created: boolean }) {
+  return result
+}
+
 async function requestBridge(
   socketPath: string,
   operation: 'decision.work-groups.list' | 'decision.work-groups.answer',
   payload: Record<string, unknown> = {},
-): Promise<Record<string, unknown>> {
+) {
   if (
     !isAbsolute(socketPath) ||
     Buffer.byteLength(socketPath, 'utf8') > MAX_BRIDGE_SOCKET_PATH_BYTES
@@ -83,7 +88,7 @@ async function requestBridge(
     throw new Error('Araya Bridgeへの作業グループ要求が上限を超えています')
   }
 
-  return await new Promise((resolve, reject) => {
+  return await new Promise<Record<string, unknown>>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
     let responseBytes = 0
@@ -151,52 +156,57 @@ async function requestBridge(
   })
 }
 
-export async function readWorkGroupDecisionsThroughBridge(
-  socketPath: string,
-): Promise<{ available: boolean; items: WorkGroupDecisionItem[]; warnings: string[] }> {
+export async function readWorkGroupDecisionsThroughBridge(socketPath: string) {
   try {
     const result = await requestBridge(socketPath, 'decision.work-groups.list')
     if (!Array.isArray(result.groups)) throw new Error('invalid_work_group_list')
-    const groups = result.groups.map((value) => {
-      return bridgeGroupSchema.parse(value)
-    })
-    const items = groups.map((group) => {
-      return workGroupDecisionItemSchema.parse({
-        id: `work-group:${group.workGroupId}`,
-        kind: 'work-group-decision',
-        workGroupId: group.workGroupId,
-        revision: group.revision,
-        target: {
-          repository: group.target.repository,
-          pullRequestUrl: group.target.pullRequestUrl,
-          branch: group.target.branch,
-          headSha: group.target.headSha,
-        },
-        questions: group.questions,
-        createdAt: new Date(group.createdAt).toISOString(),
-      })
-    })
-    return { available: true, items, warnings: [] }
+    return {
+      available: true,
+      items: result.groups
+        .map((value) => {
+          return bridgeGroupSchema.parse(value)
+        })
+        .map((group) => {
+          return workGroupDecisionItemSchema.parse({
+            id: `work-group:${group.workGroupId}`,
+            kind: 'work-group-decision',
+            workGroupId: group.workGroupId,
+            revision: group.revision,
+            target: {
+              repository: group.target.repository,
+              pullRequestUrl: group.target.pullRequestUrl,
+              branch: group.target.branch,
+              headSha: group.target.headSha,
+            },
+            questions: group.questions,
+            createdAt: new Date(group.createdAt).toISOString(),
+          })
+        }),
+      warnings: [],
+    }
   } catch (error) {
-    const warning =
-      error instanceof Error && error.message === 'unsupported_operation'
-        ? 'Araya Bridgeが作業グループ操作に未対応です。Araya側を更新してください。'
-        : '作業グループの確認待ちをAraya Bridgeから読み込めませんでした。接続状態を確認してください。'
-    return { available: false, items: [], warnings: [warning] }
+    return {
+      available: false,
+      items: [] satisfies WorkGroupDecisionItem[],
+      warnings: [
+        error instanceof Error && error.message === 'unsupported_operation'
+          ? 'Araya Bridgeが作業グループ操作に未対応です。Araya側を更新してください。'
+          : '作業グループの確認待ちをAraya Bridgeから読み込めませんでした。接続状態を確認してください。',
+      ],
+    }
   }
 }
 
 export async function answerWorkGroupDecisionThroughBridge(
   socketPath: string,
   input: WorkGroupDecisionAnswerInput,
-): Promise<{ answered: true; answerSetId: string; created: boolean }> {
+) {
   const validatedInput = workGroupDecisionAnswerInputSchema.parse(input)
-  const answers: WorkGroupAnswer[] = validatedInput.answers
   const result = await requestBridge(socketPath, 'decision.work-groups.answer', {
     workGroupId: validatedInput.workGroupId,
     expectedRevision: validatedInput.expectedRevision,
     answerRequestId: validatedInput.answerRequestId,
-    answers,
+    answers: validatedInput.answers satisfies WorkGroupAnswer[],
   })
   if (
     result.answered !== true ||
@@ -206,5 +216,9 @@ export async function answerWorkGroupDecisionThroughBridge(
   ) {
     throw new Error('Araya Bridgeの作業グループ回答結果が不正です')
   }
-  return { answered: true, answerSetId: result.answerSetId, created: result.created }
+  return asAnswerResult({
+    answered: true,
+    answerSetId: result.answerSetId,
+    created: result.created,
+  })
 }

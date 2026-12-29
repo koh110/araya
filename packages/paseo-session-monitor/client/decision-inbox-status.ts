@@ -49,13 +49,13 @@ const EXECUTION_STATUS_LABELS = {
   failed: '実行失敗',
 } as const satisfies Record<NonNullable<DecisionInboxItem['executionStatus']>, string>
 
-function isExpired(item: DecisionInboxItem, nowMs: number): boolean {
+function isExpired(item: DecisionInboxItem, nowMs: number) {
   if (item.dueAt === null) return false
   const dueAt = Date.parse(item.dueAt)
   return Number.isFinite(dueAt) && dueAt <= nowMs
 }
 
-export function decisionInboxItemStatusLabel(item: DecisionInboxItem, nowMs: number): string {
+export function decisionInboxItemStatusLabel(item: DecisionInboxItem, nowMs: number) {
   if (item.executionStatus === 'pending') return '実行待ち'
   if (isExpired(item, nowMs)) return '期限超過・未解決'
   if (item.status === 'stale' && item.verificationStatus === 'review_required')
@@ -70,7 +70,7 @@ export function decisionInboxItemStatusLabel(item: DecisionInboxItem, nowMs: num
   return item.status === 'stale' ? '回答できない・未解決' : '判断待ち'
 }
 
-export function decisionInboxItemVerificationDetails(item: DecisionInboxItem): string[] {
+export function decisionInboxItemVerificationDetails(item: DecisionInboxItem) {
   const details: string[] = []
   if (item.verificationStatus != null) {
     details.push(`参照確認: ${VERIFICATION_STATUS_LABELS[item.verificationStatus]}`)
@@ -83,31 +83,26 @@ export function decisionInboxItemVerificationDetails(item: DecisionInboxItem): s
   return details
 }
 
-export function decisionInboxItemCanArchive(item: DecisionInboxItem, nowMs: number): boolean {
+export function decisionInboxItemCanArchive(item: DecisionInboxItem, nowMs: number) {
   if (item.status !== 'stale' || item.source === 'goal-review') return false
   return isExpired(item, nowMs) || item.verificationStatus !== 'review_required'
 }
 
-export function decisionInboxItemArchiveActionLabel(
-  item: DecisionInboxItem,
-  nowMs: number,
-): string {
-  const subject = isExpired(item, nowMs)
-    ? '期限超過の判断待ち'
-    : item.verificationStatus === 'review_required'
-      ? '要確認の判断待ち'
-      : '回答できない判断待ち'
-  return `${subject}「${item.title}」をアーカイブへ移動`
+export function decisionInboxItemArchiveActionLabel(item: DecisionInboxItem, nowMs: number) {
+  return `${
+    isExpired(item, nowMs)
+      ? '期限超過の判断待ち'
+      : item.verificationStatus === 'review_required'
+        ? '要確認の判断待ち'
+        : '回答できない判断待ち'
+  }「${item.title}」をアーカイブへ移動`
 }
 
 const ARCHIVE_GUIDANCE = '「保管」でアーカイブへ移動できます。'
 
 // 回答欄を出さない判断待ちに、回答できない理由と代わりの操作を示す。回答できる質問があれば null。
 // 回答できるかは Araya が questions の有無で決めるので、ここでは理由の説明だけを判定する
-export function decisionInboxItemAnswerUnavailableGuidance(
-  item: DecisionInboxItem,
-  nowMs: number,
-): string | null {
+export function decisionInboxItemAnswerUnavailableGuidance(item: DecisionInboxItem, nowMs: number) {
   if ((item.questions ?? []).length > 0) return null
   // アーカイブへ移せない項目には、保管の案内を出さない
   const archive = decisionInboxItemCanArchive(item, nowMs) ? ARCHIVE_GUIDANCE : ''
@@ -127,7 +122,7 @@ function loopProposalAnswerUnavailableGuidance(
   item: DecisionInboxItem,
   nowMs: number,
   archive: string,
-): string {
+) {
   if (item.executionStatus === 'pending' || item.executionStatus === 'awaiting_verification') {
     return 'main会話へ渡した実行の結果が出るまで回答できません。結果は main会話で確認してください。'
   }
@@ -143,20 +138,18 @@ function loopProposalAnswerUnavailableGuidance(
 
 // 回答を main 会話へ届ける配送の進み具合。内部の状態名（pending など）ではなく、利用者が
 // 「届いたか」を判断できる語で示す
-export function decisionAnswerDeliveryLabel(delivery: DecisionInboxAnswerDelivery): string {
+export function decisionAnswerDeliveryLabel(delivery: DecisionInboxAnswerDelivery) {
   if (delivery.status !== 'pending') return ANSWER_DELIVERY_LABELS[delivery.status]
   if (delivery.lastError !== null) return 'main会話への配送を再試行します'
   return delivery.attempts > 0 ? 'main会話へ配送中' : 'main会話への配送待ち'
 }
 
-export function decisionAnswerDeliveryTone(
-  delivery: DecisionInboxAnswerDelivery,
-): DecisionAnswerDeliveryTone {
+export function decisionAnswerDeliveryTone(delivery: DecisionInboxAnswerDelivery) {
   if (delivery.status !== 'pending') return ANSWER_DELIVERY_TONES[delivery.status]
-  return delivery.lastError === null ? 'neutral' : 'warning'
+  return (delivery.lastError === null ? 'neutral' : 'warning') satisfies DecisionAnswerDeliveryTone
 }
 
-export function decisionAnswerDeliveryDetails(delivery: DecisionInboxAnswerDelivery): string[] {
+export function decisionAnswerDeliveryDetails(delivery: DecisionInboxAnswerDelivery) {
   const details: string[] = []
   if (delivery.status === 'delivered' && delivery.deliveredAt !== null) {
     details.push(`配送 ${delivery.deliveredAt}`)
@@ -190,7 +183,7 @@ const ANSWER_ERROR_GUIDANCE: Record<string, string> = {
 const ANSWER_RETRY_GUIDANCE =
   '一覧を読み直して、回答済みに載っていなければもう一度送信してください。'
 
-export function decisionAnswerErrorMessage(error: unknown): string {
+export function decisionAnswerErrorMessage(error: unknown) {
   const reason = error instanceof Error ? error.message : ''
   const guidance = Object.hasOwn(ANSWER_ERROR_GUIDANCE, reason)
     ? ANSWER_ERROR_GUIDANCE[reason]
@@ -203,7 +196,7 @@ export function decisionAnswerErrorMessage(error: unknown): string {
 }
 
 // 質問に対する回答の内容。選んだ選択肢の意味と自由記述を示し、空表示にしない
-export function decisionAnswerContent(question: DecisionInboxQuestion): string {
+export function decisionAnswerContent(question: DecisionInboxQuestion) {
   const answer = question.answer
   if (answer === null) return '未回答'
   const parts: string[] = []
@@ -219,7 +212,7 @@ export function decisionAnswerContent(question: DecisionInboxQuestion): string {
 }
 
 // 回答の配送待ちがあるか。あれば配送の結果が早く画面に出るよう、一覧を短い間隔で再取得する
-export function decisionInboxAwaitsAnswerDelivery(snapshots: DecisionInboxSnapshot[]): boolean {
+export function decisionInboxAwaitsAnswerDelivery(snapshots: DecisionInboxSnapshot[]) {
   return snapshots.some((snapshot) => {
     return [...snapshot.items, ...snapshot.answered].some((item) => {
       return (item.questions ?? []).some((question) => {
