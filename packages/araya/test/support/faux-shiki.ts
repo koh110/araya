@@ -55,23 +55,24 @@ function viewOf(messages: readonly Message[]) {
   const latestPromptMessage = messages.findLast((message) => {
     return message.role === 'user'
   })
-  const latestPrompt = latestPromptMessage === undefined ? '' : textOf(latestPromptMessage.content)
-  const taskKey = /^課題の識別子: (\S+)$/mu.exec(promptText)?.[1] ?? ''
-  const toolResults = messages.flatMap((message) => {
-    return message.role === 'toolResult'
-      ? [{ toolName: message.toolName, isError: message.isError, text: textOf(message.content) }]
-      : []
-  })
-  const system = messages
-    .flatMap((message) => {
-      return message.role === 'system'
-        ? [textOf(message.content), ...Object.values(message.sections ?? {})]
-        : []
-    })
-    .join('\n')
-  const view: FauxView = { taskKey, system, prompt: promptText, latestPrompt, toolResults }
 
-  return view
+  return {
+    taskKey: /^課題の識別子: (\S+)$/mu.exec(promptText)?.[1] ?? '',
+    system: messages
+      .flatMap((message) => {
+        return message.role === 'system'
+          ? [textOf(message.content), ...Object.values(message.sections ?? {})]
+          : []
+      })
+      .join('\n'),
+    prompt: promptText,
+    latestPrompt: latestPromptMessage === undefined ? '' : textOf(latestPromptMessage.content),
+    toolResults: messages.flatMap((message) => {
+      return message.role === 'toolResult'
+        ? [{ toolName: message.toolName, isError: message.isError, text: textOf(message.content) }]
+        : []
+    }),
+  } satisfies FauxView
 }
 
 export function toolCall(name: string, args: Parameters<typeof fauxToolCall>[1]) {
@@ -118,12 +119,6 @@ export async function createFauxModels(
   })
   runtime.registerNativeProvider(faux.provider)
   await runtime.refresh({ allowNetwork: false })
-  const model: ConfigModel = {
-    provider: faux.models[0].provider,
-    id: faux.models[0].id,
-    thinkingLevel: null,
-  }
-
   function script(step: FauxStep) {
     faux.setResponses(
       Array.from({ length: MAX_RESPONSES }, () => {
@@ -134,5 +129,14 @@ export async function createFauxModels(
     )
   }
 
-  return { faux, runtime, model, script }
+  return {
+    faux,
+    runtime,
+    model: {
+      provider: faux.models[0].provider,
+      id: faux.models[0].id,
+      thinkingLevel: null,
+    } satisfies ConfigModel,
+    script,
+  }
 }
