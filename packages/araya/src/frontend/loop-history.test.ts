@@ -34,8 +34,7 @@ function requestFrame(socketPath: string, frame: string) {
     })
     socket.once('end', () => {
       try {
-        const response: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        resolve(response)
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch (error) {
         reject(error)
       }
@@ -73,14 +72,13 @@ test('frontend bridge: loop history は新しい順でページ分割し公開�
     goalKeys: ['goal-newer'],
     dispatched: true,
   }
-  const bridgeDeps = {
+  const bridge = createFrontendBridge({
     dataDir,
     session,
     loopHistory: async () => {
       return [older, newer]
     },
-  }
-  const bridge = createFrontendBridge(bridgeDeps)
+  })
 
   try {
     await bridge.start()
@@ -158,7 +156,6 @@ test('frontend bridge: loop history は新しい順でページ分割し公開�
 
 test('frontend bridge: loop history は UTF-8 byte 上限内で bounded response を返す', async () => {
   const dataDir = await makeDataDir()
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const runs: LoopRun[] = Array.from({ length: 5 }, (_, index) => {
     const day = (index + 1).toString().padStart(2, '0')
     const plannedAt = `2026-12-${day}T00:00:00.000Z`
@@ -181,42 +178,40 @@ test('frontend bridge: loop history は UTF-8 byte 上限内で bounded response
       conversationReads: { calls: 0, entries: 0, chars: 0 },
     }
   })
-  const bridgeDeps = {
+  const bridge = createFrontendBridge({
     dataDir,
     session,
     loopHistory: async () => {
       return runs
     },
-  }
-  const bridge = createFrontendBridge(bridgeDeps)
+  })
 
   try {
     await bridge.start()
     const response = await requestFrame(
-      socketPath,
+      frontendBridgeSocketPath(dataDir),
       `${JSON.stringify({ version: 1, id: 'loop-bounded', op: 'loop.history', limit: 5 })}\n`,
     )
-    const expectedRuns = runs.map((run) => {
-      return {
-        occurrenceKey: run.occurrenceKey,
-        plannedAt: run.plannedAt,
-        decidedAt: run.decidedAt,
-        source: run.source,
-        decision: run.decision,
-        reason: `${'漢'.repeat(99)}…`,
-        summary: `${'漢'.repeat(232)}…`,
-        goalKeys: run.goalKeys,
-        missedOccurrences: run.missedOccurrences,
-        dispatched: run.dispatched,
-      }
-    })
 
     assert.deepEqual(response, {
       version: 1,
       id: 'loop-bounded',
       ok: true,
       result: {
-        runs: expectedRuns,
+        runs: runs.map((run) => {
+          return {
+            occurrenceKey: run.occurrenceKey,
+            plannedAt: run.plannedAt,
+            decidedAt: run.decidedAt,
+            source: run.source,
+            decision: run.decision,
+            reason: `${'漢'.repeat(99)}…`,
+            summary: `${'漢'.repeat(232)}…`,
+            goalKeys: run.goalKeys,
+            missedOccurrences: run.missedOccurrences,
+            dispatched: run.dispatched,
+          }
+        }),
         cursor: runs[0]?.occurrenceKey,
         hasMore: false,
         cursorReset: false,
