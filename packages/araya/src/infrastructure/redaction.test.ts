@@ -26,17 +26,18 @@ test('redaction: 名前を大文字にして決まった語を含む環境変数
 })
 
 test('redaction: 8 文字以上の値だけを、重複を除いて長い順に集める', () => {
-  const values = collectSecretValues({
-    SHORT_TOKEN: '1234567',
-    A_TOKEN: '12345678',
-    B_SECRET: 'abcdefghijkl',
-    C_SECRET: 'abcdefghijkl',
-    SSH_AUTH_SOCK: '/run/user/1000/ssh-agent.socket',
-    PATH: '/usr/bin:/bin',
-    EMPTY_TOKEN: undefined,
-  })
-
-  assert.deepEqual(values, ['abcdefghijkl', '12345678'])
+  assert.deepEqual(
+    collectSecretValues({
+      SHORT_TOKEN: '1234567',
+      A_TOKEN: '12345678',
+      B_SECRET: 'abcdefghijkl',
+      C_SECRET: 'abcdefghijkl',
+      SSH_AUTH_SOCK: '/run/user/1000/ssh-agent.socket',
+      PATH: '/usr/bin:/bin',
+      EMPTY_TOKEN: undefined,
+    }),
+    ['abcdefghijkl', '12345678'],
+  )
 })
 
 test('redaction: 値と URL の userinfo を置き換えて回数を数え、object の key は変えない', () => {
@@ -74,8 +75,9 @@ test('redaction: 値と URL の userinfo を置き換えて回数を数え、obj
 })
 
 test('redaction: 秘密の値が userinfo の中にあっても残らない', () => {
-  const redactor = createRedactor(['token-abcdefgh'])
-  const redacted = redactor.redact('https://x-access-token:token-abcdefgh@github.example/repo')
+  const redacted = createRedactor(['token-abcdefgh']).redact(
+    'https://x-access-token:token-abcdefgh@github.example/repo',
+  )
 
   assert.equal(redacted, `https://${REDACTED}@github.example/repo`)
   assert.equal(redacted.includes('token-abcdefgh'), false)
@@ -155,32 +157,37 @@ test('redaction: redact は切っていない文字列として扱い、境界�
   assert.equal(redactor.count, 0)
 })
 
+function measureMs(run: () => void, started = performance.now()) {
+  run()
+
+  return performance.now() - started
+}
+
 // 比較用: 走査に置き換える前の正規表現による URL の userinfo の置き換え（短い入力なら速い）
 const REGEX_URL_USERINFO_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#]+)@/gu
 
 function redactUserinfoByRegex(text: string) {
   let count = 0
-  const result = text.replaceAll(
-    REGEX_URL_USERINFO_PATTERN,
-    (match: string, scheme: string, userinfo: string) => {
-      if (userinfo === REDACTED) {
-        return match
-      }
+  return {
+    text: text.replaceAll(
+      REGEX_URL_USERINFO_PATTERN,
+      (match: string, scheme: string, userinfo: string) => {
+        if (userinfo === REDACTED) {
+          return match
+        }
 
-      count += 1
+        count += 1
 
-      return `${scheme}${REDACTED}@`
-    },
-  )
-
-  return { text: result, count }
+        return `${scheme}${REDACTED}@`
+      },
+    ),
+    count,
+  }
 }
 
 function redactUserinfoByRedactor(text: string) {
   const redactor = createRedactor([])
-  const result = redactor.redact(text)
-
-  return { text: result, count: redactor.count }
+  return { text: redactor.redact(text), count: redactor.count }
 }
 
 // 固定の seed の擬似乱数（mulberry32）
@@ -301,15 +308,13 @@ test('redaction: 区切りの無い長い文字列でも、URL の userinfo の�
     // 切った文字列の境界の置き換えも、同じ入力で確かめる
     for (const cut of [undefined, 'start', 'end'] as const) {
       const redactor = createRedactor(['Zq8kW3mX9pL2vN7r'])
-      const started = performance.now()
-
-      if (cut === undefined) {
-        redactor.redact(text)
-      } else {
-        redactor.redactTruncated(text, cut)
-      }
-
-      const elapsed = performance.now() - started
+      const elapsed = measureMs(() => {
+        if (cut === undefined) {
+          redactor.redact(text)
+        } else {
+          redactor.redactTruncated(text, cut)
+        }
+      })
 
       if (elapsed >= 2000) {
         slow.push(

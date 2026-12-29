@@ -52,22 +52,23 @@ test('main: Discord が未設定なら Bridge だけで起動し、停止で ses
   const closeCount = { value: 0 }
 
   try {
-    const exitCode = await main({
-      dataDir,
-      env: {},
-      stopSignal: controller.signal,
-      discord: { verifyUnit: false },
-      log: (entry) => {
-        entries.push(entry)
+    assert.equal(
+      await main({
+        dataDir,
+        env: {},
+        stopSignal: controller.signal,
+        discord: { verifyUnit: false },
+        log: (entry) => {
+          entries.push(entry)
 
-        if (entry.type === 'frontend_bridge_started') controller.abort()
-      },
-      createChatSession: async () => {
-        return await createInertChatSession(closeCount)
-      },
-    })
-
-    assert.equal(exitCode, 0)
+          if (entry.type === 'frontend_bridge_started') controller.abort()
+        },
+        createChatSession: async () => {
+          return await createInertChatSession(closeCount)
+        },
+      }),
+      0,
+    )
     assert.ok(
       entries.some((entry) => {
         return entry.type === 'frontend_bridge_started'
@@ -82,41 +83,41 @@ test('main: Discord が未設定なら Bridge だけで起動し、停止で ses
 
 test('main: Bridge も gateway も使えなければ session を閉じて runtime の終了 code 1 を返す', async () => {
   const dataDir = await makeDataDir()
-  const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
   const closeCount = { value: 0 }
 
   try {
-    const exitCode = await main({
-      dataDir,
-      env: VALID_ENV,
-      stopSignal: controller.signal,
-      discord: {
-        verifyUnit: false,
-        fetch: async () => {
-          return { ok: true } as const
+    assert.equal(
+      await main({
+        dataDir,
+        env: VALID_ENV,
+        stopSignal: new AbortController().signal,
+        discord: {
+          verifyUnit: false,
+          fetch: async () => {
+            return { ok: true } as const
+          },
+          createGateway: async () => {
+            throw new Error('synthetic gateway failure')
+          },
+          frontendBridgeFactory: (dependencies) => {
+            return {
+              ...createFrontendBridge(dependencies),
+              async start() {
+                throw new Error('synthetic bridge failure')
+              },
+            }
+          },
         },
-        createGateway: async () => {
-          throw new Error('synthetic gateway failure')
+        log: (entry) => {
+          entries.push(entry)
         },
-        frontendBridgeFactory: (dependencies) => {
-          return {
-            ...createFrontendBridge(dependencies),
-            async start() {
-              throw new Error('synthetic bridge failure')
-            },
-          }
+        createChatSession: async () => {
+          return await createInertChatSession(closeCount)
         },
-      },
-      log: (entry) => {
-        entries.push(entry)
-      },
-      createChatSession: async () => {
-        return await createInertChatSession(closeCount)
-      },
-    })
-
-    assert.equal(exitCode, 1)
+      }),
+      1,
+    )
     assert.ok(
       entries.some((entry) => {
         return entry.type === 'discord_chat_ready'

@@ -17,15 +17,17 @@ test('shutdown signals: listener を張り続け、同じ signal が 2 回届い
   const handlers: (() => void)[] = []
   const registered: string[] = []
   let aborts = 0
-  const target = {
-    on: (signal: string, handler: () => void) => {
-      registered.push(signal)
-      handlers.push(handler)
+  const { stopRequested } = installShutdownSignals(
+    {
+      on: (signal: string, handler: () => void) => {
+        registered.push(signal)
+        handlers.push(handler)
+      },
     },
-  }
-  const status = installShutdownSignals(target, () => {
-    aborts += 1
-  })
+    () => {
+      aborts += 1
+    },
+  )
 
   assert.deepEqual(registered, ['SIGTERM', 'SIGINT'])
 
@@ -36,7 +38,7 @@ test('shutdown signals: listener を張り続け、同じ signal が 2 回届い
   }
 
   assert.equal(aborts, 1)
-  assert.equal(status.stopRequested(), true)
+  assert.equal(stopRequested(), true)
 })
 
 const RUNNER_SOURCE = `
@@ -56,16 +58,14 @@ process.stderr.write('RUNNER_RESOLVED ' + JSON.stringify(outcome) + '\\n')
 process.exitCode = outcome.exitCode
 `
 
-function botSource(signalMode: 'persistent' | 'once') {
-  const signalSetup =
-    signalMode === 'persistent'
-      ? `
+const PERSISTENT_SIGNAL_SETUP = `
 import { installShutdownSignals } from '${SIGNAL_HELPER_PATH}'
 installShutdownSignals(process, () => {
   controller.abort()
 })
 `
-      : `
+
+const ONCE_SIGNAL_SETUP = `
 process.once('SIGTERM', () => {
   controller.abort()
 })
@@ -74,11 +74,12 @@ process.once('SIGINT', () => {
 })
 `
 
+function botSource(signalMode: 'persistent' | 'once') {
   return `
 import process from 'node:process'
 
 const controller = new AbortController()
-${signalSetup}
+${signalMode === 'persistent' ? PERSISTENT_SIGNAL_SETUP : ONCE_SIGNAL_SETUP}
 process.stderr.write('CHILD_UP ' + process.pid + '\\n')
 await new Promise((resolve) => {
   const timer = setInterval(() => {
@@ -151,14 +152,12 @@ async function runWithTwoExternalSignals(signalMode: 'persistent' | 'once') {
     // 2 本目: control group 経由で bot 自身へ届く分
     process.kill(botPid, 'SIGTERM')
 
-    const exit = await new Promise<{ code: number | null; signal: string | null }>((resolve) => {
-      runner.once('exit', (code, signal) => {
-        resolve({ code, signal })
-      })
-    })
-
     return {
-      exit,
+      exit: await new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+        runner.once('exit', (code, signal) => {
+          resolve({ code, signal })
+        })
+      }),
       log: lines.join(''),
     }
   } finally {
