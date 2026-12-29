@@ -31,8 +31,7 @@ async function requestFrame(socketPath: string, frame: string) {
     })
     socket.once('end', () => {
       try {
-        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        resolve(parsed)
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch (error) {
         reject(error)
       }
@@ -126,22 +125,22 @@ test('frontend bridge: goal update accepts bounded full-length text and list opt
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-goal-update-')),
   )
-  const socketPath = frontendBridgeSocketPath(dataDir)
-  const objective = '🪴'.repeat(1_500)
-  const scope = Array.from({ length: 12 }, (_value, index) => {
-    return `github:owner${index}/repo`
-  })
-  const constraints = Array.from({ length: 12 }, (_value, index) => {
-    return `${index}${'🌿'.repeat(299)}`
-  })
   const options = {
     key: 'araya-quality',
-    objective,
-    scope: JSON.stringify(scope),
-    constraint: JSON.stringify(constraints),
+    objective: '🪴'.repeat(1_500),
+    scope: JSON.stringify(
+      Array.from({ length: 12 }, (_value, index) => {
+        return `github:owner${index}/repo`
+      }),
+    ),
+    constraint: JSON.stringify(
+      Array.from({ length: 12 }, (_value, index) => {
+        return `${index}${'🌿'.repeat(299)}`
+      }),
+    ),
     'review-at': 'none',
   }
-  const request = {
+  const frame = `${JSON.stringify({
     version: 1,
     id: 'rpc-goal-update',
     op: 'control.execute',
@@ -151,8 +150,7 @@ test('frontend bridge: goal update accepts bounded full-length text and list opt
     subcommandGroup: 'goal',
     subcommand: 'update',
     options,
-  }
-  const frame = `${JSON.stringify(request)}\n`
+  })}\n`
   const calls: unknown[] = []
   const bridge = createFrontendBridge({
     dataDir,
@@ -167,9 +165,7 @@ test('frontend bridge: goal update accepts bounded full-length text and list opt
     assert.ok(Buffer.byteLength(frame, 'utf8') > 16 * 1024)
     assert.ok(Buffer.byteLength(frame, 'utf8') < 32 * 1024)
     await bridge.start()
-    const response = await requestFrame(socketPath, frame)
-
-    assert.deepEqual(response, {
+    assert.deepEqual(await requestFrame(frontendBridgeSocketPath(dataDir), frame), {
       version: 1,
       id: 'rpc-goal-update',
       ok: true,
@@ -195,7 +191,6 @@ test('frontend bridge: passes a structured control card through to the response 
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-control-card-')),
   )
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const card = {
     kind: 'model-list',
     total: 2,
@@ -214,27 +209,29 @@ test('frontend bridge: passes a structured control card through to the response 
 
   try {
     await bridge.start()
-    const response = await requestFrame(
-      socketPath,
-      `${JSON.stringify({
+    // text 契約は不変。card は追加 payload としてそのまま載る（検証は plugin 側の責任）
+    assert.deepEqual(
+      await requestFrame(
+        frontendBridgeSocketPath(dataDir),
+        `${JSON.stringify({
+          version: 1,
+          id: 'rpc-card',
+          op: 'control.execute',
+          requestId: 'paseo-client-command-card',
+          commandName: 'araya',
+          conversationId: 1,
+          subcommandGroup: null,
+          subcommand: 'model',
+          options: {},
+        })}\n`,
+      ),
+      {
         version: 1,
         id: 'rpc-card',
-        op: 'control.execute',
-        requestId: 'paseo-client-command-card',
-        commandName: 'araya',
-        conversationId: 1,
-        subcommandGroup: null,
-        subcommand: 'model',
-        options: {},
-      })}\n`,
+        ok: true,
+        result: { text: '一覧', card },
+      },
     )
-    // text 契約は不変。card は追加 payload としてそのまま載る（検証は plugin 側の責任）
-    assert.deepEqual(response, {
-      version: 1,
-      id: 'rpc-card',
-      ok: true,
-      result: { text: '一覧', card },
-    })
   } finally {
     await bridge.close()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -245,7 +242,6 @@ test('frontend bridge: control.execute の validation error は code だけで�
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-control-message-')),
   )
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const bridge = createFrontendBridge({
     dataDir,
     session,
@@ -256,31 +252,33 @@ test('frontend bridge: control.execute の validation error は code だけで�
 
   try {
     await bridge.start()
-    const response = await requestFrame(
-      socketPath,
-      `${JSON.stringify({
-        version: 1,
-        id: 'rpc-control-message',
-        op: 'control.execute',
-        requestId: 'paseo-client-command-message',
-        commandName: 'loop',
-        conversationId: 1,
-        subcommandGroup: null,
-        subcommand: 'list',
-        options: {},
-      })}\n`,
-    )
     // command handler の validation message（Discord 側と同じ原因）をそのまま載せる。
     // code は機械判定で従来どおり control_failed
-    assert.deepEqual(response, {
-      version: 1,
-      id: 'rpc-control-message',
-      ok: false,
-      error: {
-        code: 'control_failed',
-        message: 'loop_invalid_argument: /loop list は知りません（/araya help で一覧）',
+    assert.deepEqual(
+      await requestFrame(
+        frontendBridgeSocketPath(dataDir),
+        `${JSON.stringify({
+          version: 1,
+          id: 'rpc-control-message',
+          op: 'control.execute',
+          requestId: 'paseo-client-command-message',
+          commandName: 'loop',
+          conversationId: 1,
+          subcommandGroup: null,
+          subcommand: 'list',
+          options: {},
+        })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'rpc-control-message',
+        ok: false,
+        error: {
+          code: 'control_failed',
+          message: 'loop_invalid_argument: /loop list は知りません（/araya help で一覧）',
+        },
       },
-    })
+    )
   } finally {
     await bridge.close()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -348,7 +346,7 @@ test('frontend bridge: plugin 形式の goal update を実 CLI に渡し、失�
     })
     assert.equal((await readLoopState(dataDir)).goals[0]?.objective, 'after')
 
-    const beforeRejectedSave = await readLoopState(dataDir)
+    const { goals } = await readLoopState(dataDir)
     await assert.rejects(
       updateLoopGoalThroughBridge(socketPath, {
         key: 'bridge-goal',
@@ -356,7 +354,7 @@ test('frontend bridge: plugin 形式の goal update を実 CLI に渡し、失�
       }),
       /loop_invalid_argument/u,
     )
-    assert.deepEqual((await readLoopState(dataDir)).goals, beforeRejectedSave.goals)
+    assert.deepEqual((await readLoopState(dataDir)).goals, goals)
   } finally {
     await bridge.close()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -367,7 +365,6 @@ test('frontend bridge: review-at の raw UTF-8 長を CLI dispatch 前に制限�
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-loop-review-at-limit-')),
   )
-  const socketPath = frontendBridgeSocketPath(dataDir)
   let controlCalls = 0
   const bridge = createFrontendBridge({
     dataDir,
@@ -380,27 +377,29 @@ test('frontend bridge: review-at の raw UTF-8 長を CLI dispatch 前に制限�
 
   try {
     await bridge.start()
-    const response = await requestFrame(
-      socketPath,
-      `${JSON.stringify({
+
+    assert.deepEqual(
+      await requestFrame(
+        frontendBridgeSocketPath(dataDir),
+        `${JSON.stringify({
+          version: 1,
+          id: 'rpc-review-at-limit',
+          op: 'control.execute',
+          requestId: 'paseo-client-review-at-limit',
+          commandName: 'loop',
+          subcommandGroup: 'goal',
+          subcommand: 'update',
+          requiredCapability: 'loop.goal.update.receipt.v1',
+          options: { key: 'goal', 'review-at': `${' '.repeat(65)}2026-12-31` },
+        })}\n`,
+      ),
+      {
         version: 1,
         id: 'rpc-review-at-limit',
-        op: 'control.execute',
-        requestId: 'paseo-client-review-at-limit',
-        commandName: 'loop',
-        subcommandGroup: 'goal',
-        subcommand: 'update',
-        requiredCapability: 'loop.goal.update.receipt.v1',
-        options: { key: 'goal', 'review-at': `${' '.repeat(65)}2026-12-31` },
-      })}\n`,
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
     )
-
-    assert.deepEqual(response, {
-      version: 1,
-      id: 'rpc-review-at-limit',
-      ok: false,
-      error: { code: 'invalid_request' },
-    })
     assert.equal(controlCalls, 0)
   } finally {
     await bridge.close()
@@ -412,7 +411,6 @@ test('frontend bridge: unknown Goal update capability を実行前に拒否す�
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-bridge-loop-capability-')),
   )
-  const socketPath = frontendBridgeSocketPath(dataDir)
   let controlCalls = 0
   const bridge = createFrontendBridge({
     dataDir,
@@ -425,27 +423,29 @@ test('frontend bridge: unknown Goal update capability を実行前に拒否す�
 
   try {
     await bridge.start()
-    const response = await requestFrame(
-      socketPath,
-      `${JSON.stringify({
+
+    assert.deepEqual(
+      await requestFrame(
+        frontendBridgeSocketPath(dataDir),
+        `${JSON.stringify({
+          version: 1,
+          id: 'rpc-unknown-loop-capability',
+          op: 'control.execute',
+          requestId: 'paseo-client-unknown-loop-capability',
+          commandName: 'loop',
+          subcommandGroup: 'goal',
+          subcommand: 'update',
+          requiredCapability: 'loop.goal.update.receipt.v2',
+          options: { key: 'goal', objective: 'changed' },
+        })}\n`,
+      ),
+      {
         version: 1,
         id: 'rpc-unknown-loop-capability',
-        op: 'control.execute',
-        requestId: 'paseo-client-unknown-loop-capability',
-        commandName: 'loop',
-        subcommandGroup: 'goal',
-        subcommand: 'update',
-        requiredCapability: 'loop.goal.update.receipt.v2',
-        options: { key: 'goal', objective: 'changed' },
-      })}\n`,
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
     )
-
-    assert.deepEqual(response, {
-      version: 1,
-      id: 'rpc-unknown-loop-capability',
-      ok: false,
-      error: { code: 'invalid_request' },
-    })
     assert.equal(controlCalls, 0)
   } finally {
     await bridge.close()
