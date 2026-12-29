@@ -45,6 +45,12 @@ async function requestBridge(socketPath: string, request: Record<string, unknown
   })
 }
 
+async function elapsedMsOf(run: () => Promise<void>, startedAt = Date.now()) {
+  await run()
+
+  return Date.now() - startedAt
+}
+
 test('Paseo-only mode runs the main conversation without Discord configuration', async () => {
   const dataDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-only-')))
   const controller = new AbortController()
@@ -52,14 +58,9 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
   const submitted: string[] = []
   let gatewayCreated = false
   let mainTask: Promise<number> | undefined
-  let notifyBridgeCloseStarted = () => {}
-  let releaseBridgeClose = () => {}
-  const bridgeCloseStarted = new Promise<void>((resolve) => {
-    notifyBridgeCloseStarted = resolve
-  })
-  const bridgeCloseGate = new Promise<void>((resolve) => {
-    releaseBridgeClose = resolve
-  })
+  const { promise: bridgeCloseStarted, resolve: notifyBridgeCloseStarted } =
+    Promise.withResolvers<void>()
+  const { promise: bridgeCloseGate, resolve: releaseBridgeClose } = Promise.withResolvers<void>()
 
   try {
     mainTask = main({
@@ -127,14 +128,18 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
     }
 
     assert.equal(status?.ok, true, 'Paseo-only mode did not start the Bridge')
-    const response = await requestBridge(socketPath, {
-      version: 1,
-      id: 'paseo-only-submit',
-      op: 'conversation.submit',
-      requestId: 'paseo-request-1',
-      content: 'continue the main conversation',
-    })
-    assert.equal(response.ok, true)
+    assert.equal(
+      (
+        await requestBridge(socketPath, {
+          version: 1,
+          id: 'paseo-only-submit',
+          op: 'conversation.submit',
+          requestId: 'paseo-request-1',
+          content: 'continue the main conversation',
+        })
+      ).ok,
+      true,
+    )
 
     // CLI の control も Discord なしで受け付ける
     const outputs: string[] = []
@@ -163,22 +168,24 @@ test('Paseo-only mode runs the main conversation without Discord configuration',
     assert.ok(run)
     controller.abort('test shutdown')
     await bridgeCloseStarted
-    const settledBeforeBridgeClose = await Promise.race([
-      run.then(
-        () => {
-          return true
-        },
-        () => {
-          return true
-        },
-      ),
-      new Promise<boolean>((resolve) => {
-        return setTimeout(() => {
-          return resolve(false)
-        }, 25)
-      }),
-    ])
-    assert.equal(settledBeforeBridgeClose, false)
+    assert.equal(
+      await Promise.race([
+        run.then(
+          () => {
+            return true
+          },
+          () => {
+            return true
+          },
+        ),
+        new Promise<boolean>((resolve) => {
+          return setTimeout(() => {
+            return resolve(false)
+          }, 25)
+        }),
+      ]),
+      false,
+    )
   } finally {
     controller.abort('test complete')
     releaseBridgeClose()
@@ -318,7 +325,7 @@ test('Discord state failure registers only the Paseo notification sink', async (
   try {
     await fs.mkdir(stateDir, { recursive: true })
     await fs.writeFile(path.join(stateDir, 'state.json'), '{invalid json', 'utf8')
-    const plugin = createDiscordPlugin(
+    const prepared = await createDiscordPlugin(
       {
         dataDir,
         env,
@@ -335,8 +342,7 @@ test('Discord state failure registers only the Paseo notification sink', async (
         stopSignal: controller.signal,
       },
       { verifyUnit: false },
-    )
-    const prepared = await plugin.prepare({
+    ).prepare({
       dataDir,
       env,
       log: () => {},
@@ -358,10 +364,13 @@ test('Discord state failure registers only the Paseo notification sink', async (
       .deliverReport('state-degraded', 'Paseo-only report', 'state-degraded-report', 'task-report')
       .catch(() => {})
 
-    const stored = JSON.parse(
-      await fs.readFile(path.join(dataDir, 'notifications', 'history.json'), 'utf8'),
+    assert.deepEqual(
+      Object.keys(
+        JSON.parse(await fs.readFile(path.join(dataDir, 'notifications', 'history.json'), 'utf8'))
+          .events[0].deliveries,
+      ),
+      ['paseo'],
     )
-    assert.deepEqual(Object.keys(stored.events[0].deliveries), ['paseo'])
     assert.equal(
       (await createNotificationStore(dataDir).deliveryState('state-degraded-report', 'paseo'))
         ?.status,
@@ -379,14 +388,8 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
   )
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
-  let notifyBridgeStart = () => {}
-  const bridgeStartStarted = new Promise<void>((resolve) => {
-    notifyBridgeStart = resolve
-  })
-  let notifyGatewayReady = () => {}
-  const gatewayReady = new Promise<void>((resolve) => {
-    notifyGatewayReady = resolve
-  })
+  const { promise: bridgeStartStarted, resolve: notifyBridgeStart } = Promise.withResolvers<void>()
+  const { promise: gatewayReady, resolve: notifyGatewayReady } = Promise.withResolvers<void>()
   let gatewayCreations = 0
   let bridgeCloses = 0
   let mainTask: Promise<number> | undefined
@@ -470,17 +473,20 @@ test('a stalled Bridge start times out without blocking Discord startup', async 
     })
 
     await bridgeStartStarted
-    const started = await Promise.race([
-      gatewayReady.then(() => {
-        return true
-      }),
-      new Promise<boolean>((resolve) => {
-        return setTimeout(() => {
-          return resolve(false)
-        }, 1_000)
-      }),
-    ])
-    assert.equal(started, true, 'Discord gateway startup was blocked by Bridge.start()')
+    assert.equal(
+      await Promise.race([
+        gatewayReady.then(() => {
+          return true
+        }),
+        new Promise<boolean>((resolve) => {
+          return setTimeout(() => {
+            return resolve(false)
+          }, 1_000)
+        }),
+      ]),
+      true,
+      'Discord gateway startup was blocked by Bridge.start()',
+    )
     assert.equal(gatewayCreations, 1)
     assert.ok(
       entries.some((entry) => {
@@ -512,10 +518,7 @@ test('stopping during a stalled Paseo-only Bridge start exits cleanly', async ()
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-paseo-bridge-start-stop-')),
   )
   const controller = new AbortController()
-  let notifyBridgeStart = () => {}
-  const bridgeStartStarted = new Promise<void>((resolve) => {
-    notifyBridgeStart = resolve
-  })
+  const { promise: bridgeStartStarted, resolve: notifyBridgeStart } = Promise.withResolvers<void>()
   let bridgeCloses = 0
   let mainTask: Promise<number> | undefined
 
@@ -575,17 +578,20 @@ test('stopping during a stalled Paseo-only Bridge start exits cleanly', async ()
 
     await bridgeStartStarted
     controller.abort('test shutdown')
-    const settled = await Promise.race([
-      mainTask.then((exitCode) => {
-        return exitCode
-      }),
-      new Promise<number>((resolve) => {
-        return setTimeout(() => {
-          return resolve(-1)
-        }, 500)
-      }),
-    ])
-    assert.equal(settled, 0, 'shutdown was blocked by the in-flight Bridge startup')
+    assert.equal(
+      await Promise.race([
+        mainTask.then((exitCode) => {
+          return exitCode
+        }),
+        new Promise<number>((resolve) => {
+          return setTimeout(() => {
+            return resolve(-1)
+          }, 500)
+        }),
+      ]),
+      0,
+      'shutdown was blocked by the in-flight Bridge startup',
+    )
     mainTask = undefined
     assert.equal(bridgeCloses, 1)
   } finally {
@@ -678,15 +684,18 @@ test('Discord gateway failure before READY keeps Bridge submissions on the exist
     }
 
     assert.equal(status?.ok, true, 'Bridge was not available after Discord failed before READY')
-    const response = await requestBridge(socketPath, {
-      version: 1,
-      id: 'degraded-submit',
-      op: 'conversation.submit',
-      requestId: 'degraded-request-1',
-      content: 'continue the same main conversation',
-    })
-
-    assert.equal(response.ok, true)
+    assert.equal(
+      (
+        await requestBridge(socketPath, {
+          version: 1,
+          id: 'degraded-submit',
+          op: 'conversation.submit',
+          requestId: 'degraded-request-1',
+          content: 'continue the same main conversation',
+        })
+      ).ok,
+      true,
+    )
     assert.deepEqual(submitted, ['Paseo user said:\ncontinue the same main conversation'])
     assert.ok(
       entries.some((entry) => {
@@ -895,17 +904,20 @@ test('non-settling Discord gateway startup keeps the Bridge available and shutdo
       )
 
       controller.abort('test shutdown')
-      const settled = await Promise.race([
-        mainTask.then(() => {
-          return true
-        }),
-        new Promise<boolean>((resolve) => {
-          return setTimeout(() => {
-            return resolve(false)
-          }, 500)
-        }),
-      ])
-      assert.equal(settled, true, `shutdown was blocked by a stuck Discord ${stuckStage}`)
+      assert.equal(
+        await Promise.race([
+          mainTask.then(() => {
+            return true
+          }),
+          new Promise<boolean>((resolve) => {
+            return setTimeout(() => {
+              return resolve(false)
+            }, 500)
+          }),
+        ]),
+        true,
+        `shutdown was blocked by a stuck Discord ${stuckStage}`,
+      )
       mainTask = undefined
     } finally {
       controller.abort('test cleanup')
@@ -926,10 +938,8 @@ test('stopping during a non-settling Discord gateway creation without a Bridge e
   )
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
-  let gatewayCreationStarted = () => {}
-  const creationStarted = new Promise<void>((resolve) => {
-    gatewayCreationStarted = resolve
-  })
+  const { promise: creationStarted, resolve: gatewayCreationStarted } =
+    Promise.withResolvers<void>()
   let mainTask: Promise<number> | undefined
 
   try {
@@ -1014,10 +1024,8 @@ test('Paseo-only shutdown bounds the wait for a stuck notification retry worker'
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
   let mainTask: Promise<number> | undefined
-  let notifyRetrySleepStarted = () => {}
-  const retrySleepStarted = new Promise<void>((resolve) => {
-    notifyRetrySleepStarted = resolve
-  })
+  const { promise: retrySleepStarted, resolve: notifyRetrySleepStarted } =
+    Promise.withResolvers<void>()
   const stuckRetrySleep = new Promise<void>(() => {})
 
   try {
@@ -1097,10 +1105,12 @@ test('Paseo-only shutdown bounds the wait for a stuck notification retry worker'
     )
     await retrySleepStarted
 
-    const shutdownStartedAt = Date.now()
-    controller.abort('test shutdown')
-    assert.equal(await mainTask, 0)
-    assert.ok(Date.now() - shutdownStartedAt < 500)
+    assert.ok(
+      (await elapsedMsOf(async () => {
+        controller.abort('test shutdown')
+        assert.equal(await mainTask, 0)
+      })) < 500,
+    )
     assert.ok(
       entries.some((entry) => {
         return entry.type === 'notification_retry_shutdown_timeout' && entry.budgetMs === 40
@@ -1119,29 +1129,30 @@ test('fallback retry reaches records beyond the first 25 unresolved entries', as
   )
   const lateEventId = 'fair-fallback-26'
   const failedEventAttempts = new Map<string, number>()
-  const records: NotificationFallbackRecord[] = Array.from({ length: 26 }, (_, index) => {
-    return {
-      event: {
-        id: `fair-fallback-${index + 1}`,
-        kind: 'task-report',
-        createdAtMs: 1_700_000_000_000 + index,
-        title: null,
-        body: `fallback ${index + 1}`,
-      },
-      retainForRetry: true,
-      requiredSinks: ['paseo'],
-      delivered: [],
-      queued: [],
-      unitPlanHashes: {},
-      completedUnitIndexes: {},
-    }
-  })
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
   let mainTask: Promise<number> | undefined
 
   try {
-    await createNotificationFallbackJournal(dataDir).replace(records)
+    await createNotificationFallbackJournal(dataDir).replace(
+      Array.from({ length: 26 }, (_, index) => {
+        return {
+          event: {
+            id: `fair-fallback-${index + 1}`,
+            kind: 'task-report',
+            createdAtMs: 1_700_000_000_000 + index,
+            title: null,
+            body: `fallback ${index + 1}`,
+          },
+          retainForRetry: true,
+          requiredSinks: ['paseo'],
+          delivered: [],
+          queued: [],
+          unitPlanHashes: {},
+          completedUnitIndexes: {},
+        } satisfies NotificationFallbackRecord
+      }),
+    )
     mainTask = main({
       dataDir,
       env: { HOME: dataDir },
