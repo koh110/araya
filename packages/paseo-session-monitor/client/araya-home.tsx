@@ -1569,7 +1569,10 @@ function LoopView({
               </Text>
               {overview.recentWorkSessions.map((session) => {
                 return (
-                  <View key={session.key} style={{ gap: 2, borderTopColor: theme.colors.border, borderTopWidth: 1, paddingTop: 6 }}>
+                  <View
+                    key={session.key}
+                    style={{ gap: 2, borderTopColor: theme.colors.border, borderTopWidth: 1, paddingTop: 6 }}
+                  >
                     <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
                       {session.goalKeys.length > 0 ? `goal: ${session.goalKeys.join(", ")} · ` : ""}
                       {session.decision || session.key}

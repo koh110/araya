@@ -44,7 +44,8 @@ export function workSessionEvidenceLabel(session: LoopWorkSessionSummary): strin
       ? `検証 ${session.verificationStatus}${session.verificationMethod ? `（${session.verificationMethod}）` : ''}`
       : `検証 ${session.verificationStatus}`
   const target = session.targetKind === 'unknown' ? '対象不明' : `対象 ${session.targetKind}`
-  const finished = session.finishedAt === null ? '終了時刻不明' : `終了 ${toJst(session.finishedAt)}`
+  const finished =
+    session.finishedAt === null ? '終了時刻不明' : `終了 ${toJst(session.finishedAt)}`
   return `作業 session: ${session.outcome || '結果不明'} · ${verification} · ${target} · ${duration} · ${finished}`
 }
 
