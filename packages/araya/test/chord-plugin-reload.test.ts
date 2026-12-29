@@ -35,28 +35,38 @@ async function openHost() {
 
 test('reload で変更した plugin は新しいコードで返る', async () => {
   const host = await openHost()
-  const loaded = await host.load([{ name: 'probe', facet: serveFacet('v1') }], BACKGROUND_CONTEXT)
-  expect(loaded.failed).toEqual([])
+  expect(
+    (await host.load([{ name: 'probe', facet: serveFacet('v1') }], BACKGROUND_CONTEXT)).failed,
+  ).toEqual([])
 
-  const before = await host.get(Version, {}, BACKGROUND_CONTEXT)
-  expect(await before.version(BACKGROUND_CONTEXT)).toBe('v1')
+  expect(await (await host.get(Version, {}, BACKGROUND_CONTEXT)).version(BACKGROUND_CONTEXT)).toBe(
+    'v1',
+  )
 
   const report = await host.reload([{ name: 'probe', facet: serveFacet('v2') }], BACKGROUND_CONTEXT)
   expect(report.failed).toEqual([])
   expect(report.plugins.changed).toEqual(['probe'])
 
-  const after = await host.get(Version, {}, BACKGROUND_CONTEXT)
-  expect(await after.version(BACKGROUND_CONTEXT)).toBe('v2')
+  expect(await (await host.get(Version, {}, BACKGROUND_CONTEXT)).version(BACKGROUND_CONTEXT)).toBe(
+    'v2',
+  )
 })
 
 test('setup が失敗した reload では古いコードが残る', async () => {
   const host = await openHost()
   await host.load([{ name: 'probe', facet: serveFacet('v1') }], BACKGROUND_CONTEXT)
 
-  const broken = defineFacet(() => {
-    throw new Error('broken setup')
-  })
-  const report = await host.reload([{ name: 'probe', facet: broken }], BACKGROUND_CONTEXT)
+  const report = await host.reload(
+    [
+      {
+        name: 'probe',
+        facet: defineFacet(() => {
+          throw new Error('broken setup')
+        }),
+      },
+    ],
+    BACKGROUND_CONTEXT,
+  )
   expect(
     report.failed.map((failure) => {
       return failure.plugin
@@ -64,15 +74,17 @@ test('setup が失敗した reload では古いコードが残る', async () => 
   ).toEqual(['probe'])
   expect(report.plugins.changed).toEqual([])
 
-  const ref = await host.get(Version, {}, BACKGROUND_CONTEXT)
-  expect(await ref.version(BACKGROUND_CONTEXT)).toBe('v1')
+  expect(await (await host.get(Version, {}, BACKGROUND_CONTEXT)).version(BACKGROUND_CONTEXT)).toBe(
+    'v1',
+  )
 })
 
 test('reload で取り除いた plugin の object は終了する', async () => {
   const host = await openHost()
   await host.load([{ name: 'probe', facet: serveFacet('v1') }], BACKGROUND_CONTEXT)
-  const before = await host.get(Version, {}, BACKGROUND_CONTEXT)
-  expect(await before.version(BACKGROUND_CONTEXT)).toBe('v1')
+  expect(await (await host.get(Version, {}, BACKGROUND_CONTEXT)).version(BACKGROUND_CONTEXT)).toBe(
+    'v1',
+  )
 
   const report = await host.reload([], BACKGROUND_CONTEXT)
   expect(report.plugins.removed).toEqual(['probe'])
