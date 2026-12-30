@@ -163,7 +163,7 @@ export function createLoopHost(deps: LoopHostDependencies) {
                 const steerWorker = session.steerWorker
                 void (
                   steerWorker === undefined
-                    ? Promise.resolve(false)
+                    ? Promise.resolve(null)
                     : steerWorker({
                         requestId: input.requestId,
                         content: deps.redactor.redact(
@@ -184,10 +184,12 @@ export function createLoopHost(deps: LoopHostDependencies) {
                           code: 'steer_admission_failed',
                         })
 
-                        return false
+                        return null
                       })
                 )
-                  .then(async (accepted) => {
+                  .then(async (result) => {
+                    // 再起動の前に受け付けた同じ指示も、作業 session へ届いている
+                    const accepted = result === 'accepted' || result === 'duplicate'
                     logRedacted({
                       type: 'loop_worker_steer_result',
                       requestId: input.requestId,
