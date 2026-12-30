@@ -7,6 +7,8 @@ import {
   mainConversationStopRpc,
   mainConversationSubmitRpc,
   mainConversationWatchRpc,
+  sessionSteerResultSchema,
+  sessionSteerRpc,
   sessionStopRpc,
 } from '../../shared/monitor.ts'
 
@@ -348,6 +350,39 @@ export function registerMainConversationHandlers(
       throw new Error('Araya Bridge のchild session停止応答形式が不正です')
     }
     return { stopped: true as const }
+  })
+  server.handle(sessionSteerRpc, async (input) => {
+    const content = input.content.trim()
+    if (content === '') {
+      throw new Error('指示を入力してください')
+    }
+    if (Buffer.byteLength(content, 'utf8') > MAX_CONTENT_BYTES) {
+      throw new Error('指示が長すぎます')
+    }
+    const session = listSessions(dbPath, { now: Date.now() }).sessions.find((candidate) => {
+      return candidate.conversationId === input.conversationId
+    })
+    if (
+      session?.role !== 'child' ||
+      session.parentConversationId !== input.parentConversationId ||
+      session.loopWork === null
+    ) {
+      throw new Error('指示を送る作業 session が見つかりません')
+    }
+
+    // 作業が終わったか、停止を要求済みかは、作業を動かしている Araya が受付と同時に確かめる
+    const result = sessionSteerResultSchema.safeParse(
+      await requestBridge(socketPath, {
+        op: 'conversation.steer-worker',
+        ownerConversationId: input.parentConversationId,
+        requestId: session.loopWork.requestId,
+        content,
+      }),
+    )
+    if (!result.success) {
+      throw new Error('Araya Bridge の応答形式が不正です')
+    }
+    return result.data
   })
   server.handle(mainConversationWatchRpc, async (input, context) => {
     if (input.conversationId === undefined || input.instanceId === undefined) {

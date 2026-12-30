@@ -6,6 +6,7 @@ Paseo のサイドバーに **Araya** として表示されるプラグイン。
   - Main: 既存 Araya main conversation の履歴を過去へページングして表示し、同じ会話へメッセージを送信できる。停止ボタンから確認後に実行中の処理と実行待ちの依頼を停止できる（Discord と共有）。新しいPaseo agentや別conversationは作らず、Bridge identityが切り替わった場合は送信・停止を拒否。system・圧縮・リセットの entry と assistant 内の tool-call、tool-result entry は常に読む必要がないため、既定では見出しと時刻だけの1行に畳み、タップで開く（tool-call は引数全文、tool-result は結果全文を展開時に取得。user と通常の assistant は従来どおり全文を表示）
   - セッション: main / child session ごとの状態 (実行中 / 待ち / 待機 / 終了)、最終活動からの経過時間、task 数。Loop の作業 session は、依頼の種類（goal 巡査 / 回答を受けた作業 / 提案の作業）と対象の goal で示す。実行中・待ちの行には個別停止ボタンを表示し、確認後に Main または対象 child だけを停止する。child は現在の Main が所有していることを Bridge と durable session の両方で照合し、古い一覧・別conversationへの停止を拒否
   - セッション詳細: 選択した session の直近 entry (user / 通常の assistant) は短い redaction 済み preview で一覧表示し、展開時に対象 entry の全文を取得して表示 (thinking block は除外)。system・圧縮・リセットに加え、assistant 内の tool-call と tool-result は Main と同じく既定で1行に畳み、タップで開く（tool-call は引数全文、tool-result は結果全文を展開時に取得）
+  - 作業 session への追加の指示: 依頼 ID を記録している Loop の作業 session では、実行中・待ちの間、詳細から追加の指示を送れる。指示は作業の区切りで読み込まれ、新しい session は作らない。同じ内容の指示は、Araya を再起動しても 1 回だけ届く。作業が動いていない、または停止を要求済みなら送らず、理由を表示する。送信は Bridge 経由で、現在の Main の作業でなければ拒否する
   - loop: 稼働状態、goal、承認待ち proposal、未解決 Inject 要求、作業 session の状態（実行中 / 終了 / 記録なし。開始時刻は日本時間）、終了した作業 session の根拠（直近 10 件。結果・検証・対象の種類・所要時間・終了時刻）、run 回数と最終 run、連続失敗回数。Inject 要求と終了した作業の行から、対応する作業 session の詳細を開ける
   - 判断待ち: Loop proposal・期限到来 goal review・agent decision・作業グループの確認待ちを source ごとの状態付きで表示。取得できない source がある場合は件数を「以上」と表示して、0件とは扱わない
 - **loop 詳細・編集・削除**

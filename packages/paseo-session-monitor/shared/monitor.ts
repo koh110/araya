@@ -381,6 +381,22 @@ export const sessionStopRpc = defineRpc({
   output: z.object({ stopped: z.literal(true) }),
 })
 
+export const sessionSteerResultSchema = z.object({
+  /** accepted 以外は送っていない。duplicate: 同じ内容を受付済み / stopping: 停止を要求済み */
+  status: z.enum(['accepted', 'duplicate', 'finished', 'stopping', 'not_found']),
+})
+
+/** 実行中の作業 session へ追加の指示を送る。 */
+export const sessionSteerRpc = defineRpc({
+  name: 'session-monitor.session-steer',
+  input: z.object({
+    conversationId: z.number().int().positive(),
+    parentConversationId: z.number().int().positive(),
+    content: z.string().min(1).max(32_000),
+  }),
+  output: sessionSteerResultSchema,
+})
+
 export const tailSessionRpc = defineRpc({
   name: 'session-monitor.tail-session',
   input: z.object({
@@ -938,6 +954,7 @@ export type LoopGoalSummaryType = LoopGoalSummary
 export type LoopProposalSummaryType = LoopProposalSummary
 export type LoopInjectSummaryType = LoopInjectSummary
 export type LoopGoalUpdateInput = z.infer<typeof loopGoalUpdateInputSchema>
+export type SessionSteerStatus = z.infer<typeof sessionSteerResultSchema>['status']
 export type MainConversationHistoryPage = z.infer<(typeof mainConversationHistoryRpc)['output']>
 export type MainConversationWatchInput = z.infer<(typeof mainConversationWatchRpc)['input']>
 export type MainConversationWatchEvent = z.infer<(typeof mainConversationWatchRpc)['event']>

@@ -9,7 +9,8 @@ const source = readFileSync(new URL('../client/araya-home.tsx', import.meta.url)
 // 実hostでのキーボード表示検証とは別。
 test('判断待ちの自由記述はモーダル編集シートを使う', () => {
   assertTruthy(source.includes('function FreeTextEditorSheet'))
-  expect(source.match(/<FreeTextEditorSheet/g)?.length).toBe(2)
+  const decisions = source.slice(source.indexOf('function WorkGroupDecisionCard'))
+  expect(decisions.match(/<FreeTextEditorSheet/g)?.length).toBe(2)
   assertTruthy(source.includes('accessibilityLabel={`${question.question} の自由記述`}'))
   assertTruthy(source.includes('accessibilityLabel={`${question.ask} の自由記述`}'))
 })

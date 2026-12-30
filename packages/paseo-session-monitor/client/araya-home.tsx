@@ -65,6 +65,7 @@ import {
   parseLoopGoalEditorInput,
   tailEntryTextRpc,
   tailSessionRpc,
+  sessionSteerRpc,
   sessionStopRpc,
   type LoopGoalEditorFields,
   type LoopGoalDeletionPreview,
@@ -72,6 +73,7 @@ import {
   type LoopStateJsonSnapshot,
   type MainConversationHistoryPage,
   type MainConversationWatchInput,
+  type SessionSteerStatus,
 } from "../shared/monitor.ts";
 import type {
   DecisionInboxArchiveSnapshot,
@@ -81,6 +83,7 @@ import type {
   WorkGroupDecisionListSnapshot,
 } from "../shared/monitor.ts";
 import { staleDataWarning } from "./query-status.ts";
+import { acceptsWorkInstruction, workInstructionMessage } from "./work-instruction.ts";
 import {
   decisionAnswerContent,
   decisionAnswerDeliveryDetails,
@@ -1934,6 +1937,111 @@ function LoopView({
   );
 }
 
+function WorkInstructionForm({
+  theme,
+  session,
+  onSend,
+}: {
+  theme: PluginScreenProps["theme"];
+  session: SessionSummary;
+  onSend(content: string): Promise<SessionSteerStatus>;
+}) {
+  const {
+    control,
+    handleSubmit,
+    reset,
+    formState: { isSubmitting },
+  } = useForm<{ content: string }>({ defaultValues: { content: "" } });
+  const [result, setResult] = useState<{ message: string; color: string } | null>(null);
+  const accepting = acceptsWorkInstruction(session.state);
+
+  async function submitContent({ content }: { content: string }) {
+    setResult(null);
+    try {
+      const status = await onSend(content);
+      setResult({
+        message: workInstructionMessage(status),
+        color: status === "accepted" ? theme.colors.statusSuccess : theme.colors.statusWarning,
+      });
+      if (status === "accepted") {
+        reset({ content: "" });
+      }
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : "原因不明";
+      setResult({
+        message: `指示を送れませんでした（${reason}）。もう一度送っても、同じ指示は重複しません。`,
+        color: theme.colors.statusDanger,
+      });
+    }
+  }
+
+  return (
+    <View
+      style={{
+        borderTopColor: theme.colors.border,
+        borderTopWidth: 1,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        gap: 6,
+      }}
+    >
+      {accepting ? null : (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{workInstructionMessage("finished")}</Text>
+      )}
+      {accepting && result !== null ? (
+        <Text style={{ color: result.color, fontSize: 12 }}>{result.message}</Text>
+      ) : null}
+      <Controller
+        control={control}
+        name="content"
+        render={({ field }) => {
+          const disabled = !accepting || isSubmitting || field.value.trim() === "";
+          return (
+            <Activity mode={accepting || field.value !== "" ? "visible" : "hidden"}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <FreeTextEditorSheet
+                    theme={theme}
+                    accessibilityLabel={`#${session.conversationId} ${sessionTitle(session)} への追加の指示`}
+                    placeholder="追加の指示を入力…"
+                    value={field.value}
+                    onChange={(content) => {
+                      field.onChange(content);
+                      setResult(null);
+                    }}
+                    // 送れなくなった後も、書きかけの指示をコピーできるように開けるままにする
+                    disabled={isSubmitting}
+                  />
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="追加の指示を送信"
+                  disabled={disabled}
+                  onPress={() => {
+                    return void handleSubmit(submitContent)();
+                  }}
+                  style={{
+                    backgroundColor: disabled ? theme.colors.surface2 : theme.colors.accent,
+                    borderRadius: 17,
+                    opacity: disabled ? 0.6 : 1,
+                    padding: 8,
+                  }}
+                >
+                  <Icon
+                    name="Send"
+                    size={18}
+                    color={disabled ? theme.colors.foregroundMuted : theme.colors.accentForeground}
+                  />
+                </Pressable>
+              </View>
+            </Activity>
+          );
+        }}
+      />
+    </View>
+  );
+}
+
 function SessionsView({
   theme,
   sessions,
@@ -1945,6 +2053,7 @@ function SessionsView({
   isStopping,
   stoppingConversationId,
   onConfirmStop,
+  onSendInstruction,
   onSelectConversation,
   onClearSelection,
   now,
@@ -1964,6 +2073,7 @@ function SessionsView({
   isStopping: boolean;
   stoppingConversationId: number | null;
   onConfirmStop(session: SessionSummary): Promise<void>;
+  onSendInstruction(session: SessionSummary, content: string): Promise<SessionSteerStatus>;
   onSelectConversation(conversationId: number): void;
   onClearSelection(): void;
   now: number;
@@ -2290,6 +2400,16 @@ function SessionsView({
                 <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>entry を読み込めませんでした。</Text>
               ) : null}
             </ScrollView>
+            {selectedSession === undefined || selectedSession.loopWork === null ? null : (
+              <WorkInstructionForm
+                key={selectedSession.conversationId}
+                theme={theme}
+                session={selectedSession}
+                onSend={(content) => {
+                  return onSendInstruction(selectedSession, content);
+                }}
+              />
+            )}
           </Animated.View>
         </>
       )}
@@ -3729,6 +3849,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
   const fetchMainHistory = useRpc(mainConversationHistoryRpc);
   const stopMainConversation = useRpc(mainConversationStopRpc);
   const stopChildConversation = useRpc(sessionStopRpc);
+  const steerSession = useRpc(sessionSteerRpc);
   const submitMainConversation = useRpc(mainConversationSubmitRpc);
   const tailSession = useRpc(tailSessionRpc);
   const getTailEntryText = useRpc(tailEntryTextRpc);
@@ -3880,6 +4001,23 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       }
       toast.show(`${session.role === "main" ? "Araya Main" : sessionTitle(session)} の停止を要求しました。`, {
         variant: "success",
+      });
+    },
+  });
+  const sessionSteerMutation = useMutation({
+    mutationFn: ({ session, content }: { session: SessionSummary; content: string }) => {
+      if (session.parentConversationId === null) {
+        throw new Error("指示を送る作業 session に親conversationがありません。");
+      }
+      return steerSession({
+        conversationId: session.conversationId,
+        parentConversationId: session.parentConversationId,
+        content,
+      });
+    },
+    onSuccess: (_result, { session }) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["session-monitor", "tail", session.conversationId],
       });
     },
   });
@@ -4064,6 +4202,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           stoppingConversationId={listedSessionStopMutation.variables?.conversationId ?? null}
           onConfirmStop={async (session) => {
             await listedSessionStopMutation.mutateAsync(session);
+          }}
+          onSendInstruction={async (session, content) => {
+            return (await sessionSteerMutation.mutateAsync({ session, content })).status;
           }}
           onSelectConversation={setSelectedConversationId}
           onClearSelection={() => {
