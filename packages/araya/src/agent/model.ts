@@ -17,6 +17,7 @@ import {
   type ConfigModelReference,
   type ThinkingLevel,
 } from '../config/model.ts'
+import { typed } from '../typed.ts'
 
 // thinking level が設定ファイルにも Pi の設定にも無いときの値。Pi の既定（core/defaults.js の DEFAULT_THINKING_LEVEL）に合わせる
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'medium'
@@ -88,10 +89,6 @@ function resolveThinkingLevel(model: PiModel, requestedRaw: ThinkingLevel) {
   return clamped === 'off' ? 'minimal' : clamped
 }
 
-function typed<T>(value: T) {
-  return value
-}
-
 // 設定ファイルの model、無ければ Pi の既定 model を使う。使えない model から別の model へは切り替えない
 export function resolveAgentModel(
   models: ModelLookup,
@@ -142,10 +139,10 @@ export function resolveConfiguredModel(
   const lookup = lookupUsableModel(models, configured.provider, configured.id)
 
   if (!lookup.ok) {
-    return lookup
+    return typed<AgentModelResolution>(lookup)
   }
 
-  return {
+  return typed<AgentModelResolution>({
     ok: true,
     model: {
       provider: configured.provider,
@@ -159,7 +156,7 @@ export function resolveConfiguredModel(
       ),
       source: 'araya-config',
     },
-  } satisfies AgentModelResolution
+  })
 }
 
 export function resolveAgentModelFallback(

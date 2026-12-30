@@ -1,3 +1,5 @@
+import { typed } from '../typed.ts'
+
 export type NotificationKind = 'task-report' | 'task-abort' | 'progress' | 'loop'
 
 export type NotificationEvent = {
@@ -167,11 +169,11 @@ function stringArray(value: unknown) {
 
 export function notificationDeliveryFailureResult(error: unknown) {
   const partial = isRecord(error) ? error : {}
-  return {
+  return typed<NotificationDeliveryResult>({
     delivered: stringArray(partial.delivered),
     queued: stringArray(partial.queued),
     failed: stringArray(partial.failed),
-  } satisfies NotificationDeliveryResult
+  })
 }
 
 type NotificationPersistenceFallbackInput = {
@@ -537,7 +539,7 @@ export function createNotificationDispatcher(input: {
       return [...sinkIds]
     },
     async pending(limit = 100, excludedEventIds?: ReadonlySet<string>) {
-      if (input.tracker === undefined) return []
+      if (input.tracker === undefined) return typed<readonly NotificationEvent[]>([])
       if (!Number.isSafeInteger(limit) || limit < 1) {
         throw new Error('notification_pending_invalid')
       }
@@ -577,14 +579,16 @@ export function createNotificationDispatcher(input: {
           }
         }
       }
-      return [...events.values()]
-        .sort((left, right) => {
-          return left.sequence - right.sequence
-        })
-        .slice(0, limit)
-        .map(({ sequence: _sequence, ...event }) => {
-          return event
-        })
+      return typed<readonly NotificationEvent[]>(
+        [...events.values()]
+          .sort((left, right) => {
+            return left.sequence - right.sequence
+          })
+          .slice(0, limit)
+          .map(({ sequence: _sequence, ...event }) => {
+            return event
+          }),
+      )
     },
     async deliver(
       event: NotificationEvent,

@@ -53,6 +53,7 @@ import {
   type LoopGoalPurge,
 } from '../loop/store.ts'
 import { renderProposalContext } from '../loop/proposal-context.ts'
+import { typed } from '../typed.ts'
 
 // proposal history が 1 画面に出す closed 件数（表示の bound。state の保持 bound は loop/model.ts の MAX_PROPOSALS_KEPT = 50）
 const PROPOSAL_HISTORY_SHOWN = 5
@@ -66,10 +67,6 @@ export type LoopCommandDependencies = {
 export type ParsedLoopArguments = {
   positionals: string[]
   options: Record<string, string>
-}
-
-function typed<T>(value: T) {
-  return value
 }
 
 export function parseLoopArguments(args: readonly string[]) {

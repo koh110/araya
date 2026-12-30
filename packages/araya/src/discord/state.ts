@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { typed } from '../typed.ts'
 
 // Discord bot の状態（<dataDir>/discord/state.json）。ready 判定と、再起動後の履歴 backfill が
 // 続ける位置（lastSeenMessageId）を持つ。通知の配送 retry は agent host の durable task 側が持つ。
@@ -130,7 +131,7 @@ export const DISCORD_STATE_KEYS = new Set<string>([
 // 読み込んだ object から既知 key だけを持つ state を作る（state file の形を DiscordBotState に一致させる）。
 // 無い key は migration 側で埋める値で埋める
 function toKnownStateKeys(state: DiscordBotState) {
-  return {
+  return typed<DiscordBotState>({
     version: DISCORD_STATE_VERSION,
     unit: state.unit,
     readyId: state.readyId ?? null,
@@ -138,7 +139,7 @@ function toKnownStateKeys(state: DiscordBotState) {
     lastSeenMessageId: state.lastSeenMessageId ?? null,
     unfinishedMessageIds: state.unfinishedMessageIds ?? [],
     answeredMessageIds: state.answeredMessageIds ?? [],
-  } satisfies DiscordBotState
+  })
 }
 
 // state.json が無ければ null。形が壊れているときは誤り（bot は restart policy で再起動し、人間が直す）

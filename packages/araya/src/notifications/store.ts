@@ -8,6 +8,7 @@ import type {
   NotificationKind,
   NotificationSinkDeliveryState,
 } from './delivery.ts'
+import { typed } from '../typed.ts'
 
 export type StoredNotification = NotificationEvent & {
   sequence: number
@@ -663,14 +664,14 @@ export function createNotificationStore(dataDir: string, options: { nowMs?: () =
             }
           })
         const lastSequence = events.at(-1)?.sequence ?? startCursor
-        return {
+        return typed<NotificationHistory>({
           events,
           nextCursor:
             events.length < limit ? Math.max(lastSequence, state.nextSequence - 1) : lastSequence,
           oldestCursor: oldestSequence,
           droppedThrough,
           reset,
-        } satisfies NotificationHistory
+        })
       })
     },
 

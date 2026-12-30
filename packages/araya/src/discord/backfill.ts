@@ -21,6 +21,7 @@ import {
   noteDiscordSeenMessageId,
   type DiscordBotState,
 } from './state.ts'
+import { typed } from '../typed.ts'
 
 // history は 1 回の fetch で 100 件まで。取り直すのは直近の message だけで十分なので、処理するのは新しい 20 件
 export const BACKFILL_FETCH_LIMIT = 100
@@ -78,10 +79,6 @@ function latestDiscordHistoryTimestampMs(history: readonly DiscordHistoryMessage
   }
 
   return newest
-}
-
-function typed<T>(value: T) {
-  return value
 }
 
 // cursor より新しい message だけを対象に、live と同じ admission gate を通して古い順に並べ直す。
