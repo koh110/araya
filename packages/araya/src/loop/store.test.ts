@@ -249,6 +249,49 @@ function invalidSettingsPatch(values: Record<string, unknown>): Partial<LoopSett
   return patch
 }
 
+test('loop store: 10 件の対象を含む proposal を保存・回答・読み戻せる', async () => {
+  const fixture = await makeLoopFixture()
+  const context = proposalContextFixture()
+  const question = context.questions[0]
+  const item = question?.items[0]
+  assert.ok(question !== undefined && item !== undefined)
+  const proposal = proposalFixture('ten-items', {
+    context: {
+      ...context,
+      questions: [
+        {
+          ...question,
+          items: Array.from({ length: 10 }, (_, index) => {
+            return {
+              ...item,
+              label: `Issue #${index + 1}`,
+              url: `https://github.com/koh110/araya/issues/${index + 1}`,
+            }
+          }),
+        },
+      ],
+    },
+  })
+
+  try {
+    await writeLoopState(fixture.dataDir, { ...defaultState(), proposals: [proposal] })
+    assert.deepEqual((await readLoopState(fixture.dataDir)).proposals[0], proposal)
+    const answered = await answerDecisionInboxQuestion(fixture.dataDir, {
+      itemId: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
+      questionId: proposalQuestionIdOf(proposal.context.questions[0]!),
+      choiceId: 'a',
+      text: '',
+      requestId: 'ten-items-answer',
+      correctsAnswerId: null,
+      nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
+    })
+    assert.equal(answered.created, true)
+    assert.equal((await readLoopState(fixture.dataDir)).proposalAnswers?.[0]?.targets.length, 10)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: 初期 state は現行形式で enabled=false・mode=active・自動実行の settings 既定を持ち、goal と settings を lock 付きで更新できる', async () => {
   const fixture = await makeLoopFixture()
 
