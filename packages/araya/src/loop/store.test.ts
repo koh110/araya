@@ -4667,6 +4667,38 @@ test('loop store: enqueueGoalPatrolInject は dry_run 拒否・goal_not_found・
   }
 })
 
+test('loop store: 期限を判定してから受け付けるまでに前の巡査が終わっていたら、続けて巡査を始めない', async () => {
+  const fixture = await makeLoopFixture()
+  const nowMs = Date.parse('2026-11-20T00:00:00.000Z')
+
+  try {
+    await setGoal(fixture.dataDir, { key: 'quality', objective: 'quality の objective' })
+    await updateSettings(fixture.dataDir, {
+      mode: 'active',
+      goalPatrolMinutes: 60,
+      injectCooldownMinutes: 0,
+    })
+    const { request } = await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs)
+    // 期限の判定に使った時刻（nowMs + 1 分）より前に終わり、その後で記録された巡査
+    await finishLoopInject(fixture.dataDir, request?.key ?? '', {
+      ok: true,
+      nowMs: nowMs + 30_000,
+    })
+
+    assert.deepEqual(await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + 60_000), {
+      request: null,
+      skipped: 'not_due',
+    })
+    // 前の巡査から 60 分たてば受け付ける
+    assert.equal(
+      (await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + HOUR_MS + 30_000)).skipped,
+      null,
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: patrol request の finish は delivery 成功只在り goal.lastPatrolAt を進め、retry では進めない', async () => {
   const fixture = await makeLoopFixture()
   const nowMs = Date.parse('2026-11-20T00:00:00.000Z')

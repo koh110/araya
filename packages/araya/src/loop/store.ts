@@ -47,6 +47,7 @@ import {
   WATCHDOG_HOURS_MIN,
   deliverableProposalAnswersOf,
   effectiveProposalAnswersOf,
+  goalPatrolDue,
   goalPatrolKeyOf,
   loopError,
   injectKeyOf,
@@ -1307,6 +1308,8 @@ export type LoopInjectSkip =
   | 'verification_required'
   // patrol 対象の goal が active でない（paused / retired）
   | 'goal_not_active'
+  // 前の巡査が終わったばかりで、次の期限が来ていない
+  | 'not_due'
 
 export type LoopInjectEnqueue = {
   request: LoopInjectRequest | null
@@ -1612,6 +1615,11 @@ export async function enqueueGoalPatrolInject(dataDir: string, goalKey: string, 
       }).length >= state.settings.maxInjectsPerDay
     ) {
       return { request: null, skipped: 'daily_limit' }
+    }
+
+    // 呼び出し側が期限を判定してからここまでの間に、前の巡査が終わっていることがある
+    if (goal.lastPatrolAt !== null && !goalPatrolDue(goal, state.settings, nowMs)) {
+      return { request: null, skipped: 'not_due' }
     }
 
     // patrol request は proposal を持たない（proposalKey は empty）。patrolGoalKey が対象 goal
