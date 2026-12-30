@@ -84,7 +84,6 @@ import {
   type LoopRun,
   type LoopSettings,
   type LoopState,
-  typed,
 } from './model.ts'
 import { nextQueued } from './queue.ts'
 import {
@@ -109,6 +108,7 @@ import {
   upsertProposal,
   type LoopInjectSkip,
 } from './store.ts'
+import { typed } from '../typed.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

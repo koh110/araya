@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { isoUtc } from '../model.ts'
+import { typed } from '../../typed.ts'
 import { replaceAsciiControlCharacters } from '../../infrastructure/ascii-controls.ts'
 import type {
   DiscoveryPlugin,
@@ -244,7 +245,7 @@ function agentSummaryLines(target: string, data: PaseoAgentData) {
 }
 
 export function paseoDiscoveryPlugin() {
-  return {
+  return typed<DiscoveryPlugin<PaseoAgentData>>({
     id: 'paseo',
     maxTargets: 4,
     acceptsTarget(target) {
@@ -303,5 +304,5 @@ export function paseoDiscoveryPlugin() {
         snapshot: null,
       } satisfies PluginOccurrenceView
     },
-  } satisfies DiscoveryPlugin<PaseoAgentData>
+  })
 }

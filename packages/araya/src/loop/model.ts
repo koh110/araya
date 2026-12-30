@@ -4,6 +4,7 @@
 // ここには model 呼び出し・schedule・通知の送信・main 会話への submit を入れない。
 
 import { createHash, randomUUID } from 'node:crypto'
+import { typed } from '../typed.ts'
 
 export const LOOP_STATE_VERSION = 12
 
@@ -61,11 +62,6 @@ export const DISCOVERY_SCOPE_TARGET_PATTERN = new RegExp(
   `^[A-Za-z0-9_.:/~+\\[\\]*-]{1,${MAX_DISCOVERY_SCOPE_TARGET_CHARS}}$`,
   'u',
 )
-
-// 戻り値型を注釈せずに、宣言した型のまま返す。`satisfies` では literal や空配列が狭い型に推論される
-export function typed<T>(value: T) {
-  return value
-}
 
 export function parseDiscoveryScope(scope: string) {
   const separator = scope.indexOf(':')
