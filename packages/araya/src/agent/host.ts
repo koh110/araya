@@ -19,13 +19,18 @@ import {
   type CompactionSettings,
   type Conversation,
   type ConversationId,
+  ConversationIdle,
   type ConversationView,
+  defineDoc,
   type EntryId,
   type EntryRecord,
   LiveDoc,
   UsageDoc,
   type UsageState,
   type ToolExecutionResult,
+  type SettledSubmissionRecord,
+  type SubmissionId,
+  type SubmissionRecord,
   type TaskId,
   type ToolRegistration,
   type Tx,
@@ -209,6 +214,7 @@ export function workerInstructions(devRoot: string) {
       '）で実行し、最後の message で日本語で結果を報告してください。',
     '報告は日本の標準字形（常用漢字・ひらがな・カタカナ）で書き、簡体字中国語の字形やハングルを混入させません。',
     '報告内容: 実施したこと、実行したコマンドと実測結果、変更した file、残っている課題。判断が必要な点は選択肢とともに挙げてください。',
+    '作業中に追加の指示が届いたら、元の依頼と合わせて対応し、最後の message に両方の結果を書いてください。',
     'read-only の調査（file・git・GitHub・log・status・PR/issue の履歴や checks の閲覧など、状態を変更しない取得）は、依頼の範囲内なら確認を求めず直ちに実行します。調査を始める許可を取り直したり、read-only であることだけを理由に保留したりしません。',
     'Goal や利用者が委任した範囲の通常開発（調査・編集・テスト・作業 branch の commit/push/PR・CI 対応）は、自分で判断して完了まで進めます。調査だけ・提案だけで止まらず、明示的な制約や必要な判断がなければ承認を取り直しません。',
     'Araya 自身の prompt・skill・tool・plugin・model routing 等の自己改善は候補の実装・検証・独立評価までは進め、実際の適用ごとに利用者の承認を得ます。通常の Goal 内の開発作業・復旧は自己改善とは区別します。',
@@ -249,6 +255,49 @@ async function answerProjection(tx: Tx, conversationId: ConversationId, entryId:
     sourceItemIds: text.trim() === '' ? [] : [`${entry?.id}:${messageIndex}`],
     truncated: message.stopReason === 'length',
   }
+}
+
+// Loop の作業 session の名前。同じ requestId は同じ作業 session を指す
+function workerName(requestId: string) {
+  return `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
+}
+
+// 作業 session が受け付けた追加の指示（受付順）。報告 task が、対応の結末を確かめるために読む
+const WorkerSteersDoc = defineDoc<{ submissionIds: SubmissionId[] }>({
+  kind: 'araya.worker-steers',
+  version: 1,
+  scope: 'task',
+  initial: () => {
+    return { submissionIds: [] }
+  },
+  checkpointWhen: () => {
+    return false
+  },
+})
+
+// 依頼と追加の指示の結末を受付順に見て、最後の結末と、いちばん新しい回答を選ぶ。
+// 回答の後に届いた指示が失敗していれば、結末は失敗、回答は失敗する前のものになる
+function lastSettlement(
+  request: SettledSubmissionRecord,
+  steers: readonly (SubmissionRecord | undefined)[],
+) {
+  let settled: SubmissionRecord = request
+  let answerId = request.status === 'done' ? request.answer : undefined
+
+  for (const steer of steers) {
+    if (steer?.status === 'unanswered') {
+      settled = steer
+    } else if (
+      steer?.status === 'done' &&
+      steer.answer !== undefined &&
+      (answerId === undefined || steer.answer > answerId)
+    ) {
+      settled = steer
+      answerId = steer.answer
+    }
+  }
+
+  return { settled, answerId }
 }
 
 type ReporterInput = {
@@ -612,14 +661,41 @@ export function createReporterTask(deps: {
           ).wait(context)
         }
 
+        async function sendAndSettle(
+          target: NonNullable<typeof child>,
+          content: string,
+          requestId: string,
+        ) {
+          const request = await sendAndWait(target, content, requestId)
+          if (request === undefined) return undefined
+          // 追加の指示を受け付けるのは Loop の作業だけ
+          if (input.requestId === undefined) return lastSettlement(request, [])
+
+          // 最後の回答と入れ違いに届いた指示は、child が続きの run で対応する。そこまで終わってから報告する。
+          // child が止まった後の指示は受け付けないので、この後に増えることはない
+          await target.waitForIdle(context)
+          let steers: (SubmissionRecord | undefined)[] = []
+          await runtime.commit(async (tx) => {
+            const { submissionIds } = await tx.doc(WorkerSteersDoc, runtime.taskId)
+            steers = await Promise.all(
+              submissionIds.map((id) => {
+                return tx.submission(id)
+              }),
+            )
+            return undefined
+          }, context)
+
+          return lastSettlement(request, steers)
+        }
+
         const requestId = `araya-send-${runtime.taskId}`
-        let settled = await sendAndWait(child, input.message, requestId)
-        if (settled === undefined) return
+        let latest = await sendAndSettle(child, input.message, requestId)
+        if (latest === undefined) return
 
         // 切れた報告は同じ session に書き直させる。request ID を回数から決めるので、
         // restart 後にこの phase をやり直しても同じ依頼を重複しない
         for (let attempt = 1; attempt <= MAX_REPORT_CONTINUATIONS; attempt += 1) {
-          const settledAnswerId = settled.status === 'done' ? settled.answer : undefined
+          const settledAnswerId = latest.settled.status === 'done' ? latest.answerId : undefined
           if (settledAnswerId === undefined) break
 
           let truncated = false
@@ -635,16 +711,15 @@ export function createReporterTask(deps: {
           } catch {
             // 診断ログの失敗で作業を止めない
           }
-          settled = await sendAndWait(
+          latest = await sendAndSettle(
             child,
             REPORT_CONTINUATION_PROMPT,
             `${requestId}:continue:${attempt}`,
           )
-          if (settled === undefined) return
+          if (latest === undefined) return
         }
 
-        const finalSettled = settled
-        const answerId = finalSettled.status === 'done' ? finalSettled.answer : undefined
+        const { settled: finalSettled, answerId } = latest
 
         // 回答に至らなかった作業を成功にしない。中止と会話の reset は人が止めた扱いにする
         let work: LoopWorkOutcome = 'completed'
@@ -692,7 +767,9 @@ export function createReporterTask(deps: {
               report:
                 report === ''
                   ? `（child の回答を取得できませんでした: ${finalSettled.status === 'done' ? 'empty' : finalSettled.reason}）`
-                  : report,
+                  : finalSettled.status === 'done'
+                    ? report
+                    : `${report}\n\n（この後に届いた追加の指示への対応は終わっていません: ${finalSettled.reason}）`,
               work:
                 work === 'completed' && (report === '' || projection.truncated) ? 'unknown' : work,
               ...(workEvidence === undefined ? {} : { workEvidence }),
@@ -1454,6 +1531,10 @@ export type ArayaAgentHistory = {
   hasMore: boolean
 }
 
+// 作業 session への追加の指示を受け付けた結果。
+// duplicate は同じ指示を受付済み、finished は作業が終わっている、stopping は停止を要求済み
+type WorkerSteerResult = 'accepted' | 'duplicate' | 'empty' | 'not_found' | 'finished' | 'stopping'
+
 export type ArayaAgentSession = {
   submit(
     content: string,
@@ -1486,11 +1567,11 @@ export type ArayaAgentSession = {
         workEvidence?: LoopWorkEvidencePayload
       }
   >
-  // 実行中の作業 session へ追加の指示を差し込む（停滞からの回復の入口）。
-  // 実行中 task に対してだけ steer し、新しい child は作らない。終了済み・未知の
-  // requestId・停止要求済み・同じ内容の再送では false を返す。受付（durable admission）
-  // までで返し、作業の完了は待たない。古い session fake は未対応でもよい
-  steerWorker?(input: { requestId: string; content: string }): Promise<boolean>
+  // 実行中の作業 session へ追加の指示を差し込む（停滞からの回復と、画面からの指示の入口）。
+  // 実行中 task に対してだけ steer し、新しい child は作らない。同じ内容の指示は、host を
+  // 開き直した後でも 1 回だけ届く。受付（durable admission）までで返し、作業の完了は待たない。
+  // 古い session fake は未対応でもよい
+  steerWorker?(input: { requestId: string; content: string }): Promise<WorkerSteerResult>
   // sinceMs 以降に始まった Loop の作業の記録（Issue #10）。古い session fake は未対応でもよい
   loopWorkRecords?(sinceMs: number): Promise<LoopWorkRecord[]>
   // main が所有する child conversation の作業を個別に止める。古い session fake は未対応でもよい
@@ -1691,10 +1772,6 @@ export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
     await root.configure({ instructions: mainInstructions(input.devRoot) }, input.context)
     mainConversation = root
     const activeHarness = harness
-    // steerWorker の直列化・重複防止。作業の状態自体は SubagentsDoc / task record から読む
-    const steerChains = new Map<string, Promise<void>>()
-    const steeredContent = new Map<string, string>()
-    const steerSequences = new Map<string, number>()
     const historyListeners = new Set<() => void>()
     let historyWatch: Awaited<ReturnType<Conversation['watch']>> | undefined
     let historyWatchStartup: Promise<void> | undefined
@@ -2447,7 +2524,7 @@ export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
         onStall,
         onStallResolved,
       }) => {
-        const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
+        const name = workerName(requestId)
         const started = await root.commit(async (tx) => {
           const doc = await tx.doc(SubagentsDoc, root.id)
           const existing = doc.agents[name]
@@ -2590,86 +2667,76 @@ export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
         }, sinceMs)
       },
       steerWorker: async ({ requestId, content }) => {
-        const trimmed = content.trim()
+        const instruction = content.trim()
 
-        if (trimmed === '') {
-          return false
+        if (instruction === '') {
+          return 'empty'
         }
 
-        const name = `loop-${createHash('sha256').update(requestId).digest('hex').slice(0, 16)}`
-        // 既存の chain に繋いで直列化し、同じ requestId への同時 steer の競合を避ける
-        const run = (steerChains.get(requestId) ?? Promise.resolve()).then(async () => {
-          const entry = await root.commit(async (tx) => {
-            const found = (await tx.doc(SubagentsDoc, root.id)).agents[name]
+        const worker = await root.commit(async (tx) => {
+          const found = (await tx.doc(SubagentsDoc, root.id)).agents[workerName(requestId)]
 
-            return found?.taskId === undefined
-              ? null
-              : { conversationId: found.conversationId, taskId: found.taskId }
+          return found?.taskId === undefined
+            ? null
+            : { conversationId: found.conversationId, taskId: found.taskId }
+        }, input.context)
+        const child =
+          worker === null
+            ? undefined
+            : await activeHarness.conversation(worker.conversationId, input.context)
+
+        if (worker === null || child === undefined) {
+          return 'not_found'
+        }
+
+        // 指示の内容から決まる ID で受け付ける。process の memory で数えると、開き直した後に
+        // 前と同じ ID になり、別の指示が受付済みとして消える
+        const digest = createHash('sha256').update(instruction).digest('hex').slice(0, 16)
+        const steerRequestId = `${requestId}:steer:${digest}`
+
+        try {
+          // 状態の確認と受付を 1 つの commit で行い、停止要求や同じ指示と入れ違わないようにする
+          return await root.commit(async (tx) => {
+            if ((await tx.submissionByRequest(child.id, steerRequestId)) !== undefined) {
+              return 'duplicate'
+            }
+
+            const task = await tx.task(worker.taskId)
+
+            if (
+              task === undefined ||
+              task.state.status === 'terminal' ||
+              task.state.status === 'completing'
+            ) {
+              return 'finished'
+            }
+
+            // 止める側を優先する
+            if (task.abortRequested) {
+              return 'stopping'
+            }
+
+            const submissionId = await child.admit(tx, {
+              type: 'input',
+              content: instruction,
+              requestId: steerRequestId,
+              whenBusy: 'steer',
+              // 止まっている作業 session で新しい run を始めない
+              whenIdle: 'reject',
+            })
+            const steers = await tx.doc(WorkerSteersDoc, worker.taskId)
+            steers.submissionIds.push(submissionId)
+
+            return 'accepted'
           }, input.context)
-
-          if (entry === null) {
-            return false
+        } catch (error) {
+          // 実行中の run が無ければ、作業は報告に移っている
+          if (error instanceof ConversationIdle) {
+            return 'finished'
           }
 
-          // 終了済みの作業には差し込まない。停止要求済みなら止める側を優先する
-          const record = await activeHarness.getTask(entry.taskId, input.context)
-
-          if (
-            record === undefined ||
-            record.abortRequested ||
-            record.state.status === 'terminal' ||
-            record.state.status === 'completing'
-          ) {
-            return false
-          }
-
-          // 同じ内容の再送は副作用の重複になり得るため、受付済みなら送らない
-          if (steeredContent.get(requestId) === trimmed) {
-            return false
-          }
-
-          const child = await activeHarness.conversation(entry.conversationId, input.context)
-
-          if (child === undefined) {
-            return false
-          }
-
-          const sequence = (steerSequences.get(requestId) ?? 0) + 1
-          steerSequences.set(requestId, sequence)
-
-          try {
-            // whenIdle: 'reject' でアイドル時に新しい run を始めない。実行中の run にだけ注入する
-            await child.submit(
-              {
-                type: 'input',
-                content: trimmed,
-                requestId: `${requestId}:steer:${sequence}`,
-                whenBusy: 'steer',
-                whenIdle: 'reject',
-              },
-              input.context,
-            )
-          } catch {
-            return false
-          }
-
-          steeredContent.set(requestId, trimmed)
-
-          return true
-        })
-        steerChains.set(
-          requestId,
-          run.then(
-            () => {
-              return undefined
-            },
-            () => {
-              return undefined
-            },
-          ),
-        )
-
-        return run
+          throw error
+        }
       },
       // main の実行中 run・queued input と、その background child まで止める
       stop: async () => {

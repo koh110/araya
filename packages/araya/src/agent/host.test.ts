@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test, vi } from 'vite-plus/test'
 
 import { Harness } from '@earendil-works/pi-durable'
-import { fauxProvider } from '@earendil-works/pi-ai'
+import { fauxProvider, type Message } from '@earendil-works/pi-ai'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 
 import {
@@ -2458,6 +2458,10 @@ test('agent host: stop は中止の通知を受け付けられない間も作業
           }, 5_000),
           `通知の再試行を待つ間に作業 session が止まらなかった: ${events.join(' → ')}`,
         )
+        assert.equal(
+          await first.steerWorker?.({ requestId: 'stop-order', content: '続けてください' }),
+          'stopping',
+        )
       },
       async (interrupted) => {
         await first.close()
@@ -3448,9 +3452,9 @@ test('agent host: 実行中の作業 session には追加の指示を差し込�
       assert.ok(host.steerWorker !== undefined)
       assert.equal(
         await host.steerWorker({ requestId: 'steer-unknown', content: '追加の指示' }),
-        false,
+        'not_found',
       )
-      assert.equal(await host.steerWorker({ requestId: 'steer-1', content: '  ' }), false)
+      assert.equal(await host.steerWorker({ requestId: 'steer-1', content: '  ' }), 'empty')
 
       const result = await awaitAfter(
         host.runWorker({ requestId: 'steer-1', content: 'WORKER-STEER' }),
@@ -3462,13 +3466,13 @@ test('agent host: 実行中の作業 session には追加の指示を差し込�
                 requestId: 'steer-1',
                 content: '方向性を見直してください',
               }),
-              true,
+              'accepted',
             )
           })
           // 同じ内容の再送は重複しない
           assert.equal(
             await host.steerWorker?.({ requestId: 'steer-1', content: '方向性を見直してください' }),
-            false,
+            'duplicate',
           )
           release.resolve()
         },
@@ -3477,7 +3481,7 @@ test('agent host: 実行中の作業 session には追加の指示を差し込�
       // 終了済みの作業には差し込まない
       assert.equal(
         await host.steerWorker({ requestId: 'steer-1', content: 'もう一度確認してください' }),
-        false,
+        'finished',
       )
     } finally {
       release.resolve()
@@ -3542,7 +3546,7 @@ test('agent host: 同時に届いた同じ追加指示は作業 session へ一�
                 content: '同じ追加指示',
               }),
             ]),
-            [true, false],
+            ['accepted', 'duplicate'],
           )
 
           releaseWorker.resolve()
@@ -3551,6 +3555,272 @@ test('agent host: 同時に届いた同じ追加指示は作業 session へ一�
       assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
     } finally {
       releaseWorker.resolve()
+      await host.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+function userTexts(messages: readonly Message[]) {
+  return messages.flatMap((message) => {
+    if (message.role !== 'user') return []
+
+    return [
+      typeof message.content === 'string'
+        ? message.content
+        : message.content
+            .map((block) => {
+              return block.type === 'text' ? block.text : ''
+            })
+            .join(''),
+    ]
+  })
+}
+
+test('agent host: 追加の指示は、host を開き直した後も、別の指示なら届き、同じ指示なら 1 回だけ届く', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const release = Promise.withResolvers<void>()
+  let started = 0
+  let received: string[] = []
+
+  models.faux.setResponses(
+    Array.from({ length: 20 }, () => {
+      return async (context: { messages: Message[] }, options?: { signal?: AbortSignal }) => {
+        const texts = userTexts(context.messages)
+
+        if (texts[0] !== 'WORKER-RESTART-STEER') return answer('報告を受け付けました')
+
+        received = texts
+        started += 1
+        // 実際の provider と同じく、close の中断で reject する
+        await Promise.race([
+          release.promise,
+          new Promise<never>((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              'abort',
+              () => {
+                reject(new Error('aborted'))
+              },
+              { once: true },
+            )
+          }),
+        ])
+
+        return answer('対応しました')
+      }
+    }),
+  )
+
+  async function open() {
+    return await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+  }
+  const work = { requestId: 'restart-steer', content: 'WORKER-RESTART-STEER' }
+
+  try {
+    const first = await open()
+    const results: unknown[] = []
+    assert.ok(first.runWorker !== undefined)
+    await settleThen(
+      assert.rejects(first.runWorker(work)),
+      async () => {
+        await waitUntil(() => {
+          return started === 1
+        }, 10_000)
+        results.push(await first.steerWorker?.({ requestId: work.requestId, content: '指示A' }))
+      },
+      async (interrupted) => {
+        await first.close()
+        await interrupted
+      },
+    )
+
+    const second = await open()
+    try {
+      assert.ok(second.runWorker !== undefined)
+      const result = await awaitAfter(second.runWorker(work), async () => {
+        await waitUntil(() => {
+          return started === 2
+        }, 10_000)
+        for (const content of ['指示B', '指示A']) {
+          results.push(await second.steerWorker?.({ requestId: work.requestId, content }))
+        }
+        release.resolve()
+      })
+
+      assert.deepEqual(received.toSorted(), ['WORKER-RESTART-STEER', '指示A', '指示B'])
+      assert.deepEqual(results, ['accepted', 'accepted', 'duplicate'])
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'completed')
+    } finally {
+      release.resolve()
+      await second.close()
+    }
+  } finally {
+    await removeTempFixture(fixture)
+  }
+}, 30_000)
+
+for (const late of [
+  {
+    title: '終わってから、その回答を報告する',
+    respond: () => {
+      return answer('追加の指示にも対応しました')
+    },
+    outcome: 'completed',
+    report: /追加の指示にも対応しました/u,
+  },
+  {
+    title: '失敗したら成功にせず、元の依頼の報告に失敗を添える',
+    respond: () => {
+      return modelError('fixture failure')
+    },
+    outcome: 'failed',
+    report: /元の依頼が終わりました[\s\S]*追加の指示への対応は終わっていません/u,
+  },
+]) {
+  test(`agent host: 最後の回答と入れ違いに届いた追加の指示への対応が${late.title}`, async () => {
+    const fixture = await makeAgentFixture()
+    const models = await createFauxModels(fixture)
+    const answering = Promise.withResolvers<void>()
+    const releaseAnswer = Promise.withResolvers<void>()
+    const followUpStarted = Promise.withResolvers<void>()
+    const releaseFollowUp = Promise.withResolvers<void>()
+    const reports: string[] = []
+    let finished = false
+
+    models.script(async (view) => {
+      if (view.prompt !== 'WORKER-LATE-STEER') {
+        reports.push(view.latestPrompt)
+        return answer('報告を受け付けました')
+      }
+      if (view.latestPrompt === '最後に届いた指示') {
+        followUpStarted.resolve()
+        await releaseFollowUp.promise
+        return late.respond()
+      }
+
+      answering.resolve()
+      await releaseAnswer.promise
+      return answer('元の依頼が終わりました')
+    })
+
+    try {
+      const host = await openArayaAgentHost({
+        dataDir: fixture.dataDir,
+        devRoot: fixture.devRoot,
+        models: models.runtime,
+        model: {
+          provider: models.model.provider,
+          modelId: models.model.id,
+          thinkingLevel: 'medium',
+        },
+        redactor: createRedactor([]),
+        deliverReport: async () => {},
+        context: BACKGROUND_CONTEXT,
+      })
+
+      try {
+        assert.ok(host.runWorker !== undefined)
+        const result = await awaitAfter(
+          host.runWorker({ requestId: 'late-steer', content: 'WORKER-LATE-STEER' }).finally(() => {
+            finished = true
+          }),
+          async () => {
+            await answering.promise
+            await host.steerWorker?.({ requestId: 'late-steer', content: '最後に届いた指示' })
+            releaseAnswer.resolve()
+            await followUpStarted.promise
+            await new Promise((resolve) => {
+              setTimeout(resolve, 300)
+            })
+            assert.deepEqual({ finished, reports }, { finished: false, reports: [] })
+            releaseFollowUp.resolve()
+          },
+        )
+
+        assert.equal(typeof result === 'string' ? result : result.outcome, late.outcome)
+        assert.equal(reports.length, 1)
+        assert.match(reports[0] ?? '', late.report)
+      } finally {
+        releaseAnswer.resolve()
+        releaseFollowUp.resolve()
+        await host.close()
+      }
+    } finally {
+      await removeTempFixture(fixture)
+    }
+  }, 30_000)
+}
+
+test('agent host: 最後の回答と入れ違いに届いた追加の指示へ対応している間も、作業を止められる', async () => {
+  const fixture = await makeAgentFixture()
+  const models = await createFauxModels(fixture)
+  const answering = Promise.withResolvers<void>()
+  const releaseAnswer = Promise.withResolvers<void>()
+  const followUpStarted = Promise.withResolvers<void>()
+  let followUpStopped = false
+
+  models.faux.setResponses(
+    Array.from({ length: 10 }, () => {
+      return async (context: { messages: Message[] }, options?: { signal?: AbortSignal }) => {
+        if (userTexts(context.messages).at(-1) !== '最後に届いた指示') {
+          answering.resolve()
+          await releaseAnswer.promise
+          return answer('元の依頼が終わりました')
+        }
+
+        followUpStarted.resolve()
+        return await new Promise<never>((_resolve, reject) => {
+          options?.signal?.addEventListener(
+            'abort',
+            () => {
+              followUpStopped = true
+              reject(new Error('aborted'))
+            },
+            { once: true },
+          )
+        })
+      }
+    }),
+  )
+
+  try {
+    const host = await openArayaAgentHost({
+      dataDir: fixture.dataDir,
+      devRoot: fixture.devRoot,
+      models: models.runtime,
+      model: { provider: models.model.provider, modelId: models.model.id, thinkingLevel: 'medium' },
+      redactor: createRedactor([]),
+      deliverReport: async () => {},
+      context: BACKGROUND_CONTEXT,
+    })
+
+    try {
+      assert.ok(host.runWorker !== undefined && host.stop !== undefined)
+      const result = await awaitAfter(
+        host.runWorker({ requestId: 'late-stop', content: 'WORKER-LATE-STOP' }),
+        async () => {
+          await answering.promise
+          await host.steerWorker?.({ requestId: 'late-stop', content: '最後に届いた指示' })
+          releaseAnswer.resolve()
+          await followUpStarted.promise
+          await host.stop?.()
+        },
+      )
+
+      assert.equal(typeof result === 'string' ? result : result.outcome, 'stopped')
+      assert.equal(followUpStopped, true)
+    } finally {
+      releaseAnswer.resolve()
       await host.close()
     }
   } finally {

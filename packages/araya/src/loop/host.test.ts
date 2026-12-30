@@ -458,7 +458,7 @@ test('loop host: 判断待ちへの回答は作業 session で実行し、main �
       steerWorker: async (input) => {
         steers.push(input)
 
-        return true
+        return 'accepted'
       },
     }),
     inject: async () => {
