@@ -216,7 +216,10 @@ async function makeLoopRunnerFixture(
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-tick-test-')))
   const dataDir = path.join(root, 'data')
   let currentMs = new Date(input.nowIso ?? '2026-11-19T09:00:00.000Z').getTime()
+  let nowReads = 0
   function nowMs() {
+    nowReads += 1
+
     return currentMs
   }
 
@@ -381,6 +384,10 @@ async function makeLoopRunnerFixture(
     answerInputs,
     commandCalls,
     nowMs,
+    // 時計を読んだ回数。run() は 1 周ごとに時計を読むので、空回りの検出に使う
+    nowReads: () => {
+      return nowReads
+    },
     setNow: (iso: string) => {
       currentMs = new Date(iso).getTime()
     },
@@ -3336,6 +3343,8 @@ test('loop tick: nextWakeDelayMs は delivery 可能な pending inject があれ
 test('loop tick: nextWakeDelayMs は lastOccurrenceAt が無ければ 0（初回 occurrence 即実行）', () => {
   const state = defaultState()
   state.settings.enabled = true
+  state.settings.goalPatrolMinutes = 0
+  state.goals = [goalFixture()]
   state.loop.lastOccurrenceAt = null
 
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:00:00.000Z').getTime()), 0)
@@ -3344,12 +3353,44 @@ test('loop tick: nextWakeDelayMs は lastOccurrenceAt が無ければ 0（初回
 test('loop tick: nextWakeDelayMs は tick occurrence 期限までを返し、期限超過は 0', () => {
   const state = defaultState()
   state.settings.enabled = true
+  state.settings.goalPatrolMinutes = 0
+  state.goals = [goalFixture()]
   state.loop.lastOccurrenceAt = '2026-11-19T08:00:00.000Z'
 
   // tickMinutes=60 → 次 occurrence は 09:00。now=08:50 なら 10 分
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T08:50:00.000Z').getTime()), 10 * 60_000)
   // now=09:05 は期限超過 → 0（catch-up 発火を妨げない）
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:05:00.000Z').getTime()), 0)
+})
+
+test('loop tick: nextWakeDelayMs は失敗の cooldown 中、解除の時刻までを返す', () => {
+  const now = new Date('2026-11-19T09:05:00.000Z').getTime()
+  const state = defaultState()
+  state.settings.enabled = true
+  state.settings.goalPatrolMinutes = 0
+  // 予定を過ぎていて review 期限も切れている。どちらも tick が走れるときだけ片付く
+  state.goals = [goalFixture('goal-a', { reviewAt: '2026-11-19T08:00:00.000Z' })]
+  state.loop.lastOccurrenceAt = '2026-11-19T08:00:00.000Z'
+  state.loop.failureCooldownUntil = '2026-11-19T09:12:00.000Z'
+
+  assert.equal(nextWakeDelayMs(state, now), 7 * 60_000)
+
+  // 解除の時刻を過ぎたら、予定どおりすぐ走る
+  state.loop.failureCooldownUntil = '2026-11-19T09:05:00.000Z'
+  assert.equal(nextWakeDelayMs(state, now), 0)
+})
+
+test('loop tick: nextWakeDelayMs は active goal が無ければ idle 上限を返す', () => {
+  const now = new Date('2026-11-19T09:05:00.000Z').getTime()
+  const state = defaultState()
+  state.settings.enabled = true
+  state.goals = [goalFixture('goal-a', { status: 'paused' })]
+
+  // まだ走っていないときも、予定を過ぎたときも、tick は no_active_goal で終わる
+  for (const lastOccurrenceAt of [null, '2026-11-19T08:00:00.000Z']) {
+    state.loop.lastOccurrenceAt = lastOccurrenceAt
+    assert.equal(nextWakeDelayMs(state, now), LOOP_SLEEP_MAX_MS)
+  }
 })
 
 test('loop tick: nextWakeDelayMs は goal 巡査期限と tick 期限の早い側を返す', () => {
@@ -3736,6 +3777,64 @@ test('loop tick: 作業の実行中は、次の期限まで寝て空回りしな
     await vi.waitFor(async () => {
       await fs.rm(fixture.root, { recursive: true, force: true })
     })
+  }
+})
+
+test.each([
+  {
+    name: '失敗の cooldown 中',
+    goals: [goalFixture()],
+    loop: {
+      lastOccurrenceAt: '2026-11-19T07:00:00.000Z',
+      failureCooldownUntil: '2026-11-19T09:30:00.000Z',
+    },
+  },
+  { name: 'active goal が無い間', goals: [], loop: {} },
+])('loop tick: $name は寝て、空回りしない', async ({ goals, loop }) => {
+  const fixture = await makeLoopRunnerFixture({ settings: { enabled: true }, goals, loop })
+
+  try {
+    await whileRunning(fixture.loop.run(), async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300)
+      })
+      fixture.loop.stop()
+    })
+
+    // 1 周で数回読む。寝ていなければ 300ms で千回を超える
+    assert.ok(fixture.nowReads() <= 20, `時計を読んだ回数: ${fixture.nowReads()}`)
+    assert.equal(fixture.decideInputs.length, 0)
+  } finally {
+    fixture.loop.stop()
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: active goal が無くて寝ている間に goal を足すと、すぐ判断が走る', async () => {
+  const fixture = await makeLoopRunnerFixture({ settings: { enabled: true }, goals: [] })
+
+  try {
+    await whileRunning(fixture.loop.run(), async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200)
+      })
+      assert.equal(fixture.decideInputs.length, 0)
+
+      await writeLoopState(fixture.dataDir, {
+        ...(await fixture.readState()),
+        goals: [goalFixture()],
+      })
+      await vi.waitFor(
+        () => {
+          assert.equal(fixture.decideInputs.length, 1)
+        },
+        { timeout: 5_000 },
+      )
+      fixture.loop.stop()
+    })
+  } finally {
+    fixture.loop.stop()
+    await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
 

@@ -3212,30 +3212,38 @@ export function nextWakeDelayMs(
   }
 
   const candidates: number[] = []
+  const activeGoals = activeGoalsOf(state)
+  const cooldownUntil = parseIso(state.loop.failureCooldownUntil)
 
-  // tick occurrence 期限（tickOnce の no-catch-up 規則を mirror）
-  const everyMs = tickMinutesOf(state.settings)
-  const lastOccurrenceAt = parseIso(state.loop.lastOccurrenceAt)
+  if (cooldownUntil !== null && cooldownUntil > nowMs) {
+    // 失敗の cooldown 中、tickOnce は予定にも review 期限にも手を付けずに戻る。解除まで寝ないと空回りする
+    candidates.push(cooldownUntil - nowMs)
+  } else if (activeGoals.length > 0) {
+    // tick occurrence 期限（tickOnce の no-catch-up 規則を mirror）。active goal が無い間は tick が
+    // 走らないので期限にしない（goal が増えれば state.json の変更で起きる）
+    const everyMs = tickMinutesOf(state.settings)
+    const lastOccurrenceAt = parseIso(state.loop.lastOccurrenceAt)
 
-  if (lastOccurrenceAt === null) {
-    candidates.push(0)
-  } else {
-    const elapsed = Math.floor((nowMs - lastOccurrenceAt) / everyMs)
-    candidates.push(
-      (elapsed < 1 ? lastOccurrenceAt + everyMs : lastOccurrenceAt + elapsed * everyMs) - nowMs,
-    )
-  }
-
-  // goal review 期限切れ（tickOnce が expired goal を pause する）
-  for (const goal of state.goals) {
-    if (goal.status === 'active' && reviewPassed(goal, nowMs)) {
+    if (lastOccurrenceAt === null) {
       candidates.push(0)
+    } else {
+      const elapsed = Math.floor((nowMs - lastOccurrenceAt) / everyMs)
+      candidates.push(
+        (elapsed < 1 ? lastOccurrenceAt + everyMs : lastOccurrenceAt + elapsed * everyMs) - nowMs,
+      )
+    }
+
+    // goal review 期限切れ（tickOnce が expired goal を pause する）
+    for (const goal of activeGoals) {
+      if (reviewPassed(goal, nowMs)) {
+        candidates.push(0)
+      }
     }
   }
 
   // goal 巡査の期限（patrolOnce + enqueueGoalPatrolInject の pending / cooldown gate を mirror）
   if (state.settings.mode === 'active' && state.settings.goalPatrolMinutes > 0) {
-    for (const goal of activeGoalsOf(state)) {
+    for (const goal of activeGoals) {
       // 同じ goal の巡査が pending なら enqueue は already_pending で skip する。delivery は
       // 上の deliverable 候補で別途 wake されるので、ここでは期限 candidate を作らない
       if (
