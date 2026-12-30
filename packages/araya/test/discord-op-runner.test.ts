@@ -535,12 +535,6 @@ test('discord-op-runner: relay cleanup 中の SIGTERM は bot startup を止め�
 function drainingBotScript(startPath: string, stopPath: string) {
   return `import { writeFile } from 'node:fs/promises'
 
-await writeFile(${JSON.stringify(startPath)}, JSON.stringify({
-  pid: process.pid,
-  botToken: process.env.ARAYA_DISCORD_BOT_TOKEN,
-  serviceTokenPresent: process.env.OP_SERVICE_ACCOUNT_TOKEN !== undefined,
-}), 'utf8')
-
 const keepAlive = setInterval(() => {}, 100)
 
 process.on('SIGTERM', () => {
@@ -555,22 +549,30 @@ process.on('SIGTERM', () => {
   }, 250)
 })
 
+// test はこの file を見て SIGTERM を送る。先に書くと、受け取る準備ができる前に届いて落ちる
+await writeFile(${JSON.stringify(startPath)}, JSON.stringify({
+  pid: process.pid,
+  botToken: process.env.ARAYA_DISCORD_BOT_TOKEN,
+  serviceTokenPresent: process.env.OP_SERVICE_ACCOUNT_TOKEN !== undefined,
+}), 'utf8')
+
 await new Promise(() => {})
 `
 }
 
+// 作られた直後の file は空のことがあるので、中身が入るまで待つ
 async function waitForFile(filePath: string, timeoutMs: number) {
   const deadline = Date.now() + timeoutMs
 
   while (Date.now() < deadline) {
-    try {
-      await fs.access(filePath)
-      return true
-    } catch {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 25)
-      })
-    }
+    const stat = await fs.stat(filePath).catch(() => {
+      return null
+    })
+    if (stat !== null && stat.size > 0) return true
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25)
+    })
   }
 
   return false
@@ -680,9 +682,9 @@ test('discord-op-runner: SIGTERM を無視して居座る bot は stop wait 後�
   const startPath = path.join(os.tmpdir(), `araya-op-stuck-start-${process.pid}.json`)
   const fixture = await makeFixture(`import { writeFile } from 'node:fs/promises'
 
-await writeFile(${JSON.stringify(startPath)}, JSON.stringify({ pid: process.pid }), 'utf8')
 process.on('SIGTERM', () => {})
 setInterval(() => {}, 100)
+await writeFile(${JSON.stringify(startPath)}, JSON.stringify({ pid: process.pid }), 'utf8')
 `)
 
   try {
