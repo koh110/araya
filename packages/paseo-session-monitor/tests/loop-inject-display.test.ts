@@ -5,6 +5,7 @@ import {
   injectDeliveryLabel,
   injectWorkerSessionLabel,
   workSessionEvidenceLabel,
+  workSessionTitle,
 } from '../shared/core/loop-inject-display.ts'
 import type { LoopWorkSessionSummary } from '../shared/core/types.ts'
 
@@ -103,10 +104,11 @@ test('worker session label shows the start time in Japan time', () => {
   )
 })
 
-test('workSessionEvidenceLabel は outcome と verification を区別して出す', () => {
-  const session: LoopWorkSessionSummary = {
+function makeWorkSession(overrides: Partial<LoopWorkSessionSummary> = {}) {
+  return {
     key: 'done-1',
     decision: 'dispatch',
+    patrolGoalKey: null,
     goalKeys: ['goal-1'],
     outcome: 'failed',
     startedAt: '2026-05-31T23:32:00Z',
@@ -118,8 +120,40 @@ test('workSessionEvidenceLabel は outcome と verification を区別して出�
     verificationStatus: 'failed',
     verificationMethod: 'npm test',
     verificationResult: '1 件失敗',
-  }
-  expect(workSessionEvidenceLabel(session)).toBe(
+    ...overrides,
+  } satisfies LoopWorkSessionSummary
+}
+
+test('workSessionEvidenceLabel は outcome と verification を区別して出す', () => {
+  expect(workSessionEvidenceLabel(makeWorkSession())).toBe(
     '作業 session: failed · 検証 failed（npm test） · 対象 revision · 所要 480秒 · 終了 2026/06/01 08:40:00',
   )
+})
+
+test('workSessionEvidenceLabel は記録の無い項目を不明と出す', () => {
+  expect(
+    workSessionEvidenceLabel(
+      makeWorkSession({
+        outcome: '',
+        finishedAt: null,
+        durationMs: null,
+        targetKind: 'unknown',
+        verificationStatus: 'unknown',
+        verificationMethod: null,
+      }),
+    ),
+  ).toBe('作業 session: 結果不明 · 検証 unknown · 対象不明 · 所要時間不明 · 終了時刻不明')
+})
+
+test('workSessionTitle は goal の巡査を、判断名の noop ではなく対象の goal で示す', () => {
+  expect(workSessionTitle(makeWorkSession({ decision: 'noop', patrolGoalKey: 'goal-1' }))).toBe(
+    'goal 巡査 (goal-1)',
+  )
+})
+
+test('workSessionTitle は巡査以外を goal と判断名で示し、どちらも無ければ key を出す', () => {
+  expect(workSessionTitle(makeWorkSession({ goalKeys: ['goal-1', 'goal-2'] }))).toBe(
+    'goal: goal-1, goal-2 · dispatch',
+  )
+  expect(workSessionTitle(makeWorkSession({ decision: '', goalKeys: [] }))).toBe('done-1')
 })

@@ -429,6 +429,7 @@ export const loopOverviewRpc = defineRpc({
         z.object({
           key: z.string(),
           decision: z.string(),
+          patrolGoalKey: z.string().nullable(),
           goalKeys: z.array(z.string()),
           outcome: z.string(),
           startedAt: z.string().nullable(),

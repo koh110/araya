@@ -43,24 +43,25 @@ function stringList(value: unknown) {
 
 // 終了済み作業 session の根拠（workEvidence）を表示用サマリにする。workEvidence が無ければ null。
 // verification の method / result は切り詰め + redaction し、target の value・reportRef の本文は持たせない。
-function workSessionSummary(inject: Record<string, unknown>): LoopWorkSessionSummary | null {
+function workSessionSummary(inject: Record<string, unknown>) {
   const evidence = inject.workEvidence
   if (!isRecord(evidence)) {
     return null
   }
   const verification = isRecord(evidence.verification) ? evidence.verification : {}
-  const target = isRecord(evidence.target) ? evidence.target : {}
   const status = nullableString(verification.status)
   return {
     key: String(inject.key ?? ''),
     decision: String(inject.decision ?? ''),
+    patrolGoalKey: nullableString(inject.patrolGoalKey),
     goalKeys: stringList(inject.goalKeys),
     outcome: nullableString(evidence.outcome) ?? nullableString(inject.workOutcome) ?? '',
     startedAt: nullableString(evidence.startedAt),
     finishedAt: nullableString(evidence.finishedAt),
     durationMs: typeof evidence.durationMs === 'number' ? evidence.durationMs : null,
     attempts: typeof evidence.attempts === 'number' ? evidence.attempts : null,
-    targetKind: nullableString(target.kind) ?? 'unknown',
+    targetKind:
+      (isRecord(evidence.target) ? nullableString(evidence.target.kind) : null) ?? 'unknown',
     hasReportRef: isRecord(evidence.reportRef),
     verificationStatus: status ?? 'unknown',
     verificationMethod:
@@ -73,7 +74,7 @@ function workSessionSummary(inject: Record<string, unknown>): LoopWorkSessionSum
         : status === 'unknown'
           ? truncate(redactSecrets(String(verification.reason ?? '')), MAX_TEXT) || null
           : null,
-  }
+  } satisfies LoopWorkSessionSummary
 }
 
 function nullableString(value: unknown) {

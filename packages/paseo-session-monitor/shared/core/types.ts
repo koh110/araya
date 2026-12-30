@@ -105,6 +105,8 @@ export type LoopInjectSummary = {
 export type LoopWorkSessionSummary = {
   readonly key: string
   readonly decision: string
+  /** goal の巡査なら対象の goal。巡査の decision は noop になる。 */
+  readonly patrolGoalKey: string | null
   readonly goalKeys: string[]
   readonly outcome: string
   readonly startedAt: string | null

@@ -37,6 +37,7 @@ import {
   injectDeliveryLabel,
   injectWorkerSessionLabel,
   workSessionEvidenceLabel,
+  workSessionTitle,
 } from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
@@ -1584,8 +1585,7 @@ function LoopView({
                     style={{ gap: 2, borderTopColor: theme.colors.border, borderTopWidth: 1, paddingTop: 6 }}
                   >
                     <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
-                      {session.goalKeys.length > 0 ? `goal: ${session.goalKeys.join(", ")} · ` : ""}
-                      {session.decision || session.key}
+                      {workSessionTitle(session)}
                     </Text>
                     <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>
                       {session.key}
