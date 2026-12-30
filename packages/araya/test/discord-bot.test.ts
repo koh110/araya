@@ -2420,6 +2420,7 @@ test('discord bot: CLI の araya outcomes に、作業の記録と GitHub の状
   const createdAt = Date.now()
   const startedAtMs = createdAt - 60 * 60_000
   const requestId = controlRequestId(createdAt, 'outcomes:bot-test')
+  const compareRequestId = controlRequestId(createdAt, 'outcomes:compare')
   const invalidRequestId = controlRequestId(createdAt, 'outcomes:invalid')
   const since: number[] = []
 
@@ -2429,17 +2430,17 @@ test('discord bot: CLI の araya outcomes に、作業の記録と GitHub の状
     scope: ['github:koh110/araya'],
   })
 
-  for (const [id, days] of [
-    [requestId, '3'],
-    [invalidRequestId, '0'],
-  ] as const) {
+  for (const request of [
+    { id: requestId, days: '3' },
+    { id: compareRequestId, days: '3', compare: true as const },
+    { id: invalidRequestId, days: '0' },
+  ]) {
     await writeControlRequest(dataDir, {
       version: 1,
-      id,
       command: 'outcomes',
       source: 'cli',
       createdAt: new Date(createdAt).toISOString(),
-      days,
+      ...request,
     })
   }
 
@@ -2506,6 +2507,7 @@ test('discord bot: CLI の araya outcomes に、作業の記録と GitHub の状
                 for (let index = 0; index < 100; index += 1) {
                   if (
                     (await readControlResult(dataDir, requestId)) !== null &&
+                    (await readControlResult(dataDir, compareRequestId)) !== null &&
                     (await readControlResult(dataDir, invalidRequestId)) !== null
                   ) {
                     break
@@ -2536,8 +2538,19 @@ test('discord bot: CLI の araya outcomes に、作業の記録と GitHub の状
     assert.match(result?.output ?? '', /goal goal-a: 1 件/u)
     assert.match(result?.output ?? '', /PR: merge 済み 1 \/ open 0/u)
     assert.match(result?.output ?? '', /token: 合計 1,234/u)
-    assert.equal(since.length, 1)
-    assert.ok((since[0] ?? 0) >= createdAt - 3 * 24 * 60 * 60_000)
+
+    // 比較は、前の期間の作業も読んで並べる
+    const compared = await readControlResult(dataDir, compareRequestId)
+    assert.equal(compared?.ok, true)
+    assert.match(compared?.output ?? '', /前の 3 日.+ → 直近 3 日/u)
+    assert.match(compared?.output ?? '', /PR: merge 済み 0 → 1 \/ open 0 → 0/u)
+    const [compareSince = 0, plainSince = 0] = since.toSorted((left, right) => {
+      return left - right
+    })
+    assert.equal(since.length, 2)
+    assert.ok(plainSince >= createdAt - 3 * 24 * 60 * 60_000)
+    assert.ok(compareSince >= createdAt - 6 * 24 * 60 * 60_000)
+    assert.ok(compareSince < createdAt - 5 * 24 * 60 * 60_000)
 
     // 期間の誤りは、作業の記録を読む前に理由つきの失敗として返す
     const invalid = await readControlResult(dataDir, invalidRequestId)

@@ -59,6 +59,7 @@ function controlPositionalsOf(args: readonly string[]) {
       'data-dir': { type: 'string' },
       'wait-seconds': { type: 'string' },
       days: { type: 'string' },
+      compare: { type: 'boolean' },
     },
     allowPositionals: true,
     strict: true,
@@ -78,8 +79,10 @@ export async function runControlCommand(
     )
   }
 
-  if (values.days !== undefined && name !== 'outcomes') {
-    throw new Error('--days を指定できるのは araya outcomes だけです')
+  for (const option of ['days', 'compare'] as const) {
+    if (values[option] !== undefined && name !== 'outcomes') {
+      throw new Error(`--${option} を指定できるのは araya outcomes だけです`)
+    }
   }
 
   const dataDir = values['data-dir'] ?? deps.dataDir
@@ -95,6 +98,7 @@ export async function runControlCommand(
     source: 'cli',
     createdAt: new Date(deps.nowMs()).toISOString(),
     ...(values.days === undefined ? {} : { days: values.days }),
+    ...(values.compare === true ? { compare: true } : {}),
   })
 
   async function waitForResult(durationMs: number) {

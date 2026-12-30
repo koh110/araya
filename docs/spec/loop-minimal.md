@@ -380,6 +380,11 @@ main 会話に渡した案件（delivery）の後、GitHub の open list がど�
   - PR・Issue: GitHub から読めない、goal が削除済み、goal に `github:` scope が無い、更新が多く履歴を最後まで読めない。
   - 作業: 申告を確認できない、検証結果が無い、使用量が無い。中止・失敗した作業もここに入る。人の回答から始めた作業は構造化根拠を求めないので、申告と検証結果は確認できない。
 - **重複**: 同じ PR・Issue を複数の作業が申告しても、goal ごとに 1 件と数える。複数の goal の作業は、それぞれの goal に数える。
+- **比較（`--compare`）**: 直近 N 日と、その前の N 日を goal ごとに並べる。どちらに入れるかは作業の開始時刻で決める。
+  - 集計の項目に、複数の作業が更新した PR・Issue、PR・Issue を更新しなかった作業、1 作業あたりの token を加える。更新したかを確かめられない作業は、更新しなかった作業に含めず、別に数える。
+  - PR・Issue の結末は集計した時点の状態なので、前の期間の方が merge や close までの時間が長い。
+  - 前の期間に終わった作業が無いときは、作業が無かったのか記録が残っていないのかを区別できないと書く。前の期間の始まりより後に作った goal には、期間の長さがそろっていないと書く。
+  - goal の制約を守ったかどうかは記録が無いので、比較に含めない。
 - **goal key を記録する前の作業**: 定期巡査は `requestId`（`loop-patrol:<goal key>:<n>`）から goal を読む。それ以外は「goal を特定できない作業」に入れる。
 - **実行するのは本体**: `agent.sqlite` を開くのは本体の process だけなので、CLI は `araya status` と同じ control bus で本体に頼む。GitHub は `gh` で読むだけで、60 秒を超えたら残りを読まずに不明とする。集計の途中でも、ほかの control request（`araya stop` など）は待たせない。Discord の slash command は 3 秒以内に最初の応答が要るので、置いていない。
 - goal の status は変えず、判断 prompt にも渡さない。
@@ -420,7 +425,7 @@ araya loop evidence
 araya loop runs [--limit N]
 araya loop reset-schedule
 araya loop <command> ... [--data-dir <path>]
-araya outcomes [--days N]
+araya outcomes [--days N] [--compare]
 ```
 
 - `goal add` / `goal update` は `--key <key> --objective "<目的>" [--scope github:owner/repo|github:owner/*,...] [--constraint "<制約>",...] [--review-at <YYYY-MM-DD|ISO datetime|none>]`。

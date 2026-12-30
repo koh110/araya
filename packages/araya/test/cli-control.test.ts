@@ -261,6 +261,48 @@ test('araya outcomes: 日数を渡し、bot が受け付けた後は最初の待
   }, /--days を指定できるのは araya outcomes だけです/u)
 })
 
+test('araya outcomes: --compare を bot へ渡し、付けなければ渡さない', async () => {
+  const dataDir = await tempDataDir('araya-cli-control-compare-')
+  const outputs: string[] = []
+  const deps = {
+    dataDir,
+    stdout: (text: string) => {
+      outputs.push(text)
+    },
+    nowMs: () => {
+      return Date.now()
+    },
+    env: {},
+    waitMs: 5_000,
+    pollMs: 20,
+  }
+  const loop = createCliControlLoop({
+    dataDir,
+    nowMs: deps.nowMs,
+    log: () => {},
+    pollMs: 20,
+    run: async ({ command, days, compare }) => {
+      return `${command} days=${days} compare=${compare}`
+    },
+  })
+  loop.start()
+
+  try {
+    await runControlCommand(['outcomes', '--days', '30', '--compare'], deps)
+    await runControlCommand(['outcomes'], deps)
+  } finally {
+    loop.stop()
+  }
+
+  assert.deepEqual(outputs, [
+    'outcomes days=30 compare=true',
+    'outcomes days=undefined compare=undefined',
+  ])
+  await assert.rejects(async () => {
+    return await runControlCommand(['stop', '--compare'], deps)
+  }, /--compare を指定できるのは araya outcomes だけです/u)
+})
+
 // bot の poll 役：溜まっている request を拾って応答を書く
 async function fakeBot(
   dataDir: string,
