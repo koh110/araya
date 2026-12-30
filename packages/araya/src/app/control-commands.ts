@@ -9,6 +9,8 @@ import { loadConfigFile, saveAgentModel } from '../config/file.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
 import { readLoopState } from '../loop/store.ts'
 import {
+  comparisonSinceMsOf,
+  loopWorkComparisonText,
   loopWorkOutcomesText,
   outcomePeriodOf,
   type LoopWorkRecord,
@@ -689,22 +691,25 @@ export function createControlCommands(deps: ControlDependencies) {
     return text
   }
 
-  // /araya outcomes [days:<n>]: Loop の作業の結果を goal ごとに集計する。失敗は呼び出し元へ返す
+  // /araya outcomes [days:<n>] [compare:true]: Loop の作業の結果を goal ごとに集計する。
+  // compare は直前の同じ長さの期間と並べる。失敗は呼び出し元へ返す
   async function handleOutcomes(request: CommandRequest, context: ControlContext) {
-    const period = outcomePeriodOf(optionValue(request.options ?? {}, 'days'), deps.nowMs())
+    const options = request.options ?? {}
+    const period = outcomePeriodOf(optionValue(options, 'days'), deps.nowMs())
+    const compare = options.compare === true
 
     if (context.workRecords === undefined) {
       throw new Error('この session は作業の集計に対応していません')
     }
 
     const [records, state] = await Promise.all([
-      context.workRecords(period.sinceMs),
+      context.workRecords(compare ? comparisonSinceMsOf(period) : period.sinceMs),
       readLoopState(deps.dataDir),
     ])
 
     await context.send(
       logReply(
-        await loopWorkOutcomesText({
+        await (compare ? loopWorkComparisonText : loopWorkOutcomesText)({
           records,
           goals: state.goals,
           period,

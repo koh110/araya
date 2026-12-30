@@ -267,7 +267,7 @@ export function startResidentCliControl(deps: ResidentCliControlDependencies) {
       redact: (text) => {
         return deps.redactor.redact(text)
       },
-      run: async ({ command, id, days }) => {
+      run: async ({ command, id, days, compare }) => {
         const chatHandler = deps.chatHandler()
 
         if (chatHandler === null) {
@@ -290,7 +290,7 @@ export function startResidentCliControl(deps: ResidentCliControlDependencies) {
               channelId: deps.channelId,
               subcommandGroup: null,
               subcommand: command,
-              options: days === undefined ? {} : { days },
+              options: { days, compare },
             },
             undefined,
             // 集計は、期間の誤りなどの理由を CLI の失敗として見せる

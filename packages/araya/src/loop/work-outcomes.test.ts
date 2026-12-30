@@ -3,7 +3,13 @@ import os from 'node:os'
 import { test } from 'vite-plus/test'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
 import type { LoopGoal } from './model.ts'
-import { loopWorkOutcomesText, outcomePeriodOf, type LoopWorkRecord } from './work-outcomes.ts'
+import {
+  comparisonSinceMsOf,
+  loopWorkComparisonText,
+  loopWorkOutcomesText,
+  outcomePeriodOf,
+  type LoopWorkRecord,
+} from './work-outcomes.ts'
 
 const NOW_MS = Date.parse('2026-12-27T12:00:00.000Z')
 const PERIOD = outcomePeriodOf('7', NOW_MS)
@@ -357,4 +363,132 @@ test('loop outcomes: 期間は既定 7 日で、1〜90 の整数だけを受け�
       return outcomePeriodOf(days, NOW_MS)
     }, /days は 1〜90 の整数/u)
   }
+})
+
+// 直近 7 日は 2026-12-20T12:00 から。前の 7 日は 2026-12-13T12:00 から
+function previousWorkFixture(overrides: Partial<LoopWorkRecord> = {}) {
+  return workFixture({
+    startedAtMs: Date.parse('2026-12-15T10:00:00.000Z'),
+    endedAtMs: Date.parse('2026-12-15T10:30:00.000Z'),
+    ...overrides,
+  })
+}
+
+const DURING_PREVIOUS_WORK = '2026-12-15T10:15:00Z'
+
+test('loop outcomes: 比較は、前の N 日と直近 N 日の作業を goal ごとに並べる', async () => {
+  const text = await loopWorkComparisonText({
+    records: [
+      workFixture({ changedUrls: [prUrl(2)], totalTokens: 1_000 }),
+      workFixture({
+        changedUrls: [issueUrl(3)],
+        totalTokens: 500,
+        endedAtMs: Date.parse('2026-12-27T10:20:00.000Z'),
+      }),
+      workFixture({ endedAtMs: null, verification: 'unknown', totalTokens: null }),
+      // 同じ PR を 2 つの作業が更新した
+      previousWorkFixture({ changedUrls: [prUrl(1)], totalTokens: 1_000 }),
+      previousWorkFixture({ changedUrls: [prUrl(1)], totalTokens: 3_000, verification: 'failed' }),
+      // 何も更新しなかった
+      previousWorkFixture({ changedUrls: [], totalTokens: 2_000 }),
+      // 申告も使用量も分からない
+      previousWorkFixture({ changedUrls: null, totalTokens: null, verification: 'unknown' }),
+    ],
+    goals: [GOAL_A],
+    period: PERIOD,
+    github: githubFixture({
+      'koh110/araya#1': itemFixture({ pullRequestState: 'MERGED' }, [
+        { commit: { committedDate: DURING_PREVIOUS_WORK } },
+      ]),
+      'koh110/araya#2': itemFixture({ pullRequestState: 'OPEN' }, [], { createdAt: DURING_WORK }),
+      'koh110/araya#3': itemFixture({ issueState: 'CLOSED' }, [{ createdAt: DURING_WORK }]),
+    }).context,
+  })
+  const [summary, goalA] = text.split('\n\n')
+
+  assert.equal(
+    summary,
+    [
+      'Loop の作業の比較: 前の 7 日（2026-12-13T12:00:00.000Z 以降） → 直近 7 日（2026-12-20T12:00:00.000Z 以降）',
+      '終わった作業 4 → 2 件（ほかに実行中 1 件）',
+    ].join('\n'),
+  )
+  assert.equal(
+    goalA,
+    [
+      'goal goal-a: 4 → 2 件',
+      '  検証: 成功 2 → 2 / 失敗 1 → 0 / 不明 1 → 0',
+      '  PR: merge 済み 1 → 0 / open 0 → 1 / merge せず close 0 → 0',
+      '  Issue: close 済み 0 → 1 / open 0 → 0',
+      '  複数の作業が更新した PR・Issue: 1 → 0 件',
+      '  PR・Issue を更新しなかった作業: 1 → 0 件（確かめられない作業 1 → 0 件）',
+      '  所要時間の中央値: 30分 → 30分',
+      '  token: 合計 6,000 → 1,500 / 1 作業あたり 2,000 → 750（使用量が不明の作業 1 → 0 件を含まない）',
+    ].join('\n'),
+  )
+  assert.match(text, /前の期間の方が、merge や close までの時間が長くなります/u)
+})
+
+test('loop outcomes: 比較の境目ちょうどに始まった作業は、直近の期間に入れる', async () => {
+  assert.equal(comparisonSinceMsOf(PERIOD), Date.parse('2026-12-13T12:00:00.000Z'))
+
+  const text = await loopWorkComparisonText({
+    records: [
+      workFixture({ startedAtMs: PERIOD.sinceMs }),
+      workFixture({ startedAtMs: PERIOD.sinceMs - 1 }),
+      workFixture({ startedAtMs: PERIOD.sinceMs - 2 }),
+    ],
+    goals: [GOAL_A],
+    period: PERIOD,
+    github: githubFixture({}).context,
+  })
+
+  assert.match(text, /^終わった作業 2 → 1 件$/mu)
+  assert.match(text, /^goal goal-a: 2 → 1 件$/mu)
+})
+
+test('loop outcomes: 比較で、GitHub から読めない更新は「更新しなかった」に数えない', async () => {
+  const text = await loopWorkComparisonText({
+    records: [
+      workFixture({ changedUrls: [prUrl(1)] }),
+      // 読めた分に作業中の更新があれば、残りが読めなくても更新した作業とする
+      workFixture({ changedUrls: [prUrl(1), prUrl(2)] }),
+      // 作業中に動いていない PR と、goal の対象外の PR だけを申告した
+      previousWorkFixture({
+        changedUrls: [prUrl(2), 'https://github.com/other/repo/pull/7'],
+      }),
+    ],
+    goals: [GOAL_A],
+    period: PERIOD,
+    github: githubFixture({
+      'koh110/araya#2': itemFixture({ pullRequestState: 'OPEN' }, [], { createdAt: DURING_WORK }),
+    }).context,
+  })
+
+  assert.match(
+    text,
+    /^ {2}PR・Issue を更新しなかった作業: 1 → 0 件（確かめられない作業 0 → 1 件）$/mu,
+  )
+  assert.match(text, /^ {2}結末が不明の PR・Issue: 0 → 1 件/mu)
+})
+
+test('loop outcomes: 比べる作業が無い期間は、0 を良い値に見せず、理由を区別できないと書く', async () => {
+  const text = await loopWorkComparisonText({
+    records: [workFixture({ totalTokens: null })],
+    goals: [{ ...GOAL_A, createdAt: '2026-12-18T00:00:00.000Z' }],
+    period: PERIOD,
+    github: githubFixture({}).context,
+  })
+
+  assert.match(
+    text,
+    /^前の 7 日に終わった作業がありません。作業が無かったのか、記録が残っていないのかは区別できません。$/mu,
+  )
+  assert.match(text, /^ {2}所要時間の中央値: 作業なし → 30分$/mu)
+  assert.match(text, /1 作業あたり 作業なし → 不明/u)
+  // 前の期間の途中に作った goal は、比べる長さがそろっていない
+  assert.match(
+    text,
+    /^ {2}goal の作成は 2026-12-18T00:00:00\.000Z で、前の 7 日の始まりより後です/mu,
+  )
 })
