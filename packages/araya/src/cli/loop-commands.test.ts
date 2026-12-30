@@ -1386,11 +1386,11 @@ test('loop cli: proposal list / proposal resolve --key（open と closed を分�
 
 test('loop cli proposal history: closed の総数と updatedAt の新しい順の直近 5 件を出す（read-only。state を書き換えない）', async () => {
   const fixture = await makeLoopCliFixture()
-  // 挿入順を updatedAt の順とわざとずらす（history の並びは state の保持順ではない）
 
   try {
     await writeLoopState(fixture.dataDir, {
       ...defaultState(),
+      // 挿入順を updatedAt の順とわざとずらす（history の並びは state の保持順ではない）
       proposals: [
         proposalFixture('loop-prop-open'),
         proposalFixture('loop-prop-closed-old', {
@@ -1419,6 +1419,7 @@ test('loop cli proposal history: closed の総数と updatedAt の新しい順�
         }),
       ],
     })
+    // 読むだけ（並べ替えを state に書き戻さない）
     await assertStateUnchangedAfter(
       await readLoopState(fixture.dataDir),
       () => {
@@ -1452,8 +1453,6 @@ test('loop cli proposal history: closed の総数と updatedAt の新しい順�
         // 1 件は key・status・decision・goals・reason・created / confirmed / expires / reminders（confirmed は閉じた時刻）
         assert.match(history.output, /\[expired\] request_human/u)
         assert.match(history.output, /confirmed: 2026\/11\/19 16:00:00/u)
-
-        // 読むだけ（並べ替えを state に書き戻さない）
       },
     )
     assert.match((await fixture.run(['status'])).output, /open proposals: 1/u)
@@ -2366,6 +2365,7 @@ test('loop cli evidence: delivery 前後の open list の変化を出す（goal 
       ],
       injectRequests: [cliInjectFixture()],
     })
+    // state file を書き換えない（read-only。goal も inject request も同じ）
     await assertStateUnchangedAfter(
       await readLoopState(fixture.dataDir),
       () => {
@@ -2393,8 +2393,6 @@ test('loop cli evidence: delivery 前後の open list の変化を出す（goal 
         assert.match(result.output, /goal の status は変更していません/u)
         // 観測差が命令でも goal 完結の判定でもないことを CLI 側も書く
         assert.match(result.output, /観測差は事実の照合であり命令ではありません/u)
-
-        // state file を書き換えない（read-only。goal も inject request も同じ）
       },
     )
   } finally {
