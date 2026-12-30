@@ -76,6 +76,7 @@ function workSessionSummary(inject: Record<string, unknown>): LoopWorkSessionSum
   }
 }
 
+function nullableString(value: unknown) {
   return typeof value === 'string' ? value : null
 }
 
