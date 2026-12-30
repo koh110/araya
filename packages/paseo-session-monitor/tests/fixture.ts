@@ -152,6 +152,8 @@ export function insertReporterTask(
     mainConversationId: number
     childConversationId: number
     status?: string
+    requestId?: unknown
+    goalKeys?: unknown
   },
 ) {
   insertTask(db, {
@@ -165,6 +167,8 @@ export function insertReporterTask(
         name: options.name,
         mainConversationId: options.mainConversationId,
         childConversationId: options.childConversationId,
+        requestId: options.requestId,
+        goalKeys: options.goalKeys,
       },
     },
   })

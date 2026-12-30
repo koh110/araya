@@ -42,6 +42,7 @@ import {
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
 import { isQuietEntry, isToolExecutionEntry, quietEntryLabel } from "../shared/core/quiet-entry.ts";
+import { sessionTitle, workConversationsByRequest } from "../shared/core/session-title.ts";
 import {
   decisionInboxArchiveItemRpc,
   decisionInboxArchiveListRpc,
@@ -239,11 +240,11 @@ function SessionRow({
   onCancelStop(): void;
   onConfirmStop(): void;
 }) {
-  const sessionLabel = session.role === "main" ? "Main" : (session.name ?? `child #${session.conversationId}`);
+  const sessionLabel = sessionTitle(session);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
+      accessibilityLabel={`セッション ${session.conversationId} ${sessionLabel} ${STATE_LABEL[session.state]}`}
       accessibilityState={{ selected }}
       onPress={() => {
         if (!confirmingStop) {
@@ -270,8 +271,8 @@ function SessionRow({
           <StateBadge theme={theme} state={session.state} />
         </View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          最終活動 {formatEpoch(session.lastActivityAt, now)} · task {session.activeTaskCount}進行 /{" "}
-          {session.terminalTaskCount}終了
+          #{session.conversationId} · 最終活動 {formatEpoch(session.lastActivityAt, now)} · task{" "}
+          {session.activeTaskCount}進行 / {session.terminalTaskCount}終了
         </Text>
       </View>
       <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
@@ -1069,15 +1070,56 @@ function LoopStateJsonEditor({
   );
 }
 
+// Loop の依頼や終了した作業から、その作業 session の詳細を開く。対応する session が一覧に無ければ出さない
+function OpenWorkSessionButton({
+  theme,
+  title,
+  conversationId,
+  onOpen,
+}: {
+  theme: PluginScreenProps["theme"];
+  title: string;
+  conversationId: number | undefined;
+  onOpen(conversationId: number): void;
+}) {
+  if (conversationId === undefined) {
+    return null;
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title} の作業 session を開く`}
+      onPress={() => {
+        return onOpen(conversationId);
+      }}
+      style={{
+        alignSelf: "flex-start",
+        marginTop: 4,
+        borderColor: theme.colors.border,
+        borderWidth: 1,
+        borderRadius: 6,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+      }}
+    >
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>作業 session #{conversationId} を開く</Text>
+    </Pressable>
+  );
+}
+
 function LoopView({
   theme,
   overview,
+  workConversations,
+  onOpenSession,
   isLoading,
   isError,
   now,
 }: {
   theme: PluginScreenProps["theme"];
   overview: LoopOverview | null;
+  workConversations: ReturnType<typeof workConversationsByRequest>;
+  onOpenSession(conversationId: number): void;
   isLoading: boolean;
   isError: boolean;
   now: number;
@@ -1497,6 +1539,9 @@ function LoopView({
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Inject 要求はありません。</Text>
             ) : null}
             {overview.injectRequests.map((request) => {
+              const title = request.patrolGoalKey
+                ? `goal 巡査 (${request.patrolGoalKey})`
+                : request.decision || request.key;
               return (
                 <View
                   key={request.key}
@@ -1517,8 +1562,7 @@ function LoopView({
                     }}
                   >
                     <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
-                      [{request.status}]{" "}
-                      {request.patrolGoalKey ? `goal 巡査 (${request.patrolGoalKey})` : request.decision || request.key}
+                      [{request.status}] {title}
                     </Text>
                     <Text
                       style={{
@@ -1559,6 +1603,12 @@ function LoopView({
                       最終エラー: {request.lastError}
                     </Text>
                   ) : null}
+                  <OpenWorkSessionButton
+                    theme={theme}
+                    title={title}
+                    conversationId={workConversations.get(request.requestId ?? "")}
+                    onOpen={onOpenSession}
+                  />
                 </View>
               );
             })}
@@ -1598,6 +1648,12 @@ function LoopView({
                         {session.verificationResult}
                       </Text>
                     ) : null}
+                    <OpenWorkSessionButton
+                      theme={theme}
+                      title={workSessionTitle(session)}
+                      conversationId={workConversations.get(session.requestId ?? "")}
+                      onOpen={onOpenSession}
+                    />
                   </View>
                 );
               })}
@@ -1919,6 +1975,9 @@ function SessionsView({
 }) {
   const [stopConfirmationConversationId, setStopConfirmationConversationId] = useState<number | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
+  const selectedSession = sessions.find((session) => {
+    return session.conversationId === selectedConversationId;
+  });
 
   async function confirmSessionStop(session: SessionSummary) {
     setStopError(null);
@@ -2129,7 +2188,8 @@ function SessionsView({
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
-                  直近アクション #{selectedConversationId}
+                  #{selectedConversationId}{" "}
+                  {selectedSession === undefined ? "直近アクション" : sessionTitle(selectedSession)}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
@@ -3818,10 +3878,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           queryKey: ["session-monitor", "tail", session.conversationId],
         });
       }
-      toast.show(
-        `${session.role === "main" ? "Araya Main" : (session.name ?? `child #${session.conversationId}`)} の停止を要求しました。`,
-        { variant: "success" },
-      );
+      toast.show(`${session.role === "main" ? "Araya Main" : sessionTitle(session)} の停止を要求しました。`, {
+        variant: "success",
+      });
     },
   });
   // 新着のリアルタイム push: watch subscription (server は Bridge conversation.watch を購読)。
@@ -4022,6 +4081,11 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         <LoopView
           theme={theme}
           overview={loopQuery.data?.overview ?? null}
+          workConversations={workConversationsByRequest(sessionsQuery.data?.sessions ?? [])}
+          onOpenSession={(conversationId) => {
+            setSelectedConversationId(conversationId);
+            setActiveView("sessions");
+          }}
           isLoading={loopQuery.isLoading}
           isError={loopQuery.isError}
           now={now}

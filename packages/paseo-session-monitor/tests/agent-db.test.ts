@@ -7,6 +7,7 @@ import {
   tailSession,
   latestEntryId,
 } from '../server/core/agent-db.ts'
+import { listSessionsRpc } from '../shared/monitor.ts'
 import {
   createFixtureDb,
   insertAssistantEntry,
@@ -520,6 +521,70 @@ test('owner の無い作業 session と loop 判断 run を Main にしない', 
       1: ['main', null, null],
       2: ['child', 'loop-abc', 1],
       3: ['child', 'loop 判断', null],
+    })
+  } finally {
+    db.close()
+    fixture.close()
+  }
+})
+
+test('Loop の作業 session は、依頼の種類と対象の goal を記録から読んで画面へ渡す', () => {
+  const fixture = createFixtureDb()
+  const db = new DatabaseSync(fixture.path)
+  try {
+    insertConversation(db, 1)
+    const reports = [
+      { requestId: 'loop-patrol:goal-1:1800000000000', goalKeys: ['goal-1'] },
+      { requestId: 'loop-answer:answer-1', goalKeys: ['goal-1', 'goal-2'] },
+      { requestId: 'loop-inject:0123456789abcdef:1800000000000', goalKeys: ['goal-2'] },
+      // goalKeys を記録していない古い作業。巡査の依頼 ID だけが対象の goal を示す
+      { requestId: 'loop-patrol:goal-2:1700000000000', goalKeys: undefined },
+      { requestId: 'loop-answer:answer-2', goalKeys: undefined },
+      { requestId: 'loop-patrol', goalKeys: 'goal-1' },
+      { requestId: 'loop-answer:answer-3', goalKeys: ['goal-1', 3] },
+      // Loop の依頼と確認できない記録
+      { requestId: undefined, goalKeys: undefined },
+      { requestId: 'other:goal-1:1', goalKeys: ['goal-1'] },
+      { requestId: 'constructor:goal-1:1', goalKeys: ['goal-1'] },
+      { requestId: 42, goalKeys: ['goal-1'] },
+    ]
+    for (const [index, report] of reports.entries()) {
+      insertConversation(db, index + 2)
+      insertReporterTask(db, {
+        id: `report-${index + 2}`,
+        conversationId: 1,
+        name: `loop-${index + 2}`,
+        mainConversationId: 1,
+        childConversationId: index + 2,
+        ...report,
+      })
+    }
+
+    // RPC の schema は未定義の項目を黙って落とすので、画面が受け取る形で確かめる
+    const { sessions } = listSessionsRpc.output.parse(listSessions(fixture.path, { now: NOW }))
+    expect(
+      Object.fromEntries(
+        sessions.map((session) => {
+          return [session.conversationId, session.loopWork]
+        }),
+      ),
+    ).toEqual({
+      1: null,
+      2: { requestId: 'loop-patrol:goal-1:1800000000000', kind: 'patrol', goalKeys: ['goal-1'] },
+      3: { requestId: 'loop-answer:answer-1', kind: 'answer', goalKeys: ['goal-1', 'goal-2'] },
+      4: {
+        requestId: 'loop-inject:0123456789abcdef:1800000000000',
+        kind: 'proposal',
+        goalKeys: ['goal-2'],
+      },
+      5: { requestId: 'loop-patrol:goal-2:1700000000000', kind: 'patrol', goalKeys: ['goal-2'] },
+      6: { requestId: 'loop-answer:answer-2', kind: 'answer', goalKeys: [] },
+      7: { requestId: 'loop-patrol', kind: 'patrol', goalKeys: [] },
+      8: { requestId: 'loop-answer:answer-3', kind: 'answer', goalKeys: ['goal-1'] },
+      9: null,
+      10: null,
+      11: null,
+      12: null,
     })
   } finally {
     db.close()

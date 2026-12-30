@@ -107,6 +107,7 @@ test('worker session label shows the start time in Japan time', () => {
 function makeWorkSession(overrides: Partial<LoopWorkSessionSummary> = {}) {
   return {
     key: 'done-1',
+    requestId: null,
     decision: 'dispatch',
     patrolGoalKey: null,
     goalKeys: ['goal-1'],

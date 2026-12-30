@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loopOverview } from '../server/core/loop-overview.ts'
+import { loopOverviewRpc } from '../shared/monitor.ts'
 
 const NOW = Date.parse('2026-06-01T00:00:00Z')
 const LONG_OBJECTIVE = '長文の目標を最後まで表示する。'.repeat(24)
@@ -412,6 +413,7 @@ test('recentWorkSessions は workEvidence を持つ終了済み session の根�
         injectRequests: [
           {
             key: 'done-1',
+            requestId: 'loop-inject:0123456789abcdef:1',
             status: 'injected',
             decision: 'dispatch',
             goalKeys: ['goal-1'],
@@ -464,9 +466,14 @@ test('recentWorkSessions は workEvidence を持つ終了済み session の根�
       }),
       'utf8',
     )
-    expect(loopOverview(path, NOW).recentWorkSessions).toEqual([
+    // RPC の schema は未定義の項目を黙って落とすので、画面が受け取る形で確かめる
+    expect(
+      loopOverviewRpc.output.parse({ overview: loopOverview(path, NOW) }).overview
+        .recentWorkSessions,
+    ).toEqual([
       {
         key: 'done-1',
+        requestId: 'loop-inject:0123456789abcdef:1',
         decision: 'dispatch',
         patrolGoalKey: null,
         goalKeys: ['goal-1'],
@@ -483,6 +490,7 @@ test('recentWorkSessions は workEvidence を持つ終了済み session の根�
       },
       {
         key: 'done-unknown',
+        requestId: null,
         decision: 'noop',
         patrolGoalKey: 'goal-2',
         goalKeys: ['goal-2'],
