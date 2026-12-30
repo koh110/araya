@@ -96,12 +96,27 @@ https://github.com/koh110/araya/issues/229 の自動回復で使える操作と�
 
 ## バックアップ / 復旧
 
-| 能力                      | 状態                  | 実測の要点                                                                                                                                                                                                                                                                                                 |
-| ------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| cold backup の復元        | supported             | 全 DB を閉じた状態でバックアップし復元すると、同じ receipt のまま completed で、再 submit はしない。                                                                                                                                                                                                       |
-| runtime DB だけの巻き戻し | supported（制限あり） | `unknown` のまま再 submit はしない。ただし巻き戻し後の submission ID 再利用で別実行を参照する不具合を再現して修正済み。backup / 復元は全 DB を停止して 1 組で行うこと。conversation ID の対応は index DB にあり、runtime DB だけを session 作成前に戻すと別 Mission に同じ ID が割り当たり得る（未対処）。 |
-| 稼働中の hot backup       | unknown               | 未測定。                                                                                                                                                                                                                                                                                                   |
-| upgrade / rollback        | unknown               | 未測定。                                                                                                                                                                                                                                                                                                   |
+| 能力                                         | 状態                  | 実測の要点                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| cold backup の復元                           | supported             | 全 DB を閉じた状態でバックアップし復元すると、同じ receipt のまま completed で、再 submit はしない。                                                                                                                                                                                                                                                           |
+| runtime DB だけの巻き戻し                    | supported（制限あり） | `unknown` のまま再 submit はしない。ただし巻き戻し後の submission ID 再利用で別実行を参照する不具合を再現して修正済み。backup / 復元は全 DB を停止して 1 組で行うこと。conversation ID の対応は index DB にあり、runtime DB だけを session 作成前に戻すと別 Mission に同じ ID が割り当たり得る（未対処）。                                                     |
+| 稼働中の hot backup（`agent.sqlite`）        | supported（制限あり） | SQLite の backup API（`node:sqlite` の `backup()`）で取ると、取った時点の受付がそのまま戻る。終わった依頼はやり直さず、実行中と待ち行列の依頼は、同じ `requestId` で繋ぎ直すと 1 回ずつ進む。実行中だった tool は、process が落ちたときと同じ扱いになる（`unsafe` は再実行せず error、`safe` は再実行して副作用が 2 回）。取った後に受け付けた依頼は戻らない。 |
+| 稼働中に DB の file だけを `cp` で取る       | unsupported           | error にならず `integrity_check` も `ok` だが、`-wal` だけにある直近の受付が失われる。                                                                                                                                                                                                                                                                         |
+| 稼働中の hot backup（Loop の state と 1 組） | supported（制限あり） | 依頼の進み具合は `loop/state.json`、作業 session は `agent.sqlite` にあり、同時には取れない。`state.json` を先に取れば、間に作業が終わってもやり直さない。`agent.sqlite` を先に取ると、`state.json` で終わっている作業が復元後にまた動く。`state.json` を取った後に始まった作業があると、復元後は同じ Goal の作業が 2 つ動く。                                 |
+| upgrade / rollback                           | unknown               | 未測定。                                                                                                                                                                                                                                                                                                                                                       |
+
+稼働中に取る場合の結果は、2026-12-30 に 1.10.0・faux provider・一時 DB で確かめ、次の test で固定しています。
+
+- `packages/araya/test/hot-backup.test.ts`
+- `packages/araya/test/hot-backup-loop.test.ts`
+
+取り方には次の条件があります。
+
+1. `backup()` の `rate` を全 page 以上にする。既定（100 page ずつ）では、ほかの接続が書き込むたびに最初からやり直す。296 MB の架空の DB に別の process から 0.2 秒ごとに書き込みながら取ると、既定では 40 秒待っても終わらず、全 page では約 0.4 秒で終わり、その間も書き込みは止まらなかった（手元での計測で、test には含めていない）。
+2. `loop/state.json` を先に取り、`agent.sqlite` を取り終えたら、`state.json` が変わっていないことを確かめる。変わっていたら、両方を取り直す。作業の開始は、作業 session を作る前に `state.json` へ書かれるので、間に始まった作業に気付ける。
+3. copy は `0700` の directory に置く。会話の内容を含むが、`backup()` が作る file は `0644` になる（umask が `077` なら `0600`）。
+
+本番の DB と、`discord/state.json` など、ほかの file を含めた一式の復元は確かめていません。取った時点で送信待ちだった Discord への報告が、復元後にもう一度届くかも未確認です。
 
 ## 接続系
 
@@ -113,11 +128,11 @@ https://github.com/koh110/araya/issues/229 の自動回復で使える操作と�
 ## Go / No-go（2026-12-24 時点の判断材料）
 
 - **Go（条件付き）**: Pi Durable-first の中核（Harness・hooks・task graph・Code Mode・独立 Session・冪等性・cancel/abort・cursor・reopen 復元）は 1.10.0 で実測済み。薄い Araya Host の実装はこの範囲に限定して開始できる。
-- **No-go（未確認のため進めない）**: Chord の Transaction / 実 worker プロセスへの依存設計、Paseo/CLI 接続、実 provider の usage/cache 計測、hot backup・upgrade/rollback。link 越しの RPC と Plugin reload は上記の範囲で実測済み。未測定の能力は保証しない。
+- **No-go（未確認のため進めない）**: Chord の Transaction / 実 worker プロセスへの依存設計、Paseo/CLI 接続、実 provider の usage/cache 計測、upgrade/rollback。link 越しの RPC、Plugin reload、hot backup は上記の範囲で実測済み。未測定の能力は保証しない。
 
 ## 次の段階（証拠待ち）
 
 1. 1.12.0 への更新は、[1.12.0 の記録](../research/pi-chord-1.10-to-1.12-measurement.md)の「段階 4」に従う。
 2. 実 provider の key が揃ったら usage / cache / latency / RAM / 費用の baseline を測る。
-3. Paseo/CLI 接続、hot backup、upgrade/rollback を実機で実測する。
+3. Paseo/CLI 接続、upgrade/rollback を実機で実測する。hot backup は、本番の DB と一式の復元が残っている。
 4. 実 worker プロセス（`createWorkers`）の起動・RPC・停止は plugin build を含めて実測済み（`chord-worker-process.test.ts`）。クラッシュ後の `retry` 復旧・idle 停止・停止後の on-demand 起動も実測済み（`chord-worker-recovery.test.ts`）。次は P0 初期（固定 request ID、受付後切断 / 再起動 / 同一要求再送、wait cancel と run stop の違い、receipt / unknown / settled、stop の競合）を実測する。

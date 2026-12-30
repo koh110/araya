@@ -69,7 +69,7 @@ systemctl --user start "$unit"
 araya service status
 ```
 
-`stop` が完了して unit が inactive になった後にだけ copy する。copy または確認に失敗した場合も、原因を確認した後に unit を再開する。稼働中の hot backup は一貫性を確認していないので使わない。
+`stop` が完了して unit が inactive になった後にだけ copy する。copy または確認に失敗した場合も、原因を確認した後に unit を再開する。稼働中に取る場合は `agent.sqlite` と 1 組にし、取る順序も守る必要があるので（[実測した条件](pi-durable-capability-matrix.md#バックアップ--復旧)）、この手順では行わない。
 
 ### restore
 
