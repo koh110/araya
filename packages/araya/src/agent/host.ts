@@ -761,8 +761,12 @@ export function createReporterTask(deps: {
       send: async (task, runtime, context) => {
         const input = task.input
         const checkpoint = task.state.checkpoint
-        const text =
-          checkpoint.answer === ''
+        const incompleteAnswer = /(?:^|\r?\n) {0,3}#{1,6}(?:[ \t]+[^\r\n]*)?$/u.test(
+          checkpoint.answer.trimEnd(),
+        )
+        const text = incompleteAnswer
+          ? checkpoint.report
+          : checkpoint.answer === ''
             ? `task[${input.name}] の報告を main 側で処理できませんでした`
             : checkpoint.answer
 
@@ -774,7 +778,7 @@ export function createReporterTask(deps: {
             text,
             eventId,
             'task-report',
-            checkpoint.sourceItemIds,
+            incompleteAnswer ? undefined : checkpoint.sourceItemIds,
           )
         } catch {
           // 配送の例外で task を faulted にしない。durable state 保持で再試行する。
