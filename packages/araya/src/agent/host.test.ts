@@ -209,6 +209,81 @@ test('agent host: task tool の spawn で child が作業し、報告が main �
   }
 })
 
+test('agent host: Main の返答が見出しだけで終わると worker 原文を配送する', async () => {
+  const deliveries: Array<{ text: string; sourceItemIds?: readonly string[] }> = []
+  const reporter: ReporterSendTestSeam = createReporterTask({
+    deliveryRetryMs: 100,
+    redact: (value) => {
+      return value
+    },
+    deliverReport: async (_name, text, _eventId, _kind, sourceItemIds) => {
+      deliveries.push({ text, sourceItemIds })
+    },
+  })
+  const report = '作業対象: 依存更新\n確認結果: テスト成功'
+  const runtime = {
+    taskId: 'test-heading-fallback',
+    commit: async (update: () => unknown) => {
+      return update()
+    },
+  }
+
+  const headingOnlyAnswers = [
+    '報告を受け取りました。\n\n## 要点\n',
+    '報告を受け取りました。\r\n\r\n### 次の手順\r\n   ',
+    '#',
+  ] as const
+  for (const answer of headingOnlyAnswers) {
+    const task = {
+      input: { name: 'worker' },
+      state: { checkpoint: { phase: 'send', report, answer, sourceItemIds: ['1:2'] } },
+    }
+    await reporter.definition.phases.send(task, runtime, {})
+  }
+
+  assert.deepEqual(
+    deliveries,
+    headingOnlyAnswers.map(() => {
+      return { text: report, sourceItemIds: undefined }
+    }),
+  )
+})
+
+test('agent host: 本文のある見出しは Main の返答と参照をそのまま配送する', async () => {
+  const deliveries: Array<{ text: string; sourceItemIds?: readonly string[] }> = []
+  const reporter: ReporterSendTestSeam = createReporterTask({
+    deliveryRetryMs: 100,
+    redact: (value) => {
+      return value
+    },
+    deliverReport: async (_name, text, _eventId, _kind, sourceItemIds) => {
+      deliveries.push({ text, sourceItemIds })
+    },
+  })
+  const answer = '報告を受け取りました。\n\n## 要点\nテスト成功'
+  const task = {
+    input: { name: 'worker' },
+    state: {
+      checkpoint: {
+        phase: 'send',
+        report: 'worker 原文',
+        answer,
+        sourceItemIds: ['1:2'],
+      },
+    },
+  }
+  const runtime = {
+    taskId: 'test-complete-answer',
+    commit: async (update: () => unknown) => {
+      return update()
+    },
+  }
+
+  await reporter.definition.phases.send(task, runtime, {})
+
+  assert.deepEqual(deliveries, [{ text: answer, sourceItemIds: ['1:2'] }])
+})
+
 test('agent host: abort で送信待ちの task report retention も解除する', async () => {
   const attemptedEvents: string[] = []
   const releasedEvents: string[] = []
