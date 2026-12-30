@@ -424,7 +424,9 @@ export function registerMainConversationHandlers(
               limit,
             })
             if (entries.length === 0) break
-            cursor = entries[entries.length - 1].entryId
+            const lastEntry = entries.at(-1)
+            if (lastEntry === undefined) break
+            cursor = lastEntry.entryId
             remaining -= entries.length
             await context.push({ conversationId, instanceId, entries, warnings })
             if (entries.length < limit) break
