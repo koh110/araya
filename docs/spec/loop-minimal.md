@@ -187,6 +187,7 @@ bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tick
 
 - **sleep 時間**（`nextWakeDelayMs(state, now)`、pure 関数）は tick occurrence 期限・review 期限切れ・goal 巡査期限・pending inject の delivery を gate と一緒に計算する。delivery 可能な pending inject（`attempts < MAX_INJECT_ATTEMPTS`）か review 期限切れの active goal があれば 0、巡査は `lastPatrolAt` → `updatedAt` → `createdAt` の基準＋`goalPatrolMinutes`（cooldown 中は cooldown 解除、同一 goal の巡査 pending は除外）、tick は `lastOccurrenceAt` ＋ `tickMinutes`（no-catch-up 規則を mirror）で、候補の最小（期限超過は 0）を返す。期限が何も無ければ idle 上限 `LOOP_SLEEP_MAX_MS`（15 分）
 - **wake**: `<dataDir>/loop/` を directory watch し（`state.json` の rename を取りこぼさないため file ではなく dir を見る）、`state.json` の変更（CLI / Discord / 自身含む）で sleep を interrupt して期限を再計算する。`createLoop` は `wake()` も返す（host 側から呼べる）。watch が使えない環境では従来の `LOOP_TICK_POLL_MS`（60 秒）上限にフォールバックし、CLI 等の変更検知の遅延を既存のままに保つ。patrol が cooldown / daily_limit で skip された周回の sleep は busy loop を防ぐため `pollMs` まで引き上げる。sleep の上限は `deps.sleepMaxMs`（test 用、既定は上記のルール）
+- **手動 wake**（`requestLoopWake`）: `loop.wakeRequestedAt` に要求の時刻を残すと、次の予定を待たずに tick が 1 回だけ走る。迂回するのは間隔だけで、enabled・失敗の cooldown・active goal の有無・daily limit・precheck はそのまま効く。要求は、run を記録したとき、同じ occurrence が記録済みのとき、daily limit で occurrence を処理済みにしたときに消える。disabled・cooldown 中・active goal が無い間は残り、走れるようになったときに使う。要求を出す入口（CLI・Discord・UI）はまだ無い
 
 - `lastOccurrenceAt` に `tickMinutes` を足した時刻が次の occurrence。まだ 1 回も走っていなければ now が最初の occurrence。
 - 起動していなかった間に過ぎた occurrence は **catch-up しない**。now 以下の最新の occurrence 1 件だけ走り、飛ばした件数は `missedOccurrences`（最大 1000）に記録する。
@@ -482,7 +483,7 @@ channel からの操作は Discord の slash command に統一する。CLI 側�
 - **mode=active + autoDispatch の承認審査**。autoDispatch は inject 可能な判断（`dispatch` / `investigate`）をそのまま inject するだけで、proposal の内容・危険さを model に判断させていない（gate は code 側の settings）。
 - **`read_conversation` の read 記録は使用量だけ**。使った回数・entry 数・文字数は残すが、読んだ entry の key や引用した本文は記録しない（transcript の写しを loop の state に増やさない）。proposal の reason に何を根拠にしたか書くのは model 側。
 - **delivery 後の evidence は open list の変化と PR の merged / closed の区別まで**。区別は after 観測の closed PR list が取れた場合だけ行う。goal の requirement が満たされたかの評価はしていない（goal を自動で完結させないし、自動で止めない。「観測差がある＝goal 完結」を model に判断させないため、但し書きは code 側が書く）。delivery 後の観測がまだ無い delivery には delta を作らない。Discord slash の `/loop evidence` は未実装（今のところ CLI の `araya loop evidence` だけ。slash 側は follow-up）。
-- Issue label・webhook・Discord 反応などの event-driven wakeup。current 実装は interval schedule だけ。
+- Issue label・webhook・Discord 反応などの event-driven wakeup。current 実装は interval schedule と、入口の無い手動 wake（`requestLoopWake`）だけ。
 - task 台帳・runner・worktree 作成・PR 作成の自動接続。session-first 構成では work の unit は Pi durable の named child conversation（作業 session）であり、作業 session は依頼文どおりに agent が進めるもので、worktree や PR を自動で作る層はない。
 - state への SQLite 採用（`state.json` + lock）。
 - 外部 source 監視（GitHub 以外）。

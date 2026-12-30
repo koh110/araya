@@ -1,5 +1,5 @@
 // loop の Wakeup loop（Issue #21）の最小形。interval の schedule occurrence（手動 wake があれば
-// 間隔を迂回して一度だけ now）に deterministic に決め、
+// 間隔を迂回して一度だけ now）を deterministic に決め、
 // 判断 run を 1 回走らせて record し、必要なら Discord へ 1 件送る。
 // 実行前の gate（enabled・active goal の有無・daily limit・occurrence の重複）と、観測 fingerprint の
 // precheck（変化がなければ model を呼ばない）を deterministic な code だけで通す。
@@ -3219,8 +3219,13 @@ export function nextWakeDelayMs(
     return 0
   }
 
-  // 手動 wake の要求が残っていれば即 wake（tickOnce が間隔を迂回して一度だけ走る）
-  if (parseIso(state.loop.wakeRequestedAt ?? null) !== null) {
+  // 手動 wake の要求が残っていれば即 wake（tickOnce が間隔を迂回して一度だけ走る）。
+  // cooldown 中と active goal が無い間は tickOnce が要求を残して戻るので、0 を返すと空回りする
+  if (
+    parseIso(state.loop.wakeRequestedAt ?? null) !== null &&
+    activeGoalsOf(state).length > 0 &&
+    (parseIso(state.loop.failureCooldownUntil) ?? 0) <= nowMs
+  ) {
     return 0
   }
 
