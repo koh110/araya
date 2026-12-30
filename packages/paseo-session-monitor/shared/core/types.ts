@@ -8,6 +8,16 @@
  */
 import type { SessionState } from './classify.ts'
 
+/** Loop の作業 session が、どの依頼のどの goal の作業か。 */
+export type SessionLoopWork = {
+  /** 作業を始めた依頼の ID。Loop 概況の requestId と一致する。 */
+  readonly requestId: string
+  /** patrol: goal の巡査 / answer: 判断待ちへの回答を受けた作業 / proposal: 承認された提案の作業 */
+  readonly kind: 'patrol' | 'answer' | 'proposal'
+  /** 対象の goal。記録が無ければ空。 */
+  readonly goalKeys: string[]
+}
+
 export type SessionSummary = {
   readonly conversationId: number
   readonly role: 'main' | 'child'
@@ -21,6 +31,8 @@ export type SessionSummary = {
   readonly activeTaskCount: number
   readonly waitingTaskCount: number
   readonly terminalTaskCount: number
+  /** Loop の作業 session でない、または依頼を確認できなければ null。 */
+  readonly loopWork: SessionLoopWork | null
 }
 
 export type TailEntryKind =
@@ -104,6 +116,7 @@ export type LoopInjectSummary = {
  */
 export type LoopWorkSessionSummary = {
   readonly key: string
+  readonly requestId: string | null
   readonly decision: string
   /** goal の巡査なら対象の goal。巡査の decision は noop になる。 */
   readonly patrolGoalKey: string | null

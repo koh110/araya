@@ -52,6 +52,7 @@ function workSessionSummary(inject: Record<string, unknown>) {
   const status = nullableString(verification.status)
   return {
     key: String(inject.key ?? ''),
+    requestId: nullableString(inject.requestId),
     decision: String(inject.decision ?? ''),
     patrolGoalKey: nullableString(inject.patrolGoalKey),
     goalKeys: stringList(inject.goalKeys),

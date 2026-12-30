@@ -16,11 +16,24 @@
 import { DatabaseSync } from 'node:sqlite'
 import type { StateThresholds } from '../../shared/core/classify.ts'
 import { classifySessionState } from '../../shared/core/classify.ts'
-import type { SessionSummary, TailEntry, TailEntryKind } from '../../shared/core/types.ts'
+import type {
+  SessionLoopWork,
+  SessionSummary,
+  TailEntry,
+  TailEntryKind,
+} from '../../shared/core/types.ts'
 import { typed } from '../../shared/core/typed.ts'
 import { redactSecrets, truncate } from './redact.ts'
 
 const MAX_SUMMARY_CHARS = 240
+
+// 作業を始めた依頼の種類は、依頼 ID の先頭が示す
+// (packages/araya/src/loop/model.ts の goalPatrolKeyOf / proposalAnswerRequestIdOf / injectKeyOf)
+const LOOP_WORK_KINDS = new Map<string, SessionLoopWork['kind']>([
+  ['loop-patrol', 'patrol'],
+  ['loop-answer', 'answer'],
+  ['loop-inject', 'proposal'],
+])
 
 type RawEntry = {
   readonly id: number
@@ -87,9 +100,33 @@ function openReadOnly(dbPath: string) {
   return new DatabaseSync(dbPath, { readOnly: true })
 }
 
+// Loop の作業 session なら、どの依頼のどの goal の作業かを返す。依頼を確認できない記録は null
+function loopWorkOf(input: Record<string, unknown>) {
+  if (typeof input.requestId !== 'string') {
+    return null
+  }
+  const [prefix = '', patrolGoalKey = ''] = input.requestId.split(':')
+  const kind = LOOP_WORK_KINDS.get(prefix)
+  if (kind === undefined) {
+    return null
+  }
+  return {
+    requestId: input.requestId,
+    kind,
+    // goalKeys を記録していない古い作業のうち、巡査は依頼 ID (loop-patrol:<goal key>:<n>) が goal を示す
+    goalKeys: Array.isArray(input.goalKeys)
+      ? input.goalKeys.filter((key) => {
+          return typeof key === 'string'
+        })
+      : kind === 'patrol' && patrolGoalKey !== ''
+        ? [patrolGoalKey]
+        : [],
+  } satisfies SessionLoopWork
+}
+
 function childNamesByConversation(db: DatabaseSync) {
   const rows = db.prepare(`select record from tasks where kind = 'araya-task-report'`).all()
-  const result = new Map<number, { name: string; main: number }>()
+  const result = new Map<number, { name: string; main: number; loopWork: SessionLoopWork | null }>()
   for (const row of rows) {
     try {
       const record = row.record
@@ -108,6 +145,7 @@ function childNamesByConversation(db: DatabaseSync) {
         result.set(input.childConversationId, {
           name: input.name,
           main: input.mainConversationId ?? 0,
+          loopWork: loopWorkOf(input),
         })
       }
     } catch {
@@ -222,6 +260,7 @@ export function listSessions(
         terminalTaskCount: taskStatuses.filter((status) => {
           return status === 'terminal'
         }).length,
+        loopWork: child?.loopWork ?? null,
       }
     })
     // 名前が見つからない child は warning として表面化させる (reporter task 消失時)

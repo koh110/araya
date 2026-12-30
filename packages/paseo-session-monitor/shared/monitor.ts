@@ -235,6 +235,13 @@ export const sessionSummarySchema = z.object({
   activeTaskCount: z.number().int(),
   waitingTaskCount: z.number().int(),
   terminalTaskCount: z.number().int(),
+  loopWork: z
+    .object({
+      requestId: z.string(),
+      kind: z.enum(['patrol', 'answer', 'proposal']),
+      goalKeys: z.array(z.string()),
+    })
+    .nullable(),
 })
 
 export const tailEntrySchema = z.object({
@@ -428,6 +435,7 @@ export const loopOverviewRpc = defineRpc({
       recentWorkSessions: z.array(
         z.object({
           key: z.string(),
+          requestId: z.string().nullable(),
           decision: z.string(),
           patrolGoalKey: z.string().nullable(),
           goalKeys: z.array(z.string()),
