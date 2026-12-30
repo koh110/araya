@@ -44,6 +44,81 @@ test('parseDecision: proposal context の質問・リンク・選択肢・判断
   assert.deepEqual(parsed.proposalContext, requestContext)
 })
 
+test('parseDecision: 1 質問に 10 件の対象がある調査を受け付ける', () => {
+  const question = requestContext.questions[0]
+  assert.ok(question !== undefined)
+  const context = {
+    questions: [
+      {
+        ...question,
+        items: Array.from({ length: 10 }, (_, index) => {
+          return {
+            label: `PR #${index + 1}`,
+            url: `https://github.com/koh110/araya/pull/${index + 1}`,
+            currentState: 'OPEN',
+          }
+        }),
+      },
+    ],
+  }
+  const parsed = parseDecision(
+    `REQUEST_CONTEXT: ${JSON.stringify(context)}\nDECISION: investigate\nREASON: PR の状態を確認する`,
+  )
+
+  assert.equal(parsed.decision, 'investigate')
+  assert.equal(parsed.parsed, true)
+  assert.deepEqual(parsed.proposalContext, context)
+})
+
+test('parseDecision: 14 件の調査対象を 10 件と 4 件の独立した質問に分けられる', () => {
+  const question = requestContext.questions[0]
+  const item = question?.items[0]
+  assert.ok(question !== undefined && item !== undefined)
+  const items = Array.from({ length: 14 }, (_, index) => {
+    return {
+      ...item,
+      label: `PR #${index + 1}`,
+      url: `https://github.com/koh110/araya/pull/${index + 1}`,
+    }
+  })
+  const context = {
+    questions: [
+      { ...question, items: items.slice(0, 10) },
+      { ...question, items: items.slice(10) },
+    ],
+  }
+  const parsed = parseDecision(
+    `REQUEST_CONTEXT: ${JSON.stringify(context)}\nDECISION: investigate\nREASON: PR の状態を確認する`,
+  )
+
+  assert.equal(parsed.decision, 'investigate')
+  assert.deepEqual(parsed.proposalContext, context)
+})
+
+test('parseDecision: 対象が 10 件を超えた質問番号と件数を示して拒否する', () => {
+  const question = requestContext.questions[0]
+  const item = question?.items[0]
+  assert.ok(question !== undefined && item !== undefined)
+  const parsed = parseDecision(
+    `REQUEST_CONTEXT: ${JSON.stringify({
+      questions: [
+        question,
+        {
+          ...question,
+          items: Array.from({ length: 11 }, (_, index) => {
+            return { ...item, label: `PR #${index + 1}` }
+          }),
+        },
+      ],
+    })}\nDECISION: request_human\nREASON: PR の処置を確認する`,
+  )
+
+  assert.equal(parsed.decision, 'invalid')
+  assert.equal(parsed.reason, 'REQUEST_CONTEXT の質問 2 は対象が 11 件です（上限 10 件）')
+  assert.equal(parsed.parsed, false)
+  assert.equal(parsed.proposalContext, null)
+})
+
 test('parseDecision: 最新確認で閉じる proposal の識別情報と理由を保持する', () => {
   const proposalClosures = [
     {

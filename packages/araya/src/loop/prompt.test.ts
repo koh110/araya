@@ -161,6 +161,22 @@ test('loop prompt: proposal decision に判断コンテキストと対象 URL �
   assert.match(prompt, /この判断が欲しい/u)
 })
 
+test('loop prompt: 大量の対象は 1 問 10 件以内・最大 6 問に分けて提案する', () => {
+  const prompt = buildDecisionPrompt({
+    goals: [goalFixture()],
+    settings: defaultState().settings,
+    observation: observationFixture(),
+    recentRuns: [],
+    nowMs: NOW_MS,
+  })
+
+  assert.match(prompt, /1 質問につき最大 10 件/u)
+  assert.match(prompt, /10 件を超える対象.*独立した質問に分け/u)
+  assert.match(prompt, /質問は最大 6 問/u)
+  assert.match(prompt, /一度に扱えない残り.*次の tick/u)
+  assert.match(prompt, /merge 承認.*検証済みの対象ごと/u)
+})
+
 test('loop prompt: wait は外部待ち、回答が必要な人間判断は request_human に分ける', () => {
   const prompt = buildDecisionPrompt({
     goals: [goalFixture()],

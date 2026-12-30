@@ -116,7 +116,7 @@ export const MAX_OPEN_PROPOSALS = 10
 export const MAX_PROPOSALS_KEPT = 50
 export const MAX_PROPOSAL_EVIDENCE_KEYS = 10
 export const MAX_PROPOSAL_CONTEXT_QUESTIONS = 6
-const MAX_PROPOSAL_CONTEXT_ITEMS = 8
+export const MAX_PROPOSAL_CONTEXT_ITEMS = 10
 export const MAX_PROPOSAL_CONTEXT_CHOICES = 3
 const MAX_PROPOSAL_CONTEXT_TEXT_CHARS = 500
 const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
@@ -2528,6 +2528,7 @@ export function parseDecision(text: string): DecisionParse {
     return line.startsWith('REQUEST_CONTEXT:') ? [index] : []
   })
   let proposalContext: LoopProposalContextInput | null = null
+  let proposalContextError: string | null = null
   const proposalClosuresIndexes = lines.flatMap((line, index) => {
     return line.startsWith('PROPOSAL_CLOSES:') ? [index] : []
   })
@@ -2584,6 +2585,17 @@ export function parseDecision(text: string): DecisionParse {
         const parsedContext: unknown = JSON.parse(rawContext)
         if (isProposalContextInput(parsedContext)) {
           proposalContext = parsedContext
+        } else if (isRecord(parsedContext) && Array.isArray(parsedContext.questions)) {
+          for (const [index, question] of parsedContext.questions.entries()) {
+            if (
+              isRecord(question) &&
+              Array.isArray(question.items) &&
+              question.items.length > MAX_PROPOSAL_CONTEXT_ITEMS
+            ) {
+              proposalContextError = `REQUEST_CONTEXT の質問 ${index + 1} は対象が ${question.items.length} 件です（上限 ${MAX_PROPOSAL_CONTEXT_ITEMS} 件）`
+              break
+            }
+          }
         }
       } catch {
         // invalid output is rejected below for proposal decisions
@@ -2649,7 +2661,7 @@ export function parseDecision(text: string): DecisionParse {
   ) {
     return {
       decision: 'invalid',
-      reason: 'proposal に必要な REQUEST_CONTEXT の形式が不正です',
+      reason: proposalContextError ?? 'proposal に必要な REQUEST_CONTEXT の形式が不正です',
       summary,
       parsed: false,
       proposalContext: null,

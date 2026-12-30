@@ -5,6 +5,8 @@ import {
   AUTO_DISPATCH_DECISIONS,
   MAX_GOALS,
   MAX_GOAL_EVIDENCE_DELIVERIES,
+  MAX_PROPOSAL_CONTEXT_ITEMS,
+  MAX_PROPOSAL_CONTEXT_QUESTIONS,
   MAX_REASON_CHARS,
   effectiveGoalPermission,
   goalEvidenceDeltaText,
@@ -393,7 +395,7 @@ PROPOSAL_CLOSES の形式:
 PROPOSAL_CLOSES: [{"key":"既存 proposal の key","createdAt":"既存 proposal の createdAt","updatedAt":"今回確認した既存 proposal の updatedAt","reason":"最新情報では対応待ちが不要になった理由"}]
 REQUEST_CONTEXT の形式:
 REQUEST_CONTEXT: {"questions":[{"question":"何を決める質問か","items":[{"label":"PR #12","url":"https://github.com/OWNER/REPO/pull/12","currentState":"OPEN・mergeStateStatus CONFLICTING・updatedAt 2026-12-13T00:00:00Z"}],"choices":[{"id":"a","meaning":"この PR を rebase して conflict を解消する"},{"id":"b","meaning":"変更せず author の対応を待つ"}],"ask":"PR #12 を rebase してよいか判断してください。","recommendation":{"choiceId":"a","reason":"変更範囲がこの PR に限定されるため"}}]}
-questions は独立した問いごとに分け、items は各質問の対象をすべて列挙してください。GitHub issue / PR は観測した state と updatedAt、PR は mergeStateStatus も currentState に含めます。choices は 2〜3 件で id を a / b / c とし、それぞれが何を変えるかを一行で書きます。ask は「この判断が欲しい: ...」で始める一文にします。recommendation は任意で、無い場合は null、ある場合は choices の id と理由を付けます。
+questions は独立した問いごとに分け、質問は最大 ${MAX_PROPOSAL_CONTEXT_QUESTIONS} 問、items は 1 質問につき最大 ${MAX_PROPOSAL_CONTEXT_ITEMS} 件です。${MAX_PROPOSAL_CONTEXT_ITEMS} 件を超える対象は独立した質問に分け、各質問の対象をすべて列挙してください。一度に扱えない残りは未処理として理由に記録し、次の tick に引き継いでください。merge 承認は検証済みの対象ごとに別の質問として求め、状態を確認できない PR を承認対象に混ぜません。GitHub issue / PR は観測した state と updatedAt、PR は mergeStateStatus も currentState に含めます。choices は 2〜3 件で id を a / b / c とし、それぞれが何を変えるかを一行で書きます。ask は「この判断が欲しい: ...」で始める一文にします。recommendation は任意で、無い場合は null、ある場合は choices の id と理由を付けます。
 REQUEST_CONTEXT を出せない場合は proposal decision を選ばず、観測に合う noop / wait を選んでください。
 REQUEST_CONTEXT の後の最後の 2 行は必ずこの形で出してください。
 DECISION: noop | wait | investigate | dispatch | request_human
