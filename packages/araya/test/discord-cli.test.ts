@@ -53,8 +53,6 @@ async function makeInstallEnv() {
   const envRunnerEntrypoint = path.join(root, 'package', 'bin', 'discord-env-runner.ts')
   const opRunnerEntrypoint = path.join(root, 'package', 'bin', 'discord-op-runner.ts')
   const opPath = path.join(root, 'bin', 'op')
-  const opTokenFile = path.join(home, '.araya', 'op-service-account-token.cred')
-  const legacyOpTokenFile = path.join(configHome, 'araya', 'op-service-account-token')
   await fs.mkdir(home, { mode: 0o700 })
   await fs.mkdir(dataDir, { mode: 0o700 })
   await fs.mkdir(piAgentDir)
@@ -72,21 +70,6 @@ async function makeInstallEnv() {
   await fs.writeFile(envRunnerEntrypoint, '', 'utf8')
   await fs.writeFile(opRunnerEntrypoint, '', 'utf8')
   await fs.writeFile(opPath, '', { mode: 0o700 })
-  const env: NodeJS.ProcessEnv = {
-    PATH: '/usr/bin:/bin',
-    HOME: home,
-    XDG_CONFIG_HOME: configHome,
-    ARAYA_DATA_DIR: dataDir,
-    ARAYA_DEV_ROOT: devRoot,
-    ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
-    ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
-    ARAYA_DISCORD_GUILD_ID: GUILD_ID,
-    ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
-    ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
-    [OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME]: SERVICE_ACCOUNT_TOKEN,
-    ARAYA_CODING_AGENT_DIR: piAgentDir,
-  }
-
   return {
     root,
     dataDir,
@@ -98,10 +81,28 @@ async function makeInstallEnv() {
     envRunnerEntrypoint,
     opRunnerEntrypoint,
     opPath,
-    opTokenFile,
-    legacyOpTokenFile,
-    env,
+    opTokenFile: path.join(home, '.araya', 'op-service-account-token.cred'),
+    legacyOpTokenFile: path.join(configHome, 'araya', 'op-service-account-token'),
+    env: asProcessEnv({
+      PATH: '/usr/bin:/bin',
+      HOME: home,
+      XDG_CONFIG_HOME: configHome,
+      ARAYA_DATA_DIR: dataDir,
+      ARAYA_DEV_ROOT: devRoot,
+      ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+      ARAYA_DISCORD_APPLICATION_ID: APPLICATION_ID,
+      ARAYA_DISCORD_GUILD_ID: GUILD_ID,
+      ARAYA_DISCORD_CHANNEL_ID: CHANNEL_ID,
+      ARAYA_DISCORD_ALLOWED_USER_IDS: USER_ID,
+      [OP_SERVICE_ACCOUNT_TOKEN_ENV_NAME]: SERVICE_ACCOUNT_TOKEN,
+      ARAYA_CODING_AGENT_DIR: piAgentDir,
+    }),
   }
+}
+
+// test が env の項目を削除・書き換えできるように、ProcessEnv 型にする
+function asProcessEnv(env: NodeJS.ProcessEnv) {
+  return env
 }
 
 function unitOf(dataDirReal: string) {
@@ -132,22 +133,23 @@ async function writePlainDiscordEnv(installEnv: InstallEnv, mode = 0o600) {
 
 // .env を mode 0600 で書く（1Password mode の設定）
 async function writeDiscordEnv(installEnv: InstallEnv, mode = 0o600) {
-  const lines = DISCORD_CONFIG_KEYS.map((key) => {
-    const value =
-      key === 'ARAYA_DISCORD_BOT_TOKEN'
-        ? 'op://vault/item/bot-token'
-        : key === 'ARAYA_DISCORD_APPLICATION_ID'
-          ? APPLICATION_ID
-          : key === 'ARAYA_DISCORD_GUILD_ID'
-            ? GUILD_ID
-            : key === 'ARAYA_DISCORD_ALLOWED_USER_IDS'
-              ? USER_ID
-              : CHANNEL_ID
+  await fs.writeFile(
+    discordEnvFilePath(installEnv.dataDir),
+    `${DISCORD_CONFIG_KEYS.map((key) => {
+      return `${key}=${onePasswordModeValue(key)}`
+    }).join('\n')}\n`,
+    { mode },
+  )
+}
 
-    return `${key}=${value}`
-  })
+// 1Password mode の .env に書く値。bot token だけ参照にする
+function onePasswordModeValue(key: string) {
+  if (key === 'ARAYA_DISCORD_BOT_TOKEN') return 'op://vault/item/bot-token'
+  if (key === 'ARAYA_DISCORD_APPLICATION_ID') return APPLICATION_ID
+  if (key === 'ARAYA_DISCORD_GUILD_ID') return GUILD_ID
+  if (key === 'ARAYA_DISCORD_ALLOWED_USER_IDS') return USER_ID
 
-  await fs.writeFile(discordEnvFilePath(installEnv.dataDir), `${lines.join('\n')}\n`, { mode })
+  return CHANNEL_ID
 }
 
 async function writeDiscordEnvReferences(installEnv: InstallEnv) {
@@ -256,9 +258,13 @@ async function runDiscord(
       ...deps,
     },
   )
-  const output: unknown = stdout.length === 0 ? undefined : JSON.parse(stdout.join('\n'))
 
-  return { output, stderr: stderr.join('\n'), sleeps }
+  return { output: parseOutput(stdout), stderr: stderr.join('\n'), sleeps }
+}
+
+// stdout が無ければ undefined。parse の結果は unknown として扱う
+function parseOutput(lines: string[], parse: (text: string) => unknown = JSON.parse) {
+  return lines.length === 0 ? undefined : parse(lines.join('\n'))
 }
 
 function readField(value: unknown, ...keys: string[]) {
@@ -408,8 +414,9 @@ test('discord install: OP_SERVICE_ACCOUNT_TOKEN から credential を用意し�
       },
     )
 
-    const unitPath = unitPathOf(installEnv, unitOf(await fs.realpath(installEnv.dataDir)))
-    await assert.rejects(fs.access(unitPath))
+    await assert.rejects(
+      fs.access(unitPathOf(installEnv, unitOf(await fs.realpath(installEnv.dataDir)))),
+    )
     assert.deepEqual(
       systemdCalls(fake).filter((call) => {
         return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
@@ -427,24 +434,28 @@ test('discord install: user manager が v258 未満なら credential 作成前�
   await writeDiscordEnv(installEnv)
   const defaultHandler = defaultSystemctl(installEnv)
   let encryptionAttempted = false
-  const fake = createFakeSystemd({
-    systemctl: async (args) => {
-      if (args[1] === 'show' && args.includes('--property=Version')) {
-        return commandResult('257.9\n')
-      }
-
-      return defaultHandler(args)
-    },
-  })
 
   try {
     await assert.rejects(
-      runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake, {
-        encryptSystemdCredential: async () => {
-          encryptionAttempted = true
-          return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+      runDiscord(
+        installEnv,
+        ['install', '--auth-mode', '1password'],
+        createFakeSystemd({
+          systemctl: async (args) => {
+            if (args[1] === 'show' && args.includes('--property=Version')) {
+              return commandResult('257.9\n')
+            }
+
+            return defaultHandler(args)
+          },
+        }),
+        {
+          encryptSystemdCredential: async () => {
+            encryptionAttempted = true
+            return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+          },
         },
-      }),
+      ),
       errorWithCode('systemd_encrypted_credentials_unsupported'),
     )
 
@@ -463,24 +474,28 @@ test('discord install: multiline manager version は malformed として credent
   await writeDiscordEnv(installEnv)
   const defaultHandler = defaultSystemctl(installEnv)
   let encryptionAttempted = false
-  const fake = createFakeSystemd({
-    systemctl: async (args) => {
-      if (args[1] === 'show' && args.includes('--property=Version')) {
-        return commandResult('258.\ninvalid\n')
-      }
-
-      return defaultHandler(args)
-    },
-  })
 
   try {
     await assert.rejects(
-      runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake, {
-        encryptSystemdCredential: async () => {
-          encryptionAttempted = true
-          return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+      runDiscord(
+        installEnv,
+        ['install', '--auth-mode', '1password'],
+        createFakeSystemd({
+          systemctl: async (args) => {
+            if (args[1] === 'show' && args.includes('--property=Version')) {
+              return commandResult('258.\ninvalid\n')
+            }
+
+            return defaultHandler(args)
+          },
+        }),
+        {
+          encryptSystemdCredential: async () => {
+            encryptionAttempted = true
+            return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+          },
         },
-      }),
+      ),
       errorWithCode('systemd_encrypted_credentials_unsupported'),
     )
 
@@ -536,17 +551,19 @@ test('discord install: encryptor が誤って平文を返したら保存せず u
   const installEnv = await makeInstallEnv()
 
   await writeDiscordEnv(installEnv)
-  const fake = createFakeSystemd({
-    systemctl: defaultSystemctl(installEnv),
-  })
 
   try {
     await assert.rejects(
-      runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake, {
-        encryptSystemdCredential: async () => {
-          return SERVICE_ACCOUNT_TOKEN
+      runDiscord(
+        installEnv,
+        ['install', '--auth-mode', '1password'],
+        createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
+        {
+          encryptSystemdCredential: async () => {
+            return SERVICE_ACCOUNT_TOKEN
+          },
         },
-      }),
+      ),
       errorWithCode('op_service_account_credential_encryption_failed'),
     )
 
@@ -563,19 +580,21 @@ test('discord install: 旧 credential が公開 permission なら切替・削除
   await writeDiscordEnv(installEnv)
   await fs.mkdir(path.dirname(installEnv.legacyOpTokenFile), { recursive: true, mode: 0o700 })
   await fs.writeFile(installEnv.legacyOpTokenFile, 'legacy-token', { mode: 0o640 })
-  const fake = createFakeSystemd({
-    systemctl: defaultSystemctl(installEnv),
-  })
   let encryptionAttempted = false
 
   try {
     await assert.rejects(
-      runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake, {
-        encryptSystemdCredential: async () => {
-          encryptionAttempted = true
-          return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+      runDiscord(
+        installEnv,
+        ['install', '--auth-mode', '1password'],
+        createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
+        {
+          encryptSystemdCredential: async () => {
+            encryptionAttempted = true
+            return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+          },
         },
-      }),
+      ),
       errorWithCode('op_service_account_legacy_credential_unsafe'),
     )
 
@@ -597,19 +616,21 @@ test('discord install: dangling symlink の legacy parent を credential なし�
     path.join(installEnv.root, 'missing-legacy-target'),
     path.dirname(installEnv.legacyOpTokenFile),
   )
-  const fake = createFakeSystemd({
-    systemctl: defaultSystemctl(installEnv),
-  })
   let encryptionAttempted = false
 
   try {
     await assert.rejects(
-      runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake, {
-        encryptSystemdCredential: async () => {
-          encryptionAttempted = true
-          return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+      runDiscord(
+        installEnv,
+        ['install', '--auth-mode', '1password'],
+        createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
+        {
+          encryptSystemdCredential: async () => {
+            encryptionAttempted = true
+            return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+          },
         },
-      }),
+      ),
       errorWithCode('op_service_account_credential_directory_invalid'),
     )
 
@@ -629,19 +650,21 @@ test('discord install: world-writable legacy parent では移行せず停止す�
   await fs.mkdir(legacyDirectory, { recursive: true, mode: 0o700 })
   await fs.chmod(legacyDirectory, 0o777)
   await fs.writeFile(installEnv.legacyOpTokenFile, 'legacy-token', { mode: 0o600 })
-  const fake = createFakeSystemd({
-    systemctl: defaultSystemctl(installEnv),
-  })
   let encryptionAttempted = false
 
   try {
     await assert.rejects(
-      runDiscord(installEnv, ['install', '--auth-mode', '1password'], fake, {
-        encryptSystemdCredential: async () => {
-          encryptionAttempted = true
-          return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+      runDiscord(
+        installEnv,
+        ['install', '--auth-mode', '1password'],
+        createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
+        {
+          encryptSystemdCredential: async () => {
+            encryptionAttempted = true
+            return ENCRYPTED_SERVICE_ACCOUNT_CREDENTIAL
+          },
         },
-      }),
+      ),
       errorWithCode('op_service_account_credential_directory_unsafe'),
     )
 
@@ -886,11 +909,12 @@ test('discord install: unit 停止後に直前の loop state を現行形式へ�
     const stopIndex = calls.findIndex((call) => {
       return call[2] === 'stop'
     })
-    const restartIndex = calls.findIndex((call) => {
-      return call[2] === 'restart'
-    })
     assert.ok(stopIndex >= 0)
-    assert.ok(restartIndex > stopIndex)
+    assert.ok(
+      calls.findIndex((call) => {
+        return call[2] === 'restart'
+      }) > stopIndex,
+    )
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }
@@ -907,7 +931,6 @@ test('discord install: OP_SERVICE_ACCOUNT_TOKEN なしでも有効な既存の�
   // mtime で「書き換えていないこと」を確かめるための古い時刻
   const fixedTime = new Date('2026-01-01T00:00:00.000Z')
   await fs.utimes(installEnv.opTokenFile, fixedTime, fixedTime)
-  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
   let encryptionAttempts = 0
 
   try {
@@ -916,7 +939,7 @@ test('discord install: OP_SERVICE_ACCOUNT_TOKEN なしでも有効な既存の�
     const { output, stderr, sleeps } = await runDiscord(
       installEnv,
       ['install', '--auth-mode', '1password'],
-      fake,
+      createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
       {
         encryptSystemdCredential: async () => {
           encryptionAttempts += 1
@@ -974,8 +997,7 @@ test('discord install: OP_SERVICE_ACCOUNT_TOKEN なしで既存 credential の p
       errorWithCode('op_service_account_credential_permissions'),
     )
 
-    const unitPath = unitPathOf(installEnv, unitOf(installEnv.dataDir))
-    await assert.rejects(fs.access(unitPath))
+    await assert.rejects(fs.access(unitPathOf(installEnv, unitOf(installEnv.dataDir))))
     assert.deepEqual(
       systemdCalls(fake).filter((call) => {
         return ['daemon-reload', 'enable', 'restart'].includes(call[2] ?? '')
@@ -1294,8 +1316,7 @@ test('discord install: 平文 .env は1Passwordなしで systemd LoadCredential 
       },
     })
     const dataDirReal = await fs.realpath(installEnv.dataDir)
-    const unitPath = unitPathOf(installEnv, unitOf(dataDirReal))
-    const unitText = await fs.readFile(unitPath, 'utf8')
+    const unitText = await fs.readFile(unitPathOf(installEnv, unitOf(dataDirReal)), 'utf8')
 
     assert.equal(readField(output, 'authMode'), 'env-file')
     assert.equal(readField(output, 'envFile'), discordEnvFilePath(dataDirReal))
@@ -1383,23 +1404,25 @@ test('discord install: restart 前の readyId を今回の ready として扱わ
   const installEnv = await makeInstallEnv()
 
   await writePlainDiscordEnv(installEnv)
-  const unit = unitOf(await fs.realpath(installEnv.dataDir))
   writeDiscordBotState(installEnv.dataDir, {
     ...newState(),
-    unit,
+    unit: unitOf(await fs.realpath(installEnv.dataDir)),
     readyId: 'ready-before-restart',
     lastReadyAt: '2026-10-30T23:59:59.000Z',
   })
-  const fake = createFakeSystemd({
-    systemctl: defaultSystemctl(installEnv, {
-      restart: () => {
-        return commandResult()
-      },
-    }),
-  })
 
   try {
-    const { output, stderr } = await runDiscord(installEnv, ['install'], fake)
+    const { output, stderr } = await runDiscord(
+      installEnv,
+      ['install'],
+      createFakeSystemd({
+        systemctl: defaultSystemctl(installEnv, {
+          restart: () => {
+            return commandResult()
+          },
+        }),
+      }),
+    )
 
     assert.equal(readField(output, 'ready'), false)
     assert.ok(stderr.includes('起動が確認できませんでした'), stderr)
@@ -1412,7 +1435,6 @@ test('discord install: 旧形式で残ったarchive sourceをrestart前に終端
   const installEnv = await makeInstallEnv()
   await writePlainDiscordEnv(installEnv)
   const createdAt = '2026-10-30T08:00:00.000Z'
-  const archivedAt = '2026-10-30T09:00:00.000Z'
   const key = 'legacy-archived-proposal'
   const proposal = {
     key,
@@ -1475,13 +1497,15 @@ test('discord install: 旧形式で残ったarchive sourceをrestart前に終端
     'session-monitor',
     'decision-inbox-archive',
   )
-  const archiveFileName = `${createHash('sha256').update(itemId, 'utf8').digest('hex')}.json`
   await fs.mkdir(archiveDirectory, { recursive: true })
   await fs.writeFile(
-    path.join(archiveDirectory, archiveFileName),
+    path.join(
+      archiveDirectory,
+      `${createHash('sha256').update(itemId, 'utf8').digest('hex')}.json`,
+    ),
     JSON.stringify({
       version: 1,
-      archivedAt,
+      archivedAt: '2026-10-30T09:00:00.000Z',
       item: {
         id: itemId,
         source: 'loop-proposal',
@@ -1505,8 +1529,7 @@ test('discord install: 旧形式で残ったarchive sourceをrestart前に終端
   try {
     await runDiscord(installEnv, ['install'], fake)
 
-    const migrated = await readLoopState(installEnv.dataDir)
-    assert.equal(migrated.proposals[0]?.status, 'archived')
+    assert.equal((await readLoopState(installEnv.dataDir)).proposals[0]?.status, 'archived')
     assert.deepEqual(
       systemdCalls(fake)
         .filter((call) => {
@@ -1559,19 +1582,22 @@ test('discord install: ready にならなければ warning を出して、その
   const installEnv = await makeInstallEnv()
 
   await writePlainDiscordEnv(installEnv)
-  const fake = createFakeSystemd({
-    systemctl: defaultSystemctl(installEnv, {
-      restart: () => {
-        return commandResult()
-      },
-    }),
-    loginctl: async () => {
-      return commandResult('no\n')
-    },
-  })
 
   try {
-    const { output, stderr, sleeps } = await runDiscord(installEnv, ['install'], fake)
+    const { output, stderr, sleeps } = await runDiscord(
+      installEnv,
+      ['install'],
+      createFakeSystemd({
+        systemctl: defaultSystemctl(installEnv, {
+          restart: () => {
+            return commandResult()
+          },
+        }),
+        loginctl: async () => {
+          return commandResult('no\n')
+        },
+      }),
+    )
     const unit = unitOf(await fs.realpath(installEnv.dataDir))
 
     assert.equal(readField(output, 'unit'), unit)
@@ -1589,15 +1615,18 @@ test('discord install: user manager に接続できなければ systemd_unavaila
   const installEnv = await makeInstallEnv()
 
   await writePlainDiscordEnv(installEnv)
-  const fake = createFakeSystemd({
-    systemctl: async () => {
-      return commandResult('offline\n')
-    },
-  })
 
   try {
     await assert.rejects(
-      runDiscord(installEnv, ['install'], fake),
+      runDiscord(
+        installEnv,
+        ['install'],
+        createFakeSystemd({
+          systemctl: async () => {
+            return commandResult('offline\n')
+          },
+        }),
+      ),
       errorWithCode('systemd_unavailable'),
     )
     assert.equal(await exists(unitPathOf(installEnv, unitOf(installEnv.dataDir))), false)
@@ -1659,12 +1688,16 @@ test('discord run: foreground では unit 稼働を確かめずに bot を動か
       delete installEnv.env[key]
     }
     // Discord の設定が無くても Paseo bridge だけで起動する
-    const withoutDiscord = await runDiscord(installEnv, ['run'], fake, {
-      runBot: async () => {
-        return 0
-      },
-    })
-    assert.deepEqual(withoutDiscord.output, { ok: true })
+    assert.deepEqual(
+      (
+        await runDiscord(installEnv, ['run'], fake, {
+          runBot: async () => {
+            return 0
+          },
+        })
+      ).output,
+      { ok: true },
+    )
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }
@@ -1672,8 +1705,7 @@ test('discord run: foreground では unit 稼働を確かめずに bot を動か
 
 test('discord uninstall: unit file を消して daemon-reload。state.json は残す', async () => {
   const installEnv = await makeInstallEnv()
-  const dataDirReal = await fs.realpath(installEnv.dataDir)
-  const unit = unitOf(dataDirReal)
+  const unit = unitOf(await fs.realpath(installEnv.dataDir))
   const unitPath = unitPathOf(installEnv, unit)
 
   await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o700 })
@@ -1710,9 +1742,10 @@ test('discord uninstall: unit file を消して daemon-reload。state.json は�
     )
 
     // unit file が無いときも removed: false で通す
-    const second = await runDiscord(installEnv, ['uninstall'], fake)
-
-    assert.equal(readField(second.output, 'removed'), false)
+    assert.equal(
+      readField((await runDiscord(installEnv, ['uninstall'], fake)).output, 'removed'),
+      false,
+    )
   } finally {
     await fs.rm(installEnv.root, { recursive: true, force: true })
   }
@@ -1754,40 +1787,43 @@ test('discord install: 常駐を再起動する前に停止通知を channel へ
   const installEnv = await makeInstallEnv()
 
   await writePlainDiscordEnv(installEnv)
-  const unit = unitOf(await fs.realpath(installEnv.dataDir))
   writeDiscordBotState(installEnv.dataDir, {
     ...newState(),
-    unit,
+    unit: unitOf(await fs.realpath(installEnv.dataDir)),
     readyId: 'ready-before-notice',
     lastReadyAt: '2026-10-30T23:59:59.000Z',
   })
   const sequence: string[] = []
   const notices: { url: string; init: Record<string, unknown> }[] = []
-  const fake = createFakeSystemd({
-    systemctl: defaultSystemctl(installEnv, {
-      restart: (args) => {
-        sequence.push('restart')
-        writeDiscordBotState(installEnv.dataDir, {
-          ...newState(),
-          unit: args.at(-1) ?? '',
-          readyId: 'ready-after-restart',
-          lastReadyAt: '2026-10-31T00:00:00.000Z',
-        })
-
-        return commandResult()
-      },
-    }),
-  })
 
   try {
-    const { output } = await runDiscord(installEnv, ['install'], fake, {
-      fetch: async (url, init) => {
-        sequence.push('notice')
-        notices.push({ url, init: { ...init } })
+    const { output } = await runDiscord(
+      installEnv,
+      ['install'],
+      createFakeSystemd({
+        systemctl: defaultSystemctl(installEnv, {
+          restart: (args) => {
+            sequence.push('restart')
+            writeDiscordBotState(installEnv.dataDir, {
+              ...newState(),
+              unit: args.at(-1) ?? '',
+              readyId: 'ready-after-restart',
+              lastReadyAt: '2026-10-31T00:00:00.000Z',
+            })
 
-        return { ok: true }
+            return commandResult()
+          },
+        }),
+      }),
+      {
+        fetch: async (url, init) => {
+          sequence.push('notice')
+          notices.push({ url, init: { ...init } })
+
+          return { ok: true }
+        },
       },
-    })
+    )
 
     assert.deepEqual(sequence, ['notice', 'restart'])
     assert.equal(notices.length, 1)
@@ -1805,16 +1841,20 @@ test('discord install: 前回の ready が無い初めての install では停�
 
   await writePlainDiscordEnv(installEnv)
   const noticeCount = { value: 0 }
-  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
 
   try {
-    const { output } = await runDiscord(installEnv, ['install'], fake, {
-      fetch: async () => {
-        noticeCount.value += 1
+    const { output } = await runDiscord(
+      installEnv,
+      ['install'],
+      createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
+      {
+        fetch: async () => {
+          noticeCount.value += 1
 
-        return { ok: true }
+          return { ok: true }
+        },
       },
-    })
+    )
 
     assert.equal(noticeCount.value, 0)
     assert.equal(readField(output, 'ready'), true)
@@ -1827,21 +1867,24 @@ test('discord install: 停止通知の投稿に失敗しても restart を続行
   const installEnv = await makeInstallEnv()
 
   await writePlainDiscordEnv(installEnv)
-  const unit = unitOf(await fs.realpath(installEnv.dataDir))
   writeDiscordBotState(installEnv.dataDir, {
     ...newState(),
-    unit,
+    unit: unitOf(await fs.realpath(installEnv.dataDir)),
     readyId: 'ready-before-notice-fail',
     lastReadyAt: '2026-10-30T23:59:59.000Z',
   })
-  const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
 
   try {
-    const { output, stderr } = await runDiscord(installEnv, ['install'], fake, {
-      fetch: async () => {
-        return { ok: false }
+    const { output, stderr } = await runDiscord(
+      installEnv,
+      ['install'],
+      createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
+      {
+        fetch: async () => {
+          return { ok: false }
+        },
       },
-    })
+    )
 
     assert.ok(stderr.includes('warning: 再起動通知の投稿に失敗しました'), stderr)
     assert.ok(!stderr.includes(BOT_TOKEN), stderr)
@@ -1855,8 +1898,6 @@ test('service install: Discord の設定が無ければ Paseo bridge だけの u
   const installEnv = await makeInstallEnv()
 
   try {
-    const fake = createFakeSystemd({ systemctl: defaultSystemctl(installEnv) })
-
     for (const key of DISCORD_CONFIG_KEYS) {
       delete installEnv.env[key]
     }
@@ -1865,7 +1906,11 @@ test('service install: Discord の設定が無ければ Paseo bridge だけの u
     await fs.mkdir(path.dirname(unitPathOf(installEnv, legacy)), { recursive: true })
     await fs.writeFile(unitPathOf(installEnv, legacy), '[Unit]\n')
 
-    await runDiscord(installEnv, ['install'], fake)
+    await runDiscord(
+      installEnv,
+      ['install'],
+      createFakeSystemd({ systemctl: defaultSystemctl(installEnv) }),
+    )
 
     const text = await fs.readFile(unitPathOf(installEnv, unit), 'utf8')
     assert.match(text, /ExecStart=.*araya-resident\.ts --data-dir/u)

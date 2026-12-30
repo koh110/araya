@@ -29,22 +29,22 @@ export type DiscordRestartNoticeDeps = {
 }
 
 // 指定 channel に通知を 1 件投稿する。成否だけを返し、誤りは throw しない
-export async function postDiscordRestartNotice(deps: DiscordRestartNoticeDeps): Promise<boolean> {
+export async function postDiscordRestartNotice(deps: DiscordRestartNoticeDeps) {
   try {
-    const response = await (deps.fetchImpl ?? fetch)(
-      `${DISCORD_API_BASE_URL}/channels/${deps.channelId}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bot ${deps.botToken}`,
-          'Content-Type': 'application/json',
+    return (
+      await (deps.fetchImpl ?? fetch)(
+        `${DISCORD_API_BASE_URL}/channels/${deps.channelId}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bot ${deps.botToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ content: deps.text }),
+          signal: AbortSignal.timeout(NOTICE_TIMEOUT_MS),
         },
-        body: JSON.stringify({ content: deps.text }),
-        signal: AbortSignal.timeout(NOTICE_TIMEOUT_MS),
-      },
-    )
-
-    return response.ok
+      )
+    ).ok
   } catch {
     return false
   }

@@ -28,21 +28,20 @@ test('expired Paseo history is not re-appended for a fallback whose active sink 
       return event.createdAtMs
     },
   })
-  const original = await oldStore.append(event, ['paseo'])
+  const { sequence: originalSequence } = await oldStore.append(event, ['paseo'])
   await oldStore.markDelivered(event.id, 'paseo', 'queued')
   const nowMs = event.createdAtMs + 91 * 24 * 60 * 60 * 1_000
-  const expiredStore = createNotificationStore(dataDir, {
+  const expiredHistory = await createNotificationStore(dataDir, {
     nowMs: () => {
       return nowMs
     },
-  })
-  const expiredHistory = await expiredStore.history(0, 10)
+  }).history(0, 10)
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
   let mainTask: Promise<number> | undefined
 
   try {
-    assert.equal(original.sequence, 1)
+    assert.equal(originalSequence, 1)
     assert.deepEqual(expiredHistory.events, [])
     assert.equal(expiredHistory.droppedThrough, 1)
     await createNotificationFallbackJournal(dataDir).replace([
@@ -118,7 +117,7 @@ test('expired Paseo history is not re-appended for a fallback whose active sink 
     await new Promise((resolve) => {
       return setTimeout(resolve, 1_050)
     })
-    const currentHistory = await createNotificationStore(dataDir, {
+    const { events: currentEvents } = await createNotificationStore(dataDir, {
       nowMs: () => {
         return nowMs
       },
@@ -127,7 +126,7 @@ test('expired Paseo history is not re-appended for a fallback whose active sink 
       await fs.readFile(path.join(dataDir, 'notifications', 'history.json'), 'utf8'),
     )
     assert.ok(isRecord(persisted))
-    assert.deepEqual(currentHistory.events, [])
+    assert.deepEqual(currentEvents, [])
     assert.equal(
       persisted.nextSequence,
       2,

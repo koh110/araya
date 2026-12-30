@@ -19,8 +19,7 @@ async function crashAndResume(crashPoint: string) {
       timeout: 30_000,
     })
   }
-  const crashed = run('start')
-  expect(crashed.signal).toBe('SIGKILL')
+  expect(run('start').signal).toBe('SIGKILL')
   const resumed = run('resume')
   expect(resumed.status, resumed.stderr).toBe(0)
   return { dir, result: JSON.parse(resumed.stdout) }

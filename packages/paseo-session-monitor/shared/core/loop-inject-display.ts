@@ -1,13 +1,14 @@
 import type { LoopInjectSummary, LoopWorkSessionSummary } from './types.ts'
+import { typed } from './typed.ts'
 
-export function injectAuthorizerLabel(authorizedBy: string | null): string {
+export function injectAuthorizerLabel(authorizedBy: string | null) {
   if (authorizedBy === 'human') {
     return '人間'
   }
   if (authorizedBy === 'mode_active') {
     return 'mode=active'
   }
-  return '承認元不明'
+  return typed<string>('承認元不明')
 }
 
 // ISO 8601 の UTC を、CLI（loop-commands.ts の toJst）と同じ「yyyy/MM/dd HH:mm:ss」の日本時間にする。
@@ -24,7 +25,7 @@ function toJst(isoString: string) {
     .replace('T', ' ')
 }
 
-export function injectWorkerSessionLabel(request: LoopInjectSummary): string {
+export function injectWorkerSessionLabel(request: LoopInjectSummary) {
   // CLI（loop-commands.ts）の判定と同一: startedAt があり workOutcome が未記録のものだけ running。
   if (request.workOutcome !== null) {
     return `作業 session: 終了（${request.workOutcome}）`

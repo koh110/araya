@@ -23,6 +23,12 @@ const session = {
   },
 }
 
+// pending を開始してから act を実行し、pending の結果を返す
+async function pendingAfter<T>(pending: Promise<T>, act: () => unknown) {
+  await act()
+  return await pending
+}
+
 async function makeDataDir(name: string) {
   return await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), `araya-frontend-bridge-${name}-`)),
@@ -31,14 +37,16 @@ async function makeDataDir(name: string) {
 
 test('frontend bridge: close cancels an in-flight start without waiting for it', async () => {
   const dataDir = await makeDataDir('cancel-start')
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const bridge = createFrontendBridge({ dataDir, session })
-  const starting = bridge.start()
 
   try {
-    await bridge.close()
-    await assert.rejects(starting, /FRONTEND_BRIDGE_START_STOPPED/u)
-    await assert.rejects(fs.lstat(socketPath), { code: 'ENOENT' })
+    await assert.rejects(
+      pendingAfter(bridge.start(), () => {
+        return bridge.close()
+      }),
+      /FRONTEND_BRIDGE_START_STOPPED/u,
+    )
+    await assert.rejects(fs.lstat(frontendBridgeSocketPath(dataDir)), { code: 'ENOENT' })
   } finally {
     await bridge.close()
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -61,27 +69,29 @@ test('frontend bridge: stopAccepting rejects new requests without dispatching th
 
   try {
     await bridge.start()
-    const accepted = await requestFrame(
-      socketPath,
-      `${JSON.stringify({
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'before-stop',
+          op: 'conversation.submit',
+          requestId: 'before-stop',
+          content: 'accepted before shutdown',
+        })}\n`,
+      ),
+      {
         version: 1,
         id: 'before-stop',
-        op: 'conversation.submit',
-        requestId: 'before-stop',
-        content: 'accepted before shutdown',
-      })}\n`,
-    )
-    assert.deepEqual(accepted, {
-      version: 1,
-      id: 'before-stop',
-      ok: true,
-      result: {
-        status: 'accepted',
-        requestId: 'before-stop',
-        submissionId: 1,
-        conversationId: 741,
+        ok: true,
+        result: {
+          status: 'accepted',
+          requestId: 'before-stop',
+          submissionId: 1,
+          conversationId: 741,
+        },
       },
-    })
+    )
     assert.equal(submitCalls, 1)
 
     bridge.stopAccepting()
@@ -195,8 +205,7 @@ function requestFrame(socketPath: string, frame: string | Buffer) {
     })
     socket.once('end', () => {
       try {
-        const response: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        resolve(response)
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch (error) {
         reject(error)
       }
@@ -207,7 +216,6 @@ function requestFrame(socketPath: string, frame: string | Buffer) {
 
 test('frontend bridge: submission queue identity change is returned as a hard rejection', async () => {
   const dataDir = await makeDataDir('submit-identity')
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const bridge = createFrontendBridge({
     dataDir,
     session,
@@ -221,7 +229,7 @@ test('frontend bridge: submission queue identity change is returned as a hard re
     await bridge.start()
     assert.deepEqual(
       await requestFrame(
-        socketPath,
+        frontendBridgeSocketPath(dataDir),
         `${JSON.stringify({
           version: 1,
           id: 'submit-identity-change',
@@ -408,9 +416,7 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
       requestId: 'paseo-client-message-1',
       content: 'safe input',
     }
-    const accepted = await requestFrame(socketPath, `${JSON.stringify(request)}\n`)
-
-    assert.deepEqual(accepted, {
+    assert.deepEqual(await requestFrame(socketPath, `${JSON.stringify(request)}\n`), {
       version: 1,
       id: 'paseo-submit-1',
       ok: true,
@@ -466,49 +472,53 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
         result: { ...transcript, conversationId: 741 },
       },
     )
-    const toolHistory = await requestFrame(
-      socketPath,
-      `${JSON.stringify({
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'history-tools',
+          op: 'conversation.history',
+          cursor: null,
+          limit: 3,
+          includeTools: true,
+          chunkLargeItems: true,
+        })}\n`,
+      ),
+      {
         version: 1,
         id: 'history-tools',
-        op: 'conversation.history',
-        cursor: null,
-        limit: 3,
-        includeTools: true,
-        chunkLargeItems: true,
-      })}\n`,
-    )
-    assert.deepEqual(toolHistory, {
-      version: 1,
-      id: 'history-tools',
-      ok: true,
-      result: {
-        items: transcript.items,
-        cursor: transcript.cursor,
-        hasMore: transcript.hasMore,
-        conversationId: 741,
+        ok: true,
+        result: {
+          items: transcript.items,
+          cursor: transcript.cursor,
+          hasMore: transcript.hasMore,
+          conversationId: 741,
+        },
       },
-    })
+    )
     assert.equal(historyIncludedTools, true)
     assert.equal(historyChunkLargeItems, true)
-    const continuedToolHistory = await requestFrame(
-      socketPath,
-      `${JSON.stringify({
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({
+          version: 1,
+          id: 'history-continued-tools',
+          op: 'conversation.history',
+          cursor: '3:0:100:t:16',
+          limit: 3,
+          includeTools: true,
+          chunkLargeItems: true,
+        })}\n`,
+      ),
+      {
         version: 1,
         id: 'history-continued-tools',
-        op: 'conversation.history',
-        cursor: '3:0:100:t:16',
-        limit: 3,
-        includeTools: true,
-        chunkLargeItems: true,
-      })}\n`,
+        ok: true,
+        result: { ...transcript, conversationId: 741 },
+      },
     )
-    assert.deepEqual(continuedToolHistory, {
-      version: 1,
-      id: 'history-continued-tools',
-      ok: true,
-      result: { ...transcript, conversationId: 741 },
-    })
     assert.deepEqual(
       await requestFrame(
         socketPath,
@@ -575,37 +585,42 @@ test('frontend bridge: duplicate request ID を再利用し、長文回答を tr
       },
     )
 
-    const waiting = requestFrame(
-      socketPath,
-      `${JSON.stringify({
+    assert.deepEqual(
+      await pendingAfter(
+        requestFrame(
+          socketPath,
+          `${JSON.stringify({
+            version: 1,
+            id: 'wait-complete',
+            op: 'conversation.wait',
+            requestId: 'paseo-client-message-1',
+            waitMs: 5_000,
+          })}\n`,
+        ),
+        async () => {
+          await new Promise((resolve) => {
+            return setTimeout(resolve, 10)
+          })
+          releaseSubmission()
+        },
+      ),
+      {
         version: 1,
         id: 'wait-complete',
-        op: 'conversation.wait',
-        requestId: 'paseo-client-message-1',
-        waitMs: 5_000,
-      })}\n`,
-    )
-    await new Promise((resolve) => {
-      return setTimeout(resolve, 10)
-    })
-    releaseSubmission()
-
-    assert.deepEqual(await waiting, {
-      version: 1,
-      id: 'wait-complete',
-      ok: true,
-      result: {
-        requestId: 'paseo-client-message-1',
-        status: 'done',
-        receipt: { requestId: 'paseo-client-message-1', submissionId: 18, conversationId: 741 },
-        errorCode: null,
-        result: answer,
-        userItemId: '2:0',
-        userText: 'Paseo user said: safe input',
-        assistantText: answer,
-        resultItemId: '3:0',
+        ok: true,
+        result: {
+          requestId: 'paseo-client-message-1',
+          status: 'done',
+          receipt: { requestId: 'paseo-client-message-1', submissionId: 18, conversationId: 741 },
+          errorCode: null,
+          result: answer,
+          userItemId: '2:0',
+          userText: 'Paseo user said: safe input',
+          assistantText: answer,
+          resultItemId: '3:0',
+        },
       },
-    })
+    )
 
     assert.deepEqual(
       await requestFrame(
@@ -684,14 +699,13 @@ test('frontend bridge: untrusted symlink directory では listen せず、symlin
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-frontend-bridge-outside-')),
   )
   const bridgeDirectory = path.join(dataDir, 'frontend')
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const bridge = createFrontendBridge({ dataDir, session })
 
   try {
     await fs.symlink(outsideDir, bridgeDirectory)
     await assert.rejects(bridge.start(), hasErrorCode('frontend_bridge_directory_untrusted'))
     assert.equal((await fs.lstat(bridgeDirectory)).isSymbolicLink(), true)
-    await assert.rejects(fs.lstat(socketPath), { code: 'ENOENT' })
+    await assert.rejects(fs.lstat(frontendBridgeSocketPath(dataDir)), { code: 'ENOENT' })
     await assert.rejects(fs.lstat(path.join(outsideDir, 'bridge.sock')), { code: 'ENOENT' })
   } finally {
     await bridge.close()
@@ -703,12 +717,16 @@ test('frontend bridge: untrusted symlink directory では listen せず、symlin
 test('frontend bridge: crash 後の stale socket を回収し、同じ session ID で再起動する', async () => {
   const dataDir = await makeDataDir('crash-restart')
   const socketPath = frontendBridgeSocketPath(dataDir)
-  const fixturePath = fileURLToPath(
-    new URL('../../test/support/frontend-bridge-socket-process.mjs', import.meta.url),
+  const child = spawn(
+    process.execPath,
+    [
+      fileURLToPath(
+        new URL('../../test/support/frontend-bridge-socket-process.mjs', import.meta.url),
+      ),
+      dataDir,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
   )
-  const child = spawn(process.execPath, [fixturePath, dataDir], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
   const restartedBridge = createFrontendBridge({ dataDir, session })
 
   try {
@@ -747,14 +765,13 @@ test('frontend bridge: crash 後の stale socket を回収し、同じ session I
 
 test('frontend bridge: loop history が未接続なら明示的な unavailable を返す', async () => {
   const dataDir = await makeDataDir('loop')
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const bridge = createFrontendBridge({ dataDir, session })
 
   try {
     await bridge.start()
     assert.deepEqual(
       await requestFrame(
-        socketPath,
+        frontendBridgeSocketPath(dataDir),
         `${JSON.stringify({ version: 1, id: 'loop-history-unavailable', op: 'loop.history' })}\n`,
       ),
       {
@@ -908,23 +925,21 @@ test('frontend bridge: work-group判断を一覧し、一括回答を永続owner
 
 test('frontend bridge: decision inbox のアーカイブ要求を検証して owner に渡す', async () => {
   const dataDir = await makeDataDir('archive')
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const itemId = 'agent-decision:a0b59013-21e5-4b26-9aa6-a2d68846cf3a'
   const calls: string[] = []
-  const bridgeOptions = {
+  const bridge = createFrontendBridge({
     dataDir,
     session,
     decisionInboxArchive: async ({ itemId: received }: { itemId: string }) => {
       calls.push(received)
     },
-  }
-  const bridge = createFrontendBridge(bridgeOptions)
+  })
 
   try {
     await bridge.start()
     assert.deepEqual(
       await requestFrame(
-        socketPath,
+        frontendBridgeSocketPath(dataDir),
         `${JSON.stringify({ version: 1, id: 'decision-inbox-archive', op: 'decision.inbox.archive', itemId })}\n`,
       ),
       {
@@ -943,7 +958,6 @@ test('frontend bridge: decision inbox のアーカイブ要求を検証して ow
 
 test('frontend bridge: decision inbox answer は訂正元を含め owner に渡す', async () => {
   const dataDir = await makeDataDir('decision-answer')
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const calls: unknown[] = []
   const bridge = createFrontendBridge({
     dataDir,
@@ -982,13 +996,15 @@ test('frontend bridge: decision inbox answer は訂正元を含め owner に渡�
       requestId: 'paseo-answer:answer-new',
       correctsAnswerId: 'answer-old',
     }
-    const response = await requestFrame(socketPath, `${JSON.stringify(request)}\n`)
-    assert.deepEqual(response, {
-      version: 1,
-      id: 'answer-op',
-      ok: true,
-      result: { answerId: 'answer-new', deliveryStatus: 'pending' },
-    })
+    assert.deepEqual(
+      await requestFrame(frontendBridgeSocketPath(dataDir), `${JSON.stringify(request)}\n`),
+      {
+        version: 1,
+        id: 'answer-op',
+        ok: true,
+        result: { answerId: 'answer-new', deliveryStatus: 'pending' },
+      },
+    )
     assert.deepEqual(calls, [
       {
         itemId: request.itemId,
@@ -1007,7 +1023,6 @@ test('frontend bridge: decision inbox answer は訂正元を含め owner に渡�
 
 test('frontend bridge: decision inbox archive list is paginated through the owner', async () => {
   const dataDir = await makeDataDir('archive-list')
-  const socketPath = frontendBridgeSocketPath(dataDir)
   const calls: Array<{ cursor: string | null; limit: number }> = []
   const snapshot = {
     items: [
@@ -1035,21 +1050,20 @@ test('frontend bridge: decision inbox archive list is paginated through the owne
     nextCursor: null,
     checkedAt: '2026-12-13T12:00:00.000Z',
   } satisfies DecisionInboxArchiveSnapshot
-  const bridgeOptions = {
+  const bridge = createFrontendBridge({
     dataDir,
     session,
     decisionInboxArchiveList: async (input: { cursor: string | null; limit: number }) => {
       calls.push(input)
       return snapshot
     },
-  }
-  const bridge = createFrontendBridge(bridgeOptions)
+  })
 
   try {
     await bridge.start()
     assert.deepEqual(
       await requestFrame(
-        socketPath,
+        frontendBridgeSocketPath(dataDir),
         `${JSON.stringify({ version: 1, id: 'decision-inbox-archive-list', op: 'decision.inbox.archive.list', cursor: null, limit: 20 })}\n`,
       ),
       {

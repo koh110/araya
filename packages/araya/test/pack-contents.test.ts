@@ -11,28 +11,27 @@ const repoRoot = path.resolve(import.meta.dirname, '../../..')
 // 配布物から plugin が消えても気づけないため、ここで固定する。
 const PROVIDER_PACKAGES = ['packages/pi-durable-paseo-provider', 'packages/paseo-session-monitor']
 
-async function readJson(file: string): Promise<unknown> {
-  const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf8'))
-  return parsed
-}
-
-function filesOf(value: unknown): string[] {
+function filesOf(value: unknown) {
   if (typeof value !== 'object' || value === null || !('files' in value)) return []
   const files: unknown = value.files
   return Array.isArray(files)
-    ? files.filter((entry): entry is string => {
-        return typeof entry === 'string'
+    ? files.flatMap((entry: unknown) => {
+        return typeof entry === 'string' ? [entry] : []
       })
     : []
 }
 
-function isCoveredByRootFiles(relPath: string, rootFiles: string[]): boolean {
+async function readFilesOf(file: string) {
+  return filesOf(JSON.parse(await fs.readFile(file, 'utf8')))
+}
+
+function isCoveredByRootFiles(relPath: string, rootFiles: string[]) {
   return rootFiles.some((entry) => {
     return relPath === entry || relPath.startsWith(`${entry}/`)
   })
 }
 
-async function walkFiles(dir: string): Promise<string[]> {
+async function walkFiles(dir: string) {
   const entries = await fs.readdir(dir, { withFileTypes: true })
   const files: string[] = []
 
@@ -47,12 +46,14 @@ async function walkFiles(dir: string): Promise<string[]> {
 }
 
 test('npm pack: Paseo provider の manifest・entry・package.json が root files に含まれる', async () => {
-  const rootFiles = filesOf(await readJson(path.join(repoRoot, 'package.json')))
+  const rootFiles = await readFilesOf(path.join(repoRoot, 'package.json'))
   assert.ok(rootFiles.length > 0, 'root package.json に files が無い')
 
   for (const pkg of PROVIDER_PACKAGES) {
-    const pkgFiles = filesOf(await readJson(path.join(repoRoot, pkg, 'package.json')))
-    assert.ok(pkgFiles.includes('paseo-plugin.json'), `${pkg}: manifest が files に無い`)
+    assert.ok(
+      (await readFilesOf(path.join(repoRoot, pkg, 'package.json'))).includes('paseo-plugin.json'),
+      `${pkg}: manifest が files に無い`,
+    )
 
     for (const required of ['paseo-plugin.json', 'package.json', 'README.md']) {
       assert.ok(
@@ -60,26 +61,29 @@ test('npm pack: Paseo provider の manifest・entry・package.json が root file
         `${pkg}/${required} が root files でカバーされていない`,
       )
     }
-    const hasServerEntry = (await walkFiles(path.join(repoRoot, pkg))).some((file) => {
-      return file.endsWith('index.server.ts')
-    })
-    assert.ok(hasServerEntry, `${pkg}: index.server.ts が見つからない`)
+    assert.ok(
+      (await walkFiles(path.join(repoRoot, pkg))).some((file) => {
+        return file.endsWith('index.server.ts')
+      }),
+      `${pkg}: index.server.ts が見つからない`,
+    )
   }
 })
 
 test('npm pack: provider の宣言済み files が root files でカバーされる', async () => {
-  const rootFiles = filesOf(await readJson(path.join(repoRoot, 'package.json')))
+  const rootFiles = await readFilesOf(path.join(repoRoot, 'package.json'))
 
   for (const pkg of PROVIDER_PACKAGES) {
-    const declared = filesOf(await readJson(path.join(repoRoot, pkg, 'package.json')))
+    const declared = await readFilesOf(path.join(repoRoot, pkg, 'package.json'))
     assert.ok(declared.length > 0, `${pkg}: files が空`)
 
     for (const entry of declared) {
-      const full = path.join(repoRoot, pkg, entry)
-      const stat = await fs.stat(full).catch(() => {
-        return undefined
-      })
-      assert.ok(stat, `${pkg}/${entry} が存在しない（files にあるが実体が無い）`)
+      assert.ok(
+        await fs.stat(path.join(repoRoot, pkg, entry)).catch(() => {
+          return undefined
+        }),
+        `${pkg}/${entry} が存在しない（files にあるが実体が無い）`,
+      )
       assert.ok(
         isCoveredByRootFiles(`${pkg}/${entry}`, rootFiles),
         `${pkg}/${entry} が root files でカバーされていない`,
@@ -90,8 +94,7 @@ test('npm pack: provider の宣言済み files が root files でカバーされ
     // 配布物に不要で意図的に pack 外のため、ここでは対象外とする。
     for (const entry of declared) {
       const full = path.join(repoRoot, pkg, entry)
-      const stat = await fs.stat(full)
-      if (!stat.isDirectory()) continue
+      if (!(await fs.stat(full)).isDirectory()) continue
       for (const file of await walkFiles(full)) {
         const rel = path.relative(repoRoot, file).split(path.sep).join('/')
         assert.ok(

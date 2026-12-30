@@ -40,11 +40,10 @@ test('新着 entry を最新ページ末尾に追加し、他フィールドを�
 })
 
 test('既知の entryId は重複として除外する', () => {
-  const pages: Page[] = [{ entries: [{ entryId: 2 }, { entryId: 4 }] }]
-  const { pages: next, appended } = appendMainConversationEntries(pages, [
-    { entryId: 4 },
-    { entryId: 5 },
-  ])
+  const { pages: next, appended } = appendMainConversationEntries(
+    [{ entries: [{ entryId: 2 }, { entryId: 4 }] }] satisfies Page[],
+    [{ entryId: 4 }, { entryId: 5 }],
+  )
   expect(appended).toBe(true)
   expect(
     next[0].entries.map((entry) => {

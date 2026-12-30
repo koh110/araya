@@ -33,6 +33,20 @@ type ReportApi = {
   releaseReport: (id: string) => Promise<void>
 }
 
+// body が終わったら bot を止め、正常終了を確かめる
+async function stopAfter<T>(
+  task: Promise<number>,
+  controller: AbortController,
+  body: () => Promise<T>,
+) {
+  try {
+    return await body()
+  } finally {
+    controller.abort('test run complete')
+    assert.equal(await task, 0)
+  }
+}
+
 // 1 process 分の bot を起動し、body の中で report 配送を呼ぶ。Discord 送信の成否は呼び出し側が制御する
 async function runBot<T>(input: {
   dataDir: string
@@ -40,87 +54,83 @@ async function runBot<T>(input: {
   env?: Record<string, string>
   sendText: (content: string) => void
   body: (api: ReportApi) => Promise<T>
-}): Promise<T> {
+}) {
   const controller = new AbortController()
   const entries: Record<string, unknown>[] = []
   let api: ReportApi | undefined
-  let resolveReady = () => {}
-  const ready = new Promise<void>((resolve) => {
-    resolveReady = resolve
-  })
-  const task = main({
-    dataDir: input.dataDir,
-    env: discordEnv(input.dataDir, input.env),
-    nowMs: input.nowMs,
-    stopSignal: controller.signal,
-    createChatSession: async (sessionInput) => {
-      api = {
-        deliverReport: sessionInput.deliverReport,
-        releaseReport: async (id) => {
-          await sessionInput.releaseReport?.(id)
-        },
-      }
-      return {
-        describe: () => {
-          return { conversationId: 1 }
-        },
-        async submit(_content, requestId, onAccepted) {
-          onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
-          return 'report floor test'
-        },
-        async reset() {},
-        async close() {},
-        async loopDecide() {
-          return {
-            text: 'DECISION: wait\nREASON: report floor test',
-            conversationId: 1,
-            conversationReads: { calls: 0, entries: 0, chars: 0 },
-          }
-        },
-      }
-    },
-    log: (entry) => {
-      return entries.push(entry)
-    },
-    discord: {
-      verifyUnit: false,
-      notificationRetryBackoffMs: 50,
-      fetch: async () => {
-        return new Response(null, { status: 200 })
-      },
-      createGateway: async (_config, handlers) => {
+  const ready = Promise.withResolvers<void>()
+  return await stopAfter(
+    main({
+      dataDir: input.dataDir,
+      env: discordEnv(input.dataDir, input.env),
+      nowMs: input.nowMs,
+      stopSignal: controller.signal,
+      createChatSession: async (sessionInput) => {
+        api = {
+          deliverReport: sessionInput.deliverReport,
+          releaseReport: async (id) => {
+            await sessionInput.releaseReport?.(id)
+          },
+        }
         return {
-          async connect() {
-            await handlers.onReady('998877665544332211')
-            resolveReady()
+          describe: () => {
+            return { conversationId: 1 }
           },
-          async sendText(content) {
-            input.sendText(content)
+          async submit(_content, requestId, onAccepted) {
+            onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
+            return 'report floor test'
           },
-          async registerCommands() {
-            return 0
-          },
+          async reset() {},
           async close() {},
+          async loopDecide() {
+            return {
+              text: 'DECISION: wait\nREASON: report floor test',
+              conversationId: 1,
+              conversationReads: { calls: 0, entries: 0, chars: 0 },
+            }
+          },
         }
       },
+      log: (entry) => {
+        return entries.push(entry)
+      },
+      discord: {
+        verifyUnit: false,
+        notificationRetryBackoffMs: 50,
+        fetch: async () => {
+          return new Response(null, { status: 200 })
+        },
+        createGateway: async (_config, handlers) => {
+          return {
+            async connect() {
+              await handlers.onReady('998877665544332211')
+              ready.resolve()
+            },
+            async sendText(content) {
+              input.sendText(content)
+            },
+            async registerCommands() {
+              return 0
+            },
+            async close() {},
+          }
+        },
+      },
+    }),
+    controller,
+    async () => {
+      await Promise.race([
+        ready.promise,
+        new Promise<never>((_resolve, reject) => {
+          return setTimeout(() => {
+            return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
+          }, 5_000)
+        }),
+      ])
+      assert.ok(api)
+      return await input.body(api)
     },
-  })
-
-  try {
-    await Promise.race([
-      ready,
-      new Promise<never>((_resolve, reject) => {
-        return setTimeout(() => {
-          return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
-        }, 5_000)
-      }),
-    ])
-    assert.ok(api)
-    return await input.body(api)
-  } finally {
-    controller.abort('test run complete')
-    assert.equal(await task, 0)
-  }
+  )
 }
 
 async function tempDataDir() {
@@ -218,8 +228,10 @@ test('an unreadable history cannot weaken a published redaction through the fall
       }),
       /notification_delivery/u,
     )
-    const floor = await createReportFloorStore(dataDir).get(eventId)
-    assert.equal(floor?.body, 'task result contains [REDACTED]')
+    assert.equal(
+      (await createReportFloorStore(dataDir).get(eventId))?.body,
+      'task result contains [REDACTED]',
+    )
 
     // history が読めない状態で、秘密設定を削除して再試行する
     await fs.writeFile(
@@ -248,8 +260,7 @@ test('an unreadable history cannot weaken a published redaction through the fall
       !discordMessages[0]?.includes(SECRET),
       'the weaker re-redaction must not reach Discord',
     )
-    const journal = await createNotificationFallbackJournal(dataDir).load()
-    const record = journal.find((candidate) => {
+    const record = (await createNotificationFallbackJournal(dataDir).load()).find((candidate) => {
       return candidate.event.id === eventId
     })
     assert.ok(record, 'the report must be kept in the fallback journal while history is unreadable')
@@ -288,9 +299,8 @@ test('an unreadable redaction floor stops report delivery instead of publishing 
       },
     })
     assert.deepEqual(discordMessages, [])
-    const history = await createNotificationStore(dataDir).history(null, 100)
     assert.equal(
-      history.events.some((event) => {
+      (await createNotificationStore(dataDir).history(null, 100)).events.some((event) => {
         return event.id === eventId
       }),
       false,

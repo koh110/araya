@@ -38,56 +38,60 @@ test('decisions CLI excludes archived stale items from the active inbox', async 
   const dataDir = await makeDataDir()
   const nowMs = Date.parse('2026-12-13T00:00:00.000Z')
   const legacyPaseoHome = path.join(dataDir, 'no-legacy-paseo')
-  const expiredProposal: LoopProposal = {
-    key: 'expired',
-    decision: 'request_human',
-    goalKeys: [],
-    reason: '期限切れの確認です',
-    createdAt: '2026-12-11T00:00:00.000Z',
-    updatedAt: '2026-12-12T00:00:00.000Z',
-    lastReminderAt: null,
-    reminders: 0,
-    expiresAt: '2026-12-12T00:00:00.000Z',
-    status: 'open',
-    evidenceOccurrenceKeys: [],
-    context: {
-      observedAt: '2026-12-12T00:00:00.000Z',
-      checkedAt: '2026-12-12T00:00:00.000Z',
-      questions: [
-        {
-          question: '期限切れ proposal の確認',
-          items: [
+  await writeLoopState(dataDir, {
+    ...defaultState(),
+    proposals: [
+      {
+        key: 'expired',
+        decision: 'request_human',
+        goalKeys: [],
+        reason: '期限切れの確認です',
+        createdAt: '2026-12-11T00:00:00.000Z',
+        updatedAt: '2026-12-12T00:00:00.000Z',
+        lastReminderAt: null,
+        reminders: 0,
+        expiresAt: '2026-12-12T00:00:00.000Z',
+        status: 'open',
+        evidenceOccurrenceKeys: [],
+        context: {
+          observedAt: '2026-12-12T00:00:00.000Z',
+          checkedAt: '2026-12-12T00:00:00.000Z',
+          questions: [
             {
-              label: 'Issue #206',
-              url: 'https://github.com/koh110/araya/issues/206',
-              observedState: 'OPEN',
-              currentState: 'OPEN',
-              baselineKey: 'issue-206',
-              checkedAt: '2026-12-12T00:00:00.000Z',
+              question: '期限切れ proposal の確認',
+              items: [
+                {
+                  label: 'Issue #206',
+                  url: 'https://github.com/koh110/araya/issues/206',
+                  observedState: 'OPEN',
+                  currentState: 'OPEN',
+                  baselineKey: 'issue-206',
+                  checkedAt: '2026-12-12T00:00:00.000Z',
+                  status: 'active',
+                  verification: {
+                    status: 'verified',
+                    lastAttemptAt: '2026-12-12T00:00:00.000Z',
+                    lastVerifiedAt: '2026-12-12T00:00:00.000Z',
+                    failureCode: null,
+                  },
+                },
+              ],
+              choices: [
+                { id: 'a', meaning: '対応を続ける' },
+                { id: 'b', meaning: '対応を止める' },
+              ],
+              ask: 'この判断が欲しい: 対応を続けるか。',
+              recommendation: null,
               status: 'active',
-              verification: {
-                status: 'verified',
-                lastAttemptAt: '2026-12-12T00:00:00.000Z',
-                lastVerifiedAt: '2026-12-12T00:00:00.000Z',
-                failureCode: null,
-              },
+              statusReason: null,
+              statusReasonCode: null,
+              manuallyReviewedAt: null,
             },
           ],
-          choices: [
-            { id: 'a', meaning: '対応を続ける' },
-            { id: 'b', meaning: '対応を止める' },
-          ],
-          ask: 'この判断が欲しい: 対応を続けるか。',
-          recommendation: null,
-          status: 'active',
-          statusReason: null,
-          statusReasonCode: null,
-          manuallyReviewedAt: null,
         },
-      ],
-    },
-  }
-  await writeLoopState(dataDir, { ...defaultState(), proposals: [expiredProposal] })
+      } satisfies LoopProposal,
+    ],
+  })
   await archiveDecisionInboxItem(
     dataDir,
     'loop-proposal:expired:2026-12-11T00:00:00.000Z',

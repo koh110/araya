@@ -17,7 +17,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function withBridgeStub(
   responseFor: (request: Record<string, unknown>) => Record<string, unknown>,
   run: (socketPath: string, requests: Record<string, unknown>[]) => Promise<void>,
-): Promise<void> {
+) {
   const directory = await mkdtemp(join(tmpdir(), 'session-monitor-goal-delete-'))
   const socketPath = join(directory, 'bridge.sock')
   const requests: Record<string, unknown>[] = []

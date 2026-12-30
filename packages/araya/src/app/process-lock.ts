@@ -9,6 +9,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { typed } from '../typed.ts'
 
 export type ProcessLockOwner = {
   pid: number
@@ -36,48 +37,49 @@ export type ProcessLockReclaim = {
   lockAgeMs: number
 }
 
-export function processLockFilePath(dataDir: string, name: string): string {
+export function processLockFilePath(dataDir: string, name: string) {
   return path.join(dataDir, `.${name}.lock`)
 }
 
-function processLockOwnerFilePath(dataDir: string, name: string): string {
+function processLockOwnerFilePath(dataDir: string, name: string) {
   return path.join(dataDir, `.${name}.lock-owner.json`)
 }
 
-export function processLockPath(dataDir: string): string {
+export function processLockPath(dataDir: string) {
   return processLockFilePath(dataDir, 'araya')
 }
 
-export function processOwnerPath(dataDir: string): string {
+export function processOwnerPath(dataDir: string) {
   return processLockOwnerFilePath(dataDir, 'araya')
 }
 
 // /proc/<pid>/stat の starttime（通し番号 22 番目）。PID 再利用で「死んだ PID と同じ番号の別 process」を
 // 生存と誤判定しないための材料にする。読めない環境では null（不明として保守的に生存扱い）
-function procStarttime(pid: number): string | null {
+function procStarttime(pid: number) {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
-    const fields = stat
-      .slice(stat.lastIndexOf(')') + 1)
-      .trim()
-      .split(/\s+/)
 
-    return fields[19] ?? null
+    return (
+      stat
+        .slice(stat.lastIndexOf(')') + 1)
+        .trim()
+        .split(/\s+/)[19] ?? null
+    )
   } catch {
     return null
   }
 }
 
-export function currentProcessLockOwner(): ProcessLockOwner {
+export function currentProcessLockOwner() {
   return {
     pid: process.pid,
     starttime: procStarttime(process.pid),
     startedAt: new Date().toISOString(),
     hostname: os.hostname(),
-  }
+  } satisfies ProcessLockOwner
 }
 
-export function currentDiscordLockOwner(): ProcessLockOwner {
+export function currentDiscordLockOwner() {
   return currentProcessLockOwner()
 }
 
@@ -85,7 +87,7 @@ export async function writeProcessLockOwner(
   dataDir: string,
   name: string,
   owner: ProcessLockOwner,
-): Promise<void> {
+) {
   try {
     await fs.promises.writeFile(
       processLockOwnerFilePath(dataDir, name),
@@ -97,14 +99,11 @@ export async function writeProcessLockOwner(
   }
 }
 
-export async function writeDiscordLockOwner(
-  dataDir: string,
-  owner: ProcessLockOwner,
-): Promise<void> {
+export async function writeDiscordLockOwner(dataDir: string, owner: ProcessLockOwner) {
   await writeProcessLockOwner(dataDir, 'araya', owner)
 }
 
-export async function removeProcessLockOwner(dataDir: string, name: string): Promise<void> {
+export async function removeProcessLockOwner(dataDir: string, name: string) {
   try {
     await fs.promises.rm(processLockOwnerFilePath(dataDir, name), { force: true })
   } catch {
@@ -116,10 +115,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function readProcessLockOwner(
-  dataDir: string,
-  name: string,
-): Promise<ProcessLockOwner | null> {
+async function readProcessLockOwner(dataDir: string, name: string) {
   let parsed: unknown
 
   try {
@@ -143,20 +139,19 @@ async function readProcessLockOwner(
     starttime: typeof record.starttime === 'string' ? record.starttime : null,
     startedAt: typeof record.startedAt === 'string' ? record.startedAt : '',
     hostname: typeof record.hostname === 'string' ? record.hostname : '',
-  }
+  } satisfies ProcessLockOwner
 }
 
-function processLockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus {
+function processLockOwnerStatus(owner: ProcessLockOwner) {
   try {
     process.kill(owner.pid, 0)
   } catch (error) {
-    const code =
-      error instanceof Error && 'code' in error && typeof error.code === 'string'
-        ? error.code
-        : undefined
-
     // EPERM は「実在するが自分以外の user の process」。存在自体は確か
-    return code === 'EPERM' ? 'alive' : 'dead'
+    return (error instanceof Error && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : undefined) === 'EPERM'
+      ? 'alive'
+      : 'dead'
   }
 
   const starttime = procStarttime(owner.pid)
@@ -168,8 +163,8 @@ function processLockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus
   return 'alive'
 }
 
-export function lockOwnerStatus(owner: ProcessLockOwner): ProcessLockOwnerStatus {
-  return processLockOwnerStatus(owner)
+export function lockOwnerStatus(owner: ProcessLockOwner) {
+  return typed<ProcessLockOwnerStatus>(processLockOwnerStatus(owner))
 }
 
 // 残留 lock を回収できるか確かめて、できるなら削除する。
@@ -179,80 +174,86 @@ export async function reclaimDeadProcessLock(
   dataDir: string,
   name: string,
   deps: { nowMs: () => number; minLockAgeMs: number },
-): Promise<ProcessLockReclaim> {
+) {
   const lockPath = processLockFilePath(dataDir, name)
   let lockAgeMs = 0
 
   try {
-    const stat = await fs.promises.stat(lockPath)
-    lockAgeMs = Math.max(0, deps.nowMs() - stat.mtimeMs)
+    const { mtimeMs } = await fs.promises.stat(lockPath)
+    lockAgeMs = Math.max(0, deps.nowMs() - mtimeMs)
   } catch {
-    return { reason: 'no_lock', reclaimed: false, ownerPid: null, ownerStatus: null, lockAgeMs: 0 }
+    return typed<ProcessLockReclaim>({
+      reason: 'no_lock',
+      reclaimed: false,
+      ownerPid: null,
+      ownerStatus: null,
+      lockAgeMs: 0,
+    })
   }
 
   const owner = await readProcessLockOwner(dataDir, name)
 
   if (owner === null) {
     // owner record を書かない古い build の残留。従来どおり proper-lockfile の stale 判定に任せる
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'no_owner_record',
       reclaimed: false,
       ownerPid: null,
       ownerStatus: null,
       lockAgeMs,
-    }
+    })
   }
 
   const status = processLockOwnerStatus(owner)
 
   if (status === 'alive') {
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'owner_alive',
       reclaimed: false,
       ownerPid: owner.pid,
       ownerStatus: status,
       lockAgeMs,
-    }
+    })
   }
 
   if (lockAgeMs < deps.minLockAgeMs) {
     // holder が死んでしばらく経っていない。systemd の RestartSec=1s の次の試行なら回収できるので
     // 今回は拒否する
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'lock_fresh',
       reclaimed: false,
       ownerPid: owner.pid,
       ownerStatus: status,
       lockAgeMs,
-    }
+    })
   }
 
   try {
     await fs.promises.rm(lockPath, { recursive: true, force: true })
   } catch {
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'reclaim_failed',
       reclaimed: false,
       ownerPid: owner.pid,
       ownerStatus: status,
       lockAgeMs,
-    }
+    })
   }
 
   await removeProcessLockOwner(dataDir, name)
 
-  return {
+  return typed<ProcessLockReclaim>({
     reason: 'reclaimed',
     reclaimed: true,
     ownerPid: owner.pid,
     ownerStatus: status,
     lockAgeMs,
-  }
+  })
 }
 
 export async function reclaimDeadDiscordProcessLock(
   dataDir: string,
   deps: { nowMs: () => number; minLockAgeMs: number },
-): Promise<ProcessLockReclaim> {
+) {
   return await reclaimDeadProcessLock(dataDir, 'araya', deps)
 }

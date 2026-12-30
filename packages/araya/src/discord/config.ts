@@ -166,8 +166,7 @@ export function parseDiscordEnvFile(text: string) {
   const lines = text.split(/\r?\n/u)
 
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? ''
-    const trimmed = line.trim()
+    const trimmed = (lines[index] ?? '').trim()
 
     if (trimmed === '' || trimmed.startsWith('#')) {
       continue
@@ -271,7 +270,6 @@ export function validateDiscordSettings(settings: Record<string, string | undefi
   const applicationId = settings.ARAYA_DISCORD_APPLICATION_ID ?? ''
   const guildId = settings.ARAYA_DISCORD_GUILD_ID ?? ''
   const channelId = settings.ARAYA_DISCORD_CHANNEL_ID ?? ''
-  const allowedUserIdsValue = settings.ARAYA_DISCORD_ALLOWED_USER_IDS ?? ''
 
   if (botToken.includes('\u0000')) {
     throw discordConfigError(
@@ -297,7 +295,7 @@ export function validateDiscordSettings(settings: Record<string, string | undefi
     }
   }
 
-  const allowedUserIds = allowedUserIdsValue.split(',').map((value) => {
+  const allowedUserIds = (settings.ARAYA_DISCORD_ALLOWED_USER_IDS ?? '').split(',').map((value) => {
     return value.trim()
   })
 
@@ -387,11 +385,11 @@ export async function loadDiscordConfig(
     return { enabled: false, reason: 'not_configured', envFilePath } satisfies DiscordConfigSource
   }
 
-  const present = DISCORD_CONFIG_KEYS.filter((key) => {
-    return env[key] !== undefined && env[key] !== ''
-  })
-
-  if (present.length === 0) {
+  if (
+    DISCORD_CONFIG_KEYS.filter((key) => {
+      return env[key] !== undefined && env[key] !== ''
+    }).length === 0
+  ) {
     return { enabled: false, reason: 'not_configured', envFilePath } satisfies DiscordConfigSource
   }
 

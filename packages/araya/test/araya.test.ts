@@ -13,7 +13,7 @@ import { readAllProcessEnvironment, readProcessEnvironment } from './config.ts'
 import { createFakeSystemd } from './support/fake-systemd.ts'
 
 // CLI spawn に host shell の環境をそのまま継承しない（test を host の environment 依存にしない）
-function cliBaseEnvironment(): Record<string, string> {
+function cliBaseEnvironment() {
   const env: Record<string, string> = {}
 
   for (const [name, value] of Object.entries(readAllProcessEnvironment())) {
@@ -29,11 +29,14 @@ function cliBaseEnvironment(): Record<string, string> {
 
 async function runArayaCliWithoutPiBinary(args: string[], extraEnv: Record<string, string> = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-no-pi-cli-test-'))
-  const cliPath = fileURLToPath(new URL('../bin/cli.ts', import.meta.url))
-  const child = spawn(process.execPath, [cliPath, ...args], {
-    env: { ...cliBaseEnvironment(), HOME: dir, PATH: dir, ...extraEnv },
-    stdio: 'pipe',
-  })
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(new URL('../bin/cli.ts', import.meta.url)), ...args],
+    {
+      env: { ...cliBaseEnvironment(), HOME: dir, PATH: dir, ...extraEnv },
+      stdio: 'pipe',
+    },
+  )
   const stdout: string[] = []
   const stderr: string[] = []
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -44,17 +47,19 @@ async function runArayaCliWithoutPiBinary(args: string[], extraEnv: Record<strin
   })
 
   try {
-    const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-      (resolve, reject) => {
-        child.once('error', reject)
-        child.once('exit', (code, signal) => {
-          return resolve({ code, signal })
-        })
-        child.stdin.end()
-      },
-    )
-
-    return { result, stdout: stdout.join(''), stderr: stderr.join('') }
+    return {
+      result: await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve, reject) => {
+          child.once('error', reject)
+          child.once('exit', (code, signal) => {
+            return resolve({ code, signal })
+          })
+          child.stdin.end()
+        },
+      ),
+      stdout: stdout.join(''),
+      stderr: stderr.join(''),
+    }
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
@@ -62,7 +67,7 @@ async function runArayaCliWithoutPiBinary(args: string[], extraEnv: Record<strin
 
 async function captureConsoleLog(run: () => Promise<void>) {
   const lines: string[] = []
-  const originalLog = console.log
+  const { log: originalLog } = console
   console.log = (...values: unknown[]) => {
     lines.push(values.map(String).join(' '))
   }
@@ -88,12 +93,13 @@ test('config: Araya Pi directory ignores the legacy host PI variable', () => {
 })
 
 test('config: 開発 root は canonical path で持ち、不正値は既定に戻す', () => {
-  const config = loadConfig({
-    ARAYA_DATA_DIR: '/tmp/araya-config-test',
-    ARAYA_DEV_ROOT: '/workspace/dev/../dev',
-  })
-
-  assert.equal(config.devRoot, '/workspace/dev')
+  assert.equal(
+    loadConfig({
+      ARAYA_DATA_DIR: '/tmp/araya-config-test',
+      ARAYA_DEV_ROOT: '/workspace/dev/../dev',
+    }).devRoot,
+    '/workspace/dev',
+  )
   assert.equal(loadConfig({ ARAYA_DEV_ROOT: '' }).devRoot, path.join(os.homedir(), 'dev'))
 })
 
@@ -206,14 +212,15 @@ test('CLI: unknown command は設定を読まず、dataDir に変更を加えな
   const env = { ARAYA_DATA_DIR: dataDir }
 
   try {
-    const output = await captureConsoleLog(async () => {
-      await assert.rejects(
-        runCli(['unknown-command'], async () => {}, env),
-        /不明な command: unknown-command/u,
-      )
-    })
-
-    assert.match(output, /使い方:/u)
+    assert.match(
+      await captureConsoleLog(async () => {
+        await assert.rejects(
+          runCli(['unknown-command'], async () => {}, env),
+          /不明な command: unknown-command/u,
+        )
+      }),
+      /使い方:/u,
+    )
     await assert.rejects(fs.access(dataDir), { code: 'ENOENT' })
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -261,24 +268,25 @@ test('CLI: discord command は config.json を読まない（config file を読�
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-cli-config-test-')),
   )
-  const configPath = path.join(dataDir, 'config.json')
   await fs.writeFile(
-    configPath,
+    path.join(dataDir, 'config.json'),
     JSON.stringify({ agent: { model: 'openai/gpt-5.5', fallbackModels: [] } }),
     'utf8',
   )
   const env = { ARAYA_DATA_DIR: dataDir }
   const fake = createFakeSystemd({})
-  const lines = await captureConsoleLog(async () => {
-    await runCli(['service', 'uninstall'], async () => {}, env, {
-      platform: 'linux',
-      createSystemdOps: async () => {
-        return fake.ops
-      },
-    })
-  })
 
-  assert.match(lines, /"unit": "araya-/u)
+  assert.match(
+    await captureConsoleLog(async () => {
+      await runCli(['service', 'uninstall'], async () => {}, env, {
+        platform: 'linux',
+        createSystemdOps: async () => {
+          return fake.ops
+        },
+      })
+    }),
+    /"unit": "araya-/u,
+  )
   assert.deepEqual(await fs.readdir(dataDir), ['config.json'])
   await fs.rm(dataDir, { recursive: true, force: true })
 })
@@ -287,15 +295,17 @@ test('CLI: config file が壊れた service run は exit code 1 で理由を log
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-cli-config-test-')),
   )
-  const configPath = path.join(dataDir, 'config.json')
-  await fs.writeFile(configPath, 'not json', 'utf8')
-  const cliPath = fileURLToPath(new URL('../bin/cli.ts', import.meta.url))
+  await fs.writeFile(path.join(dataDir, 'config.json'), 'not json', 'utf8')
 
   try {
-    const child = spawn(process.execPath, [cliPath, 'service', 'run'], {
-      env: { PATH: readProcessEnvironment('PATH'), HOME: dataDir, ARAYA_DATA_DIR: dataDir },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL('../bin/cli.ts', import.meta.url)), 'service', 'run'],
+      {
+        env: { PATH: readProcessEnvironment('PATH'), HOME: dataDir, ARAYA_DATA_DIR: dataDir },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
     const stdout: string[] = []
     const stderr: string[] = []
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
@@ -304,16 +314,17 @@ test('CLI: config file が壊れた service run は exit code 1 で理由を log
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
       return stderr.push(chunk)
     })
-    const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-      (resolve, reject) => {
-        child.once('error', reject)
-        child.once('close', (code, signal) => {
-          return resolve({ code, signal })
-        })
-      },
+    assert.deepEqual(
+      await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve, reject) => {
+          child.once('error', reject)
+          child.once('close', (code, signal) => {
+            return resolve({ code, signal })
+          })
+        },
+      ),
+      { code: 1, signal: null },
     )
-
-    assert.deepEqual(exit, { code: 1, signal: null })
     assert.equal(stdout.join(''), '')
     assert.match(stderr.join(''), /service_run_failed/u)
     assert.match(

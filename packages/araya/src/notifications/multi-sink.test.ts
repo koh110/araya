@@ -38,13 +38,15 @@ test('notification body truncation preserves UTF-8 and includes an explicit mark
 })
 
 test('notification dispatcher: three sinks persist independent retries without redelivering successes', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fanout-'))
   let nowMs = 1_700_000_000_000
-  const store = createNotificationStore(dataDir, {
-    nowMs: () => {
-      return nowMs
+  const store = createNotificationStore(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-notification-fanout-')),
+    {
+      nowMs: () => {
+        return nowMs
+      },
     },
-  })
+  )
   const calls = { discord: 0, paseo: 0, third: 0 }
   const received: Record<string, Array<{ id: string; body: string }>> = {
     discord: [],
@@ -225,7 +227,7 @@ test('notification store: a changed Discord chunk plan resets completed units be
 
 test('notification dispatcher: untracked fallback reaches independent sinks when the tracker is unavailable', async () => {
   const calls: string[] = []
-  const dispatcher = createNotificationDispatcher({
+  const result = await createNotificationDispatcher({
     sinks: [
       {
         id: 'discord',
@@ -259,8 +261,7 @@ test('notification dispatcher: untracked fallback reaches independent sinks when
         throw new Error('tracker unavailable')
       },
     },
-  })
-  const result = await dispatcher.deliver(
+  }).deliver(
     {
       id: 'untracked-event',
       kind: 'task-report',
@@ -280,22 +281,21 @@ test('notification dispatcher: untracked fallback reaches independent sinks when
 test('notification dispatcher: untracked fallback reports completed chunks before a later failure', async () => {
   const progress: { sinkId: string; planHash?: string; unitIndex?: number }[] = []
   const planHash = 'c'.repeat(64)
-  const dispatcher = createNotificationDispatcher({
-    sinks: [
-      {
-        id: 'discord',
-        delivery: 'immediate',
-        deliver: async (_event, sinkProgress) => {
-          await sinkProgress.prepareUnitPlan?.(planHash)
-          await sinkProgress.markUnitDelivered(0)
-          throw new Error('later chunk failed')
-        },
-      },
-    ],
-  })
 
   await assert.rejects(
-    dispatcher.deliver(
+    createNotificationDispatcher({
+      sinks: [
+        {
+          id: 'discord',
+          delivery: 'immediate',
+          deliver: async (_event, sinkProgress) => {
+            await sinkProgress.prepareUnitPlan?.(planHash)
+            await sinkProgress.markUnitDelivered(0)
+            throw new Error('later chunk failed')
+          },
+        },
+      ],
+    }).deliver(
       {
         id: 'untracked-partial-event',
         kind: 'task-report',
@@ -345,34 +345,36 @@ test('notification delivery: outbox failure still attempts every independent sin
       },
     ],
   })
-  const event = {
-    id: 'outbox-fallback-event',
-    kind: 'task-report' as const,
-    createdAtMs: 1_700_000_000_000,
-    title: null,
-    body: 'report',
-  }
   let persistenceFailureLogged = false
   let fallbackResult: NotificationDeliveryResult | undefined
 
   await assert.rejects(
-    deliverWithPersistenceFallback(event, {
-      append: async () => {
-        throw new Error('outbox unavailable')
+    deliverWithPersistenceFallback(
+      {
+        id: 'outbox-fallback-event',
+        kind: 'task-report',
+        createdAtMs: 1_700_000_000_000,
+        title: null,
+        body: 'report',
       },
-      isPersistenceFailure: (error: unknown) => {
-        return error instanceof Error && error.message === 'outbox unavailable'
+      {
+        append: async () => {
+          throw new Error('outbox unavailable')
+        },
+        isPersistenceFailure: (error: unknown) => {
+          return error instanceof Error && error.message === 'outbox unavailable'
+        },
+        deliver: (notice, track) => {
+          return dispatcher.deliver(notice, { track })
+        },
+        onPersistenceFailure: () => {
+          persistenceFailureLogged = true
+        },
+        markFallbackDeliveries: async (result) => {
+          fallbackResult = result
+        },
       },
-      deliver: (notice, track) => {
-        return dispatcher.deliver(notice, { track })
-      },
-      onPersistenceFailure: () => {
-        persistenceFailureLogged = true
-      },
-      markFallbackDeliveries: async (result) => {
-        fallbackResult = result
-      },
-    }),
+    ),
     /notification_delivery_incomplete/u,
   )
 
@@ -420,32 +422,34 @@ test('notification delivery: tracked fan-out uses the canonical event returned b
 })
 
 test('notification delivery: ID conflict does not use persistence fallback', async () => {
-  const event = {
-    id: 'conflicting-event',
-    kind: 'task-report' as const,
-    createdAtMs: 1_700_000_000_000,
-    title: null,
-    body: 'new body',
-  }
   let delivered = false
 
   await assert.rejects(
-    deliverWithPersistenceFallback(event, {
-      append: async () => {
-        throw new Error('notification_id_conflict')
+    deliverWithPersistenceFallback(
+      {
+        id: 'conflicting-event',
+        kind: 'task-report',
+        createdAtMs: 1_700_000_000_000,
+        title: null,
+        body: 'new body',
       },
-      isPersistenceFailure: () => {
-        return false
+      {
+        append: async () => {
+          throw new Error('notification_id_conflict')
+        },
+        isPersistenceFailure: () => {
+          return false
+        },
+        deliver: async () => {
+          delivered = true
+          return { delivered: ['discord'], queued: [], failed: [] }
+        },
+        onPersistenceFailure: () => {
+          return assert.fail('ID conflict was treated as persistence failure')
+        },
+        markFallbackDeliveries: async () => {},
       },
-      deliver: async () => {
-        delivered = true
-        return { delivered: ['discord'], queued: [], failed: [] }
-      },
-      onPersistenceFailure: () => {
-        return assert.fail('ID conflict was treated as persistence failure')
-      },
-      markFallbackDeliveries: async () => {},
-    }),
+    ),
     /notification_id_conflict/u,
   )
   assert.equal(delivered, false)
@@ -507,10 +511,7 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
   const firstChunk = new Promise<void>((resolve) => {
     releaseFirstChunk = resolve
   })
-  let settleFirstAttempt: (() => void) | undefined
-  const firstAttemptSettled = new Promise<void>((resolve) => {
-    settleFirstAttempt = resolve
-  })
+  const firstAttempt = Promise.withResolvers<void>()
   const sent: string[] = []
   let attempts = 0
   const event = {
@@ -546,7 +547,7 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
               }
             }
           } finally {
-            if (attempt === 1) settleFirstAttempt?.()
+            if (attempt === 1) firstAttempt.resolve()
           }
         },
       },
@@ -563,7 +564,7 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
     // 排他拒否（in-flight）は実配送失敗ではなくmarkFailedしない: attemptsを進めない
     assert.equal((await store.deliveryState(event.id, 'discord'))?.attempts, 1)
     releaseFirstChunk?.()
-    await firstAttemptSettled
+    await firstAttempt.promise
 
     const nextRetryAt = (await store.deliveryState(event.id, 'discord'))?.retryAtMs
     assert.ok(nextRetryAt !== undefined)
@@ -630,11 +631,10 @@ test('notification dispatcher: hung attempts do not starve later pending events'
       }),
     )
     nowMs += 15_000
-    const secondBatch = await dispatcher.pending(25)
     // 修正前: in-flight な先頭25件が再び返り、26件目以降が恒久的に starve する
     // 修正後: in-flight な event×sink は limit 適用前に除外され、後続 event が選ばれる
     assert.deepEqual(
-      secondBatch.map((event) => {
+      (await dispatcher.pending(25)).map((event) => {
         return event.id
       }),
       Array.from({ length: 5 }, (_, offset) => {

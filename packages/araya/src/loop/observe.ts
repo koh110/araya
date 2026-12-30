@@ -77,9 +77,10 @@ type GhItem = {
 }
 
 function shortText(value: unknown, maxChars: number) {
-  const text = typeof value === 'string' ? value : String(value ?? '')
-
-  return text.replace(/\s+/gu, ' ').trim().slice(0, maxChars)
+  return (typeof value === 'string' ? value : String(value ?? ''))
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, maxChars)
 }
 
 // listJson / parseItems の Error は既に「gh <command> <repo>: ...」の label を持つ。
@@ -89,11 +90,12 @@ function gapText(error: unknown) {
 }
 
 function shortErrorText(text: string) {
-  const firstLine = text.split(/\r?\n/u).find((line) => {
-    return line.trim() !== ''
-  })
-
-  return shortText(firstLine ?? '', OBSERVATION_ERROR_CHARS)
+  return shortText(
+    text.split(/\r?\n/u).find((line) => {
+      return line.trim() !== ''
+    }) ?? '',
+    OBSERVATION_ERROR_CHARS,
+  )
 }
 
 export function isObservationRepo(value: string) {
@@ -112,7 +114,7 @@ function isGhItem(entry: unknown): entry is GhItem {
   return typeof entry === 'object' && entry !== null && !Array.isArray(entry)
 }
 
-function parseItems(stdout: string, label: string): GhItem[] {
+function parseItems(stdout: string, label: string) {
   let value: unknown
 
   try {
@@ -169,28 +171,17 @@ function closingReferences(item: GhItem) {
 }
 
 function itemLine(kind: 'issue' | 'pr', item: GhItem) {
-  const number = typeof item.number === 'number' ? `#${item.number}` : '#'
-  const draft = kind === 'pr' && item.isDraft === true ? ' (draft)' : ''
-  const updatedAt = typeof item.updatedAt === 'string' ? item.updatedAt.slice(0, 10) : 'unknown'
-
   const labels = labelNames(item)
   const closes = kind === 'pr' ? closingReferences(item) : []
-  const labelText = labels.length > 0 ? ` labels [${labels.join(', ')}]` : ''
-  const closesText = closes.length > 0 ? ` closes ${closes.join(',')}` : ''
 
   return {
     updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
-    text: `${kind} ${number}${draft} updated ${updatedAt}${labelText}${closesText}: ${shortText(item.title, OBSERVATION_TITLE_CHARS)}`,
+    text: `${kind} ${typeof item.number === 'number' ? `#${item.number}` : '#'}${kind === 'pr' && item.isDraft === true ? ' (draft)' : ''} updated ${typeof item.updatedAt === 'string' ? item.updatedAt.slice(0, 10) : 'unknown'}${labels.length > 0 ? ` labels [${labels.join(', ')}]` : ''}${closes.length > 0 ? ` closes ${closes.join(',')}` : ''}: ${shortText(item.title, OBSERVATION_TITLE_CHARS)}`,
   }
 }
 
-async function listJson(
-  deps: ObservationDependencies,
-  args: readonly string[],
-  label: string,
-): Promise<GhItem[]> {
-  const runCommand = deps.runCommand ?? runBoundedCommand
-  const result = await runCommand('gh', args, {
+async function listJson(deps: ObservationDependencies, args: readonly string[], label: string) {
+  const result = await (deps.runCommand ?? runBoundedCommand)('gh', args, {
     cwd: deps.cwd,
     env: deps.env,
     timeoutMs: deps.timeoutMs ?? OBSERVATION_TIMEOUT_MS,
@@ -265,20 +256,20 @@ function repoFingerprint(
     return null
   }
 
-  const drafts = pulls.filter((entry) => {
-    return entry.isDraft === true
-  }).length
-  const raw =
-    `issues=${issues.length}:${itemNumbers(issues)}:${maxUpdatedAt(issues)}` +
-    `|prs=${pulls.length}:${itemNumbers(pulls)}:drafts=${drafts}:${maxUpdatedAt(pulls)}`
-
-  return createHash('sha256').update(raw).digest('hex').slice(0, 16)
+  return createHash('sha256')
+    .update(
+      `issues=${issues.length}:${itemNumbers(issues)}:${maxUpdatedAt(issues)}` +
+        `|prs=${pulls.length}:${itemNumbers(pulls)}:drafts=${
+          pulls.filter((entry) => {
+            return entry.isDraft === true
+          }).length
+        }:${maxUpdatedAt(pulls)}`,
+    )
+    .digest('hex')
+    .slice(0, 16)
 }
 
-async function observeRepo(
-  repo: string,
-  deps: ObservationDependencies,
-): Promise<LoopRepoObservation> {
+async function observeRepo(repo: string, deps: ObservationDependencies) {
   const observation: LoopRepoObservation = {
     repo,
     openIssues: null,
@@ -410,10 +401,7 @@ async function observeRepo(
 
 // loop.observations に保持する snapshot に絞る。title・gap text など external text は入れない
 // （open 件数・number list・fingerprint・観測時刻だけ）。fingerprint は observe の値をそのまま保持する
-export function observationSnapshotOf(
-  occurrenceKey: string,
-  observation: LoopObservation,
-): LoopObservationSnapshot {
+export function observationSnapshotOf(occurrenceKey: string, observation: LoopObservation) {
   return {
     occurrenceKey,
     observedAt: observation.collectedAt,
@@ -434,19 +422,21 @@ export function observationSnapshotOf(
         fingerprint: repo.fingerprint,
       }
     }),
-  }
+  } satisfies LoopObservationSnapshot
 }
 
 export async function collectGitHubObservations(
   repos: readonly string[],
   deps: ObservationDependencies,
-): Promise<LoopObservation> {
-  const selected = [...new Set(repos)].slice(0, OBSERVATION_REPOS_MAX)
+) {
   const collected: LoopRepoObservation[] = []
 
-  for (const repo of selected) {
+  for (const repo of [...new Set(repos)].slice(0, OBSERVATION_REPOS_MAX)) {
     collected.push(await observeRepo(repo, deps))
   }
 
-  return { collectedAt: new Date(deps.nowMs()).toISOString(), repos: collected }
+  return {
+    collectedAt: new Date(deps.nowMs()).toISOString(),
+    repos: collected,
+  } satisfies LoopObservation
 }

@@ -26,15 +26,16 @@ test('Slack token をマスク', () => {
 })
 
 test('JWT をマスク', () => {
-  const jwt = fake(
-    'eyJhbGciOiJIUzI1NiJ9',
-    '.eyJzdWIiOiIxMjM0NTY3ODkwIn0',
-    '.',
-    'abcdefghijklmnopqrstuvwxyz12',
-  )
-  expect(redactSecrets(`Bearer authorization: ${jwt} end`)).toBe(
-    'Bearer authorization: [REDACTED] end',
-  )
+  expect(
+    redactSecrets(
+      `Bearer authorization: ${fake(
+        'eyJhbGciOiJIUzI1NiJ9',
+        '.eyJzdWIiOiIxMjM0NTY3ODkwIn0',
+        '.',
+        'abcdefghijklmnopqrstuvwxyz12',
+      )} end`,
+    ),
+  ).toBe('Bearer authorization: [REDACTED] end')
 })
 
 test('token=... 形式の代入をマスク', () => {

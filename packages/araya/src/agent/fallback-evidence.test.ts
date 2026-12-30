@@ -54,8 +54,7 @@ test('classify は Retry-After の HTTP 日付と不正値を扱う', async () =
   })
   await dated.fetch('https://example.invalid')
   const classified: ProviderFailureClassification = dated.classify()
-  const kind: ProviderFailureKind = classified.kind
-  assert.equal(kind, 'transient')
+  assert.equal(classified.kind satisfies ProviderFailureKind, 'transient')
   assert.ok(
     classified.retryAfterMs !== undefined &&
       classified.retryAfterMs > 5_000 &&

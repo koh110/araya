@@ -29,7 +29,7 @@ import {
 import type { LoopProposalContext } from '../loop/model.ts'
 import type { ConfigModel } from '../config/model.ts'
 
-function proposalContextFixture(): LoopProposalContext {
+function proposalContextFixture() {
   return {
     observedAt: '2026-11-19T08:30:00.000Z',
     checkedAt: '2026-11-19T08:30:00.000Z',
@@ -65,7 +65,17 @@ function proposalContextFixture(): LoopProposalContext {
         manuallyReviewedAt: null,
       },
     ],
-  }
+  } satisfies LoopProposalContext
+}
+
+function asFakeContext(
+  context: ControlContext & {
+    sends: string[]
+    embedSends: CommandEmbed[][]
+    cardSends: ControlCardPayload[]
+  },
+) {
+  return context
 }
 
 function fakeContext(
@@ -78,11 +88,7 @@ function fakeContext(
   const sends: string[] = []
   const embedSends: CommandEmbed[][] = []
   const cardSends: ControlCardPayload[] = []
-  const context: ControlContext & {
-    sends: string[]
-    embedSends: CommandEmbed[][]
-    cardSends: ControlCardPayload[]
-  } = {
+  return asFakeContext({
     conversationId: 41,
     runningCount: 1,
     queuedCount: 2,
@@ -112,9 +118,7 @@ function fakeContext(
     },
     ...(options.setModel === undefined ? {} : { setModel: options.setModel }),
     ...(options.listModels === undefined ? {} : { listModels: options.listModels }),
-  }
-
-  return context
+  })
 }
 
 function loopRequest(input: {
@@ -413,7 +417,7 @@ test('Discord control command: /araya の help・status・stop・reset', async (
     const logs: Record<string, unknown>[] = []
     const control = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -642,7 +646,7 @@ test('Discord control command: 知らない subcommand はエラー応答と con
     const logs: Record<string, unknown>[] = []
     const control = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -693,7 +697,7 @@ test('Discord control command: /loop dispatch は bot process の dataDir で in
     const logs: Record<string, unknown>[] = []
     const control = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -754,7 +758,7 @@ test('/loop status・inject list・runs は bot process の dataDir を読む（
   try {
     const control = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: () => {},
@@ -808,7 +812,7 @@ test('Discord control command: /loop proposal list・history と /loop evidence 
     const logs: Record<string, unknown>[] = []
     const control = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -873,9 +877,8 @@ test('Discord control command: /loop proposal list・history と /loop evidence 
     assert.match(context.sends[3] ?? '', /delivery/u, JSON.stringify(context.sends[3]))
 
     // 読むだけの command が state を書き換えていない（resolve 以降も closed は 1 件のまま）
-    const state = await readLoopState(dataDir)
     assert.equal(
-      state.proposals.filter((proposal) => {
+      (await readLoopState(dataDir)).proposals.filter((proposal) => {
         return proposal.status !== 'open'
       }).length,
       1,
@@ -902,9 +905,9 @@ test('Discord control command: /loop proposal の未知の subcommand は epheme
 
   try {
     const logs: Record<string, unknown>[] = []
-    const control = createControlCommands({
+    const { handle } = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -913,7 +916,7 @@ test('Discord control command: /loop proposal の未知の subcommand は epheme
     })
     const context = fakeContext({ dataDir })
 
-    await control.handle(loopRequest({ group: 'proposal', subcommand: 'archive' }), context)
+    await handle(loopRequest({ group: 'proposal', subcommand: 'archive' }), context)
     assert.match(
       context.sends[0] ?? '',
       /できませんでした: loop_invalid_argument: \/loop proposal archive は知りません（list \/ history \/ resolve）/u,
@@ -1013,7 +1016,7 @@ test('Discord control command: /loop goal purge は retired 済み goal だけ�
     const logs: Record<string, unknown>[] = []
     const control = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -1074,9 +1077,8 @@ test('Discord control command: /loop goal purge は retired 済み goal だけ�
     assert.match(context.sends[3] ?? '', /goal old-goal を state から除去しました（status retired/u)
     assert.doesNotMatch(context.sends[3] ?? '', /role を終えた goal の objective/u)
 
-    const state = await readLoopState(dataDir)
     assert.deepEqual(
-      state.goals.map((goal) => {
+      (await readLoopState(dataDir)).goals.map((goal) => {
         return goal.key
       }),
       ['watch-ci'],
@@ -1113,9 +1115,9 @@ test('Discord control command: /araya model は model を切り替え、config.j
     )
 
     const logs: Record<string, unknown>[] = []
-    const control = createControlCommands({
+    const { handle } = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -1137,7 +1139,7 @@ test('Discord control command: /araya model は model を切り替え、config.j
       },
     })
 
-    await control.handle(
+    await handle(
       {
         interactionId: 'm1',
         commandName: 'araya',
@@ -1162,8 +1164,7 @@ test('Discord control command: /araya model は model を切り替え、config.j
     ])
 
     // 書き戻し: model と thinkingLevel が差し替わり、compaction は残る
-    const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
-    assert.deepEqual(saved, {
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')), {
       agent: {
         model: 'anthropic/claude-sonnet-5',
         thinkingLevel: 'high',
@@ -1195,9 +1196,9 @@ test('Discord control command: /araya model 引数なしは選択できる model
     )
 
     const logs: Record<string, unknown>[] = []
-    const control = createControlCommands({
+    const { handle } = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: (entry) => {
@@ -1225,7 +1226,7 @@ test('Discord control command: /araya model 引数なしは選択できる model
       },
     })
 
-    await control.handle(
+    await handle(
       {
         interactionId: 'm-list-1',
         commandName: 'araya',
@@ -1272,8 +1273,9 @@ test('Discord control command: /araya model 引数なしは選択できる model
     })
     // 切り替えず、config.json への書き戻しもしない
     assert.deepEqual(applied, [])
-    const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
-    assert.deepEqual(saved, { agent: { model: 'faux/current-model' } })
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')), {
+      agent: { model: 'faux/current-model' },
+    })
 
     const listLog = logs.find((entry) => {
       return entry.type === 'control_command' && entry.command === 'araya model list'
@@ -1291,9 +1293,9 @@ test('Discord control command: /araya model 引数なしは session が一覧未
   )
 
   try {
-    const control = createControlCommands({
+    const { handle } = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: () => {},
@@ -1311,7 +1313,7 @@ test('Discord control command: /araya model 引数なしは session が一覧未
       },
     })
 
-    await control.handle(
+    await handle(
       {
         interactionId: 'm-list-2',
         commandName: 'araya',
@@ -1337,9 +1339,9 @@ test('Discord control command: /araya model 引数なしで一覧が空のとき
   )
 
   try {
-    const control = createControlCommands({
+    const { handle } = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: () => {},
@@ -1359,7 +1361,7 @@ test('Discord control command: /araya model 引数なしで一覧が空のとき
       },
     })
 
-    await control.handle(
+    await handle(
       {
         interactionId: 'm-list-3',
         commandName: 'araya',
@@ -1391,9 +1393,9 @@ test('Discord control command: /araya model は thinking 指定が無いとき�
       'utf8',
     )
 
-    const control = createControlCommands({
+    const { handle } = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: () => {},
@@ -1413,7 +1415,7 @@ test('Discord control command: /araya model は thinking 指定が無いとき�
       },
     })
 
-    await control.handle(
+    await handle(
       {
         interactionId: 'm2',
         commandName: 'araya',
@@ -1430,8 +1432,7 @@ test('Discord control command: /araya model は thinking 指定が無いとき�
     assert.deepEqual(applied, [{ provider: 'openai', id: 'gpt-6', thinkingLevel: 'low' }])
     assert.match(context.sends[0] ?? '', /thinking: low/u)
 
-    const saved: unknown = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
-    assert.deepEqual(saved, {
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')), {
       agent: { model: 'openai/gpt-6', thinkingLevel: 'low' },
     })
   } finally {
@@ -1447,7 +1448,7 @@ test('Discord control command: /araya model は不正な model・thinking、sess
   try {
     const control = createControlCommands({
       dataDir,
-      nowMs: (): number => {
+      nowMs: () => {
         return Date.parse('2026-06-30T09:00:00.000Z')
       },
       log: () => {},

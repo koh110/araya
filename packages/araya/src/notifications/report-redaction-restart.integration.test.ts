@@ -19,6 +19,20 @@ function discordEnv(dataDir: string, extra: Record<string, string> = {}) {
   }
 }
 
+// body が終わったら bot を止め、正常終了を確かめる
+async function stopAfter(
+  task: Promise<number>,
+  controller: AbortController,
+  body: () => Promise<void>,
+) {
+  try {
+    await body()
+  } finally {
+    controller.abort('test run complete')
+    assert.equal(await task, 0)
+  }
+}
+
 test('a changed redaction setting reuses the pinned durable report without an ID conflict', async () => {
   const dataDir = await fs.realpath(
     await fs.mkdtemp(path.join(os.tmpdir(), 'araya-report-redaction-')),
@@ -39,81 +53,77 @@ test('a changed redaction setting reuses the pinned durable report without an ID
           kind: 'task-report' | 'task-abort',
         ) => Promise<void>)
       | undefined
-    let resolveReady = () => {}
-    const ready = new Promise<void>((resolve) => {
-      resolveReady = resolve
-    })
-    const task = main({
-      dataDir,
-      env: discordEnv(dataDir, extraEnv),
-      nowMs: () => {
-        return nowMs
-      },
-      stopSignal: controller.signal,
-      createChatSession: async (sessionInput) => {
-        deliverReport = sessionInput.deliverReport
-        return {
-          describe: () => {
-            return { conversationId: 1 }
-          },
-          async submit(_content, requestId, onAccepted) {
-            onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
-            return 'report redaction restart test'
-          },
-          async reset() {},
-          async close() {},
-          async loopDecide() {
-            return {
-              text: 'DECISION: wait\nREASON: report redaction restart test',
-              conversationId: 1,
-              conversationReads: { calls: 0, entries: 0, chars: 0 },
-            }
-          },
-        }
-      },
-      log: (entry) => {
-        return entries.push(entry)
-      },
-      discord: {
-        verifyUnit: false,
-        // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => {
-          return new Response(null, { status: 200 })
+    const ready = Promise.withResolvers<void>()
+    await stopAfter(
+      main({
+        dataDir,
+        env: discordEnv(dataDir, extraEnv),
+        nowMs: () => {
+          return nowMs
         },
-        notificationRetryBackoffMs: 50,
-        createGateway: async (_config, handlers) => {
+        stopSignal: controller.signal,
+        createChatSession: async (sessionInput) => {
+          deliverReport = sessionInput.deliverReport
           return {
-            async connect() {
-              await handlers.onReady('998877665544332211')
-              resolveReady()
+            describe: () => {
+              return { conversationId: 1 }
             },
-            async sendText(content) {
-              discordMessages.push(content)
+            async submit(_content, requestId, onAccepted) {
+              onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
+              return 'report redaction restart test'
             },
-            async registerCommands() {
-              return 0
-            },
+            async reset() {},
             async close() {},
+            async loopDecide() {
+              return {
+                text: 'DECISION: wait\nREASON: report redaction restart test',
+                conversationId: 1,
+                conversationReads: { calls: 0, entries: 0, chars: 0 },
+              }
+            },
           }
         },
+        log: (entry) => {
+          return entries.push(entry)
+        },
+        discord: {
+          verifyUnit: false,
+          // 起動通知の REST は外部の Discord へ送らない
+          fetch: async () => {
+            return new Response(null, { status: 200 })
+          },
+          notificationRetryBackoffMs: 50,
+          createGateway: async (_config, handlers) => {
+            return {
+              async connect() {
+                await handlers.onReady('998877665544332211')
+                ready.resolve()
+              },
+              async sendText(content) {
+                discordMessages.push(content)
+              },
+              async registerCommands() {
+                return 0
+              },
+              async close() {},
+            }
+          },
+        },
+      }),
+      controller,
+      async () => {
+        await Promise.race([
+          ready.promise,
+          new Promise<never>((_resolve, reject) => {
+            return setTimeout(() => {
+              return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
+            }, 5_000)
+          }),
+        ])
+        assert.ok(deliverReport)
+        await deliverReport('redaction', reportText, eventId, 'task-report')
       },
-    })
-
-    try {
-      await Promise.race([
-        ready,
-        new Promise<never>((_resolve, reject) => {
-          return setTimeout(() => {
-            return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
-          }, 5_000)
-        }),
-      ])
-      assert.ok(deliverReport)
-      await deliverReport('redaction', reportText, eventId, 'task-report')
-    } finally {
-      controller.abort('test run complete')
-      assert.equal(await task, 0)
-    }
+    )
   }
 
   try {
@@ -130,10 +140,11 @@ test('a changed redaction setting reuses the pinned durable report without an ID
     nowMs += 60_000
     await runReport({ ARAYA_ROTATED_SECRET: 'rotated-secret-value' })
 
-    const history = await createNotificationStore(dataDir).history(null, 100)
-    const event = history.events.find((candidate) => {
-      return candidate.id === eventId
-    })
+    const event = (await createNotificationStore(dataDir).history(null, 100)).events.find(
+      (candidate) => {
+        return candidate.id === eventId
+      },
+    )
     assert.ok(event)
     assert.equal(event.body, 'task result contains [REDACTED]')
     assert.equal(event.sequence, firstEvent.sequence)
@@ -164,82 +175,78 @@ test('removing a redaction setting keeps a pinned report redacted in store and d
           kind: 'task-report' | 'task-abort',
         ) => Promise<void>)
       | undefined
-    let resolveReady = () => {}
-    const ready = new Promise<void>((resolve) => {
-      resolveReady = resolve
-    })
-    const task = main({
-      dataDir,
-      env: discordEnv(dataDir, extraEnv),
-      nowMs: () => {
-        return nowMs
-      },
-      stopSignal: controller.signal,
-      createChatSession: async (sessionInput) => {
-        deliverReport = sessionInput.deliverReport
-        return {
-          describe: () => {
-            return { conversationId: 1 }
-          },
-          async submit(_content, requestId, onAccepted) {
-            onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
-            return 'report redaction removal test'
-          },
-          async reset() {},
-          async close() {},
-          async loopDecide() {
-            return {
-              text: 'DECISION: wait\nREASON: report redaction removal test',
-              conversationId: 1,
-              conversationReads: { calls: 0, entries: 0, chars: 0 },
-            }
-          },
-        }
-      },
-      log: (entry) => {
-        return entries.push(entry)
-      },
-      discord: {
-        verifyUnit: false,
-        // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => {
-          return new Response(null, { status: 200 })
+    const ready = Promise.withResolvers<void>()
+    await stopAfter(
+      main({
+        dataDir,
+        env: discordEnv(dataDir, extraEnv),
+        nowMs: () => {
+          return nowMs
         },
-        notificationRetryBackoffMs: 50,
-        createGateway: async (_config, handlers) => {
+        stopSignal: controller.signal,
+        createChatSession: async (sessionInput) => {
+          deliverReport = sessionInput.deliverReport
           return {
-            async connect() {
-              await handlers.onReady('998877665544332211')
-              resolveReady()
+            describe: () => {
+              return { conversationId: 1 }
             },
-            async sendText(content) {
-              if (failDiscord) throw new Error('discord send failed')
-              discordMessages.push(content)
+            async submit(_content, requestId, onAccepted) {
+              onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
+              return 'report redaction removal test'
             },
-            async registerCommands() {
-              return 0
-            },
+            async reset() {},
             async close() {},
+            async loopDecide() {
+              return {
+                text: 'DECISION: wait\nREASON: report redaction removal test',
+                conversationId: 1,
+                conversationReads: { calls: 0, entries: 0, chars: 0 },
+              }
+            },
           }
         },
+        log: (entry) => {
+          return entries.push(entry)
+        },
+        discord: {
+          verifyUnit: false,
+          // 起動通知の REST は外部の Discord へ送らない
+          fetch: async () => {
+            return new Response(null, { status: 200 })
+          },
+          notificationRetryBackoffMs: 50,
+          createGateway: async (_config, handlers) => {
+            return {
+              async connect() {
+                await handlers.onReady('998877665544332211')
+                ready.resolve()
+              },
+              async sendText(content) {
+                if (failDiscord) throw new Error('discord send failed')
+                discordMessages.push(content)
+              },
+              async registerCommands() {
+                return 0
+              },
+              async close() {},
+            }
+          },
+        },
+      }),
+      controller,
+      async () => {
+        await Promise.race([
+          ready.promise,
+          new Promise<never>((_resolve, reject) => {
+            return setTimeout(() => {
+              return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
+            }, 5_000)
+          }),
+        ])
+        assert.ok(deliverReport)
+        await deliverReport('redaction', reportText, eventId, 'task-report')
       },
-    })
-
-    try {
-      await Promise.race([
-        ready,
-        new Promise<never>((_resolve, reject) => {
-          return setTimeout(() => {
-            return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
-          }, 5_000)
-        }),
-      ])
-      assert.ok(deliverReport)
-      await deliverReport('redaction', reportText, eventId, 'task-report')
-    } finally {
-      controller.abort('test run complete')
-      assert.equal(await task, 0)
-    }
+    )
   }
 
   try {
@@ -303,82 +310,78 @@ test('swapping one redaction setting for another keeps both the old and the new 
           kind: 'task-report' | 'task-abort',
         ) => Promise<void>)
       | undefined
-    let resolveReady = () => {}
-    const ready = new Promise<void>((resolve) => {
-      resolveReady = resolve
-    })
-    const task = main({
-      dataDir,
-      env: discordEnv(dataDir, extraEnv),
-      nowMs: () => {
-        return nowMs
-      },
-      stopSignal: controller.signal,
-      createChatSession: async (sessionInput) => {
-        deliverReport = sessionInput.deliverReport
-        return {
-          describe: () => {
-            return { conversationId: 1 }
-          },
-          async submit(_content, requestId, onAccepted) {
-            onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
-            return 'report redaction swap test'
-          },
-          async reset() {},
-          async close() {},
-          async loopDecide() {
-            return {
-              text: 'DECISION: wait\nREASON: report redaction swap test',
-              conversationId: 1,
-              conversationReads: { calls: 0, entries: 0, chars: 0 },
-            }
-          },
-        }
-      },
-      log: (entry) => {
-        return entries.push(entry)
-      },
-      discord: {
-        verifyUnit: false,
-        // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => {
-          return new Response(null, { status: 200 })
+    const ready = Promise.withResolvers<void>()
+    await stopAfter(
+      main({
+        dataDir,
+        env: discordEnv(dataDir, extraEnv),
+        nowMs: () => {
+          return nowMs
         },
-        notificationRetryBackoffMs: 50,
-        createGateway: async (_config, handlers) => {
+        stopSignal: controller.signal,
+        createChatSession: async (sessionInput) => {
+          deliverReport = sessionInput.deliverReport
           return {
-            async connect() {
-              await handlers.onReady('998877665544332211')
-              resolveReady()
+            describe: () => {
+              return { conversationId: 1 }
             },
-            async sendText(content) {
-              if (failDiscord) throw new Error('discord send failed')
-              discordMessages.push(content)
+            async submit(_content, requestId, onAccepted) {
+              onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
+              return 'report redaction swap test'
             },
-            async registerCommands() {
-              return 0
-            },
+            async reset() {},
             async close() {},
+            async loopDecide() {
+              return {
+                text: 'DECISION: wait\nREASON: report redaction swap test',
+                conversationId: 1,
+                conversationReads: { calls: 0, entries: 0, chars: 0 },
+              }
+            },
           }
         },
+        log: (entry) => {
+          return entries.push(entry)
+        },
+        discord: {
+          verifyUnit: false,
+          // 起動通知の REST は外部の Discord へ送らない
+          fetch: async () => {
+            return new Response(null, { status: 200 })
+          },
+          notificationRetryBackoffMs: 50,
+          createGateway: async (_config, handlers) => {
+            return {
+              async connect() {
+                await handlers.onReady('998877665544332211')
+                ready.resolve()
+              },
+              async sendText(content) {
+                if (failDiscord) throw new Error('discord send failed')
+                discordMessages.push(content)
+              },
+              async registerCommands() {
+                return 0
+              },
+              async close() {},
+            }
+          },
+        },
+      }),
+      controller,
+      async () => {
+        await Promise.race([
+          ready.promise,
+          new Promise<never>((_resolve, reject) => {
+            return setTimeout(() => {
+              return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
+            }, 5_000)
+          }),
+        ])
+        assert.ok(deliverReport)
+        await deliverReport('redaction', reportText, eventId, 'task-report')
       },
-    })
-
-    try {
-      await Promise.race([
-        ready,
-        new Promise<never>((_resolve, reject) => {
-          return setTimeout(() => {
-            return reject(new Error(`Discord did not become ready: ${JSON.stringify(entries)}`))
-          }, 5_000)
-        }),
-      ])
-      assert.ok(deliverReport)
-      await deliverReport('redaction', reportText, eventId, 'task-report')
-    } finally {
-      controller.abort('test run complete')
-      assert.equal(await task, 0)
-    }
+    )
   }
 
   try {

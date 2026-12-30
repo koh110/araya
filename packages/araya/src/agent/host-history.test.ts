@@ -30,9 +30,8 @@ async function appendBoundaryTranscript(
   fixture: Awaited<ReturnType<typeof makeAgentFixture>>,
   models: Awaited<ReturnType<typeof createFauxModels>>,
 ) {
-  const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
   const harness = await Harness.open(
-    storage,
+    await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite')),
     { models: models.runtime, registry: createRegistry() },
     BACKGROUND_CONTEXT,
   )
@@ -57,70 +56,72 @@ async function appendBoundaryTranscript(
         await tx.appendEntry(conversation.id, { kind: 'test.noise' })
       }
 
-      const staleToolCall = await tx.appendEntry(conversation.id, {
-        kind: 'pi.assistant',
-        model: [
-          {
-            role: 'assistant',
-            content: [
-              {
-                type: 'toolCall',
-                id: toolCallId,
-                name: 'bash',
-                arguments: { command: 'echo stale-result' },
+      staleToolCallEntryId = (
+        await tx.appendEntry(conversation.id, {
+          kind: 'pi.assistant',
+          model: [
+            {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'toolCall',
+                  id: toolCallId,
+                  name: 'bash',
+                  arguments: { command: 'echo stale-result' },
+                },
+              ],
+              api: 'openai-codex',
+              provider: 'openai-codex',
+              model: 'test-model',
+              usage: {
+                input: 1,
+                output: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 2,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
               },
-            ],
-            api: 'openai-codex',
-            provider: 'openai-codex',
-            model: 'test-model',
-            usage: {
-              input: 1,
-              output: 1,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 2,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              stopReason: 'toolUse',
+              timestamp: 1,
             },
-            stopReason: 'toolUse',
-            timestamp: 1,
-          },
-        ],
-      })
-      staleToolCallEntryId = staleToolCall.id
+          ],
+        })
+      ).id
       await tx.appendEntry(conversation.id, {
         kind: 'pi.user',
         model: [{ role: 'user', content: [{ type: 'text', text: 'boundary call' }], timestamp: 2 }],
       })
-      const toolCallEntry = await tx.appendEntry(conversation.id, {
-        kind: 'pi.assistant',
-        model: [
-          {
-            role: 'assistant',
-            content: [
-              {
-                type: 'toolCall',
-                id: toolCallId,
-                name: 'bash',
-                arguments: { command: 'echo boundary-result' },
+      toolCallEntryId = (
+        await tx.appendEntry(conversation.id, {
+          kind: 'pi.assistant',
+          model: [
+            {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'toolCall',
+                  id: toolCallId,
+                  name: 'bash',
+                  arguments: { command: 'echo boundary-result' },
+                },
+              ],
+              api: 'openai-codex',
+              provider: 'openai-codex',
+              model: 'test-model',
+              usage: {
+                input: 1,
+                output: 1,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 2,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
               },
-            ],
-            api: 'openai-codex',
-            provider: 'openai-codex',
-            model: 'test-model',
-            usage: {
-              input: 1,
-              output: 1,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 2,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              stopReason: 'toolUse',
+              timestamp: 2,
             },
-            stopReason: 'toolUse',
-            timestamp: 2,
-          },
-        ],
-      })
-      toolCallEntryId = toolCallEntry.id
+          ],
+        })
+      ).id
       for (let index = 0; index < 500; index += 1) {
         await tx.appendEntry(conversation.id, { kind: 'test.noise' })
       }
@@ -192,13 +193,11 @@ async function appendBoundaryTranscript(
       }
     }, BACKGROUND_CONTEXT)
 
-    const seeded = await conversation.entries(
-      { order: 'ascending' },
-      1_000,
-      undefined,
-      BACKGROUND_CONTEXT,
+    assert.equal(
+      (await conversation.entries({ order: 'ascending' }, 1_000, undefined, BACKGROUND_CONTEXT))
+        .items.length,
+      912,
     )
-    assert.equal(seeded.items.length, 912)
     return { staleToolCallEntryId, toolCallEntryId }
   } finally {
     await harness.close(BACKGROUND_CONTEXT)
@@ -210,9 +209,8 @@ async function appendLargeTranscript(
   models: Awaited<ReturnType<typeof createFauxModels>>,
   text: string,
 ) {
-  const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
   const harness = await Harness.open(
-    storage,
+    await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite')),
     { models: models.runtime, registry: createRegistry() },
     BACKGROUND_CONTEXT,
   )
@@ -222,11 +220,12 @@ async function appendLargeTranscript(
     assert.ok(conversation)
     let entryId = 0
     await conversation.commit(async (tx) => {
-      const entry = await tx.appendEntry(conversation.id, {
-        kind: 'pi.user',
-        model: [{ role: 'user', content: [{ type: 'text', text }], timestamp: 1 }],
-      })
-      entryId = entry.id
+      entryId = (
+        await tx.appendEntry(conversation.id, {
+          kind: 'pi.user',
+          model: [{ role: 'user', content: [{ type: 'text', text }], timestamp: 1 }],
+        })
+      ).id
     }, BACKGROUND_CONTEXT)
     return entryId
   } finally {
@@ -239,9 +238,8 @@ async function appendManyToolCallsTranscript(
   models: Awaited<ReturnType<typeof createFauxModels>>,
   toolCount: number,
 ) {
-  const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
   const harness = await Harness.open(
-    storage,
+    await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite')),
     { models: models.runtime, registry: createRegistry() },
     BACKGROUND_CONTEXT,
   )
@@ -328,9 +326,8 @@ async function appendCompactedTranscript(
   models: Awaited<ReturnType<typeof createFauxModels>>,
   summary: string,
 ) {
-  const storage = await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite'))
   const harness = await Harness.open(
-    storage,
+    await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite')),
     { models: models.runtime, registry: createRegistry() },
     BACKGROUND_CONTEXT,
   )
@@ -366,26 +363,25 @@ async function appendCompactedTranscript(
 test('agent host: history leaves compaction summaries out of the conversation', async () => {
   const fixture = await makeAgentFixture()
   const initialModels = await createFauxModels(fixture)
-  const summary = 'internal compaction summary'
-
   try {
-    const initialHost = await openArayaAgentHost({
-      dataDir: fixture.dataDir,
-      devRoot: fixture.devRoot,
-      models: initialModels.runtime,
-      model: {
-        provider: initialModels.model.provider,
-        modelId: initialModels.model.id,
-        thinkingLevel: 'medium',
-      },
-      redactor: createRedactor([]),
-      deliverReport: async () => {},
-      context: BACKGROUND_CONTEXT,
-    })
-    await initialHost.close()
+    await (
+      await openArayaAgentHost({
+        dataDir: fixture.dataDir,
+        devRoot: fixture.devRoot,
+        models: initialModels.runtime,
+        model: {
+          provider: initialModels.model.provider,
+          modelId: initialModels.model.id,
+          thinkingLevel: 'medium',
+        },
+        redactor: createRedactor([]),
+        deliverReport: async () => {},
+        context: BACKGROUND_CONTEXT,
+      })
+    ).close()
 
     const models = await createFauxModels(fixture)
-    await appendCompactedTranscript(fixture, models, summary)
+    await appendCompactedTranscript(fixture, models, 'internal compaction summary')
     const host = await openArayaAgentHost({
       dataDir: fixture.dataDir,
       devRoot: fixture.devRoot,
@@ -398,22 +394,22 @@ test('agent host: history leaves compaction summaries out of the conversation', 
 
     try {
       const expected = ['before compaction', 'after compaction']
-      const replay = await host.history?.({
-        cursor: null,
-        limit: 10,
-        includeTools: true,
-        chunkLargeItems: true,
-      })
-      const latest = await host.history?.({ cursor: 'latest', limit: 10 })
 
       assert.deepEqual(
-        replay?.items.map((item) => {
+        (
+          await host.history?.({
+            cursor: null,
+            limit: 10,
+            includeTools: true,
+            chunkLargeItems: true,
+          })
+        )?.items.map((item) => {
           return item.text
         }),
         expected,
       )
       assert.deepEqual(
-        latest?.items.map((item) => {
+        (await host.history?.({ cursor: 'latest', limit: 10 }))?.items.map((item) => {
           return item.text
         }),
         expected,
@@ -450,20 +446,21 @@ test('agent host: read_conversation does not report compaction summaries as mess
   const initialModels = await createFauxModels(fixture)
 
   try {
-    const initialHost = await openArayaAgentHost({
-      dataDir: fixture.dataDir,
-      devRoot: fixture.devRoot,
-      models: initialModels.runtime,
-      model: {
-        provider: initialModels.model.provider,
-        modelId: initialModels.model.id,
-        thinkingLevel: 'medium',
-      },
-      redactor: createRedactor([]),
-      deliverReport: async () => {},
-      context: BACKGROUND_CONTEXT,
-    })
-    await initialHost.close()
+    await (
+      await openArayaAgentHost({
+        dataDir: fixture.dataDir,
+        devRoot: fixture.devRoot,
+        models: initialModels.runtime,
+        model: {
+          provider: initialModels.model.provider,
+          modelId: initialModels.model.id,
+          thinkingLevel: 'medium',
+        },
+        redactor: createRedactor([]),
+        deliverReport: async () => {},
+        context: BACKGROUND_CONTEXT,
+      })
+    ).close()
 
     const models = await createFauxModels(fixture)
     await appendCompactedTranscript(fixture, models, 'internal compaction summary')
@@ -511,20 +508,21 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
   const initialModels = await createFauxModels(fixture)
 
   try {
-    const initialHost = await openArayaAgentHost({
-      dataDir: fixture.dataDir,
-      devRoot: fixture.devRoot,
-      models: initialModels.runtime,
-      model: {
-        provider: initialModels.model.provider,
-        modelId: initialModels.model.id,
-        thinkingLevel: 'medium',
-      },
-      redactor: createRedactor([]),
-      deliverReport: async () => {},
-      context: BACKGROUND_CONTEXT,
-    })
-    await initialHost.close()
+    await (
+      await openArayaAgentHost({
+        dataDir: fixture.dataDir,
+        devRoot: fixture.devRoot,
+        models: initialModels.runtime,
+        model: {
+          provider: initialModels.model.provider,
+          modelId: initialModels.model.id,
+          thinkingLevel: 'medium',
+        },
+        redactor: createRedactor([]),
+        deliverReport: async () => {},
+        context: BACKGROUND_CONTEXT,
+      })
+    ).close()
 
     const models = await createFauxModels(fixture)
     const { staleToolCallEntryId, toolCallEntryId } = await appendBoundaryTranscript(
@@ -543,7 +541,6 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
 
     try {
       const history = await host.history?.({ cursor: null, limit: 10, includeTools: true })
-      const latestHistory = await host.history?.({ cursor: 'latest', limit: 10 })
       const toolItems =
         history?.items.filter((item) => {
           return item.toolCalls?.length
@@ -554,27 +551,27 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
       const toolItem = toolItems.find((item) => {
         return item.entryId === toolCallEntryId
       })
-      const staleTool = staleToolItem?.toolCalls?.[0]
       const tool = toolItem?.toolCalls?.[0]
 
       assert.ok(toolItem, `tool call should appear in history: ${JSON.stringify(history?.items)}`)
       assert.ok(staleToolItem)
       assert.equal(toolItem.entryId, toolCallEntryId)
-      assert.equal(staleTool?.output, null, 'a prior-turn call cannot claim a reused ID result')
+      assert.equal(
+        staleToolItem?.toolCalls?.[0]?.output,
+        null,
+        'a prior-turn call cannot claim a reused ID result',
+      )
       assert.equal(tool?.output, 'boundary-result')
       assert.equal(tool?.isError, false)
       assert.ok(
-        latestHistory?.items.some((item) => {
+        (await host.history?.({ cursor: 'latest', limit: 10 }))?.items.some((item) => {
           return item.text === 'visible answer'
         }),
         'empty tool-call messages do not displace recent text-only history',
       )
 
-      const storage = await openNodeSqliteStorage(
-        path.join(fixture.dataDir, 'agent', 'agent.sqlite'),
-      )
       const harness = await Harness.open(
-        storage,
+        await openNodeSqliteStorage(path.join(fixture.dataDir, 'agent', 'agent.sqlite')),
         { models: models.runtime, registry: createRegistry(), readOnly: true },
         BACKGROUND_CONTEXT,
       )
@@ -587,11 +584,14 @@ test('agent host: history resolves a tool result in the lookahead entry', async 
           undefined,
           BACKGROUND_CONTEXT,
         )
-        const callIndex = entries.items.findIndex((entry) => {
-          return entry.id === toolCallEntryId
-        })
 
-        assert.equal(callIndex, 399, 'tool call occupies raw entry 400')
+        assert.equal(
+          entries.items.findIndex((entry) => {
+            return entry.id === toolCallEntryId
+          }),
+          399,
+          'tool call occupies raw entry 400',
+        )
         assert.equal(entries.items[900]?.model?.[0]?.role, 'toolResult')
       } finally {
         await harness.close(BACKGROUND_CONTEXT)
@@ -609,20 +609,21 @@ test('agent host: history paginates large tool-call arrays without losing result
   const initialModels = await createFauxModels(fixture)
 
   try {
-    const initialHost = await openArayaAgentHost({
-      dataDir: fixture.dataDir,
-      devRoot: fixture.devRoot,
-      models: initialModels.runtime,
-      model: {
-        provider: initialModels.model.provider,
-        modelId: initialModels.model.id,
-        thinkingLevel: 'medium',
-      },
-      redactor: createRedactor([]),
-      deliverReport: async () => {},
-      context: BACKGROUND_CONTEXT,
-    })
-    await initialHost.close()
+    await (
+      await openArayaAgentHost({
+        dataDir: fixture.dataDir,
+        devRoot: fixture.devRoot,
+        models: initialModels.runtime,
+        model: {
+          provider: initialModels.model.provider,
+          modelId: initialModels.model.id,
+          thinkingLevel: 'medium',
+        },
+        redactor: createRedactor([]),
+        deliverReport: async () => {},
+        context: BACKGROUND_CONTEXT,
+      })
+    ).close()
 
     const models = await createFauxModels(fixture)
     const toolCount = 100
@@ -699,20 +700,21 @@ test('agent host: history chunks a single item larger than the Bridge response l
   const initialModels = await createFauxModels(fixture)
 
   try {
-    const initialHost = await openArayaAgentHost({
-      dataDir: fixture.dataDir,
-      devRoot: fixture.devRoot,
-      models: initialModels.runtime,
-      model: {
-        provider: initialModels.model.provider,
-        modelId: initialModels.model.id,
-        thinkingLevel: 'medium',
-      },
-      redactor: createRedactor([]),
-      deliverReport: async () => {},
-      context: BACKGROUND_CONTEXT,
-    })
-    await initialHost.close()
+    await (
+      await openArayaAgentHost({
+        dataDir: fixture.dataDir,
+        devRoot: fixture.devRoot,
+        models: initialModels.runtime,
+        model: {
+          provider: initialModels.model.provider,
+          modelId: initialModels.model.id,
+          thinkingLevel: 'medium',
+        },
+        redactor: createRedactor([]),
+        deliverReport: async () => {},
+        context: BACKGROUND_CONTEXT,
+      })
+    ).close()
 
     const models = await createFauxModels(fixture)
     const text = '\u0001'.repeat(400 * 1024)

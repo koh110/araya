@@ -18,7 +18,7 @@ const FIXTURE_REMOVAL_TIMEOUT_MS = 10_000
 const FIXTURE_REMOVAL_RETRY_DELAY_MS = 100
 export const TRANSIENT_REMOVAL_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EAGAIN', 'EPERM'])
 
-function errorCode(error: unknown): string | undefined {
+function errorCode(error: unknown) {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
   return typeof error.code === 'string' ? error.code : undefined
 }
@@ -74,11 +74,11 @@ const MAX_REMAINING_TREE_DEPTH = 4
 const MAX_FAILURE_MESSAGE_LENGTH = 300
 const MAX_REPORTED_FAILURES = 20
 
-async function remainingTree(root: string): Promise<string> {
+async function remainingTree(root: string) {
   const lines: string[] = []
   let visited = 0
 
-  async function visit(directory: string, prefix: string, depth: number): Promise<void> {
+  async function visit(directory: string, prefix: string, depth: number) {
     let entries: import('node:fs').Dirent[]
 
     try {
@@ -107,17 +107,29 @@ async function remainingTree(root: string): Promise<string> {
   return lines.join('\n') || '<empty or removed during inspection>'
 }
 
-function failureSummary(failures: TempRemovalFailure[]): string {
+function failureSummary(failures: TempRemovalFailure[]) {
   const recent = failures.slice(-MAX_REPORTED_FAILURES)
   const omitted = failures.length - recent.length
   const lines = recent.map((failure) => {
-    const message = failure.message.slice(0, MAX_FAILURE_MESSAGE_LENGTH)
-    const suffix = failure.message.length > MAX_FAILURE_MESSAGE_LENGTH ? '…' : ''
-    return `#${failure.attempt} code=${failure.code ?? 'none'} ${message}${suffix}`
+    return `#${failure.attempt} code=${failure.code ?? 'none'} ${failure.message.slice(
+      0,
+      MAX_FAILURE_MESSAGE_LENGTH,
+    )}${failure.message.length > MAX_FAILURE_MESSAGE_LENGTH ? '…' : ''}`
   })
 
   if (omitted > 0) lines.unshift(`… ${omitted} earlier failure(s) omitted`)
   return lines.join('\n') || '<no transient removal errors>'
+}
+
+// timeout を観測した時点の状態。残 entry、経過時間、残 tree の順に取る
+async function inspectTimedOutRoot(root: string, startedAt: number) {
+  return {
+    remaining: await fs.readdir(root).catch(() => {
+      return ['<unreadable>']
+    }),
+    elapsedMs: Date.now() - startedAt,
+    tree: await remainingTree(root),
+  }
 }
 
 /**
@@ -128,7 +140,7 @@ function failureSummary(failures: TempRemovalFailure[]): string {
 export async function removeTempFixture(
   fixture: { root: string },
   options: RemoveTempFixtureOptions = {},
-): Promise<TempRemovalResult> {
+) {
   const timeoutMs = options.timeoutMs ?? FIXTURE_REMOVAL_TIMEOUT_MS
   const retryDelayMs = options.retryDelayMs ?? FIXTURE_REMOVAL_RETRY_DELAY_MS
   const removeImpl = options.removeImpl ?? defaultRemoveImpl
@@ -180,12 +192,7 @@ export async function removeTempFixture(
 
   // ここで root を stat し直さない。消えたと観測した直後の late recreate を、期限内でも timeout にしてしまう
   if (timedOut) {
-    const remaining = await fs.readdir(fixture.root).catch(() => {
-      return ['<unreadable>']
-    })
-
-    const elapsedMs = Date.now() - startedAt
-    const tree = await remainingTree(fixture.root)
+    const { remaining, elapsedMs, tree } = await inspectTimedOutRoot(fixture.root, startedAt)
     const diagnostics = [
       `elapsed=${elapsedMs}ms`,
       `attempts=${attempts}`,
@@ -215,5 +222,5 @@ export async function removeTempFixture(
     attempts,
     retries: Math.max(0, attempts - 1),
     failures,
-  }
+  } satisfies TempRemovalResult
 }

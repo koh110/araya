@@ -613,9 +613,9 @@ type LoopGoalUpdateTransportInput = {
   reviewAt?: string | null
 }
 
-function loopGoalUpdateTransportError(
-  value: LoopGoalUpdateTransportInput,
-): { field: keyof LoopGoalEditorFields; message: string } | null {
+type LoopGoalTransportError = { field: keyof LoopGoalEditorFields; message: string }
+
+function loopGoalUpdateTransportError(value: LoopGoalUpdateTransportInput) {
   const options: Record<string, string> = { key: value.key }
   if (value.objective !== undefined) {
     options.objective = value.objective
@@ -635,37 +635,39 @@ function loopGoalUpdateTransportError(
       return {
         field: 'reviewAt',
         message: 'レビュー期限は前後の空白を含めてUTF-8の64 byte以内で入力してください。',
-      }
+      } satisfies LoopGoalTransportError
     }
     if (optionBytes > MAX_LOOP_GOAL_OPTION_BYTES) {
       const field = name === 'scope' ? 'scope' : name === 'constraint' ? 'constraints' : 'objective'
       return {
         field,
         message: `${field} の JSON は Araya Bridge の16 KiB上限を超えています。`,
-      }
+      } satisfies LoopGoalTransportError
     }
   }
-  const frame = `${JSON.stringify({
-    version: 1,
-    id: SAMPLE_REQUEST_ID,
-    op: 'control.execute',
-    requestId: SAMPLE_REQUEST_ID,
-    commandName: 'loop',
-    subcommandGroup: 'goal',
-    subcommand: 'update',
-    requiredCapability: 'loop.goal.update.receipt.v1',
-    options,
-  })}\n`
-  if (new TextEncoder().encode(frame).byteLength > MAX_LOOP_GOAL_FRAME_BYTES) {
+  const { byteLength } = new TextEncoder().encode(
+    `${JSON.stringify({
+      version: 1,
+      id: SAMPLE_REQUEST_ID,
+      op: 'control.execute',
+      requestId: SAMPLE_REQUEST_ID,
+      commandName: 'loop',
+      subcommandGroup: 'goal',
+      subcommand: 'update',
+      requiredCapability: 'loop.goal.update.receipt.v1',
+      options,
+    })}\n`,
+  )
+  if (byteLength > MAX_LOOP_GOAL_FRAME_BYTES) {
     return {
       field: 'constraints',
       message: 'Loop goal の更新内容が Araya Bridge の32 KiB上限を超えています。',
-    }
+    } satisfies LoopGoalTransportError
   }
   return null
 }
 
-function isLoopGoalUpdateWithinTransportLimits(value: LoopGoalUpdateTransportInput): boolean {
+function isLoopGoalUpdateWithinTransportLimits(value: LoopGoalUpdateTransportInput) {
   return loopGoalUpdateTransportError(value) === null
 }
 
@@ -735,170 +737,173 @@ export type LoopGoalEditorResult =
   | { success: true; input: LoopGoalUpdateInput }
   | { success: false; field: keyof LoopGoalEditorFields; message: string }
 
-export function parseLoopGoalEditorInput(
-  key: string,
-  fields: Partial<LoopGoalEditorFields>,
-): LoopGoalEditorResult {
-  const input: Record<string, unknown> = { key }
-  for (const entry of [
-    { field: 'scope', value: fields.scope, maxChars: 200 },
-    { field: 'constraints', value: fields.constraints, maxChars: 300 },
-  ] as const) {
-    if (entry.value === undefined) {
-      continue
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(entry.value)
-    } catch {
-      return {
-        success: false,
-        field: entry.field,
-        message: `${entry.field} は文字列のJSON配列で入力してください。`,
-      }
-    }
-
-    if (
-      !Array.isArray(parsed) ||
-      !parsed.every((value: unknown): value is string => {
-        return typeof value === 'string'
-      })
-    ) {
-      return {
-        success: false,
-        field: entry.field,
-        message: `${entry.field} は文字列のJSON配列で入力してください。`,
-      }
-    }
-
-    if (
-      parsed.some((value) => {
-        return value.trim() === ''
-      })
-    ) {
-      return {
-        success: false,
-        field: entry.field,
-        message: `${entry.field} は空白だけの値を含めず、最大12件で入力してください。`,
-      }
-    }
-    if (
-      parsed.length > 12 ||
-      parsed.some((value) => {
-        return value.length > entry.maxChars
-      })
-    ) {
-      return {
-        success: false,
-        field: entry.field,
-        message: `${entry.field} は最大12件、各${entry.maxChars}文字以内で入力してください。`,
-      }
-    }
-    input[entry.field] = parsed
-  }
-
-  if (fields.objective !== undefined) {
-    if (fields.objective.trim() === '' || fields.objective.length > 1_500) {
-      return {
-        success: false,
-        field: 'objective',
-        message: 'objective は1〜1,500文字で入力してください。',
-      }
-    }
-    input.objective = fields.objective
-  }
-
-  if (fields.reviewAt !== undefined) {
-    if (new TextEncoder().encode(fields.reviewAt).byteLength > MAX_LOOP_REVIEW_AT_INPUT_BYTES) {
-      return {
-        success: false,
-        field: 'reviewAt',
-        message: 'レビュー期限は前後の空白を含めてUTF-8の64 byte以内で入力してください。',
-      }
-    }
-    const reviewAt = fields.reviewAt.trim()
-    if (reviewAt !== '' && reviewAt.toLowerCase() !== 'none' && !isLoopReviewAt(reviewAt)) {
-      return {
-        success: false,
-        field: 'reviewAt',
-        message: 'レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。',
-      }
-    }
-    input.reviewAt = reviewAt === '' || reviewAt.toLowerCase() === 'none' ? null : reviewAt
-  }
-
-  if (Object.keys(input).length === 1) {
-    return {
-      success: false,
-      field: 'objective',
-      message: '変更する項目を入力してください。',
-    }
-  }
-
-  const transportError = loopGoalUpdateTransportError({
-    key,
-    ...(typeof input.objective === 'string' ? { objective: input.objective } : {}),
-    ...(Array.isArray(input.scope) &&
-    input.scope.every((value) => {
-      return typeof value === 'string'
-    })
-      ? { scope: input.scope }
-      : {}),
-    ...(Array.isArray(input.constraints) &&
-    input.constraints.every((value) => {
-      return typeof value === 'string'
-    })
-      ? { constraints: input.constraints }
-      : {}),
-    ...(typeof input.reviewAt === 'string' || input.reviewAt === null
-      ? { reviewAt: input.reviewAt }
-      : {}),
-  })
-  if (transportError !== null) {
-    return { success: false, ...transportError }
-  }
-
-  const parsedInput = loopGoalUpdateInputSchema.safeParse(input)
-  if (parsedInput.success) {
-    return { success: true, input: parsedInput.data }
-  }
-
-  const issue = parsedInput.error.issues[0]
-  switch (issue?.path[0]) {
-    case 'scope':
-      return {
-        success: false,
-        field: 'scope',
-        message: 'scope は最大12件、各200文字以内で入力してください。',
-      }
-    case 'constraints':
-      return {
-        success: false,
-        field: 'constraints',
-        message: 'constraints は最大12件、各300文字以内で入力してください。',
-      }
-    case 'reviewAt':
-      return {
-        success: false,
-        field: 'reviewAt',
-        message: 'レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。',
-      }
-    case 'objective':
-      return {
-        success: false,
-        field: 'objective',
-        message: 'objective は1〜1,500文字で入力してください。',
-      }
-    default:
-      return {
-        success: false,
-        field: 'objective',
-        message: '目標データが不正です。ダイアログを閉じて再読み込みしてください。',
-      }
-  }
+// 返り値の型を書かずに、各 return を LoopGoalEditorResult の文脈で型付けする
+function asLoopGoalEditorResult(parse: () => LoopGoalEditorResult) {
+  return parse()
 }
 
-function isLoopReviewAt(value: string): boolean {
+export function parseLoopGoalEditorInput(key: string, fields: Partial<LoopGoalEditorFields>) {
+  return asLoopGoalEditorResult(() => {
+    const input: Record<string, unknown> = { key }
+    for (const entry of [
+      { field: 'scope', value: fields.scope, maxChars: 200 },
+      { field: 'constraints', value: fields.constraints, maxChars: 300 },
+    ] as const) {
+      if (entry.value === undefined) {
+        continue
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(entry.value)
+      } catch {
+        return {
+          success: false,
+          field: entry.field,
+          message: `${entry.field} は文字列のJSON配列で入力してください。`,
+        }
+      }
+
+      if (
+        !Array.isArray(parsed) ||
+        !parsed.every((value: unknown): value is string => {
+          return typeof value === 'string'
+        })
+      ) {
+        return {
+          success: false,
+          field: entry.field,
+          message: `${entry.field} は文字列のJSON配列で入力してください。`,
+        }
+      }
+
+      if (
+        parsed.some((value) => {
+          return value.trim() === ''
+        })
+      ) {
+        return {
+          success: false,
+          field: entry.field,
+          message: `${entry.field} は空白だけの値を含めず、最大12件で入力してください。`,
+        }
+      }
+      if (
+        parsed.length > 12 ||
+        parsed.some((value) => {
+          return value.length > entry.maxChars
+        })
+      ) {
+        return {
+          success: false,
+          field: entry.field,
+          message: `${entry.field} は最大12件、各${entry.maxChars}文字以内で入力してください。`,
+        }
+      }
+      input[entry.field] = parsed
+    }
+
+    if (fields.objective !== undefined) {
+      if (fields.objective.trim() === '' || fields.objective.length > 1_500) {
+        return {
+          success: false,
+          field: 'objective',
+          message: 'objective は1〜1,500文字で入力してください。',
+        }
+      }
+      input.objective = fields.objective
+    }
+
+    if (fields.reviewAt !== undefined) {
+      if (new TextEncoder().encode(fields.reviewAt).byteLength > MAX_LOOP_REVIEW_AT_INPUT_BYTES) {
+        return {
+          success: false,
+          field: 'reviewAt',
+          message: 'レビュー期限は前後の空白を含めてUTF-8の64 byte以内で入力してください。',
+        }
+      }
+      const reviewAt = fields.reviewAt.trim()
+      if (reviewAt !== '' && reviewAt.toLowerCase() !== 'none' && !isLoopReviewAt(reviewAt)) {
+        return {
+          success: false,
+          field: 'reviewAt',
+          message: 'レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。',
+        }
+      }
+      input.reviewAt = reviewAt === '' || reviewAt.toLowerCase() === 'none' ? null : reviewAt
+    }
+
+    if (Object.keys(input).length === 1) {
+      return {
+        success: false,
+        field: 'objective',
+        message: '変更する項目を入力してください。',
+      }
+    }
+
+    const transportError = loopGoalUpdateTransportError({
+      key,
+      ...(typeof input.objective === 'string' ? { objective: input.objective } : {}),
+      ...(Array.isArray(input.scope) &&
+      input.scope.every((value) => {
+        return typeof value === 'string'
+      })
+        ? { scope: input.scope }
+        : {}),
+      ...(Array.isArray(input.constraints) &&
+      input.constraints.every((value) => {
+        return typeof value === 'string'
+      })
+        ? { constraints: input.constraints }
+        : {}),
+      ...(typeof input.reviewAt === 'string' || input.reviewAt === null
+        ? { reviewAt: input.reviewAt }
+        : {}),
+    })
+    if (transportError !== null) {
+      return { success: false, ...transportError }
+    }
+
+    const parsedInput = loopGoalUpdateInputSchema.safeParse(input)
+    if (parsedInput.success) {
+      return { success: true, input: parsedInput.data }
+    }
+
+    switch (parsedInput.error.issues[0]?.path[0]) {
+      case 'scope':
+        return {
+          success: false,
+          field: 'scope',
+          message: 'scope は最大12件、各200文字以内で入力してください。',
+        }
+      case 'constraints':
+        return {
+          success: false,
+          field: 'constraints',
+          message: 'constraints は最大12件、各300文字以内で入力してください。',
+        }
+      case 'reviewAt':
+        return {
+          success: false,
+          field: 'reviewAt',
+          message: 'レビュー期限は YYYY-MM-DD または ISO datetime で入力してください。',
+        }
+      case 'objective':
+        return {
+          success: false,
+          field: 'objective',
+          message: 'objective は1〜1,500文字で入力してください。',
+        }
+      default:
+        return {
+          success: false,
+          field: 'objective',
+          message: '目標データが不正です。ダイアログを閉じて再読み込みしてください。',
+        }
+    }
+  })
+}
+
+function isLoopReviewAt(value: string) {
   if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
     return isValidCalendarDate(value)
   }
@@ -910,7 +915,7 @@ function isLoopReviewAt(value: string): boolean {
   return isValidCalendarDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value))
 }
 
-function isValidCalendarDate(value: string): boolean {
+function isValidCalendarDate(value: string) {
   const parsed = new Date(`${value}T00:00:00.000Z`)
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
 }

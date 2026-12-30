@@ -32,7 +32,7 @@ export type ClassifyInput = {
   readonly thresholds?: StateThresholds
 }
 
-export function classifySessionState(input: ClassifyInput): SessionState {
+export function classifySessionState(input: ClassifyInput) {
   const thresholds = input.thresholds ?? DEFAULT_THRESHOLDS
   const { taskStatuses } = input
   if (
@@ -59,7 +59,9 @@ export function classifySessionState(input: ClassifyInput): SessionState {
   if (recent) {
     return 'idle'
   }
-  const staleEnough =
+  return (
     input.lastActivityAt === null || input.now - input.lastActivityAt >= thresholds.idleWindowMs
-  return staleEnough ? 'finished' : 'idle'
+      ? 'finished'
+      : 'idle'
+  ) satisfies SessionState
 }

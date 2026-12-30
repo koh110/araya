@@ -17,7 +17,7 @@ import { isObservationRepo, isObservationWildcardRepo } from '../observe.ts'
 import type { PluginContext } from '../plugin.ts'
 import type { BoundedProcessResult } from '../../infrastructure/process.ts'
 
-function ghResult(payload: unknown): BoundedProcessResult {
+function ghResult(payload: unknown) {
   const stdout = JSON.stringify(payload)
 
   return {
@@ -29,10 +29,10 @@ function ghResult(payload: unknown): BoundedProcessResult {
     stderrBytes: 0,
     terminationReason: undefined,
     terminationConfirmed: true,
-  }
+  } satisfies BoundedProcessResult
 }
 
-function ghFailure(text: string): BoundedProcessResult {
+function ghFailure(text: string) {
   return {
     exitCode: 1,
     signal: null,
@@ -42,7 +42,7 @@ function ghFailure(text: string): BoundedProcessResult {
     stderrBytes: Buffer.byteLength(text),
     terminationReason: undefined,
     terminationConfirmed: true,
-  }
+  } satisfies BoundedProcessResult
 }
 
 type RepoListEntry = {
@@ -65,7 +65,7 @@ function emptyItemsPayload() {
   return []
 }
 
-function testGoal(scope: string[]): LoopGoal {
+function testGoal(scope: string[]) {
   const now = '2026-12-01T00:00:00.000Z'
 
   return {
@@ -78,21 +78,21 @@ function testGoal(scope: string[]): LoopGoal {
     updatedAt: now,
     reviewAt: '2027-01-01T00:00:00.000Z',
     lastPatrolAt: null,
-  }
+  } satisfies LoopGoal
 }
 
-function ctxFixture(extra: Partial<PluginContext> = {}): PluginContext {
+function ctxFixture(extra: Partial<PluginContext> = {}) {
   return {
     cwd: process.cwd(),
     nowMs: () => {
       return Date.UTC(2026, 11, 1, 9, 0, 0)
     },
     ...extra,
-  }
+  } satisfies PluginContext
 }
 
 // gh repo list / issue list / pr list を runCommand で捌く fixture
-function makeCtx(run: (args: readonly string[]) => BoundedProcessResult): PluginContext {
+function makeCtx(run: (args: readonly string[]) => BoundedProcessResult) {
   return ctxFixture({
     runCommand: async (_command: string, args: readonly string[]) => {
       return run(args)
@@ -129,28 +129,29 @@ test('grammar: github:<owner>/* が parse・target pattern を通る（class 中
 })
 
 test('wildcard: gh repo list は archived を除き repo 名昇順で決定的に展開する（--json name,isPrivate,archivedAt）', async () => {
-  const plugin = githubDiscoveryPlugin()
   const seenArgs: string[][] = []
-  const ctx = makeCtx((args) => {
-    seenArgs.push([...args])
 
-    if (repoListArgsOf(args)) {
-      // 入力の順が結果を決めないこと（昇順に並び替わる）
-      return ghResult(
-        repoListPayload([
-          { name: 'zeta', isPrivate: false, archivedAt: null },
-          { name: 'archived-one', isPrivate: false, archivedAt: '2026-01-01T00:00:00Z' },
-          { name: 'alpha', isPrivate: true, archivedAt: null },
-          { name: 'bad name', isPrivate: false, archivedAt: null },
-          { name: 'beta', isPrivate: false, archivedAt: null },
-        ]),
-      )
-    }
+  const observations = await githubDiscoveryPlugin().collect(
+    ['koh110/*'],
+    makeCtx((args) => {
+      seenArgs.push([...args])
 
-    return ghResult(emptyItemsPayload())
-  })
+      if (repoListArgsOf(args)) {
+        // 入力の順が結果を決めないこと（昇順に並び替わる）
+        return ghResult(
+          repoListPayload([
+            { name: 'zeta', isPrivate: false, archivedAt: null },
+            { name: 'archived-one', isPrivate: false, archivedAt: '2026-01-01T00:00:00Z' },
+            { name: 'alpha', isPrivate: true, archivedAt: null },
+            { name: 'bad name', isPrivate: false, archivedAt: null },
+            { name: 'beta', isPrivate: false, archivedAt: null },
+          ]),
+        )
+      }
 
-  const observations = await plugin.collect(['koh110/*'], ctx)
+      return ghResult(emptyItemsPayload())
+    }),
+  )
   assert.equal(observations.length, 1)
   const first = observations[0]
   assert.ok(first)
@@ -167,41 +168,17 @@ test('wildcard: gh repo list は archived を除き repo 名昇順で決定的�
   assert.equal(typeof first.fingerprint, 'string')
   assert.equal(first.fingerprint?.length, 16)
   assert.deepEqual(first?.gaps, [])
-  const listArgs = seenArgs.find((args) => {
-    return repoListArgsOf(args)
-  })
-  assert.deepEqual(listArgs, [
-    'repo',
-    'list',
-    'koh110',
-    '--limit',
-    '6',
-    '--json',
-    'name,isPrivate,archivedAt',
-  ])
+  assert.deepEqual(
+    seenArgs.find((args) => {
+      return repoListArgsOf(args)
+    }),
+    ['repo', 'list', 'koh110', '--limit', '6', '--json', 'name,isPrivate,archivedAt'],
+  )
 })
 
 test('wildcard: 明示指定 repo を優先し、残り枠まで採用。重複はスキップ、超過は truncation gap', async () => {
-  const plugin = githubDiscoveryPlugin()
-  const ctx = makeCtx((args) => {
-    if (repoListArgsOf(args)) {
-      return ghResult(
-        repoListPayload([
-          { name: 'explicit-one', isPrivate: false, archivedAt: null },
-          { name: 'beta', isPrivate: false, archivedAt: null },
-          { name: 'alpha', isPrivate: false, archivedAt: null },
-          { name: 'zeta', isPrivate: false, archivedAt: null },
-          { name: 'eta', isPrivate: false, archivedAt: null },
-          { name: 'theta', isPrivate: false, archivedAt: null },
-        ]),
-      )
-    }
-
-    return ghResult(emptyItemsPayload())
-  })
-
   // 明示 4 + wildcard: 残り 2 枠。alpha/beta を採用し、dedupe と truncation gap だけ
-  const observations = await plugin.collect(
+  const observations = await githubDiscoveryPlugin().collect(
     [
       'koh110/explicit-one',
       'koh110/explicit-two',
@@ -209,7 +186,22 @@ test('wildcard: 明示指定 repo を優先し、残り枠まで採用。重複�
       'koh110/explicit-four',
       'koh110/*',
     ],
-    ctx,
+    makeCtx((args) => {
+      if (repoListArgsOf(args)) {
+        return ghResult(
+          repoListPayload([
+            { name: 'explicit-one', isPrivate: false, archivedAt: null },
+            { name: 'beta', isPrivate: false, archivedAt: null },
+            { name: 'alpha', isPrivate: false, archivedAt: null },
+            { name: 'zeta', isPrivate: false, archivedAt: null },
+            { name: 'eta', isPrivate: false, archivedAt: null },
+            { name: 'theta', isPrivate: false, archivedAt: null },
+          ]),
+        )
+      }
+
+      return ghResult(emptyItemsPayload())
+    }),
   )
 
   assert.deepEqual(
@@ -242,16 +234,16 @@ test('wildcard: 明示指定 repo を優先し、残り枠まで採用。重複�
 })
 
 test('wildcard: gh repo list の失敗は gap になり、観測全体は失敗させない（fingerprint は null 側）', async () => {
-  const plugin = githubDiscoveryPlugin()
-  const ctx = makeCtx((args) => {
-    if (repoListArgsOf(args)) {
-      return ghFailure('gh: Not Found (HTTP 404)')
-    }
+  const observations = await githubDiscoveryPlugin().collect(
+    ['koh110/*', 'koh110/ok-repo'],
+    makeCtx((args) => {
+      if (repoListArgsOf(args)) {
+        return ghFailure('gh: Not Found (HTTP 404)')
+      }
 
-    return ghResult(emptyItemsPayload())
-  })
-
-  const observations = await plugin.collect(['koh110/*', 'koh110/ok-repo'], ctx)
+      return ghResult(emptyItemsPayload())
+    }),
+  )
   const wildcard = observations.find((obs) => {
     return obs.target === 'koh110/*'
   })
@@ -290,8 +282,11 @@ test('wildcard: 展開済み repo が observation・snapshot に載る（title �
     ])
   })
 
-  const observations = await plugin.collect(['koh110/*'], ctx)
-  const view = plugin.assemble('loop:2026-12-01T09:00:00.000Z', observations, ctx)
+  const view = plugin.assemble(
+    'loop:2026-12-01T09:00:00.000Z',
+    await plugin.collect(['koh110/*'], ctx),
+    ctx,
+  )
 
   if (view === null) {
     assert.fail('expected an assembled GitHub observation')
@@ -320,26 +315,27 @@ test('wildcard: 展開済み repo が observation・snapshot に載る（title �
 })
 
 test('wildcard: 展開済み repo に gap（観測壊れ）がある場合、集約 fingerprint は null に倒す', async () => {
-  const plugin = githubDiscoveryPlugin()
-  const ctx = makeCtx((args) => {
-    if (repoListArgsOf(args)) {
-      return ghResult(
-        repoListPayload([
-          { name: 'good', isPrivate: false, archivedAt: null },
-          { name: 'broken', isPrivate: false, archivedAt: null },
-        ]),
-      )
-    }
+  const wildcard = (
+    await githubDiscoveryPlugin().collect(
+      ['koh110/*'],
+      makeCtx((args) => {
+        if (repoListArgsOf(args)) {
+          return ghResult(
+            repoListPayload([
+              { name: 'good', isPrivate: false, archivedAt: null },
+              { name: 'broken', isPrivate: false, archivedAt: null },
+            ]),
+          )
+        }
 
-    if (args[0] === 'issue' && args.includes('koh110/broken')) {
-      return ghFailure('gh: broken')
-    }
+        if (args[0] === 'issue' && args.includes('koh110/broken')) {
+          return ghFailure('gh: broken')
+        }
 
-    return ghResult(emptyItemsPayload())
-  })
-
-  const observations = await plugin.collect(['koh110/*'], ctx)
-  const wildcard = observations[0]
+        return ghResult(emptyItemsPayload())
+      }),
+    )
+  )[0]
 
   assert.equal(wildcard?.fingerprint, null)
   // repo 単位の gap が wildcard target の gap に repo 名付きで載る

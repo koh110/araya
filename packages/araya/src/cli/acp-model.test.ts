@@ -216,19 +216,23 @@ test('araya acp: Paseo の chat として起動されたときだけ、session/n
         stdio: ['pipe', 'pipe', 'inherit'],
       },
     )
-    const output = new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        child.stdout.on('data', (chunk: Buffer) => {
-          controller.enqueue(chunk)
-        })
-        child.stdout.once('end', () => {
-          controller.close()
-        })
-      },
-    })
 
     try {
-      const { agent } = client().connect(ndJsonStream(Writable.toWeb(child.stdin), output))
+      const { agent } = client().connect(
+        ndJsonStream(
+          Writable.toWeb(child.stdin),
+          new ReadableStream<Uint8Array>({
+            start: (controller) => {
+              child.stdout.on('data', (chunk: Buffer) => {
+                controller.enqueue(chunk)
+              })
+              child.stdout.once('end', () => {
+                controller.close()
+              })
+            },
+          }),
+        ),
+      )
       await agent.request('initialize', { protocolVersion: 1, clientCapabilities: {} })
       return await agent.request('session/new', { cwd: fixture.dataDir, mcpServers: [] })
     } finally {

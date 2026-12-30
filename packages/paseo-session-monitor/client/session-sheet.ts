@@ -1,9 +1,11 @@
+import { typed } from '../shared/core/typed.ts'
+
 export type SessionSheetSnap = 'peek' | 'half' | 'full'
 
 /** ヘッダー（ドラッグハンドル＋タイトル行）のみを表示する高さ。 */
 export const SESSION_SHEET_PEEK_HEIGHT = 64
 
-export function sessionSheetHeight(snap: SessionSheetSnap, containerHeight: number): number {
+export function sessionSheetHeight(snap: SessionSheetSnap, containerHeight: number) {
   if (!Number.isFinite(containerHeight) || containerHeight <= 0) {
     return 0
   }
@@ -18,14 +20,14 @@ export function sessionSheetHeight(snap: SessionSheetSnap, containerHeight: numb
 }
 
 /** ドラッグ中の高さを 0〜コンテナ全体に収める。 */
-export function clampSessionSheetHeight(height: number, containerHeight: number): number {
+export function clampSessionSheetHeight(height: number, containerHeight: number) {
   if (!Number.isFinite(containerHeight) || containerHeight <= 0) {
     return 0
   }
   return Math.min(Math.max(height, 0), containerHeight)
 }
 
-export function nearestSessionSheetSnap(height: number, containerHeight: number): SessionSheetSnap {
+export function nearestSessionSheetSnap(height: number, containerHeight: number) {
   const snaps: SessionSheetSnap[] = ['peek', 'half', 'full']
   let nearest: SessionSheetSnap = 'peek'
   let nearestDistance = Number.POSITIVE_INFINITY
@@ -40,13 +42,13 @@ export function nearestSessionSheetSnap(height: number, containerHeight: number)
 }
 
 /** ハンドルをタップしたときの遷移: peek → half → full → half。 */
-export function nextSessionSheetSnap(snap: SessionSheetSnap): SessionSheetSnap {
+export function nextSessionSheetSnap(snap: SessionSheetSnap) {
   switch (snap) {
     case 'peek':
-      return 'half'
+      return typed<SessionSheetSnap>('half')
     case 'half':
-      return 'full'
+      return typed<SessionSheetSnap>('full')
     case 'full':
-      return 'half'
+      return typed<SessionSheetSnap>('half')
   }
 }

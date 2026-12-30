@@ -27,17 +27,19 @@ function isPackageManifest(value: unknown): value is Pkg {
   )
 }
 
-async function readPackageManifest(filePath: string): Promise<Pkg> {
+async function readPackageManifest(filePath: string) {
   const parsed: unknown = JSON.parse(await fs.readFile(filePath, 'utf8'))
   if (!isPackageManifest(parsed)) throw new Error(`Invalid package manifest: ${filePath}`)
   return parsed
 }
 
 test('root manifest declares all runtime dependencies of packages/araya', async () => {
-  const root = await readPackageManifest(path.join(REPO_ROOT, 'package.json'))
-  const ws = await readPackageManifest(path.join(REPO_ROOT, 'packages/araya/package.json'))
-  const rootDeps = root.dependencies ?? {}
-  const mismatches = Object.entries(ws.dependencies ?? {})
+  const rootDeps =
+    (await readPackageManifest(path.join(REPO_ROOT, 'package.json'))).dependencies ?? {}
+  const mismatches = Object.entries(
+    (await readPackageManifest(path.join(REPO_ROOT, 'packages/araya/package.json'))).dependencies ??
+      {},
+  )
     .filter(([name, version]) => {
       return rootDeps[name] !== version
     })

@@ -33,7 +33,7 @@ async function makeFixture() {
   return { root, agentDir, dataDir }
 }
 
-function fixtureMessages(): Message[] {
+function fixtureMessages() {
   return [
     { role: 'system', content: 'SYSTEM-PRIVATE-SENTINEL', timestamp: 1 },
     { role: 'user', content: 'USER-PRIVATE-SENTINEL', timestamp: 2 },
@@ -50,7 +50,7 @@ function fixtureMessages(): Message[] {
       isError: false,
       timestamp: 3,
     },
-  ]
+  ] satisfies Message[]
 }
 
 test('compaction model serializer omits system/thinking, keeps tool calls, and bounds tool results', () => {
@@ -85,21 +85,22 @@ test('compaction model helper calls the selected model with bounded output and l
   ])
 
   try {
-    const summary = await summarizeWithCompactionModel({
-      provider: 'faux-compaction',
-      modelId: 'summary-model',
-      thinkingLevel: 'high',
-      maxTokens: 65_536,
-      messages: fixtureMessages(),
-      models: faux.runtime,
-      context: BACKGROUND_CONTEXT,
-      recordUsage: async () => {},
-      log: (entry) => {
-        return logs.push(entry)
-      },
-    })
-
-    assert.equal(summary, '## Goal\nKeep this decision.')
+    assert.equal(
+      await summarizeWithCompactionModel({
+        provider: 'faux-compaction',
+        modelId: 'summary-model',
+        thinkingLevel: 'high',
+        maxTokens: 65_536,
+        messages: fixtureMessages(),
+        models: faux.runtime,
+        context: BACKGROUND_CONTEXT,
+        recordUsage: async () => {},
+        log: (entry) => {
+          return logs.push(entry)
+        },
+      }),
+      '## Goal\nKeep this decision.',
+    )
     assert.equal(summarizer.state.callCount, 1)
     assert.equal(observedMaxTokens, 12_000)
     assert.equal(observedReasoning, 'high')
@@ -126,23 +127,24 @@ test('compaction model helper falls back on a non-summary response without loggi
   const recorded: string[] = []
 
   try {
-    const summary = await summarizeWithCompactionModel({
-      provider: 'faux-compaction',
-      modelId: 'summary-model',
-      thinkingLevel: 'high',
-      maxTokens: 65_536,
-      messages: fixtureMessages(),
-      models: faux.runtime,
-      context: BACKGROUND_CONTEXT,
-      recordUsage: async (response) => {
-        recorded.push(response.stopReason)
-      },
-      log: (entry) => {
-        return logs.push(entry)
-      },
-    })
-
-    assert.equal(summary, undefined)
+    assert.equal(
+      await summarizeWithCompactionModel({
+        provider: 'faux-compaction',
+        modelId: 'summary-model',
+        thinkingLevel: 'high',
+        maxTokens: 65_536,
+        messages: fixtureMessages(),
+        models: faux.runtime,
+        context: BACKGROUND_CONTEXT,
+        recordUsage: async (response) => {
+          recorded.push(response.stopReason)
+        },
+        log: (entry) => {
+          return logs.push(entry)
+        },
+      }),
+      undefined,
+    )
     // 要約に採用しない応答の使用量も記録する
     assert.deepEqual(recorded, ['error'])
     assert.equal(logs[0]?.outcome, 'fallback')

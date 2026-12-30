@@ -116,10 +116,9 @@ test('temp fixture removal: transient が続くと timeout 後に失敗し、ret
       },
       (error: unknown) => {
         assert.ok(error instanceof Error && 'code' in error)
-        const code = error.code
         const message = error.message
 
-        assert.equal(code, 'ENOTEMPTY')
+        assert.equal(error.code, 'ENOTEMPTY')
         assert.match(message, /ENOTEMPTY: directory not empty, rmdir/u)
         assert.match(
           message,
@@ -194,7 +193,7 @@ test('temp fixture removal: 消えたと観測した直後に root が復活し�
   const fixture = await makeRemovalFixture()
   const stat = fs.stat
   let recreated = false
-  const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (target) => {
+  const { mockRestore } = vi.spyOn(fs, 'stat').mockImplementation(async (target) => {
     try {
       return await stat(target)
     } catch (error) {
@@ -215,7 +214,7 @@ test('temp fixture removal: 消えたと観測した直後に root が復活し�
     assert.equal(result.removed, true)
     assert.equal(result.attempts, 1)
   } finally {
-    statSpy.mockRestore()
+    mockRestore()
     await removeTempFixture(fixture)
   }
 

@@ -21,6 +21,7 @@ import {
   noteDiscordSeenMessageId,
   type DiscordBotState,
 } from './state.ts'
+import { typed } from '../typed.ts'
 
 // history は 1 回の fetch で 100 件まで。取り直すのは直近の message だけで十分なので、処理するのは新しい 20 件
 export const BACKFILL_FETCH_LIMIT = 100
@@ -50,7 +51,7 @@ export type BackfillSelection = {
   stuckUnfinishedMessageIds: string[]
 }
 
-export function discordMessageTimestampMs(messageId: string): number | null {
+export function discordMessageTimestampMs(messageId: string) {
   try {
     return Number((BigInt(messageId) >> 22n) + BigInt(DISCORD_EPOCH_MS))
   } catch {
@@ -58,8 +59,15 @@ export function discordMessageTimestampMs(messageId: string): number | null {
   }
 }
 
+// 受信 log に載せる message の経過時間。id から時刻を読めない message は null（nowMs も呼ばない）
+function discordMessageAgeMs(messageId: string, nowMs: () => number) {
+  const createdMs = discordMessageTimestampMs(messageId)
+
+  return createdMs === null ? null : Math.max(0, nowMs() - createdMs)
+}
+
 // 受信できていなかった期間の長さを測るための、history の中で最新の id 時刻。id 単調増加なので比較だけで決まる
-function latestDiscordHistoryTimestampMs(history: readonly DiscordHistoryMessage[]): number | null {
+function latestDiscordHistoryTimestampMs(history: readonly DiscordHistoryMessage[]) {
   let newest: number | null = null
 
   for (const message of history) {
@@ -85,14 +93,14 @@ export function selectBackfillMessages(input: {
   limit?: number
   // restart 前に受理して turn が終わっていない ids。含まれる id は age 上限を無視して取り直す
   unfinishedMessageIds?: ReadonlySet<string>
-}): BackfillSelection {
+}) {
   const maxAgeMs = input.maxAgeMs ?? BACKFILL_MAX_AGE_MS
   const limit = input.limit ?? BACKFILL_MAX_MESSAGES
   const unfinishedMessageIds = input.unfinishedMessageIds ?? new Set<string>()
   const skipped: BackfillSkip[] = []
 
   if (input.cursor === null) {
-    return { candidates: [], skipped, stuckUnfinishedMessageIds: [] }
+    return typed<BackfillSelection>({ candidates: [], skipped, stuckUnfinishedMessageIds: [] })
   }
 
   const candidates: DiscordHistoryMessage[] = []
@@ -193,10 +201,10 @@ export function selectBackfillMessages(input: {
       kept.push(message)
     }
 
-    return { candidates: kept, skipped, stuckUnfinishedMessageIds }
+    return typed<BackfillSelection>({ candidates: kept, skipped, stuckUnfinishedMessageIds })
   }
 
-  return { candidates, skipped, stuckUnfinishedMessageIds: [] }
+  return typed<BackfillSelection>({ candidates, skipped, stuckUnfinishedMessageIds: [] })
 }
 
 export type DiscordBackfillOutcome = {
@@ -252,7 +260,7 @@ export function discordBackfillReplyNonce(messageId: string, chunkIndex: number)
   return `araya-${createHash('sha256').update(`backfill:${messageId}:${chunkIndex}`).digest('hex').slice(0, 18)}`
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string) {
   let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
@@ -271,16 +279,14 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 }
 
 // ready 後に 1 回走る。失敗しても会話機能と shutdown を止めない（log に理由を残す）
-export async function runDiscordRestartBackfill(
-  deps: DiscordBackfillDependencies,
-): Promise<DiscordBackfillOutcome> {
+export async function runDiscordRestartBackfill(deps: DiscordBackfillDependencies) {
   const nowMs = deps.nowMs
-  const noop: DiscordBackfillOutcome = {
+  const noop = typed<DiscordBackfillOutcome>({
     handled: [],
     skipped: [],
     seeded: false,
     historyFetched: false,
-  }
+  })
 
   if (deps.gateway.fetchRecentMessages === undefined) {
     deps.log({ type: 'discord_backfill_skipped', reason: 'history_api_unavailable' })
@@ -336,7 +342,12 @@ export async function runDiscordRestartBackfill(
       if (history.length === 0) {
         deps.log({ type: 'discord_backfill_skipped', reason: 'no_history' })
 
-        return { handled: [], skipped: [], seeded: false, historyFetched: true }
+        return typed<DiscordBackfillOutcome>({
+          handled: [],
+          skipped: [],
+          seeded: false,
+          historyFetched: true,
+        })
       }
 
       // history 自体は読めたが、unfinished より後ろへ進める id が 1 件も無かった。cursor を動かさない
@@ -347,7 +358,12 @@ export async function runDiscordRestartBackfill(
         historyCount: history.length,
       })
 
-      return { handled: [], skipped: [], seeded: false, historyFetched: true }
+      return typed<DiscordBackfillOutcome>({
+        handled: [],
+        skipped: [],
+        seeded: false,
+        historyFetched: true,
+      })
     }
 
     const seeded = noteDiscordSeenMessageId(deps.state, newest)
@@ -358,7 +374,12 @@ export async function runDiscordRestartBackfill(
 
     deps.log({ type: 'discord_backfill_seeded', messageId: newest, historyCount: history.length })
 
-    return { handled: [], skipped: [], seeded: true, historyFetched: true }
+    return typed<DiscordBackfillOutcome>({
+      handled: [],
+      skipped: [],
+      seeded: true,
+      historyFetched: true,
+    })
   }
 
   const selection = selectBackfillMessages({
@@ -442,22 +463,18 @@ export async function runDiscordRestartBackfill(
     if (deps.isHandled(message.messageId)) {
       // live gate で飛ばすのは「処理中」か「処理を終えた」id だけ。受理した事実は gate ではないので、
       // unfinished の id はここで飛ばされない（live が処理中の id は live 側が終わるまで待つ）
-      const reason = deps.liveProcessingMessageIds.has(message.messageId)
-        ? 'live_processing'
-        : 'already_handled'
-
-      deps.log({ type: 'discord_backfill_ignored', messageId: message.messageId, reason })
+      deps.log({
+        type: 'discord_backfill_ignored',
+        messageId: message.messageId,
+        reason: deps.liveProcessingMessageIds.has(message.messageId)
+          ? 'live_processing'
+          : 'already_handled',
+      })
 
       continue
     }
 
     deps.markHandled(message.messageId)
-
-    const ageMs = (() => {
-      const createdMs = discordMessageTimestampMs(message.messageId)
-
-      return createdMs === null ? null : Math.max(0, nowMs() - createdMs)
-    })()
 
     deps.log({
       type: 'discord_backfill_received',
@@ -465,7 +482,7 @@ export async function runDiscordRestartBackfill(
       userId: message.userId,
       channelId: message.channelId,
       mentionsBot: message.mentionsBot,
-      ageMs,
+      ageMs: discordMessageAgeMs(message.messageId, nowMs),
     })
 
     // chatHandler が渡す nonce は live の answer と同じ値（discordChatReplyNonce は messageId と chunk
@@ -551,5 +568,10 @@ export async function runDiscordRestartBackfill(
     })
   }
 
-  return { handled, skipped: selection.skipped, seeded: false, historyFetched: true }
+  return typed<DiscordBackfillOutcome>({
+    handled,
+    skipped: selection.skipped,
+    seeded: false,
+    historyFetched: true,
+  })
 }

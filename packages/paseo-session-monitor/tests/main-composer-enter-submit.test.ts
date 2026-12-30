@@ -22,8 +22,10 @@ test('web では Enter で送信し、Shift+Enter と IME 変換確定は改行�
   assertTruthy(!composer.includes('blurOnSubmit'))
   assertTruthy(!composer.includes('onSubmitEditing'))
   const onKeyPressStart = normalized.indexOf('onKeyPress={')
-  const onKeyPressEnd = normalized.indexOf(': undefined', onKeyPressStart)
-  const onKeyPress = normalized.slice(onKeyPressStart, onKeyPressEnd)
+  const onKeyPress = normalized.slice(
+    onKeyPressStart,
+    normalized.indexOf(': undefined', onKeyPressStart),
+  )
   assertTruthy(onKeyPressStart >= 0)
   assertTruthy(onKeyPress.includes('supportsEnterToSubmit && !disabled'))
   assertTruthy(onKeyPress.includes('nativeEvent.key !== "Enter"'))
@@ -73,6 +75,5 @@ test('Mainが受理した後に送信完了を表示する', () => {
   const sendAccepted = normalized.indexOf(
     'await onSend(content, pendingRequest.current.requestId);',
   )
-  const feedbackShown = normalized.indexOf('setSent(true);')
-  assertTruthy(sendAccepted !== -1 && feedbackShown > sendAccepted)
+  assertTruthy(sendAccepted !== -1 && normalized.indexOf('setSent(true);') > sendAccepted)
 })

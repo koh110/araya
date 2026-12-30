@@ -5,7 +5,7 @@ import path from 'node:path'
 // 書き換える操作を拒否する。指示だけでは本体の branch が切り替えられたため、shell の側で止める。
 // 絶対 path の git や alias までは防がない（隔離ではなく、うっかりを止める仕組み）
 function guardScript(binDir: string, devRoot: string) {
-  const quote = (value: string) => {
+  function quote(value: string) {
     return `'${value.replaceAll("'", "'\\''")}'`
   }
 

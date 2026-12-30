@@ -23,6 +23,7 @@ import {
   type ObservationDependencies,
 } from '../observe.ts'
 import { isoUtc } from '../model.ts'
+import { typed } from '../../typed.ts'
 import { runBoundedCommand } from '../../infrastructure/process.ts'
 import type { DiscoveryPlugin, PluginContext, PluginObservation } from '../plugin.ts'
 
@@ -53,15 +54,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function gapText(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-
-  return message.slice(0, OBSERVATION_ERROR_CHARS)
+function gapText(error: unknown) {
+  return (error instanceof Error ? error.message : String(error)).slice(0, OBSERVATION_ERROR_CHARS)
 }
 
 // 展開済み repo の fingerprint から wildcard target 用の決定的 fingerprint を作る。
 // どれか 1 つでも null（観測壊れ）なら null に倒す（precheck を「変化あり」側に）
-function aggregateFingerprint(parts: readonly (string | null)[]): string | null {
+function aggregateFingerprint(parts: readonly (string | null)[]) {
   if (
     parts.length === 0 ||
     parts.some((part) => {
@@ -74,15 +73,14 @@ function aggregateFingerprint(parts: readonly (string | null)[]): string | null 
   return createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16)
 }
 
-function wildcardOwnerOf(target: string): string {
+function wildcardOwnerOf(target: string) {
   return target.slice(0, -'/*'.length)
 }
 
 // `gh repo list <owner>` から観測する repo 名を決定的に返す（archived を除き、名前昇順・dedupe）。
 // 失敗は例外（呼び出し側が gap に落として観測を継続する）。isPrivate は filter しない
-async function listOwnerRepoNames(owner: string, deps: ObservationDependencies): Promise<string[]> {
-  const runCommand = deps.runCommand ?? runBoundedCommand
-  const result = await runCommand(
+async function listOwnerRepoNames(owner: string, deps: ObservationDependencies) {
+  const result = await (deps.runCommand ?? runBoundedCommand)(
     'gh',
     [
       'repo',
@@ -145,7 +143,7 @@ async function expandWildcardTargets(
   targets: readonly string[],
   explicitTargets: readonly string[],
   ctx: PluginContext,
-): Promise<WildcardExpansion[]> {
+) {
   const deps: ObservationDependencies = {
     cwd: ctx.cwd,
     env: ctx.env,
@@ -196,11 +194,11 @@ async function expandWildcardTargets(
   return expansions
 }
 
-export function githubDiscoveryPlugin(): DiscoveryPlugin<GitHubPluginData> {
-  return {
+export function githubDiscoveryPlugin() {
+  return typed<DiscoveryPlugin<GitHubPluginData>>({
     id: 'github',
     maxTargets: OBSERVATION_REPOS_MAX,
-    acceptsTarget(target: string): boolean {
+    acceptsTarget(target: string) {
       // wildcard は `owner/*` だけ受理（`a/b/c`・`owner/**`・`*/repo` は受理しない）
       return isObservationRepo(target) || isObservationWildcardRepo(target)
     },
@@ -219,9 +217,12 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<GitHubPluginData> {
       }
 
       const explicitTargets = validTargets.filter(isObservationRepo)
-      const wildcardTargets = validTargets.filter(isObservationWildcardRepo)
       // wildcard は target 順（tick 由来の sorted target）で展開し、採用 repo は名前昇順で決定的
-      const expansions = await expandWildcardTargets(wildcardTargets, explicitTargets, ctx)
+      const expansions = await expandWildcardTargets(
+        validTargets.filter(isObservationWildcardRepo),
+        explicitTargets,
+        ctx,
+      )
 
       // 実 repo 一覧: 明示指定を先に、続きに wildcard 採用分。dedupe して collectGitHubObservations に 1 回渡す
       const finalRepos: string[] = []
@@ -324,5 +325,5 @@ export function githubDiscoveryPlugin(): DiscoveryPlugin<GitHubPluginData> {
 
       return { observation, snapshot: observationSnapshotOf(occurrenceKey, observation) }
     },
-  }
+  })
 }

@@ -4,6 +4,7 @@
 // ここには model 呼び出し・schedule・通知の送信・main 会話への submit を入れない。
 
 import { createHash, randomUUID } from 'node:crypto'
+import { typed } from '../typed.ts'
 
 export const LOOP_STATE_VERSION = 12
 
@@ -62,7 +63,7 @@ export const DISCOVERY_SCOPE_TARGET_PATTERN = new RegExp(
   'u',
 )
 
-export function parseDiscoveryScope(scope: string): { pluginId: string; target: string } | null {
+export function parseDiscoveryScope(scope: string) {
   const separator = scope.indexOf(':')
 
   if (separator <= 0) {
@@ -116,7 +117,7 @@ export const MAX_OPEN_PROPOSALS = 10
 export const MAX_PROPOSALS_KEPT = 50
 export const MAX_PROPOSAL_EVIDENCE_KEYS = 10
 export const MAX_PROPOSAL_CONTEXT_QUESTIONS = 6
-const MAX_PROPOSAL_CONTEXT_ITEMS = 8
+export const MAX_PROPOSAL_CONTEXT_ITEMS = 10
 export const MAX_PROPOSAL_CONTEXT_CHOICES = 3
 const MAX_PROPOSAL_CONTEXT_TEXT_CHARS = 500
 const MAX_PROPOSAL_CONTEXT_URL_CHARS = 500
@@ -228,7 +229,7 @@ export function isLoopGoalPermission(value: unknown): value is LoopGoalPermissio
 }
 
 // 複数 goal の proposal は最も狭い指定に従う。どの goal も未指定なら null（従来どおりの文面）
-export function effectiveGoalPermission(goals: readonly LoopGoal[]): LoopGoalPermission | null {
+export function effectiveGoalPermission(goals: readonly LoopGoal[]) {
   const permissions = goals.flatMap((goal) => {
     return goal.permission === undefined ? [] : [goal.permission]
   })
@@ -528,7 +529,7 @@ function normalizedQuestionText(value: string) {
 export function proposalQuestionIdOf(
   question: Pick<LoopProposalQuestion, 'question' | 'ask' | 'choices' | 'items'>,
 ) {
-  const digest = createHash('sha256')
+  return `q-${createHash('sha256')
     .update(
       JSON.stringify([
         normalizedQuestionText(question.question),
@@ -544,8 +545,7 @@ export function proposalQuestionIdOf(
       ]),
     )
     .digest('hex')
-
-  return `q-${digest.slice(0, 16)}`
+    .slice(0, 16)}`
 }
 
 // proposal record に適用された回答のうち、質問ごとに最新（訂正後）の回答を返す
@@ -695,7 +695,7 @@ export function nextProposalAnswerDeliveryDelayMs(
   answers: readonly LoopProposalAnswer[] | undefined,
   nowMs: number,
   running: ReadonlySet<string> = new Set(),
-): number | null {
+) {
   const all = answers ?? []
   const delays = all
     .filter((answer) => {
@@ -720,10 +720,12 @@ export const PROPOSAL_ANSWER_DELIVERY_LEASE_MS = 15 * 60_000
 const PROPOSAL_ANSWER_RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000] as const
 
 // attempts 回目の配送に失敗した後、次の配送までの待ち時間
-export function proposalAnswerRetryDelayMs(attempts: number): number {
-  const index = Math.min(Math.max(0, attempts - 1), PROPOSAL_ANSWER_RETRY_DELAYS_MS.length - 1)
-
-  return PROPOSAL_ANSWER_RETRY_DELAYS_MS[index] ?? PROPOSAL_ANSWER_DELIVERY_LEASE_MS
+export function proposalAnswerRetryDelayMs(attempts: number) {
+  return typed<number>(
+    PROPOSAL_ANSWER_RETRY_DELAYS_MS[
+      Math.min(Math.max(0, attempts - 1), PROPOSAL_ANSWER_RETRY_DELAYS_MS.length - 1)
+    ] ?? PROPOSAL_ANSWER_DELIVERY_LEASE_MS,
+  )
 }
 
 // 期限超過は保存せず、expiresAt と現在時刻から導出する。
@@ -805,16 +807,12 @@ export type LoopConversationReads = {
 
 export const EMPTY_CONVERSATION_READS: LoopConversationReads = { calls: 0, entries: 0, chars: 0 }
 
-export function conversationReadsOf(
-  calls: number,
-  entries: number,
-  chars: number,
-): LoopConversationReads {
+export function conversationReadsOf(calls: number, entries: number, chars: number) {
   return {
     calls: Math.max(0, Math.trunc(calls)),
     entries: Math.max(0, Math.trunc(entries)),
     chars: Math.max(0, Math.trunc(chars)),
-  }
+  } satisfies LoopConversationReads
 }
 
 // ---- delivery 後の effect を確かめる observation snapshot（Issue #10 acceptance 5）----
@@ -883,13 +881,11 @@ export const MAX_EVIDENCE_NUMBERS_SHOWN = 8
 function evidenceNumbersText(label: string, kind: string, numbers: readonly string[]) {
   const shown = numbers.slice(0, MAX_EVIDENCE_NUMBERS_SHOWN)
   const rest = numbers.length - shown.length
-  const listed = shown
+  return `${label} ${kind} ${shown
     .map((entry) => {
       return `#${entry}`
     })
-    .join(' ')
-
-  return `${label} ${kind} ${listed}${rest > 0 ? ` (+${rest})` : ''}`
+    .join(' ')}${rest > 0 ? ` (+${rest})` : ''}`
 }
 
 // 「closed / opened」は open list の membership 変化。「merged」は after の closed PR list で
@@ -940,41 +936,45 @@ type LoopWorkFollowUp =
 export function classifyWorkFollowUp(
   workEvidence: LoopWorkEvidence | null | undefined,
   deltas: readonly LoopGoalEvidenceDelta[],
-): LoopWorkFollowUp {
+) {
   if (workEvidence === undefined || workEvidence === null) {
-    return { kind: 'unknown', reason: 'work evidence が記録されていません' }
+    return {
+      kind: 'unknown',
+      reason: 'work evidence が記録されていません',
+    } satisfies LoopWorkFollowUp
   }
 
   if (workEvidence.verification.status !== 'passed') {
-    return { kind: 'unverified' }
+    return { kind: 'unverified' } satisfies LoopWorkFollowUp
   }
 
   if (deltas.length === 0) {
-    return { kind: 'unknown', reason: '比較可能な前後の観測 snapshot がありません' }
+    return {
+      kind: 'unknown',
+      reason: '比較可能な前後の観測 snapshot がありません',
+    } satisfies LoopWorkFollowUp
   }
 
-  const changeObserved = deltas.some((delta) => {
-    return delta.mergedPrs.length > 0 || delta.closedIssues.length > 0
-  })
-
-  if (changeObserved) {
-    return { kind: 'verified_change_observed' }
+  if (
+    deltas.some((delta) => {
+      return delta.mergedPrs.length > 0 || delta.closedIssues.length > 0
+    })
+  ) {
+    return { kind: 'verified_change_observed' } satisfies LoopWorkFollowUp
   }
 
-  const unclassified = deltas.some((delta) => {
+  return deltas.some((delta) => {
     return delta.unclassifiedPrs.length > 0
   })
-
-  return unclassified
-    ? {
+    ? ({
         kind: 'unknown',
         reason: 'open でなくなった PR が merge されたかを観測から区別できません',
-      }
-    : { kind: 'verified_no_change_observed' }
+      } satisfies LoopWorkFollowUp)
+    : ({ kind: 'verified_no_change_observed' } satisfies LoopWorkFollowUp)
 }
 
 // 参照されている evidence key（delivery 済み request が指す occurrence key）。これらの snapshot は window から落とさない
-export function pinnedEvidenceKeysOf(state: LoopState): Set<string> {
+export function pinnedEvidenceKeysOf(state: LoopState) {
   const keys = new Set<string>()
 
   for (const request of state.injectRequests) {
@@ -993,19 +993,19 @@ export function appendObservationSnapshot(
   observations: readonly LoopObservationSnapshot[],
   snapshot: LoopObservationSnapshot,
   pinnedKeys: ReadonlySet<string> = new Set(),
-): LoopObservationSnapshot[] {
+) {
   const kept = observations.filter((entry) => {
     return entry.occurrenceKey !== snapshot.occurrenceKey
   })
   kept.push(snapshot)
 
   const windowStart = Math.max(0, kept.length - OBSERVATION_SNAPSHOTS_KEPT)
-  const pruned = kept.filter((entry, index) => {
-    return index >= windowStart || pinnedKeys.has(entry.occurrenceKey)
-  })
-
-  // pinned になれる数は inject request の数以下なので、ここでは pinned は落ちない
-  return pruned.slice(-OBSERVATION_SNAPSHOTS_MAX)
+  // pinned になれる数は inject request の数以下なので、末尾の slice で pinned は落ちない
+  return kept
+    .filter((entry, index) => {
+      return index >= windowStart || pinnedKeys.has(entry.occurrenceKey)
+    })
+    .slice(-OBSERVATION_SNAPSHOTS_MAX)
 }
 
 type LoopRunnerState = {
@@ -1070,9 +1070,9 @@ function parseReviewAt(value: string | undefined | null, nowMs: number, defaultD
   }
 
   const trimmed = value.trim()
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/u.test(trimmed)
-  const asDate = dateOnly ? `${trimmed}T00:00:00.000Z` : trimmed
-  const parsed = Date.parse(asDate)
+  const parsed = Date.parse(
+    /^\d{4}-\d{2}-\d{2}$/u.test(trimmed) ? `${trimmed}T00:00:00.000Z` : trimmed,
+  )
 
   if (!isValidReviewAt(trimmed) || !Number.isFinite(parsed)) {
     throw loopError(
@@ -1174,28 +1174,30 @@ function isProposalQuestionInput(value: unknown): value is LoopProposalQuestionI
     return false
   }
 
-  const itemsValid = value.items.every((item) => {
-    return (
-      isRecord(item) &&
-      hasOnlyKeys(item, ['label', 'url', 'currentState']) &&
-      isBoundedText(item.label, 120) &&
-      isProposalReferenceUrl(item.url) &&
-      isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
-    )
-  })
-  const choicesValid = value.choices.every((choice) => {
-    return (
-      isRecord(choice) &&
-      hasOnlyKeys(choice, ['id', 'meaning']) &&
-      (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
-      isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
-    )
-  })
   const choiceIds = value.choices.map((choice) => {
     return isRecord(choice) ? choice.id : undefined
   })
 
-  if (!itemsValid || !choicesValid || new Set(choiceIds).size !== choiceIds.length) {
+  if (
+    !value.items.every((item) => {
+      return (
+        isRecord(item) &&
+        hasOnlyKeys(item, ['label', 'url', 'currentState']) &&
+        isBoundedText(item.label, 120) &&
+        isProposalReferenceUrl(item.url) &&
+        isBoundedText(item.currentState, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+      )
+    }) ||
+    !value.choices.every((choice) => {
+      return (
+        isRecord(choice) &&
+        hasOnlyKeys(choice, ['id', 'meaning']) &&
+        (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
+        isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+      )
+    }) ||
+    new Set(choiceIds).size !== choiceIds.length
+  ) {
     return false
   }
 
@@ -1245,8 +1247,8 @@ export function utcDayKey(epochMs: number) {
   return isoUtc(epochMs).slice(0, 10)
 }
 
-export function defaultSettings(): LoopSettings {
-  return {
+export function defaultSettings() {
+  return typed<LoopSettings>({
     enabled: false,
     mode: 'active',
     tickMinutes: DEFAULT_TICK_MINUTES,
@@ -1264,11 +1266,11 @@ export function defaultSettings(): LoopSettings {
     conversationRead: DEFAULT_CONVERSATION_READ,
     maxInjectsPerDay: DEFAULT_MAX_INJECTS_PER_DAY,
     injectCooldownMinutes: DEFAULT_INJECT_COOLDOWN_MINUTES,
-  }
+  })
 }
 
-export function defaultState(): LoopState {
-  return {
+export function defaultState() {
+  return typed<LoopState>({
     version: LOOP_STATE_VERSION,
     settings: defaultSettings(),
     goals: [],
@@ -1287,14 +1289,14 @@ export function defaultState(): LoopState {
     runs: [],
     proposals: [],
     injectRequests: [],
-  }
+  })
 }
 
 export function normalizeGoalInput(
   input: LoopGoalInput,
   nowMs = Date.now(),
   defaultReviewDays = DEFAULT_GOAL_REVIEW_DAYS,
-): LoopGoal {
+) {
   const key = input.key.trim()
   const objective = input.objective.trim()
 
@@ -1316,20 +1318,18 @@ export function normalizeGoalInput(
     )
   }
 
-  const scope = normalizeEntries(input.scope ?? [], MAX_SCOPE_ENTRIES, MAX_SCOPE_CHARS)
-  const constraints = normalizeEntries(
-    input.constraints ?? [],
-    MAX_CONSTRAINT_ENTRIES,
-    MAX_CONSTRAINT_CHARS,
-  )
   const now = isoUtc(Date.now())
 
-  return {
+  return typed<LoopGoal>({
     identity: randomUUID(),
     key,
     objective,
-    scope,
-    constraints,
+    scope: normalizeEntries(input.scope ?? [], MAX_SCOPE_ENTRIES, MAX_SCOPE_CHARS),
+    constraints: normalizeEntries(
+      input.constraints ?? [],
+      MAX_CONSTRAINT_ENTRIES,
+      MAX_CONSTRAINT_CHARS,
+    ),
     status: 'active',
     createdAt: now,
     updatedAt: now,
@@ -1340,7 +1340,7 @@ export function normalizeGoalInput(
     ...(input.permission === undefined ? {} : { permission: input.permission }),
     // 作ったばかりの goal は一度も巡査していない（次の patrol inject は updatedAt から数える）
     lastPatrolAt: null,
-  }
+  })
 }
 
 function normalizeEntries(values: readonly string[], limit: number, maxChars: number) {
@@ -1432,27 +1432,29 @@ export function goalFingerprintOf(goal: LoopGoal, repos: readonly RepoFingerprin
   })
   // 既存 GitHub adapter の 16 桁 hex と未観測/失敗 sentinel は旧 byte 列を保つ。
   // それ以外の string は GitHub ID の plugin でも tuple 化し、literal unknown 等との衝突を避ける。
-  const legacyGitHubParts = parts.every(({ pluginId, fingerprint }) => {
-    return pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))
-  })
-  const partsText = legacyGitHubParts
-    ? parts
-        .map(({ target, fingerprint }) => {
-          return `${target}:${fingerprint ?? 'unknown'}`
-        })
-        .join(';')
-    : JSON.stringify(
-        parts.map(({ pluginId, target, fingerprint, observed }) => {
-          return [pluginId, target, fingerprint, observed]
-        }),
-      )
-  const goalText = createHash('sha256')
-    .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
-    .digest('hex')
-    .slice(0, 16)
-
   return createHash('sha256')
-    .update(`${goal.updatedAt}|${goalText}|${partsText}`)
+    .update(
+      `${goal.updatedAt}|${createHash('sha256')
+        .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
+        .digest('hex')
+        .slice(0, 16)}|${
+        parts.every(({ pluginId, fingerprint }) => {
+          return (
+            pluginId === 'github' && (fingerprint === null || /^[a-f0-9]{16}$/u.test(fingerprint))
+          )
+        })
+          ? parts
+              .map(({ target, fingerprint }) => {
+                return `${target}:${fingerprint ?? 'unknown'}`
+              })
+              .join(';')
+          : JSON.stringify(
+              parts.map(({ pluginId, target, fingerprint, observed }) => {
+                return [pluginId, target, fingerprint, observed]
+              }),
+            )
+      }`,
+    )
     .digest('hex')
     .slice(0, 16)
 }
@@ -1493,10 +1495,8 @@ export function anyGoalChanged(previous: Record<string, string>, current: Record
 // 同じ goal に対する同じ種類の提案は 1 件に寄せる（人間が応答していない間、観測が変わるたびに積み上がらない）。
 // 根拠の occurrence key と観測 fingerprint は evidence として proposal に残す
 export function proposalKeyOf(input: { goalKeys: readonly string[]; decision: LoopDecision }) {
-  const goalKeys = [...new Set(input.goalKeys)].sort()
-
   return createHash('sha256')
-    .update(`${input.decision}|${goalKeys.join(',')}`)
+    .update(`${input.decision}|${[...new Set(input.goalKeys)].sort().join(',')}`)
     .digest('hex')
     .slice(0, 16)
 }
@@ -1530,12 +1530,13 @@ export function lastInjectAtOf(
   line: { goalKeys: readonly string[]; proposalKey?: string },
 ) {
   const createdAts = requests.flatMap((entry) => {
-    const same =
+    const createdAt =
       (line.proposalKey !== undefined && entry.proposalKey === line.proposalKey) ||
       entry.goalKeys.some((goalKey) => {
         return line.goalKeys.includes(goalKey)
       })
-    const createdAt = same ? parseIso(entry.createdAt) : null
+        ? parseIso(entry.createdAt)
+        : null
 
     return createdAt === null ? [] : [createdAt]
   })
@@ -1571,7 +1572,7 @@ export function tickMinutesOf(settings: LoopSettings) {
   return settings.tickMinutes * 60_000
 }
 
-function isGoalShapeFields(value: unknown): boolean {
+function isGoalShapeFields(value: unknown) {
   if (!isRecord(value)) {
     return false
   }
@@ -1616,11 +1617,11 @@ export function isProposalAutoDispatchAllowed(
   }
 
   return goalKeys.every((key) => {
-    const goal = goals.find((entry) => {
-      return entry.key === key
-    })
-
-    return goal?.autoDispatch ?? globalAutoDispatch
+    return (
+      goals.find((entry) => {
+        return entry.key === key
+      })?.autoDispatch ?? globalAutoDispatch
+    )
   })
 }
 
@@ -1841,16 +1842,14 @@ function isLoopModelUsageShape(value: unknown): value is LoopModelUsage {
     return false
   }
 
-  const tokens = [
-    value.inputTokens,
-    value.outputTokens,
-    value.cacheReadTokens,
-    value.cacheWriteTokens,
-    value.totalTokens,
-  ]
-
   return (
-    tokens.every((count) => {
+    [
+      value.inputTokens,
+      value.outputTokens,
+      value.cacheReadTokens,
+      value.cacheWriteTokens,
+      value.totalTokens,
+    ].every((count) => {
       return isBoundedInt(count, 0, Number.MAX_SAFE_INTEGER)
     }) &&
     typeof value.totalTokens === 'number' &&
@@ -2015,31 +2014,31 @@ function isProposalContextShape(value: unknown): value is LoopProposalContext {
       return false
     }
 
-    const inputItems = question.items.map((item) => {
-      if (!isRecord(item)) {
-        return item
-      }
+    if (
+      !isProposalQuestionInput({
+        question: question.question,
+        items: question.items.map((item) => {
+          if (!isRecord(item)) {
+            return item
+          }
 
-      return { label: item.label, url: item.url, currentState: item.currentState }
-    })
-    const inputQuestion = {
-      question: question.question,
-      items: inputItems,
-      choices: question.choices,
-      ask: question.ask,
-      recommendation: question.recommendation,
-    }
-
-    const legacyStaleQuestion =
-      question.status === 'stale' &&
-      question.items.length === 0 &&
-      Array.isArray(question.choices) &&
-      question.choices.length === 0 &&
-      question.recommendation === null &&
-      isBoundedText(question.question, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
-      isBoundedText(question.ask, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
-
-    if (!isProposalQuestionInput(inputQuestion) && !legacyStaleQuestion) {
+          return { label: item.label, url: item.url, currentState: item.currentState }
+        }),
+        choices: question.choices,
+        ask: question.ask,
+        recommendation: question.recommendation,
+      }) &&
+      // 項目も選択肢も無い stale な旧質問は、そのまま受け付ける
+      !(
+        question.status === 'stale' &&
+        question.items.length === 0 &&
+        Array.isArray(question.choices) &&
+        question.choices.length === 0 &&
+        question.recommendation === null &&
+        isBoundedText(question.question, MAX_PROPOSAL_CONTEXT_TEXT_CHARS) &&
+        isBoundedText(question.ask, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+      )
+    ) {
       return false
     }
 
@@ -2192,18 +2191,6 @@ function isProposalAnswerShape(value: unknown): value is LoopProposalAnswer {
   }
 
   const choices = value.choices
-  const choicesValid =
-    Array.isArray(choices) &&
-    choices.length >= 2 &&
-    choices.length <= MAX_PROPOSAL_CONTEXT_CHOICES &&
-    choices.every((choice) => {
-      return (
-        isRecord(choice) &&
-        hasOnlyKeys(choice, ['id', 'meaning']) &&
-        (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
-        isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
-      )
-    })
   const choiceIds = Array.isArray(choices)
     ? choices.map((choice) => {
         return isRecord(choice) ? choice.id : undefined
@@ -2243,7 +2230,17 @@ function isProposalAnswerShape(value: unknown): value is LoopProposalAnswer {
         isNullableCanonicalIso(target.checkedAt)
       )
     }) &&
-    choicesValid &&
+    Array.isArray(choices) &&
+    choices.length >= 2 &&
+    choices.length <= MAX_PROPOSAL_CONTEXT_CHOICES &&
+    choices.every((choice) => {
+      return (
+        isRecord(choice) &&
+        hasOnlyKeys(choice, ['id', 'meaning']) &&
+        (choice.id === 'a' || choice.id === 'b' || choice.id === 'c') &&
+        isBoundedText(choice.meaning, MAX_PROPOSAL_CONTEXT_TEXT_CHARS)
+      )
+    }) &&
     new Set(choiceIds).size === choiceIds.length &&
     (value.choiceId === null || choiceIds.includes(value.choiceId)) &&
     typeof text === 'string' &&
@@ -2520,7 +2517,7 @@ function isProposalClosureInput(value: unknown): value is LoopProposalClosureInp
 
 // model の answer から DECISION / REASON を読む。形式が無ければ decision = 'invalid'
 
-export function parseDecision(text: string): DecisionParse {
+export function parseDecision(text: string) {
   const lines = text.split(/\r?\n/u)
   let decisionIndex = -1
   let token = ''
@@ -2528,27 +2525,28 @@ export function parseDecision(text: string): DecisionParse {
     return line.startsWith('REQUEST_CONTEXT:') ? [index] : []
   })
   let proposalContext: LoopProposalContextInput | null = null
+  let proposalContextError: string | null = null
   const proposalClosuresIndexes = lines.flatMap((line, index) => {
     return line.startsWith('PROPOSAL_CLOSES:') ? [index] : []
   })
   let proposalClosures: LoopProposalClosureInput[] = []
 
   if (proposalClosuresIndexes.length > 1) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
       reason: 'PROPOSAL_CLOSES 行が複数あります',
       summary: '',
       parsed: false,
       proposalContext: null,
       proposalClosures: [],
-    }
+    })
   }
 
   if (proposalClosuresIndexes.length === 1) {
-    const line = lines[proposalClosuresIndexes[0] ?? -1] ?? ''
-    const matched = PROPOSAL_CLOSES_LINE_PATTERN.exec(line)
     try {
-      const parsedClosures: unknown = JSON.parse(matched?.[1] ?? '')
+      const parsedClosures: unknown = JSON.parse(
+        PROPOSAL_CLOSES_LINE_PATTERN.exec(lines[proposalClosuresIndexes[0] ?? -1] ?? '')?.[1] ?? '',
+      )
       if (
         !Array.isArray(parsedClosures) ||
         parsedClosures.length > MAX_OPEN_PROPOSALS ||
@@ -2563,27 +2561,37 @@ export function parseDecision(text: string): DecisionParse {
       }
       proposalClosures = parsedClosures
     } catch {
-      return {
+      return typed<DecisionParse>({
         decision: 'invalid',
         reason: 'PROPOSAL_CLOSES の形式が不正です',
         summary: '',
         parsed: false,
         proposalContext: null,
         proposalClosures: [],
-      }
+      })
     }
   }
 
   if (requestContextIndexes.length === 1) {
-    const line = lines[requestContextIndexes[0] ?? -1] ?? ''
-    const matched = REQUEST_CONTEXT_LINE_PATTERN.exec(line)
-    const rawContext = matched?.[1] ?? ''
+    const rawContext =
+      REQUEST_CONTEXT_LINE_PATTERN.exec(lines[requestContextIndexes[0] ?? -1] ?? '')?.[1] ?? ''
 
     if (rawContext.length <= MAX_PROPOSAL_CONTEXT_CHARS) {
       try {
         const parsedContext: unknown = JSON.parse(rawContext)
         if (isProposalContextInput(parsedContext)) {
           proposalContext = parsedContext
+        } else if (isRecord(parsedContext) && Array.isArray(parsedContext.questions)) {
+          for (const [index, question] of parsedContext.questions.entries()) {
+            if (
+              isRecord(question) &&
+              Array.isArray(question.items) &&
+              question.items.length > MAX_PROPOSAL_CONTEXT_ITEMS
+            ) {
+              proposalContextError = `REQUEST_CONTEXT の質問 ${index + 1} は対象が ${question.items.length} 件です（上限 ${MAX_PROPOSAL_CONTEXT_ITEMS} 件）`
+              break
+            }
+          }
         }
       } catch {
         // invalid output is rejected below for proposal decisions
@@ -2602,7 +2610,7 @@ export function parseDecision(text: string): DecisionParse {
     }
   }
 
-  const summaryLines = lines
+  const summary = lines
     .filter((line, index) => {
       return (
         index !== decisionIndex &&
@@ -2617,44 +2625,45 @@ export function parseDecision(text: string): DecisionParse {
     .filter((line) => {
       return line !== ''
     })
-  const summary = summaryLines.join('\n').slice(0, MAX_SUMMARY_CHARS)
+    .join('\n')
+    .slice(0, MAX_SUMMARY_CHARS)
 
   if (decisionIndex < 0) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
       reason: 'DECISION 行がありません',
       summary,
       parsed: false,
       proposalContext: null,
       proposalClosures,
-    }
+    })
   }
 
   const decision = isValueFrom(LOOP_DECISIONS, token) ? token : undefined
 
   if (decision === undefined) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
       reason: `unknown decision: ${token.slice(0, 40)}`,
       summary,
       parsed: false,
       proposalContext: null,
       proposalClosures,
-    }
+    })
   }
 
   if (
     PROPOSAL_DECISIONS.includes(decision) &&
     (requestContextIndexes.length !== 1 || proposalContext === null)
   ) {
-    return {
+    return typed<DecisionParse>({
       decision: 'invalid',
-      reason: 'proposal に必要な REQUEST_CONTEXT の形式が不正です',
+      reason: proposalContextError ?? 'proposal に必要な REQUEST_CONTEXT の形式が不正です',
       summary,
       parsed: false,
       proposalContext: null,
       proposalClosures,
-    }
+    })
   }
 
   const reasonLine = lines.slice(decisionIndex + 1).find((line) => {
@@ -2664,12 +2673,12 @@ export function parseDecision(text: string): DecisionParse {
     reasonLine === undefined ? '' : (REASON_LINE_PATTERN.exec(reasonLine)?.[1] ?? '')
   ).trim()
 
-  return {
+  return typed<DecisionParse>({
     decision,
     reason: reason === '' ? 'REASON 行がありません' : reason.slice(0, MAX_REASON_CHARS),
     summary,
     parsed: true,
     proposalContext,
     proposalClosures,
-  }
+  })
 }
