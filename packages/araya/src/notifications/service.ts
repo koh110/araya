@@ -20,6 +20,7 @@ import {
 } from './fallback-store.ts'
 import { createReportFloorStore } from './floor-store.ts'
 import { createNotificationStore, type StoredNotification } from './store.ts'
+import { typed } from '../typed.ts'
 
 export function withinTransportTimeout<T>(
   promise: Promise<T>,
@@ -29,16 +30,18 @@ export function withinTransportTimeout<T>(
   },
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined
-  return Promise.race([
-    promise,
-    new Promise<T>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        return reject(timeoutError())
-      }, timeoutMs)
+  return typed<Promise<T>>(
+    Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          return reject(timeoutError())
+        }, timeoutMs)
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer)
     }),
-  ]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer)
-  })
+  )
 }
 
 // 履歴・journal など local file の読み書きの期限

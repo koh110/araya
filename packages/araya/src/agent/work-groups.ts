@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { typed } from '../typed.ts'
 
 export type WorkGroupTarget = {
   repositoryId: string
@@ -627,10 +628,6 @@ function leaseWithHistory(
       currentHeadSha,
     },
   } satisfies ActiveWorkGroupExecution
-}
-
-function typed<T>(value: T) {
-  return value
 }
 
 export async function openWorkGroupStore(databasePath: string) {
