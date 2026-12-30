@@ -24,8 +24,7 @@ function requestFrame(socketPath: string, frame: string) {
     })
     socket.once('end', () => {
       try {
-        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        resolve(parsed)
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch (error) {
         reject(error)
       }

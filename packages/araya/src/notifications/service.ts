@@ -20,6 +20,7 @@ import {
 } from './fallback-store.ts'
 import { createReportFloorStore } from './floor-store.ts'
 import { createNotificationStore, type StoredNotification } from './store.ts'
+import { typed } from '../typed.ts'
 
 export function withinTransportTimeout<T>(
   promise: Promise<T>,
@@ -27,16 +28,20 @@ export function withinTransportTimeout<T>(
   timeoutError: () => Error = () => {
     return new Error('notification_transport_timeout')
   },
-): Promise<T> {
+) {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<T>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      return reject(timeoutError())
-    }, timeoutMs)
-  })
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer)
-  })
+  return typed<Promise<T>>(
+    Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          return reject(timeoutError())
+        }, timeoutMs)
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer)
+    }),
+  )
 }
 
 // 履歴・journal など local file の読み書きの期限
@@ -60,6 +65,13 @@ function fallbackEventBytes(event: NotificationEvent) {
       return total + Buffer.byteLength(itemId, 'utf8')
     }, 0)
   )
+}
+
+// 指定がない・正の有限値でないときは 15 秒
+function retryBaseMs(configured: number | undefined) {
+  return typeof configured === 'number' && Number.isFinite(configured) && configured > 0
+    ? configured
+    : 15_000
 }
 
 export type NotificationServiceDependencies = {
@@ -124,9 +136,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
   const cachedReportNotifications = new Map<string, CachedReportNotification>()
   let pendingFallbackNotificationBytes = 0
 
-  function toFallbackJournalRecord(
-    fallback: PendingFallbackNotification,
-  ): NotificationFallbackRecord {
+  function toFallbackJournalRecord(fallback: PendingFallbackNotification) {
     return {
       event: fallback.event,
       retainForRetry: fallback.retainForRetry,
@@ -141,7 +151,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
       ),
       attempts: fallback.attempts,
       retryAtMs: fallback.retryAtMs,
-    }
+    } satisfies NotificationFallbackRecord
   }
 
   async function ensureFallbackJournalLoaded() {
@@ -167,7 +177,6 @@ export async function createNotificationService(deps: NotificationServiceDepende
 
         const restored = new Map<string, PendingFallbackNotification>()
         for (const record of records) {
-          const bytes = fallbackEventBytes(record.event)
           restored.set(record.event.id, {
             event: record.event,
             retainForRetry: record.retainForRetry,
@@ -184,7 +193,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
             retryAtMs: record.retryAtMs ?? 0,
             inFlightSinks: new Set(),
             inProgress: false,
-            bytes,
+            bytes: fallbackEventBytes(record.event),
           })
         }
         pendingFallbackNotifications.clear()
@@ -285,14 +294,12 @@ export async function createNotificationService(deps: NotificationServiceDepende
   // 失敗した再試行の backoff（15 秒から倍々で最大 1 時間）。history 側の markFailed と同じ間隔にする
   function scheduleFallbackRetry(fallback: PendingFallbackNotification) {
     fallback.attempts += 1
-    const baseMs =
-      typeof deps.retryBackoffMs === 'number' &&
-      Number.isFinite(deps.retryBackoffMs) &&
-      deps.retryBackoffMs > 0
-        ? deps.retryBackoffMs
-        : 15_000
     fallback.retryAtMs =
-      nowMs() + Math.min(60 * 60 * 1000, baseMs * 2 ** Math.min(fallback.attempts - 1, 8))
+      nowMs() +
+      Math.min(
+        60 * 60 * 1000,
+        retryBaseMs(deps.retryBackoffMs) * 2 ** Math.min(fallback.attempts - 1, 8),
+      )
   }
 
   // retry 時の再 redaction や下限との照合で本文がより強く伏せられたら、journal の event も同じ内容に揃える。
@@ -451,18 +458,18 @@ export async function createNotificationService(deps: NotificationServiceDepende
     }
   }
 
-  function redactStoredEvent(event: NotificationEvent): NotificationEvent {
+  function redactStoredEvent(event: NotificationEvent) {
     return {
       ...event,
       title: event.title === null ? null : truncateNotificationTitle(redactor.redact(event.title)),
       body: truncateNotificationBody(redactor.redact(event.body)),
-    }
+    } satisfies NotificationEvent
   }
 
   // field の候補から redaction マーカーが最も多いものを選ぶ。同数は下限（retained）を優先する。通常の retry では
   // 下限と incoming は同一内容で挙動は変わらず、秘密設定の追加と削除が同時に起きて数が揃っても、すでに伏せた
   // 範囲を失わない。retained 同士の同数は先に並べた側（floor）を残す
-  function strongestRedactedField<T extends string | null>(retained: readonly T[], incoming: T): T {
+  function strongestRedactedField<T extends string | null>(retained: readonly T[], incoming: T) {
     let best: T | undefined
     for (const value of retained) {
       if (best === undefined || countRedactionMarkers(value) > countRedactionMarkers(best))
@@ -478,7 +485,7 @@ export async function createNotificationService(deps: NotificationServiceDepende
   function strongestEvent(
     incoming: NotificationEvent,
     retained: readonly (Pick<NotificationEvent, 'title' | 'body'> | undefined)[],
-  ): NotificationEvent {
+  ) {
     const current = retained.flatMap((candidate) => {
       return candidate === undefined
         ? []
@@ -503,13 +510,128 @@ export async function createNotificationService(deps: NotificationServiceDepende
 
   // report・abort の redaction 下限の読み書き。読めない・書けない・期限内に終わらない場合は
   // 公開できる下限が確定しないので、配送せず NotificationPersistenceError にして再試行へ回す
-  async function withReportFloor<T>(operation: Promise<T>): Promise<T> {
+  async function withReportFloor<T>(operation: Promise<T>) {
     try {
       return await withinTransportTimeout(operation, NOTIFICATION_STORE_TIMEOUT_MS)
     } catch (error) {
       if (error instanceof Error && error.message === 'notification_id_conflict') throw error
       throw createNotificationPersistenceError()
     }
+  }
+
+  // observer の帰属は event×sink 単位の排他で担保する。dispatcher は同一 (event, sink) の
+  // attempt を最大1つだけ走らせ、settlement callback は attempt の slot 解放前に必ず発火する
+  // ため、遅延 settle した callback も当該 sink の現行 attempt に帰属する。event 全体の
+  // generation で gate すると、retry が走った後に settle する正当な成功や unit 進捗が
+  // discard され、journal に配送済み progress が残らなくなる
+  function createFallbackProgressObserver(eventId: string, fallback: PendingFallbackNotification) {
+    return {
+      onAttemptStarted: (sinkId) => {
+        fallback.inFlightSinks.add(sinkId)
+      },
+      onAttemptSettled: async (sinkId, outcome) => {
+        fallback.inFlightSinks.delete(sinkId)
+        if (outcome === 'delivered') fallback.delivered.add(sinkId)
+        if (outcome === 'queued') fallback.queued.add(sinkId)
+        if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
+        await persistFallbackJournal(eventId, fallback.event.kind)
+      },
+      onAttemptTimedOut: (sinkId) => {
+        // dispatcher側のtimeoutはattempt本体の終了を意味しない。当該sinkのin-flight追跡だけ
+        // 解除し、他sinkのretryが恒久的に塞がれないようにする
+        fallback.inFlightSinks.delete(sinkId)
+        if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
+      },
+      // chunk の計画・完了を journal へ保存できないまま次の chunk を送ると、再起動後に送信済みの
+      // chunk を再送する。保存に失敗したら配送 attempt を失敗させ、後続 chunk の送信を止める
+      onUnitPlan: async (sinkId, planHash) => {
+        if (fallback.unitPlanHashes.get(sinkId) !== planHash) {
+          fallback.unitPlanHashes.set(sinkId, planHash)
+          fallback.completedUnitIndexes.set(sinkId, new Set())
+          if (!(await persistFallbackJournal(eventId, fallback.event.kind))) {
+            throw createNotificationPersistenceError()
+          }
+        }
+        const completed = fallback.completedUnitIndexes.get(sinkId)
+        let completedPrefix = 0
+        while (completed?.has(completedPrefix)) completedPrefix += 1
+        return completedPrefix
+      },
+      onUnitDelivered: async (sinkId, planHash, unitIndex) => {
+        if (planHash === undefined || fallback.unitPlanHashes.get(sinkId) !== planHash) {
+          return
+        }
+        const completed = fallback.completedUnitIndexes.get(sinkId) ?? new Set<number>()
+        completed.add(unitIndex)
+        fallback.completedUnitIndexes.set(sinkId, completed)
+        if (!(await persistFallbackJournal(eventId, fallback.event.kind))) {
+          throw createNotificationPersistenceError()
+        }
+      },
+    } satisfies NotificationDeliveryProgressObserver
+  }
+
+  function sinkCompletionCheck(fallback: PendingFallbackNotification) {
+    return function isComplete(sinkId: string) {
+      return fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)
+    }
+  }
+
+  // history へ書いた fallback の行を配送し、結果を journal に反映する。
+  // 停止を検出したら 'stopped' を返し、呼び出し側の retry worker はそこで終える
+  async function deliverStoredFallback(
+    stored: StoredNotification,
+    eventId: string,
+    fallback: PendingFallbackNotification,
+  ) {
+    if (deps.stopSignal.aborted) {
+      fallback.inProgress = fallback.inFlightSinks.size > 0
+      return 'stopped'
+    }
+    await restoreFallbackProgress(eventId, fallback)
+    if (deps.stopSignal.aborted) {
+      fallback.inProgress = fallback.inFlightSinks.size > 0
+      return 'stopped'
+    }
+    try {
+      await markFallbackDeliveries(
+        eventId,
+        await notificationDispatcher.deliver(stored, {
+          sinkIds: fallback.requiredSinks,
+        }),
+      )
+    } catch (error) {
+      await markFallbackDeliveries(eventId, notificationDeliveryFailureResult(error))
+      throw error
+    }
+    if (![...fallback.requiredSinks].every(sinkCompletionCheck(fallback))) {
+      fallback.inProgress = fallback.inFlightSinks.size > 0
+      await persistFallbackJournal(eventId, fallback.event.kind)
+    } else {
+      await forgetFallbackNotification(eventId, fallback)
+    }
+    return 'settled'
+  }
+
+  // journal に無い history の未配送を、現在の redaction を通して再送する
+  async function redeliverPending(pending: readonly NotificationEvent[]) {
+    if (deps.stopSignal.aborted) return 'stopped'
+    await Promise.allSettled(
+      pending.map(async (event) => {
+        const redacted = redactStoredEvent(event)
+        let toDeliver = event
+        if (redacted.title !== event.title || redacted.body !== event.body) {
+          toDeliver =
+            (notificationStore === undefined
+              ? undefined
+              : await notificationStore.reconcileStoredEvent(redacted)) ?? redacted
+        }
+        // 再 redaction の I/O 中に停止した場合、新しい配送 attempt を始めない
+        if (deps.stopSignal.aborted) return undefined
+        return await notificationDispatcher?.deliver(toDeliver)
+      }),
+    )
+    return 'settled'
   }
 
   async function deliverNotification(
@@ -527,11 +649,10 @@ export async function createNotificationService(deps: NotificationServiceDepende
     const retain = options.retainForRetry === true
     // fallback journal は history への受付が失敗したときの退避先。読めなくても history への受付は試みる。
     // 退避が必要になった時点で、読めていない journal を空の集合で上書きせず失敗させる
-    const journalReady = await ensureFallbackJournalLoaded()
-    const redactedEvent = redactStoredEvent(event)
-    const existingFallback = journalReady
-      ? pendingFallbackNotifications.get(redactedEvent.id)
+    const existingFallback = (await ensureFallbackJournalLoaded())
+      ? pendingFallbackNotifications.get(event.id)
       : undefined
+    const redactedEvent = redactStoredEvent(event)
     const cachedReport = retain ? cachedReportNotifications.get(redactedEvent.id) : undefined
     if (
       existingFallback !== undefined &&
@@ -578,12 +699,6 @@ export async function createNotificationService(deps: NotificationServiceDepende
     // 照合で得た配送完了状態を記憶する。直後の append が失敗しても、完了済み sink を再配送しない
     if (pinnedReport !== undefined) rememberStoredReport(pinnedReport)
     const knownReport = retain ? cachedReportNotifications.get(redactedEvent.id) : undefined
-    const createdAtMs =
-      pinnedReport?.createdAtMs ??
-      existingFallback?.event.createdAtMs ??
-      knownReport?.event.createdAtMs ??
-      floor?.createdAtMs ??
-      redactedEvent.createdAtMs
     const safeEvent: NotificationEvent =
       pinnedReport !== undefined
         ? {
@@ -596,7 +711,14 @@ export async function createNotificationService(deps: NotificationServiceDepende
               ? {}
               : { sourceItemIds: pinnedReport.sourceItemIds }),
           }
-        : { ...floorEvent, createdAtMs }
+        : {
+            ...floorEvent,
+            createdAtMs:
+              existingFallback?.event.createdAtMs ??
+              knownReport?.event.createdAtMs ??
+              floor?.createdAtMs ??
+              redactedEvent.createdAtMs,
+          }
     if (retain && floorStore !== undefined) {
       // 公開する内容を、配送より前に下限として記録する
       await withReportFloor(
@@ -662,62 +784,13 @@ export async function createNotificationService(deps: NotificationServiceDepende
           }
         }
         fallback.inProgress = true
-        // observer の帰属は event×sink 単位の排他で担保する。dispatcher は同一 (event, sink) の
-        // attempt を最大1つだけ走らせ、settlement callback は attempt の slot 解放前に必ず発火する
-        // ため、遅延 settle した callback も当該 sink の現行 attempt に帰属する。event 全体の
-        // generation で gate すると、retry が走った後に settle する正当な成功や unit 進捗が
-        // discard され、journal に配送済み progress が残らなくなる
-        const progressObserver: NotificationDeliveryProgressObserver = {
-          onAttemptStarted: (sinkId) => {
-            fallback.inFlightSinks.add(sinkId)
-          },
-          onAttemptSettled: async (sinkId, outcome) => {
-            fallback.inFlightSinks.delete(sinkId)
-            if (outcome === 'delivered') fallback.delivered.add(sinkId)
-            if (outcome === 'queued') fallback.queued.add(sinkId)
-            if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
-            await persistFallbackJournal(eventToDeliver.id, fallback.event.kind)
-          },
-          onAttemptTimedOut: (sinkId) => {
-            // dispatcher側のtimeoutはattempt本体の終了を意味しない。当該sinkのin-flight追跡だけ
-            // 解除し、他sinkのretryが恒久的に塞がれないようにする
-            fallback.inFlightSinks.delete(sinkId)
-            if (fallback.inFlightSinks.size === 0) fallback.inProgress = false
-          },
-          // chunk の計画・完了を journal へ保存できないまま次の chunk を送ると、再起動後に送信済みの
-          // chunk を再送する。保存に失敗したら配送 attempt を失敗させ、後続 chunk の送信を止める
-          onUnitPlan: async (sinkId, planHash) => {
-            if (fallback.unitPlanHashes.get(sinkId) !== planHash) {
-              fallback.unitPlanHashes.set(sinkId, planHash)
-              fallback.completedUnitIndexes.set(sinkId, new Set())
-              if (!(await persistFallbackJournal(eventToDeliver.id, fallback.event.kind))) {
-                throw createNotificationPersistenceError()
-              }
-            }
-            const completed = fallback.completedUnitIndexes.get(sinkId)
-            let completedPrefix = 0
-            while (completed?.has(completedPrefix)) completedPrefix += 1
-            return completedPrefix
-          },
-          onUnitDelivered: async (sinkId, planHash, unitIndex) => {
-            if (planHash === undefined || fallback.unitPlanHashes.get(sinkId) !== planHash) {
-              return
-            }
-            const completed = fallback.completedUnitIndexes.get(sinkId) ?? new Set<number>()
-            completed.add(unitIndex)
-            fallback.completedUnitIndexes.set(sinkId, completed)
-            if (!(await persistFallbackJournal(eventToDeliver.id, fallback.event.kind))) {
-              throw createNotificationPersistenceError()
-            }
-          },
-        }
         try {
           const completedSinks = new Map<string, 'delivered' | 'queued'>()
           for (const sinkId of fallback.delivered) completedSinks.set(sinkId, 'delivered')
           for (const sinkId of fallback.queued) completedSinks.set(sinkId, 'queued')
           const result = await dispatcher.deliver(eventToDeliver, {
             track,
-            progressObserver,
+            progressObserver: createFallbackProgressObserver(eventToDeliver.id, fallback),
             completedSinks,
             sinkIds: fallback.requiredSinks,
           })
@@ -876,11 +949,12 @@ export async function createNotificationService(deps: NotificationServiceDepende
     cachedReportNotifications.delete(eventId)
     // history の pin と redaction の下限は別々に解除する。片方が失敗しても他方は解除し、
     // 残った分は保持期間（どちらも 180 日）で回収される
-    const outcomes = await Promise.allSettled([
-      notificationStore?.releaseForRetry(eventId),
-      reportFloorStore?.release(eventId),
-    ])
-    const failed = outcomes.find((outcome) => {
+    const failed = (
+      await Promise.allSettled([
+        notificationStore?.releaseForRetry(eventId),
+        reportFloorStore?.release(eventId),
+      ])
+    ).find((outcome) => {
       return outcome.status === 'rejected'
     })
     if (failed?.status === 'rejected') throw failed.reason
@@ -948,10 +1022,12 @@ export async function createNotificationService(deps: NotificationServiceDepende
               // 1sinkのattemptがhangしても他sinkのretryを止めない。required sinks全体が
               // in-flightの時のみskipする
               if (candidate.inFlightSinks.size === 0) return !candidate.inProgress
-              const idleSinks = [...candidate.requiredSinks].filter((sinkId) => {
-                return !candidate.inFlightSinks.has(sinkId)
-              })
-              return !candidate.inProgress || idleSinks.length > 0
+              return (
+                !candidate.inProgress ||
+                [...candidate.requiredSinks].some((sinkId) => {
+                  return !candidate.inFlightSinks.has(sinkId)
+                })
+              )
             })
             .slice(0, 25)) {
             if (deps.stopSignal.aborted) return
@@ -962,16 +1038,18 @@ export async function createNotificationService(deps: NotificationServiceDepende
             // coordination 用の generation は持たない
             try {
               const registered = new Set(notificationDispatcher.sinkIds)
-              function isComplete(sinkId: string) {
-                return fallback.delivered.has(sinkId) || fallback.queued.has(sinkId)
-              }
+              const isComplete = sinkCompletionCheck(fallback)
 
               // 義務は受付時に決まっている。登録されている sink のうち義務を負うものだけを配送し、
               // 登録されていない（縮退・設定削除中の）sink の義務は保持して期限まで待つ
-              const activeSinks = [...fallback.requiredSinks].filter((sinkId) => {
-                return registered.has(sinkId)
-              })
-              if (fallback.inFlightSinks.size === 0 && activeSinks.every(isComplete)) {
+              if (
+                fallback.inFlightSinks.size === 0 &&
+                [...fallback.requiredSinks]
+                  .filter((sinkId) => {
+                    return registered.has(sinkId)
+                  })
+                  .every(isComplete)
+              ) {
                 fallback.inProgress = false
                 // 成功済み配送をhistory rowに反映してからjournalを破棄する。先に破棄すると
                 // 通常outboxが配送済み通知をpendingとみなし、二重配送する
@@ -1000,39 +1078,16 @@ export async function createNotificationService(deps: NotificationServiceDepende
                       body: reconciledRow.body,
                     }
               await adoptFallbackEvent(eventId, fallback, historyEvent)
-              const stored = await notificationStore.append(
-                historyEvent,
-                [...fallback.requiredSinks],
-                {
-                  retainForRetry: fallback.retainForRetry,
-                },
-              )
-              if (deps.stopSignal.aborted) {
-                fallback.inProgress = fallback.inFlightSinks.size > 0
-                return
-              }
-              await restoreFallbackProgress(eventId, fallback)
-              if (deps.stopSignal.aborted) {
-                fallback.inProgress = fallback.inFlightSinks.size > 0
-                return
-              }
-              try {
-                await markFallbackDeliveries(
-                  eventId,
-                  await notificationDispatcher.deliver(stored, {
-                    sinkIds: fallback.requiredSinks,
+              if (
+                (await deliverStoredFallback(
+                  await notificationStore.append(historyEvent, [...fallback.requiredSinks], {
+                    retainForRetry: fallback.retainForRetry,
                   }),
-                )
-              } catch (error) {
-                const partial = notificationDeliveryFailureResult(error)
-                await markFallbackDeliveries(eventId, partial)
-                throw error
-              }
-              if (![...fallback.requiredSinks].every(isComplete)) {
-                fallback.inProgress = fallback.inFlightSinks.size > 0
-                await persistFallbackJournal(eventId, fallback.event.kind)
-              } else {
-                await forgetFallbackNotification(eventId, fallback)
+                  eventId,
+                  fallback,
+                )) === 'stopped'
+              ) {
+                return
               }
             } catch {
               // 保存・配送障害は backoff を置いて次回の bounded retry で再試行する。本文と例外内容は記録しない
@@ -1041,25 +1096,16 @@ export async function createNotificationService(deps: NotificationServiceDepende
             }
           }
           if (deps.stopSignal.aborted) return
-          const fallbackEventIds = new Set(pendingFallbackNotifications.keys())
-          const pending = await notificationDispatcher.pending(25, fallbackEventIds)
-          if (deps.stopSignal.aborted) return
-          await Promise.allSettled(
-            pending.map(async (event) => {
-              const redacted = redactStoredEvent(event)
-              let toDeliver = event
-              if (redacted.title !== event.title || redacted.body !== event.body) {
-                const reconciled =
-                  notificationStore === undefined
-                    ? undefined
-                    : await notificationStore.reconcileStoredEvent(redacted)
-                toDeliver = reconciled ?? redacted
-              }
-              // 再 redaction の I/O 中に停止した場合、新しい配送 attempt を始めない
-              if (deps.stopSignal.aborted) return undefined
-              return await notificationDispatcher?.deliver(toDeliver)
-            }),
-          )
+          if (
+            (await redeliverPending(
+              await notificationDispatcher.pending(
+                25,
+                new Set(pendingFallbackNotifications.keys()),
+              ),
+            )) === 'stopped'
+          ) {
+            return
+          }
         }
       } catch {
         logSafe({ type: 'notification_retry_failed' })

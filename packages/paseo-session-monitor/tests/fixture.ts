@@ -3,12 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-export type FixtureDb = {
+type FixtureDb = {
   readonly path: string
   close(): void
 }
 
-export function createFixtureDb(): FixtureDb {
+export function createFixtureDb() {
   const dir = mkdtempSync(join(tmpdir(), 'session-monitor-test-'))
   const path = join(dir, 'agent.sqlite')
   const db = new DatabaseSync(path)
@@ -37,14 +37,14 @@ export function createFixtureDb(): FixtureDb {
       db.close()
       rmSync(dir, { recursive: true, force: true })
     },
-  }
+  } satisfies FixtureDb
 }
 
 export function insertConversation(
   db: DatabaseSync,
   id: number,
   owner?: { conversationId: number; taskId: string },
-): void {
+) {
   db.prepare(
     'insert into conversations (id, owner_conversation_id, owner_task_id) values (?, ?, ?)',
   ).run(id, owner?.conversationId ?? null, owner?.taskId ?? null)
@@ -53,7 +53,7 @@ export function insertConversation(
 export function insertTask(
   db: DatabaseSync,
   options: { id: string; conversationId: number; kind: string; status: string; record?: unknown },
-): void {
+) {
   db.prepare(
     'insert into tasks (id, conversation_id, kind, status, record) values (?, ?, ?, ?, ?)',
   ).run(
@@ -73,15 +73,14 @@ export function insertAssistantEntry(
     timestamp: number
     content: Array<Record<string, unknown>>
   },
-): void {
-  const record = {
-    kind: 'pi.assistant',
-    model: [{ role: 'assistant', content: options.content, timestamp: options.timestamp }],
-  }
+) {
   db.prepare('insert into entries (id, conversation_id, record) values (?, ?, ?)').run(
     options.id,
     options.conversationId,
-    JSON.stringify(record),
+    JSON.stringify({
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', content: options.content, timestamp: options.timestamp }],
+    }),
   )
 }
 
@@ -94,18 +93,24 @@ export function insertUserEntry(
     text: string
     content?: string | Array<Record<string, unknown>>
   },
-): void {
-  // 実DBの pi.user は content がプレーンな文字列のことがある（pi-durable persistence）
-  const content =
-    options.content !== undefined ? options.content : [{ type: 'text', text: options.text }]
-  const record = {
-    kind: 'pi.user',
-    model: [{ role: 'user', content, timestamp: options.timestamp }],
-  }
+) {
   db.prepare('insert into entries (id, conversation_id, record) values (?, ?, ?)').run(
     options.id,
     options.conversationId,
-    JSON.stringify(record),
+    JSON.stringify({
+      kind: 'pi.user',
+      model: [
+        {
+          role: 'user',
+          // 実DBの pi.user は content がプレーンな文字列のことがある（pi-durable persistence）
+          content:
+            options.content !== undefined
+              ? options.content
+              : [{ type: 'text', text: options.text }],
+          timestamp: options.timestamp,
+        },
+      ],
+    }),
   )
 }
 
@@ -119,23 +124,22 @@ export function insertToolResultEntry(
     isError: boolean
     text: string
   },
-): void {
-  const record = {
-    kind: 'pi.tool-result',
-    model: [
-      {
-        role: 'toolResult',
-        toolName: options.toolName,
-        isError: options.isError,
-        content: [{ type: 'text', text: options.text }],
-        timestamp: options.timestamp,
-      },
-    ],
-  }
+) {
   db.prepare('insert into entries (id, conversation_id, record) values (?, ?, ?)').run(
     options.id,
     options.conversationId,
-    JSON.stringify(record),
+    JSON.stringify({
+      kind: 'pi.tool-result',
+      model: [
+        {
+          role: 'toolResult',
+          toolName: options.toolName,
+          isError: options.isError,
+          content: [{ type: 'text', text: options.text }],
+          timestamp: options.timestamp,
+        },
+      ],
+    }),
   )
 }
 
@@ -148,8 +152,10 @@ export function insertReporterTask(
     mainConversationId: number
     childConversationId: number
     status?: string
+    requestId?: unknown
+    goalKeys?: unknown
   },
-): void {
+) {
   insertTask(db, {
     id: options.id,
     conversationId: options.conversationId,
@@ -161,6 +167,8 @@ export function insertReporterTask(
         name: options.name,
         mainConversationId: options.mainConversationId,
         childConversationId: options.childConversationId,
+        requestId: options.requestId,
+        goalKeys: options.goalKeys,
       },
     },
   })

@@ -47,21 +47,22 @@ async function makeDataDir() {
 }
 
 test('discord-config: .env の本文は comment と空行を無視して NAME=value を読む', () => {
-  const settings = parseDiscordEnvFile(
-    [
-      '# setup',
-      '',
-      `ARAYA_DISCORD_BOT_TOKEN =  ${BOT_TOKEN} `,
-      'ARAYA_DISCORD_ALLOWED_USER_IDS=12345678901234569, 12345678901234570',
-      '   # 末尾の comment',
-      '',
-    ].join('\n'),
+  assert.deepEqual(
+    parseDiscordEnvFile(
+      [
+        '# setup',
+        '',
+        `ARAYA_DISCORD_BOT_TOKEN =  ${BOT_TOKEN} `,
+        'ARAYA_DISCORD_ALLOWED_USER_IDS=12345678901234569, 12345678901234570',
+        '   # 末尾の comment',
+        '',
+      ].join('\n'),
+    ),
+    {
+      ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
+      ARAYA_DISCORD_ALLOWED_USER_IDS: '12345678901234569, 12345678901234570',
+    },
   )
-
-  assert.deepEqual(settings, {
-    ARAYA_DISCORD_BOT_TOKEN: BOT_TOKEN,
-    ARAYA_DISCORD_ALLOWED_USER_IDS: '12345678901234569, 12345678901234570',
-  })
 
   assert.throws(() => {
     return parseDiscordEnvFile('not a setting line')
@@ -87,9 +88,7 @@ test('discord-config: .env の本文は comment と空行を無視して NAME=va
 })
 
 test('discord-config: 設定の検証。値はエラー消息に出さず、欠けた名前だけを列挙する', () => {
-  const config = validateDiscordSettings(SETTINGS)
-
-  assert.deepEqual(config, {
+  assert.deepEqual(validateDiscordSettings(SETTINGS), {
     botToken: BOT_TOKEN,
     applicationId: APPLICATION_ID,
     guildId: GUILD_ID,
@@ -195,11 +194,16 @@ test('discord-config: init は ARAYA_DATA_DIR/.env を mode 0600 で作成し、
   const dataDir = path.join(root, 'new-data')
 
   try {
-    const created = await createDiscordEnvFile(dataDir)
     const envFilePath = path.join(dataDir, '.env')
+
+    assert.deepEqual(await createDiscordEnvFile(dataDir), {
+      created: true,
+      envFilePath,
+      mode: '0600',
+    })
+
     const content = await fs.readFile(envFilePath, 'utf8')
 
-    assert.deepEqual(created, { created: true, envFilePath, mode: '0600' })
     assert.equal((await fs.stat(envFilePath)).mode & 0o777, 0o600)
     for (const key of DISCORD_CONFIG_KEYS) {
       assert.ok(content.includes(`${key}=`), key)
@@ -216,8 +220,10 @@ test('discord-config: init は ARAYA_DATA_DIR/.env を mode 0600 で作成し、
 
 test('discord-config: 1Password が解決した環境変数は .env の参照より優先する', async () => {
   const dataDir = await makeDataDir()
-  const reference = 'op://vault/item/bot-token'
-  const fileSettings: Record<string, string> = { ...SETTINGS, ARAYA_DISCORD_BOT_TOKEN: reference }
+  const fileSettings: Record<string, string> = {
+    ...SETTINGS,
+    ARAYA_DISCORD_BOT_TOKEN: 'op://vault/item/bot-token',
+  }
 
   try {
     await fs.writeFile(
@@ -319,9 +325,7 @@ test('discord-config: file がある場合は解決済み環境変数を優先�
   const dataDir = await makeDataDir()
 
   try {
-    const off = await loadDiscordConfig(dataDir, { ARAYA_DATA_DIR: dataDir })
-
-    assert.deepEqual(off, {
+    assert.deepEqual(await loadDiscordConfig(dataDir, { ARAYA_DATA_DIR: dataDir }), {
       enabled: false,
       reason: 'not_configured',
       envFilePath: discordEnvFilePath(dataDir),

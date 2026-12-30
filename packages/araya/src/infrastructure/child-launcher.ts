@@ -38,7 +38,7 @@ export function stderrLineWriter(
     process.stderr.write(chunk)
   },
 ) {
-  return (line: string): void => {
+  return (line: string) => {
     sink(`${line}\n`)
   }
 }
@@ -65,6 +65,12 @@ function pipeRedactedLines(
 ) {
   let buffer = ''
 
+  // 引数は buffer を更新する前に切り出される
+  function takeLine(line: string, rest: string) {
+    buffer = rest
+    write(redactSecretValues(line, secretValues))
+  }
+
   stream.setEncoding('utf8')
   stream.on('data', (chunk: string) => {
     buffer += chunk
@@ -83,9 +89,7 @@ function pipeRedactedLines(
         return
       }
 
-      const line = buffer.slice(0, index)
-      buffer = buffer.slice(index + 1)
-      write(redactSecretValues(line, secretValues))
+      takeLine(buffer.slice(0, index), buffer.slice(index + 1))
     }
   })
   stream.on('end', () => {
@@ -109,20 +113,20 @@ export async function launchChildAndWait(options: {
     args: string[]
     env: NodeJS.ProcessEnv
   }) => ChildProcess
-}): Promise<ChildStopOutcome> {
-  const spawnChild =
-    options.spawnChild ??
-    ((input) => {
-      return spawn(input.command, input.args, {
-        env: input.env,
-        shell: false,
-        stdio: ['ignore', 'ignore', 'pipe'],
-      })
-    })
+}) {
   let child: ChildProcess
 
   try {
-    child = spawnChild({
+    child = (
+      options.spawnChild ??
+      ((input) => {
+        return spawn(input.command, input.args, {
+          env: input.env,
+          shell: false,
+          stdio: ['ignore', 'ignore', 'pipe'],
+        })
+      })
+    )({
       command: options.command,
       args: options.args,
       env: options.env,
@@ -130,7 +134,11 @@ export async function launchChildAndWait(options: {
   } catch {
     options.writeError(`${options.label}: child を起動できません`)
 
-    return Promise.resolve({ exitCode: 127, signal: null, killedByLauncher: false })
+    return Promise.resolve({
+      exitCode: 127,
+      signal: null,
+      killedByLauncher: false,
+    } satisfies ChildStopOutcome)
   }
 
   if (child.stderr !== null) {
@@ -169,19 +177,19 @@ export async function launchChildAndWait(options: {
       process.off('SIGINT', onInterrupt)
       resolve(outcome)
     }
-    function outcomeFromExit(): ChildStopOutcome {
+    function outcomeFromExit() {
       const code = exitCode
 
       if (killedByLauncher) {
-        return { exitCode: 1, signal: exitSignal, killedByLauncher }
+        return { exitCode: 1, signal: exitSignal, killedByLauncher } satisfies ChildStopOutcome
       }
 
       if (code !== null) {
-        return { exitCode: code, signal: exitSignal, killedByLauncher }
+        return { exitCode: code, signal: exitSignal, killedByLauncher } satisfies ChildStopOutcome
       }
 
       // signal で死んだ（SIGKILL 等）のは異常。systemd に失敗として伝える
-      return { exitCode: 1, signal: exitSignal, killedByLauncher }
+      return { exitCode: 1, signal: exitSignal, killedByLauncher } satisfies ChildStopOutcome
     }
     // child の stderr 最後の 1 行（crash trace など）が launcher log から落ちないよう、stdio が閉じるまで待つ。
     // 閉じないまま待ち続けると unit の stop job を延ばすので上限を置く

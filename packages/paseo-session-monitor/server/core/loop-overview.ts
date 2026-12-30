@@ -11,13 +11,15 @@ import type {
   LoopInjectSummary,
   LoopOverview,
   LoopProposalSummary,
+  LoopWorkSessionSummary,
 } from '../../shared/core/types.ts'
+import { redactSecrets, truncate } from './redact.ts'
 
 export type { LoopOverview }
 
 const MAX_TEXT = 160
 
-function truncateText(value: unknown): string {
+function truncateText(value: unknown) {
   if (typeof value !== 'string') {
     return ''
   }
@@ -25,7 +27,7 @@ function truncateText(value: unknown): string {
   return collapsed.length > MAX_TEXT ? `${collapsed.slice(0, MAX_TEXT - 1)}…` : collapsed
 }
 
-function stringList(value: unknown): string[] {
+function stringList(value: unknown) {
   if (!Array.isArray(value)) {
     return []
   }
@@ -39,7 +41,44 @@ function stringList(value: unknown): string[] {
   return result
 }
 
-function nullableString(value: unknown): string | null {
+// 終了済み作業 session の根拠（workEvidence）を表示用サマリにする。workEvidence が無ければ null。
+// verification の method / result は切り詰め + redaction し、target の value・reportRef の本文は持たせない。
+function workSessionSummary(inject: Record<string, unknown>) {
+  const evidence = inject.workEvidence
+  if (!isRecord(evidence)) {
+    return null
+  }
+  const verification = isRecord(evidence.verification) ? evidence.verification : {}
+  const status = nullableString(verification.status)
+  return {
+    key: String(inject.key ?? ''),
+    requestId: nullableString(inject.requestId),
+    decision: String(inject.decision ?? ''),
+    patrolGoalKey: nullableString(inject.patrolGoalKey),
+    goalKeys: stringList(inject.goalKeys),
+    outcome: nullableString(evidence.outcome) ?? nullableString(inject.workOutcome) ?? '',
+    startedAt: nullableString(evidence.startedAt),
+    finishedAt: nullableString(evidence.finishedAt),
+    durationMs: typeof evidence.durationMs === 'number' ? evidence.durationMs : null,
+    attempts: typeof evidence.attempts === 'number' ? evidence.attempts : null,
+    targetKind:
+      (isRecord(evidence.target) ? nullableString(evidence.target.kind) : null) ?? 'unknown',
+    hasReportRef: isRecord(evidence.reportRef),
+    verificationStatus: status ?? 'unknown',
+    verificationMethod:
+      status === 'passed' || status === 'failed'
+        ? truncate(redactSecrets(String(verification.method ?? '')), MAX_TEXT) || null
+        : null,
+    verificationResult:
+      status === 'passed' || status === 'failed'
+        ? truncate(redactSecrets(String(verification.result ?? '')), MAX_TEXT) || null
+        : status === 'unknown'
+          ? truncate(redactSecrets(String(verification.reason ?? '')), MAX_TEXT) || null
+          : null,
+  } satisfies LoopWorkSessionSummary
+}
+
+function nullableString(value: unknown) {
   return typeof value === 'string' ? value : null
 }
 
@@ -47,7 +86,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function goalSummary(goal: Record<string, unknown>): LoopGoalSummary {
+function goalSummary(goal: Record<string, unknown>) {
   return {
     key: truncateText(goal.key),
     status: truncateText(goal.status),
@@ -58,112 +97,55 @@ function goalSummary(goal: Record<string, unknown>): LoopGoalSummary {
     updatedAt: nullableString(goal.updatedAt),
     reviewAt: nullableString(goal.reviewAt),
     lastPatrolAt: nullableString(goal.lastPatrolAt),
-  }
+  } satisfies LoopGoalSummary
 }
 
-export function loopOverview(
-  statePath: string,
-  now = Date.now(),
-  goalEditingEnabled = true,
-): LoopOverview {
-  const emptyWarnings: string[] = []
-  if (!existsSync(statePath)) {
-    return {
-      statePath,
-      available: false,
-      goalEditingEnabled,
-      settings: { enabled: null, mode: null, tickMinutes: null, maxRunsPerDay: null },
-      loop: { consecutiveFailures: null, failureCooldownUntil: null, observationCount: 0 },
-      goals: [],
-      pendingProposals: [],
-      recentRuns: { count: 0, lastRunAt: null },
-      injectRequests: [],
-      workerSessions: { running: 0, finished: 0, noRecord: 0 },
-      warnings: [`loop state.json が見つかりません: ${statePath}`],
-    }
-  }
-  let raw: Record<string, unknown>
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(statePath, 'utf8'))
-    if (!isRecord(parsed)) {
-      throw new Error('loop state.json must contain an object')
-    }
-    raw = parsed
-  } catch (error) {
-    emptyWarnings.push(
-      `loop state.json を読めません: ${error instanceof Error ? error.message : String(error)}`,
-    )
-    return {
-      statePath,
-      available: false,
-      goalEditingEnabled,
-      settings: { enabled: null, mode: null, tickMinutes: null, maxRunsPerDay: null },
-      loop: { consecutiveFailures: null, failureCooldownUntil: null, observationCount: 0 },
-      goals: [],
-      pendingProposals: [],
-      recentRuns: { count: 0, lastRunAt: null },
-      injectRequests: [],
-      workerSessions: { running: 0, finished: 0, noRecord: 0 },
-      warnings: emptyWarnings,
-    }
-  }
+// 返り値の型を書かずに、loopOverview の各 return を LoopOverview にそろえる
+function asLoopOverview(overview: LoopOverview) {
+  return overview
+}
 
-  const settings = isRecord(raw.settings) ? raw.settings : {}
-  const loop = isRecord(raw.loop) ? raw.loop : {}
-  const goals = Array.isArray(raw.goals) ? raw.goals.filter(isRecord) : []
-  const proposals = Array.isArray(raw.proposals) ? raw.proposals.filter(isRecord) : []
-  const runs = Array.isArray(raw.runs) ? raw.runs.filter(isRecord) : []
-  const injects = Array.isArray(raw.injectRequests) ? raw.injectRequests.filter(isRecord) : []
-  const goalsByKey = new Map(
-    goals.map((goal) => {
-      return [String(goal.key ?? ''), goal]
-    }),
-  )
-  const proposalsByKey = new Map(
-    proposals.map((proposal) => {
-      return [String(proposal.key ?? ''), proposal]
-    }),
-  )
-
-  // proposal の永続 status は open / resolved。期限切れは expiresAt から算出する。
-  // 「承認待ち」は期限内の open。"pending" は inject の語彙で proposal には存在しない
-  const pendingProposals: LoopProposalSummary[] = proposals
+// proposal の永続 status は open / resolved。期限切れは expiresAt から算出する。
+// 「承認待ち」は期限内の open。"pending" は inject の語彙で proposal には存在しない
+function summarizePendingProposals(
+  proposals: Record<string, unknown>[],
+  goalsByKey: Map<string, Record<string, unknown>>,
+  now: number,
+) {
+  return proposals
     .filter((proposal) => {
       const expiresAt =
         typeof proposal.expiresAt === 'string' ? Date.parse(proposal.expiresAt) : Number.NaN
-      const questions =
-        typeof proposal.context === 'object' &&
+      return (
+        proposal.status === 'open' &&
+        (typeof proposal.context === 'object' &&
         proposal.context !== null &&
         'questions' in proposal.context &&
         Array.isArray(proposal.context.questions)
           ? proposal.context.questions
           : []
-      const hasActiveQuestion = questions.some((question) => {
-        return (
-          typeof question === 'object' &&
-          question !== null &&
-          'status' in question &&
-          question.status === 'active'
-        )
-      })
-      return (
-        proposal.status === 'open' &&
-        hasActiveQuestion &&
+        ).some((question) => {
+          return (
+            typeof question === 'object' &&
+            question !== null &&
+            'status' in question &&
+            question.status === 'active'
+          )
+        }) &&
         (!Number.isFinite(expiresAt) || expiresAt > now)
       )
     })
     .map((proposal) => {
       const goalKeys = stringList(proposal.goalKeys)
-      const goals = [...new Set(goalKeys)].flatMap((key) => {
-        const goal = goalsByKey.get(key)
-        return goal === undefined ? [] : [goalSummary(goal)]
-      })
       return {
         key: String(proposal.key ?? ''),
         decision: String(proposal.decision ?? ''),
         reason: typeof proposal.reason === 'string' ? proposal.reason : '',
         goalKeys,
-        goals,
+        goals: [...new Set(goalKeys)].flatMap((key) => {
+          const goal = goalsByKey.get(key)
+          return goal === undefined ? [] : [goalSummary(goal)]
+        }),
         status: String(proposal.status ?? ''),
         createdAt: nullableString(proposal.createdAt),
         updatedAt: nullableString(proposal.updatedAt),
@@ -171,37 +153,41 @@ export function loopOverview(
         reminders: typeof proposal.reminders === 'number' ? proposal.reminders : null,
         expiresAt: nullableString(proposal.expiresAt),
         evidenceOccurrenceKeys: stringList(proposal.evidenceOccurrenceKeys),
-      }
+      } satisfies LoopProposalSummary
     })
+}
 
-  const lastRunAt = runs.length > 0 ? runs[runs.length - 1]?.updatedAt : null
-  const lastRun = runs.length > 0 ? runs[runs.length - 1] : undefined
-
-  // 作業 session の集計は全 injectRequest を対象にする（表示用 injectRequests は未解決のみ）。
-  // 配送状態とは分けて数える。startedAt があり workOutcome が未記録のものだけ running、
-  // workOutcome が未記録は成功としない（CLI の loop status と同一の判定）。
-  const workerSessions: { running: number; finished: number; noRecord: number } = injects.reduce<{
-    running: number
-    finished: number
-    noRecord: number
-  }>(
+// 作業 session の集計は全 injectRequest を対象にする（表示用 injectRequests は未解決のみ）。
+// 配送状態とは分けて数える。startedAt があり workOutcome が未記録のものだけ running、
+// workOutcome が未記録は成功としない（CLI の loop status と同一の判定）。
+function countWorkerSessions(injects: Record<string, unknown>[]) {
+  return injects.reduce<{ running: number; finished: number; noRecord: number }>(
     (counts, inject) => {
-      const hasStartedAt = typeof inject.startedAt === 'string'
-      const hasOutcome = typeof inject.workOutcome === 'string'
-      if (hasOutcome) {
+      if (typeof inject.workOutcome === 'string') {
         return { ...counts, finished: counts.finished + 1 }
       }
-      if (hasStartedAt) {
+      // 実行直前の確認で止めた依頼は、以前の版が残した startedAt があっても実行中ではない
+      if (
+        typeof inject.startedAt === 'string' &&
+        inject.status !== 'blocked' &&
+        inject.status !== 'awaiting_verification'
+      ) {
         return { ...counts, running: counts.running + 1 }
       }
       return { ...counts, noRecord: counts.noRecord + 1 }
     },
     { running: 0, finished: 0, noRecord: 0 },
   )
+}
 
-  // inject の status 語彙は pending / injected / failed（araya 側 LOOP_INJECT_STATUSES）。
-  // 未解決 = まだ main 会話へ届いていない（pending か failed）。"resolved" は proposal の語彙
-  const injectSummaries: LoopInjectSummary[] = injects
+// inject の status 語彙は pending / injected / failed（araya 側 LOOP_INJECT_STATUSES）。
+// 未解決 = まだ main 会話へ届いていない（pending か failed）。"resolved" は proposal の語彙
+function summarizeInjectRequests(
+  injects: Record<string, unknown>[],
+  goalsByKey: Map<string, Record<string, unknown>>,
+  proposalsByKey: Map<string, Record<string, unknown>>,
+) {
+  return injects
     .filter((inject) => {
       return inject.status === 'pending' || inject.status === 'failed'
     })
@@ -216,10 +202,6 @@ export function loopOverview(
       if (patrolGoalKey !== null) {
         relatedGoalKeys.add(patrolGoalKey)
       }
-      const relatedGoals = [...relatedGoalKeys].flatMap((key) => {
-        const goal = goalsByKey.get(key)
-        return goal === undefined ? [] : [goalSummary(goal)]
-      })
       return {
         key: String(inject.key ?? ''),
         status: String(inject.status ?? ''),
@@ -240,12 +222,76 @@ export function loopOverview(
         workOutcome: nullableString(inject.workOutcome),
         proposalReason: proposal && typeof proposal.reason === 'string' ? proposal.reason : null,
         proposalEvidenceOccurrenceKeys: proposal ? stringList(proposal.evidenceOccurrenceKeys) : [],
-        goals: relatedGoals,
+        goals: [...relatedGoalKeys].flatMap((key) => {
+          const goal = goalsByKey.get(key)
+          return goal === undefined ? [] : [goalSummary(goal)]
+        }),
         patrolGoal: patrolGoal ? goalSummary(patrolGoal) : null,
-      }
+      } satisfies LoopInjectSummary
     })
+}
 
-  return {
+export function loopOverview(statePath: string, now = Date.now(), goalEditingEnabled = true) {
+  const emptyWarnings: string[] = []
+  if (!existsSync(statePath)) {
+    return asLoopOverview({
+      statePath,
+      available: false,
+      goalEditingEnabled,
+      settings: { enabled: null, mode: null, tickMinutes: null, maxRunsPerDay: null },
+      loop: { consecutiveFailures: null, failureCooldownUntil: null, observationCount: 0 },
+      goals: [],
+      pendingProposals: [],
+      recentRuns: { count: 0, lastRunAt: null },
+      injectRequests: [],
+      recentWorkSessions: [],
+      workerSessions: { running: 0, finished: 0, noRecord: 0 },
+      warnings: [`loop state.json が見つかりません: ${statePath}`],
+    })
+  }
+  let raw: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(statePath, 'utf8'))
+    if (!isRecord(parsed)) {
+      throw new Error('loop state.json must contain an object')
+    }
+    raw = parsed
+  } catch (error) {
+    emptyWarnings.push(
+      `loop state.json を読めません: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return asLoopOverview({
+      statePath,
+      available: false,
+      goalEditingEnabled,
+      settings: { enabled: null, mode: null, tickMinutes: null, maxRunsPerDay: null },
+      loop: { consecutiveFailures: null, failureCooldownUntil: null, observationCount: 0 },
+      goals: [],
+      pendingProposals: [],
+      recentRuns: { count: 0, lastRunAt: null },
+      injectRequests: [],
+      recentWorkSessions: [],
+      workerSessions: { running: 0, finished: 0, noRecord: 0 },
+      warnings: emptyWarnings,
+    })
+  }
+
+  const settings = isRecord(raw.settings) ? raw.settings : {}
+  const loop = isRecord(raw.loop) ? raw.loop : {}
+  const goals = Array.isArray(raw.goals) ? raw.goals.filter(isRecord) : []
+  const proposals = Array.isArray(raw.proposals) ? raw.proposals.filter(isRecord) : []
+  const runs = Array.isArray(raw.runs) ? raw.runs.filter(isRecord) : []
+  const injects = Array.isArray(raw.injectRequests) ? raw.injectRequests.filter(isRecord) : []
+  const goalsByKey = new Map(
+    goals.map((goal) => {
+      return [String(goal.key ?? ''), goal]
+    }),
+  )
+
+  const lastRunAt = runs.length > 0 ? runs[runs.length - 1]?.updatedAt : null
+  const lastRun = runs.length > 0 ? runs[runs.length - 1] : undefined
+
+  return asLoopOverview({
     statePath,
     available: true,
     goalEditingEnabled,
@@ -267,7 +313,7 @@ export function loopOverview(
     goals: goals.map((goal) => {
       return goalSummary(goal)
     }),
-    pendingProposals,
+    pendingProposals: summarizePendingProposals(proposals, goalsByKey, now),
     recentRuns: {
       count: runs.length,
       lastRunAt:
@@ -277,8 +323,23 @@ export function loopOverview(
             ? lastRunAt
             : null,
     },
-    injectRequests: injectSummaries,
-    workerSessions,
+    injectRequests: summarizeInjectRequests(
+      injects,
+      goalsByKey,
+      new Map(
+        proposals.map((proposal) => {
+          return [String(proposal.key ?? ''), proposal]
+        }),
+      ),
+    ),
+    // 終了済み作業 session の根拠は未解決 injectRequests とは別に直近 10 件出す（workEvidence 無しは成功としない）
+    recentWorkSessions: injects
+      .flatMap((inject) => {
+        const summary = workSessionSummary(inject)
+        return summary === null ? [] : [summary]
+      })
+      .slice(-10),
+    workerSessions: countWorkerSessions(injects),
     warnings: [],
-  }
+  })
 }

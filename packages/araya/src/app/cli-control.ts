@@ -8,6 +8,7 @@ import {
   readPendingControlRequests,
   type ControlRequest,
 } from '../infrastructure/control-bus.ts'
+import { typed } from '../typed.ts'
 
 export const CLI_CONTROL_POLL_MS = 1000
 const CLI_CONTROL_MAX_PER_TICK = 4
@@ -34,7 +35,7 @@ export type CliControlLoop = {
   drainOnce(): Promise<number>
 }
 
-export function createCliControlLoop(deps: CliControlLoopDependencies): CliControlLoop {
+export function createCliControlLoop(deps: CliControlLoopDependencies) {
   const pollMs = deps.pollMs ?? CLI_CONTROL_POLL_MS
   const redact =
     deps.redact ??
@@ -44,15 +45,12 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
   let timer: ReturnType<typeof setInterval> | undefined
   let ticking = false
 
-  async function execute(claimed: ControlRequest) {
-    const startedAtMs = deps.nowMs()
-
+  async function execute(claimed: ControlRequest, startedAtMs = deps.nowMs()) {
     try {
-      const output = await deps.run(claimed)
       await finishControlRequest(deps.dataDir, claimed.id, {
         command: claimed.command,
         ok: true,
-        output: redact(output).slice(0, 20_000),
+        output: redact(await deps.run(claimed)).slice(0, 20_000),
         finishedAt: new Date(deps.nowMs()).toISOString(),
       })
       deps.log({
@@ -76,7 +74,7 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
     }
   }
 
-  async function drainOnce(): Promise<number> {
+  async function drainOnce() {
     if (ticking) {
       return 0
     }
@@ -115,7 +113,7 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
     return handled
   }
 
-  return {
+  return typed<CliControlLoop>({
     start() {
       if (timer !== undefined) {
         return
@@ -135,5 +133,5 @@ export function createCliControlLoop(deps: CliControlLoopDependencies): CliContr
       }
     },
     drainOnce,
-  }
+  })
 }

@@ -30,8 +30,7 @@ async function requestFrame(socketPath: string, request: Record<string, unknown>
     })
     socket.once('end', () => {
       try {
-        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        resolve(parsed)
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       } catch (error) {
         reject(error)
       }
@@ -80,21 +79,23 @@ test('frontend Bridge exposes identity-fenced Goal retirement and purge through 
     assert.match(preparedGoal.identity, /^[0-9a-f-]{36}$/u)
     assert.match(preparedResult.revision, /^[0-9a-f]{64}$/u)
 
-    const malformedRetire = await requestFrame(socketPath, {
-      version: 1,
-      id: 'goal-delete-malformed-identity',
-      op: 'loop.goal.delete.retire',
-      key: 'goal-delete',
-      identity: 'not-an-identity',
-      revision: preparedResult.revision,
-      requiredCapability: capability,
-    })
-    assert.deepEqual(malformedRetire, {
-      version: 1,
-      id: 'goal-delete-malformed-identity',
-      ok: false,
-      error: { code: 'invalid_request' },
-    })
+    assert.deepEqual(
+      await requestFrame(socketPath, {
+        version: 1,
+        id: 'goal-delete-malformed-identity',
+        op: 'loop.goal.delete.retire',
+        key: 'goal-delete',
+        identity: 'not-an-identity',
+        revision: preparedResult.revision,
+        requiredCapability: capability,
+      }),
+      {
+        version: 1,
+        id: 'goal-delete-malformed-identity',
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
+    )
     assert.equal((await readLoopState(dataDir)).goals[0]?.status, 'active')
 
     const retired = await requestFrame(socketPath, {
@@ -156,19 +157,21 @@ test('frontend Bridge exposes identity-fenced Goal retirement and purge through 
     assert.equal(purged.result.goalPurgedPersisted, true)
     assert.equal((await readLoopState(dataDir)).goals.length, 0)
 
-    const invalidCapability = await requestFrame(socketPath, {
-      version: 1,
-      id: 'goal-invalid-capability',
-      op: 'loop.goal.delete.prepare',
-      key: 'goal-delete',
-      requiredCapability: 'loop.goal.delete.receipt.v0',
-    })
-    assert.deepEqual(invalidCapability, {
-      version: 1,
-      id: 'goal-invalid-capability',
-      ok: false,
-      error: { code: 'invalid_request' },
-    })
+    assert.deepEqual(
+      await requestFrame(socketPath, {
+        version: 1,
+        id: 'goal-invalid-capability',
+        op: 'loop.goal.delete.prepare',
+        key: 'goal-delete',
+        requiredCapability: 'loop.goal.delete.receipt.v0',
+      }),
+      {
+        version: 1,
+        id: 'goal-invalid-capability',
+        ok: false,
+        error: { code: 'invalid_request' },
+      },
+    )
   } finally {
     await bridge.close()
     await fs.rm(dataDir, { recursive: true, force: true })

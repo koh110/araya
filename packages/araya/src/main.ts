@@ -169,7 +169,7 @@ async function acquireProcessLock(
   name: string,
   log: (entry: Record<string, unknown>) => void,
   onCompromised: (error: Error) => void,
-): Promise<{ release: () => Promise<void>; canonicalDataDir: string }> {
+) {
   const canonicalDataDir = await fs.promises.realpath(dataDir)
   const lockOptions = {
     lockfilePath: processLockFilePath(canonicalDataDir, name),
@@ -178,11 +178,12 @@ async function acquireProcessLock(
     update: PROCESS_LOCK_UPDATE_MS,
     onCompromised,
   }
-  async function acquire(): Promise<() => Promise<void>> {
-    const release = await properLockfile.lock(canonicalDataDir, lockOptions)
+  async function acquire() {
+    const locking = properLockfile.lock(canonicalDataDir, lockOptions)
+    await locking
     await writeProcessLockOwner(canonicalDataDir, name, currentProcessLockOwner())
 
-    return release
+    return locking
   }
 
   try {
@@ -194,7 +195,7 @@ async function acquireProcessLock(
   }
 
   const reclaim = await reclaimDeadProcessLock(canonicalDataDir, name, {
-    nowMs: (): number => {
+    nowMs: () => {
       return Date.now()
     },
     minLockAgeMs: PROCESS_LOCK_MIN_RECLAIM_AGE_MS,
@@ -219,7 +220,7 @@ async function acquireProcessLock(
   }
 }
 
-function lockedError(name: string, reclaim: ProcessLockReclaim): Error {
+function lockedError(name: string, reclaim: ProcessLockReclaim) {
   return Object.assign(new Error(`already_running`), {
     code: 'ELOCKED',
     lockReason: reclaim.reason,
@@ -230,12 +231,12 @@ function lockedError(name: string, reclaim: ProcessLockReclaim): Error {
 }
 
 // ELOCKED に載せた診断情報を log entry に落とす（値が無い型は key ごと省略する）
-function lockDiagnosticsOf(error: unknown): Record<string, unknown> {
-  if (!(error instanceof Error)) {
-    return {}
-  }
-
+function lockDiagnosticsOf(error: unknown) {
   const entry: Record<string, unknown> = {}
+
+  if (!(error instanceof Error)) {
+    return entry
+  }
 
   if ('lockReason' in error && typeof error.lockReason === 'string') {
     entry.lockReason = error.lockReason
@@ -282,7 +283,7 @@ function defaultSleep(ms: number, signal: AbortSignal) {
 // 読み込んで組み立てる。prepare が ok:false の場合は app host を作らずに exitCode を返す。
 // ok の場合は createAppHost で session・loop の lifecycle を組み立ててから plugin の runtime に
 // 渡し、終了 code は runtime の戻り値。process 全体で 1 箇所でのみ assembly する
-export async function main(deps: MainDependencies): Promise<number> {
+export async function main(deps: MainDependencies) {
   try {
     await fs.promises.mkdir(path.join(deps.dataDir, 'logs'), { recursive: true, mode: 0o700 })
   } catch {
@@ -294,7 +295,7 @@ export async function main(deps: MainDependencies): Promise<number> {
   // lock の維持が壊れた（stale を越えて mtime を更新できなかった）ときは library の既定である timer 内 throw
   // （未処理例外で process が死んで残留 lock を残すもう一つの入口）にせず、clean shutdown に入る
   const lockLost = new AbortController()
-  function onLockCompromised(error: Error): void {
+  function onLockCompromised(error: Error) {
     log({
       type: `lock_compromised`,
       message: redactor.redact(errorMessage(error)).slice(0, 500),
@@ -360,12 +361,11 @@ export async function main(deps: MainDependencies): Promise<number> {
       stopSignal: shutdown.signal,
     }
 
-    const useDiscord =
-      deps.discord?.paseoOnly !== true && hasDiscordSettings(deps.dataDir, deps.env)
     // Discord が無いときの接続口は Paseo bridge だけになる
-    const plugin = useDiscord
-      ? (await import('./discord/transport.ts')).createDiscordPlugin(ctx, deps.discord ?? {})
-      : createResidentPlugin(ctx, deps.discord ?? {})
+    const plugin =
+      deps.discord?.paseoOnly !== true && hasDiscordSettings(deps.dataDir, deps.env)
+        ? (await import('./discord/transport.ts')).createDiscordPlugin(ctx, deps.discord ?? {})
+        : createResidentPlugin(ctx, deps.discord ?? {})
 
     // plugin（adapter）の準備。続けられない場合は log 済みで exitCode だけ返す
     const prepared = await plugin.prepare(ctx)
@@ -385,11 +385,10 @@ export async function main(deps: MainDependencies): Promise<number> {
       transportReady: prepared.core.transportReady,
       createSession: deps.createChatSession,
     })
-    const started = await appHost.start()
 
     // transport 固有の runtime（gateway・handlers・backfill・shutdown loop）。appHost の
     // lifecycle 操作（shutdown などの順序）は core の app/host.ts が所有する
-    return await plugin.run(ctx, { appHost, started })
+    return await plugin.run(ctx, { appHost, started: await appHost.start() })
   } finally {
     try {
       await acquired.release()

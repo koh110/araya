@@ -17,7 +17,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type TestServerHandler = (input: unknown, context?: unknown) => unknown
 
-function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+function createTestServerContext(handlers: Map<string, TestServerHandler>) {
   return {
     addHook: () => {
       return () => {}
@@ -36,8 +36,11 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
         throw new TypeError(`Handler for ${contract.name} must be a function`)
       }
       handlers.set(contract.name, (input, context) => {
-        const args = context === undefined ? [input] : [input, context]
-        return Reflect.apply(registeredHandler, undefined, args)
+        return Reflect.apply(
+          registeredHandler,
+          undefined,
+          context === undefined ? [input] : [input, context],
+        )
       })
     },
     registerProvider: () => {},
@@ -58,9 +61,8 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
 
 test('session monitor registers its read and Goal lifecycle RPCs', () => {
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
 
-  registerMonitorHandlers(server)
+  registerMonitorHandlers(createTestServerContext(handlers))
 
   assertTruthy(handlers.has('session-monitor.tail-entry-text'))
   assertTruthy(handlers.has('session-monitor.main-conversation-history'))
@@ -78,7 +80,6 @@ test('session monitor serves the full entry text from the configured agent DB', 
   const db = new DatabaseSync(fixture.path)
   const previousAgentDb = process.env.ARAYA_AGENT_DB
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
   try {
     insertConversation(db, 1)
     const fullText = `${'本文'.repeat(150)}終端マーカー`
@@ -89,12 +90,14 @@ test('session monitor serves the full entry text from the configured agent DB', 
       content: [{ type: 'text', text: fullText }],
     })
     process.env.ARAYA_AGENT_DB = fixture.path
-    registerMonitorHandlers(server)
+    registerMonitorHandlers(createTestServerContext(handlers))
 
     const handler = handlers.get('session-monitor.tail-entry-text')
     assertTruthy(handler)
-    const result = await Promise.resolve(handler({ conversationId: 1, entryId: 1 }))
-    expect(result).toEqual({ text: fullText, warnings: [] })
+    expect(await Promise.resolve(handler({ conversationId: 1, entryId: 1 }))).toEqual({
+      text: fullText,
+      warnings: [],
+    })
   } finally {
     db.close()
     fixture.close()
@@ -113,12 +116,11 @@ test('session monitor refuses goal edits when an explicit Loop state path is con
     loopPath: process.env.ARAYA_LOOP_STATE,
   }
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
   try {
     delete process.env.ARAYA_DATA_DIR
     delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET
     process.env.ARAYA_LOOP_STATE = '/tmp/other-araya/loop/state.json'
-    registerMonitorHandlers(server)
+    registerMonitorHandlers(createTestServerContext(handlers))
     const update = handlers.get('session-monitor.update-loop-goal')
     assertTruthy(update)
     await expect(async () => {
@@ -196,7 +198,6 @@ test('session monitor rejects the legacy text-only acknowledgement from a protoc
     })
   })
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
 
   try {
     await mkdir(join(directory, 'frontend'), { recursive: true })
@@ -207,7 +208,7 @@ test('session monitor rejects the legacy text-only acknowledgement from a protoc
     delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET
     delete process.env.ARAYA_LOOP_STATE
     process.env.ARAYA_DATA_DIR = directory
-    registerMonitorHandlers(server)
+    registerMonitorHandlers(createTestServerContext(handlers))
 
     const update = handlers.get('session-monitor.update-loop-goal')
     assertTruthy(update)
@@ -326,7 +327,6 @@ test('session monitor rejects legacy Bridge Goal edits before command dispatch',
     })
   })
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
 
   try {
     await mkdir(join(directory, 'frontend'), { recursive: true })
@@ -337,7 +337,7 @@ test('session monitor rejects legacy Bridge Goal edits before command dispatch',
     delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET
     delete process.env.ARAYA_LOOP_STATE
     process.env.ARAYA_DATA_DIR = directory
-    registerMonitorHandlers(server)
+    registerMonitorHandlers(createTestServerContext(handlers))
 
     const update = handlers.get('session-monitor.update-loop-goal')
     assertTruthy(update)
@@ -382,8 +382,9 @@ test('session monitor rejects legacy Bridge Goal edits before command dispatch',
 })
 
 test('session monitor handlers read environment values through config', () => {
-  const source = readFileSync(new URL('../server/monitor.ts', import.meta.url), 'utf8')
-  expect(source).not.toMatch(/process\.env/u)
+  expect(readFileSync(new URL('../server/monitor.ts', import.meta.url), 'utf8')).not.toMatch(
+    /process\.env/u,
+  )
 })
 
 test('session monitor reads the unified decision inbox through the Araya Bridge', async () => {
@@ -438,7 +439,6 @@ test('session monitor reads the unified decision inbox through the Araya Bridge'
     })
   })
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
 
   try {
     await mkdir(join(directory, 'frontend'), { recursive: true })
@@ -449,7 +449,7 @@ test('session monitor reads the unified decision inbox through the Araya Bridge'
     process.env.ARAYA_DATA_DIR = directory
     delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET
     delete process.env.ARAYA_LOOP_STATE
-    registerMonitorHandlers(server)
+    registerMonitorHandlers(createTestServerContext(handlers))
     const handler = handlers.get('session-monitor.decision-inbox')
     assertTruthy(handler)
     const response = decisionInboxRpc.output.parse(await handler({ cursor: null, limit: 10 }))

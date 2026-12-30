@@ -92,18 +92,24 @@ test('loop agent host: loopDecide は専用 conversation で走り、main 会話
       assert.ok(decided.conversationId >= 1)
 
       // 同じ conversationId を渡すと同じ会話を続ける（新しい conversation を作らない）
-      const again = await decideOf(session)({
-        prompt: loopPrompt('loop-second'),
-        requestId: 'loop:2026-11-19T10:00:00.000Z',
-        conversationId: decided.conversationId,
-        instructions: LOOP_CONVERSATION_INSTRUCTIONS,
-        conversationRead: false,
-      })
-      assert.equal(again.conversationId, decided.conversationId)
+      assert.equal(
+        (
+          await decideOf(session)({
+            prompt: loopPrompt('loop-second'),
+            requestId: 'loop:2026-11-19T10:00:00.000Z',
+            conversationId: decided.conversationId,
+            instructions: LOOP_CONVERSATION_INSTRUCTIONS,
+            conversationRead: false,
+          })
+        ).conversationId,
+        decided.conversationId,
+      )
 
       // main 会話（Discord chat）は loop の判断 text を継がない
-      const main = await session.submit('main への依頼', 'main-request-1')
-      assert.equal(main, 'main の answer secret-value')
+      assert.equal(
+        await session.submit('main への依頼', 'main-request-1'),
+        'main の answer secret-value',
+      )
     } finally {
       await session.close()
     }
@@ -146,14 +152,15 @@ test('loop agent host: loop 会話に tool を登録しないので、model が 
     let failure = ''
 
     try {
-      const decided = await decideOf(session)({
-        prompt: loopPrompt('loop-tool-attempt'),
-        requestId: 'loop:2026-11-19T11:00:00.000Z',
-        conversationId: null,
-        instructions: LOOP_CONVERSATION_INSTRUCTIONS,
-        conversationRead: false,
-      })
-      settledText = decided.text
+      settledText = (
+        await decideOf(session)({
+          prompt: loopPrompt('loop-tool-attempt'),
+          requestId: 'loop:2026-11-19T11:00:00.000Z',
+          conversationId: null,
+          instructions: LOOP_CONVERSATION_INSTRUCTIONS,
+          conversationRead: false,
+        })
+      ).text
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error)
     } finally {
@@ -161,8 +168,7 @@ test('loop agent host: loop 会話に tool を登録しないので、model が 
     }
 
     // 判断 run が tool を持たないことは deterministic に保証される（model の意図に任せない）
-    const listing = await fs.readdir(fixture.devRoot)
-    assert.deepEqual(listing, [])
+    assert.deepEqual(await fs.readdir(fixture.devRoot), [])
     const marker = `${settledText}\n${failure}`
 
     if (settledText !== '') {
@@ -223,14 +229,18 @@ test('loop agent host: reopen 後も loopDecide は state に覚えた conversat
     const reopened = await openHost()
 
     try {
-      const decided = await decideOf(reopened)({
-        prompt: loopPrompt('loop-reopen-second'),
-        requestId: 'loop:2026-11-19T13:00:00.000Z',
+      assert.equal(
+        (
+          await decideOf(reopened)({
+            prompt: loopPrompt('loop-reopen-second'),
+            requestId: 'loop:2026-11-19T13:00:00.000Z',
+            conversationId,
+            instructions: LOOP_CONVERSATION_INSTRUCTIONS,
+            conversationRead: false,
+          })
+        ).conversationId,
         conversationId,
-        instructions: LOOP_CONVERSATION_INSTRUCTIONS,
-        conversationRead: false,
-      })
-      assert.equal(decided.conversationId, conversationId)
+      )
     } finally {
       await reopened.close()
     }
@@ -274,26 +284,34 @@ test('loop agent host: conversationId null で依頼すると新しい会話に�
         conversationRead: false,
       })
       // 同じ id を渡す continuation は前の観測 marker を継ぐ（自己強化する会話の形）
-      const continued = await decideOf(session)({
-        prompt: loopPrompt('loop-reset-B'),
-        requestId: 'loop:2026-11-19T15:00:00.000Z',
-        conversationId: first.conversationId,
-        instructions: LOOP_CONVERSATION_INSTRUCTIONS,
-        conversationRead: false,
-      })
-      assert.equal(continued.conversationId, first.conversationId)
+      assert.equal(
+        (
+          await decideOf(session)({
+            prompt: loopPrompt('loop-reset-B'),
+            requestId: 'loop:2026-11-19T15:00:00.000Z',
+            conversationId: first.conversationId,
+            instructions: LOOP_CONVERSATION_INSTRUCTIONS,
+            conversationRead: false,
+          })
+        ).conversationId,
+        first.conversationId,
+      )
       // 同じ会話の continuation: model が見せる context は前の turn を含む会話が続き（faux の view は会話の最初の user message を返す）
       assert.match(prompts.at(1) ?? '', /loop-reset-A/u)
 
       // resetConversationAfterRuns のつもりで conversationId null で依頼する
-      const reset = await decideOf(session)({
-        prompt: loopPrompt('loop-reset-C'),
-        requestId: 'loop:2026-11-19T16:00:00.000Z',
-        conversationId: null,
-        instructions: LOOP_CONVERSATION_INSTRUCTIONS,
-        conversationRead: false,
-      })
-      assert.notEqual(reset.conversationId, first.conversationId)
+      assert.notEqual(
+        (
+          await decideOf(session)({
+            prompt: loopPrompt('loop-reset-C'),
+            requestId: 'loop:2026-11-19T16:00:00.000Z',
+            conversationId: null,
+            instructions: LOOP_CONVERSATION_INSTRUCTIONS,
+            conversationRead: false,
+          })
+        ).conversationId,
+        first.conversationId,
+      )
       // 新しい会話は新しい user message から始まる。前の判断（A）と同じ会話の続きにしない = noop の連鎖を model に見せない
       assert.match(prompts.at(2) ?? '', /loop-reset-C/u)
       assert.doesNotMatch(prompts.at(2) ?? '', /loop-reset-A/u)
@@ -328,11 +346,11 @@ test('loop agent host: settings.conversationRead=true の run は read_conversat
       readTexts.push(reads.at(-1)?.text ?? '')
 
       // 判断会話に main 会話を読む tool 以外の tool は無い。bash を要求しても file は作らない
-      const others = view.toolResults.filter((result) => {
-        return result.toolName !== 'read_conversation'
-      })
-
-      if (others.length === 0) {
+      if (
+        view.toolResults.every((result) => {
+          return result.toolName === 'read_conversation'
+        })
+      ) {
         return toolCall('bash', { command: 'touch loop-side-effect.txt' })
       }
 
@@ -544,22 +562,25 @@ test('loop agent host: read_conversation は registry に登録しても main �
     })
 
     try {
-      const answered = await session.submit(
-        'channel の発言: main から tool を試す',
-        'main-request-tool-denied',
+      assert.match(
+        await session.submit('channel の発言: main から tool を試す', 'main-request-tool-denied'),
+        /main は read_conversation を使えない/u,
       )
-      assert.match(answered, /main は read_conversation を使えない/u)
       // main 会話の tools / modelTools は coding tool と task tool だけ。registry にある tool でも選べない
       assert.match(mainToolResults[0] ?? '', /read_conversation:true/u)
 
-      const decided = await decideOf(session)({
-        prompt: loopPrompt('loop-only-tool'),
-        requestId: 'loop:2026-11-19T20:00:00.000Z',
-        conversationId: null,
-        instructions: LOOP_CONVERSATION_INSTRUCTIONS,
-        conversationRead: false,
-      })
-      assert.equal(decided.conversationReads.calls, 0)
+      assert.equal(
+        (
+          await decideOf(session)({
+            prompt: loopPrompt('loop-only-tool'),
+            requestId: 'loop:2026-11-19T20:00:00.000Z',
+            conversationId: null,
+            instructions: LOOP_CONVERSATION_INSTRUCTIONS,
+            conversationRead: false,
+          })
+        ).conversationReads.calls,
+        0,
+      )
     } finally {
       await session.close()
     }

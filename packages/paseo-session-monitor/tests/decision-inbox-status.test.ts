@@ -11,9 +11,7 @@ import {
 
 const NOW_MS = Date.parse('2026-12-18T12:55:00.000Z')
 
-function inboxItem(
-  input: Partial<DecisionInboxSnapshot['items'][number]> = {},
-): DecisionInboxSnapshot['items'][number] {
+function inboxItem(input: Partial<DecisionInboxSnapshot['items'][number]> = {}) {
   return {
     id: 'loop-proposal:test:2026-12-18T12:44:04.230Z',
     source: 'loop-proposal',
@@ -35,7 +33,7 @@ function inboxItem(
     goalKeys: [],
     evidenceOccurrenceKeys: [],
     ...input,
-  }
+  } satisfies DecisionInboxSnapshot['items'][number]
 }
 
 test('does not call a stale question expired while its deadline is in the future', () => {
@@ -90,10 +88,18 @@ test('derives expiry only from dueAt, not stale status or verification state', (
 })
 
 test('labels an elapsed or exactly reached deadline as expired from dueAt', () => {
-  const expired = inboxItem({ status: 'pending', dueAt: '2026-12-17T00:00:00.000Z' })
-  const dueNow = inboxItem({ status: 'pending', dueAt: '2026-12-18T12:55:00.000Z' })
-  expect(decisionInboxItemStatusLabel(expired, NOW_MS)).toBe('期限超過・未解決')
-  expect(decisionInboxItemStatusLabel(dueNow, NOW_MS)).toBe('期限超過・未解決')
+  expect(
+    decisionInboxItemStatusLabel(
+      inboxItem({ status: 'pending', dueAt: '2026-12-17T00:00:00.000Z' }),
+      NOW_MS,
+    ),
+  ).toBe('期限超過・未解決')
+  expect(
+    decisionInboxItemStatusLabel(
+      inboxItem({ status: 'pending', dueAt: '2026-12-18T12:55:00.000Z' }),
+      NOW_MS,
+    ),
+  ).toBe('期限超過・未解決')
 })
 
 test('distinguishes unverified inbox items and answered requests awaiting verification', () => {

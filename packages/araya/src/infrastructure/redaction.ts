@@ -3,7 +3,7 @@
 export const REDACTED = '[REDACTED]'
 
 // テキストに含まれる redaction マーカーの数。保存済み redaction を弱める書き換えかどうかの判定に使う
-export function countRedactionMarkers(text: string | null | undefined): number {
+export function countRedactionMarkers(text: string | null | undefined) {
   if (text == null) return 0
   return text.split(REDACTED).length - 1
 }
@@ -159,6 +159,21 @@ function userinfoEndAfter(text: string, separator: number) {
   return at > start ? at : -1
 }
 
+// 再帰する redactDeep の戻り値型を推論できるように、走査は callback の型が決まった helper で行う
+function mapItems(items: readonly unknown[], transform: (value: unknown) => unknown) {
+  return items.map((item) => {
+    return transform(item)
+  })
+}
+
+function mapValues(value: Record<string, unknown>, transform: (value: unknown) => unknown) {
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => {
+      return [key, transform(item)]
+    }),
+  )
+}
+
 export type Redactor = ReturnType<typeof createRedactor>
 
 // 置き換えた回数を数える。値は長い順に置き換え、最後に URL の userinfo を置き換える
@@ -269,30 +284,24 @@ export function createRedactor(secretValues: readonly string[]) {
   }
 
   // JSON に入る値のすべての文字列を置き換える。object の key は変えない
-  function redactDeep(value: unknown): unknown {
+  function redactDeep(value: unknown) {
     if (typeof value === 'string') {
       return redact(value)
     }
 
     if (Array.isArray(value)) {
-      return value.map((item) => {
-        return redactDeep(item)
-      })
+      return mapItems(value, redactDeep)
     }
 
     if (isPlainObject(value)) {
-      return redactRecord(value)
+      return mapValues(value, redactDeep)
     }
 
     return value
   }
 
-  function redactRecord(value: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => {
-        return [key, redactDeep(item)]
-      }),
-    )
+  function redactRecord(value: Record<string, unknown>) {
+    return mapValues(value, redactDeep)
   }
 
   return {

@@ -32,8 +32,7 @@ async function launchPi(args: string[], agentDir: string) {
 
 async function launchResume(input: Parameters<typeof resumeMainSession>[0]) {
   // 画面の module は引数なしの起動だけで使うので、他の command の起動時間に含めない
-  const resume = await import('./resume.ts')
-  await resume.resumeMainSession(input)
+  await (await import('./resume.ts')).resumeMainSession(input)
 }
 
 function printHelp() {
@@ -192,7 +191,7 @@ export function exitCodeOf(error: unknown) {
 }
 
 function defaultCommandDependencies(env: Readonly<Record<string, string | undefined>>) {
-  const deps: CliCommandDependencies = {
+  return {
     platform: process.platform,
     env,
     stdout: (text) => {
@@ -213,9 +212,7 @@ function defaultCommandDependencies(env: Readonly<Record<string, string | undefi
         setTimeout(resolve, ms)
       })
     },
-  }
-
-  return deps
+  } satisfies CliCommandDependencies
 }
 
 // env と commandDependencies は test 用。省略時は loadConfig が process.env を読む
@@ -246,8 +243,7 @@ export async function runCli(
       printHelp()
       return
     }
-    const config = loadConfig(env)
-    await runAcpAgent(frontendBridgeSocketPath(config.dataDir), {
+    await runAcpAgent(frontendBridgeSocketPath(loadConfig(env).dataDir), {
       deferModelOptions: isPaseoChatProcess(env),
     })
     return
@@ -279,7 +275,7 @@ export async function runCli(
 
     assertSupportedPlatform(commandDependencies.platform ?? process.platform)
     const config = loadConfig(env)
-    const deps: DiscordCommandDependencies = {
+    await runDiscordCommand(args[0], args.slice(1), config, {
       ...defaultCommandDependencies(config.env),
       ...commandDependencies,
       resolveDiscordEnvRunnerEntrypoint:
@@ -297,9 +293,7 @@ export async function runCli(
         ((searchPath) => {
           return resolveOpCliPath(searchPath)
         }),
-    }
-
-    await runDiscordCommand(args[0], args.slice(1), config, deps)
+    })
 
     return
   }
@@ -338,9 +332,8 @@ export async function runCli(
       printHelp()
       return
     }
-    const config = loadConfig(env)
     await runDecisionInboxCommand(decisionArgs, {
-      dataDir: config.dataDir,
+      dataDir: loadConfig(env).dataDir,
       stdout: (text) => {
         return console.log(text)
       },
@@ -367,9 +360,8 @@ export async function runCli(
       return
     }
 
-    const config = loadConfig(env)
     await runLoopCommand(loopArgs, {
-      dataDir: config.dataDir,
+      dataDir: loadConfig(env).dataDir,
       stdout: (text) => {
         return console.log(text)
       },

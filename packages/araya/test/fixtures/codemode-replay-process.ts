@@ -22,7 +22,7 @@ import { obj, str } from '@earendil-works/pi-schema'
 
 const [dir = '', mode, probeReplay, crashPoint, onError = 'throw'] = process.argv.slice(2)
 
-function crashAt(point: string): void {
+function crashAt(point: string) {
   if (mode === 'start' && crashPoint === point) {
     process.kill(process.pid, 'SIGKILL')
   }
@@ -33,11 +33,13 @@ const probe = defineTool({
   description: 'label を 1 行追記する',
   parameters: obj({ label: str() }),
   replay: probeReplay === 'safe' ? 'safe' : 'unsafe',
-  async execute(args): Promise<ToolExecutionResult> {
+  async execute(args) {
     crashAt(`before-${args.label}`)
     appendFileSync(join(dir, 'effects.log'), `${args.label}\n`)
     crashAt(`after-${args.label}`)
-    return { output: [{ type: 'text', text: `probe:${args.label}` }] }
+    return {
+      output: [{ type: 'text', text: `probe:${args.label}` }],
+    } satisfies ToolExecutionResult
   },
 })
 

@@ -13,11 +13,11 @@ const entry = fileURLToPath(new URL('./chord-worker-entry.ts', import.meta.url))
 
 type WorkerState = { readonly status: string; readonly pid?: number } | undefined
 
-function pidOf(state: WorkerState): number | undefined {
+function pidOf(state: WorkerState) {
   return state?.status === 'running' ? state.pid : undefined
 }
 
-async function waitFor(condition: () => boolean, timeoutMs = 20_000): Promise<void> {
+async function waitFor(condition: () => boolean, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs
   while (!condition()) {
     if (Date.now() > deadline) {
@@ -31,7 +31,7 @@ async function waitFor(condition: () => boolean, timeoutMs = 20_000): Promise<vo
 
 async function makeWorkers(idleMs: number) {
   const errors: unknown[] = []
-  const onError = (error: unknown) => {
+  function onError(error: unknown) {
     errors.push(error)
   }
   const server = createHost({
@@ -39,23 +39,22 @@ async function makeWorkers(idleMs: number) {
     principal: { kind: 'server' },
     onError,
   })
-  const plugins = createPlugins(
-    {
-      roots: [],
-      kinds: {
-        worker: { platform: 'node', hostPackages: ['@earendil-works/chord'] },
-      },
-      onError,
-    },
-    BACKGROUND_CONTEXT,
-  )
   const workers = await createWorkers(
     server,
     WorkerKind,
     {
       kind: 'worker',
       entry,
-      plugins,
+      plugins: createPlugins(
+        {
+          roots: [],
+          kinds: {
+            worker: { platform: 'node', hostPackages: ['@earendil-works/chord'] },
+          },
+          onError,
+        },
+        BACKGROUND_CONTEXT,
+      ),
       authorize: () => {
         return true
       },
@@ -139,7 +138,7 @@ test('実 worker プロセス: idleMs 経過で hold を離した worker が停�
   await waitFor(() => {
     return workers.state.value[address.key]?.status === 'running'
   })
-  const firstPid = pidOf(workers.state.value[address.key])
+  const pids = [pidOf(workers.state.value[address.key])]
   first.release()
 
   // hold を離したまま idleMs を過ぎると、worker の状態が消える
@@ -154,7 +153,8 @@ test('実 worker プロセス: idleMs 経過で hold を離した worker が停�
   await waitFor(() => {
     return workers.state.value[address.key]?.status === 'running'
   })
-  expect(pidOf(workers.state.value[address.key])).not.toBe(firstPid)
+  pids.push(pidOf(workers.state.value[address.key]))
+  expect(pids[1]).not.toBe(pids[0])
   second.release()
   expect(errors).toEqual([])
 })
@@ -167,7 +167,7 @@ test('実 worker プロセス: worker 不在（stop 直後）の状態は state 
     readyTimeout: 15_000,
   })
   await expect(first.echo('hi', BACKGROUND_CONTEXT)).resolves.toBe('worker:hi')
-  const firstPid = pidOf(workers.state.value[address.key])
+  const pids = [pidOf(workers.state.value[address.key])]
   first.release()
 
   await workers.stop(address, BACKGROUND_CONTEXT)
@@ -184,7 +184,8 @@ test('実 worker プロセス: worker 不在（stop 直後）の状態は state 
   await waitFor(() => {
     return workers.state.value[address.key]?.status === 'running'
   })
-  expect(pidOf(workers.state.value[address.key])).not.toBe(firstPid)
+  pids.push(pidOf(workers.state.value[address.key]))
+  expect(pids[1]).not.toBe(pids[0])
   second.release()
   expect(errors).toEqual([])
 })

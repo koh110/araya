@@ -44,6 +44,81 @@ test('parseDecision: proposal context の質問・リンク・選択肢・判断
   assert.deepEqual(parsed.proposalContext, requestContext)
 })
 
+test('parseDecision: 1 質問に 10 件の対象がある調査を受け付ける', () => {
+  const question = requestContext.questions[0]
+  assert.ok(question !== undefined)
+  const context = {
+    questions: [
+      {
+        ...question,
+        items: Array.from({ length: 10 }, (_, index) => {
+          return {
+            label: `PR #${index + 1}`,
+            url: `https://github.com/koh110/araya/pull/${index + 1}`,
+            currentState: 'OPEN',
+          }
+        }),
+      },
+    ],
+  }
+  const parsed = parseDecision(
+    `REQUEST_CONTEXT: ${JSON.stringify(context)}\nDECISION: investigate\nREASON: PR の状態を確認する`,
+  )
+
+  assert.equal(parsed.decision, 'investigate')
+  assert.equal(parsed.parsed, true)
+  assert.deepEqual(parsed.proposalContext, context)
+})
+
+test('parseDecision: 14 件の調査対象を 10 件と 4 件の独立した質問に分けられる', () => {
+  const question = requestContext.questions[0]
+  const item = question?.items[0]
+  assert.ok(question !== undefined && item !== undefined)
+  const items = Array.from({ length: 14 }, (_, index) => {
+    return {
+      ...item,
+      label: `PR #${index + 1}`,
+      url: `https://github.com/koh110/araya/pull/${index + 1}`,
+    }
+  })
+  const context = {
+    questions: [
+      { ...question, items: items.slice(0, 10) },
+      { ...question, items: items.slice(10) },
+    ],
+  }
+  const parsed = parseDecision(
+    `REQUEST_CONTEXT: ${JSON.stringify(context)}\nDECISION: investigate\nREASON: PR の状態を確認する`,
+  )
+
+  assert.equal(parsed.decision, 'investigate')
+  assert.deepEqual(parsed.proposalContext, context)
+})
+
+test('parseDecision: 対象が 10 件を超えた質問番号と件数を示して拒否する', () => {
+  const question = requestContext.questions[0]
+  const item = question?.items[0]
+  assert.ok(question !== undefined && item !== undefined)
+  const parsed = parseDecision(
+    `REQUEST_CONTEXT: ${JSON.stringify({
+      questions: [
+        question,
+        {
+          ...question,
+          items: Array.from({ length: 11 }, (_, index) => {
+            return { ...item, label: `PR #${index + 1}` }
+          }),
+        },
+      ],
+    })}\nDECISION: request_human\nREASON: PR の処置を確認する`,
+  )
+
+  assert.equal(parsed.decision, 'invalid')
+  assert.equal(parsed.reason, 'REQUEST_CONTEXT の質問 2 は対象が 11 件です（上限 10 件）')
+  assert.equal(parsed.parsed, false)
+  assert.equal(parsed.proposalContext, null)
+})
+
 test('parseDecision: 最新確認で閉じる proposal の識別情報と理由を保持する', () => {
   const proposalClosures = [
     {
@@ -53,15 +128,16 @@ test('parseDecision: 最新確認で閉じる proposal の識別情報と理由�
       reason: '参照先がすでに解決しており、人間の回答が不要です',
     },
   ]
-  const parsed = parseDecision(
-    [
-      `PROPOSAL_CLOSES: ${JSON.stringify(proposalClosures)}`,
-      'DECISION: noop',
-      'REASON: 既存の対応待ちを更新しました',
-    ].join('\n'),
+  assert.deepEqual(
+    parseDecision(
+      [
+        `PROPOSAL_CLOSES: ${JSON.stringify(proposalClosures)}`,
+        'DECISION: noop',
+        'REASON: 既存の対応待ちを更新しました',
+      ].join('\n'),
+    ).proposalClosures,
+    proposalClosures,
   )
-
-  assert.deepEqual(parsed.proposalClosures, proposalClosures)
 })
 
 test('parseDecision: proposal context が不正なら判断待ちを作らない', () => {
@@ -120,7 +196,7 @@ const passedEvidence: LoopWorkEvidence = {
   delivery: 'worker',
 }
 
-function delta(overrides: Partial<LoopGoalEvidenceDelta> = {}): LoopGoalEvidenceDelta {
+function delta(overrides: Partial<LoopGoalEvidenceDelta> = {}) {
   return {
     repo: 'koh110/araya',
     closedIssues: [],
@@ -154,20 +230,26 @@ test('classifyWorkFollowUp: verification passed でも merged・closed issue が
 })
 
 test('classifyWorkFollowUp: verification が passed でないものは delta があっても unverified', () => {
-  const failed = {
-    ...passedEvidence,
-    verification: { status: 'failed' as const, method: 'npm test', result: '1 failed' },
-  }
-  assert.deepEqual(classifyWorkFollowUp(failed, [delta({ mergedPrs: ['1'] })]), {
-    kind: 'unverified',
-  })
-  const unknownVerification = {
-    ...passedEvidence,
-    verification: { status: 'unknown' as const, reason: '未実施' },
-  }
-  assert.deepEqual(classifyWorkFollowUp(unknownVerification, [delta({ mergedPrs: ['1'] })]), {
-    kind: 'unverified',
-  })
+  assert.deepEqual(
+    classifyWorkFollowUp(
+      {
+        ...passedEvidence,
+        verification: { status: 'failed' as const, method: 'npm test', result: '1 failed' },
+      },
+      [delta({ mergedPrs: ['1'] })],
+    ),
+    { kind: 'unverified' },
+  )
+  assert.deepEqual(
+    classifyWorkFollowUp(
+      {
+        ...passedEvidence,
+        verification: { status: 'unknown' as const, reason: '未実施' },
+      },
+      [delta({ mergedPrs: ['1'] })],
+    ),
+    { kind: 'unverified' },
+  )
 })
 
 test('classifyWorkFollowUp: work evidence が無い・比較可能な snapshot が無ければ unknown', () => {

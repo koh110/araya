@@ -17,7 +17,7 @@ import { obj } from '@earendil-works/pi-schema'
 
 const [dir = '', mode, replay, crashPoint] = process.argv.slice(2)
 
-function crashAt(point: string): void {
+function crashAt(point: string) {
   if (mode === 'start' && crashPoint === point) {
     process.kill(process.pid, 'SIGKILL')
   }
@@ -29,7 +29,7 @@ const effect = defineTool({
   description: '効果を 1 行追記する',
   parameters: obj({}),
   replay: replay === 'safe' ? 'safe' : 'unsafe',
-  async execute(): Promise<ToolExecutionResult> {
+  async execute() {
     crashAt('before-effect')
     appendFileSync(join(dir, 'effects.log'), 'effect\n')
     crashAt('after-effect')
@@ -38,7 +38,7 @@ const effect = defineTool({
       // 停止の通知を無視して動き続ける。停止が保存された時点で process ごと落ちる
       await new Promise(() => {})
     }
-    return { output: [{ type: 'text', text: 'done' }] }
+    return { output: [{ type: 'text', text: 'done' }] } satisfies ToolExecutionResult
   },
 })
 
@@ -77,10 +77,12 @@ const submission = await conversation.submit(
 if (mode === 'start' && crashPoint === 'after-stop') {
   ;(await harness.watchTaskGraph(BACKGROUND_CONTEXT)).start(async (call) => {
     if (call.kind !== 'value') return
-    const stopStored = Object.values(call.value.tasks).some((task) => {
-      return task.abortRequested
-    })
-    if (stopStored) crashAt('after-stop')
+    if (
+      Object.values(call.value.tasks).some((task) => {
+        return task.abortRequested
+      })
+    )
+      crashAt('after-stop')
   })
   await effectDone.promise
   void conversation.abort(BACKGROUND_CONTEXT)

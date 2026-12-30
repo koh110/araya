@@ -69,7 +69,7 @@ export type LoopHost = {
   settle: (budgetMs: number) => Promise<'settled' | 'timeout'>
 }
 
-export function createLoopHost(deps: LoopHostDependencies): LoopHost {
+export function createLoopHost(deps: LoopHostDependencies) {
   let loop: ReturnType<typeof createLoop> | undefined
   let task: Promise<void> | undefined
 
@@ -78,9 +78,12 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
     path.resolve(deps.env?.ARAYA_DEV_ROOT || path.join(deps.env?.HOME || os.homedir(), 'dev'))
 
   function logError(type: string, error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-
-    deps.log({ type, message: deps.redactor.redact(message).slice(0, 500) })
+    deps.log({
+      type,
+      message: deps.redactor
+        .redact(error instanceof Error ? error.message : String(error))
+        .slice(0, 500),
+    })
   }
 
   // loop の log entry は gh・model 由来の text を含む。書く前に秘密を置き換える
@@ -110,8 +113,6 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
         }
 
         const session = deps.session
-        const configFile = await loadConfigFile(path.join(deps.dataDir, 'config.json'))
-
         async function runInWorker(input: {
           content: string
           notice: string
@@ -143,83 +144,86 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               })
           }
 
-          const work = session.runWorker({
-            requestId: input.requestId,
-            content: deps.redactor.redact(input.content),
-            goalKeys: input.goalKeys,
-            captureWorkEvidence: input.captureWorkEvidence,
-            onStall: (stall) => {
-              logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })
-              recordStall({
-                kind: stall.kind,
-                operation: stall.operation,
-                detectedAt: isoUtc(deps.nowMs()),
-                elapsedMs: stall.elapsedMs,
-              })
-              const minutes = Math.floor(stall.elapsedMs / 60_000)
-              const recoveryInstruction = [
-                'Loop からの停滞回復用の追加指示です。同じ request ID の作業 session で、元の依頼を安全に続けてください。',
-                'まず現在の会話・作業ツリー・直前に実行した操作の状態を確認してください。',
-                '完了したか分からない操作をそのまま再実行しないでください。副作用の有無が不明なら、先に外部状態を読み取りで照合してください。',
-                '元の承認範囲を広げず、安全に続けられない場合は推測で変更せず、理由を報告してください。',
-                `停滞の種類: ${LOOP_STALL_LABELS[stall.kind]}`,
-                ...(stall.detail === null ? [] : [`直前に見えた操作: ${stall.detail}`]),
-              ].join('\n')
-              const steerWorker = session.steerWorker
-              const steer =
-                steerWorker === undefined
-                  ? Promise.resolve(false)
-                  : steerWorker({
-                      requestId: input.requestId,
-                      content: deps.redactor.redact(recoveryInstruction),
-                    }).catch(() => {
-                      logRedacted({
-                        type: 'loop_worker_steer_failed',
+          // 記録を書き終えてから試行を終える。先に終えると、遅れた記録が次の試行に付く（末尾の finally）
+          const result = await session
+            .runWorker({
+              requestId: input.requestId,
+              content: deps.redactor.redact(input.content),
+              goalKeys: input.goalKeys,
+              captureWorkEvidence: input.captureWorkEvidence,
+              onStall: (stall) => {
+                logRedacted({ type: 'loop_worker_stalled', requestId: input.requestId, ...stall })
+                recordStall({
+                  kind: stall.kind,
+                  operation: stall.operation,
+                  detectedAt: isoUtc(deps.nowMs()),
+                  elapsedMs: stall.elapsedMs,
+                })
+                const minutes = Math.floor(stall.elapsedMs / 60_000)
+                const steerWorker = session.steerWorker
+                void (
+                  steerWorker === undefined
+                    ? Promise.resolve(false)
+                    : steerWorker({
                         requestId: input.requestId,
-                        kind: stall.kind,
-                        code: 'steer_admission_failed',
-                      })
+                        content: deps.redactor.redact(
+                          [
+                            'Loop からの停滞回復用の追加指示です。同じ request ID の作業 session で、元の依頼を安全に続けてください。',
+                            'まず現在の会話・作業ツリー・直前に実行した操作の状態を確認してください。',
+                            '完了したか分からない操作をそのまま再実行しないでください。副作用の有無が不明なら、先に外部状態を読み取りで照合してください。',
+                            '元の承認範囲を広げず、安全に続けられない場合は推測で変更せず、理由を報告してください。',
+                            `停滞の種類: ${LOOP_STALL_LABELS[stall.kind]}`,
+                            ...(stall.detail === null ? [] : [`直前に見えた操作: ${stall.detail}`]),
+                          ].join('\n'),
+                        ),
+                      }).catch(() => {
+                        logRedacted({
+                          type: 'loop_worker_steer_failed',
+                          requestId: input.requestId,
+                          kind: stall.kind,
+                          code: 'steer_admission_failed',
+                        })
 
-                      return false
+                        return false
+                      })
+                )
+                  .then(async (accepted) => {
+                    logRedacted({
+                      type: 'loop_worker_steer_result',
+                      requestId: input.requestId,
+                      kind: stall.kind,
+                      accepted,
+                      available: steerWorker !== undefined,
                     })
-              void steer
-                .then(async (accepted) => {
-                  logRedacted({
-                    type: 'loop_worker_steer_result',
-                    requestId: input.requestId,
-                    kind: stall.kind,
-                    accepted,
-                    available: steerWorker !== undefined,
+                    await deps.publishNotice(
+                      deps.redactor.redact(
+                        [
+                          `作業 session が止まっている可能性があります: ${LOOP_STALL_LABELS[stall.kind]}（${minutes} 分）`,
+                          accepted
+                            ? '同じ作業 session へ安全確認を促す追加指示を受け付けました。作業の再実行ではありません。'
+                            : '追加指示は受け付けられませんでした。作業が終了済みか、追加指示に対応していない可能性があります。',
+                          input.notice,
+                          ...(stall.detail === null ? [] : [`実行中: ${stall.detail}`]),
+                        ].join('\n'),
+                      ),
+                      `${input.requestId}:stall:${stall.kind}`,
+                    )
                   })
-                  const text = [
-                    `作業 session が止まっている可能性があります: ${LOOP_STALL_LABELS[stall.kind]}（${minutes} 分）`,
-                    accepted
-                      ? '同じ作業 session へ安全確認を促す追加指示を受け付けました。作業の再実行ではありません。'
-                      : '追加指示は受け付けられませんでした。作業が終了済みか、追加指示に対応していない可能性があります。',
-                    input.notice,
-                    ...(stall.detail === null ? [] : [`実行中: ${stall.detail}`]),
-                  ].join('\n')
-                  await deps.publishNotice(
-                    deps.redactor.redact(text),
-                    `${input.requestId}:stall:${stall.kind}`,
-                  )
-                })
-                .catch(() => {
-                  deps.log({
-                    type: 'loop_notice_publish_failed',
-                    code: 'notification_delivery_failed',
+                  .catch(() => {
+                    deps.log({
+                      type: 'loop_notice_publish_failed',
+                      code: 'notification_delivery_failed',
+                    })
                   })
-                })
-            },
-            onStallResolved: () => {
-              logRedacted({ type: 'loop_worker_stall_resolved', requestId: input.requestId })
-              recordStall(null)
-            },
-          })
-          // 記録を書き終えてから試行を終える。先に終えると、遅れた記録が次の試行に付く
-          const result = await work.finally(() => {
-            return stallRecorded
-          })
+              },
+              onStallResolved: () => {
+                logRedacted({ type: 'loop_worker_stall_resolved', requestId: input.requestId })
+                recordStall(null)
+              },
+            })
+            .finally(() => {
+              return stallRecorded
+            })
           if (typeof result === 'string') {
             return input.captureWorkEvidence === true
               ? {
@@ -252,15 +256,16 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               },
               reportRef: null,
             } satisfies LoopWorkEvidencePayload)
-          const evidenceComplete =
-            workEvidence.target.kind !== 'unknown' &&
-            workEvidence.verification.status === 'passed' &&
-            workEvidence.reportRef !== null
 
           return {
             ...result,
             outcome:
-              result.outcome === 'completed' && !evidenceComplete
+              result.outcome === 'completed' &&
+              !(
+                workEvidence.target.kind !== 'unknown' &&
+                workEvidence.verification.status === 'passed' &&
+                workEvidence.reportRef !== null
+              )
                 ? workEvidence.verification.status === 'failed'
                   ? 'failed'
                   : 'unknown'
@@ -272,7 +277,8 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
         loop = createLoop({
           dataDir: deps.dataDir,
           devRoot,
-          maxConcurrentWorkers: configFile.maxConcurrentWorkers,
+          maxConcurrentWorkers: (await loadConfigFile(path.join(deps.dataDir, 'config.json')))
+            .maxConcurrentWorkers,
           // discovery plugin の host 側 assembly（現時点は GitHub class plugin のみ）
           // github repo 観測に加え、GitHub Project board 集計と Paseo agent state の観測を登録する（#175）
           plugins: [githubDiscoveryPlugin(), ghProjectDiscoveryPlugin(), paseoDiscoveryPlugin()],
@@ -369,20 +375,20 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
               return result
             }
 
-            const result = await deps.inject(
-              { ...input, purpose: 'dispatch' },
-              async (text, eventId, sourceItemIds) => {
-                await deps.pushToViewer(text, eventId, sourceItemIds)
-              },
-            )
-
             logRedacted({
               type: 'loop_inject_delivered',
               injectKey: input.injectKey,
               proposalKey: input.proposalKey,
               // goal 定期巡査の inject は proposalKey が空で goal を持つ
               patrolGoalKey: input.patrolGoalKey ?? null,
-              answerChars: result.answer.length,
+              answerChars: (
+                await deps.inject(
+                  { ...input, purpose: 'dispatch' },
+                  async (text, eventId, sourceItemIds) => {
+                    await deps.pushToViewer(text, eventId, sourceItemIds)
+                  },
+                )
+              ).answer.length,
             })
           },
           // 判断待ちへの人間の回答を作業 session で実行する（Issue #239）。requestId は answer ID 由来で、
@@ -468,5 +474,5 @@ export function createLoopHost(deps: LoopHostDependencies): LoopHost {
         })
       })
     },
-  }
+  } satisfies LoopHost
 }

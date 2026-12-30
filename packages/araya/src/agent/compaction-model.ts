@@ -199,10 +199,21 @@ export async function summarizeWithCompactionModel(input: CompactionSummaryInput
     return undefined
   }
 
-  const timestamp = Date.now()
-  const conversation = serializeCompactionConversation(input.messages)
-  const prompt = `<conversation>\n${conversation}\n</conversation>\n\n${SUMMARIZATION_PROMPT}`
+  // timestamp と prompt の組み立ては、呼び出し失敗の扱い（try）の外で行う
+  return requestSummary(
+    input,
+    model,
+    Date.now(),
+    `<conversation>\n${serializeCompactionConversation(input.messages)}\n</conversation>\n\n${SUMMARIZATION_PROMPT}`,
+  )
+}
 
+async function requestSummary(
+  input: CompactionSummaryInput,
+  model: NonNullable<ReturnType<CompactionSummaryInput['models']['getModel']>>,
+  timestamp: number,
+  prompt: string,
+) {
   try {
     const response = await input.models.completeSimple(
       model,

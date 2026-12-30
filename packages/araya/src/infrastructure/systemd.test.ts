@@ -69,36 +69,37 @@ test('systemd-units: unit file に書けない文字を判定する', () => {
 })
 
 test('systemd-units: Environment= には一覧の変数だけを選び、秘密とみなす名前を除き、解決済みの path を書く', () => {
-  const environment = selectUnitEnvironment(
-    {
-      PATH: '/usr/bin:/bin',
-      LANG: 'ja_JP.UTF-8',
-      LANGUAGE: 'ja',
-      TZ: 'Asia/Tokyo',
-      LC_ALL: 'C.UTF-8',
-      HOME: '/home/user',
-      XDG_RUNTIME_DIR: '/run/user/1000',
-      OPENAI_API_KEY: 'sk-not-written',
-      ARAYA_TEST_TOKEN: 'not-written-token',
-      ARAYA_DATA_DIR: 'relative-data',
-      ARAYA_DEV_ROOT: 'relative-dev',
-      ARAYA_CODING_AGENT_DIR: 'relative-agent',
-      'ARAYA_BAD-NAME': 'x',
-      ARAYA_UNSET: undefined,
-    },
-    { dataDir: '/abs/data', devRoot: '/abs/dev', piAgentDir: '/abs/agent' },
+  assert.deepEqual(
+    selectUnitEnvironment(
+      {
+        PATH: '/usr/bin:/bin',
+        LANG: 'ja_JP.UTF-8',
+        LANGUAGE: 'ja',
+        TZ: 'Asia/Tokyo',
+        LC_ALL: 'C.UTF-8',
+        HOME: '/home/user',
+        XDG_RUNTIME_DIR: '/run/user/1000',
+        OPENAI_API_KEY: 'sk-not-written',
+        ARAYA_TEST_TOKEN: 'not-written-token',
+        ARAYA_DATA_DIR: 'relative-data',
+        ARAYA_DEV_ROOT: 'relative-dev',
+        ARAYA_CODING_AGENT_DIR: 'relative-agent',
+        'ARAYA_BAD-NAME': 'x',
+        ARAYA_UNSET: undefined,
+      },
+      { dataDir: '/abs/data', devRoot: '/abs/dev', piAgentDir: '/abs/agent' },
+    ),
+    [
+      ['ARAYA_CODING_AGENT_DIR', '/abs/agent'],
+      ['ARAYA_DATA_DIR', '/abs/data'],
+      ['ARAYA_DEV_ROOT', '/abs/dev'],
+      ['LANG', 'ja_JP.UTF-8'],
+      ['LANGUAGE', 'ja'],
+      ['LC_ALL', 'C.UTF-8'],
+      ['PATH', '/usr/bin:/bin'],
+      ['TZ', 'Asia/Tokyo'],
+    ],
   )
-
-  assert.deepEqual(environment, [
-    ['ARAYA_CODING_AGENT_DIR', '/abs/agent'],
-    ['ARAYA_DATA_DIR', '/abs/data'],
-    ['ARAYA_DEV_ROOT', '/abs/dev'],
-    ['LANG', 'ja_JP.UTF-8'],
-    ['LANGUAGE', 'ja'],
-    ['LC_ALL', 'C.UTF-8'],
-    ['PATH', '/usr/bin:/bin'],
-    ['TZ', 'Asia/Tokyo'],
-  ])
   assert.deepEqual(
     selectUnitEnvironment({}, { dataDir: '/d', devRoot: '/v', piAgentDir: '/d/pi' }),
     [
@@ -131,8 +132,7 @@ test('systemd-units: Discord 1Password launcher は package root の bin/ から
       errorWithCode('discord_op_runner_unavailable'),
     )
 
-    const jsEntrypoint = path.join(root, 'bin', 'discord-op-runner.js')
-    await fs.symlink(tsEntrypoint, jsEntrypoint)
+    await fs.symlink(tsEntrypoint, path.join(root, 'bin', 'discord-op-runner.js'))
     await assert.rejects(
       resolveDiscordOpRunnerEntrypoint(jsModule),
       errorWithCode('discord_op_runner_unavailable'),
@@ -271,26 +271,28 @@ test('systemd-units: systemd-creds --user encrypt はcredentialをstdinで渡し
     args: readonly string[]
     options: import('./process.ts').BoundedCommandOptions
   }[] = []
-  const result = await encryptSystemdCredential(plaintext, 'op-service-account-token', {
-    resolveExecutable: async () => {
-      return '/usr/bin/systemd-creds-fixture'
-    },
-    runCommand: async (command, args, options) => {
-      calls.push({ command, args, options })
-      return {
-        exitCode: 0,
-        signal: null,
-        stdout: ciphertext,
-        stderr: '',
-        stdoutBytes: Buffer.byteLength(ciphertext),
-        stderrBytes: 0,
-        terminationReason: undefined,
-        terminationConfirmed: true,
-      }
-    },
-  })
+  assert.equal(
+    await encryptSystemdCredential(plaintext, 'op-service-account-token', {
+      resolveExecutable: async () => {
+        return '/usr/bin/systemd-creds-fixture'
+      },
+      runCommand: async (command, args, options) => {
+        calls.push({ command, args, options })
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout: ciphertext,
+          stderr: '',
+          stdoutBytes: Buffer.byteLength(ciphertext),
+          stderrBytes: 0,
+          terminationReason: undefined,
+          terminationConfirmed: true,
+        }
+      },
+    }),
+    ciphertext,
+  )
 
-  assert.equal(result, ciphertext)
   assert.equal(calls.length, 1)
   assert.equal(calls[0]?.command, '/usr/bin/systemd-creds-fixture')
   assert.deepEqual(calls[0]?.args, [
@@ -326,13 +328,12 @@ async function makeFakeSystemctlBin(root: string) {
   const responses = path.join(root, 'responses')
   await fs.mkdir(binDir)
   await fs.mkdir(responses)
-  const record = `${shellQuote(process.execPath)} -e 'require("node:fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + "\\n")' ${shellQuote(log)} "$0" "$@"`
   await fs.writeFile(
     path.join(binDir, 'systemctl'),
     [
       '#!/bin/sh',
       'PATH=/usr/bin:/bin',
-      record,
+      `${shellQuote(process.execPath)} -e 'require("node:fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + "\\n")' ${shellQuote(log)} "$0" "$@"`,
       `if [ -f ${shellQuote(responses)}/"$2".out ]; then cat ${shellQuote(responses)}/"$2".out; fi`,
       `if [ -f ${shellQuote(responses)}/"$2".err ]; then cat ${shellQuote(responses)}/"$2".err >&2; fi`,
       `if [ -f ${shellQuote(responses)}/"$2".code ]; then exit "$(cat ${shellQuote(responses)}/"$2".code)"; fi`,
@@ -343,11 +344,11 @@ async function makeFakeSystemctlBin(root: string) {
   )
 
   async function calls() {
-    const text = await fs.readFile(log, 'utf8').catch(() => {
-      return ''
-    })
-
-    return text
+    return (
+      await fs.readFile(log, 'utf8').catch(() => {
+        return ''
+      })
+    )
       .split('\n')
       .filter((line) => {
         return line !== ''
@@ -370,8 +371,7 @@ test('systemd-units: 本物の SystemdOps は PATH から探した systemctl を
   try {
     const ops = await createSystemdOps({ PATH: fake.binDir })
 
-    const shown = await ops.systemctl(['--user', 'show', 'unit'], 10_000)
-    assert.equal(shown.exitCode, 0)
+    assert.equal((await ops.systemctl(['--user', 'show', 'unit'], 10_000)).exitCode, 0)
     const recorded = await fake.calls()
     assert.deepEqual(
       recorded.map((entry) => {
@@ -382,8 +382,10 @@ test('systemd-units: 本物の SystemdOps は PATH から探した systemctl を
     assert.equal(recorded[0]?.[0], path.join(fake.binDir, 'systemctl'))
 
     // loginctl は PATH に無いとき、起動せずに失敗の結果だけを返す
-    const linger = await ops.loginctl(['show-user', '1000', '--property=Linger', '--value'], 10_000)
-    assert.equal(linger.exitCode, null)
+    assert.equal(
+      (await ops.loginctl(['show-user', '1000', '--property=Linger', '--value'], 10_000)).exitCode,
+      null,
+    )
 
     await assert.rejects(
       createSystemdOps({ PATH: path.join(root, 'missing') }),

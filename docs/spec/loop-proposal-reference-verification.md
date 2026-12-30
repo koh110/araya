@@ -113,6 +113,7 @@ Decision inboxの `status` は引き続き `pending | stale` とし、期限超�
 - 実行直前には必ず参照先を再確認する。正常取得できれば既存baselineと照合し、判断に関係する変更が確認された場合はacknowledgementの有無にかかわらずrequestを `blocked` にし、新しい判断を求める。取得に失敗または未対応の場合はacknowledgementの有無にかかわらずrequestを `awaiting_verification` に保ち、確認成功まで実行しない。
 - baselineがない場合、または `review_required` の場合は、確認成功だけでは実行しない。人間の `--ack-unverified` が記録済みなら、今回取得できた状態を新baselineとして保存した後に実行可能とする。acknowledgementが無ければ `awaiting_verification` のまま明示的な人間確認を求める。読取成功後に `pending` へ進める処理と実行は、request IDによる重複排除の下で一度だけ行う。
 - 実行保留は回答を削除・取り消し・再質問することを意味しない。確認済み変更により `blocked` となったrequestも監査用に保持し、自動再開しない。
+- `awaiting_verification` または `blocked` にしたrequestからは、取り出し時に記録した `startedAt` を消す。`startedAt` は実行中の作業sessionがあることを表し、残すと `araya loop status` とPaseoの概況が実行中と数える。以前の版が `startedAt` を残した記録も、この2つの状態なら実行中と数えない。
 - archiveは確認失敗だけを理由に許可しない。期限超過または確定的に `stale` となった項目について、既存の明示的なarchive操作を使う。
 
 ## UIとCLIの表示

@@ -17,6 +17,19 @@ function isRecordArray(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.every(isRecord)
 }
 
+async function stopAfter(
+  task: Promise<number>,
+  controller: AbortController,
+  body: () => Promise<void>,
+) {
+  try {
+    await body()
+  } finally {
+    controller.abort('test run complete')
+    await task
+  }
+}
+
 async function requestBridge(socketPath: string, request: Record<string, unknown>) {
   return await new Promise<Record<string, unknown>>((resolve, reject) => {
     const socket = createConnection(socketPath)
@@ -49,7 +62,6 @@ test('Paseo notification history re-redacts stored bodies after a new secret is 
   )
   const nowMs = Date.now()
   const secret = 'rotated-secret-value'
-  const secretEnvName = 'ARAYA_ROTATED_SECRET'
   const eventId = 'history-redaction-event'
 
   try {
@@ -72,90 +84,89 @@ test('Paseo notification history re-redacts stored bodies after a new secret is 
 
     const controller = new AbortController()
     const entries: Record<string, unknown>[] = []
-    const mainTask = main({
-      dataDir,
-      env: {
-        HOME: dataDir,
-        [secretEnvName]: secret,
-      },
-      nowMs: () => {
-        return nowMs
-      },
-      stopSignal: controller.signal,
-      log: (entry) => {
-        return entries.push(entry)
-      },
-      createChatSession: async () => {
-        return {
-          async submit(content, requestId, onAccepted) {
-            onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
-            return 'Paseo response'
+    await stopAfter(
+      main({
+        dataDir,
+        env: {
+          HOME: dataDir,
+          ARAYA_ROTATED_SECRET: secret,
+        },
+        nowMs: () => {
+          return nowMs
+        },
+        stopSignal: controller.signal,
+        log: (entry) => {
+          return entries.push(entry)
+        },
+        createChatSession: async () => {
+          return {
+            async submit(content, requestId, onAccepted) {
+              onAccepted?.({ requestId, submissionId: 1, conversationId: 1 })
+              return 'Paseo response'
+            },
+            describe: () => {
+              return { conversationId: 1 }
+            },
+            async reset() {},
+            async close() {},
+          }
+        },
+        discord: {
+          paseoOnly: true,
+          verifyUnit: false,
+          // 起動通知の REST は外部の Discord へ送らない
+          fetch: async () => {
+            return new Response(null, { status: 200 })
           },
-          describe: () => {
-            return { conversationId: 1 }
+          notificationRetryBackoffMs: 50,
+          createGateway: async () => {
+            throw new Error('Paseo-only mode must not create a Discord gateway')
           },
-          async reset() {},
-          async close() {},
+          frontendBridgeFactory: (dependencies) => {
+            return createFrontendBridge(dependencies)
+          },
+        },
+      }),
+      controller,
+      async () => {
+        const socketPath = frontendBridgeSocketPath(dataDir)
+        let status: Record<string, unknown> | undefined
+        const deadline = Date.now() + 5_000
+        while (status === undefined && Date.now() < deadline) {
+          try {
+            const response = await requestBridge(socketPath, {
+              version: 1,
+              id: 'history-redaction-status',
+              op: 'bridge.status',
+            })
+            if (response.ok === true) status = response
+          } catch {
+            await new Promise((resolve) => {
+              return setTimeout(resolve, 20)
+            })
+          }
         }
-      },
-      discord: {
-        paseoOnly: true,
-        verifyUnit: false,
-        // 起動通知の REST は外部の Discord へ送らない
-        fetch: async () => {
-          return new Response(null, { status: 200 })
-        },
-        notificationRetryBackoffMs: 50,
-        createGateway: async () => {
-          throw new Error('Paseo-only mode must not create a Discord gateway')
-        },
-        frontendBridgeFactory: (dependencies) => {
-          return createFrontendBridge(dependencies)
-        },
-      },
-    })
+        assert.equal(status?.ok, true, 'Paseo-only mode did not start the Bridge')
 
-    try {
-      const socketPath = frontendBridgeSocketPath(dataDir)
-      let status: Record<string, unknown> | undefined
-      const deadline = Date.now() + 5_000
-      while (status === undefined && Date.now() < deadline) {
-        try {
-          const response = await requestBridge(socketPath, {
-            version: 1,
-            id: 'history-redaction-status',
-            op: 'bridge.status',
-          })
-          if (response.ok === true) status = response
-        } catch {
-          await new Promise((resolve) => {
-            return setTimeout(resolve, 20)
-          })
-        }
-      }
-      assert.equal(status?.ok, true, 'Paseo-only mode did not start the Bridge')
-
-      const response = await requestBridge(socketPath, {
-        version: 1,
-        id: 'history-redaction-read',
-        op: 'notifications.history',
-        cursor: null,
-        limit: 100,
-      })
-      assert.equal(response.ok, true, `notifications.history failed: ${JSON.stringify(response)}`)
-      const result = response.result
-      assert.ok(isRecord(result))
-      assert.ok(isRecordArray(result.events))
-      const event = result.events.find((candidate) => {
-        return isRecord(candidate) && candidate.id === eventId
-      })
-      assert.ok(isRecord(event), 'the seeded durable notification must be present in history')
-      assert.equal(event.body, 'task result contains [REDACTED]')
-      assert.equal(event.title, '[REDACTED] summary')
-    } finally {
-      controller.abort('test run complete')
-      await mainTask
-    }
+        const response = await requestBridge(socketPath, {
+          version: 1,
+          id: 'history-redaction-read',
+          op: 'notifications.history',
+          cursor: null,
+          limit: 100,
+        })
+        assert.equal(response.ok, true, `notifications.history failed: ${JSON.stringify(response)}`)
+        const result = response.result
+        assert.ok(isRecord(result))
+        assert.ok(isRecordArray(result.events))
+        const event = result.events.find((candidate) => {
+          return isRecord(candidate) && candidate.id === eventId
+        })
+        assert.ok(isRecord(event), 'the seeded durable notification must be present in history')
+        assert.equal(event.body, 'task result contains [REDACTED]')
+        assert.equal(event.title, '[REDACTED] summary')
+      },
+    )
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true })
   }

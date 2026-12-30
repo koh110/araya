@@ -18,7 +18,7 @@ export type WorkGroupRuntimeStore = {
 
 export type WorkGroupTargetResolver = (cwd: string) => Promise<WorkGroupTarget>
 
-function textResult(text: string, isError = false): ToolExecutionResult {
+function textResult(text: string, isError = false) {
   return {
     output: [{ type: 'text', text }],
     ...(isError ? { isError: true } : {}),
@@ -29,7 +29,7 @@ function textResult(text: string, isError = false): ToolExecutionResult {
 // 書き込み・外部送信・複合コマンド（pipe・リダイレクト・置換）は fail-closed で拒否する。
 // Loop の判断待ちへの回答のような read-only 確認は work group を作らずに済むため、
 // lease 必須にすると回答が宙に浮く（2026-12-21 の 3 件の回答が lease 拒否で未実施になった）。
-export function isReadOnlyBashCommand(command: unknown): boolean {
+export function isReadOnlyBashCommand(command: unknown) {
   if (typeof command !== 'string' || command.trim() === '') return false
   if (/[;&|<>`$\n\r]/.test(command)) return false
   const tokens = command.trim().split(/\s+/)
@@ -78,8 +78,8 @@ export function gateWriterTools(
   store: WorkGroupRuntimeStore,
   cwd: string,
   resolveTarget: WorkGroupTargetResolver = resolveCheckoutWorkGroupTarget,
-): ToolRegistration[] {
-  return tools.map((tool) => {
+) {
+  return tools.map<ToolRegistration>((tool) => {
     return {
       ...tool,
       async execute(args, api, context) {
@@ -118,32 +118,46 @@ export function gateWriterTools(
           return textResult('work_group_write_denied: lease or checkout validation failed', true)
         }
 
-        const result = await tool.execute(args, api, context)
-        try {
-          const after = await resolveTarget(cwd)
-          if (!sameWorkGroupCheckout(execution.group.target, after)) {
-            return textResult(
-              'work_group_write_state_uncertain: checkout identity changed during the tool call',
-              true,
-            )
-          }
-          store.updateExecutionHead({
-            ownerId,
-            leaseRequestId: execution.lease.leaseRequestId,
-            expectedRevision: execution.lease.revision,
-            expectedHeadSha: before.headSha,
-            nextHeadSha: after.headSha,
-          })
-        } catch {
-          return textResult(
-            'work_group_write_state_uncertain: side effect may have occurred; checkout validation failed',
-            true,
-          )
-        }
-        return result
+        return recordExecutionHead(
+          await tool.execute(args, api, context),
+          ownerId,
+          execution,
+          before,
+        )
       },
     }
   })
+
+  // tool の実行後に checkout を再確認し、lease の head を進める
+  async function recordExecutionHead(
+    result: Awaited<ReturnType<ToolRegistration['execute']>>,
+    ownerId: string,
+    execution: ActiveWorkGroupExecution,
+    before: WorkGroupTarget,
+  ) {
+    try {
+      const after = await resolveTarget(cwd)
+      if (!sameWorkGroupCheckout(execution.group.target, after)) {
+        return textResult(
+          'work_group_write_state_uncertain: checkout identity changed during the tool call',
+          true,
+        )
+      }
+      store.updateExecutionHead({
+        ownerId,
+        leaseRequestId: execution.lease.leaseRequestId,
+        expectedRevision: execution.lease.revision,
+        expectedHeadSha: before.headSha,
+        nextHeadSha: after.headSha,
+      })
+    } catch {
+      return textResult(
+        'work_group_write_state_uncertain: side effect may have occurred; checkout validation failed',
+        true,
+      )
+    }
+    return result
+  }
 }
 
 function sameWorkGroupCheckout(left: WorkGroupTarget, right: WorkGroupTarget) {
@@ -159,16 +173,17 @@ export type GitCommandRunner = (args: readonly string[], cwd: string) => Promise
 
 const execFileAsync = promisify(execFile)
 
-const runGit: GitCommandRunner = async (args, cwd) => {
+async function runGit(args: readonly string[], cwd: string) {
   try {
-    const result = await execFileAsync('git', [...args], {
-      cwd,
-      encoding: 'utf8',
-      timeout: 10_000,
-      maxBuffer: 8_192,
-      windowsHide: true,
-    })
-    return result.stdout
+    return (
+      await execFileAsync('git', [...args], {
+        cwd,
+        encoding: 'utf8',
+        timeout: 10_000,
+        maxBuffer: 8_192,
+        windowsHide: true,
+      })
+    ).stdout
   } catch {
     // stderr can contain user-controlled remote values; expose only a stable failure code.
     throw new Error('work_group_target_git_query_failed')
@@ -201,8 +216,7 @@ function parseRepository(remoteUrl: string) {
   if (host.toLowerCase() !== 'github.com') {
     throw new Error('work_group_target_remote_unsupported')
   }
-  const pathWithoutSuffix = repositoryPath.replace(/\.git$/i, '')
-  const segments = pathWithoutSuffix.split('/')
+  const segments = repositoryPath.replace(/\.git$/i, '').split('/')
   if (
     segments.length !== 2 ||
     segments.some((segment) => {
@@ -215,11 +229,16 @@ function parseRepository(remoteUrl: string) {
   return { repository, repositoryId: repository.toLowerCase() }
 }
 
+// satisfies では pullRequestUrl が null 型に絞られるため、引数の型で WorkGroupTarget に揃える
+function toWorkGroupTarget(target: WorkGroupTarget) {
+  return target
+}
+
 export function parseWorkGroupTargetFromGitInfo(
   remoteUrl: string,
   branchName: string,
   headSha: string,
-): WorkGroupTarget {
+) {
   const branchOutput = branchName.replace(/\r?\n$/, '')
   const branch = branchOutput.trim()
   if (branch === '') throw new Error('work_group_target_detached_head')
@@ -235,30 +254,28 @@ export function parseWorkGroupTargetFromGitInfo(
     throw new Error('work_group_target_head_invalid')
   }
   const { repository, repositoryId } = parseRepository(remoteUrl)
-  return {
+  return toWorkGroupTarget({
     repositoryId,
     repository,
     branch: `refs/heads/${branch}`,
     headSha: headSha.trim().toLowerCase(),
     pullRequestUrl: null,
-  }
+  })
 }
 
-export async function resolveCheckoutWorkGroupTarget(
-  cwd: string,
-  run: GitCommandRunner = runGit,
-): Promise<WorkGroupTarget> {
+const CHECKOUT_TARGET_GIT_COMMANDS = [
+  ['rev-parse', '--show-toplevel'],
+  ['remote', 'get-url', 'origin'],
+  ['branch', '--show-current'],
+  ['rev-parse', 'HEAD'],
+] as const
+
+export async function resolveCheckoutWorkGroupTarget(cwd: string, run: GitCommandRunner = runGit) {
   if (cwd.trim() === '') throw new Error('work_group_target_cwd_invalid')
-  const commands = [
-    ['rev-parse', '--show-toplevel'],
-    ['remote', 'get-url', 'origin'],
-    ['branch', '--show-current'],
-    ['rev-parse', 'HEAD'],
-  ] as const
   let values: string[]
   try {
     values = await Promise.all(
-      commands.map((args) => {
+      CHECKOUT_TARGET_GIT_COMMANDS.map((args) => {
         return run(args, cwd)
       }),
     )

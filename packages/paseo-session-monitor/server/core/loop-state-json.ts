@@ -17,7 +17,7 @@ async function requestBridge(
   operation: 'loop.state-json.read' | 'loop.state-json.write',
   statePath: string,
   payload: { json?: string; expectedRevision?: string } = {},
-): Promise<{ json?: string; revision: string }> {
+) {
   if (!isAbsolute(socketPath) || Buffer.byteLength(socketPath, 'utf8') > MAX_SOCKET_PATH_BYTES) {
     throw new Error('Araya Bridge の socket path が不正です')
   }
@@ -37,7 +37,7 @@ async function requestBridge(
     throw new Error('Loop state JSON の要求が Araya Bridge の上限を超えています')
   }
 
-  return await new Promise((resolve, reject) => {
+  return await new Promise<{ json?: string; revision: string }>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
     let responseBytes = 0
@@ -114,10 +114,7 @@ async function requestBridge(
   })
 }
 
-export async function readLoopStateJsonThroughBridge(
-  socketPath: string,
-  statePath: string,
-): Promise<{ json: string; revision: string }> {
+export async function readLoopStateJsonThroughBridge(socketPath: string, statePath: string) {
   const snapshot = await requestBridge(socketPath, 'loop.state-json.read', statePath)
   if (snapshot.json === undefined) throw new Error('Araya Bridge の応答形式が不正です')
   return { json: snapshot.json, revision: snapshot.revision }
@@ -128,10 +125,10 @@ export async function writeLoopStateJsonThroughBridge(
   statePath: string,
   json: string,
   expectedRevision: string,
-): Promise<{ revision: string }> {
-  const snapshot = await requestBridge(socketPath, 'loop.state-json.write', statePath, {
+) {
+  const { revision } = await requestBridge(socketPath, 'loop.state-json.write', statePath, {
     json,
     expectedRevision,
   })
-  return { revision: snapshot.revision }
+  return { revision }
 }

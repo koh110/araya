@@ -31,7 +31,7 @@ function isHistoryPage(value: unknown): value is {
 
 type TestServerHandler = (input: unknown, context?: unknown) => unknown
 
-function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+function createTestServerContext(handlers: Map<string, TestServerHandler>) {
   return {
     addHook: () => {
       return () => {}
@@ -50,8 +50,11 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
         throw new TypeError(`Handler for ${contract.name} must be a function`)
       }
       handlers.set(contract.name, (input, context) => {
-        const args = context === undefined ? [input] : [input, context]
-        return Reflect.apply(registeredHandler, undefined, args)
+        return Reflect.apply(
+          registeredHandler,
+          undefined,
+          context === undefined ? [input] : [input, context],
+        )
       })
     },
     registerProvider: () => {},
@@ -118,8 +121,7 @@ async function withBridge(
 
 function registeredHandlers(socketPath: string, dbPath: string) {
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
-  registerMainConversationHandlers(server, socketPath, dbPath)
+  registerMainConversationHandlers(createTestServerContext(handlers), socketPath, dbPath)
   return handlers
 }
 
@@ -146,8 +148,9 @@ test('main conversation history is paged from the attached Araya conversation', 
       return { sessionId: 'araya:main', ...identity }
     },
     async (socketPath) => {
-      const handlers = registeredHandlers(socketPath, fixture.path)
-      const history = handlers.get('session-monitor.main-conversation-history')
+      const history = registeredHandlers(socketPath, fixture.path).get(
+        'session-monitor.main-conversation-history',
+      )
       assertTruthy(history)
       const first = await history({})
       assertTruthy(isHistoryPage(first))
@@ -189,8 +192,9 @@ test('main conversation submit is fenced by the attached conversation identity',
       throw new Error(`unexpected operation: ${String(request.op)}`)
     },
     async (socketPath, requests) => {
-      const handlers = registeredHandlers(socketPath, '/unused/agent.sqlite')
-      const submit = handlers.get('session-monitor.main-conversation-submit')
+      const submit = registeredHandlers(socketPath, '/unused/agent.sqlite').get(
+        'session-monitor.main-conversation-submit',
+      )
       assertTruthy(submit)
       await expect(async () => {
         return submit({
@@ -206,8 +210,9 @@ test('main conversation submit is fenced by the attached conversation identity',
         }),
       ).toBe(false)
 
-      const result = await submit({ ...identity, requestId: 'request-2', content: '続けて' })
-      expect(result).toEqual({ accepted: true })
+      expect(await submit({ ...identity, requestId: 'request-2', content: '続けて' })).toEqual({
+        accepted: true,
+      })
       const sent = requests.find((request) => {
         return request.op === 'conversation.submit'
       })
@@ -225,8 +230,9 @@ test('main conversation stop is fenced by identity and dispatches Araya stop out
       throw new Error(`unexpected operation: ${String(request.op)}`)
     },
     async (socketPath, requests) => {
-      const handlers = registeredHandlers(socketPath, '/unused/agent.sqlite')
-      const stop = handlers.get('session-monitor.main-conversation-stop')
+      const stop = registeredHandlers(socketPath, '/unused/agent.sqlite').get(
+        'session-monitor.main-conversation-stop',
+      )
       assertTruthy(stop)
       await expect(async () => {
         await stop({ ...identity, conversationId: identity.conversationId + 1 })
@@ -237,8 +243,7 @@ test('main conversation stop is fenced by identity and dispatches Araya stop out
         }),
       ).toBe(false)
 
-      const result = await stop(identity)
-      expect(result).toEqual({ stopped: true })
+      expect(await stop(identity)).toEqual({ stopped: true })
       const sent = requests.find((request) => {
         return request.op === 'control.execute'
       })
@@ -276,8 +281,9 @@ test('session stop only dispatches an active child owned by the requested main c
         return { stopped: true }
       },
       async (socketPath, requests) => {
-        const handlers = registeredHandlers(socketPath, fixture.path)
-        const stop = handlers.get('session-monitor.session-stop')
+        const stop = registeredHandlers(socketPath, fixture.path).get(
+          'session-monitor.session-stop',
+        )
         assertTruthy(stop)
 
         await expect(async () => {

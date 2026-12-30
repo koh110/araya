@@ -56,7 +56,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseBridgeStateResponse(value: unknown): BridgeStateResponse {
+function parseBridgeStateResponse(value: unknown) {
   if (!isRecord(value) || typeof value.ok !== 'boolean') {
     throw new Error('bridge state response has an invalid shape')
   }
@@ -95,15 +95,15 @@ function parseBridgeStateResponse(value: unknown): BridgeStateResponse {
     ok: value.ok,
     ...(result === undefined ? {} : { result }),
     ...(error === undefined ? {} : { error }),
-  }
+  } satisfies BridgeStateResponse
 }
 
-function requireStateJsonResult(response: BridgeStateResponse): { json: string; revision: string } {
+function requireStateJsonResult(response: BridgeStateResponse) {
   if (response.result?.json === undefined) throw new Error('bridge state JSON result is missing')
   return { json: response.result.json, revision: response.result.revision }
 }
 
-function requireRevision(response: BridgeStateResponse): string {
+function requireRevision(response: BridgeStateResponse) {
   if (response.result === undefined) throw new Error('bridge state revision is missing')
   return response.result.revision
 }

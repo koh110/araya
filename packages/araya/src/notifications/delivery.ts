@@ -1,3 +1,5 @@
+import { typed } from '../typed.ts'
+
 export type NotificationKind = 'task-report' | 'task-abort' | 'progress' | 'loop'
 
 export type NotificationEvent = {
@@ -16,7 +18,7 @@ const NOTIFICATION_TRUNCATION_MARKER = '\n\n[…通知本文をサイズ上限�
 // 全 sink へ渡す共通イベントの投影。保存レコード（sequence・deliveries・retainForRetry など
 // 内部状態を持つ StoredNotification）が渡されても、sink には共通の項目だけを見せる。
 // 初回配送・通常 outbox の再送・fallback の再送で sink が受け取る契約を同一にする
-function projectNotificationEvent(event: NotificationEvent): NotificationEvent {
+function projectNotificationEvent(event: NotificationEvent) {
   return {
     id: event.id,
     kind: event.kind,
@@ -24,10 +26,10 @@ function projectNotificationEvent(event: NotificationEvent): NotificationEvent {
     title: event.title,
     body: event.body,
     ...(event.sourceItemIds === undefined ? {} : { sourceItemIds: [...event.sourceItemIds] }),
-  }
+  } satisfies NotificationEvent
 }
 
-export function truncateNotificationBody(body: string): string {
+export function truncateNotificationBody(body: string) {
   if (Buffer.byteLength(body, 'utf8') <= MAX_NOTIFICATION_BODY_BYTES) return body
 
   const budget =
@@ -44,7 +46,7 @@ export function truncateNotificationBody(body: string): string {
 }
 
 // title は切り詰め marker を付けず、UTF-8 の文字境界で上限に収める
-export function truncateNotificationTitle(title: string): string {
+export function truncateNotificationTitle(title: string) {
   if (Buffer.byteLength(title, 'utf8') <= MAX_NOTIFICATION_TITLE_BYTES) return title
 
   const parts: string[] = []
@@ -87,7 +89,7 @@ export type NotificationSinkProgress = {
 
 export type NotificationPersistenceError = Error & { kind: 'NotificationPersistenceError' }
 
-export function createNotificationPersistenceError(): NotificationPersistenceError {
+export function createNotificationPersistenceError() {
   const error: NotificationPersistenceError = Object.assign(
     new Error('notification_persistence_failed'),
     { kind: 'NotificationPersistenceError' as const },
@@ -104,13 +106,13 @@ export function isNotificationPersistenceError(
 
 // 履歴または fallback journal へ永続受付済みで、一部の sink の配送だけが未完了（再試行対象）の失敗。
 // 受付できなかった失敗（NotificationPersistenceError・append timeout・ID 衝突）とは区別する
-export function isNotificationDeliveryIncomplete(error: unknown): boolean {
+export function isNotificationDeliveryIncomplete(error: unknown) {
   return error instanceof Error && error.message === 'notification_delivery_incomplete'
 }
 
 type NotificationAppendTimeoutError = Error & { kind: 'NotificationAppendTimeoutError' }
 
-function createNotificationAppendTimeoutError(): NotificationAppendTimeoutError {
+function createNotificationAppendTimeoutError() {
   const error: NotificationAppendTimeoutError = Object.assign(
     new Error('notification_append_timeout_ambiguous'),
     { kind: 'NotificationAppendTimeoutError' as const },
@@ -133,14 +135,16 @@ function withinTimeout<T>(
   timeoutError: () => Error = () => {
     return new Error('notification_sink_timeout')
   },
-): Promise<T> {
+) {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<T>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      return reject(timeoutError())
-    }, timeoutMs)
-  })
-  return Promise.race([promise, timeout]).finally(() => {
+  return Promise.race([
+    promise,
+    new Promise<T>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        return reject(timeoutError())
+      }, timeoutMs)
+    }),
+  ]).finally(() => {
     if (timer !== undefined) clearTimeout(timer)
   })
 }
@@ -159,17 +163,17 @@ function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
-function stringArray(value: unknown): string[] {
+function stringArray(value: unknown) {
   return Array.isArray(value) ? value.filter(isString) : []
 }
 
-export function notificationDeliveryFailureResult(error: unknown): NotificationDeliveryResult {
+export function notificationDeliveryFailureResult(error: unknown) {
   const partial = isRecord(error) ? error : {}
-  return {
+  return typed<NotificationDeliveryResult>({
     delivered: stringArray(partial.delivered),
     queued: stringArray(partial.queued),
     failed: stringArray(partial.failed),
-  }
+  })
 }
 
 type NotificationPersistenceFallbackInput = {
@@ -220,7 +224,7 @@ async function recoverTimedOutAppend(
 export async function deliverWithPersistenceFallback(
   event: NotificationEvent,
   input: NotificationPersistenceFallbackInput,
-): Promise<void> {
+) {
   let persistedEvent: NotificationEvent | undefined
   const append = Promise.resolve().then(input.append)
 
@@ -276,6 +280,19 @@ function deliveryFailureReason(error: unknown) {
   return 'error'
 }
 
+// 同じ event の in-flight な配送を共有してよいかを分ける key の一部。順序の違いは同じ値にそろえる
+function completedSinksSignature(completed?: ReadonlyMap<string, 'delivered' | 'queued'>) {
+  return JSON.stringify(
+    [...(completed ?? new Map())].sort(([left], [right]) => {
+      return left < right ? -1 : left > right ? 1 : 0
+    }),
+  )
+}
+
+function targetSinksSignature(sinkIds?: ReadonlySet<string>) {
+  return JSON.stringify([...(sinkIds ?? [])].sort())
+}
+
 export function createNotificationDispatcher(input: {
   sinks: readonly NotificationSink[]
   tracker?: NotificationDeliveryTracker
@@ -309,7 +326,7 @@ export function createNotificationDispatcher(input: {
   const inFlight = new Map<string, Promise<NotificationDeliveryResult>>()
   const sinkAttempts = new Map<string, { eventId: string; sinkId: string }>()
 
-  function withTrackerTimeout<T>(promise: Promise<T>): Promise<T> {
+  function withTrackerTimeout<T>(promise: Promise<T>) {
     return withinTimeout(promise, trackerTimeoutMs, () => {
       return new Error('notification_tracker_timeout')
     })
@@ -321,7 +338,7 @@ export function createNotificationDispatcher(input: {
     progressObserver?: NotificationDeliveryProgressObserver,
     completedSinks?: ReadonlyMap<string, 'delivered' | 'queued'>,
     obligatedSinkIds?: ReadonlySet<string>,
-  ): Promise<NotificationDeliveryResult> {
+  ) {
     const tracker = track ? input.tracker : undefined
     // 受付時の配送義務に含まれない sink は試行も失敗扱いもしない（義務の追加・削除をしない）
     const targetSinks =
@@ -344,7 +361,7 @@ export function createNotificationDispatcher(input: {
         }
         sinkAttempts.set(attemptKey, { eventId: event.id, sinkId: sink.id })
         const trackerOperations: Promise<unknown>[] = []
-        function withAttemptTrackerTimeout<T>(promise: Promise<T>): Promise<T> {
+        function withAttemptTrackerTimeout<T>(promise: Promise<T>) {
           const operation = Promise.resolve(promise)
           trackerOperations.push(operation)
           return withinTimeout(operation, trackerTimeoutMs, () => {
@@ -379,37 +396,36 @@ export function createNotificationDispatcher(input: {
 
           let completedUnits = state?.completedUnits ?? 0
           let unitPlanHash: string | undefined
-          const progress: NotificationSinkProgress = {
-            get completedUnits() {
-              return completedUnits
-            },
-            prepareUnitPlan: async (planHash) => {
-              unitPlanHash = planHash
-              const observedCompletedUnits = await progressObserver?.onUnitPlan(sink.id, planHash)
-              if (tracker?.prepareUnitPlan === undefined) {
-                if (observedCompletedUnits !== undefined) completedUnits = observedCompletedUnits
-                return completedUnits
-              }
-              completedUnits = await withAttemptTrackerTimeout(
-                tracker.prepareUnitPlan(event.id, sink.id, planHash),
-              )
-              return completedUnits
-            },
-            markUnitDelivered: async (unitIndex) => {
-              await progressObserver?.onUnitDelivered(sink.id, unitPlanHash, unitIndex)
-              completedUnits =
-                (tracker === undefined
-                  ? undefined
-                  : await withAttemptTrackerTimeout(
-                      tracker.markUnitDelivered(event.id, sink.id, unitIndex),
-                    )) ?? Math.max(completedUnits, unitIndex + 1)
-              return completedUnits
-            },
-          }
           await progressObserver?.onAttemptStarted?.(sink.id)
           let sinkDeliveryCompleted = false
           try {
-            await sink.deliver(event, progress)
+            await sink.deliver(event, {
+              get completedUnits() {
+                return completedUnits
+              },
+              prepareUnitPlan: async (planHash) => {
+                unitPlanHash = planHash
+                const observedCompletedUnits = await progressObserver?.onUnitPlan(sink.id, planHash)
+                if (tracker?.prepareUnitPlan === undefined) {
+                  if (observedCompletedUnits !== undefined) completedUnits = observedCompletedUnits
+                  return completedUnits
+                }
+                completedUnits = await withAttemptTrackerTimeout(
+                  tracker.prepareUnitPlan(event.id, sink.id, planHash),
+                )
+                return completedUnits
+              },
+              markUnitDelivered: async (unitIndex) => {
+                await progressObserver?.onUnitDelivered(sink.id, unitPlanHash, unitIndex)
+                completedUnits =
+                  (tracker === undefined
+                    ? undefined
+                    : await withAttemptTrackerTimeout(
+                        tracker.markUnitDelivered(event.id, sink.id, unitIndex),
+                      )) ?? Math.max(completedUnits, unitIndex + 1)
+                return completedUnits
+              },
+            })
             sinkDeliveryCompleted = true
           } finally {
             await progressObserver?.onAttemptSettled?.(
@@ -515,18 +531,15 @@ export function createNotificationDispatcher(input: {
       })
     }
 
-    return { delivered, queued, failed }
+    return { delivered, queued, failed } satisfies NotificationDeliveryResult
   }
 
   return {
     get sinkIds() {
       return [...sinkIds]
     },
-    async pending(
-      limit = 100,
-      excludedEventIds?: ReadonlySet<string>,
-    ): Promise<readonly NotificationEvent[]> {
-      if (input.tracker === undefined) return []
+    async pending(limit = 100, excludedEventIds?: ReadonlySet<string>) {
+      if (input.tracker === undefined) return typed<readonly NotificationEvent[]>([])
       if (!Number.isSafeInteger(limit) || limit < 1) {
         throw new Error('notification_pending_invalid')
       }
@@ -566,14 +579,16 @@ export function createNotificationDispatcher(input: {
           }
         }
       }
-      return [...events.values()]
-        .sort((left, right) => {
-          return left.sequence - right.sequence
-        })
-        .slice(0, limit)
-        .map(({ sequence: _sequence, ...event }) => {
-          return event
-        })
+      return typed<readonly NotificationEvent[]>(
+        [...events.values()]
+          .sort((left, right) => {
+            return left.sequence - right.sequence
+          })
+          .slice(0, limit)
+          .map(({ sequence: _sequence, ...event }) => {
+            return event
+          }),
+      )
     },
     async deliver(
       event: NotificationEvent,
@@ -585,16 +600,10 @@ export function createNotificationDispatcher(input: {
         // 新たに配送しない。未指定なら登録済みの全 sink が対象
         sinkIds?: ReadonlySet<string>
       } = {},
-    ): Promise<NotificationDeliveryResult> {
+    ) {
       const track = options.track !== false
       const publicEvent = projectNotificationEvent(event)
-      const completedSignature = JSON.stringify(
-        [...(options.completedSinks ?? new Map())].sort(([left], [right]) => {
-          return left < right ? -1 : left > right ? 1 : 0
-        }),
-      )
-      const sinkSignature = JSON.stringify([...(options.sinkIds ?? [])].sort())
-      const key = `${publicEvent.id}:${track ? 'tracked' : 'untracked'}:${completedSignature}:${sinkSignature}`
+      const key = `${publicEvent.id}:${track ? 'tracked' : 'untracked'}:${completedSinksSignature(options.completedSinks)}:${targetSinksSignature(options.sinkIds)}`
       const pending = inFlight.get(key)
       if (pending !== undefined) return await pending
 

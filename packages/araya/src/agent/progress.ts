@@ -256,15 +256,15 @@ function commandRegions(value: string) {
       continue
     }
 
-    const region = value.slice(start, index)
-
-    regions.push({ start, end: index, gitCommand: commandRegionRunsGit(region) })
+    regions.push({
+      start,
+      end: index,
+      gitCommand: commandRegionRunsGit(value.slice(start, index)),
+    })
     start = index + match[0].length
   }
 
-  const last = value.slice(start)
-
-  regions.push({ start, end: value.length, gitCommand: commandRegionRunsGit(last) })
+  regions.push({ start, end: value.length, gitCommand: commandRegionRunsGit(value.slice(start)) })
 
   return regions
 }
@@ -328,7 +328,6 @@ function maskedToken(token: string, context: TokenContext) {
 
   const edges = TOKEN_EDGE_PATTERN.exec(token)
   const lead = edges?.[1] ?? ''
-  const core = edges?.[2] ?? token
   const trail = edges?.[3] ?? ''
 
   // 40 / 64 字の 16 進は git の object id と credential（GitHub classic PAT など）の両方の形。
@@ -346,7 +345,7 @@ function maskedToken(token: string, context: TokenContext) {
 
   // 区切り文字を含まない長い opaque token は credential の形なので伏せる。path 引数はここに掛からない。
   // quote・括弧で囲まれていても core で判定し、囲み文字は残す（Issue #95）
-  return `${lead}${maskedCore(core)}${trail}`
+  return `${lead}${maskedCore(edges?.[2] ?? token)}${trail}`
 }
 
 /**
@@ -378,13 +377,10 @@ function maskedLayout(value: string) {
       }
     }
 
-    const quoted = openQuote !== null
-    const masked = maskedToken(token, {
+    return maskedToken(token, {
       gitCommand: regions[regionIndex]?.gitCommand === true,
-      quoted,
+      quoted: openQuote !== null,
     })
-
-    return masked
   })
 }
 
@@ -415,9 +411,8 @@ function truncateNoticeText(value: string, maxChars: number) {
 /** 実行中 notice の command 全文。改行とインデントを保ち、先頭から PROGRESS_COMMAND_MAX_CHARS 字で切る */
 function commandNoticeOf(command: string) {
   // CRLF は改行に寄せた後の lone \r は progress bar などの残りで、本文の中では空白として扱う
-  const normalizedCommand = command.replace(/\r\n/gu, '\n').replace(/\r/gu, ' ')
   const layout = replaceAsciiControlCharacters(
-    normalizedCommand,
+    command.replace(/\r\n/gu, '\n').replace(/\r/gu, ' '),
     PROGRESS_COMMAND_PRESERVED_CODE_POINTS,
   ).trim()
 
@@ -457,17 +452,13 @@ function fencedNotice(label: string, language: string, body: string) {
 /** read / write / edit の path は 1 行のまま inline code（path を 1 個の backtick で囲む）で出す */
 function inlineCodeNotice(label: string, body: string) {
   // path に backtick が混ざると inline code が壊れるので backslash で逃がす
-  const code = body.replace(/`/gu, '\\`')
-
-  return `${label}: \`${code}\``
+  return `${label}: \`${body.replace(/`/gu, '\\`')}\``
 }
 
 /** snapshot と `/araya status` 用の 1 行要約。notice の command 全文とは違い、連結より後を出さない */
 function commandDetailOf(command: string) {
   // 後続の pipe・連結・リダイレクト・command 置換は output の形や別の引数を拾うので、最初の segment だけ表示する
-  const firstSegment = command.split(/\|\||&&|;|\||>>|\$\(|>|<</u)[0] ?? ''
-
-  return truncateDetail(firstSegment)
+  return truncateDetail(command.split(/\|\||&&|;|\||>>|\$\(|>|<</u)[0] ?? '')
 }
 
 function progressDetailOf(
@@ -842,24 +833,18 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
       state.lastNotifiedEventKey = signal.eventKey
     }
 
-    const changed =
-      signal.operation !== state.lastNotifiedOperation ||
-      signal.eventKey !== state.lastNotifiedEventKey
-
     if (
       !suppressInitial &&
       signal.operation !== 'waiting' &&
       signal.operation !== 'preparing' &&
       signal.operation !== 'generation' &&
-      changed
+      (signal.operation !== state.lastNotifiedOperation ||
+        signal.eventKey !== state.lastNotifiedEventKey)
     ) {
       // 実行中の command / path を call 単位で出す。同じ window 内の複数の change は 1 通にまとめ、
       // 同一 run 内の通知数は上限で抑える
       const nowMs = (input.nowMs ?? Date.now)()
       const minIntervalMs = input.noticeMinIntervalMs ?? PROGRESS_NOTICE_MIN_INTERVAL_MS
-      const windowOpen =
-        state.lastNotifiedAtMs === null || nowMs - state.lastNotifiedAtMs >= minIntervalMs
-
       if (state.notifiedCount >= PROGRESS_NOTICE_CAP_PER_RUN) {
         if (!state.noticeCapLogged) {
           state.noticeCapLogged = true
@@ -872,7 +857,10 @@ export async function createArayaProgressMonitor(input: ProgressMonitorInput) {
             skipped: state.windowSkippedCount,
           })
         }
-      } else if (!windowOpen) {
+      } else if (
+        state.lastNotifiedAtMs !== null &&
+        !(nowMs - state.lastNotifiedAtMs >= minIntervalMs)
+      ) {
         // lastNotified を更新しないので、window が開いた次の watch update で現在の activity を再試行する
         state.windowSkippedCount += 1
       } else {

@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 
 import { OBSERVATION_TIMEOUT_MS } from '../observe.ts'
 import { isoUtc } from '../model.ts'
+import { typed } from '../../typed.ts'
 import { runBoundedCommand } from '../../infrastructure/process.ts'
 import { replaceAsciiControlCharacters } from '../../infrastructure/ascii-controls.ts'
 import type { DiscoveryPlugin, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
@@ -42,7 +43,7 @@ export type GhProjectBoardData = {
   statusCounts: readonly GhProjectBoardStatus[]
 }
 
-function sanitizeStatusName(value: unknown): string {
+function sanitizeStatusName(value: unknown) {
   const text = replaceAsciiControlCharacters(typeof value === 'string' ? value : '')
     .replace(/\s+/gu, ' ')
     .trim()
@@ -53,7 +54,7 @@ function sanitizeStatusName(value: unknown): string {
 
 // `gh project item-list <n> --owner <o> --format json` の `{ items, totalCount }` を仮定するが、
 // 壊れた形でも collect を落とさず gap に倒すため unknown のまま検証する
-function parseBoard(target: string, stdout: string): GhProjectBoardData {
+function parseBoard(target: string, stdout: string) {
   let parsed: unknown
 
   try {
@@ -83,44 +84,43 @@ function parseBoard(target: string, stdout: string): GhProjectBoardData {
     counts.set(status, (counts.get(status) ?? 0) + 1)
   }
 
-  const statusCounts = [...counts.entries()]
-    .map(([name, count]) => {
-      return { name, count }
-    })
-    .sort((left, right) => {
-      return right.count - left.count || left.name.localeCompare(right.name)
-    })
-
   return {
     project: target,
     totalCount:
       typeof totalCount === 'number' && Number.isSafeInteger(totalCount) && totalCount >= 0
         ? totalCount
         : items.length,
-    statusCounts,
-  }
+    statusCounts: [...counts.entries()]
+      .map(([name, count]) => {
+        return { name, count }
+      })
+      .sort((left, right) => {
+        return right.count - left.count || left.name.localeCompare(right.name)
+      }),
+  } satisfies GhProjectBoardData
 }
 
 // fingerprint は「totalCount と status 別件数」だけ。item の入れ替えで件数が同じなら変化なしとみなす
 // （status 集計が同じなら model を呼ぶ理由がない。precheckObservation の fingerprint 経路をreuse する）
-function boardFingerprint(board: GhProjectBoardData): string {
-  const sorted = [...board.statusCounts]
-    .map((status) => {
-      return `${status.name}=${status.count}`
-    })
-    .sort()
-    .join(',')
-  const raw = `ghproject:${board.project}:${board.totalCount}:${sorted}`
-
-  return createHash('sha256').update(raw).digest('hex').slice(0, 16)
+function boardFingerprint(board: GhProjectBoardData) {
+  return createHash('sha256')
+    .update(
+      `ghproject:${board.project}:${board.totalCount}:${[...board.statusCounts]
+        .map((status) => {
+          return `${status.name}=${status.count}`
+        })
+        .sort()
+        .join(',')}`,
+    )
+    .digest('hex')
+    .slice(0, 16)
 }
 
-function boardLine(board: GhProjectBoardData): string {
-  const shown = board.statusCounts.slice(0, GHPROJECT_STATUS_COUNTS_MAX)
+function boardLine(board: GhProjectBoardData) {
   const rest = board.statusCounts.slice(GHPROJECT_STATUS_COUNTS_MAX).reduce((total, status) => {
     return total + status.count
   }, 0)
-  const parts = shown.map((status) => {
+  const parts = board.statusCounts.slice(0, GHPROJECT_STATUS_COUNTS_MAX).map((status) => {
     return `${status.name} ${status.count}`
   })
 
@@ -131,8 +131,8 @@ function boardLine(board: GhProjectBoardData): string {
   return `items ${board.totalCount}${parts.length === 0 ? '' : `: ${parts.join(', ')}`}`
 }
 
-export function ghProjectDiscoveryPlugin(): DiscoveryPlugin<GhProjectBoardData> {
-  return {
+export function ghProjectDiscoveryPlugin() {
+  return typed<DiscoveryPlugin<GhProjectBoardData>>({
     id: 'ghproject',
     maxTargets: 4,
     acceptsTarget(target) {
@@ -190,11 +190,15 @@ export function ghProjectDiscoveryPlugin(): DiscoveryPlugin<GhProjectBoardData> 
           observations.push({ target, fingerprint: boardFingerprint(board), gaps: [], data: board })
         } catch (error) {
           // board 不在・gh 未認証・壊れた出力は「観測できない」事实として gap だけ残す（run を失敗させない）
-          const message = error instanceof Error ? error.message : String(error)
           observations.push({
             target,
             fingerprint: null,
-            gaps: [message.replace(/\s+/gu, ' ').trim().slice(0, GHPROJECT_ERROR_CHARS)],
+            gaps: [
+              (error instanceof Error ? error.message : String(error))
+                .replace(/\s+/gu, ' ')
+                .trim()
+                .slice(0, GHPROJECT_ERROR_CHARS),
+            ],
           })
         }
       }
@@ -218,7 +222,7 @@ export function ghProjectDiscoveryPlugin(): DiscoveryPlugin<GhProjectBoardData> 
         return null
       }
 
-      const view: PluginOccurrenceView = {
+      return {
         observation: {
           collectedAt:
             observations.find((entry) => {
@@ -228,9 +232,7 @@ export function ghProjectDiscoveryPlugin(): DiscoveryPlugin<GhProjectBoardData> 
           sections,
         },
         snapshot: null,
-      }
-
-      return view
+      } satisfies PluginOccurrenceView
     },
-  }
+  })
 }

@@ -373,10 +373,10 @@ export function handleDiscordMessageCreate(
   // Araya 自身の echo は会話入力にしない。ただし取りこぼし追跡のため
   // messageId と破棄理由（is_bot / self_message）だけは必ず記録する。
   if (botUserId !== undefined && message.author.id === botUserId) {
-    const selfFailures: DiscordChatAdmissionFailure[] = failures.includes('is_bot')
-      ? ['is_bot']
-      : ['self_message']
-    handlers.onIgnored?.({ ...metadata, messageId: message.id }, selfFailures)
+    handlers.onIgnored?.(
+      { ...metadata, messageId: message.id },
+      failures.includes('is_bot') ? ['is_bot'] : ['self_message'],
+    )
 
     return
   }
@@ -512,9 +512,7 @@ export async function createDiscordGateway(
         )
       }
 
-      const registered = await client.application.commands.set(commands, config.guildId)
-
-      return registered.size
+      return (await client.application.commands.set(commands, config.guildId)).size
     },
     close: async () => {
       typingIndicator.close()

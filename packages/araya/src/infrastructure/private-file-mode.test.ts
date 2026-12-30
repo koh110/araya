@@ -80,19 +80,18 @@ test('private log file: 0755 の既存 directory を 0700 に整える（file �
 
 test('private log file: 0600 と 0700 なら変更しない（2 度呼んでも本文も mode もそのまま）', async () => {
   const root = await makeRoot('idempotent')
-  const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'araya.log')
+  const logFile = path.join(root, 'logs', 'araya.log')
 
   try {
     assert.deepEqual(await ensurePrivateLogFile(logFile), { ok: true, filePath: logFile })
     await fs.appendFile(logFile, '{"type":"discord_ready"}\n', 'utf8')
-    const before = await fs.stat(logFile)
+    const { ino } = await fs.stat(logFile)
 
     assert.deepEqual(await ensurePrivateLogFile(logFile), { ok: true, filePath: logFile })
     const after = await fs.stat(logFile)
 
     assert.equal(after.mode & 0o777, 0o600)
-    assert.equal(after.ino, before.ino)
+    assert.equal(after.ino, ino)
     assert.equal(await fs.readFile(logFile, 'utf8'), '{"type":"discord_ready"}\n')
   } finally {
     await fs.rm(root, { recursive: true, force: true })
@@ -102,12 +101,11 @@ test('private log file: 0600 と 0700 なら変更しない（2 度呼んでも�
 test('private log file: logs が regular file なら throw せず ok:false（呼び出し側は処理を続けられる）', async () => {
   const root = await makeRoot('logs-is-file')
   const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'araya.log')
 
   try {
     await fs.writeFile(logsDir, 'not a directory', 'utf8')
 
-    const outcome = await ensurePrivateLogFile(logFile)
+    const outcome = await ensurePrivateLogFile(path.join(logsDir, 'araya.log'))
 
     assert.equal(outcome.ok, false)
     if (outcome.ok) {
@@ -124,8 +122,7 @@ test('private log file: logs が regular file なら throw せず ok:false（呼
 
 test('private log file: 指定 path が directory なら ok:false（directory を 0600 にしない）', async () => {
   const root = await makeRoot('target-is-dir')
-  const logsDir = path.join(root, 'logs')
-  const logFile = path.join(logsDir, 'araya.log')
+  const logFile = path.join(root, 'logs', 'araya.log')
 
   try {
     await fs.mkdir(logFile, { recursive: true, mode: 0o700 })

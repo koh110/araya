@@ -69,8 +69,9 @@ export async function readDiscordSettings(credentialsDirectory: string | undefin
     throw runnerError('systemd の credential directory が不正です')
   }
 
-  const credentialFilePath = path.join(credentialsDirectory, DISCORD_ENV_CREDENTIAL_NAME)
-  const settings = await readDiscordEnvFile(credentialFilePath)
+  const settings = await readDiscordEnvFile(
+    path.join(credentialsDirectory, DISCORD_ENV_CREDENTIAL_NAME),
+  )
 
   if (settings === null) {
     throw runnerError('Discord 設定の credential がありません')
@@ -118,32 +119,36 @@ async function runDiscordBotProcess(
   settings: ReturnType<typeof validateDiscordSettings>,
 ) {
   const modulePath = fileURLToPath(import.meta.url)
-  const botEntrypoint = path.join(
-    path.dirname(modulePath),
-    `araya-resident${path.extname(modulePath)}`,
-  )
-  const outcome = await launchChildAndWait({
-    command: process.execPath,
-    args: [botEntrypoint, '--data-dir', dataDir],
-    env: discordBotEnvironment(settings),
-    stopWaitMs: launcherStopWaitMs(process.env),
-    secretValues: [settings.botToken],
-    label: 'discord-env-runner',
-    writeError: stderrLineWriter(),
-  })
 
-  return outcome.exitCode
+  return (
+    await launchChildAndWait({
+      command: process.execPath,
+      args: [
+        path.join(path.dirname(modulePath), `araya-resident${path.extname(modulePath)}`),
+        '--data-dir',
+        dataDir,
+      ],
+      env: discordBotEnvironment(settings),
+      stopWaitMs: launcherStopWaitMs(process.env),
+      secretValues: [settings.botToken],
+      label: 'discord-env-runner',
+      writeError: stderrLineWriter(),
+    })
+  ).exitCode
 }
 
 async function main() {
   try {
     const dataDir = parseRunnerArguments(process.argv.slice(2))
     await validateDataDir(dataDir)
-    const settings = await readDiscordSettings(process.env.CREDENTIALS_DIRECTORY)
-    process.exitCode = await runDiscordBotProcess(dataDir, settings)
+    process.exitCode = await runDiscordBotProcess(
+      dataDir,
+      await readDiscordSettings(process.env.CREDENTIALS_DIRECTORY),
+    )
   } catch (error) {
-    const message = error instanceof Error ? error.message : '初期化に失敗しました'
-    process.stderr.write(`discord-env-runner: ${message}\n`)
+    process.stderr.write(
+      `discord-env-runner: ${error instanceof Error ? error.message : '初期化に失敗しました'}\n`,
+    )
     process.exitCode = 1
   }
 }

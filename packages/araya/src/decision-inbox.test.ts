@@ -62,7 +62,12 @@ function listInbox(
   })
 }
 
-function goal(overrides: Partial<LoopGoal> = {}): LoopGoal {
+async function assertKeepsLoopState(dataDir: string, expected: unknown, run: () => Promise<void>) {
+  await run()
+  assert.deepEqual(await readLoopState(dataDir), expected)
+}
+
+function goal(overrides: Partial<LoopGoal> = {}) {
   return {
     key: 'review-me',
     objective: 'プロジェクトの継続可否を確認する',
@@ -74,10 +79,10 @@ function goal(overrides: Partial<LoopGoal> = {}): LoopGoal {
     reviewAt: '2026-12-12T00:00:00.000Z',
     lastPatrolAt: null,
     ...overrides,
-  }
+  } satisfies LoopGoal
 }
 
-function proposal(overrides: Partial<LoopProposal> = {}): LoopProposal {
+function proposal(overrides: Partial<LoopProposal> = {}) {
   return {
     key: 'proposal-key',
     decision: 'request_human',
@@ -92,10 +97,10 @@ function proposal(overrides: Partial<LoopProposal> = {}): LoopProposal {
     evidenceOccurrenceKeys: ['loop:2026-12-11T00:00:00.000Z'],
     context: proposalContextFixture(),
     ...overrides,
-  }
+  } satisfies LoopProposal
 }
 
-function proposalContextFixture(overrides: Partial<LoopProposalContext> = {}): LoopProposalContext {
+function proposalContextFixture(overrides: Partial<LoopProposalContext> = {}) {
   return {
     observedAt: '2026-12-13T11:00:00.000Z',
     checkedAt: '2026-12-13T11:55:00.000Z',
@@ -132,11 +137,11 @@ function proposalContextFixture(overrides: Partial<LoopProposalContext> = {}): L
       },
     ],
     ...overrides,
-  }
+  } satisfies LoopProposalContext
 }
 
 // 対象の状態を確認できず、すべての質問が stale になった判断文脈（期限内でも応答できない）
-function staleProposalContext(): LoopProposalContext {
+function staleProposalContext() {
   const base = proposalContextFixture()
   return {
     ...base,
@@ -160,7 +165,7 @@ function staleProposalContext(): LoopProposalContext {
         statusReasonCode: 'manual-review' as const,
       }
     }),
-  }
+  } satisfies LoopProposalContext
 }
 
 function agentDecision(overrides: Record<string, unknown> = {}) {
@@ -227,8 +232,7 @@ test('decision inbox: loop proposal に対象 URL・実測状態・選択肢・�
       proposals: [proposal()],
     })
 
-    const result = await listInbox(f)
-    const item = result.items.find((entry) => {
+    const item = (await listInbox(f)).items.find((entry) => {
       return entry.source === 'loop-proposal'
     })
     assert.ok(item)
@@ -251,69 +255,69 @@ test('decision inbox: stale 質問を無効と表示し、resolved 質問の選�
     const base = proposalContextFixture()
     const baseQuestion = base.questions[0]
     assert.ok(baseQuestion)
-    const staleQuestion = {
-      ...baseQuestion,
-      question: '古い PR conflict の判断',
-      items: baseQuestion.items.map((item) => {
-        return {
-          ...item,
-          currentState: 'CLOSED・updatedAt 2026-12-13T11:58:00.000Z',
-          status: 'stale' as const,
-          verification: {
-            status: 'verified' as const,
-            lastAttemptAt: '2026-12-13T11:58:00.000Z',
-            lastVerifiedAt: '2026-12-13T11:58:00.000Z',
-            failureCode: null,
-          },
-        }
-      }),
-      status: 'stale' as const,
-      statusReason: '対象 PR が更新されました',
-      statusReasonCode: 'decision-relevant-change' as const,
-    }
-    const activeQuestion = {
-      ...baseQuestion,
-      question: 'issue #199 の flaky test を再調査しますか？',
-      items: baseQuestion.items.map((item) => {
-        return {
-          ...item,
-          label: 'Issue #199',
-          url: 'https://github.com/koh110/araya/issues/199',
-          currentState: 'OPEN・updatedAt 2026-12-13T11:55:00.000Z',
-        }
-      }),
-      choices: [
-        { id: 'a' as const, meaning: 'CI を再実行し flaky test の原因を調べる' },
-        { id: 'b' as const, meaning: '今回は追加調査をせず次回の失敗を待つ' },
-      ],
-      recommendation: {
-        choiceId: 'a' as const,
-        reason: '再発時の原因切り分けを早められるため',
-      },
-      ask: 'この判断が欲しい: Issue #199 の調査を承認するか。',
-    }
-    const resolvedQuestion = {
-      ...baseQuestion,
-      question: '別セッションで解決済みの質問',
-      items: baseQuestion.items.map((item) => {
-        return { ...item, status: 'resolved' as const }
-      }),
-      status: 'resolved' as const,
-    }
     await writeLoopState(f.dataDir, {
       ...defaultState(),
       proposals: [
         proposal({
           context: {
             ...base,
-            questions: [staleQuestion, activeQuestion, resolvedQuestion],
+            questions: [
+              {
+                ...baseQuestion,
+                question: '古い PR conflict の判断',
+                items: baseQuestion.items.map((item) => {
+                  return {
+                    ...item,
+                    currentState: 'CLOSED・updatedAt 2026-12-13T11:58:00.000Z',
+                    status: 'stale' as const,
+                    verification: {
+                      status: 'verified' as const,
+                      lastAttemptAt: '2026-12-13T11:58:00.000Z',
+                      lastVerifiedAt: '2026-12-13T11:58:00.000Z',
+                      failureCode: null,
+                    },
+                  }
+                }),
+                status: 'stale' as const,
+                statusReason: '対象 PR が更新されました',
+                statusReasonCode: 'decision-relevant-change' as const,
+              },
+              {
+                ...baseQuestion,
+                question: 'issue #199 の flaky test を再調査しますか？',
+                items: baseQuestion.items.map((item) => {
+                  return {
+                    ...item,
+                    label: 'Issue #199',
+                    url: 'https://github.com/koh110/araya/issues/199',
+                    currentState: 'OPEN・updatedAt 2026-12-13T11:55:00.000Z',
+                  }
+                }),
+                choices: [
+                  { id: 'a' as const, meaning: 'CI を再実行し flaky test の原因を調べる' },
+                  { id: 'b' as const, meaning: '今回は追加調査をせず次回の失敗を待つ' },
+                ],
+                recommendation: {
+                  choiceId: 'a' as const,
+                  reason: '再発時の原因切り分けを早められるため',
+                },
+                ask: 'この判断が欲しい: Issue #199 の調査を承認するか。',
+              },
+              {
+                ...baseQuestion,
+                question: '別セッションで解決済みの質問',
+                items: baseQuestion.items.map((item) => {
+                  return { ...item, status: 'resolved' as const }
+                }),
+                status: 'resolved' as const,
+              },
+            ],
           },
         }),
       ],
     })
 
-    const result = await listInbox(f)
-    const item = result.items.find((entry) => {
+    const item = (await listInbox(f)).items.find((entry) => {
       return entry.source === 'loop-proposal'
     })
     assert.ok(item)
@@ -372,8 +376,7 @@ test('decision inbox: legacy stale の確認要否と保留中の回答request�
       ],
     })
 
-    const result = await listInbox(f)
-    const item = result.items.find((entry) => {
+    const item = (await listInbox(f)).items.find((entry) => {
       return entry.source === 'loop-proposal'
     })
     assert.ok(item)
@@ -411,9 +414,12 @@ test('loop state JSON: 明示的に全質問を stale にすると proposal も 
     question.statusReason = 'ユーザーが stale を明示'
     for (const item of question.items) item.status = 'stale'
 
-    const saved = await replaceLoopStateJson(f.dataDir, JSON.stringify(edited), snapshot.revision)
-    const savedState: { proposals: Array<{ status: string }> } = JSON.parse(saved.json)
-    assert.equal(savedState.proposals[0]?.status, 'archived')
+    assert.equal(
+      JSON.parse(
+        (await replaceLoopStateJson(f.dataDir, JSON.stringify(edited), snapshot.revision)).json,
+      ).proposals[0]?.status,
+      'archived',
+    )
     assert.equal((await readLoopState(f.dataDir)).proposals[0]?.status, 'archived')
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
@@ -516,15 +522,16 @@ test('decision inbox: legacy pending / expired / answered records を残した�
       await fs.readFile(path.join(legacyDir, `${agentDecision().id}.json`), 'utf8'),
       JSON.stringify(agentDecision()),
     )
-    const imported = path.join(
-      f.dataDir,
-      'decision-inbox',
-      'agent-decisions',
-      `${agentDecision().id}.json`,
+    assert.equal(
+      JSON.parse(
+        await fs.readFile(
+          path.join(f.dataDir, 'decision-inbox', 'agent-decisions', `${agentDecision().id}.json`),
+          'utf8',
+        ),
+      ).id,
+      agentDecision().id,
     )
-    assert.equal(JSON.parse(await fs.readFile(imported, 'utf8')).id, agentDecision().id)
-    const second = await listInbox(f, input)
-    assert.equal(second.totalUnresolved, 2)
+    assert.equal((await listInbox(f, input)).totalUnresolved, 2)
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }
@@ -684,11 +691,10 @@ test('decision inbox: archive moves stale items, closes Loop proposals, and pres
     assert.equal((await fs.stat(archiveDirectory)).mode & 0o777, 0o700)
     assert.equal((await fs.stat(path.join(archiveDirectory, archiveFiles[0]!))).mode & 0o777, 0o600)
 
-    const savedLoopState = JSON.parse(
-      await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'),
-    )
     assert.equal(
-      savedLoopState.proposals.find((item: { key: string }) => {
+      JSON.parse(
+        await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'),
+      ).proposals.find((item: { key: string }) => {
         return item.key === 'expired'
       }).status,
       'archived',
@@ -755,19 +761,17 @@ test('decision inbox: archiving an explicitly stale open proposal makes the owne
     const itemId = 'loop-proposal:stale-open:2026-12-11T00:00:00.000Z'
     await archiveDecisionInboxItem(f.dataDir, itemId, NOW_MS, path.join(f.root, 'no-legacy-paseo'))
 
-    const saved: { proposals: Array<{ key: string; status: string }> } = JSON.parse(
-      await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'),
-    )
     assert.equal(
-      saved.proposals.find((entry) => {
+      JSON.parse(
+        await fs.readFile(path.join(f.dataDir, 'loop', 'state.json'), 'utf8'),
+      ).proposals.find((entry: { key: string }) => {
         return entry.key === 'stale-open'
       })?.status,
       'archived',
     )
     assert.equal((await listPaseoDecisionInbox(f.dataDir, { nowMs: NOW_MS })).totalUnresolved, 0)
-    const archive = await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS })
     assert.ok(
-      archive.items.some((entry) => {
+      (await listPaseoDecisionInboxArchive(f.dataDir, { nowMs: NOW_MS })).items.some((entry) => {
         return entry.item.id === itemId
       }),
     )
@@ -1013,13 +1017,6 @@ test('decision inbox: 同じ key・質問・選択肢の pending proposal を1�
   try {
     const key = proposalKeyOf({ goalKeys: ['review-me'], decision: 'request_human' })
     const base = proposalContextFixture()
-    const whitespaceVariant = {
-      ...base,
-      questions: base.questions.map((question, index) => {
-        if (index !== 0) return question
-        return { ...question, ask: 'この判断が欲しい: PR #187 を  rebase してよいか。' }
-      }),
-    }
     await writeLoopState(f.dataDir, {
       ...defaultState(),
       proposals: [
@@ -1032,7 +1029,13 @@ test('decision inbox: 同じ key・質問・選択肢の pending proposal を1�
           key,
           createdAt: '2026-12-11T00:00:00.000Z',
           updatedAt: '2026-12-11T00:00:00.000Z',
-          context: whitespaceVariant,
+          context: {
+            ...base,
+            questions: base.questions.map((question, index) => {
+              if (index !== 0) return question
+              return { ...question, ask: 'この判断が欲しい: PR #187 を  rebase してよいか。' }
+            }),
+          },
         }),
       ],
     })
@@ -1068,43 +1071,42 @@ test('decision inbox: 同じ key でも質問または順序付き選択肢が�
     const base = proposalContextFixture()
     const question = base.questions[0]
     if (question === undefined) throw new Error('proposal fixture needs an active question')
-    const contexts = [
-      base,
-      {
-        ...base,
-        questions: [
-          {
-            ...question,
-            choices: [
-              { id: 'a' as const, meaning: 'この PR を merge する' },
-              { id: 'b' as const, meaning: 'author の対応を待つ' },
-            ],
-          },
-        ],
-      },
-      {
-        ...base,
-        questions: [
-          {
-            ...question,
-            choices: [...question.choices].reverse(),
-          },
-        ],
-      },
-      {
-        ...base,
-        questions: [
-          {
-            ...question,
-            question: 'PR #187 を close してもよいですか？',
-            ask: 'この判断が欲しい: PR #187 を close してよいか。',
-          },
-        ],
-      },
-    ]
     await writeLoopState(f.dataDir, {
       ...defaultState(),
-      proposals: contexts.map((context, index) => {
+      proposals: [
+        base,
+        {
+          ...base,
+          questions: [
+            {
+              ...question,
+              choices: [
+                { id: 'a' as const, meaning: 'この PR を merge する' },
+                { id: 'b' as const, meaning: 'author の対応を待つ' },
+              ],
+            },
+          ],
+        },
+        {
+          ...base,
+          questions: [
+            {
+              ...question,
+              choices: [...question.choices].reverse(),
+            },
+          ],
+        },
+        {
+          ...base,
+          questions: [
+            {
+              ...question,
+              question: 'PR #187 を close してもよいですか？',
+              ask: 'この判断が欲しい: PR #187 を close してよいか。',
+            },
+          ],
+        },
+      ].map((context, index) => {
         const createdAt = `2026-12-${String(10 + index).padStart(2, '0')}T00:00:00.000Z`
         return proposal({ key, createdAt, updatedAt: createdAt, context })
       }),
@@ -1378,15 +1380,13 @@ test('decision inbox: アーカイブ済みの stale 提案は再利用せず、
 
     // stale な再提案も archived record を変更せず、新しい record として作る
     const quietMs = NOW_MS + 60_000
-    const quiet = await repropose(staleProposalContext(), quietMs)
-    assert.equal(quiet.created, true)
+    assert.equal((await repropose(staleProposalContext(), quietMs)).created, true)
     const afterQuietState = await readLoopState(f.dataDir)
     assert.equal(afterQuietState.proposals.length, 2)
     assert.equal(afterQuietState.proposals[0]?.status, 'archived')
     assert.equal(afterQuietState.proposals[0]?.updatedAt, archivedProposal.updatedAt)
-    const afterQuiet = await list(quietMs)
     assert.deepEqual(
-      afterQuiet.items.map((item) => {
+      (await list(quietMs)).items.map((item) => {
         return [item.id, item.status]
       }),
       [[`loop-proposal:${key}:${new Date(quietMs).toISOString()}`, 'stale']],
@@ -1394,8 +1394,7 @@ test('decision inbox: アーカイブ済みの stale 提案は再利用せず、
 
     // 有効な質問を持つ再提案はさらに別 record となり、新しい確認として表示される。archived record は集約しない
     const answerableMs = NOW_MS + 120_000
-    const answerable = await repropose(proposalContextFixture(), answerableMs)
-    assert.equal(answerable.created, true)
+    assert.equal((await repropose(proposalContextFixture(), answerableMs)).created, true)
     assert.equal((await readLoopState(f.dataDir)).proposals.length, 3)
     const afterAnswerable = await list(answerableMs)
     assert.deepEqual(
@@ -1465,24 +1464,27 @@ test('decision inbox: 回答で閉じた項目は answered に載り、Paseo mon
   const f = await fixture()
   try {
     await writeLoopState(f.dataDir, { ...defaultState(), proposals: [proposal()] })
-    const before = await listInbox(f)
-    const item = before.items.find((entry) => {
+    const item = (await listInbox(f)).items.find((entry) => {
       return entry.source === 'loop-proposal'
     })
     const question = item?.questions?.[0]
     assert.ok(item && question)
 
-    const submitted = await answerDecisionInboxQuestion(f.dataDir, {
-      itemId: item.id,
-      questionId: question.id,
-      choiceId: 'a',
-      text: '',
-      requestId: 'paseo-answer:contract',
-      correctsAnswerId: null,
-      nowMs: NOW_MS,
-    })
     // 回答は記録直後は未配送で、Main 会話への配送は非同期に進む
-    assert.equal(submitted.answer.delivery.status, 'pending')
+    assert.equal(
+      (
+        await answerDecisionInboxQuestion(f.dataDir, {
+          itemId: item.id,
+          questionId: question.id,
+          choiceId: 'a',
+          text: '',
+          requestId: 'paseo-answer:contract',
+          correctsAnswerId: null,
+          nowMs: NOW_MS,
+        })
+      ).answer.delivery.status,
+      'pending',
+    )
 
     const after = await listDecisionInbox(f.dataDir, {
       nowMs: NOW_MS + 1_000,
@@ -1515,8 +1517,7 @@ test('decision inbox: 全質問への回答はアーカイブへ移り、回答�
   const f = await fixture()
   try {
     await writeLoopState(f.dataDir, { ...defaultState(), proposals: [proposal()] })
-    const before = await listInbox(f)
-    const item = before.items.find((entry) => {
+    const item = (await listInbox(f)).items.find((entry) => {
       return entry.source === 'loop-proposal'
     })
     const question = item?.questions?.[0]
@@ -1553,14 +1554,13 @@ test('decision inbox: 全質問への回答はアーカイブへ移り、回答�
       JSON.parse(JSON.stringify(archive)),
     )
     assert.equal(parsedArchive.success, true, JSON.stringify(parsedArchive.error?.issues))
-    const archiveWithAnswerPayload = {
-      ...archive,
-      items: archive.items.map((entry) => {
-        return { ...entry, item: { ...entry.item, questions: [] } }
-      }),
-    }
     assert.equal(
-      decisionInboxArchiveSnapshotSchema.safeParse(archiveWithAnswerPayload).success,
+      decisionInboxArchiveSnapshotSchema.safeParse({
+        ...archive,
+        items: archive.items.map((entry) => {
+          return { ...entry, item: { ...entry.item, questions: [] } }
+        }),
+      }).success,
       false,
     )
   } finally {
@@ -1598,13 +1598,10 @@ test('decision inbox: deploy migration は既存回答を移し、旧pluginの�
       nowMs: migrationNowMs,
     })
 
-    const archiveDirectory = path.join(
-      f.dataDir,
-      'plugin-data',
-      'session-monitor',
-      'decision-inbox-archive',
-    )
-    await fs.rm(archiveDirectory, { recursive: true, force: true })
+    await fs.rm(path.join(f.dataDir, 'plugin-data', 'session-monitor', 'decision-inbox-archive'), {
+      recursive: true,
+      force: true,
+    })
     const legacyPaseoHome = path.join(f.root, 'legacy-paseo')
     const legacyDecisions = path.join(
       legacyPaseoHome,
@@ -1615,12 +1612,11 @@ test('decision inbox: deploy migration は既存回答を移し、旧pluginの�
     await fs.mkdir(legacyDecisions, { recursive: true })
     await fs.writeFile(path.join(legacyDecisions, 'unread.json'), '{not-json')
 
-    const beforeMigration = await readLoopState(f.dataDir)
-    await execFileAsync(process.execPath, [ARCHIVED_PROPOSAL_MIGRATION_SCRIPT, f.dataDir], {
-      env: { ...process.env, PASEO_HOME: legacyPaseoHome },
+    await assertKeepsLoopState(f.dataDir, await readLoopState(f.dataDir), async () => {
+      await execFileAsync(process.execPath, [ARCHIVED_PROPOSAL_MIGRATION_SCRIPT, f.dataDir], {
+        env: { ...process.env, PASEO_HOME: legacyPaseoHome },
+      })
     })
-    const afterMigration = await readLoopState(f.dataDir)
-    assert.deepEqual(afterMigration, beforeMigration)
 
     const archive = await listPaseoDecisionInboxArchive(f.dataDir, {
       nowMs: migrationNowMs + 1_000,
@@ -1629,11 +1625,15 @@ test('decision inbox: deploy migration は既存回答を移し、旧pluginの�
     assert.equal(archive.items[0]?.item.id, item.id)
     assert.equal(archive.items[0]?.item.status, 'answered')
 
-    const activeAfterMigration = await listPaseoDecisionInbox(f.dataDir, {
-      nowMs: migrationNowMs + 1_000,
-      legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
-    })
-    assert.equal(activeAfterMigration.answered.length, 0)
+    assert.equal(
+      (
+        await listPaseoDecisionInbox(f.dataDir, {
+          nowMs: migrationNowMs + 1_000,
+          legacyPaseoHome: path.join(f.root, 'no-legacy-paseo'),
+        })
+      ).answered.length,
+      0,
+    )
   } finally {
     await fs.rm(f.root, { recursive: true, force: true })
   }
@@ -1644,7 +1644,7 @@ test('decision inbox: deploy migration は既存回答を移し、旧pluginの�
 function dispatchProposal(
   decision: 'investigate' | 'dispatch',
   overrides: Partial<LoopProposal> = {},
-): LoopProposal {
+) {
   return proposal({
     key: proposalKeyOf({ goalKeys: ['review-me'], decision }),
     decision,
@@ -1767,24 +1767,26 @@ test('decision inbox: 同じ key で質問が違う investigate の提案は、�
       },
     })
     await writeLoopState(f.dataDir, { ...defaultState(), proposals: [older, newer] })
-    const listed = await listInbox(f)
-    const target = listed.items.find((item) => {
+    const target = (await listInbox(f)).items.find((item) => {
       return item.questions?.[0]?.ask === 'PR #187 の CI 失敗を調べてよいか。'
     })
     const targetQuestion = target?.questions?.[0]
     assert.ok(target !== undefined && targetQuestion !== undefined)
 
-    const result = await answerDecisionInboxQuestion(f.dataDir, {
-      itemId: target.id,
-      questionId: targetQuestion.id,
-      choiceId: 'b',
-      text: '',
-      requestId: 'request-newer',
-      correctsAnswerId: null,
-      nowMs: NOW_MS,
-    })
-
-    assert.equal(result.created, true)
+    assert.equal(
+      (
+        await answerDecisionInboxQuestion(f.dataDir, {
+          itemId: target.id,
+          questionId: targetQuestion.id,
+          choiceId: 'b',
+          text: '',
+          requestId: 'request-newer',
+          correctsAnswerId: null,
+          nowMs: NOW_MS,
+        })
+      ).created,
+      true,
+    )
     const state = await readLoopState(f.dataDir)
     assert.deepEqual(
       (state.proposalAnswers ?? []).map((answer) => {
@@ -1802,9 +1804,8 @@ test('decision inbox: 同じ key で質問が違う investigate の提案は、�
       ],
     )
     // 回答しなかった質問は未回答のまま、回答できる項目として残る
-    const after = await listInbox(f)
     assert.deepEqual(
-      after.items.map((item) => {
+      (await listInbox(f)).items.map((item) => {
         return [item.questions?.[0]?.ask, item.questions?.[0]?.answer]
       }),
       [['PR #187 を rebase してよいか。', null]],
@@ -1843,10 +1844,7 @@ test('decision inbox: 回答で閉じた investigate / dispatch の提案は訂�
 })
 
 // `araya loop dispatch` または自動承認で作られた、提案を Main へ渡す実行 request
-function injectRequestOf(
-  record: LoopProposal,
-  status: LoopInjectRequest['status'],
-): LoopInjectRequest {
+function injectRequestOf(record: LoopProposal, status: LoopInjectRequest['status']) {
   const key = `loop-inject:${record.key}:1`
   return {
     key,
@@ -1865,7 +1863,7 @@ function injectRequestOf(
     deliveredEvidenceKey: null,
     patrolGoalKey: null,
     verificationAcknowledgedAt: null,
-  }
+  } satisfies LoopInjectRequest
 }
 
 const EXECUTION_STATUS_CASES = [

@@ -33,10 +33,7 @@ function isFrontendBridgeResponse(value: unknown): value is FrontendBridgeRespon
   return isRecord(value.error) && typeof value.error.code === 'string'
 }
 
-async function requestFrontendBridge(
-  socketPath: string,
-  request: unknown,
-): Promise<FrontendBridgeResponse> {
+async function requestFrontendBridge(socketPath: string, request: unknown) {
   return await new Promise<FrontendBridgeResponse>((resolve, reject) => {
     const socket = createConnection(socketPath)
     const chunks: Buffer[] = []
@@ -78,23 +75,26 @@ async function createStubHistoryBridge(itemTextBytes: number) {
     }
   })
   const historyLimits: number[] = []
-  const session = {
-    describe: () => {
-      return { conversationId: 741 }
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      describe: () => {
+        return { conversationId: 741 }
+      },
+      history: async (_request: { cursor: string | null; limit: number }) => {
+        historyLimits.push(_request.limit)
+        const taken = items.slice(Math.max(0, items.length - _request.limit))
+        return {
+          items: taken,
+          cursor: taken.at(-1)?.id ?? null,
+          hasMore: false,
+        } satisfies ArayaAgentHistory
+      },
+      submissionStatus: async () => {
+        return { status: 'unknown' as const }
+      },
     },
-    history: async (_request: {
-      cursor: string | null
-      limit: number
-    }): Promise<ArayaAgentHistory> => {
-      historyLimits.push(_request.limit)
-      const taken = items.slice(Math.max(0, items.length - _request.limit))
-      return { items: taken, cursor: taken.at(-1)?.id ?? null, hasMore: false }
-    },
-    submissionStatus: async () => {
-      return { status: 'unknown' as const }
-    },
-  }
-  const bridge = createFrontendBridge({ dataDir, session })
+  })
   await bridge.start()
 
   return {
@@ -123,14 +123,18 @@ test('frontend bridge history: limit 未指定は 3 件、10 件まで受理し 
     assert.equal(defaults.result.items.length, 3, 'limit 未指定なら 3 件')
     assert.equal(defaults.result.items.at(-1)?.id, '1009:0')
 
-    const widened = await requestFrontendBridge(harness.socketPath, {
-      version: 1,
-      id: 'history-ten',
-      op: 'conversation.history',
-      cursor: 'latest',
-      limit: 10,
-    })
-    assert.equal(widened.ok, true)
+    assert.equal(
+      (
+        await requestFrontendBridge(harness.socketPath, {
+          version: 1,
+          id: 'history-ten',
+          op: 'conversation.history',
+          cursor: 'latest',
+          limit: 10,
+        })
+      ).ok,
+      true,
+    )
 
     const rejected = await requestFrontendBridge(harness.socketPath, {
       version: 1,

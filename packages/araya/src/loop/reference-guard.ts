@@ -19,11 +19,7 @@ type ReferenceCommandContext = {
 
 type ReferenceExistence = 'exists' | 'missing' | 'unknown'
 
-async function existenceIn(
-  repository: string,
-  number: string,
-  ctx: ReferenceCommandContext,
-): Promise<ReferenceExistence> {
+async function existenceIn(repository: string, number: string, ctx: ReferenceCommandContext) {
   try {
     const result = await (ctx.runCommand ?? runBoundedCommand)(
       'gh',
@@ -38,16 +34,18 @@ async function existenceIn(
     )
 
     if (result.terminationReason !== undefined) {
-      return 'unknown'
+      return 'unknown' satisfies ReferenceExistence
     }
 
     if (result.exitCode === 0) {
-      return 'exists'
+      return 'exists' satisfies ReferenceExistence
     }
 
-    return NOT_FOUND_PATTERN.test(result.stderr) ? 'missing' : 'unknown'
+    return NOT_FOUND_PATTERN.test(result.stderr)
+      ? ('missing' satisfies ReferenceExistence)
+      : ('unknown' satisfies ReferenceExistence)
   } catch {
-    return 'unknown'
+    return 'unknown' satisfies ReferenceExistence
   }
 }
 
@@ -59,7 +57,7 @@ export async function maskNonexistentReferences(
   text: string,
   repositories: readonly string[],
   ctx: ReferenceCommandContext,
-): Promise<{ text: string; masked: string[] }> {
+) {
   const repos = [...new Set(repositories)]
     .filter((repository) => {
       return REPOSITORY_PATTERN.test(repository)
@@ -78,20 +76,20 @@ export async function maskNonexistentReferences(
     .slice(0, MAX_REFERENCES_CHECKED)
 
   if (repos.length === 0 || numbers.length === 0) {
-    return { text, masked: [] }
+    return { text, masked: [] satisfies string[] }
   }
 
   const missing = new Set<string>()
 
   for (const number of numbers) {
-    const results = await Promise.all(
-      repos.map((repository) => {
-        return existenceIn(repository, number, ctx)
-      }),
-    )
-
     if (
-      results.every((result) => {
+      (
+        await Promise.all(
+          repos.map((repository) => {
+            return existenceIn(repository, number, ctx)
+          }),
+        )
+      ).every((result) => {
         return result === 'missing'
       })
     ) {
@@ -100,7 +98,7 @@ export async function maskNonexistentReferences(
   }
 
   if (missing.size === 0) {
-    return { text, masked: [] }
+    return { text, masked: [] satisfies string[] }
   }
 
   return {

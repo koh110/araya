@@ -12,12 +12,10 @@ test('Loop model run 上限は0を制限なし、有限値を回数、不明値�
 })
 
 test('Paseo Loop overviewが共有の上限表示を使う', () => {
-  const clientPath = fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url))
-  const source = readFileSync(clientPath, 'utf8')
-
   assertTruthy(
-    source.includes(
-      '1日あたり上限 {dailyModelRunLimitLabel(overview.settings.maxRunsPerDay)} · 観測',
-    ),
+    readFileSync(
+      fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url)),
+      'utf8',
+    ).includes('1日あたり上限 {dailyModelRunLimitLabel(overview.settings.maxRunsPerDay)} · 観測'),
   )
 })

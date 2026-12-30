@@ -53,31 +53,44 @@ export type SlashCommand = {
   options: (SlashSubCommand | SlashSubCommandGroup)[]
 }
 
-function stringOption(name: string, description: string, required = false): SlashStringOption {
-  return { name, description, type: SLASH_STRING_TYPE, required }
+function stringOption(name: string, description: string, required = false) {
+  return { name, description, type: SLASH_STRING_TYPE, required } satisfies SlashStringOption
 }
 
-function booleanOption(name: string, description: string): SlashBooleanOption {
-  return { name, description, type: SLASH_BOOLEAN_TYPE, required: false }
+function booleanOption(name: string, description: string) {
+  return {
+    name,
+    description,
+    type: SLASH_BOOLEAN_TYPE,
+    required: false,
+  } satisfies SlashBooleanOption
 }
 
-function integerOption(name: string, description: string): SlashIntegerOption {
-  return { name, description, type: SLASH_INTEGER_TYPE, required: false }
+function integerOption(name: string, description: string) {
+  return {
+    name,
+    description,
+    type: SLASH_INTEGER_TYPE,
+    required: false,
+  } satisfies SlashIntegerOption
 }
 
-function subcommand(name: string, description: string, options?: SlashOption[]): SlashSubCommand {
-  return options === undefined
-    ? { type: SLASH_SUB_COMMAND_TYPE, name, description }
-    : { type: SLASH_SUB_COMMAND_TYPE, name, description, options }
+function subcommand(name: string, description: string, options?: SlashOption[]) {
+  return (
+    options === undefined
+      ? { type: SLASH_SUB_COMMAND_TYPE, name, description }
+      : { type: SLASH_SUB_COMMAND_TYPE, name, description, options }
+  ) satisfies SlashSubCommand
 }
 
 // Discord の subcommand は 2 段まで（group -> subcommand）。loop goal add は group 'goal' 配下にする
-function group(
-  name: string,
-  description: string,
-  options: SlashSubCommand[],
-): SlashSubCommandGroup {
-  return { type: SLASH_SUB_COMMAND_GROUP_TYPE, name, description, options }
+function group(name: string, description: string, options: SlashSubCommand[]) {
+  return {
+    type: SLASH_SUB_COMMAND_GROUP_TYPE,
+    name,
+    description,
+    options,
+  } satisfies SlashSubCommandGroup
 }
 
 const GOAL_KEY_OPTION = stringOption('key', 'goal key（araya loop goal list で見られる key）', true)
@@ -255,7 +268,7 @@ export function isArayaCommandName(name: string) {
 }
 
 // Discord の subcommand name は `[a-z0-9_-]{1,32}`。定義が壊れていない startup 時に確かめる
-export function validateArayaSlashCommands(commands: readonly SlashCommand[]): string[] {
+export function validateArayaSlashCommands(commands: readonly SlashCommand[]) {
   const problems: string[] = []
   const namePattern = /^[a-z0-9_-]{1,32}$/u
 

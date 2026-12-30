@@ -13,7 +13,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type TestServerHandler = (input: unknown, context?: unknown) => unknown
 
-function createTestServerContext(handlers: Map<string, TestServerHandler>): PluginServerContext {
+function createTestServerContext(handlers: Map<string, TestServerHandler>) {
   return {
     addHook: () => {
       return () => {}
@@ -32,8 +32,11 @@ function createTestServerContext(handlers: Map<string, TestServerHandler>): Plug
         throw new TypeError(`Handler for ${contract.name} must be a function`)
       }
       handlers.set(contract.name, (input, context) => {
-        const args = context === undefined ? [input] : [input, context]
-        return Reflect.apply(registeredHandler, undefined, args)
+        return Reflect.apply(
+          registeredHandler,
+          undefined,
+          context === undefined ? [input] : [input, context],
+        )
       })
     },
     registerProvider: () => {},
@@ -73,27 +76,25 @@ test('session monitor exposes archive RPCs and routes them through the Araya Bri
         return
       }
       received.push(request)
-      const result =
-        request.op === 'decision.inbox.archive'
-          ? { archived: true }
-          : {
-              items: [],
-              totalArchived: 0,
-              nextCursor: null,
-              checkedAt: '2026-12-13T12:00:00.000Z',
-            }
       socket.end(
         `${JSON.stringify({
           version: 1,
           id: request.id,
           ok: true,
-          result,
+          result:
+            request.op === 'decision.inbox.archive'
+              ? { archived: true }
+              : {
+                  items: [],
+                  totalArchived: 0,
+                  nextCursor: null,
+                  checkedAt: '2026-12-13T12:00:00.000Z',
+                },
         })}\n`,
       )
     })
   })
   const handlers = new Map<string, TestServerHandler>()
-  const server = createTestServerContext(handlers)
 
   try {
     await mkdir(join(directory, 'frontend'), { recursive: true })
@@ -103,7 +104,7 @@ test('session monitor exposes archive RPCs and routes them through the Araya Bri
     })
     process.env.ARAYA_DATA_DIR = directory
     delete process.env.ARAYA_FRONTEND_BRIDGE_SOCKET
-    registerMonitorHandlers(server)
+    registerMonitorHandlers(createTestServerContext(handlers))
 
     const archiveHandler = handlers.get('session-monitor.decision-inbox-archive')
     assertTruthy(archiveHandler)
@@ -145,7 +146,7 @@ test('session monitor exposes archive RPCs and routes them through the Araya Bri
 async function withFakeBridge(
   respond: (request: Record<string, unknown>) => Record<string, unknown>,
   run: (handlers: Map<string, TestServerHandler>, received: unknown[]) => Promise<void>,
-): Promise<void> {
+) {
   const directory = await mkdtemp(join(tmpdir(), 'dirm-'))
   const socketPath = join(directory, 'frontend', 'bridge.sock')
   const previous = {
@@ -305,8 +306,7 @@ test('session monitor rejects malformed decision answer RPC results', async () =
   for (const result of invalidResults) {
     await withFakeBridge(
       () => {
-        const response: Record<string, unknown> = { ok: true, result }
-        return response
+        return { ok: true, result } satisfies Record<string, unknown>
       },
       async (handlers) => {
         const answerHandler = handlers.get('session-monitor.decision-inbox-answer')

@@ -21,7 +21,7 @@ import {
   writeLoopState,
 } from './store.ts'
 
-function fakeSession(overrides: Partial<ArayaAgentSession> = {}): ArayaAgentSession {
+function fakeSession(overrides: Partial<ArayaAgentSession> = {}) {
   return {
     submit: async () => {
       return ''
@@ -61,7 +61,7 @@ function hostDependencies(overrides: Partial<Parameters<typeof createLoopHost>[0
   }
 }
 
-function proposalAnswerFixture(nowMs: number): LoopProposalAnswer {
+function proposalAnswerFixture(nowMs: number) {
   return {
     id: 'answer-00000000-0000-4000-8000-000000000001',
     requestId: 'answer-request-1',
@@ -98,12 +98,13 @@ function proposalAnswerFixture(nowMs: number): LoopProposalAnswer {
       lastError: null,
       responseItemId: null,
     },
-  }
+  } satisfies LoopProposalAnswer
 }
 
 test('loop host: session が無ければ loop_disabled で loop を起動しない', async () => {
-  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-'))
-  const { logs, deps } = hostDependencies({ dataDir })
+  const { logs, deps } = hostDependencies({
+    dataDir: await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-')),
+  })
   const host = createLoopHost(deps)
 
   await host.start()
@@ -239,10 +240,7 @@ test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注�
     paseo: [],
     third: [],
   }
-  let releaseNoticeDelivery: () => void = () => {}
-  const noticeDeliveryGate = new Promise<void>((resolve) => {
-    releaseNoticeDelivery = resolve
-  })
+  const noticeDeliveryGate = Promise.withResolvers<void>()
   let noticeDeliveryCompleted = false
   let injectedBeforeNoticeDelivery = false
   const dispatcher = createNotificationDispatcher({
@@ -266,7 +264,7 @@ test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注�
     session: fakeSession(),
     publishNotice: async (text, eventId, sourceItemIds) => {
       notices.push({ text, eventId, ...(sourceItemIds === undefined ? {} : { sourceItemIds }) })
-      await noticeDeliveryGate
+      await noticeDeliveryGate.promise
       try {
         await dispatcher.deliver(
           {
@@ -310,14 +308,14 @@ test('loop host: viewer noticeの配送完了前にmain conversation FIFOへ注�
       })
     }
     assert.equal(notices.length, 1)
-    releaseNoticeDelivery()
+    noticeDeliveryGate.resolve()
     for (let attempt = 0; attempt < 100 && injections.length === 0; attempt += 1) {
       await new Promise((resolve) => {
         return setTimeout(resolve, 10)
       })
     }
   } finally {
-    releaseNoticeDelivery()
+    noticeDeliveryGate.resolve()
     host.stop()
     await host.settle(1_000)
     await fs.rm(dataDir, { recursive: true, force: true })
@@ -436,10 +434,9 @@ test('loop host: viewer 通知を永続受付できなかった notice は失敗
 
 test('loop host: 判断待ちへの回答は作業 session で実行し、main 会話へ注入しない', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-answer-'))
-  const nowMs = Date.parse('2026-11-19T09:00:00.000Z')
   await writeLoopState(dataDir, {
     ...defaultState(),
-    proposalAnswers: [proposalAnswerFixture(nowMs)],
+    proposalAnswers: [proposalAnswerFixture(Date.parse('2026-11-19T09:00:00.000Z'))],
   })
   const workers: Array<{ requestId: string; content: string }> = []
   const steers: Array<{ requestId: string; content: string }> = []
@@ -528,8 +525,8 @@ async function writePatrolState(dataDir: string, nowMs: number) {
   await enqueueGoalPatrolInject(dataDir, 'quality', nowMs)
 }
 
-async function rejectExternalCommand(): Promise<never> {
-  throw new Error('この test は外部 command を実行しない')
+function rejectExternalCommand() {
+  return Promise.reject(new Error('この test は外部 command を実行しない'))
 }
 
 const STATE_WAIT = { timeout: 5_000 } as const
@@ -570,9 +567,7 @@ test('loop host: 続いている作業の停滞を state に残し、動き出�
   const host = createLoopHost(deps)
 
   async function currentRequest() {
-    const state = await readLoopState(dataDir)
-
-    return state.injectRequests[0]
+    return (await readLoopState(dataDir)).injectRequests[0]
   }
 
   try {
@@ -596,8 +591,7 @@ test('loop host: 続いている作業の停滞を state に残し、動き出�
         }),
       )
     }, STATE_WAIT)
-    const savedJson = await fs.readFile(loopStateFilePath(dataDir), 'utf8')
-    assert.doesNotMatch(savedJson, /npm run test/u)
+    assert.doesNotMatch(await fs.readFile(loopStateFilePath(dataDir), 'utf8'), /npm run test/u)
 
     resumed.resolve()
     await vi.waitFor(async () => {
@@ -608,8 +602,7 @@ test('loop host: 続いている作業の停滞を state に残し、動き出�
 
     finished.resolve()
     await vi.waitFor(async () => {
-      const request = await currentRequest()
-      assert.equal(request?.status, 'injected')
+      assert.equal((await currentRequest())?.status, 'injected')
     }, STATE_WAIT)
   } finally {
     resumed.resolve()
@@ -732,8 +725,7 @@ test('loop host: 停滞を state に記録できなくても、通知して作�
   try {
     await host.start()
     await vi.waitFor(async () => {
-      const state = await readLoopState(dataDir)
-      assert.equal(state.injectRequests[0]?.status, 'injected')
+      assert.equal((await readLoopState(dataDir)).injectRequests[0]?.status, 'injected')
     }, STATE_WAIT)
     assert.ok(
       notices.some((text) => {

@@ -10,7 +10,7 @@ import { ghProjectDiscoveryPlugin, type GhProjectBoardData } from './ghproject.t
 import type { PluginContext } from '../plugin.ts'
 import type { BoundedCommandOptions, BoundedProcessResult } from '../../infrastructure/process.ts'
 
-function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
+function pluginCtx(overrides?: Partial<PluginContext>) {
   return {
     cwd: '/tmp',
     env: {},
@@ -19,10 +19,10 @@ function pluginCtx(overrides?: Partial<PluginContext>): PluginContext {
     },
     timeoutMs: 5_000,
     ...overrides,
-  }
+  } satisfies PluginContext
 }
 
-function ghResult(stdout: string, exitCode: number | null = 0): BoundedProcessResult {
+function ghResult(stdout: string, exitCode: number | null = 0) {
   return {
     exitCode,
     signal: null,
@@ -32,7 +32,7 @@ function ghResult(stdout: string, exitCode: number | null = 0): BoundedProcessRe
     stderrBytes: 0,
     terminationReason: undefined,
     terminationConfirmed: false,
-  }
+  } satisfies BoundedProcessResult
 }
 
 function fakeRunCommand(
@@ -40,11 +40,7 @@ function fakeRunCommand(
     | BoundedProcessResult
     | ((command: string, args: readonly string[]) => BoundedProcessResult),
 ) {
-  return async (
-    _command: string,
-    _args: readonly string[],
-    _options: BoundedCommandOptions,
-  ): Promise<BoundedProcessResult> => {
+  return async (_command: string, _args: readonly string[], _options: BoundedCommandOptions) => {
     return typeof result === 'function' ? result(_command, _args) : result
   }
 }
@@ -85,13 +81,17 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
   ])
 
   // 同一 board なら fingerprint が一致する（precheckObservation の再利用条件）
-  const again = await plugin.collect(
-    ['koh110/1'],
-    pluginCtx({
-      runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
-    }),
+  assert.equal(
+    (
+      await plugin.collect(
+        ['koh110/1'],
+        pluginCtx({
+          runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
+        }),
+      )
+    )[0]?.fingerprint,
+    observation.fingerprint,
   )
-  assert.equal(again[0]?.fingerprint, observation.fingerprint)
 
   const view = plugin.assemble('occ-1', observations, pluginCtx())
   assert.ok(view !== null)
@@ -105,28 +105,36 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
 
 test('ghproject: title が変わっただけでは fingerprint は変わらない（集計が同じなら変化なし）', async () => {
   const plugin = ghProjectDiscoveryPlugin()
-  const before = await plugin.collect(
-    ['koh110/1'],
-    pluginCtx({
-      runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
-    }),
+  // title だけを変えた board の前後で比較する（左が変更前、右が変更後）
+  assert.equal(
+    (
+      await plugin.collect(
+        ['koh110/1'],
+        pluginCtx({
+          runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
+        }),
+      )
+    )[0]?.fingerprint,
+    (
+      await plugin.collect(
+        ['koh110/1'],
+        pluginCtx({
+          runCommand: fakeRunCommand(
+            ghResult(
+              JSON.stringify({
+                totalCount: 3,
+                items: [
+                  { status: 'Done', title: 'renamed a' },
+                  { status: 'Done', title: 'renamed b' },
+                  { status: 'Review', title: 'renamed c' },
+                ],
+              }),
+            ),
+          ),
+        }),
+      )
+    )[0]?.fingerprint,
   )
-  const renamed = JSON.stringify({
-    totalCount: 3,
-    items: [
-      { status: 'Done', title: 'renamed a' },
-      { status: 'Done', title: 'renamed b' },
-      { status: 'Review', title: 'renamed c' },
-    ],
-  })
-  const after = await plugin.collect(
-    ['koh110/1'],
-    pluginCtx({
-      runCommand: fakeRunCommand(ghResult(renamed)),
-    }),
-  )
-
-  assert.equal(after[0]?.fingerprint, before[0]?.fingerprint)
 })
 
 test('ghproject: gh 失敗・壊れた JSON は gap + null fingerprint（run を失敗させない）', async () => {
@@ -156,17 +164,20 @@ test('ghproject: gh 失敗・壊れた JSON は gap + null fingerprint（run を
 })
 
 test('ghproject: status 名は制御文字除去・60 字 cut・空なら unknown（外部 text のサニタイズ）', async () => {
-  const plugin = ghProjectDiscoveryPlugin()
-  const board = JSON.stringify({
-    items: [{ status: 'To​do\nlist\t' }, { status: 'x'.repeat(200) }, { status: '   ' }],
-  })
-  const observations = await plugin.collect(
-    ['koh110/1'],
-    pluginCtx({
-      runCommand: fakeRunCommand(ghResult(board)),
-    }),
-  )
-  const data = observations[0]?.data
+  const data = (
+    await ghProjectDiscoveryPlugin().collect(
+      ['koh110/1'],
+      pluginCtx({
+        runCommand: fakeRunCommand(
+          ghResult(
+            JSON.stringify({
+              items: [{ status: 'To​do\nlist\t' }, { status: 'x'.repeat(200) }, { status: '   ' }],
+            }),
+          ),
+        ),
+      }),
+    )
+  )[0]?.data
   assert.ok(isGhProjectBoardData(data))
   const names = data.statusCounts.map((status) => {
     return status.name

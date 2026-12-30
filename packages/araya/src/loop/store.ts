@@ -88,6 +88,7 @@ import {
   parseIso,
 } from './model.ts'
 import { nextQueued } from './queue.ts'
+import { typed } from '../typed.ts'
 
 type Lockfile = {
   lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>
@@ -107,7 +108,7 @@ function isEnoent(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
-async function readLoopStateFromDisk(dataDir: string): Promise<LoopState> {
+async function readLoopStateFromDisk(dataDir: string) {
   const filePath = loopStateFilePath(dataDir)
   let text: string
 
@@ -136,33 +137,33 @@ async function readLoopStateFromDisk(dataDir: string): Promise<LoopState> {
   return value
 }
 
-export async function readLoopState(dataDir: string): Promise<LoopState> {
+export async function readLoopState(dataDir: string) {
   return await readLoopStateFromDisk(dataDir)
 }
 
 export type LoopStateJsonSnapshot = { json: string; revision: string }
 
-function serializeLoopStateJson(state: LoopState): string {
+function serializeLoopStateJson(state: LoopState) {
   return `${JSON.stringify(state, null, 2)}\n`
 }
 
-function loopStateJsonRevision(json: string): string {
+function loopStateJsonRevision(json: string) {
   return createHash('sha256').update(json, 'utf8').digest('hex')
 }
 
-export async function readLoopStateJson(dataDir: string): Promise<LoopStateJsonSnapshot> {
+export async function readLoopStateJson(dataDir: string) {
   const json = serializeLoopStateJson(await readLoopState(dataDir))
   if (Buffer.byteLength(json, 'utf8') > MAX_LOOP_STATE_JSON_BYTES) {
     throw loopError('loop_state_invalid', 'Loop state JSON が5 MiBを超えています')
   }
-  return { json, revision: loopStateJsonRevision(json) }
+  return typed<LoopStateJsonSnapshot>({ json, revision: loopStateJsonRevision(json) })
 }
 
 export async function replaceLoopStateJson(
   dataDir: string,
   json: string,
   expectedRevision: string,
-): Promise<LoopStateJsonSnapshot> {
+) {
   if (Buffer.byteLength(json, 'utf8') > MAX_LOOP_STATE_JSON_BYTES) {
     throw loopError('loop_state_invalid', 'Loop state JSON は5 MiB以内にしてください')
   }
@@ -177,8 +178,7 @@ export async function replaceLoopStateJson(
   }
 
   return updateLoopState(dataDir, (state) => {
-    const currentJson = serializeLoopStateJson(state)
-    if (loopStateJsonRevision(currentJson) !== expectedRevision) {
+    if (loopStateJsonRevision(serializeLoopStateJson(state)) !== expectedRevision) {
       throw loopError(
         'loop_state_conflict',
         'Loop state が他の操作で更新されています。最新JSONを読み直してください',
@@ -220,11 +220,14 @@ export async function replaceLoopStateJson(
     Object.assign(state, replacement)
     synchronizeProposalStatuses(state)
     const savedJson = serializeLoopStateJson(state)
-    return { json: savedJson, revision: loopStateJsonRevision(savedJson) }
+    return typed<LoopStateJsonSnapshot>({
+      json: savedJson,
+      revision: loopStateJsonRevision(savedJson),
+    })
   })
 }
 
-function synchronizeProposalStatuses(state: LoopState): void {
+function synchronizeProposalStatuses(state: LoopState) {
   // 人間が state JSON の編集で全質問を stale にした場合、親 proposal も open のまま残さない。
   // 通常の Loop read では再導出せず、upsert が明示的な再提案を作れる余地を保つ。
   for (const proposal of state.proposals) {
@@ -279,35 +282,46 @@ export async function writeLoopState(dataDir: string, state: LoopState) {
   }
 }
 
+// 変更が無ければ書かない。書くと loop の file watcher が起き、同じ判定を繰り返して空回りする
+async function writeIfChanged<T>(dataDir: string, state: LoopState, before: string, result: T) {
+  if (JSON.stringify(state) !== before) {
+    await writeLoopState(dataDir, state)
+  }
+
+  return result
+}
+
 export async function updateLoopState<T>(
   dataDir: string,
   mutate: (state: LoopState) => T | Promise<T>,
-): Promise<T> {
+) {
   const directory = loopDirectory(dataDir)
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  const release = await properLockfile.lock(directory, {
-    lockfilePath: path.join(directory, '.state.lock'),
-    stale: LOOP_LOCK_STALE_MS,
-    retries: { retries: 20, factor: 1.6, minTimeout: 40, maxTimeout: 1000 },
-  })
 
+  return await releaseAfter(
+    await properLockfile.lock(directory, {
+      lockfilePath: path.join(directory, '.state.lock'),
+      stale: LOOP_LOCK_STALE_MS,
+      retries: { retries: 20, factor: 1.6, minTimeout: 40, maxTimeout: 1000 },
+    }),
+    async () => {
+      const state = await readLoopStateFromDisk(dataDir)
+
+      // 引数は左から評価するので、変更前の内容を取ってから mutate を実行する
+      return await writeIfChanged(dataDir, state, JSON.stringify(state), await mutate(state))
+    },
+  )
+}
+
+async function releaseAfter<T>(release: () => Promise<void>, work: () => Promise<T>) {
   try {
-    const state = await readLoopStateFromDisk(dataDir)
-    const before = JSON.stringify(state)
-    const result = await mutate(state)
-
-    // 変更が無ければ書かない。書くと loop の file watcher が起き、同じ判定を繰り返して空回りする
-    if (JSON.stringify(state) !== before) {
-      await writeLoopState(dataDir, state)
-    }
-
-    return result
+    return await work()
   } finally {
     await release()
   }
 }
 
-export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings>): LoopSettings {
+export function mergeSettings(current: LoopSettings, patch: Partial<LoopSettings>) {
   const next: LoopSettings = { ...current }
 
   if (patch.enabled !== undefined) {
@@ -508,8 +522,6 @@ export async function setGoal(
       throw loopError('loop_goal_exists', `goal key ${input.key} は既にあります`)
     }
 
-    const nowMs = Date.now()
-    const reviewDefaultDays = state.settings.goalReviewDays
     const goal = normalizeGoalInput(
       {
         ...input,
@@ -519,8 +531,8 @@ export async function setGoal(
         autoDispatch: input.autoDispatch,
         permission: input.permission,
       },
-      nowMs,
-      reviewDefaultDays,
+      Date.now(),
+      state.settings.goalReviewDays,
     )
 
     if (existingIndex >= 0) {
@@ -603,7 +615,6 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
       )
     }
 
-    const nowMs = Date.now()
     const goal = normalizeGoalInput(
       {
         key: previous.key,
@@ -612,7 +623,7 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
         constraints: patch.constraints !== undefined ? patch.constraints : previous.constraints,
         reviewAt: patch.reviewAt,
       },
-      nowMs,
+      Date.now(),
       state.settings.goalReviewDays,
     )
     const updated: LoopGoal = {
@@ -647,7 +658,7 @@ export async function updateGoal(dataDir: string, key: string, patch: LoopGoalUp
 export type LoopGoalDeletionExpectation = { identity: string; revision: string }
 export type LoopGoalDeletionPreview = { goal: LoopGoal; revision: string }
 
-function loopGoalDeletionRevision(goal: LoopGoal): string {
+function loopGoalDeletionRevision(goal: LoopGoal) {
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -669,10 +680,7 @@ function loopGoalDeletionRevision(goal: LoopGoal): string {
     .digest('hex')
 }
 
-export async function prepareGoalDeletion(
-  dataDir: string,
-  key: string,
-): Promise<LoopGoalDeletionPreview> {
+export async function prepareGoalDeletion(dataDir: string, key: string) {
   const wanted = key.trim()
   const current = (await readLoopState(dataDir)).goals.find((goal) => {
     return goal.key === wanted
@@ -681,10 +689,13 @@ export async function prepareGoalDeletion(
     throw loopError('loop_goal_not_found', `goal key ${wanted} がありません`)
   }
   if (current.identity !== undefined) {
-    return { goal: structuredClone(current), revision: loopGoalDeletionRevision(current) }
+    return {
+      goal: structuredClone(current),
+      revision: loopGoalDeletionRevision(current),
+    } satisfies LoopGoalDeletionPreview
   }
 
-  return await updateLoopState(dataDir, (state) => {
+  return await updateLoopState<LoopGoalDeletionPreview>(dataDir, (state) => {
     const goal = state.goals.find((entry) => {
       return entry.key === wanted
     })
@@ -766,7 +777,7 @@ export async function purgeGoal(
 ) {
   const wanted = key.trim()
 
-  return await updateLoopState(dataDir, (state): LoopGoalPurge => {
+  return await updateLoopState<LoopGoalPurge>(dataDir, (state) => {
     const index = state.goals.findIndex((goal) => {
       return goal.key === wanted
     })
@@ -798,7 +809,6 @@ export async function purgeGoal(
       )
     }
 
-    const goalsBefore = state.goals.length
     state.goals.splice(index, 1)
     state.loop.goalFingerprints = Object.fromEntries(
       Object.entries(state.loop.goalFingerprints).filter(([fingerKey]) => {
@@ -813,7 +823,8 @@ export async function purgeGoal(
     return {
       key: wanted,
       status: goal.status,
-      goalsBefore,
+      // 直前の splice で goal を 1 件だけ除いている
+      goalsBefore: state.goals.length + 1,
       goalsAfter: state.goals.length,
       references: {
         runs: state.runs.filter((entry) => {
@@ -836,7 +847,7 @@ export async function purgeGoal(
           )
         }).length,
       },
-    } satisfies LoopGoalPurge
+    }
   })
 }
 
@@ -938,11 +949,13 @@ function findProposalToUpdate(
 
   // 一覧は同じ key の最新の提案を代表にするため、更新も最新の提案へ寄せる（積み上がった旧 record は触らない）
   return proposals.reduce<LoopProposal | undefined>((latest, proposal) => {
-    const reusable =
-      proposal.key === input.key &&
-      proposal.status === 'open' &&
-      !isLoopProposalExpired(proposal, input.nowMs)
-    if (!reusable) return latest
+    if (
+      proposal.key !== input.key ||
+      proposal.status !== 'open' ||
+      isLoopProposalExpired(proposal, input.nowMs)
+    ) {
+      return latest
+    }
     return latest === undefined || proposal.createdAt >= latest.createdAt ? proposal : latest
   }, undefined)
 }
@@ -963,8 +976,7 @@ export async function upsertProposal(
 ) {
   return await updateLoopState(dataDir, (state) => {
     const nowIso = isoUtc(input.nowMs)
-    const expiresAt = isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000)
-    function statusFromContext(context: LoopProposalContext): LoopProposal['status'] {
+    function statusFromContext(context: LoopProposalContext) {
       return context.questions.length > 0 &&
         context.questions.every((question) => {
           return question.status === 'resolved'
@@ -1008,25 +1020,24 @@ export async function upsertProposal(
         existing.status === 'open' &&
         isLoopProposalFullyAnswered(state.proposalAnswers, existing)
       ) {
-        const latestAnswer = [
-          ...effectiveProposalAnswersOf(state.proposalAnswers, existing).values(),
-        ].reduce<LoopProposalAnswer | undefined>((latest, answer) => {
-          return latest === undefined || answer.answeredAt >= latest.answeredAt ? answer : latest
-        }, undefined)
-        existing.status = 'resolved'
         existing.closure = {
           at: nowIso,
           by: 'human',
-          reason: `有効な質問はすべて人間が回答済み（最新の回答 ${latestAnswer?.id ?? '不明'}）`,
+          reason: `有効な質問はすべて人間が回答済み（最新の回答 ${
+            [...effectiveProposalAnswersOf(state.proposalAnswers, existing).values()].reduce<
+              LoopProposalAnswer | undefined
+            >((latest, answer) => {
+              return latest === undefined || answer.answeredAt >= latest.answeredAt
+                ? answer
+                : latest
+            }, undefined)?.id ?? '不明'
+          }）`,
         }
+        existing.status = 'resolved'
       }
 
       return { proposal: existing, created: false }
     }
-
-    const openCount = state.proposals.filter((proposal) => {
-      return isLoopProposalPending(proposal, input.nowMs)
-    }).length
 
     // 人間の回答で閉じた同じ key の提案が期限内なら、同じ質問（fingerprint）の回答を新しい record にも適用する。
     // open のまま更新される record と同じく、期限までは回答済みの質問を人間に聞き直さない
@@ -1062,7 +1073,13 @@ export async function upsertProposal(
         return answeredQuestionIds.has(questionId)
       })
 
-    if (proposalStatus === 'open' && !alreadyAnswered && openCount >= MAX_OPEN_PROPOSALS) {
+    if (
+      proposalStatus === 'open' &&
+      !alreadyAnswered &&
+      state.proposals.filter((proposal) => {
+        return isLoopProposalPending(proposal, input.nowMs)
+      }).length >= MAX_OPEN_PROPOSALS
+    ) {
       return { proposal: null, created: false }
     }
 
@@ -1075,7 +1092,7 @@ export async function upsertProposal(
       updatedAt: nowIso,
       lastReminderAt: null,
       reminders: 0,
-      expiresAt,
+      expiresAt: isoUtc(input.nowMs + state.settings.proposalTtlHours * 3_600_000),
       status: alreadyAnswered ? 'resolved' : proposalStatus,
       evidenceOccurrenceKeys: [input.occurrenceKey],
       context: input.context,
@@ -1123,8 +1140,6 @@ export async function takeProposalReminder(
   input: { nowMs: number; everyMs: number },
 ) {
   return await updateLoopState(dataDir, (state) => {
-    const nowIso = isoUtc(input.nowMs)
-
     if (state.settings.maxProposalReminders === 0) {
       return null
     }
@@ -1165,7 +1180,7 @@ export async function takeProposalReminder(
     }
 
     due.reminders += 1
-    due.lastReminderAt = nowIso
+    due.lastReminderAt = isoUtc(input.nowMs)
 
     return { proposal: { ...due }, reminderIndex: due.reminders } satisfies ProposalReminder
   })
@@ -1306,8 +1321,8 @@ export async function enqueueLoopInject(
     nowMs: number
     acknowledgeUnverified?: boolean
   },
-): Promise<LoopInjectEnqueue> {
-  return await updateLoopState(dataDir, (state): LoopInjectEnqueue => {
+) {
+  return await updateLoopState<LoopInjectEnqueue>(dataDir, (state) => {
     if (state.settings.mode !== 'active') {
       throw loopError(
         'loop_mode_dry_run',
@@ -1319,30 +1334,32 @@ export async function enqueueLoopInject(
     // 同じ key に open と closed が並びえる（resolved 済みの案件が同じ状況で再提案されるため）。
     // 人間が承認するのは open の方なので open を先に選ぶ。inject された proposal を人間がもう一度
     // 承認したときは inject の delivery で resolved になっているので、新しい open を作り直す
-    const openProposal = state.proposals.find((entry) => {
-      return (
-        entry.key === key && entry.status === 'open' && !isLoopProposalExpired(entry, input.nowMs)
-      )
-    })
-    const closedProposal = state.proposals.find((entry) => {
-      return entry.key === key && entry.status === 'resolved'
-    })
-    const proposal = openProposal ?? closedProposal
+    const proposal =
+      state.proposals.find((entry) => {
+        return (
+          entry.key === key && entry.status === 'open' && !isLoopProposalExpired(entry, input.nowMs)
+        )
+      }) ??
+      state.proposals.find((entry) => {
+        return entry.key === key && entry.status === 'resolved'
+      })
 
     if (proposal === undefined) {
       const any = state.proposals.find((entry) => {
         return entry.key === key
       })
-      const reason =
-        any === undefined
-          ? 'ありません'
-          : `は open ではありません（status: ${
-              any.status === 'open' && isLoopProposalExpired(any, input.nowMs)
-                ? 'expired'
-                : any.status
-            }）`
-
-      throw loopError('loop_proposal_not_found', `proposal key ${key} ${reason}`)
+      throw loopError(
+        'loop_proposal_not_found',
+        `proposal key ${key} ${
+          any === undefined
+            ? 'ありません'
+            : `は open ではありません（status: ${
+                any.status === 'open' && isLoopProposalExpired(any, input.nowMs)
+                  ? 'expired'
+                  : any.status
+              }）`
+        }`,
+      )
     }
 
     // 自動承認は閉じた record を開き直さず、人間が回答した提案を実行しない（回答と同じ判断を二重に
@@ -1351,10 +1368,14 @@ export async function enqueueLoopInject(
     // 人間が loop dispatch を明示した場合は別操作として従来どおり受け付ける。
     if (input.authorizedBy === 'mode_active') {
       if (proposal.status !== 'open') {
-        const answeredByHuman = state.proposals.some((entry) => {
-          return entry.key === key && entry.status === 'resolved' && entry.closure?.by === 'human'
-        })
-        return { request: null, skipped: answeredByHuman ? 'already_answered' : 'proposal_closed' }
+        return {
+          request: null,
+          skipped: state.proposals.some((entry) => {
+            return entry.key === key && entry.status === 'resolved' && entry.closure?.by === 'human'
+          })
+            ? 'already_answered'
+            : 'proposal_closed',
+        }
       }
       if (effectiveProposalAnswersOf(state.proposalAnswers, proposal).size > 0) {
         return { request: null, skipped: 'already_answered' }
@@ -1392,13 +1413,12 @@ export async function enqueueLoopInject(
       return entry.proposalKey === proposal.key
     })
 
-    const manualReviewRequired = proposal.context.questions.some((question) => {
-      return question.status === 'stale' && question.statusReasonCode === 'manual-review'
-    })
     if (
       input.authorizedBy === 'human' &&
       input.acknowledgeUnverified === true &&
-      manualReviewRequired
+      proposal.context.questions.some((question) => {
+        return question.status === 'stale' && question.statusReasonCode === 'manual-review'
+      })
     ) {
       throw loopError(
         'loop_proposal_review_required',
@@ -1407,10 +1427,11 @@ export async function enqueueLoopInject(
     }
 
     // 人間のacknowledgementは既存requestへ記録し、ID・認可・attemptsを新規化しない。
-    const existingPending = sameProposal.find((entry) => {
-      return entry.status === 'pending'
-    })
-    if (existingPending !== undefined) {
+    if (
+      sameProposal.some((entry) => {
+        return entry.status === 'pending'
+      })
+    ) {
       return { request: null, skipped: 'already_pending' }
     }
 
@@ -1458,14 +1479,15 @@ export async function enqueueLoopInject(
     }
 
     const day = utcDayKey(input.nowMs)
-    const todayCount = state.injectRequests.filter((entry) => {
-      const createdAt = parseIso(entry.createdAt)
-
-      return createdAt !== null && utcDayKey(createdAt) === day
-    }).length
-
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
+    if (
+      state.settings.maxInjectsPerDay > 0 &&
+      state.injectRequests.filter((entry) => {
+        const createdAt = parseIso(entry.createdAt)
+
+        return createdAt !== null && utcDayKey(createdAt) === day
+      }).length >= state.settings.maxInjectsPerDay
+    ) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1519,12 +1541,8 @@ const STALE_EXHAUSTED_INJECT_MS = 3_600_000
 // 一切 request を作らない（patrol も autoDispatch の対象にしない：tick 側で settings.enabled / mode の
 // gate を通る）。同じ goal の pending request があれば重ねない。cooldown / maxInjectsPerDay は
 // proposal 経由と同じ枠を共有する（1 UTC 日の inject 量を人間の承認と巡査で取り分ける）
-export async function enqueueGoalPatrolInject(
-  dataDir: string,
-  goalKey: string,
-  nowMs: number,
-): Promise<LoopInjectEnqueue> {
-  return await updateLoopState(dataDir, (state): LoopInjectEnqueue => {
+export async function enqueueGoalPatrolInject(dataDir: string, goalKey: string, nowMs: number) {
+  return await updateLoopState<LoopInjectEnqueue>(dataDir, (state) => {
     if (state.settings.mode !== 'active') {
       throw loopError(
         'loop_mode_dry_run',
@@ -1584,14 +1602,15 @@ export async function enqueueGoalPatrolInject(
     }
 
     const day = utcDayKey(nowMs)
-    const todayCount = state.injectRequests.filter((entry) => {
-      const createdAt = parseIso(entry.createdAt)
-
-      return createdAt !== null && utcDayKey(createdAt) === day
-    }).length
-
     // maxInjectsPerDay = 0 は無制限（daily limit を使わない）
-    if (state.settings.maxInjectsPerDay > 0 && todayCount >= state.settings.maxInjectsPerDay) {
+    if (
+      state.settings.maxInjectsPerDay > 0 &&
+      state.injectRequests.filter((entry) => {
+        const createdAt = parseIso(entry.createdAt)
+
+        return createdAt !== null && utcDayKey(createdAt) === day
+      }).length >= state.settings.maxInjectsPerDay
+    ) {
       return { request: null, skipped: 'daily_limit' }
     }
 
@@ -1738,6 +1757,17 @@ function proposalContextGateStatus(context: LoopProposalContext) {
   return 'ready' as const
 }
 
+// 実行しないと決めた request を保留にする。startedAt は実行中の作業 session がある印なので、取り出し時の値を消す
+function holdInject(
+  request: LoopInjectRequest,
+  status: 'awaiting_verification' | 'blocked',
+  nowMs: number,
+) {
+  request.status = status
+  request.startedAt = null
+  request.updatedAt = isoUtc(nowMs)
+}
+
 export async function gatePendingInjectOnProposalVerification(
   dataDir: string,
   input: {
@@ -1746,8 +1776,8 @@ export async function gatePendingInjectOnProposalVerification(
     expectedContext: LoopProposalContext
     nowMs: number
   },
-): Promise<LoopInjectVerificationGate> {
-  return await updateLoopState(dataDir, (state) => {
+) {
+  return await updateLoopState<LoopInjectVerificationGate>(dataDir, (state) => {
     const request = state.injectRequests.find((entry) => {
       return entry.key === input.key
     })
@@ -1761,8 +1791,7 @@ export async function gatePendingInjectOnProposalVerification(
     request.attempts = Math.max(0, request.attempts - 1)
 
     if (proposal === undefined || proposal.status !== 'open') {
-      request.status = 'blocked'
-      request.updatedAt = isoUtc(input.nowMs)
+      holdInject(request, 'blocked', input.nowMs)
       return {
         status: 'blocked',
         request: { ...request },
@@ -1771,8 +1800,7 @@ export async function gatePendingInjectOnProposalVerification(
     }
 
     if (JSON.stringify(proposal.context) !== JSON.stringify(input.expectedContext)) {
-      request.status = 'awaiting_verification'
-      request.updatedAt = isoUtc(input.nowMs)
+      holdInject(request, 'awaiting_verification', input.nowMs)
       return {
         status: 'awaiting_verification',
         request: { ...request },
@@ -1792,8 +1820,7 @@ export async function gatePendingInjectOnProposalVerification(
       }
     }
 
-    request.status = status
-    request.updatedAt = isoUtc(input.nowMs)
+    holdInject(request, status, input.nowMs)
 
     return {
       status,
@@ -1811,10 +1838,9 @@ export async function takePendingProposalAnswer(
   dataDir: string,
   nowMs: number,
   running: ReadonlySet<string> = new Set(),
-): Promise<LoopProposalAnswer | null> {
-  return await updateLoopState(dataDir, (state) => {
+) {
+  return await updateLoopState<LoopProposalAnswer | null>(dataDir, (state) => {
     const answers = state.proposalAnswers ?? []
-    const nowIso = isoUtc(nowMs)
 
     settleInterruptedProposalAnswers(answers, nowMs, running)
 
@@ -1825,7 +1851,7 @@ export async function takePendingProposalAnswer(
     }
 
     candidate.delivery.attempts += 1
-    candidate.delivery.lastAttemptAt = nowIso
+    candidate.delivery.lastAttemptAt = isoUtc(nowMs)
     candidate.delivery.nextAttemptAt = isoUtc(nowMs + PROPOSAL_ANSWER_DELIVERY_LEASE_MS)
 
     return structuredClone(candidate)
@@ -1858,8 +1884,8 @@ export async function finishProposalAnswerDelivery(
         workOutcome?: LoopWorkOutcome
       }
     | { ok: false; nowMs: number; error: string },
-): Promise<LoopProposalAnswer | null> {
-  return await updateLoopState(dataDir, (state) => {
+) {
+  return await updateLoopState<LoopProposalAnswer | null>(dataDir, (state) => {
     const answer = state.proposalAnswers?.find((candidate) => {
       return candidate.id === answerId
     })
@@ -1915,8 +1941,8 @@ export async function finishLoopInject(
     workEvidence?: LoopWorkEvidencePayload
     modelUsage?: LoopModelUsage | null
   },
-): Promise<LoopInjectFinish> {
-  return await updateLoopState(dataDir, (state): LoopInjectFinish => {
+) {
+  return await updateLoopState<LoopInjectFinish>(dataDir, (state) => {
     const request = state.injectRequests.find((entry) => {
       return entry.key === key
     })
@@ -2084,18 +2110,6 @@ function evidenceSidesOf(state: LoopState, delivery: LoopInjectRequest, nowMs: n
   // before は injectedAt までに届いた snapshot でなければならない。deliveredEvidenceKey が delivery 後の
   // snapshot を指している state（手で直した file など）では before 未取得として、delivery 後同士の差を
   // delivery 前後の差として出さない
-  const before =
-    delivery.deliveredEvidenceKey === null
-      ? undefined
-      : state.loop.observations.find((entry) => {
-          if (entry.occurrenceKey !== delivery.deliveredEvidenceKey) {
-            return false
-          }
-
-          const observedAt = parseIso(entry.observedAt)
-
-          return observedAt !== null && observedAt <= injectedAt
-        })
   let after: LoopObservationSnapshot | undefined
   let afterAt = Number.NEGATIVE_INFINITY
 
@@ -2120,14 +2134,28 @@ function evidenceSidesOf(state: LoopState, delivery: LoopInjectRequest, nowMs: n
     }
   }
 
-  return { before, after }
+  return {
+    before:
+      delivery.deliveredEvidenceKey === null
+        ? undefined
+        : state.loop.observations.find((entry) => {
+            if (entry.occurrenceKey !== delivery.deliveredEvidenceKey) {
+              return false
+            }
+
+            const observedAt = parseIso(entry.observedAt)
+
+            return observedAt !== null && observedAt <= injectedAt
+          }),
+    after,
+  }
 }
 
 function evidenceDeltaOf(
   before: LoopObservationSnapshot | undefined,
   after: LoopObservationSnapshot | undefined,
   repo: string,
-): LoopGoalEvidenceDelta {
+) {
   const beforeRepo = snapshotRepoOf(before, repo)
   const afterRepo = snapshotRepoOf(after, repo)
 
@@ -2143,7 +2171,7 @@ function evidenceDeltaOf(
       openedPrs: [],
       beforeKey: '',
       afterKey: '',
-    }
+    } satisfies LoopGoalEvidenceDelta
   }
 
   const closedPrs = closedNumbers(beforeRepo.prNumbers, afterRepo.prNumbers)
@@ -2154,21 +2182,19 @@ function evidenceDeltaOf(
       : closedPrs.filter((number) => {
           return afterRepo.mergedPrNumbers?.includes(number) === true
         })
-  const unclassifiedPrs = closedPrs.filter((number) => {
-    return !mergedPrs.includes(number) && afterRepo.closedPrNumbers?.includes(number) !== true
-  })
-
   return {
     repo,
     closedIssues: closedNumbers(beforeRepo.issueNumbers, afterRepo.issueNumbers),
     closedPrs,
     mergedPrs,
-    unclassifiedPrs,
+    unclassifiedPrs: closedPrs.filter((number) => {
+      return !mergedPrs.includes(number) && afterRepo.closedPrNumbers?.includes(number) !== true
+    }),
     openedIssues: openedNumbers(beforeRepo.issueNumbers, afterRepo.issueNumbers),
     openedPrs: openedNumbers(beforeRepo.prNumbers, afterRepo.prNumbers),
     beforeKey: before === undefined ? '' : before.occurrenceKey,
     afterKey: after === undefined ? '' : after.occurrenceKey,
-  }
+  } satisfies LoopGoalEvidenceDelta
 }
 
 function githubReposOfScope(scope: readonly string[]) {
@@ -2188,7 +2214,7 @@ function githubReposOfScope(scope: readonly string[]) {
 
 // goal ごとに delivery（inject）の前後の観測差を並べる。retired goal も出す（retire が妥当だったかを
 // delivery 後の open list で確かめるのがこの evidence の目的なので、status で filter しない）
-export function goalEvidenceOf(state: LoopState, nowMs: number): LoopGoalEvidence[] {
+export function goalEvidenceOf(state: LoopState, nowMs: number) {
   const injected = state.injectRequests
     .filter((request) => {
       return request.status === 'injected' && request.injectedAt !== null

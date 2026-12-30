@@ -23,11 +23,33 @@ import { removeTempFixture } from '../../test/support/temp-fixture-removal.ts'
 // /araya model の解決（resolveConfiguredModel）の test。
 // faux provider の model（faux-1: reasoning なし、faux-reasoning-1: reasoning あり）を使う
 
-function structuredModelError(status: number): FauxResponseFactory {
-  return async (_context, options, _state, model) => {
+function structuredModelError(status: number) {
+  return (async (_context, options, _state, model) => {
     await options?.onResponse?.({ status, headers: {} }, model)
     return modelError('provider request failed')
-  }
+  }) satisfies FauxResponseFactory
+}
+
+// faux-primary の stream 開始だけ同期的に例外を投げる runtime
+function runtimeThrowingForPrimary<T extends Parameters<typeof withAgentModelFallbacks>[0]>(
+  runtime: T,
+) {
+  return new Proxy(runtime, {
+    get(target, property) {
+      if (property === 'streamSimple') {
+        return (...args: Parameters<typeof target.streamSimple>) => {
+          const [model] = args
+          if (model.id === 'faux-primary') {
+            throw new Error('No API key found for provider')
+          }
+          return target.streamSimple(...args)
+        }
+      }
+
+      const value: unknown = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
 }
 
 async function makeTempFixture() {
@@ -44,7 +66,7 @@ function piSettings(
     defaultThinkingLevel?: ThinkingLevel
     modelThinkingLevel?: (provider: string, id: string) => ThinkingLevel | undefined
   } = {},
-): PiModelSettings {
+) {
   return {
     getDefaultProvider: () => {
       return input.defaultProvider
@@ -60,7 +82,7 @@ function piSettings(
       (() => {
         return undefined
       }),
-  }
+  } satisfies PiModelSettings
 }
 
 test('resolveConfiguredModel: 設定された model をそのまま返し、thinking level は model の対応 capability に clamp する', async () => {
@@ -187,12 +209,10 @@ test('resolveConfiguredModel: model 一覧に無い model は Pi の既定へ戻
   const fixture = await makeTempFixture()
 
   try {
-    const models = await createFauxModels(fixture)
-    const settings = piSettings({ defaultProvider: 'openai', defaultModel: 'gpt-5.5' })
     const resolution = resolveConfiguredModel(
-      models.runtime,
+      (await createFauxModels(fixture)).runtime,
       { provider: 'faux', id: 'no-such-model', thinkingLevel: null },
-      settings,
+      piSettings({ defaultProvider: 'openai', defaultModel: 'gpt-5.5' }),
     )
 
     assert.equal(resolution.ok, false)
@@ -213,19 +233,18 @@ test('resolveConfiguredModel: 認証の無い model は失敗を返す', async (
   try {
     const models = await createFauxModels(fixture)
     // model 一覧にはあるが、認証も available snapshot にも無い runtime を模す
-    const noAuth: ModelLookup = {
-      getModel: (provider, id) => {
-        return models.runtime.getModel(provider, id)
-      },
-      hasConfiguredAuth: () => {
-        return false
-      },
-      getAvailableSnapshot: () => {
-        return []
-      },
-    }
     const resolution = resolveConfiguredModel(
-      noAuth,
+      {
+        getModel: (provider, id) => {
+          return models.runtime.getModel(provider, id)
+        },
+        hasConfiguredAuth: () => {
+          return false
+        },
+        getAvailableSnapshot: () => {
+          return []
+        },
+      },
       { provider: models.model.provider, id: models.model.id, thinkingLevel: null },
       piSettings(),
     )
@@ -382,34 +401,32 @@ test('agent model: 起動時fallbackはprimaryの明示thinkingLevelを引き継
   const models = await createFauxModels(fixture, { reasoning: true })
 
   try {
-    const modelLookup: ModelLookup = {
-      getModel: models.runtime.getModel.bind(models.runtime),
-      hasConfiguredAuth: () => {
-        return true
-      },
-      getAvailableSnapshot: () => {
-        return []
-      },
-    }
-    const piSettings: PiModelSettings = {
-      getDefaultProvider: () => {
-        return undefined
-      },
-      getDefaultModel: () => {
-        return undefined
-      },
-      getDefaultThinkingLevel: () => {
-        return 'medium'
-      },
-      getModelThinkingLevel: () => {
-        return undefined
-      },
-    }
     const result = resolveAgentModelChain(
-      modelLookup,
+      {
+        getModel: models.runtime.getModel.bind(models.runtime),
+        hasConfiguredAuth: () => {
+          return true
+        },
+        getAvailableSnapshot: () => {
+          return []
+        },
+      },
       { provider: models.model.provider, id: 'missing-primary', thinkingLevel: 'high' },
       [{ provider: models.model.provider, id: models.model.id }],
-      piSettings,
+      {
+        getDefaultProvider: () => {
+          return undefined
+        },
+        getDefaultModel: () => {
+          return undefined
+        },
+        getDefaultThinkingLevel: () => {
+          return 'medium'
+        },
+        getModelThinkingLevel: () => {
+          return undefined
+        },
+      },
     )
 
     assert.ok(result.ok)
@@ -439,27 +456,29 @@ test('agent model: request時fallbackはfallback model用のthinkingLevelを使�
   const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
   const observed: { model: string; reasoning: string | undefined }[] = []
   const originalStreamSimple = models.runtime.streamSimple.bind(models.runtime)
-  const instrumentedModels = new Proxy(models.runtime, {
-    get(target, property) {
-      if (property === 'streamSimple') {
-        return (
-          model: Parameters<typeof originalStreamSimple>[0],
-          context: Parameters<typeof originalStreamSimple>[1],
-          options: Parameters<typeof originalStreamSimple>[2],
-        ) => {
-          observed.push({ model: model.id, reasoning: options?.reasoning })
-          return originalStreamSimple(model, context, options)
+  function instrumentedModels() {
+    return new Proxy(models.runtime, {
+      get(target, property) {
+        if (property === 'streamSimple') {
+          return (
+            model: Parameters<typeof originalStreamSimple>[0],
+            context: Parameters<typeof originalStreamSimple>[1],
+            options: Parameters<typeof originalStreamSimple>[2],
+          ) => {
+            observed.push({ model: model.id, reasoning: options?.reasoning })
+            return originalStreamSimple(model, context, options)
+          }
         }
-      }
 
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   try {
     const runtime = withAgentModelFallbacks(
-      instrumentedModels,
+      instrumentedModels(),
       [models.model, { provider: models.model.provider, id: 'faux-fallback' }],
       (candidate) => {
         return candidate.id === 'faux-fallback' ? 'low' : undefined
@@ -503,49 +522,54 @@ test('agent model: tool実行後のgeneration errorでもfallback modelで回答
   )
   const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
   const startedModelIds: string[] = []
-  const runtimeWithStructured404 = new Proxy(models.runtime, {
-    get(target, property) {
-      if (property === 'streamSimple') {
-        return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args
-          startedModelIds.push(model.id)
-          if (model.id === 'faux-primary') {
-            throw Object.assign(new Error('provider request failed'), {
-              status: 404,
-              code: 'model_not_found',
-            })
+  function runtimeWithStructured404() {
+    return new Proxy(models.runtime, {
+      get(target, property) {
+        if (property === 'streamSimple') {
+          return (...args: Parameters<typeof target.streamSimple>) => {
+            const [model] = args
+            startedModelIds.push(model.id)
+            if (model.id === 'faux-primary') {
+              throw Object.assign(new Error('provider request failed'), {
+                status: 404,
+                code: 'model_not_found',
+              })
+            }
+            return target.streamSimple(...args)
           }
-          return target.streamSimple(...args)
         }
-      }
 
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   try {
-    const runtime = withAgentModelFallbacks(runtimeWithStructured404, [
+    const runtime = withAgentModelFallbacks(runtimeWithStructured404(), [
       models.model,
       { provider: models.model.provider, id: 'faux-fallback' },
     ])
     const primary = runtime.getModel(models.model.provider, models.model.id)
     assert.ok(primary)
-    const messages: Message[] = [
-      { role: 'user', content: 'run this command', timestamp: Date.now() },
-      toolCall('bash', { command: 'true' }),
-      {
-        role: 'toolResult',
-        toolCallId: 'tool-1',
-        toolName: 'bash',
-        content: [{ type: 'text', text: 'done' }],
-        isError: false,
-        timestamp: Date.now(),
-      },
-    ]
     models.faux.setResponses([answer('fallback response after tool')])
 
-    const result = await runtime.streamSimple(primary, { messages }).result()
+    const result = await runtime
+      .streamSimple(primary, {
+        messages: [
+          { role: 'user', content: 'run this command', timestamp: Date.now() },
+          toolCall('bash', { command: 'true' }),
+          {
+            role: 'toolResult',
+            toolCallId: 'tool-1',
+            toolName: 'bash',
+            content: [{ type: 'text', text: 'done' }],
+            isError: false,
+            timestamp: Date.now(),
+          },
+        ],
+      })
+      .result()
 
     assert.equal(result.model, 'faux-fallback')
     assert.equal(result.content[0]?.type, 'text')
@@ -652,28 +676,30 @@ test('agent model: 認証のないfallback候補を飛ばして次の候補を�
   const models = await createFauxModels(fixture, {
     modelIds: ['faux-primary', 'faux-no-auth', 'faux-fallback'],
   })
-  const runtimeWithoutIntermediateAuth = new Proxy(models.runtime, {
-    get(target, property) {
-      if (property === 'hasConfiguredAuth') {
-        return () => {
-          return false
+  function runtimeWithoutIntermediateAuth() {
+    return new Proxy(models.runtime, {
+      get(target, property) {
+        if (property === 'hasConfiguredAuth') {
+          return () => {
+            return false
+          }
         }
-      }
-      if (property === 'getAvailableSnapshot') {
-        return () => {
-          return target.getAvailableSnapshot().filter((candidate) => {
-            return candidate.id !== 'faux-no-auth'
-          })
+        if (property === 'getAvailableSnapshot') {
+          return () => {
+            return target.getAvailableSnapshot().filter((candidate) => {
+              return candidate.id !== 'faux-no-auth'
+            })
+          }
         }
-      }
 
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   try {
-    const runtime = withAgentModelFallbacks(runtimeWithoutIntermediateAuth, [
+    const runtime = withAgentModelFallbacks(runtimeWithoutIntermediateAuth(), [
       models.model,
       { provider: models.model.provider, id: 'faux-no-auth' },
       { provider: models.model.provider, id: 'faux-fallback' },
@@ -767,36 +793,38 @@ test('agent model: 応答内容を出力した後はfallbackしない', async ()
   )
   const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
   const startedModelIds: string[] = []
-  const runtimeWithPartialError = new Proxy(models.runtime, {
-    get(target, property) {
-      if (property === 'streamSimple') {
-        return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args
-          startedModelIds.push(model.id)
-          if (model.id === 'faux-primary') {
-            const failure = modelError('HTTP 429 rate limit')
-            const stream = createAssistantMessageEventStream()
-            stream.push({
-              type: 'text_delta',
-              contentIndex: 0,
-              delta: 'visible prefix',
-              partial: failure,
-            })
-            stream.push({ type: 'error', reason: 'error', error: failure })
-            stream.end(failure)
-            return stream
+  function runtimeWithPartialError() {
+    return new Proxy(models.runtime, {
+      get(target, property) {
+        if (property === 'streamSimple') {
+          return (...args: Parameters<typeof target.streamSimple>) => {
+            const [model] = args
+            startedModelIds.push(model.id)
+            if (model.id === 'faux-primary') {
+              const failure = modelError('HTTP 429 rate limit')
+              const stream = createAssistantMessageEventStream()
+              stream.push({
+                type: 'text_delta',
+                contentIndex: 0,
+                delta: 'visible prefix',
+                partial: failure,
+              })
+              stream.push({ type: 'error', reason: 'error', error: failure })
+              stream.end(failure)
+              return stream
+            }
+            return target.streamSimple(...args)
           }
-          return target.streamSimple(...args)
         }
-      }
 
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   try {
-    const runtime = withAgentModelFallbacks(runtimeWithPartialError, [
+    const runtime = withAgentModelFallbacks(runtimeWithPartialError(), [
       models.model,
       { provider: models.model.provider, id: 'faux-fallback' },
     ])
@@ -810,14 +838,13 @@ test('agent model: 応答内容を出力した後はfallbackしない', async ()
     for await (const event of stream) {
       events.push(event)
     }
-    const result = await stream.result()
 
     assert.ok(
       events.some((event) => {
         return event.type === 'text_delta' && event.delta.includes('visible prefix')
       }),
     )
-    assert.equal(result.stopReason, 'error')
+    assert.equal((await stream.result()).stopReason, 'error')
     assert.deepEqual(startedModelIds, ['faux-primary'])
   } finally {
     await removeTempFixture(fixture)
@@ -842,31 +869,33 @@ test('agent model: fallback候補のstream開始が再試行可能なerrorを投
   const models = await createFauxModels(fixture, {
     modelIds: ['faux-primary', 'faux-status-throws', 'faux-throws', 'faux-fallback'],
   })
-  const runtimeWithThrowingCandidate = new Proxy(models.runtime, {
-    get(target, property) {
-      if (property === 'streamSimple') {
-        return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args
-          if (model.id === 'faux-status-throws') {
-            throw Object.assign(
-              new Error('{"error":{"code":"validation_error","message":"Rate limit exceeded"}}'),
-              { status: 429 },
-            )
+  function runtimeWithThrowingCandidate() {
+    return new Proxy(models.runtime, {
+      get(target, property) {
+        if (property === 'streamSimple') {
+          return (...args: Parameters<typeof target.streamSimple>) => {
+            const [model] = args
+            if (model.id === 'faux-status-throws') {
+              throw Object.assign(
+                new Error('{"error":{"code":"validation_error","message":"Rate limit exceeded"}}'),
+                { status: 429 },
+              )
+            }
+            if (model.id === 'faux-throws') {
+              throw Object.assign(new Error('provider request failed'), { status: 401 })
+            }
+            return target.streamSimple(...args)
           }
-          if (model.id === 'faux-throws') {
-            throw Object.assign(new Error('provider request failed'), { status: 401 })
-          }
-          return target.streamSimple(...args)
         }
-      }
 
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   try {
-    const runtime = withAgentModelFallbacks(runtimeWithThrowingCandidate, [
+    const runtime = withAgentModelFallbacks(runtimeWithThrowingCandidate(), [
       models.model,
       { provider: models.model.provider, id: 'faux-status-throws' },
       { provider: models.model.provider, id: 'faux-throws' },
@@ -911,28 +940,30 @@ test('agent model: structured model 404の同期例外でも次の候補へ進�
   const models = await createFauxModels(fixture, {
     modelIds: ['faux-primary', 'faux-fallback'],
   })
-  const runtimeWithStructuredThrow = new Proxy(models.runtime, {
-    get(target, property) {
-      if (property === 'streamSimple') {
-        return (...args: Parameters<typeof target.streamSimple>) => {
-          const [model] = args
-          if (model.id === 'faux-primary') {
-            throw Object.assign(new Error('provider request failed'), {
-              status: 404,
-              code: 'model_not_found',
-            })
+  function runtimeWithStructuredThrow() {
+    return new Proxy(models.runtime, {
+      get(target, property) {
+        if (property === 'streamSimple') {
+          return (...args: Parameters<typeof target.streamSimple>) => {
+            const [model] = args
+            if (model.id === 'faux-primary') {
+              throw Object.assign(new Error('provider request failed'), {
+                status: 404,
+                code: 'model_not_found',
+              })
+            }
+            return target.streamSimple(...args)
           }
-          return target.streamSimple(...args)
         }
-      }
 
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   try {
-    const runtime = withAgentModelFallbacks(runtimeWithStructuredThrow, [
+    const runtime = withAgentModelFallbacks(runtimeWithStructuredThrow(), [
       models.model,
       { provider: models.model.provider, id: 'faux-fallback' },
     ])
@@ -1000,28 +1031,30 @@ test('agent model: fallback候補がすべて使えない場合も最後のerror
   const models = await createFauxModels(fixture, {
     modelIds: ['faux-primary', 'faux-no-auth'],
   })
-  const runtimeWithoutFallbackAuth = new Proxy(models.runtime, {
-    get(target, property) {
-      if (property === 'hasConfiguredAuth') {
-        return () => {
-          return false
+  function runtimeWithoutFallbackAuth() {
+    return new Proxy(models.runtime, {
+      get(target, property) {
+        if (property === 'hasConfiguredAuth') {
+          return () => {
+            return false
+          }
         }
-      }
-      if (property === 'getAvailableSnapshot') {
-        return () => {
-          return target.getAvailableSnapshot().filter((candidate) => {
-            return candidate.id !== 'faux-no-auth'
-          })
+        if (property === 'getAvailableSnapshot') {
+          return () => {
+            return target.getAvailableSnapshot().filter((candidate) => {
+              return candidate.id !== 'faux-no-auth'
+            })
+          }
         }
-      }
 
-      const value: unknown = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
 
   try {
-    const runtime = withAgentModelFallbacks(runtimeWithoutFallbackAuth, [
+    const runtime = withAgentModelFallbacks(runtimeWithoutFallbackAuth(), [
       models.model,
       { provider: models.model.provider, id: 'faux-no-auth' },
     ])
@@ -1047,26 +1080,10 @@ test('agent model: fallback候補がすべて使えない場合も最後のerror
     assert.equal(result.errorMessage, 'HTTP 429 rate limit')
     assert.equal(models.faux.state.callCount, 1)
 
-    const runtimeWithThrowingPrimary = new Proxy(models.runtime, {
-      get(target, property) {
-        if (property === 'streamSimple') {
-          return (...args: Parameters<typeof target.streamSimple>) => {
-            const [model] = args
-            if (model.id === 'faux-primary') {
-              throw new Error('No API key found for provider')
-            }
-            return target.streamSimple(...args)
-          }
-        }
-
-        const value: unknown = Reflect.get(target, property, target)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
-    })
-    const runtimeWithUnregisteredFallback = withAgentModelFallbacks(runtimeWithThrowingPrimary, [
-      models.model,
-      { provider: models.model.provider, id: 'not-registered' },
-    ])
+    const runtimeWithUnregisteredFallback = withAgentModelFallbacks(
+      runtimeThrowingForPrimary(models.runtime),
+      [models.model, { provider: models.model.provider, id: 'not-registered' }],
+    )
     const onlyPrimary = runtimeWithUnregisteredFallback.getModel(
       models.model.provider,
       models.model.id,
@@ -1118,23 +1135,7 @@ test('agent model: tool結果のあるターンで候補が同期的に例外を
   })
 
   try {
-    const runtimeWithThrowingPrimary = new Proxy(models.runtime, {
-      get(target, property) {
-        if (property === 'streamSimple') {
-          return (...args: Parameters<typeof target.streamSimple>) => {
-            const [model] = args
-            if (model.id === 'faux-primary') {
-              throw new Error('No API key found for provider')
-            }
-            return target.streamSimple(...args)
-          }
-        }
-
-        const value: unknown = Reflect.get(target, property, target)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
-    })
-    const runtime = withAgentModelFallbacks(runtimeWithThrowingPrimary, [
+    const runtime = withAgentModelFallbacks(runtimeThrowingForPrimary(models.runtime), [
       models.model,
       { provider: models.model.provider, id: 'faux-fallback' },
     ])

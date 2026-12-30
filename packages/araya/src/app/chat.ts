@@ -17,6 +17,7 @@ import {
   type CommandEmbed,
   type CommandRequest,
 } from './command-types.ts'
+import { typed } from '../typed.ts'
 
 // message を会話に受け付ける条件。接続口の設定がこの形を満たす
 export type ChatAdmission = {
@@ -41,9 +42,9 @@ export type DiscordChatMessage = DiscordChatMessageMetadata & {
 }
 
 export function stripDiscordBotMention(content: string, botUserId: string) {
-  const escapedUserId = botUserId.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-
-  return content.replace(new RegExp(`<@!?${escapedUserId}>`, 'gu'), '').trim()
+  return content
+    .replace(new RegExp(`<@!?${botUserId.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}>`, 'gu'), '')
+    .trim()
 }
 
 const DISCORD_REPLY_MAX_CHARS = 1900
@@ -81,17 +82,16 @@ function closesFence(block: FenceBlock, value: string) {
   }
 
   const marker = match[1] ?? ''
-  const info = (match[2] ?? '').trim()
 
   return (
     marker.charAt(0) === block.marker.charAt(0) &&
     marker.length >= block.marker.length &&
-    info === ''
+    (match[2] ?? '').trim() === ''
   )
 }
 
 // 本文を「fence のまとまり」と「普通の行」に分割する。fence の中身を chunk 候補の外側へ逃がさないための前処理
-function replyBlocksOf(text: string): ReplyBlock[] {
+function replyBlocksOf(text: string) {
   const lines = text.split('\n')
   const blocks: ReplyBlock[] = []
   let index = 0
@@ -184,11 +184,11 @@ function splitLineFitting(line: string, capacity: number) {
 export function splitDiscordChatReplyWithFences(
   content: string,
   maxChars = DISCORD_REPLY_MAX_CHARS,
-): DiscordChatReplySplit {
+) {
   const trimmed = content.trim()
 
   if (trimmed === '') {
-    return { chunks: [], fenceReopens: 0 }
+    return typed<DiscordChatReplySplit>({ chunks: [], fenceReopens: 0 })
   }
 
   const limit = Math.max(1, Math.floor(maxChars))
@@ -317,10 +317,13 @@ export function splitDiscordChatReplyWithFences(
 
       while (taken < pendingLines.length) {
         const line = pendingLines[taken] ?? ''
-        const cost = (lines.length > 0 ? 1 : 0) + codeLength(line)
-        const reserve = taken < pendingLines.length - 1 ? closingCost : 0
 
-        if (length + cost + reserve > limit) {
+        if (
+          length +
+            ((lines.length > 0 ? 1 : 0) + codeLength(line)) +
+            (taken < pendingLines.length - 1 ? closingCost : 0) >
+          limit
+        ) {
           break
         }
 
@@ -330,11 +333,16 @@ export function splitDiscordChatReplyWithFences(
 
       if (taken === 0) {
         // 1 行も収まらない: 行そのものを割って残りを次の chunk に回す
-        const capacity = Math.max(
-          1,
-          limit - length - (lines.length > 0 ? 1 : 0) - (pendingLines.length > 1 ? closingCost : 0),
+        const { head, rest } = splitLineFitting(
+          pendingLines[0] ?? '',
+          Math.max(
+            1,
+            limit -
+              length -
+              (lines.length > 0 ? 1 : 0) -
+              (pendingLines.length > 1 ? closingCost : 0),
+          ),
         )
-        const { head, rest } = splitLineFitting(pendingLines[0] ?? '', capacity)
         pushLine(head)
 
         if (rest === '') {
@@ -346,7 +354,6 @@ export function splitDiscordChatReplyWithFences(
         pendingLines = pendingLines.slice(taken)
       }
 
-      const closingOnly = pendingLines.length === 1 && closesFence(block, pendingLines[0] ?? '')
       let closedHere = false
 
       if (
@@ -357,7 +364,7 @@ export function splitDiscordChatReplyWithFences(
         closedHere = true
 
         // 残りが本物の閉じ行だけなら、この chunk の closing と同一。同じ行を 2 回出さない
-        if (closingOnly) {
+        if (pendingLines.length === 1 && closesFence(block, pendingLines[0] ?? '')) {
           pendingLines = []
         }
       }
@@ -407,7 +414,7 @@ export type DiscordChatAdmissionFailure =
 export function discordChatAdmissionFailures(
   message: DiscordChatMessageMetadata,
   config: ChatAdmission,
-): DiscordChatAdmissionFailure[] {
+) {
   const failures: DiscordChatAdmissionFailure[] = []
 
   if (message.guildId !== config.guildId) {
@@ -599,7 +606,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
   let stallLogged = false
   const nowMs =
     deps.nowMs ??
-    ((): number => {
+    (() => {
       return Date.now()
     })
   const control =
@@ -914,11 +921,11 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       const operation = runCommand(request, async (text, embeds) => {
         try {
           if (embeds !== undefined && embeds.length > 0) {
-            const fits = embeds.every((embed) => {
-              return embed.description.length <= EMBED_DESCRIPTION_MAX_CHARS
-            })
-
-            if (fits) {
+            if (
+              embeds.every((embed) => {
+                return embed.description.length <= EMBED_DESCRIPTION_MAX_CHARS
+              })
+            ) {
               // model id などの公開情報のみを含むので redaction は embed 側でも通す（壊れない想定）
               await reply(
                 '',
@@ -961,11 +968,11 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       request: CommandRequest,
       expectedConversationId?: number,
       options?: DiscordControlRunOptions,
-    ): Promise<DiscordControlRunResult> => {
+    ) => {
       const chunks: string[] = []
       let card: ControlCardPayload | undefined
       // slash command と同じで queue を通さない（会話の実行中でも止める／リセットできる）
-      const operation = runCommand(
+      await runCommand(
         request,
         async (text, _embeds, cardPayload) => {
           chunks.push(deps.redactor.redact(text))
@@ -981,9 +988,9 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
         }
         deps.log({ type: 'control_failed', message: errorName(error) })
         if (options?.propagateErrors) {
-          const message =
-            error instanceof Error ? deps.redactor.redact(error.message) : 'control command failed'
-          throw new Error(message)
+          throw new Error(
+            error instanceof Error ? deps.redactor.redact(error.message) : 'control command failed',
+          )
         }
 
         return chunks.push(
@@ -991,11 +998,9 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
         )
       })
 
-      await operation
-
       const text = chunks.join('\n')
 
-      return card === undefined ? { text } : { text, card }
+      return typed<DiscordControlRunResult>(card === undefined ? { text } : { text, card })
     },
     handle: (message: DiscordChatMessage, reply: DiscordChatReply) => {
       if (!accepting) {
@@ -1026,7 +1031,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
 
       const item: (typeof queued)[number] = { message, reply, cancelled: false }
       queued.push(item)
-      const operation = inputQueue.enqueue(async () => {
+      return inputQueue.enqueue(async () => {
         const index = queued.indexOf(item)
 
         if (index !== -1) {
@@ -1041,8 +1046,6 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
 
         await process(message, reply)
       })
-
-      return operation
     },
     // loop の承認済み dispatch を main 会話へ submit し、notice と answer を Discord に返す。
     // 人間の message と input queue で直列化するので、stop の queue cancel とは別に扱う（承認済みの案件は消さない）
@@ -1060,7 +1063,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
       // channel に同じ 1 文・同じ answer を 2 度流さない）
       const noticeId = `${injection.requestId}:notice`
       const answerId = `${injection.requestId}:answer`
-      const operation = inputQueue.enqueue(async () => {
+      return inputQueue.enqueue(async () => {
         if (!accepting || deps.session === null) {
           throw new Error('loop_inject_unavailable: chat session を使えません')
         }
@@ -1119,8 +1122,6 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
           }
         }
       })
-
-      return operation
     },
     // Paseo からの input は FIFO を迂回して pi-durable の durable inbox へ直接受理する。
     // root.submit が受理を確定すると durable receipt callback（onAccepted）が即座に呼ばれるので、

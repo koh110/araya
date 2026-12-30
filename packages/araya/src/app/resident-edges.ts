@@ -183,29 +183,33 @@ export async function startResidentFrontendBridge(deps: ResidentFrontendBridgeDe
       log({ type: 'frontend_bridge_close_failed', code: frontendBridgeErrorCode(error) })
     })
   }
-  const stopped = new Promise<never>((_resolve, reject) => {
-    stopListener = () => {
-      const error = Object.assign(new Error('frontend_bridge_start_stopped'), {
-        code: 'FRONTEND_BRIDGE_START_STOPPED',
-      })
-      startController.abort(error)
-      reject(error)
-    }
-    if (deps.stopSignal.aborted) {
-      stopListener()
-    } else {
-      deps.stopSignal.addEventListener('abort', stopListener, { once: true })
-    }
-  })
-  const timedOut = new Promise<never>((_resolve, reject) => {
-    timeout = setTimeout(() => {
-      const error = Object.assign(new Error('frontend_bridge_start_timeout'), {
-        code: 'FRONTEND_BRIDGE_START_TIMEOUT',
-      })
-      startController.abort(error)
-      reject(error)
-    }, timeoutMs)
-  })
+  function rejectOnStop() {
+    return new Promise<never>((_resolve, reject) => {
+      stopListener = () => {
+        const error = Object.assign(new Error('frontend_bridge_start_stopped'), {
+          code: 'FRONTEND_BRIDGE_START_STOPPED',
+        })
+        startController.abort(error)
+        reject(error)
+      }
+      if (deps.stopSignal.aborted) {
+        stopListener()
+      } else {
+        deps.stopSignal.addEventListener('abort', stopListener, { once: true })
+      }
+    })
+  }
+  function rejectOnTimeout() {
+    return new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(() => {
+        const error = Object.assign(new Error('frontend_bridge_start_timeout'), {
+          code: 'FRONTEND_BRIDGE_START_TIMEOUT',
+        })
+        startController.abort(error)
+        reject(error)
+      }, timeoutMs)
+    })
+  }
   const starting = Promise.resolve().then(() => {
     return bridge.start(startController.signal)
   })
@@ -220,7 +224,7 @@ export async function startResidentFrontendBridge(deps: ResidentFrontendBridgeDe
   )
 
   try {
-    await Promise.race([starting, stopped, timedOut])
+    await Promise.race([starting, rejectOnStop(), rejectOnTimeout()])
     if (deps.stopSignal.aborted) {
       throw Object.assign(new Error('frontend_bridge_start_stopped'), {
         code: 'FRONTEND_BRIDGE_START_STOPPED',
@@ -275,24 +279,24 @@ export function startResidentCliControl(deps: ResidentCliControlDependencies) {
           throw new Error('chat_session_unavailable: 会話 session がまだ ready ではありません')
         }
 
-        const result = await chatHandler.runControl(
-          {
-            interactionId: id,
-            commandName: SESSION_COMMAND_NAME,
-            userId: CLI_CONTROL_USER,
-            guildId: deps.guildId,
-            channelId: deps.channelId,
-            subcommandGroup: null,
-            subcommand: command,
-            options: days === undefined ? {} : { days },
-          },
-          undefined,
-          // 集計は、期間の誤りなどの理由を CLI の失敗として見せる
-          { propagateErrors: command === 'outcomes' },
-        )
-
         // CLI は text 契約のみを使う（card は Paseo などの構造化 edge 向け）
-        return result.text
+        return (
+          await chatHandler.runControl(
+            {
+              interactionId: id,
+              commandName: SESSION_COMMAND_NAME,
+              userId: CLI_CONTROL_USER,
+              guildId: deps.guildId,
+              channelId: deps.channelId,
+              subcommandGroup: null,
+              subcommand: command,
+              options: days === undefined ? {} : { days },
+            },
+            undefined,
+            // 集計は、期間の誤りなどの理由を CLI の失敗として見せる
+            { propagateErrors: command === 'outcomes' },
+          )
+        ).text
       },
     })
     cliControl.start()

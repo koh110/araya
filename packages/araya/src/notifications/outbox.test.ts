@@ -44,14 +44,13 @@ test('notification outbox: pendingDeliveries preserves sourceItemIds across retr
       return nowMs
     },
   })
-  const sourceItemIds = ['1:1', '2:5']
   const event = {
     id: 'discord-outbox-source-1',
     kind: 'task-abort' as const,
     createdAtMs: nowMs,
     title: null,
     body: 'stopped',
-    sourceItemIds,
+    sourceItemIds: ['1:1', '2:5'],
   }
 
   await store.append(event, ['discord'])
@@ -59,10 +58,12 @@ test('notification outbox: pendingDeliveries preserves sourceItemIds across retr
   assert.deepEqual(await store.pendingDeliveries('discord'), [{ ...event, sequence: 1 }])
 
   // 再起動後も同一イベントとして復元される（別通知として扱われない）
-  const reopened = createNotificationStore(dataDir, {
-    nowMs: () => {
-      return nowMs
-    },
-  })
-  assert.deepEqual(await reopened.pendingDeliveries('discord'), [{ ...event, sequence: 1 }])
+  assert.deepEqual(
+    await createNotificationStore(dataDir, {
+      nowMs: () => {
+        return nowMs
+      },
+    }).pendingDeliveries('discord'),
+    [{ ...event, sequence: 1 }],
+  )
 })

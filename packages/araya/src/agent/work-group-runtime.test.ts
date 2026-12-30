@@ -104,19 +104,19 @@ test('work-group runtime: gate は read-only bash を通し、書き込み系は
   )
   const api = { conversationId: 1 }
   const context = {}
-  async function call(
-    tool: ToolRegistration,
-    args: Record<string, unknown>,
-  ): Promise<{ output?: { type?: string }[] }> {
-    return Reflect.apply(tool.execute, tool, [args, api, context])
+  function toToolResult(result: { output?: { type?: string }[] }) {
+    return result
   }
-  const readOnly = await call(gated[0]!, { command: 'gh pr view 270' })
-  assert.equal(readOnly.output?.[0]?.type, 'text')
+  async function call(tool: ToolRegistration, args: Record<string, unknown>) {
+    return toToolResult(await Reflect.apply(tool.execute, tool, [args, api, context]))
+  }
+  assert.equal((await call(gated[0]!, { command: 'gh pr view 270' })).output?.[0]?.type, 'text')
   assert.deepEqual(calls, ['bash:gh pr view 270'])
-  const denied = await call(gated[0]!, { command: 'git push origin main' })
-  assert.match(JSON.stringify(denied), /work_group_write_denied/)
-  const writeDenied = await call(gated[1]!, {})
-  assert.match(JSON.stringify(writeDenied), /work_group_write_denied/)
+  assert.match(
+    JSON.stringify(await call(gated[0]!, { command: 'git push origin main' })),
+    /work_group_write_denied/,
+  )
+  assert.match(JSON.stringify(await call(gated[1]!, {})), /work_group_write_denied/)
   assert.deepEqual(calls, ['bash:gh pr view 270'])
 })
 

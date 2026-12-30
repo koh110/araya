@@ -33,10 +33,16 @@ import type {
   SessionSummary,
   TailEntry,
 } from "../shared/core/types.ts";
-import { injectDeliveryLabel, injectWorkerSessionLabel } from "../shared/core/loop-inject-display.ts";
+import {
+  injectDeliveryLabel,
+  injectWorkerSessionLabel,
+  workSessionEvidenceLabel,
+  workSessionTitle,
+} from "../shared/core/loop-inject-display.ts";
 import { dailyModelRunLimitLabel } from "../shared/core/loop-run-limit-display.ts";
 import { appendMainConversationEntries } from "../shared/core/append-main-entries.ts";
 import { isQuietEntry, isToolExecutionEntry, quietEntryLabel } from "../shared/core/quiet-entry.ts";
+import { sessionTitle, workConversationsByRequest } from "../shared/core/session-title.ts";
 import {
   decisionInboxArchiveItemRpc,
   decisionInboxArchiveListRpc,
@@ -99,8 +105,17 @@ const MAIN_HISTORY_POLL_MS = 3_000;
 // watch subscription が live でない間の fallback polling 間隔。切断中の entry 取りこぼしを防ぐ。
 const MAIN_WATCH_FALLBACK_POLL_MS = 30_000;
 
-function initialDecisionInboxCursor(): string | null {
-  return null;
+// 返り値の型を書かずに、page param の型を推論させる
+function asPageCursor(cursor: string | null) {
+  return cursor;
+}
+
+function initialDecisionInboxCursor() {
+  return asPageCursor(null);
+}
+
+function asMainHistoryPageParam(pageParam: MainHistoryPageParam) {
+  return pageParam;
 }
 
 let mainChatRequestCounter = 0;
@@ -135,7 +150,7 @@ const STATE_LABEL: Record<SessionSummary["state"], string> = {
   finished: "終了",
 };
 
-function stateColor(theme: PluginScreenProps["theme"], state: SessionSummary["state"]): string {
+function stateColor(theme: PluginScreenProps["theme"], state: SessionSummary["state"]) {
   switch (state) {
     case "running":
       return theme.colors.statusSuccess;
@@ -148,12 +163,11 @@ function stateColor(theme: PluginScreenProps["theme"], state: SessionSummary["st
   }
 }
 
-function formatEpoch(ms: number | null, now: number): string {
+function formatEpoch(ms: number | null, now: number) {
   if (ms === null) {
     return "—";
   }
-  const diff = Math.max(0, now - ms);
-  const minutes = Math.floor(diff / 60_000);
+  const minutes = Math.floor(Math.max(0, now - ms) / 60_000);
   if (minutes < 1) {
     return "今";
   }
@@ -167,7 +181,7 @@ function formatEpoch(ms: number | null, now: number): string {
   return `${Math.floor(hours / 24)}日前`;
 }
 
-function formatClock(ms: number | null): string {
+function formatClock(ms: number | null) {
   if (ms === null) {
     return "--:--";
   }
@@ -226,11 +240,11 @@ function SessionRow({
   onCancelStop(): void;
   onConfirmStop(): void;
 }) {
-  const sessionLabel = session.role === "main" ? "Main" : (session.name ?? `child #${session.conversationId}`);
+  const sessionLabel = sessionTitle(session);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`セッション ${session.conversationId} ${STATE_LABEL[session.state]}`}
+      accessibilityLabel={`セッション ${session.conversationId} ${sessionLabel} ${STATE_LABEL[session.state]}`}
       accessibilityState={{ selected }}
       onPress={() => {
         if (!confirmingStop) {
@@ -257,8 +271,8 @@ function SessionRow({
           <StateBadge theme={theme} state={session.state} />
         </View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          最終活動 {formatEpoch(session.lastActivityAt, now)} · task {session.activeTaskCount}進行 /{" "}
-          {session.terminalTaskCount}終了
+          #{session.conversationId} · 最終活動 {formatEpoch(session.lastActivityAt, now)} · task{" "}
+          {session.activeTaskCount}進行 / {session.terminalTaskCount}終了
         </Text>
       </View>
       <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
@@ -384,7 +398,7 @@ function ViewTabs({
   );
 }
 
-function loopStatus(overview: LoopOverview): string {
+function loopStatus(overview: LoopOverview) {
   if (overview.settings.enabled === null) {
     return "状態不明";
   }
@@ -416,7 +430,7 @@ function QuietEntryRow({
   const [loadFailed, setLoadFailed] = useState(false);
   const heading = `${label} · ${formatClock(entry.timestamp)}`;
 
-  async function loadText(): Promise<void> {
+  async function loadText() {
     if (loadFullText === undefined || fullText !== null || isLoading) {
       return;
     }
@@ -436,7 +450,7 @@ function QuietEntryRow({
     }
   }
 
-  async function toggleExpanded(): Promise<void> {
+  async function toggleExpanded() {
     if (expanded) {
       setExpanded(false);
       return;
@@ -498,7 +512,7 @@ function ExpandableText({
   const [isLoading, setIsLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
 
-  async function loadText(): Promise<void> {
+  async function loadText() {
     if (loadFullText === undefined || fullText !== null || isLoading) {
       return;
     }
@@ -518,7 +532,7 @@ function ExpandableText({
     }
   }
 
-  async function toggleExpanded(): Promise<void> {
+  async function toggleExpanded() {
     if (expanded) {
       if (loadFailed) {
         await loadText();
@@ -661,7 +675,7 @@ function GoalEditor({
     },
   });
 
-  function submit(fields: LoopGoalEditorFields): void {
+  function submit(fields: LoopGoalEditorFields) {
     const changedFields: Partial<LoopGoalEditorFields> = {};
     if (dirtyFields.objective) {
       changedFields.objective = fields.objective;
@@ -990,7 +1004,7 @@ function LoopStateJsonEditor({
     textAlignVertical: "top",
   } as const;
 
-  function submit(fields: { json: string }): void {
+  function submit(fields: { json: string }) {
     onSave(fields.json, snapshot.revision);
   }
 
@@ -1056,25 +1070,68 @@ function LoopStateJsonEditor({
   );
 }
 
+// Loop の依頼や終了した作業から、その作業 session の詳細を開く。対応する session が一覧に無ければ出さない
+function OpenWorkSessionButton({
+  theme,
+  title,
+  conversationId,
+  onOpen,
+}: {
+  theme: PluginScreenProps["theme"];
+  title: string;
+  conversationId: number | undefined;
+  onOpen(conversationId: number): void;
+}) {
+  if (conversationId === undefined) {
+    return null;
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title} の作業 session を開く`}
+      onPress={() => {
+        return onOpen(conversationId);
+      }}
+      style={{
+        alignSelf: "flex-start",
+        marginTop: 4,
+        borderColor: theme.colors.border,
+        borderWidth: 1,
+        borderRadius: 6,
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+      }}
+    >
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>作業 session #{conversationId} を開く</Text>
+    </Pressable>
+  );
+}
+
 function LoopView({
   theme,
   overview,
+  workConversations,
+  onOpenSession,
   isLoading,
   isError,
   now,
 }: {
   theme: PluginScreenProps["theme"];
   overview: LoopOverview | null;
+  workConversations: ReturnType<typeof workConversationsByRequest>;
+  onOpenSession(conversationId: number): void;
   isLoading: boolean;
   isError: boolean;
   now: number;
 }) {
-  const updateLoopGoal = useRpc(loopGoalUpdateRpc);
-  const prepareLoopGoalDeletion = useRpc(loopGoalDeletePrepareRpc);
-  const retireLoopGoal = useRpc(loopGoalDeleteRetireRpc);
-  const purgeLoopGoal = useRpc(loopGoalDeletePurgeRpc);
-  const fetchLoopStateJson = useRpc(loopStateJsonReadRpc);
-  const saveLoopStateJson = useRpc(loopStateJsonWriteRpc);
+  const loopRpc = {
+    updateGoal: useRpc(loopGoalUpdateRpc),
+    prepareGoalDeletion: useRpc(loopGoalDeletePrepareRpc),
+    retireGoal: useRpc(loopGoalDeleteRetireRpc),
+    purgeGoal: useRpc(loopGoalDeletePurgeRpc),
+    fetchStateJson: useRpc(loopStateJsonReadRpc),
+    saveStateJson: useRpc(loopStateJsonWriteRpc),
+  };
   const queryClient = useQueryClient();
   const toast = useToast();
   const [selectedDetail, setSelectedDetail] = useState<LoopDetail | null>(null);
@@ -1084,12 +1141,12 @@ function LoopView({
   const loopStateJsonQuery = useQuery({
     queryKey: ["session-monitor", "loop-state-json"],
     queryFn: () => {
-      return fetchLoopStateJson({});
+      return loopRpc.fetchStateJson({});
     },
     enabled: selectedDetail?.kind === "state-json",
   });
   const saveLoopStateJsonMutation = useMutation({
-    mutationFn: saveLoopStateJson,
+    mutationFn: loopRpc.saveStateJson,
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ["session-monitor", "loop"],
@@ -1102,7 +1159,7 @@ function LoopView({
     },
   });
   const updateGoalMutation = useMutation({
-    mutationFn: updateLoopGoal,
+    mutationFn: loopRpc.updateGoal,
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ["session-monitor", "loop"],
@@ -1124,7 +1181,7 @@ function LoopView({
     ]);
   }
   const goalDeletionPrepareMutation = useMutation({
-    mutationFn: prepareLoopGoalDeletion,
+    mutationFn: loopRpc.prepareGoalDeletion,
     onSuccess: async (preview) => {
       setGoalDeletionPreview(preview);
       setGoalDeletionError(null);
@@ -1151,7 +1208,7 @@ function LoopView({
     await invalidateGoalDeletionQueries();
   }
   const goalDeletionRetireMutation = useMutation({
-    mutationFn: retireLoopGoal,
+    mutationFn: loopRpc.retireGoal,
     onSuccess: async () => {
       await invalidateGoalDeletionQueries();
       setGoalDeletionPreview(null);
@@ -1163,7 +1220,7 @@ function LoopView({
     onError: handleGoalDeletionMutationError,
   });
   const goalDeletionPurgeMutation = useMutation({
-    mutationFn: purgeLoopGoal,
+    mutationFn: loopRpc.purgeGoal,
     onSuccess: async () => {
       await invalidateGoalDeletionQueries();
       setGoalDeletionPreview(null);
@@ -1482,6 +1539,9 @@ function LoopView({
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Inject 要求はありません。</Text>
             ) : null}
             {overview.injectRequests.map((request) => {
+              const title = request.patrolGoalKey
+                ? `goal 巡査 (${request.patrolGoalKey})`
+                : request.decision || request.key;
               return (
                 <View
                   key={request.key}
@@ -1502,8 +1562,7 @@ function LoopView({
                     }}
                   >
                     <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
-                      [{request.status}]{" "}
-                      {request.patrolGoalKey ? `goal 巡査 (${request.patrolGoalKey})` : request.decision || request.key}
+                      [{request.status}] {title}
                     </Text>
                     <Text
                       style={{
@@ -1544,10 +1603,62 @@ function LoopView({
                       最終エラー: {request.lastError}
                     </Text>
                   ) : null}
+                  <OpenWorkSessionButton
+                    theme={theme}
+                    title={title}
+                    conversationId={workConversations.get(request.requestId ?? "")}
+                    onOpen={onOpenSession}
+                  />
                 </View>
               );
             })}
           </View>
+
+          {overview.recentWorkSessions.length > 0 ? (
+            <View
+              style={{
+                gap: 6,
+                borderColor: theme.colors.border,
+                borderWidth: 1,
+                borderRadius: 8,
+                padding: 10,
+                backgroundColor: theme.colors.surface1,
+              }}
+            >
+              <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
+                終了した作業 session の根拠 ({overview.recentWorkSessions.length})
+              </Text>
+              {overview.recentWorkSessions.map((session) => {
+                return (
+                  <View
+                    key={session.key}
+                    style={{ gap: 2, borderTopColor: theme.colors.border, borderTopWidth: 1, paddingTop: 6 }}
+                  >
+                    <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
+                      {workSessionTitle(session)}
+                    </Text>
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>
+                      {session.key}
+                    </Text>
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                      {workSessionEvidenceLabel(session)}
+                    </Text>
+                    {session.verificationResult ? (
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }} numberOfLines={2}>
+                        {session.verificationResult}
+                      </Text>
+                    ) : null}
+                    <OpenWorkSessionButton
+                      theme={theme}
+                      title={workSessionTitle(session)}
+                      conversationId={workConversations.get(session.requestId ?? "")}
+                      onOpen={onOpenSession}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
 
           {overview.warnings.map((warning, index) => {
             return (
@@ -1864,8 +1975,11 @@ function SessionsView({
 }) {
   const [stopConfirmationConversationId, setStopConfirmationConversationId] = useState<number | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
+  const selectedSession = sessions.find((session) => {
+    return session.conversationId === selectedConversationId;
+  });
 
-  async function confirmSessionStop(session: SessionSummary): Promise<void> {
+  async function confirmSessionStop(session: SessionSummary) {
     setStopError(null);
     try {
       await onConfirmStop(session);
@@ -1928,7 +2042,7 @@ function SessionsView({
     }
   }
 
-  const panResponder = useRef(
+  const { current: panResponder } = useRef(
     PanResponder.create({
       // タップはボタンに譲り、縦方向のドラッグ（8px超）だけをシートの伸縮に使う。
       onStartShouldSetPanResponder: () => {
@@ -1950,17 +2064,18 @@ function SessionsView({
         sheetHeight.setValue(nextHeight);
       },
       onPanResponderRelease: (_event, gestureState) => {
-        const target = nearestSessionSheetSnap(
-          clampSessionSheetHeight(dragStartHeightRef.current - gestureState.dy, containerHeightRef.current),
-          containerHeightRef.current,
+        animateToSnap(
+          nearestSessionSheetSnap(
+            clampSessionSheetHeight(dragStartHeightRef.current - gestureState.dy, containerHeightRef.current),
+            containerHeightRef.current,
+          ),
         );
-        animateToSnap(target);
       },
       onPanResponderTerminationRequest: () => {
         return false;
       },
     }),
-  ).current;
+  );
 
   return (
     <View style={{ flex: 1, position: "relative", gap: 10 }} onLayout={handleLayout}>
@@ -2073,7 +2188,8 @@ function SessionsView({
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <Text style={{ color: theme.colors.foreground, fontWeight: "700", flex: 1 }} numberOfLines={1}>
-                  直近アクション #{selectedConversationId}
+                  #{selectedConversationId}{" "}
+                  {selectedSession === undefined ? "直近アクション" : sessionTitle(selectedSession)}
                 </Text>
                 <Pressable
                   accessibilityRole="button"
@@ -2125,18 +2241,19 @@ function SessionsView({
               {tailEntries.map((entry) => {
                 const quietLabel = quietEntryLabel(entry);
                 if (quietLabel !== null) {
-                  const loadFullText = isToolExecutionEntry(entry)
-                    ? () => {
-                        return loadEntryText(entry);
-                      }
-                    : undefined;
                   return (
                     <QuietEntryRow
                       key={entry.entryId}
                       theme={theme}
                       label={quietLabel}
                       entry={entry}
-                      loadFullText={loadFullText}
+                      loadFullText={
+                        isToolExecutionEntry(entry)
+                          ? () => {
+                              return loadEntryText(entry);
+                            }
+                          : undefined
+                      }
                     />
                   );
                 }
@@ -2187,10 +2304,9 @@ function DecisionInboxItemDetails({
   theme: PluginScreenProps["theme"];
   item: DecisionInboxSnapshot["items"][number] | DecisionInboxArchiveSnapshot["items"][number]["item"];
 }) {
-  const details = item.status === "answered" ? [] : decisionInboxItemVerificationDetails(item);
   return (
     <View style={{ gap: 2 }}>
-      {details.map((detail, index) => {
+      {(item.status === "answered" ? [] : decisionInboxItemVerificationDetails(item)).map((detail, index) => {
         return (
           <Text key={`${item.id}-${index}`} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
             {detail}
@@ -2216,7 +2332,7 @@ function DecisionInboxAnswerUnavailableNote({
   return <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{guidance}</Text>;
 }
 
-function deliveryToneColor(theme: PluginScreenProps["theme"], tone: DecisionAnswerDeliveryTone): string {
+function deliveryToneColor(theme: PluginScreenProps["theme"], tone: DecisionAnswerDeliveryTone) {
   switch (tone) {
     case "success":
       return theme.colors.statusSuccess;
@@ -2239,7 +2355,6 @@ function DecisionAnswerDeliveryStatus({
   theme: PluginScreenProps["theme"];
   answer: DecisionInboxAnswer;
 }) {
-  const details = decisionAnswerDeliveryDetails(answer.delivery);
   return (
     <View style={{ gap: 2 }}>
       <Text
@@ -2252,7 +2367,7 @@ function DecisionAnswerDeliveryStatus({
         {decisionAnswerDeliveryLabel(answer.delivery)}
       </Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-        {[`回答 ${answer.id}`, answer.answeredAt, ...details].join(" · ")}
+        {[`回答 ${answer.id}`, answer.answeredAt, ...decisionAnswerDeliveryDetails(answer.delivery)].join(" · ")}
       </Text>
     </View>
   );
@@ -2424,7 +2539,7 @@ function WorkGroupDecisionCard({
   });
   const pendingSubmission = useRef<{ payload: string; requestId: string } | null>(null);
 
-  function submit(data: { answers: string[] }): void {
+  function submit(data: { answers: string[] }) {
     const answers = item.questions.map((question, index) => {
       const value = data.answers[index]?.trim() ?? "";
       const selectedChoice = question.choices.find((choice) => {
@@ -2596,16 +2711,18 @@ function DecisionInboxView({
   const [answerText, setAnswerText] = useState<Record<string, string>>({});
   const [answerChoice, setAnswerChoice] = useState<Record<string, string | null>>({});
   const [answerRequestIds, setAnswerRequestIds] = useState<Record<string, string>>({});
-  const archiveDecisionInboxItem = useRpc(decisionInboxArchiveItemRpc);
-  const answerDecisionInbox = useRpc(decisionInboxAnswerRpc);
-  const answerWorkGroupDecision = useRpc(decisionWorkGroupAnswerRpc);
-  const fetchDecisionInboxArchive = useRpc(decisionInboxArchiveListRpc);
+  const inboxRpc = {
+    archiveItem: useRpc(decisionInboxArchiveItemRpc),
+    answer: useRpc(decisionInboxAnswerRpc),
+    answerWorkGroup: useRpc(decisionWorkGroupAnswerRpc),
+    fetchArchive: useRpc(decisionInboxArchiveListRpc),
+  };
   const queryClient = useQueryClient();
   const toast = useToast();
   const archiveQuery = useInfiniteQuery({
     queryKey: ["session-monitor", "decision-inbox-archive"],
     queryFn: ({ pageParam }) => {
-      return fetchDecisionInboxArchive({ cursor: pageParam, limit: 20 });
+      return inboxRpc.fetchArchive({ cursor: pageParam, limit: 20 });
     },
     initialPageParam: initialDecisionInboxCursor(),
     getNextPageParam: (lastPage) => {
@@ -2617,11 +2734,8 @@ function DecisionInboxView({
   });
   const archivePages = archiveQuery.data?.pages ?? [];
   const archiveSnapshot: DecisionInboxArchiveSnapshot | null = archivePages[0]?.snapshot ?? null;
-  const archivedItems = archivePages.flatMap((page) => {
-    return page.snapshot.items;
-  });
   const archiveMutation = useMutation({
-    mutationFn: archiveDecisionInboxItem,
+    mutationFn: inboxRpc.archiveItem,
     onSuccess: async () => {
       setAnswerRequestIds({});
       setAnswerText({});
@@ -2639,7 +2753,7 @@ function DecisionInboxView({
     },
   });
   const answerMutation = useMutation({
-    mutationFn: answerDecisionInbox,
+    mutationFn: inboxRpc.answer,
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ["session-monitor", "decision-inbox"],
@@ -2650,7 +2764,7 @@ function DecisionInboxView({
     },
   });
   const workGroupAnswerMutation = useMutation({
-    mutationFn: answerWorkGroupDecision,
+    mutationFn: inboxRpc.answerWorkGroup,
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ["session-monitor", "decision-work-groups"],
@@ -2665,7 +2779,6 @@ function DecisionInboxView({
   });
   const answered = snapshot?.answered ?? [];
   const workGroupItems = workGroupSnapshot?.items ?? [];
-  const workGroupWarnings = workGroupSnapshot?.warnings ?? [];
   const decisionListComplete =
     snapshot?.complete === true && workGroupSnapshot?.available === true && !isError && !workGroupIsError;
   const totalUnresolved = (snapshot?.totalUnresolved ?? 0) + workGroupItems.length;
@@ -2708,7 +2821,7 @@ function DecisionInboxView({
           作業グループの確認待ちを取得できません。表示中の項目は最新状態とは限りません。
         </Text>
       ) : null}
-      {workGroupWarnings.map((warning, index) => {
+      {(workGroupSnapshot?.warnings ?? []).map((warning, index) => {
         return (
           <Text key={`work-group-${index}`} style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
             {warning}
@@ -2750,22 +2863,22 @@ function DecisionInboxView({
             作業グループの確認待ち {workGroupItems.length} 件
           </Text>
           {workGroupItems.map((item) => {
-            const answerError =
-              workGroupAnswerMutation.isError &&
-              workGroupAnswerMutation.variables?.workGroupId === item.workGroupId &&
-              workGroupAnswerMutation.variables?.expectedRevision === item.revision
-                ? workGroupAnswerMutation.error instanceof Error &&
-                  workGroupAnswerMutation.error.message === "work_group_revision_stale"
-                  ? "表示後に質問が更新されました。最新の内容を確認してください。"
-                  : "回答の結果を確認できません。未回答の場合は最新の内容を確認して再送してください。"
-                : null;
             return (
               <WorkGroupDecisionCard
                 key={`${item.workGroupId}:${item.revision}`}
                 item={item}
                 theme={theme}
                 busy={workGroupAnswerMutation.isPending}
-                error={answerError}
+                error={
+                  workGroupAnswerMutation.isError &&
+                  workGroupAnswerMutation.variables?.workGroupId === item.workGroupId &&
+                  workGroupAnswerMutation.variables?.expectedRevision === item.revision
+                    ? workGroupAnswerMutation.error instanceof Error &&
+                      workGroupAnswerMutation.error.message === "work_group_revision_stale"
+                      ? "表示後に質問が更新されました。最新の内容を確認してください。"
+                      : "回答の結果を確認できません。未回答の場合は最新の内容を確認して再送してください。"
+                    : null
+                }
                 onAnswer={(input) => {
                   workGroupAnswerMutation.reset();
                   workGroupAnswerMutation.mutate(input);
@@ -3031,59 +3144,63 @@ function DecisionInboxView({
           {archiveSnapshot?.totalArchived === 0 ? (
             <Text style={{ color: theme.colors.foregroundMuted }}>アーカイブはありません。</Text>
           ) : null}
-          {archivedItems.map((entry) => {
-            return (
-              <View
-                key={`${entry.archivedAt}-${entry.item.id}`}
-                style={{
-                  borderColor: theme.colors.border,
-                  borderWidth: 1,
-                  borderRadius: 8,
-                  padding: 10,
-                  gap: 5,
-                  backgroundColor: theme.colors.surface1,
-                }}
-              >
-                <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
-                  {entry.item.status === "answered" ? "回答済み · " : "アーカイブ済み · "}
-                  {entry.item.title}
-                </Text>
-                {/* 判断本文はhostのMarkdown rendererで描画し、GitHub参照などのURLをリンクとして開けるようにする */}
-                <Markdown>{entry.item.question}</Markdown>
-                {entry.item.owner === null ? null : (
-                  <Text
-                    style={{
-                      color: theme.colors.foregroundMuted,
-                      fontSize: 12,
-                    }}
-                  >
-                    担当: {entry.item.owner}
+          {archivePages
+            .flatMap((page) => {
+              return page.snapshot.items;
+            })
+            .map((entry) => {
+              return (
+                <View
+                  key={`${entry.archivedAt}-${entry.item.id}`}
+                  style={{
+                    borderColor: theme.colors.border,
+                    borderWidth: 1,
+                    borderRadius: 8,
+                    padding: 10,
+                    gap: 5,
+                    backgroundColor: theme.colors.surface1,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.foreground, fontWeight: "700" }}>
+                    {entry.item.status === "answered" ? "回答済み · " : "アーカイブ済み · "}
+                    {entry.item.title}
                   </Text>
-                )}
-                {entry.item.context === "" ? null : <Markdown>{entry.item.context}</Markdown>}
-                {entry.item.choices.length === 0 ? null : (
-                  <Text
-                    style={{
-                      color: theme.colors.foregroundMuted,
-                      fontSize: 12,
-                    }}
-                  >
-                    選択肢:{" "}
-                    {entry.item.choices
-                      .map((choice) => {
-                        return choice.label;
-                      })
-                      .join(" / ")}
+                  {/* 判断本文はhostのMarkdown rendererで描画し、GitHub参照などのURLをリンクとして開けるようにする */}
+                  <Markdown>{entry.item.question}</Markdown>
+                  {entry.item.owner === null ? null : (
+                    <Text
+                      style={{
+                        color: theme.colors.foregroundMuted,
+                        fontSize: 12,
+                      }}
+                    >
+                      担当: {entry.item.owner}
+                    </Text>
+                  )}
+                  {entry.item.context === "" ? null : <Markdown>{entry.item.context}</Markdown>}
+                  {entry.item.choices.length === 0 ? null : (
+                    <Text
+                      style={{
+                        color: theme.colors.foregroundMuted,
+                        fontSize: 12,
+                      }}
+                    >
+                      選択肢:{" "}
+                      {entry.item.choices
+                        .map((choice) => {
+                          return choice.label;
+                        })
+                        .join(" / ")}
+                    </Text>
+                  )}
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                    {entry.item.source} · {entry.item.sourceKey} · 作成 {entry.item.createdAt}
+                    {entry.item.dueAt === null ? "" : ` · 期限 ${entry.item.dueAt}`} · アーカイブ {entry.archivedAt}
                   </Text>
-                )}
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                  {entry.item.source} · {entry.item.sourceKey} · 作成 {entry.item.createdAt}
-                  {entry.item.dueAt === null ? "" : ` · 期限 ${entry.item.dueAt}`} · アーカイブ {entry.archivedAt}
-                </Text>
-                <DecisionInboxItemDetails theme={theme} item={entry.item} />
-              </View>
-            );
-          })}
+                  <DecisionInboxItemDetails theme={theme} item={entry.item} />
+                </View>
+              );
+            })}
           {archiveQuery.hasNextPage ? (
             <Pressable
               accessibilityRole="button"
@@ -3360,7 +3477,7 @@ function MainConversationView({
   const [stopConfirmationOpen, setStopConfirmationOpen] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
 
-  async function confirmStop(): Promise<void> {
+  async function confirmStop() {
     setStopError(null);
     try {
       await onStop();
@@ -3399,7 +3516,7 @@ function MainConversationView({
     };
   }, []);
 
-  function scrollToLatest(): void {
+  function scrollToLatest() {
     if (entries.length === 0 || isFetchingOlder) {
       return;
     }
@@ -3536,18 +3653,19 @@ function MainConversationView({
         {entries.map((entry) => {
           const quietLabel = quietEntryLabel(entry);
           if (quietLabel !== null) {
-            const loadFullText = isToolExecutionEntry(entry)
-              ? () => {
-                  return loadEntryText(entry);
-                }
-              : undefined;
             return (
               <QuietEntryRow
                 key={`${entry.conversationId}-${entry.entryId}`}
                 theme={theme}
                 label={quietLabel}
                 entry={entry}
-                loadFullText={loadFullText}
+                loadFullText={
+                  isToolExecutionEntry(entry)
+                    ? () => {
+                        return loadEntryText(entry);
+                      }
+                    : undefined
+                }
               />
             );
           }
@@ -3651,13 +3769,12 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     refetchInterval: LOOP_POLL_MS,
     refetchIntervalInBackground: false,
   });
-  const mainHistoryInitialPageParam: MainHistoryPageParam = {};
   const mainHistoryQuery = useInfiniteQuery({
     queryKey: ["session-monitor", "main-conversation-history"],
     queryFn: ({ pageParam }) => {
       return fetchMainHistory(pageParam);
     },
-    initialPageParam: mainHistoryInitialPageParam,
+    initialPageParam: asMainHistoryPageParam({}),
     getNextPageParam: (lastPage) => {
       const firstEntry = lastPage.entries[0];
       return lastPage.hasMore && firstEntry !== undefined
@@ -3701,10 +3818,13 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       return lastPage.snapshot.nextCursor ?? undefined;
     },
     refetchInterval: (query) => {
-      const snapshots = (query.state.data?.pages ?? []).map((page) => {
-        return page.snapshot;
-      });
-      return decisionInboxAwaitsAnswerDelivery(snapshots) ? DECISION_ANSWER_DELIVERY_POLL_MS : LOOP_POLL_MS;
+      return decisionInboxAwaitsAnswerDelivery(
+        (query.state.data?.pages ?? []).map((page) => {
+          return page.snapshot;
+        }),
+      )
+        ? DECISION_ANSWER_DELIVERY_POLL_MS
+        : LOOP_POLL_MS;
     },
     refetchIntervalInBackground: false,
   });
@@ -3717,29 +3837,11 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     refetchIntervalInBackground: false,
   });
 
-  const sessions = sessionsQuery.data?.sessions ?? [];
-  const overview = loopQuery.data?.overview ?? null;
   const decisionInboxPages = decisionInboxQuery.data?.pages ?? [];
   const decisionInboxSnapshot = decisionInboxPages[0]?.snapshot ?? null;
   const workGroupDecisionSnapshot = workGroupDecisionQuery.data ?? null;
   const workGroupDecisionItems = workGroupDecisionSnapshot?.items ?? [];
   const workGroupDecisionAvailable = workGroupDecisionSnapshot?.available === true;
-  const decisionCount =
-    decisionInboxSnapshot === null
-      ? workGroupDecisionAvailable
-        ? workGroupDecisionItems.length
-        : null
-      : decisionInboxSnapshot.totalUnresolved + (workGroupDecisionAvailable ? workGroupDecisionItems.length : 0);
-  const decisionComplete =
-    decisionInboxSnapshot?.complete === true &&
-    workGroupDecisionAvailable &&
-    !decisionInboxQuery.isError &&
-    !workGroupDecisionQuery.isError;
-  const decisionUnavailable =
-    decisionInboxQuery.isError || workGroupDecisionQuery.isError || workGroupDecisionSnapshot?.available === false;
-  const decisionInboxItems = decisionInboxPages.flatMap((page) => {
-    return page.snapshot.items;
-  });
   const mainHistoryPages = mainHistoryQuery.data?.pages ?? [];
   const mainConversationEntries = [...mainHistoryPages].reverse().flatMap((page) => {
     return page.entries;
@@ -3776,8 +3878,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
           queryKey: ["session-monitor", "tail", session.conversationId],
         });
       }
-      const label = session.role === "main" ? "Araya Main" : (session.name ?? `child #${session.conversationId}`);
-      toast.show(`${label} の停止を要求しました。`, { variant: "success" });
+      toast.show(`${session.role === "main" ? "Araya Main" : sessionTitle(session)} の停止を要求しました。`, {
+        variant: "success",
+      });
     },
   });
   // 新着のリアルタイム push: watch subscription (server は Bridge conversation.watch を購読)。
@@ -3843,17 +3946,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       };
     }),
   });
-  const mainConversationEntriesWithText = mainConversationEntries.map((entry, index) => {
-    const query = mainConversationTextQueries[index];
-    return {
-      ...entry,
-      fullText: query?.data ?? null,
-      isFullTextLoading: query?.isPending ?? false,
-      hasFullTextError: query?.isError ?? false,
-    };
-  });
-
-  async function loadEntryText(entry: TailEntry): Promise<string | null> {
+  async function loadEntryText(entry: TailEntry) {
     const result = await getTailEntryText({
       conversationId: entry.conversationId,
       entryId: entry.entryId,
@@ -3864,7 +3957,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     return result.text;
   }
 
-  async function sendMainMessage(content: string, requestId: string): Promise<void> {
+  async function sendMainMessage(content: string, requestId: string) {
     if (mainConversationIdentity === null) throw new Error("Araya Main の接続先を確認できません");
     await mainSubmitMutation.mutateAsync({
       conversationId: mainConversationIdentity.conversationId,
@@ -3874,7 +3967,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
     });
   }
 
-  async function stopMain(): Promise<void> {
+  async function stopMain() {
     if (mainConversationIdentity === null) {
       throw new Error("Araya Main の接続先を確認できません");
     }
@@ -3909,15 +4002,36 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         theme={theme}
         activeView={activeView}
         onSelect={setActiveView}
-        decisionCount={decisionCount}
-        decisionComplete={decisionComplete}
-        decisionUnavailable={decisionUnavailable}
+        decisionCount={
+          decisionInboxSnapshot === null
+            ? workGroupDecisionAvailable
+              ? workGroupDecisionItems.length
+              : null
+            : decisionInboxSnapshot.totalUnresolved + (workGroupDecisionAvailable ? workGroupDecisionItems.length : 0)
+        }
+        decisionComplete={
+          decisionInboxSnapshot?.complete === true &&
+          workGroupDecisionAvailable &&
+          !decisionInboxQuery.isError &&
+          !workGroupDecisionQuery.isError
+        }
+        decisionUnavailable={
+          decisionInboxQuery.isError || workGroupDecisionQuery.isError || workGroupDecisionSnapshot?.available === false
+        }
       />
 
       {activeView === "main" ? (
         <MainConversationView
           theme={theme}
-          entries={mainConversationEntriesWithText}
+          entries={mainConversationEntries.map((entry, index) => {
+            const query = mainConversationTextQueries[index];
+            return {
+              ...entry,
+              fullText: query?.data ?? null,
+              isFullTextLoading: query?.isPending ?? false,
+              hasFullTextError: query?.isError ?? false,
+            };
+          })}
           loadEntryText={loadEntryText}
           identity={mainConversationIdentity}
           live={mainWatchLive}
@@ -3940,7 +4054,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       {activeView === "sessions" ? (
         <SessionsView
           theme={theme}
-          sessions={sessions}
+          sessions={sessionsQuery.data?.sessions ?? []}
           warnings={sessionsQuery.data?.warnings ?? []}
           isLoading={sessionsQuery.isLoading}
           isError={sessionsQuery.isError}
@@ -3966,7 +4080,12 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
       {activeView === "loop" ? (
         <LoopView
           theme={theme}
-          overview={overview}
+          overview={loopQuery.data?.overview ?? null}
+          workConversations={workConversationsByRequest(sessionsQuery.data?.sessions ?? [])}
+          onOpenSession={(conversationId) => {
+            setSelectedConversationId(conversationId);
+            setActiveView("sessions");
+          }}
           isLoading={loopQuery.isLoading}
           isError={loopQuery.isError}
           now={now}
@@ -3976,7 +4095,9 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         <DecisionInboxView
           theme={theme}
           snapshot={decisionInboxSnapshot}
-          items={decisionInboxItems}
+          items={decisionInboxPages.flatMap((page) => {
+            return page.snapshot.items;
+          })}
           workGroupSnapshot={workGroupDecisionSnapshot}
           now={now}
           isLoading={decisionInboxQuery.isLoading}

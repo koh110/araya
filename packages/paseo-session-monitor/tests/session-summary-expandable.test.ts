@@ -9,7 +9,7 @@ const sessionsView = source.slice(sessionsViewStart, homeScreenStart)
 const expandableTextStart = source.indexOf('function ExpandableText(')
 const metadataRowStart = source.indexOf('function MetadataRow(', expandableTextStart)
 const expandableText = source.slice(expandableTextStart, metadataRowStart)
-function normalize(text: string): string {
+function normalize(text: string) {
   return text.replace(/\s+/g, ' ').replace(/=>\s*\{\s*return\s+([^{};]+);?\s*\}/g, '=> $1')
 }
 
@@ -53,8 +53,7 @@ test('省略表示から開いたとき、全文 RPC の結果を表示する', 
 
 test('カード全体がタップ可能で、停止ボタンは内側の Pressable として残る', () => {
   const rowStart = source.indexOf('function SessionRow({')
-  const rowEnd = source.indexOf('function ViewTabs({', rowStart)
-  const row = source.slice(rowStart, rowEnd)
+  const row = source.slice(rowStart, source.indexOf('function ViewTabs({', rowStart))
   assertTruthy(row.includes('style={({ pressed }) => {'))
   assertTruthy(row.includes('return {'))
   assertTruthy(row.includes('opacity: pressed ? 0.85 : 1'))
@@ -91,8 +90,10 @@ test('Mainはidentityを照合し、childはsession-stop RPCへconversation iden
 
 test('会話本文を全文取得してPaseoのMarkdown rendererで表示する', () => {
   const mainViewStart = source.indexOf('function MainConversationView(')
-  const mainViewEnd = source.indexOf('export function ArayaHomeScreen(', mainViewStart)
-  const mainView = source.slice(mainViewStart, mainViewEnd)
+  const mainView = source.slice(
+    mainViewStart,
+    source.indexOf('export function ArayaHomeScreen(', mainViewStart),
+  )
   const screen = source.slice(homeScreenStart)
 
   assertTruthy(mainView.includes('<Markdown>{entry.fullText}</Markdown>'))
@@ -106,8 +107,10 @@ test('会話本文を全文取得してPaseoのMarkdown rendererで表示する'
 
 test('初回表示で履歴を読み終えたら最新発言までスクロールする', () => {
   const mainViewStart = source.indexOf('function MainConversationView(')
-  const mainViewEnd = source.indexOf('export function ArayaHomeScreen(', mainViewStart)
-  const mainView = source.slice(mainViewStart, mainViewEnd)
+  const mainView = source.slice(
+    mainViewStart,
+    source.indexOf('export function ArayaHomeScreen(', mainViewStart),
+  )
 
   assertTruthy(mainView.includes('onContentSizeChange={scrollToLatest}'))
   assertTruthy(mainView.includes('entries.length === 0 || isFetchingOlder'))
@@ -116,9 +119,8 @@ test('初回表示で履歴を読み終えたら最新発言までスクロー�
 })
 
 test('Araya Main の履歴と送信RPCを plugin page 内から使う', () => {
-  const mainViewStart = source.indexOf('function MainConversationView(')
   const screen = source.slice(homeScreenStart)
-  expect(mainViewStart).not.toBe(-1)
+  expect(source.indexOf('function MainConversationView(')).not.toBe(-1)
   assertTruthy(source.includes('id: "main", label: "Main"'))
   assertTruthy(screen.includes('useRpc(mainConversationHistoryRpc)'))
   assertTruthy(screen.includes('useRpc(mainConversationSubmitRpc)'))

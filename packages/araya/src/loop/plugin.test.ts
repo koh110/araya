@@ -19,7 +19,7 @@ import { isObservationRepo, type LoopRepoObservation } from './observe.ts'
 import type { PluginContext } from './plugin.ts'
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
 
-function ghResult(payload: unknown): BoundedProcessResult {
+function ghResult(payload: unknown) {
   const stdout = JSON.stringify(payload)
 
   return {
@@ -31,10 +31,10 @@ function ghResult(payload: unknown): BoundedProcessResult {
     stderrBytes: 0,
     terminationReason: undefined,
     terminationConfirmed: true,
-  }
+  } satisfies BoundedProcessResult
 }
 
-function testGoal(scope: string[]): LoopGoal {
+function testGoal(scope: string[]) {
   const now = '2026-12-01T00:00:00.000Z'
 
   return {
@@ -47,17 +47,17 @@ function testGoal(scope: string[]): LoopGoal {
     updatedAt: now,
     reviewAt: '2027-01-01T00:00:00.000Z',
     lastPatrolAt: null,
-  }
+  } satisfies LoopGoal
 }
 
-function ctxFixture(extra: Partial<PluginContext> = {}): PluginContext {
+function ctxFixture(extra: Partial<PluginContext> = {}) {
   return {
     cwd: process.cwd(),
     nowMs: () => {
       return Date.UTC(2026, 11, 1, 9, 0, 0)
     },
     ...extra,
-  }
+  } satisfies PluginContext
 }
 
 test('parseDiscoveryScope: pluginId と target に分ける（github 形式は retrofit 前と同じ対象）', () => {
@@ -92,46 +92,40 @@ test('pluginTargetsOf / scopeTargetsOfGoal: unique・sorted（github のみの g
 })
 
 test('goal fingerprint: target/fingerprint に区切り文字があっても異なる観測を衝突させない', () => {
-  const first = goalFingerprintOf(testGoal(['market:foo:bar']), [
-    { pluginId: 'market', repo: 'foo:bar', fingerprint: 'baz' },
-  ])
-  const second = goalFingerprintOf(testGoal(['market:foo']), [
-    { pluginId: 'market', repo: 'foo', fingerprint: 'bar:baz' },
-  ])
-
-  assert.notEqual(first, second)
+  assert.notEqual(
+    goalFingerprintOf(testGoal(['market:foo:bar']), [
+      { pluginId: 'market', repo: 'foo:bar', fingerprint: 'baz' },
+    ]),
+    goalFingerprintOf(testGoal(['market:foo']), [
+      { pluginId: 'market', repo: 'foo', fingerprint: 'bar:baz' },
+    ]),
+  )
 })
 
 test('goal fingerprint: plugin の null fingerprint と literal unknown は別の観測として扱う', () => {
   const goal = testGoal(['market:boj'])
-  const unknown = goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: null }])
-  const literal = goalFingerprintOf(goal, [
-    { pluginId: 'market', repo: 'boj', fingerprint: 'unknown' },
-  ])
-
-  assert.notEqual(unknown, literal)
+  assert.notEqual(
+    goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: null }]),
+    goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: 'unknown' }]),
+  )
 })
 
 test('goal fingerprint: observed failure と maxTargets 外の未観測を区別する', () => {
   const goal = testGoal(['market:boj'])
-  const failed = goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: null }])
-  const unobserved = goalFingerprintOf(goal, [
-    { pluginId: 'market', repo: 'boj', fingerprint: null, observed: false },
-  ])
-
-  assert.notEqual(failed, unobserved)
+  assert.notEqual(
+    goalFingerprintOf(goal, [{ pluginId: 'market', repo: 'boj', fingerprint: null }]),
+    goalFingerprintOf(goal, [
+      { pluginId: 'market', repo: 'boj', fingerprint: null, observed: false },
+    ]),
+  )
 })
 
 test('goal fingerprint: GitHub plugin の literal unknown も null fingerprint と衝突させない', () => {
   const goal = testGoal(['github:koh110/araya'])
-  const missing = goalFingerprintOf(goal, [
-    { pluginId: 'github', repo: 'koh110/araya', fingerprint: null },
-  ])
-  const literal = goalFingerprintOf(goal, [
-    { pluginId: 'github', repo: 'koh110/araya', fingerprint: 'unknown' },
-  ])
-
-  assert.notEqual(missing, literal)
+  assert.notEqual(
+    goalFingerprintOf(goal, [{ pluginId: 'github', repo: 'koh110/araya', fingerprint: null }]),
+    goalFingerprintOf(goal, [{ pluginId: 'github', repo: 'koh110/araya', fingerprint: 'unknown' }]),
+  )
 })
 
 test('goal fingerprint: GitHub-only hash encoding は維持し、観測対象外の scope は混ぜない', () => {
@@ -141,19 +135,19 @@ test('goal fingerprint: GitHub-only hash encoding は維持し、観測対象外
     .update(`${goal.objective}\n${goal.constraints.join('\n')}`)
     .digest('hex')
     .slice(0, 16)
-  const legacy = createHash('sha256')
-    .update(`${goal.updatedAt}|${goalText}|koh110/araya:${fingerprint}`)
-    .digest('hex')
-    .slice(0, 16)
-  const legacyUnknown = createHash('sha256')
-    .update(`${goal.updatedAt}|${goalText}|koh110/araya:unknown`)
-    .digest('hex')
-    .slice(0, 16)
-
-  assert.equal(goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint }]), legacy)
+  assert.equal(
+    goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint }]),
+    createHash('sha256')
+      .update(`${goal.updatedAt}|${goalText}|koh110/araya:${fingerprint}`)
+      .digest('hex')
+      .slice(0, 16),
+  )
   assert.equal(
     goalFingerprintOf(goal, [{ repo: 'koh110/araya', fingerprint: null }]),
-    legacyUnknown,
+    createHash('sha256')
+      .update(`${goal.updatedAt}|${goalText}|koh110/araya:unknown`)
+      .digest('hex')
+      .slice(0, 16),
   )
   assert.equal(
     goalFingerprintOf(testGoal(['github:a/b/c']), []),

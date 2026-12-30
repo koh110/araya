@@ -4,7 +4,7 @@ import { expect, test } from 'vite-plus/test'
 
 const source = readFileSync(new URL('../client/araya-home.tsx', import.meta.url), 'utf8')
 
-function sliceBetween(startMarker: string, endMarker: string): string {
+function sliceBetween(startMarker: string, endMarker: string) {
   const start = source.indexOf(startMarker)
   expect(start).not.toBe(-1)
   const end = source.indexOf(endMarker, start)
@@ -12,13 +12,13 @@ function sliceBetween(startMarker: string, endMarker: string): string {
   return source.slice(start, end)
 }
 
-function normalize(text: string): string {
+function normalize(text: string) {
   return text.replace(/\s+/g, ' ').replace(/=>\s*\{\s*return\s+([^{};]+);?\s*\}/g, '=> $1')
 }
 
 // React Native renderer は未導入のため、既存 UI への配線を source で確認する。
 // 実 host 上の表示・タップ操作はこの test の対象外。
-function quietRowSource(): string {
+function quietRowSource() {
   return normalize(sliceBetween('function QuietEntryRow(', 'function ExpandableText('))
 }
 
@@ -64,7 +64,7 @@ test('Main 会話は system・compaction・reset・tool-call・tool-result を�
   assertTruthy(mainView.includes('<QuietEntryRow'))
   assertTruthy(
     mainView.includes(
-      'const loadFullText = isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined;',
+      'loadFullText={ isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined }',
     ),
   )
   assertTruthy(!mainView.includes('<ExpandableText'))
@@ -75,27 +75,25 @@ test('セッション詳細も system・compaction・reset・tool-call・tool-re
     sliceBetween('function SessionsView({', 'export function ArayaHomeScreen('),
   )
   const quietBranch = sessionsView.indexOf('quietEntryLabel(entry)')
-  const expandable = sessionsView.indexOf('<ExpandableText')
 
   expect(quietBranch).not.toBe(-1)
   assertTruthy(sessionsView.includes('<QuietEntryRow'))
   assertTruthy(
     sessionsView.includes(
-      'const loadFullText = isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined;',
+      'loadFullText={ isToolExecutionEntry(entry) ? () => loadEntryText(entry) : undefined }',
     ),
   )
-  assertTruthy(quietBranch < expandable)
+  assertTruthy(quietBranch < sessionsView.indexOf('<ExpandableText'))
 })
 
 test('畳む対象の全文取得 RPC は Main 会話の読み込み時に発行しない', () => {
-  const queries = normalize(
-    sliceBetween(
-      'const mainConversationTextQueries = useQueries({',
-      'const mainConversationEntriesWithText',
-    ),
-  )
   assertTruthy(
-    queries.includes(
+    normalize(
+      sliceBetween(
+        'const mainConversationTextQueries = useQueries({',
+        'async function loadEntryText(',
+      ),
+    ).includes(
       'enabled: activeView === "main" && mainConversationIdentity !== null && !isQuietEntry(entry),',
     ),
   )
