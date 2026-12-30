@@ -2276,6 +2276,87 @@ test('loop cli status: worker sessions の集計を出し、inject 一覧の経�
   }
 })
 
+test('loop cli status: 終了済み作業 session の根拠は pending に押し出されても直近 3 件・finishedAt 順に別出しする', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    function evidenceOf(finishedAt: string) {
+      return {
+        outcome: 'completed' as const,
+        startedAt: '2026-11-19T08:40:00.000Z',
+        finishedAt,
+        durationMs: Date.parse(finishedAt) - Date.parse('2026-11-19T08:40:00.000Z'),
+        attempts: 1,
+        delivery: 'worker' as const,
+        target: { kind: 'unknown' as const, reason: 'target unavailable' },
+        verification: { status: 'unknown' as const, reason: 'verification unavailable' },
+        reportRef: null,
+        modelUsage: null,
+      }
+    }
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        // workOutcome だけでは根拠にならない（evidence section には出さない）
+        cliInjectFixture({
+          key: 'loop-inject:outcome-only:1',
+          requestId: 'loop-inject:outcome-only:1',
+          workOutcome: 'completed',
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:evidence:old',
+          requestId: 'loop-inject:evidence:old',
+          workOutcome: 'completed',
+          workEvidence: evidenceOf('2026-11-19T08:50:00.000Z'),
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:evidence:new',
+          requestId: 'loop-inject:evidence:new',
+          workOutcome: 'completed',
+          workEvidence: evidenceOf('2026-11-19T08:55:00.000Z'),
+        }),
+        // 直近 3 件を pending / running が占める状態
+        cliInjectFixture({
+          key: 'loop-inject:pending:1',
+          requestId: 'loop-inject:pending:1',
+          status: 'pending',
+          injectedAt: null,
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:running:1',
+          requestId: 'loop-inject:running:1',
+          startedAt: '2026-11-19T08:59:00.000Z',
+        }),
+      ],
+    })
+
+    const result = await fixture.run(['status'])
+    assert.equal(result.ok, true, result.message)
+    const headerIndex = result.output.indexOf(
+      'recent work sessions (evidence, finishedAt の新しい順に直近 3 件',
+    )
+    assert.notEqual(headerIndex, -1, result.output)
+    const evidenceSection = result.output.slice(headerIndex)
+    assert.match(
+      evidenceSection,
+      /- loop-inject:evidence:new \[injected\] dispatch work: completed @ 2026-11-19T08:55:00\.000Z \(900s\)/u,
+    )
+    assert.match(
+      evidenceSection,
+      /- loop-inject:evidence:old \[injected\] dispatch work: completed @ 2026-11-19T08:50:00\.000Z \(600s\)/u,
+    )
+    assert.ok(
+      evidenceSection.indexOf('loop-inject:evidence:new') <
+        evidenceSection.indexOf('loop-inject:evidence:old'),
+      'finishedAt の新しい順に出る',
+    )
+    assert.doesNotMatch(evidenceSection, /loop-inject:outcome-only:1/u)
+    assert.doesNotMatch(evidenceSection, /loop-inject:pending:1/u)
+    assert.doesNotMatch(evidenceSection, /loop-inject:running:1/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli status: 実行直前の確認で止めた依頼は、開始時刻が残っていても実行中・失敗と数えない', async () => {
   const fixture = await makeLoopCliFixture()
 

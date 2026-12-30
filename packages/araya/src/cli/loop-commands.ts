@@ -708,6 +708,34 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
   ].join('\n')
 }
 
+// 直近の inject 一覧（state の末尾 3 件）では pending / running に押し出されて見えなくなる
+// 終了済み作業 session の根拠を、workEvidence を持つものだけ finishedAt の新しい順に別出しする（Paseo 概況の recentWorkSessions と同じ考え方）
+const RECENT_WORK_SESSIONS_SHOWN = 3
+
+function recentWorkSessionLines(state: LoopState, nowMs: number) {
+  const sessions = state.injectRequests
+    .filter((request) => {
+      return request.workOutcome != null && request.workEvidence != null
+    })
+    .sort((left, right) => {
+      return (right.workEvidence?.finishedAt ?? '').localeCompare(
+        left.workEvidence?.finishedAt ?? '',
+      )
+    })
+    .slice(0, RECENT_WORK_SESSIONS_SHOWN)
+
+  if (sessions.length === 0) {
+    return []
+  }
+
+  return [
+    `recent work sessions (evidence, finishedAt の新しい順に直近 ${RECENT_WORK_SESSIONS_SHOWN} 件。workEvidence が無いものは成功としない)`,
+    ...sessions.map((request) => {
+      return `  - ${request.key} [${request.status}] ${request.decision} work: ${workText(request, nowMs)}`
+    }),
+  ]
+}
+
 function workFollowUpText(
   state: LoopState,
   injectKey: string,
@@ -860,6 +888,7 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
         return injectLine(state, request, nowMs)
       }),
     )
+    lines.push(...recentWorkSessionLines(state, nowMs))
   }
 
   if (lastRun !== undefined) {
