@@ -5,7 +5,13 @@ import { dirname, join } from 'node:path'
 import { expect, test } from 'vite-plus/test'
 import type { PluginServerContext } from '@getpaseo/plugin/server'
 import { registerMainConversationHandlers } from '../server/core/main-conversation.ts'
-import { insertUserEntry, insertConversation, insertTask, createFixtureDb } from './fixture.ts'
+import {
+  insertUserEntry,
+  insertConversation,
+  insertReporterTask,
+  insertTask,
+  createFixtureDb,
+} from './fixture.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -299,6 +305,86 @@ test('session stop only dispatches an active child owned by the requested main c
             return { op, conversationId, ownerConversationId }
           }),
         ).toEqual([{ op: 'conversation.stop-child', conversationId: 8, ownerConversationId: 7 }])
+      },
+    )
+  } finally {
+    fixture.close()
+  }
+})
+
+test('作業 session への追加の指示は、その作業の依頼 ID を付けて送り、受け付けた結果を返す', async () => {
+  const fixture = createFixtureDb()
+  const db = new DatabaseSync(fixture.path)
+  try {
+    insertConversation(db, 7)
+    for (const { conversationId, requestId } of [
+      { conversationId: 8, requestId: 'loop-patrol:goal-1:1' },
+      { conversationId: 9, requestId: undefined },
+    ]) {
+      const taskId = `report-${conversationId}`
+      insertConversation(db, conversationId, { conversationId: 7, taskId })
+      insertReporterTask(db, {
+        id: taskId,
+        conversationId: 7,
+        name: `worker-${conversationId}`,
+        mainConversationId: 7,
+        childConversationId: conversationId,
+        requestId,
+        goalKeys: ['goal-1'],
+      })
+    }
+  } finally {
+    db.close()
+  }
+  let bridgeStatus = 'accepted'
+
+  try {
+    await withBridge(
+      () => {
+        return { status: bridgeStatus }
+      },
+      async (socketPath, requests) => {
+        const steer = registeredHandlers(socketPath, fixture.path).get(
+          'session-monitor.session-steer',
+        )
+        assertTruthy(steer)
+        const input = { conversationId: 8, parentConversationId: 7, content: ' 先に test を直す\n' }
+
+        expect(await steer(input)).toEqual({ status: 'accepted' })
+        bridgeStatus = 'stopping'
+        expect(await steer(input)).toEqual({ status: 'stopping' })
+        expect(
+          requests.map(({ op, ownerConversationId, requestId, content }) => {
+            return { op, ownerConversationId, requestId, content }
+          }),
+        ).toEqual(
+          Array.from({ length: 2 }, () => {
+            return {
+              op: 'conversation.steer-worker',
+              ownerConversationId: 7,
+              requestId: 'loop-patrol:goal-1:1',
+              content: '先に test を直す',
+            }
+          }),
+        )
+
+        // 依頼 ID の無い session、別の main の session、空や長すぎる指示は、Bridge へ送らない
+        for (const { changes, message } of [
+          { changes: { conversationId: 9 }, message: /作業 session が見つかりません/u },
+          { changes: { parentConversationId: 6 }, message: /作業 session が見つかりません/u },
+          { changes: { content: ' \n' }, message: /指示を入力してください/u },
+          { changes: { content: 'あ'.repeat(2_049) }, message: /指示が長すぎます/u },
+        ]) {
+          await expect(async () => {
+            await steer({ ...input, ...changes })
+          }).rejects.toThrow(message)
+        }
+        expect(requests.length).toBe(2)
+
+        bridgeStatus = 'unknown-status'
+        await expect(async () => {
+          await steer(input)
+        }).rejects.toThrow(/応答形式が不正/u)
       },
     )
   } finally {

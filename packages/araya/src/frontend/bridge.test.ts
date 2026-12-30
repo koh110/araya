@@ -189,6 +189,104 @@ test('frontend bridge: child stop is fenced by its owner conversation and dispat
   }
 })
 
+test('frontend bridge: 作業 session への追加の指示は、今の main の作業にだけ渡し、受け付けた結果を返す', async () => {
+  const dataDir = await makeDataDir('steer-worker')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const steers: unknown[] = []
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      ...session,
+      steerWorker: async (input) => {
+        steers.push(input)
+
+        if (input.content === '失敗する指示') {
+          throw new Error(`受け付けられない指示: ${input.content}`)
+        }
+
+        return input.requestId === 'loop-answer:finished' ? 'finished' : 'accepted'
+      },
+    },
+  })
+  const request = {
+    version: 1,
+    id: 'steer-1',
+    op: 'conversation.steer-worker',
+    ownerConversationId: 741,
+    requestId: 'loop-patrol:goal-1:1',
+    content: '先に test を直してください',
+  }
+
+  async function steer(changes: Record<string, unknown>) {
+    return await requestFrame(socketPath, `${JSON.stringify({ ...request, ...changes })}\n`)
+  }
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      [await steer({}), await steer({ requestId: 'loop-answer:finished' })],
+      ['accepted', 'finished'].map((status) => {
+        return { version: 1, id: 'steer-1', ok: true, result: { status } }
+      }),
+    )
+    // 指示の本文は、失敗の応答にも載せない
+    assert.deepEqual(await steer({ content: '失敗する指示' }), {
+      version: 1,
+      id: 'steer-1',
+      ok: false,
+      error: { code: 'worker_steer_failed' },
+    })
+    assert.equal(steers.length, 3)
+    assert.deepEqual(steers[0], { requestId: request.requestId, content: request.content })
+
+    for (const { changes, code } of [
+      { changes: { ownerConversationId: 742 }, code: 'conversation_identity_changed' },
+      { changes: { ownerConversationId: -1 }, code: 'invalid_request' },
+      { changes: { requestId: 'loop patrol' }, code: 'invalid_request' },
+      { changes: { content: ' \n' }, code: 'invalid_request' },
+      { changes: { content: 'あ'.repeat(2_049) }, code: 'invalid_request' },
+      { changes: { conversationId: 902 }, code: 'invalid_request' },
+    ]) {
+      assert.deepEqual(await steer(changes), {
+        version: 1,
+        id: 'steer-1',
+        ok: false,
+        error: { code },
+      })
+    }
+    assert.equal(steers.length, 3)
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: 追加の指示に対応していない session では、受け付けられないことを返す', async () => {
+  const dataDir = await makeDataDir('steer-none')
+  const bridge = createFrontendBridge({ dataDir, session })
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(
+        frontendBridgeSocketPath(dataDir),
+        `${JSON.stringify({
+          version: 1,
+          id: 'steer-1',
+          op: 'conversation.steer-worker',
+          ownerConversationId: 741,
+          requestId: 'loop-patrol:goal-1:1',
+          content: '先に test を直してください',
+        })}\n`,
+      ),
+      { version: 1, id: 'steer-1', ok: false, error: { code: 'worker_steer_unavailable' } },
+    )
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 function requestFrame(socketPath: string, frame: string | Buffer) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath)

@@ -103,6 +103,7 @@ type FrontendBridgeSession = Pick<
   | 'submissionStatus'
   | 'subscribeHistory'
   | 'stopChildConversation'
+  | 'steerWorker'
   | 'currentModel'
   | 'listModels'
 >
@@ -121,6 +122,15 @@ type BridgeRequest =
       op: 'conversation.stop-child'
       conversationId: number
       ownerConversationId: number
+    }
+  | {
+      version: 1
+      id: string
+      op: 'conversation.steer-worker'
+      ownerConversationId: number
+      // 作業を始めた依頼の ID。同じ依頼は同じ作業 session を指す
+      requestId: string
+      content: string
     }
   | { version: 1; id: string; op: 'conversation.watch'; conversationId?: number }
   | { version: 1; id: string; op: 'conversation.model'; includeAvailable: boolean }
@@ -464,6 +474,38 @@ function validateRequest(value: unknown) {
           op: 'conversation.stop-child',
           conversationId: value.conversationId,
           ownerConversationId: value.ownerConversationId,
+        },
+      }
+    }
+
+    if (value.op === 'conversation.steer-worker') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'ownerConversationId', 'requestId', 'content'].includes(
+            key,
+          )
+        }) ||
+        typeof value.ownerConversationId !== 'number' ||
+        !Number.isSafeInteger(value.ownerConversationId) ||
+        value.ownerConversationId < 0 ||
+        typeof value.requestId !== 'string' ||
+        !REQUEST_ID_PATTERN.test(value.requestId) ||
+        typeof value.content !== 'string' ||
+        value.content.trim() === '' ||
+        Buffer.byteLength(value.content, 'utf8') > FRONTEND_BRIDGE_MAX_CONTENT_BYTES
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+
+      return {
+        ok: true,
+        request: {
+          version: 1,
+          id,
+          op: 'conversation.steer-worker',
+          ownerConversationId: value.ownerConversationId,
+          requestId: value.requestId,
+          content: value.content,
         },
       }
     }
@@ -2100,6 +2142,29 @@ export function createFrontendBridge(deps: {
               error instanceof Error ? error.message : undefined,
             ),
           )
+        })
+      return
+    }
+
+    if (request.op === 'conversation.steer-worker') {
+      if (deps.session.describe().conversationId !== request.ownerConversationId) {
+        respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+        return
+      }
+      if (deps.session.steerWorker === undefined) {
+        respondIfConnected(socket, errorResponse(request.id, 'worker_steer_unavailable'))
+        return
+      }
+
+      socket.setTimeout(0)
+      void deps.session
+        .steerWorker({ requestId: request.requestId, content: request.content })
+        .then((status) => {
+          respondIfConnected(socket, successResponse(request.id, { status }))
+        })
+        .catch(() => {
+          // 指示の本文が混ざり得るので、error の message は返さない
+          respondIfConnected(socket, errorResponse(request.id, 'worker_steer_failed'))
         })
       return
     }

@@ -524,6 +524,7 @@ inject は loop 判断 run の model 呼び出しではない（作業 session �
 - 作業 session の最終回答が出力の途中で切れた場合（stop reason が `length`）は、同じ session に続きと報告全体の書き直しを依頼する。上限は 3 回（`MAX_REPORT_CONTINUATIONS`）。それでも切れる場合は、報告に途中で切れたことを書き添え、`workOutcome` は `completed` にせず、根拠は理由付きの unknown にする。
 - 変更を伴わない確認や巡査では、確認した対象と確認時刻を `target` の fingerprint に書く。commit が無いことだけを理由に unknown にしない。
 - `target` が unknown、verification が passed 以外、または durable report reference が無い場合、`workOutcome=completed` にはしない。`completed` は回答に至ったという意味であり、目的達成の推定には使わない。
+- 実行中の作業 session には、停滞からの回復と Paseo の画面から、追加の指示を送れる（`steerWorker`）。同じ内容の指示は、process の再起動をはさんでも 1 回だけ届く。終了済み・停止を要求済みの作業には送らず、理由を返す。最後の回答と入れ違いに届いた指示には、対応が終わってから結果を報告する。その対応に失敗したら作業を成功にせず、元の依頼の報告に失敗を書き添える。
 - 実行中の作業 session が同じ状態のままなら、停滞として通知する（1 つの停滞につき 1 回）。通知と記録だけで、停止や再実行はしない。回復は追加の指示から始め、実行中の作業 session へだけ steer する（`steerWorker`）。新しい作業 session は作らず、終了済みの作業には差し込まない。続いている停滞は依頼の `stall`（`kind`・`operation`・`detectedAt`・`elapsedMs`）に残し、作業が動き出すか試行が終わると消す。実行していた command や path は state に残さない（通知・log・追加の指示には出す）。
 - main 会話以外の shell では、dev root 配下の本体の checkout を書き換える git 操作（checkout、switch、commit、reset、pull など）を拒否し、worktree の作り方を返す。うっかりを止める仕組みで、隔離ではない（絶対 path の git や alias、git 以外の file 編集は防がない）。
   - 同じ tool の実行が 30 分、model の応答なしが 15 分、進みがない状態が 10 分。
