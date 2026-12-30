@@ -14,6 +14,7 @@ import {
   type ThinkingLevel,
 } from './model.ts'
 import { MAX_CONCURRENT_WORKERS_MAX, MAX_CONCURRENT_WORKERS_MIN } from '../loop/model.ts'
+import { typed } from '../typed.ts'
 
 const MAX_CONFIG_FILE_BYTES = 64 * 1024
 const TOP_LEVEL_KEYS = ['agent', 'loop'] as const
@@ -300,7 +301,7 @@ function parseAgentModel(configPath: string, value: unknown) {
 
   if (!('thinkingLevel' in agent)) {
     return {
-      agentModel: { ...reference, thinkingLevel: null } satisfies ConfigModel,
+      agentModel: typed<ConfigModel>({ ...reference, thinkingLevel: null }),
       ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
       compaction,
     }
@@ -313,7 +314,7 @@ function parseAgentModel(configPath: string, value: unknown) {
   }
 
   return {
-    agentModel: { ...reference, thinkingLevel } satisfies ConfigModel,
+    agentModel: typed<ConfigModel>({ ...reference, thinkingLevel }),
     ...(fallbackModels.length > 0 ? { fallbackModels } : {}),
     compaction,
   }

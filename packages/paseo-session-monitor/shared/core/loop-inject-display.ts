@@ -1,4 +1,5 @@
 import type { LoopInjectSummary } from './types.ts'
+import { typed } from './typed.ts'
 
 export function injectAuthorizerLabel(authorizedBy: string | null) {
   if (authorizedBy === 'human') {
@@ -7,7 +8,7 @@ export function injectAuthorizerLabel(authorizedBy: string | null) {
   if (authorizedBy === 'mode_active') {
     return 'mode=active'
   }
-  return '承認元不明'
+  return typed<string>('承認元不明')
 }
 
 // ISO 8601 の UTC を、CLI（loop-commands.ts の toJst）と同じ「yyyy/MM/dd HH:mm:ss」の日本時間にする。

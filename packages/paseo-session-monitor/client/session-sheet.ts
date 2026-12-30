@@ -1,3 +1,5 @@
+import { typed } from '../shared/core/typed.ts'
+
 export type SessionSheetSnap = 'peek' | 'half' | 'full'
 
 /** ヘッダー（ドラッグハンドル＋タイトル行）のみを表示する高さ。 */
@@ -43,10 +45,10 @@ export function nearestSessionSheetSnap(height: number, containerHeight: number)
 export function nextSessionSheetSnap(snap: SessionSheetSnap) {
   switch (snap) {
     case 'peek':
-      return 'half'
+      return typed<SessionSheetSnap>('half')
     case 'half':
-      return 'full'
+      return typed<SessionSheetSnap>('full')
     case 'full':
-      return 'half'
+      return typed<SessionSheetSnap>('half')
   }
 }

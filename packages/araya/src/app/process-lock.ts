@@ -9,6 +9,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { typed } from '../typed.ts'
 
 export type ProcessLockOwner = {
   pid: number
@@ -17,7 +18,7 @@ export type ProcessLockOwner = {
   hostname: string
 }
 
-type ProcessLockOwnerStatus = 'alive' | 'dead' | 'pid_reused'
+export type ProcessLockOwnerStatus = 'alive' | 'dead' | 'pid_reused'
 
 type ProcessLockReclaimReason =
   | 'no_lock'
@@ -163,7 +164,7 @@ function processLockOwnerStatus(owner: ProcessLockOwner) {
 }
 
 export function lockOwnerStatus(owner: ProcessLockOwner) {
-  return processLockOwnerStatus(owner)
+  return typed<ProcessLockOwnerStatus>(processLockOwnerStatus(owner))
 }
 
 // 残留 lock を回収できるか確かめて、できるなら削除する。
@@ -181,73 +182,73 @@ export async function reclaimDeadProcessLock(
     const { mtimeMs } = await fs.promises.stat(lockPath)
     lockAgeMs = Math.max(0, deps.nowMs() - mtimeMs)
   } catch {
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'no_lock',
       reclaimed: false,
       ownerPid: null,
       ownerStatus: null,
       lockAgeMs: 0,
-    } satisfies ProcessLockReclaim
+    })
   }
 
   const owner = await readProcessLockOwner(dataDir, name)
 
   if (owner === null) {
     // owner record を書かない古い build の残留。従来どおり proper-lockfile の stale 判定に任せる
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'no_owner_record',
       reclaimed: false,
       ownerPid: null,
       ownerStatus: null,
       lockAgeMs,
-    } satisfies ProcessLockReclaim
+    })
   }
 
   const status = processLockOwnerStatus(owner)
 
   if (status === 'alive') {
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'owner_alive',
       reclaimed: false,
       ownerPid: owner.pid,
       ownerStatus: status,
       lockAgeMs,
-    } satisfies ProcessLockReclaim
+    })
   }
 
   if (lockAgeMs < deps.minLockAgeMs) {
     // holder が死んでしばらく経っていない。systemd の RestartSec=1s の次の試行なら回収できるので
     // 今回は拒否する
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'lock_fresh',
       reclaimed: false,
       ownerPid: owner.pid,
       ownerStatus: status,
       lockAgeMs,
-    } satisfies ProcessLockReclaim
+    })
   }
 
   try {
     await fs.promises.rm(lockPath, { recursive: true, force: true })
   } catch {
-    return {
+    return typed<ProcessLockReclaim>({
       reason: 'reclaim_failed',
       reclaimed: false,
       ownerPid: owner.pid,
       ownerStatus: status,
       lockAgeMs,
-    } satisfies ProcessLockReclaim
+    })
   }
 
   await removeProcessLockOwner(dataDir, name)
 
-  return {
+  return typed<ProcessLockReclaim>({
     reason: 'reclaimed',
     reclaimed: true,
     ownerPid: owner.pid,
     ownerStatus: status,
     lockAgeMs,
-  } satisfies ProcessLockReclaim
+  })
 }
 
 export async function reclaimDeadDiscordProcessLock(

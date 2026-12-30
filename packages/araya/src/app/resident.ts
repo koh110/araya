@@ -14,6 +14,7 @@ import { createChatHandler } from './chat.ts'
 import { createNotificationService, type NotificationService } from '../notifications/service.ts'
 import type { PreparedProcess, ProcessContext, ProcessRuntime, TransportPlugin } from '../main.ts'
 import type { ObservationDependencies } from '../loop/observe.ts'
+import { typed } from '../typed.ts'
 
 // Araya の常駐 process の実行部（接続口なし）。通知履歴・loop の port・Paseo bridge・shutdown を持つ。
 // Discord などの接続口は、この上に自分の gateway と送信先を足す
@@ -380,5 +381,5 @@ export function createResidentPlugin(ctx: ProcessContext, options: ResidentOptio
     return runtimeExitCode
   }
 
-  return { name: 'araya', prepare, run } satisfies TransportPlugin
+  return typed<TransportPlugin>({ name: 'araya', prepare, run })
 }
