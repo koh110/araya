@@ -2276,6 +2276,47 @@ test('loop cli status: worker sessions の集計を出し、inject 一覧の経�
   }
 })
 
+test('loop cli status: 実行直前の確認で止めた依頼は、開始時刻が残っていても実行中・失敗と数えない', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        cliInjectFixture({
+          status: 'blocked',
+          injectedAt: null,
+          startedAt: '2026-11-19T08:50:00.000Z',
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:cli-proposal:2',
+          requestId: 'loop-inject:cli-proposal:2',
+          status: 'awaiting_verification',
+          injectedAt: null,
+          startedAt: '2026-11-19T08:50:00.000Z',
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:cli-proposal:3',
+          requestId: 'loop-inject:cli-proposal:3',
+          status: 'failed',
+          injectedAt: null,
+          startedAt: null,
+        }),
+      ],
+    })
+
+    const result = await fixture.run(['status'])
+    assert.equal(result.ok, true, result.message)
+    assert.match(
+      result.output,
+      /inject requests: pending 0 \/ injected 0 \/ failed 1 \/ awaiting_verification 1 \/ blocked 1（/u,
+    )
+    assert.match(result.output, /worker sessions: running 0 \/ finished 0 \/ no record 3/u)
+    assert.doesNotMatch(result.output, /work: running/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli inject list: model/token usage の既知値と unknown を分けて表示する', async () => {
   const fixture = await makeLoopCliFixture()
 

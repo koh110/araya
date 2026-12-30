@@ -2265,6 +2265,8 @@ test('loop tick: injectOnce は実行直前に参照先を再確認し、変更�
     assert.equal(fixture.injectInputs.length, 0)
     assert.equal(state.injectRequests[0]?.status, 'blocked')
     assert.equal(state.injectRequests[0]?.attempts, 0)
+    // 実行しないと決めた依頼に、取り出したときの開始時刻を残さない（残ると実行中と区別できない）
+    assert.equal(state.injectRequests[0]?.startedAt, null)
     assert.equal(state.proposals[0]?.context.questions[0]?.status, 'stale')
     assert.equal(
       state.proposals[0]?.context.questions[0]?.statusReasonCode,
@@ -2312,6 +2314,7 @@ test('loop tick: 未確認へのacknowledgementがあっても実行直前の読
     assert.equal(fixture.injectInputs.length, 0)
     assert.equal(state.injectRequests[0]?.status, 'awaiting_verification')
     assert.equal(state.injectRequests[0]?.attempts, 0)
+    assert.equal(state.injectRequests[0]?.startedAt, null)
     assert.equal(state.injectRequests[0]?.verificationAcknowledgedAt, '2026-11-19T08:55:00.000Z')
     assert.equal(
       state.proposals[0]?.context.questions[0]?.items[0]?.baselineKey,

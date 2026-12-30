@@ -12,6 +12,7 @@ import {
   enqueueGoalPatrolInject,
   enqueueLoopInject,
   finishLoopInject,
+  gatePendingInjectOnProposalVerification,
   goalEvidenceOf,
   loopStateFilePath,
   mergeSettings,
@@ -2663,6 +2664,54 @@ test('loop store: legacy stale のreviewとdispatch acknowledgementを同じrequ
     const ready = await takePendingInject(fixture.dataDir, acknowledgedAt)
     assert.equal(ready?.key, awaiting.request?.key)
     assert.equal(ready?.attempts, 1)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 実行直前の確認で止めた依頼だけ、どの理由でも開始時刻を消す', async () => {
+  const fixture = await makeLoopFixture()
+  const context = proposalContextFixture()
+
+  try {
+    // 3 件とも取り出した直後の状態。changed は確認中に提案が変わり、closed は確認の前に提案が閉じた
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposalFixture('changed', { decision: 'dispatch' }),
+        proposalFixture('closed', { decision: 'dispatch', status: 'resolved' }),
+        proposalFixture('verified', { decision: 'dispatch' }),
+      ],
+      injectRequests: ['changed', 'closed', 'verified'].map((proposalKey, index) => {
+        return evidenceInjectFixture(index, {
+          proposalKey,
+          startedAt: '2026-11-20T09:30:00.000Z',
+        })
+      }),
+    })
+
+    for (const { key, proposalKey } of (await readLoopState(fixture.dataDir)).injectRequests) {
+      await gatePendingInjectOnProposalVerification(fixture.dataDir, {
+        key,
+        context,
+        expectedContext:
+          proposalKey === 'changed'
+            ? { ...context, checkedAt: '2026-11-20T09:31:00.000Z' }
+            : context,
+        nowMs: Date.parse('2026-11-20T09:32:00.000Z'),
+      })
+    }
+
+    assert.deepEqual(
+      (await readLoopState(fixture.dataDir)).injectRequests.map((entry) => {
+        return [entry.proposalKey, entry.status, entry.attempts, entry.startedAt]
+      }),
+      [
+        ['changed', 'awaiting_verification', 0, null],
+        ['closed', 'blocked', 0, null],
+        ['verified', 'pending', 1, '2026-11-20T09:30:00.000Z'],
+      ],
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

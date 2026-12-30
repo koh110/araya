@@ -127,7 +127,12 @@ function countWorkerSessions(injects: Record<string, unknown>[]) {
       if (typeof inject.workOutcome === 'string') {
         return { ...counts, finished: counts.finished + 1 }
       }
-      if (typeof inject.startedAt === 'string') {
+      // 実行直前の確認で止めた依頼は、以前の版が残した startedAt があっても実行中ではない
+      if (
+        typeof inject.startedAt === 'string' &&
+        inject.status !== 'blocked' &&
+        inject.status !== 'awaiting_verification'
+      ) {
         return { ...counts, running: counts.running + 1 }
       }
       return { ...counts, noRecord: counts.noRecord + 1 }

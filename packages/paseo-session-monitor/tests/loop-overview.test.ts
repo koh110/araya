@@ -329,6 +329,35 @@ test('空オブジェクトの state.json でも crash しない', () => {
   }
 })
 
+test('workerSessions は実行直前の確認で止めた依頼を、開始時刻が残っていても実行中と数えない', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-monitor-held-'))
+  try {
+    const path = join(dir, 'state.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        injectRequests: ['blocked', 'awaiting_verification'].map((status) => {
+          return {
+            key: `held-${status}`,
+            status,
+            decision: 'investigate',
+            injectedAt: null,
+            startedAt: '2026-05-31T23:32:00Z',
+          }
+        }),
+      }),
+      'utf8',
+    )
+    expect(loopOverview(path, NOW).workerSessions).toEqual({
+      running: 0,
+      finished: 0,
+      noRecord: 2,
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('workerSessions は全 injectRequest を配送状態とは別に集計し、startedAt/workOutcome を返す', () => {
   const dir = mkdtempSync(join(tmpdir(), 'session-monitor-worker-'))
   try {

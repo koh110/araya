@@ -641,8 +641,19 @@ function stallText(stall: LoopInjectRequest['stall']) {
   return ` / stall: ${LOOP_STALL_LABELS[stall.kind]}（${stall.operation}、${Math.floor(stall.elapsedMs / 60_000)} 分、${toJst(stall.detectedAt)} 時点）`
 }
 
+// 実行直前の確認で止めた依頼か。以前の版はこの依頼に取り出し時の startedAt を残したため、実行中の判定から除く
+function isHeldInject(request: LoopInjectRequest) {
+  return request.status === 'blocked' || request.status === 'awaiting_verification'
+}
+
+function countInjects(state: LoopState, status: LoopInjectRequest['status']) {
+  return state.injectRequests.filter((request) => {
+    return request.status === status
+  }).length
+}
+
 function workText(request: LoopInjectRequest, nowMs = Date.now()) {
-  if (request.startedAt !== undefined && request.startedAt !== null) {
+  if (!isHeldInject(request) && request.startedAt !== undefined && request.startedAt !== null) {
     // 実行中について出すのは、永続記録された startedAt と続いている停滞だけ。tool 単位の進捗は記録していないので出さない
     return `running @ ${toJst(request.startedAt)}${elapsedText(request.startedAt, nowMs)}${stallText(request.stall)}`
   }
@@ -826,17 +837,14 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
   }
 
   if (state.injectRequests.length > 0) {
-    const pending = state.injectRequests.filter((request) => {
-      return request.status === 'pending'
-    }).length
-    const injected = state.injectRequests.filter((request) => {
-      return request.status === 'injected'
-    }).length
-
     // worker 状態は配送状態（status）とは分けて数える。startedAt があり workOutcome が未記録のものだけ running
+    // （実行直前の確認で止めた依頼は除く）
     const running = state.injectRequests.filter((request) => {
       return (
-        request.startedAt !== undefined && request.startedAt !== null && request.workOutcome == null
+        !isHeldInject(request) &&
+        request.startedAt !== undefined &&
+        request.startedAt !== null &&
+        request.workOutcome == null
       )
     }).length
     const finished = state.injectRequests.filter((request) => {
@@ -844,7 +852,7 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
     }).length
 
     lines.push(
-      `inject requests: pending ${pending} / injected ${injected} / failed ${state.injectRequests.length - pending - injected}（保持 ${MAX_INJECTS_KEPT} 件）`,
+      `inject requests: pending ${countInjects(state, 'pending')} / injected ${countInjects(state, 'injected')} / failed ${countInjects(state, 'failed')} / awaiting_verification ${countInjects(state, 'awaiting_verification')} / blocked ${countInjects(state, 'blocked')}（保持 ${MAX_INJECTS_KEPT} 件）`,
       `worker sessions: running ${running} / finished ${finished} / no record ${state.injectRequests.length - running - finished}`,
     )
     lines.push(

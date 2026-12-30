@@ -1757,6 +1757,17 @@ function proposalContextGateStatus(context: LoopProposalContext) {
   return 'ready' as const
 }
 
+// 実行しないと決めた request を保留にする。startedAt は実行中の作業 session がある印なので、取り出し時の値を消す
+function holdInject(
+  request: LoopInjectRequest,
+  status: 'awaiting_verification' | 'blocked',
+  nowMs: number,
+) {
+  request.status = status
+  request.startedAt = null
+  request.updatedAt = isoUtc(nowMs)
+}
+
 export async function gatePendingInjectOnProposalVerification(
   dataDir: string,
   input: {
@@ -1780,8 +1791,7 @@ export async function gatePendingInjectOnProposalVerification(
     request.attempts = Math.max(0, request.attempts - 1)
 
     if (proposal === undefined || proposal.status !== 'open') {
-      request.status = 'blocked'
-      request.updatedAt = isoUtc(input.nowMs)
+      holdInject(request, 'blocked', input.nowMs)
       return {
         status: 'blocked',
         request: { ...request },
@@ -1790,8 +1800,7 @@ export async function gatePendingInjectOnProposalVerification(
     }
 
     if (JSON.stringify(proposal.context) !== JSON.stringify(input.expectedContext)) {
-      request.status = 'awaiting_verification'
-      request.updatedAt = isoUtc(input.nowMs)
+      holdInject(request, 'awaiting_verification', input.nowMs)
       return {
         status: 'awaiting_verification',
         request: { ...request },
@@ -1811,8 +1820,7 @@ export async function gatePendingInjectOnProposalVerification(
       }
     }
 
-    request.status = status
-    request.updatedAt = isoUtc(input.nowMs)
+    holdInject(request, status, input.nowMs)
 
     return {
       status,
