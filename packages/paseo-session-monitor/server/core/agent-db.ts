@@ -17,6 +17,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { StateThresholds } from '../../shared/core/classify.ts'
 import { classifySessionState } from '../../shared/core/classify.ts'
 import type { SessionSummary, TailEntry, TailEntryKind } from '../../shared/core/types.ts'
+import { typed } from '../../shared/core/typed.ts'
 import { redactSecrets, truncate } from './redact.ts'
 
 const MAX_SUMMARY_CHARS = 240
@@ -254,11 +255,6 @@ const TAIL_ENTRY_KINDS: Record<string, TailEntryKind> = {
   'pi.system': 'system',
 }
 
-// 返り値の型を書かずに、parseEntry の各 return を TailEntry にそろえる
-function asTailEntry(entry: TailEntry) {
-  return entry
-}
-
 function parseEntry(entry: RawEntry, options: { readonly includeFullText?: boolean } = {}) {
   let kindRaw: string
   let model: unknown
@@ -268,7 +264,7 @@ function parseEntry(entry: RawEntry, options: { readonly includeFullText?: boole
     kindRaw = typeof record.kind === 'string' ? record.kind : 'unknown'
     model = record.model
   } catch {
-    return asTailEntry({
+    return typed<TailEntry>({
       entryId: entry.id,
       conversationId: entry.conversation_id,
       timestamp: null,
@@ -351,7 +347,7 @@ function parseEntry(entry: RawEntry, options: { readonly includeFullText?: boole
   } else {
     summary = `(${kindRaw})`
   }
-  return asTailEntry({
+  return typed<TailEntry>({
     entryId: entry.id,
     conversationId: entry.conversation_id,
     timestamp: first !== null && typeof first.timestamp === 'number' ? first.timestamp : null,

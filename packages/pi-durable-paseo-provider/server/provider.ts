@@ -554,10 +554,14 @@ function providerError(error: unknown) {
   }
 }
 
+function typed<T>(value: T) {
+  return value
+}
+
 export function createProvider(options: ProviderOptions = {}) {
   const pollIntervalMs = Math.max(10, options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS)
 
-  return {
+  return typed<ProviderRegistration>({
     id: PROVIDER_ID,
     label: 'Pi Durable',
     description: 'Read existing Pi Durable conversations without creating or continuing sessions.',
@@ -870,5 +874,5 @@ export function createProvider(options: ProviderOptions = {}) {
         },
       } satisfies ProviderConnection
     },
-  } satisfies ProviderRegistration
+  })
 }

@@ -1,4 +1,5 @@
 import type { DecisionInboxSnapshot } from '../shared/monitor.ts'
+import { typed } from '../shared/core/typed.ts'
 
 type DecisionInboxItem = DecisionInboxSnapshot['items'][number]
 type DecisionInboxQuestion = NonNullable<DecisionInboxItem['questions']>[number]
@@ -67,7 +68,7 @@ export function decisionInboxItemStatusLabel(item: DecisionInboxItem, nowMs: num
   ) {
     return '判断待ち・参照先未確認'
   }
-  return item.status === 'stale' ? '回答できない・未解決' : '判断待ち'
+  return typed<string>(item.status === 'stale' ? '回答できない・未解決' : '判断待ち')
 }
 
 export function decisionInboxItemVerificationDetails(item: DecisionInboxItem) {
@@ -141,7 +142,7 @@ function loopProposalAnswerUnavailableGuidance(
 export function decisionAnswerDeliveryLabel(delivery: DecisionInboxAnswerDelivery) {
   if (delivery.status !== 'pending') return ANSWER_DELIVERY_LABELS[delivery.status]
   if (delivery.lastError !== null) return 'main会話への配送を再試行します'
-  return delivery.attempts > 0 ? 'main会話へ配送中' : 'main会話への配送待ち'
+  return typed<string>(delivery.attempts > 0 ? 'main会話へ配送中' : 'main会話への配送待ち')
 }
 
 export function decisionAnswerDeliveryTone(delivery: DecisionInboxAnswerDelivery) {

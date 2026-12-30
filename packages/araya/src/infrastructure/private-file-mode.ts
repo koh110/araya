@@ -6,11 +6,12 @@
 
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { typed } from '../typed.ts'
 
 export const PRIVATE_LOG_DIRECTORY_MODE = 0o700
 export const PRIVATE_LOG_FILE_MODE = 0o600
 
-type PrivateLogFileOutcome =
+export type PrivateLogFileOutcome =
   | { ok: true; filePath: string }
   | { ok: false; filePath: string; message: string }
 
@@ -19,11 +20,11 @@ function isErrno(error: unknown, code: string) {
 }
 
 function failure(filePath: string, error: unknown, context: string) {
-  return {
+  return typed<PrivateLogFileOutcome>({
     ok: false,
     filePath,
     message: `${context}: ${error instanceof Error ? error.message : String(error)}`,
-  } satisfies PrivateLogFileOutcome
+  })
 }
 
 // mode は permission bit だけ見る（setuid 等はこの約束の外）
@@ -44,7 +45,7 @@ async function ensurePrivateDirectory(directory: string) {
     return failure(directory, error, 'logs directory を 0700 にできない')
   }
 
-  return { ok: true, filePath: directory } satisfies PrivateLogFileOutcome
+  return typed<PrivateLogFileOutcome>({ ok: true, filePath: directory })
 }
 
 // filePath の親 directory を 0700 で作り、file が無ければ 0600 で作り、既存 file の mode が 0600 でなければ
@@ -79,5 +80,5 @@ export async function ensurePrivateLogFile(filePath: string) {
     return failure(filePath, error, 'log file を 0600 にできない')
   }
 
-  return { ok: true, filePath } satisfies PrivateLogFileOutcome
+  return typed<PrivateLogFileOutcome>({ ok: true, filePath })
 }
