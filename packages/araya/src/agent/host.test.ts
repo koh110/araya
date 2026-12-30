@@ -20,6 +20,7 @@ import {
   openArayaAgentHost as openRawArayaAgentHost,
 } from './host.ts'
 import { createRedactor } from '../infrastructure/redaction.ts'
+import { typed } from '../typed.ts'
 import {
   answer,
   createFauxModels,
@@ -233,11 +234,14 @@ test('agent host: Main の返答が見出しだけで終わると worker 原文�
     '#',
   ] as const
   for (const answer of headingOnlyAnswers) {
-    const task = {
-      input: { name: 'worker' },
-      state: { checkpoint: { phase: 'send', report, answer, sourceItemIds: ['1:2'] } },
-    }
-    await reporter.definition.phases.send(task, runtime, {})
+    await reporter.definition.phases.send(
+      {
+        input: { name: 'worker' },
+        state: { checkpoint: { phase: 'send', report, answer, sourceItemIds: ['1:2'] } },
+      },
+      runtime,
+      {},
+    )
   }
 
   assert.deepEqual(
@@ -250,35 +254,38 @@ test('agent host: Main の返答が見出しだけで終わると worker 原文�
 
 test('agent host: 本文のある見出しは Main の返答と参照をそのまま配送する', async () => {
   const deliveries: Array<{ text: string; sourceItemIds?: readonly string[] }> = []
-  const reporter: ReporterSendTestSeam = createReporterTask({
-    deliveryRetryMs: 100,
-    redact: (value) => {
-      return value
-    },
-    deliverReport: async (_name, text, _eventId, _kind, sourceItemIds) => {
-      deliveries.push({ text, sourceItemIds })
-    },
-  })
   const answer = '報告を受け取りました。\n\n## 要点\nテスト成功'
-  const task = {
-    input: { name: 'worker' },
-    state: {
-      checkpoint: {
-        phase: 'send',
-        report: 'worker 原文',
-        answer,
-        sourceItemIds: ['1:2'],
+
+  await typed<ReporterSendTestSeam>(
+    createReporterTask({
+      deliveryRetryMs: 100,
+      redact: (value) => {
+        return value
+      },
+      deliverReport: async (_name, text, _eventId, _kind, sourceItemIds) => {
+        deliveries.push({ text, sourceItemIds })
+      },
+    }),
+  ).definition.phases.send(
+    {
+      input: { name: 'worker' },
+      state: {
+        checkpoint: {
+          phase: 'send',
+          report: 'worker 原文',
+          answer,
+          sourceItemIds: ['1:2'],
+        },
       },
     },
-  }
-  const runtime = {
-    taskId: 'test-complete-answer',
-    commit: async (update: () => unknown) => {
-      return update()
+    {
+      taskId: 'test-complete-answer',
+      commit: async (update: () => unknown) => {
+        return update()
+      },
     },
-  }
-
-  await reporter.definition.phases.send(task, runtime, {})
+    {},
+  )
 
   assert.deepEqual(deliveries, [{ text: answer, sourceItemIds: ['1:2'] }])
 })
