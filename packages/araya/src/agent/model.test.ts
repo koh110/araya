@@ -13,6 +13,7 @@ import {
   resolveAgentModelChain,
   resolveConfiguredModel,
   withAgentModelFallbacks,
+  type ModelFallbackLogEvent,
   type ModelLookup,
   type PiModelSettings,
 } from './model.ts'
@@ -307,6 +308,59 @@ test('agent model: request error の前に応答がなければ fallback model �
       )
     }
     assert.equal(models.faux.state.callCount, 18)
+  } finally {
+    await removeTempFixture(fixture)
+  }
+})
+
+test('agent model: fallback 切り替えを 1 回の記録として残す（#216 段階 1）', async () => {
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'araya-model-fallback-log-test-')),
+  )
+  const fixture = {
+    root,
+    dataDir: path.join(root, 'data'),
+    agentDir: path.join(root, 'pi'),
+    devRoot: path.join(root, 'dev'),
+  }
+  await Promise.all(
+    [fixture.dataDir, fixture.agentDir, fixture.devRoot].map((dir) => {
+      return fs.mkdir(dir, { recursive: true })
+    }),
+  )
+  const models = await createFauxModels(fixture, { modelIds: ['faux-primary', 'faux-fallback'] })
+  const events: ModelFallbackLogEvent[] = []
+
+  try {
+    const runtime = withAgentModelFallbacks(
+      models.runtime,
+      [models.model, { provider: models.model.provider, id: 'faux-fallback' }],
+      undefined,
+      (event) => {
+        events.push(event)
+      },
+    )
+    const primary = runtime.getModel(models.model.provider, models.model.id)
+    assert.ok(primary)
+    models.faux.setResponses([structuredModelError(429), answer('fallback response')])
+    const result = await runtime
+      .streamSimple(primary, {
+        messages: [{ role: 'user', content: 'hello', timestamp: Date.now() }],
+      })
+      .result()
+
+    assert.equal(result.model, 'faux-fallback')
+    assert.equal(
+      result.content[0]?.type === 'text' ? result.content[0].text : '',
+      'fallback response',
+    )
+    assert.equal(events.length, 1)
+    assert.deepEqual(events[0]?.from, { provider: models.model.provider, id: models.model.id })
+    assert.deepEqual(events[0]?.to, { provider: models.model.provider, id: 'faux-fallback' })
+    assert.equal(events[0]?.kind, 'quota')
+    assert.equal(events[0]?.status, 429)
+    assert.equal(typeof events[0]?.durationMs, 'number')
+    assert.ok((events[0]?.durationMs ?? -1) >= 0)
   } finally {
     await removeTempFixture(fixture)
   }
