@@ -292,16 +292,20 @@ test('loop store: 10 件の対象を含む proposal を保存・回答・読み�
   try {
     await writeLoopState(fixture.dataDir, { ...defaultState(), proposals: [proposal] })
     assert.deepEqual((await readLoopState(fixture.dataDir)).proposals[0], proposal)
-    const answered = await answerDecisionInboxQuestion(fixture.dataDir, {
-      itemId: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
-      questionId: proposalQuestionIdOf(proposal.context.questions[0]!),
-      choiceId: 'a',
-      text: '',
-      requestId: 'ten-items-answer',
-      correctsAnswerId: null,
-      nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
-    })
-    assert.equal(answered.created, true)
+    assert.equal(
+      (
+        await answerDecisionInboxQuestion(fixture.dataDir, {
+          itemId: `loop-proposal:${proposal.key}:${proposal.createdAt}`,
+          questionId: proposalQuestionIdOf(proposal.context.questions[0]!),
+          choiceId: 'a',
+          text: '',
+          requestId: 'ten-items-answer',
+          correctsAnswerId: null,
+          nowMs: Date.parse('2026-11-19T09:00:00.000Z'),
+        })
+      ).created,
+      true,
+    )
     assert.equal((await readLoopState(fixture.dataDir)).proposalAnswers?.[0]?.targets.length, 10)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
