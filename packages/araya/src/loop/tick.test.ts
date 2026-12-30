@@ -633,6 +633,85 @@ test('loop tick: request_human は dry_run でも即時通知し、open proposal
   }
 })
 
+test('loop tick: 手動 wake は間隔を過ぎていなくても一度だけ走り、走ったら消える', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 60, precheckObservation: false },
+    goals: [goalFixture()],
+    loop: {
+      lastOccurrenceAt: '2026-11-19T08:50:00.000Z',
+      wakeRequestedAt: '2026-11-19T08:55:00.000Z',
+    },
+  })
+
+  try {
+    // 次の予定は 09:50 だが、wake で今すぐ 1 件だけ走る
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    const state = await fixture.readState()
+    assert.equal(state.runs.length, 1)
+    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T09:00:00.000Z')
+    assert.equal(state.loop.wakeRequestedAt, null)
+    assert.equal(state.loop.lastOccurrenceAt, '2026-11-19T09:00:00.000Z')
+
+    // 要求は消費済みなので、もう一度は間隔まで待つ
+    assert.equal((await fixture.loop.tickOnce()).kind, 'not_due')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 手動 wake は disabled の gate を迂回しない（要求は残る）', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: false, tickMinutes: 60 },
+    goals: [goalFixture()],
+    loop: {
+      lastOccurrenceAt: '2026-11-19T08:50:00.000Z',
+      wakeRequestedAt: '2026-11-19T08:55:00.000Z',
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'disabled')
+    const state = await fixture.readState()
+    assert.equal(state.runs.length, 0)
+    assert.equal(state.loop.wakeRequestedAt, '2026-11-19T08:55:00.000Z')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 手動 wake は fingerprint precheck を迂回しない（変化が無ければ model を呼ばない）', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 60 },
+    goals: [goalFixture()],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 17 }
+    },
+    loop: {
+      lastOccurrenceAt: '2026-11-19T08:50:00.000Z',
+      wakeRequestedAt: '2026-11-19T08:55:00.000Z',
+    },
+  })
+
+  try {
+    // 初回は fingerprint が無いので走る（記録される）。2 回目は同じ観測なので precheck で止まる
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    const state = await fixture.readState()
+    assert.equal(state.loop.wakeRequestedAt, null)
+
+    fixture.setNow('2026-11-19T09:05:00.000Z')
+    await writeLoopState(fixture.dataDir, {
+      ...state,
+      loop: { ...state.loop, wakeRequestedAt: '2026-11-19T09:04:00.000Z' },
+    })
+    assert.equal((await fixture.loop.tickOnce()).kind, 'prechecked_noop')
+    // model は初回 run の 1 回だけ呼ばれている（precheck で止まった）
+    assert.equal(fixture.decideInputs.length, 1)
+    assert.equal((await fixture.readState()).loop.wakeRequestedAt, null)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: 予定より後になっても latest occurrence 1 件だけを走り、past は skip として数える', async () => {
   const fixture = await makeLoopRunnerFixture({
     // catch-up の数え方を見る test なので precheck（model を飛ばす機能）は切っておく

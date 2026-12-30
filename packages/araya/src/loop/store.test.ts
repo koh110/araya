@@ -27,6 +27,7 @@ import {
   recordLoopInjectStall,
   recordLoopRun,
   resetSchedule,
+  requestLoopWake,
   resolveProposal,
   setGoal,
   setGoalStatus,
@@ -636,6 +637,29 @@ test('loop store: 同じ occurrenceKey の run は書き込まず、記録は直
     assert.equal(state.loop.lastOccurrenceAt, null)
     // schedule reset は run 記録・settings・proposals を保つ
     assert.equal(state.runs.length, MAX_RUNS_KEPT)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: requestLoopWake は wake 要求を残し、recordLoopRun が走ったら消す', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    let state = await readLoopState(fixture.dataDir)
+    assert.equal(state.loop.wakeRequestedAt, null)
+
+    await requestLoopWake(fixture.dataDir)
+    state = await readLoopState(fixture.dataDir)
+    assert.equal(typeof state.loop.wakeRequestedAt, 'string')
+    assert.ok(Date.parse(state.loop.wakeRequestedAt ?? '') > 0)
+
+    // run が記録されると wake 要求は消費されて消える
+    await recordLoopRun(
+      fixture.dataDir,
+      runFixture('loop:2026-11-19T00:00:00.000Z', '2026-11-19T00:00:01.000Z'),
+    )
+    assert.equal((await readLoopState(fixture.dataDir)).loop.wakeRequestedAt, null)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
