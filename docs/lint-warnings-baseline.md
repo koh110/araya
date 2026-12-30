@@ -45,5 +45,5 @@
 
 - 完了条件は「warning 0 件」を採用しました。CI に warning の増加を検知する baseline 比較は入れていません（warning が 0 の状態で検知用に基準ファイルを持つ必要がなく、増加時は `npm run lint` の出力で判別できます）。
 - `vp lint --fix` の probe（https://github.com/koh110/araya/pull/415）は変更ファイル 0 件だったため、4 ルールとも自動修正されず、全件を手作業で直しました。
-- 2026-12-30、main `7cf2f63` の専用 worktree で `npm ci --ignore-scripts --no-audit --no-fund` のあと `node node_modules/vite-plus/bin/vp lint --format json` を実測し、exit code `0`・診断総数 **0 件**（warning 0 件、error 0 件）・対象ファイル 400 件を確認しました。`npm test` は 148 files / 1,328 tests PASS、`npm run format:check` / typecheck / Knip / suppressions も合格です。
+- 2026-12-30、main `7cf2f63` の専用 worktree で `npm ci --ignore-scripts --no-audit --no-fund` のあと `node node_modules/vite-plus/bin/vp lint --format json` を実測し、exit code `0`・診断総数 **0 件**（warning 0 件、error 0 件）・対象ファイル 283 件を確認しました。`npm test` は 148 files / 1,328 tests PASS、`npm run format:check` / typecheck / Knip / suppressions も合格です。
 - 診断時の内訳と上位ファイルは、このファイルに残したままです。次に baseline を取る場合はこの節の下に新しい実測を追記してください。
