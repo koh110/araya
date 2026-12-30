@@ -65,6 +65,7 @@ import {
   postDiscordRestartNotice,
   type RestartNoticeFetch,
 } from './restart-notice.ts'
+import { typed } from '../typed.ts'
 
 const DEFAULT_POLL_MS = 5_000
 // durable task report の event ID（agent/host.ts の reportEventId）。32 桁の 16 進数を持つ
@@ -125,14 +126,14 @@ type ChatDrainDecision = {
 // drain を待つか置き去りにするかの判定。実行中の turn が無いなら待つ（queue を閉じる側の notice 送信は待つ）
 export function decideChatDrainWait(pending: DiscordChatPending, giveUpAfterMs: number) {
   if (pending.processing === 0) {
-    return { wait: true, reason: 'no_turn' } satisfies ChatDrainDecision
+    return typed<ChatDrainDecision>({ wait: true, reason: 'no_turn' })
   }
 
   if (pending.elapsedMs !== null && pending.elapsedMs > giveUpAfterMs) {
-    return { wait: false, reason: 'turn_too_old' } satisfies ChatDrainDecision
+    return typed<ChatDrainDecision>({ wait: false, reason: 'turn_too_old' })
   }
 
-  return { wait: true, reason: 'turn_within_give_up' } satisfies ChatDrainDecision
+  return typed<ChatDrainDecision>({ wait: true, reason: 'turn_within_give_up' })
 }
 
 // CLI の control request を bot 内部で処理するときの user 識別子（Discord の user ではない。log と session に残す name）
