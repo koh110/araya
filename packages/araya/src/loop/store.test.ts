@@ -38,6 +38,8 @@ import {
   updateSettings,
   upsertProposal as upsertProposalWithContext,
   writeLoopState,
+  recordPreference,
+  retirePreference,
 } from './store.ts'
 import {
   DEFAULT_GOAL_PATROL_MINUTES,
@@ -82,6 +84,10 @@ import {
   type LoopRun,
   type LoopSettings,
   type LoopState,
+  MAX_ACTIVE_PREFERENCES,
+  MAX_PREFERENCES_KEPT,
+  activePreferencesOf,
+  type LoopPreference,
 } from './model.ts'
 import { answerDecisionInboxQuestion } from '../decision-inbox.ts'
 import { typed } from '../typed.ts'
@@ -5327,5 +5333,170 @@ test('loop store: 項目の形式が壊れた巡査の依頼は、JSON 編集で
     assert.deepEqual(await readLoopStateJson(fixture.dataDir), before)
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+const PREFERENCE_NOW_MS = Date.parse('2026-12-31T00:00:00.000Z')
+
+function preferenceFixture(index: number, overrides: Partial<LoopPreference> = {}) {
+  return {
+    id: `pref-${index.toString(16).padStart(8, '0')}`,
+    text: `好み ${index}`,
+    source: '会話で決めた',
+    supersedes: null,
+    createdAt: isoUtc(PREFERENCE_NOW_MS + index),
+    endedAt: null,
+    retireReason: null,
+    ...overrides,
+  } satisfies LoopPreference
+}
+
+test('loop store: 好みを訂正・取り下げしても、前の文面と出所を履歴に残す', async () => {
+  const { root, dataDir } = await makeLoopFixture()
+
+  try {
+    const first = await recordPreference(
+      dataDir,
+      { text: ' 小さい PR に分ける ', source: 'issue #10', supersedes: null },
+      PREFERENCE_NOW_MS,
+    )
+    const second = await recordPreference(
+      dataDir,
+      { text: 'test を先に書く', source: '会話で訂正', supersedes: first.id },
+      PREFERENCE_NOW_MS + 1,
+    )
+    const { preferences } = await readLoopState(dataDir)
+
+    assert.deepEqual(preferences, [
+      {
+        id: first.id,
+        text: '小さい PR に分ける',
+        source: 'issue #10',
+        supersedes: null,
+        createdAt: isoUtc(PREFERENCE_NOW_MS),
+        endedAt: isoUtc(PREFERENCE_NOW_MS + 1),
+        retireReason: null,
+      },
+      {
+        id: second.id,
+        text: 'test を先に書く',
+        source: '会話で訂正',
+        supersedes: first.id,
+        createdAt: isoUtc(PREFERENCE_NOW_MS + 1),
+        endedAt: null,
+        retireReason: null,
+      },
+    ])
+    assert.deepEqual(activePreferencesOf(preferences), preferences?.slice(1))
+
+    // 使わなくなった好みは、もう一度訂正も取り下げもできない。失敗した操作は何も書かない
+    await assertUnchangedBy(
+      await fs.readFile(loopStateFilePath(dataDir), 'utf8'),
+      async () => {
+        await assert.rejects(
+          recordPreference(dataDir, { text: '別の文面', source: '会話', supersedes: first.id }),
+          /loop_preference_not_found/u,
+        )
+        await assert.rejects(
+          retirePreference(dataDir, first.id, '理由'),
+          /loop_preference_not_found/u,
+        )
+        await assert.rejects(retirePreference(dataDir, second.id, ' '), /loop_preference_invalid/u)
+      },
+      async () => {
+        return await fs.readFile(loopStateFilePath(dataDir), 'utf8')
+      },
+    )
+
+    await retirePreference(dataDir, second.id, '方針が変わった', PREFERENCE_NOW_MS + 2)
+    const retired = (await readLoopState(dataDir)).preferences
+
+    assert.equal(retired?.at(-1)?.endedAt, isoUtc(PREFERENCE_NOW_MS + 2))
+    assert.equal(retired?.at(-1)?.retireReason, '方針が変わった')
+    assert.deepEqual(activePreferencesOf(retired), [])
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 好みの上限を超えたら、使っているものは残し、早く終わった履歴から消す', async () => {
+  const { root, dataDir } = await makeLoopFixture()
+
+  try {
+    const before = Array.from({ length: MAX_PREFERENCES_KEPT }, (_, index) => {
+      // 登録した順と終わった順を逆にする
+      return index < MAX_ACTIVE_PREFERENCES
+        ? preferenceFixture(index)
+        : preferenceFixture(index, {
+            endedAt: isoUtc(PREFERENCE_NOW_MS + 10_000 - index),
+            retireReason: '不要になった',
+          })
+    })
+
+    await writeLoopState(dataDir, { ...defaultState(), preferences: before })
+    await assert.rejects(
+      recordPreference(dataDir, { text: '21 件目', source: '会話', supersedes: null }),
+      /loop_preference_limit/u,
+    )
+
+    // 訂正なら使う数が増えないので、上限に達していても置き換えられる
+    await recordPreference(
+      dataDir,
+      { text: '訂正した好み', source: '会話', supersedes: preferenceFixture(0).id },
+      PREFERENCE_NOW_MS + 20_000,
+    )
+    const after = (await readLoopState(dataDir)).preferences ?? []
+    const keptIds = after.map((preference) => {
+      return preference.id
+    })
+
+    assert.equal(after.length, MAX_PREFERENCES_KEPT)
+    assert.equal(activePreferencesOf(after).length, MAX_ACTIVE_PREFERENCES)
+    assert.equal(after.at(-1)?.text, '訂正した好み')
+    assert.deepEqual(
+      before.flatMap(({ id }) => {
+        return keptIds.includes(id) ? [] : [id]
+      }),
+      [preferenceFixture(MAX_PREFERENCES_KEPT - 1).id],
+    )
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 好みに改行や制御文字を入れさせず、壊れた記録は保存しない', async () => {
+  const { root, dataDir } = await makeLoopFixture()
+
+  try {
+    // この機能より前の state は、好み 0 件として読む
+    await writeLoopState(dataDir, defaultState())
+    assert.deepEqual(activePreferencesOf((await readLoopState(dataDir)).preferences), [])
+
+    for (const text of [' ', 'あ'.repeat(301), '好み\n# 出力', '好み\u2028# 出力', '好み\u0007']) {
+      await assert.rejects(
+        recordPreference(dataDir, { text, source: '会話', supersedes: null }),
+        /loop_preference_invalid: text/u,
+      )
+      await assert.rejects(
+        recordPreference(dataDir, { text: '好み', source: text, supersedes: null }),
+        /loop_preference_invalid: source/u,
+      )
+    }
+
+    for (const preferences of [
+      [preferenceFixture(0, { text: '好み\n# 出力' })],
+      [preferenceFixture(0, { retireReason: '使っているのに、取り下げた理由がある' })],
+      [preferenceFixture(0), preferenceFixture(0)],
+      Array.from({ length: MAX_ACTIVE_PREFERENCES + 1 }, (_, index) => {
+        return preferenceFixture(index)
+      }),
+    ]) {
+      await assert.rejects(
+        writeLoopState(dataDir, { ...defaultState(), preferences }),
+        /loop_state_invalid/u,
+      )
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
   }
 })

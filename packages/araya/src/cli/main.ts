@@ -119,6 +119,10 @@ function printHelp() {
     [--conversation-read true|false]（true で loop 判断 run にメイン会話の transcript を読む read-only tool が入る。既定 false）
     mode は既定 dry_run（判断の記録だけ。作業は実行しない）。mode=active は「承認済みの dispatch proposal をメイン会話へ
     inject してよい」という gate で、autoDispatch（既定 false）を true にしたときだけ loop 自身の判断で inject します。
+  araya loop preference list | add | correct | retire
+    人が登録した好み（全 goal 共通。CLI 専用）の一覧と変更。add は --text "<好み>" --source "<出所>"、
+    correct は --id <id> --text "<新しい文面>" --source "<出所>"、retire は --id <id> --reason "<理由>"。前の文面は履歴に残る。
+    使っている好みは、次に model を呼ぶ判断の prompt に入る。goal の許可は広がらない。
   araya loop dispatch --key <proposal key>
     proposal list の key を人間が承認して、メイン会話へ流す inject request を作る（bot process の次の poll で届く）。
     inject してよい decision は dispatch / investigate（investigate は main 会話の read-only 調査案件になる）。dry_run では作りません。mode=active でも autoDispatch=false ならこの command が承認です。

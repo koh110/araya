@@ -2688,6 +2688,7 @@ export function createLoop(deps: LoopTickDeps) {
             }),
             // 回答で閉じた提案は open 一覧から消えるので、最近の回答を見せて同じ質問の再提案を抑える
             recentAnswers: state.proposalAnswers ?? [],
+            preferences: state.preferences ?? [],
             proposalReviewOnly,
             // delivery 後の観測差（effect evidence）。state.json と今回の観測だけから決定的に計算した事実
             goalEvidence: goalEvidenceOf(

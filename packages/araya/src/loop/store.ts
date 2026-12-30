@@ -87,6 +87,11 @@ import {
   isProposalAutoDispatchAllowed,
   normalizeGoalInput,
   parseIso,
+  MAX_ACTIVE_PREFERENCES,
+  MAX_PREFERENCES_KEPT,
+  activePreferencesOf,
+  preferenceTextOf,
+  type LoopPreference,
 } from './model.ts'
 import { nextQueued } from './queue.ts'
 import { typed } from '../typed.ts'
@@ -2312,5 +2317,87 @@ export async function recordLoopDigest(dataDir: string, nowMs: number) {
     state.loop.lastDigestAt = isoUtc(nowMs)
 
     return utcDayKey(nowMs)
+  })
+}
+
+function activePreferenceOf(state: LoopState, id: string) {
+  const preference = activePreferencesOf(state.preferences).find((candidate) => {
+    return candidate.id === id
+  })
+
+  if (preference === undefined) {
+    throw loopError('loop_preference_not_found', `使っている好みに ${id} はありません`)
+  }
+
+  return preference
+}
+
+// 保持の上限を超えた分は、早く終わったものから消す。使っている好みは消さない
+function keptPreferencesOf(preferences: readonly LoopPreference[]) {
+  const dropped = new Set(
+    preferences
+      .flatMap(({ id, endedAt }) => {
+        return endedAt === null ? [] : [{ id, endedAt }]
+      })
+      .toSorted((left, right) => {
+        return left.endedAt.localeCompare(right.endedAt)
+      })
+      .slice(0, Math.max(0, preferences.length - MAX_PREFERENCES_KEPT))
+      .map(({ id }) => {
+        return id
+      }),
+  )
+
+  return preferences.filter(({ id }) => {
+    return !dropped.has(id)
+  })
+}
+
+// 好みを登録する。supersedes を渡すと、その好みを使うのをやめて置き換える
+export async function recordPreference(
+  dataDir: string,
+  input: { text: string; source: string; supersedes: string | null },
+  nowMs = Date.now(),
+) {
+  return await updateLoopState(dataDir, (state) => {
+    const preference = {
+      id: `pref-${randomBytes(4).toString('hex')}`,
+      text: preferenceTextOf('text', input.text),
+      source: preferenceTextOf('source', input.source),
+      supersedes: input.supersedes,
+      createdAt: isoUtc(nowMs),
+      endedAt: null,
+      retireReason: null,
+    } satisfies LoopPreference
+
+    if (input.supersedes !== null) {
+      activePreferenceOf(state, input.supersedes).endedAt = preference.createdAt
+    }
+
+    if (activePreferencesOf(state.preferences).length >= MAX_ACTIVE_PREFERENCES) {
+      throw loopError(
+        'loop_preference_limit',
+        `使う好みは最大 ${MAX_ACTIVE_PREFERENCES} 件です。使わないものを取り下げてください`,
+      )
+    }
+
+    state.preferences = keptPreferencesOf([...(state.preferences ?? []), preference])
+
+    return preference
+  })
+}
+
+export async function retirePreference(
+  dataDir: string,
+  id: string,
+  reason: string,
+  nowMs = Date.now(),
+) {
+  return await updateLoopState(dataDir, (state) => {
+    const preference = activePreferenceOf(state, id)
+    preference.retireReason = preferenceTextOf('reason', reason)
+    preference.endedAt = isoUtc(nowMs)
+
+    return preference
   })
 }
