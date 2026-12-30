@@ -385,6 +385,24 @@ main 会話に渡した案件（delivery）の後、GitHub の open list がど�
 - goal の status は変えず、判断 prompt にも渡さない。
 - 本体が止まっている間は集計できない。`agent.sqlite` を作り直すと、過去の作業の記録も消える。
 
+## 改善候補（`araya loop improvements` / Issue #10）
+
+`state.json` に残っている記録から、改善候補を決まった規則で出す（`src/loop/improvements.ts`）。model は呼ばず、state も変えない。Discord の slash command には無い。
+
+| 種類     | 候補にする条件                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------- |
+| 空振り   | model を呼んだ判断が、最新まで 5 回以上続けて `noop`。model を呼ばない `precheck` は数えない      |
+| 能力不足 | 同じ文面の観測の失敗が、最新まで 3 回以上続いている                                               |
+| 能力不足 | active goal の作業が、最新まで 2 件以上続けて検証に成功していない。根拠の記録が無い依頼は数えない |
+| 停滞     | 作業の停滞を検知している、または active goal の最後の依頼が失敗したまま                           |
+| 費用     | 作業の token が中央値の 3 倍以上。使用量が分かる作業が 5 件以上あるときだけ見る                   |
+
+- **直った問題は出さない**: どの条件も最新の記録から続いている分だけを見る（費用を除く）。
+- **候補ごとに根拠の key を出す**: 判断は occurrence key、依頼は request key。
+- **対応するかどうかは人が決める**: 候補から作業を始めたり、設定を変えたり、判断 prompt に渡したりしない。
+- **0 件は「問題が無い」ではない**: 規則に無い問題は見つからない。文面が毎回変わる失敗も、同じ失敗として数えない。
+- 見るのは保持している記録だけ（判断は 200 件、依頼は 20 件まで）。
+
 ## 通知
 
 - 即時通知は `notifyDecisions` の allowlist が決める（既定は `request_human` と `invalid`＝安全側）。`noop` / `wait` / `investigate` / `dispatch` は送らず digest で返し、提案は state に残る。
@@ -417,6 +435,7 @@ araya loop proposal list | history | resolve --key <key>
 araya loop dispatch --key <proposal key>
 araya loop inject [list]
 araya loop evidence
+araya loop improvements
 araya loop runs [--limit N]
 araya loop reset-schedule
 araya loop <command> ... [--data-dir <path>]

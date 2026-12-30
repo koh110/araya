@@ -2441,6 +2441,34 @@ test('loop cli evidence: delivery 前後の open list の変化を出す（goal 
   }
 })
 
+test('loop cli improvements: 保存した記録から改善候補を出し、state は書き換えない', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        cliInjectFixture({ status: 'failed', injectedAt: null, lastError: '接続できません' }),
+      ],
+    })
+    await assertStateUnchangedAfter(
+      await readLoopState(fixture.dataDir),
+      () => {
+        return readLoopState(fixture.dataDir)
+      },
+      async () => {
+        const result = await fixture.run(['improvements'])
+        assert.equal(result.ok, true, result.message)
+        assert.match(
+          result.output,
+          /^1\. \[停滞\] goal araya-quality: 最後の依頼が失敗したままです（接続できません）$/mu,
+        )
+      },
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli evidence: 作業後の変化を作業の効果と断定せず、merge を区別できなければ不明と出す', async () => {
   const fixture = await makeLoopCliFixture()
   const before = cliSnapshotFixture('2026-11-19T08:00:00.000Z', { prNumbers: ['29'] })
