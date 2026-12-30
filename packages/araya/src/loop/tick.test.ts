@@ -19,6 +19,7 @@ import {
   goalEvidenceOf,
   setGoalStatus,
   writeLoopState,
+  recordPreference,
 } from './store.ts'
 import {
   PROPOSAL_ANSWER_DELIVERY_LEASE_MS,
@@ -3798,6 +3799,28 @@ test('loop tick: 回答の作業は完了を待たずに始め、長引いても
   } finally {
     fixture.loop.stop()
     release.resolve({ responseItemId: null })
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 登録した好みを、次の判断の prompt に出す', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 5 },
+    goals: [goalFixture()],
+  })
+
+  try {
+    await recordPreference(fixture.dataDir, {
+      text: '小さい PR に分ける',
+      source: '会話で決めた',
+      supersedes: null,
+    })
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    assert.match(
+      fixture.decideInputs[0]?.prompt ?? '',
+      /^- 小さい PR に分ける（出所: 会話で決めた /mu,
+    )
+  } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })

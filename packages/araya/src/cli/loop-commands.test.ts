@@ -2992,3 +2992,84 @@ test('loop cli: subcommand 単位のヘルプに項目と置換・追記の違�
   assert.match(loopSubcommandHelp(['settings', 'set', '-h']) ?? '', /--proposal-ttl-hours/u)
   assert.equal(loopSubcommandHelp(['status', '--help']), null)
 })
+
+test('loop cli preference: 好みを登録・訂正・取り下げし、履歴つきで一覧する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run([
+      'preference',
+      'add',
+      '--text',
+      '小さい PR に分ける',
+      '--source',
+      'issue #10',
+    ])
+    assert.equal(added.ok, true, added.message)
+    const firstId = /pref-[0-9a-f]{8}/u.exec(added.output)?.[0] ?? ''
+    const corrected = await fixture.run([
+      'preference',
+      'correct',
+      '--id',
+      firstId,
+      '--text',
+      'test を先に書く',
+      '--source',
+      '会話で訂正',
+    ])
+    assert.equal(corrected.ok, true, corrected.message)
+    const secondId = /→ (pref-[0-9a-f]{8})/u.exec(corrected.output)?.[1] ?? ''
+
+    assert.equal(
+      (await fixture.run(['preference', 'list'])).output,
+      [
+        '使っている好み: 1 件（最大 20 件）',
+        `- ${secondId} test を先に書く`,
+        `    出所: 会話で訂正 / 登録: ${LOOP_NOW_ISO} / 訂正前: ${firstId}`,
+        '使わなくなった好み: 1 件',
+        `- ${firstId} 小さい PR に分ける`,
+        `    出所: issue #10 / 登録: ${LOOP_NOW_ISO} / 終了: ${LOOP_NOW_ISO}（訂正後: ${secondId}）`,
+      ].join('\n'),
+    )
+
+    const retired = await fixture.run([
+      'preference',
+      'retire',
+      '--id',
+      secondId,
+      '--reason',
+      '方針が変わった',
+    ])
+    assert.equal(retired.ok, true, retired.message)
+    const listed = (await fixture.run(['preference', 'list'])).output
+    assert.match(listed, /^使っている好み: 0 件/u)
+    assert.match(listed, /（取り下げ: 方針が変わった）$/mu)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli preference: 項目が足りない・余るときは、保存せずに使い方を出す', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    for (const args of [
+      ['add', '--text', '好み'],
+      ['add', '--text', '好み', '--source', '会話', '--id', 'pref-00000000'],
+      ['correct', '--text', '好み', '--source', '会話'],
+      ['retire', '--id', 'pref-00000000'],
+      ['remove', '--id', 'pref-00000000'],
+    ]) {
+      const result = await fixture.run(['preference', ...args])
+      assert.equal(result.ok, false)
+      assert.match(
+        result.message,
+        /^loop_invalid_argument: .+\naraya loop preference list \| add \| correct \| retire$/mu,
+      )
+    }
+
+    assert.equal((await readLoopState(fixture.dataDir)).preferences, undefined)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})

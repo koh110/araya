@@ -181,6 +181,18 @@ araya loop goal add --key araya-quality \
   - evidence への影響: `goalEvidenceOf` は goal 単位なので、purge した goal の delivery 後 evidence は以後作らない。CLI の `araya loop evidence` は goal 一覧に無い key を参照する成功 delivery の件数と key を「purge した goal の delivery 後 evidence は作りません（retire 妥当性の検証は purge 前に /loop evidence で）」の案内として出す（retire 妥当性の検証は purge 前に済ませる、という順序を user-facing に書く）
   - 取り消しできない（undo は無い）。同じ key の goal は `goal add` で作り直せるが、history の goalKeys と同じ key になる（key を再利用して新しい goal を置く運用は人間の判断）
 
+## 好み（`araya loop preference` / Issue #10）
+
+人が登録した好みを、出所と履歴つきで `state.json` の `preferences` に残し、Loop の判断 prompt に渡す。CLI 専用で、Discord の slash command には無い。
+
+- **全 goal 共通**: 1 つの goal だけの決まりは、これまでどおり goal の `constraints` に書く。
+- **許可は広がらない**: prompt には、goal の `constraints` を優先し、許可を広げる根拠や承認を省く根拠にしないと書く。自動で実行へ渡すかどうかの gate（`mode`・`autoDispatch`・日次上限）は、好みを見ない。
+- **前の文面は消さない**: `correct` は新しい好みを作り、`supersedes` で前の好みを指す。`retire` は理由を残す。
+- **会話や回答から自動では作らない**: ただし CLI は、人と agent のどちらが登録したかを区別できない。
+- **使われるのは、次に model を呼ぶ判断から**: 登録しても、観測に変化が無ければ precheck が model を呼ばない。作業 session と定期巡査の prompt には、まだ渡さない。
+- **上限**: 使う好みは 20 件まで。履歴を含めて 100 件まで残し、超えた分は早く終わったものから消す。文面・出所・理由は、改行を含まない 300 文字まで。
+- 好みは model provider に送られるので、秘密の値を書かない。
+
 ## schedule（occurrence）
 
 bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tickOnce()` の順に 1 回ずつ呼び、そのあと **次の行動期限まで寝る**（deadline ベース sleep、`nextWakeDelayMs`）。run するのは **occurrence**（`loop:<ISO UTC>` key）単位。
@@ -412,6 +424,10 @@ observation gaps: 2 件
 ```text
 araya loop status
 araya loop goal list | add | update | pause | resume | retire | purge --key <goal key>
+araya loop preference list
+araya loop preference add --text "<好み>" --source "<出所>"
+araya loop preference correct --id <id> --text "<新しい文面>" --source "<出所>"
+araya loop preference retire --id <id> --reason "<理由>"
 araya loop settings show | set
 araya loop proposal list | history | resolve --key <key>
 araya loop dispatch --key <proposal key>
