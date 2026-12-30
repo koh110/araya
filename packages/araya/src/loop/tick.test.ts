@@ -28,7 +28,6 @@ import {
   goalPatrolKeyOf,
   proposalKeyOf,
   proposalQuestionIdOf,
-  typed,
   type LoopGoal,
   type LoopInjectRequest,
   type LoopProposal,
@@ -43,6 +42,7 @@ import { collectSecretValues, createRedactor } from '../infrastructure/redaction
 import type { BoundedProcessResult } from '../infrastructure/process.ts'
 import { githubDiscoveryPlugin } from './plugins/github.ts'
 import type { AnyDiscoveryPlugin } from './plugin.ts'
+import { typed } from '../typed.ts'
 
 function ghResult(payload: unknown) {
   const stdout = JSON.stringify(payload)

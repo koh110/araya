@@ -12,9 +12,10 @@ import { test } from 'vite-plus/test'
 
 import { createLoop } from './tick.ts'
 import { readLoopState, writeLoopState } from './store.ts'
-import { defaultState, goalFingerprintOf, typed, type LoopGoal } from './model.ts'
+import { defaultState, goalFingerprintOf, type LoopGoal } from './model.ts'
 import type { AnyDiscoveryPlugin, PluginContext, PluginObservation } from './plugin.ts'
 import { collectSecretValues, createRedactor } from '../infrastructure/redaction.ts'
+import { typed } from '../typed.ts'
 
 function probeGoal() {
   const now = new Date('2026-12-01T00:00:00.000Z').toISOString()

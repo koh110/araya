@@ -22,7 +22,8 @@ import {
   type LoopRepoObservation,
   type ObservationDependencies,
 } from '../observe.ts'
-import { isoUtc, typed } from '../model.ts'
+import { isoUtc } from '../model.ts'
+import { typed } from '../../typed.ts'
 import { runBoundedCommand } from '../../infrastructure/process.ts'
 import type { DiscoveryPlugin, PluginContext, PluginObservation } from '../plugin.ts'
 
