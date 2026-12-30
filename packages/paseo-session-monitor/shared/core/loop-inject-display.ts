@@ -1,4 +1,4 @@
-import type { LoopInjectSummary } from './types.ts'
+import type { LoopInjectSummary, LoopWorkSessionSummary } from './types.ts'
 import { typed } from './typed.ts'
 
 export function injectAuthorizerLabel(authorizedBy: string | null) {
@@ -34,6 +34,28 @@ export function injectWorkerSessionLabel(request: LoopInjectSummary) {
     return `作業 session: 実行中（開始 ${toJst(request.startedAt)}）`
   }
   return '作業 session: 記録なし'
+}
+
+// 終了した作業 session の根拠を 1 行で表す。verification が passed であっても outcome を置き換えない。
+export function workSessionEvidenceLabel(session: LoopWorkSessionSummary) {
+  return [
+    `作業 session: ${session.outcome || '結果不明'}`,
+    `検証 ${session.verificationStatus}${session.verificationMethod ? `（${session.verificationMethod}）` : ''}`,
+    session.targetKind === 'unknown' ? '対象不明' : `対象 ${session.targetKind}`,
+    session.durationMs === null
+      ? '所要時間不明'
+      : `所要 ${Math.round(session.durationMs / 1000)}秒`,
+    session.finishedAt === null ? '終了時刻不明' : `終了 ${toJst(session.finishedAt)}`,
+  ].join(' · ')
+}
+
+// 終了した作業 session の見出し。巡査の判断名は noop で、作業しなかったと読めるため対象の goal を出す
+export function workSessionTitle(session: LoopWorkSessionSummary) {
+  if (session.patrolGoalKey !== null) {
+    return `goal 巡査 (${session.patrolGoalKey})`
+  }
+  const work = session.decision || session.key
+  return session.goalKeys.length > 0 ? `goal: ${session.goalKeys.join(', ')} · ${work}` : work
 }
 
 export function injectDeliveryLabel(request: LoopInjectSummary) {

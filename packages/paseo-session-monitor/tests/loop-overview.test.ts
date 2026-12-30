@@ -401,3 +401,161 @@ test('workerSessions は全 injectRequest を配送状態とは別に集計し�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('recentWorkSessions は workEvidence を持つ終了済み session の根拠だけを直近 10 件出す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-monitor-work-evidence-'))
+  try {
+    const path = join(dir, 'state.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        injectRequests: [
+          {
+            key: 'done-1',
+            status: 'injected',
+            decision: 'dispatch',
+            goalKeys: ['goal-1'],
+            injectedAt: '2026-05-31T23:31:00Z',
+            startedAt: '2026-05-31T23:32:00Z',
+            workOutcome: 'completed',
+            workEvidence: {
+              outcome: 'completed',
+              startedAt: '2026-05-31T23:32:00Z',
+              finishedAt: '2026-05-31T23:40:00Z',
+              durationMs: 480000,
+              attempts: 1,
+              delivery: 'worker',
+              target: { kind: 'revision', value: 'abc123' },
+              verification: {
+                status: 'passed',
+                method: 'npm test token=supersecretvalue123',
+                result: '全テスト合格 ghp_' + 'a'.repeat(24),
+              },
+              reportRef: { conversationId: 1, itemIds: ['item-1'] },
+            },
+          },
+          {
+            key: 'done-unknown',
+            status: 'injected',
+            decision: 'noop',
+            patrolGoalKey: 'goal-2',
+            goalKeys: ['goal-2'],
+            workOutcome: 'unknown',
+            workEvidence: {
+              outcome: 'unknown',
+              startedAt: null,
+              finishedAt: '2026-05-31T23:50:00Z',
+              durationMs: null,
+              attempts: 2,
+              delivery: 'worker',
+              target: { kind: 'unknown', reason: '対象が特定できない' },
+              verification: { status: 'unknown', reason: '検証未実施' },
+              reportRef: null,
+            },
+          },
+          // workOutcome だけでは根拠にならない（workEvidence 無しは recentWorkSessions に出さない）
+          {
+            key: 'outcome-only',
+            status: 'injected',
+            decision: 'dispatch',
+            workOutcome: 'completed',
+          },
+        ],
+      }),
+      'utf8',
+    )
+    expect(loopOverview(path, NOW).recentWorkSessions).toEqual([
+      {
+        key: 'done-1',
+        decision: 'dispatch',
+        patrolGoalKey: null,
+        goalKeys: ['goal-1'],
+        outcome: 'completed',
+        startedAt: '2026-05-31T23:32:00Z',
+        finishedAt: '2026-05-31T23:40:00Z',
+        durationMs: 480000,
+        attempts: 1,
+        targetKind: 'revision',
+        hasReportRef: true,
+        verificationStatus: 'passed',
+        verificationMethod: 'npm test token=[REDACTED]',
+        verificationResult: '全テスト合格 [REDACTED]',
+      },
+      {
+        key: 'done-unknown',
+        decision: 'noop',
+        patrolGoalKey: 'goal-2',
+        goalKeys: ['goal-2'],
+        outcome: 'unknown',
+        startedAt: null,
+        finishedAt: '2026-05-31T23:50:00Z',
+        durationMs: null,
+        attempts: 2,
+        targetKind: 'unknown',
+        hasReportRef: false,
+        verificationStatus: 'unknown',
+        verificationMethod: null,
+        verificationResult: '検証未実施',
+      },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('recentWorkSessions は 10 件を超えたら古い session から落とす', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-monitor-work-evidence-limit-'))
+  try {
+    const path = join(dir, 'state.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        injectRequests: Array.from({ length: 11 }, (_, index) => {
+          return {
+            key: `done-${index}`,
+            status: 'injected',
+            decision: 'dispatch',
+            workEvidence: { outcome: 'completed' },
+          }
+        }),
+      }),
+      'utf8',
+    )
+    expect(
+      loopOverview(path, NOW).recentWorkSessions.map((session) => {
+        return session.key
+      }),
+    ).toEqual(
+      Array.from({ length: 10 }, (_, index) => {
+        return `done-${index + 1}`
+      }),
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('recentWorkSessions は対象と検証の記録が欠けた根拠を unknown と出す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-monitor-work-evidence-missing-'))
+  try {
+    const path = join(dir, 'state.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        injectRequests: [{ key: 'done-1', workEvidence: { outcome: 'completed' } }],
+      }),
+      'utf8',
+    )
+    expect(loopOverview(path, NOW).recentWorkSessions).toMatchObject([
+      {
+        outcome: 'completed',
+        targetKind: 'unknown',
+        hasReportRef: false,
+        verificationStatus: 'unknown',
+        verificationResult: null,
+      },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
