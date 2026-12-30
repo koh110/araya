@@ -140,7 +140,6 @@ function connectConversationWatch(
   const id = randomUUID()
   const socket = createConnection(socketPath)
   let chunks: Buffer[] = []
-  let bytes = 0
   let ready = false
   let finished = false
 
@@ -210,18 +209,18 @@ function connectConversationWatch(
     )
   })
   socket.on('data', (chunk: Buffer) => {
-    bytes += chunk.byteLength
-    if (bytes > MAX_BRIDGE_RESPONSE_BYTES) {
-      return finishFatal('Araya Bridge の応答上限を超えています')
-    }
     chunks.push(chunk)
     let buffered = Buffer.concat(chunks)
-    let newlineIndex = buffered.indexOf(0x0a)
-    while (newlineIndex !== -1) {
+    for (;;) {
+      const newlineIndex = buffered.indexOf(0x0a)
+      // 接続は会話が続く限り切れないので、受信の合計ではなく 1 フレームごとに上限を見る
+      if ((newlineIndex === -1 ? buffered.length : newlineIndex) > MAX_BRIDGE_RESPONSE_BYTES) {
+        return finishFatal('Araya Bridge の応答上限を超えています')
+      }
+      if (newlineIndex === -1) break
       handleFrameLine(buffered.subarray(0, newlineIndex).toString('utf8'))
       buffered = buffered.subarray(newlineIndex + 1)
       if (finished) return
-      newlineIndex = buffered.indexOf(0x0a)
     }
     chunks = buffered.length > 0 ? [buffered] : []
   })
