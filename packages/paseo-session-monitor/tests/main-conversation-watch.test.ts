@@ -18,6 +18,8 @@ type FakeBridge = {
   readonly socketPath: string
   close(): Promise<void>
   emitChanged(): void
+  emitChangedUntilRead(count: number): Promise<void>
+  sendRaw(payload: string): void
   dropWatchConnections(): void
   watchConnectionCount(): number
 }
@@ -77,7 +79,17 @@ async function startWatchBridge(options: {
   const fixture = createFixtureDb()
   const socketPath = join(dirname(fixture.path), 'bridge.sock')
   const watches = new Map<Socket, string>()
+  function changedFrame(id: string) {
+    return `${JSON.stringify({
+      version: 1,
+      id,
+      ok: true,
+      result: { changed: true, conversationId: options.conversationId },
+    })}\n`
+  }
   const bridge = createServer((socket) => {
+    // 相手が先に切ると書き込みが EPIPE になる。切断は watchConnectionCount() で確かめる
+    socket.on('error', () => {})
     let frame = ''
     socket.on('data', (chunk) => {
       frame += chunk.toString('utf8')
@@ -158,16 +170,27 @@ async function startWatchBridge(options: {
       fixture.close()
     },
     emitChanged() {
+      for (const [socket, id] of watches) socket.write(changedFrame(id))
+    },
+    /**
+     * changed を count 件送り、相手が読むまで待つ。書き込みは kernel の buffer (約 200 KiB) が
+     * 空くまで終わらないので、終わった時点で残りはそれ以下になる。
+     */
+    async emitChangedUntilRead(count) {
+      const batch = 1_000
       for (const [socket, id] of watches) {
-        socket.write(
-          `${JSON.stringify({
-            version: 1,
-            id,
-            ok: true,
-            result: { changed: true, conversationId: options.conversationId },
-          })}\n`,
-        )
+        const payload = changedFrame(id).repeat(batch)
+        for (let sent = 0; sent < count && !socket.destroyed; sent += batch) {
+          await new Promise<void>((resolve) => {
+            socket.write(payload, () => {
+              return resolve()
+            })
+          })
+        }
       }
+    },
+    sendRaw(payload) {
+      for (const socket of watches.keys()) socket.write(payload)
     },
     dropWatchConnections() {
       for (const socket of watches.keys()) socket.destroy()
@@ -446,6 +469,91 @@ test('watch は flush 中の changed 通知をまとめて一度だけ再 push �
     db2.close()
     await bridge.close()
     fixture.close()
+  }
+})
+
+test('watch は受信の合計が 4 MiB を超えても、新しい entry を push し続ける', async () => {
+  const fixture = createFixtureDb()
+  const db = new DatabaseSync(fixture.path)
+  const bridge = await startWatchBridge({ conversationId: identity.conversationId })
+  let harness: WatchHarness | null = null
+  try {
+    insertConversation(db, identity.conversationId)
+    seedEntries(db, identity.conversationId, 1, 3)
+    let releaseGate!: () => void
+    harness = startWatch(
+      registeredHandlers(bridge.socketPath, fixture.path),
+      {
+        conversationId: identity.conversationId,
+        instanceId: identity.instanceId,
+        sinceEntryId: 3,
+      },
+      new Promise<void>((resolve) => {
+        releaseGate = resolve
+      }),
+    )
+    const outcome = harness.done.then(
+      () => {
+        return 'aborted'
+      },
+      (error: unknown) => {
+        return String(error)
+      },
+    )
+    await waitFor(() => {
+      return bridge.watchConnectionCount() === 1
+    }, 'watch 接続')
+
+    // 1 回目の push を止めておくと、その間の通知はまとめられて DB を開かないので速い
+    seedEntries(db, identity.conversationId, 4, 4)
+    bridge.emitChanged()
+    await waitFor(() => {
+      return harness !== null && harness.events.length === 1
+    }, '1回目の push (gate 付き)')
+
+    // 1 件 113 byte の通知を 60,000 件 (合計約 6.5 MiB)
+    await bridge.emitChangedUntilRead(60_000)
+    seedEntries(db, identity.conversationId, 5, 5)
+    bridge.emitChanged()
+    releaseGate()
+    await waitFor(() => {
+      return harness !== null && harness.events.length === 2
+    }, '4 MiB を超えたあとの push')
+    expect(
+      mainConversationWatchRpc.event.parse(harness.events[1]).entries.map((entry) => {
+        return entry.entryId
+      }),
+    ).toEqual([5])
+    expect(await Promise.race([outcome, Promise.resolve('watching')])).toBe('watching')
+
+    harness.controller.abort()
+    expect(await outcome).toBe('aborted')
+  } finally {
+    harness?.controller.abort()
+    db.close()
+    await bridge.close()
+    fixture.close()
+  }
+})
+
+test('watch は 1 フレームが 4 MiB を超えたら、区切りの有無によらず終了する', async () => {
+  for (const terminator of ['', '\n']) {
+    const bridge = await startWatchBridge({ conversationId: identity.conversationId })
+    try {
+      const { done } = startWatch(registeredHandlers(bridge.socketPath, '/unused/agent.sqlite'), {
+        conversationId: identity.conversationId,
+        instanceId: identity.instanceId,
+        sinceEntryId: 0,
+      })
+      const rejection = expect(done).rejects.toThrow(/応答上限を超えています/u)
+      await waitFor(() => {
+        return bridge.watchConnectionCount() === 1
+      }, 'watch 接続')
+      bridge.sendRaw(`${'x'.repeat(4 * 1024 * 1024 + 1)}${terminator}`)
+      await rejection
+    } finally {
+      await bridge.close()
+    }
   }
 })
 
