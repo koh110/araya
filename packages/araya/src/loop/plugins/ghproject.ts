@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 
 import { OBSERVATION_TIMEOUT_MS } from '../observe.ts'
 import { isoUtc } from '../model.ts'
+import { typed } from '../../typed.ts'
 import { runBoundedCommand } from '../../infrastructure/process.ts'
 import { replaceAsciiControlCharacters } from '../../infrastructure/ascii-controls.ts'
 import type { DiscoveryPlugin, PluginObservation, PluginOccurrenceView } from '../plugin.ts'
@@ -131,7 +132,7 @@ function boardLine(board: GhProjectBoardData) {
 }
 
 export function ghProjectDiscoveryPlugin() {
-  return {
+  return typed<DiscoveryPlugin<GhProjectBoardData>>({
     id: 'ghproject',
     maxTargets: 4,
     acceptsTarget(target) {
@@ -233,5 +234,5 @@ export function ghProjectDiscoveryPlugin() {
         snapshot: null,
       } satisfies PluginOccurrenceView
     },
-  } satisfies DiscoveryPlugin<GhProjectBoardData>
+  })
 }

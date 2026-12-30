@@ -70,7 +70,6 @@ import {
   pinnedEvidenceKeysOf,
   proposalKeyOf,
   proposalQuestionIdOf,
-  typed,
   utcDayKey,
   type LoopGoal,
   type LoopGoalInput,
@@ -84,6 +83,7 @@ import {
   type LoopState,
 } from './model.ts'
 import { answerDecisionInboxQuestion } from '../decision-inbox.ts'
+import { typed } from '../typed.ts'
 
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000

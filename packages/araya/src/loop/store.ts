@@ -86,9 +86,9 @@ import {
   isProposalAutoDispatchAllowed,
   normalizeGoalInput,
   parseIso,
-  typed,
 } from './model.ts'
 import { nextQueued } from './queue.ts'
+import { typed } from '../typed.ts'
 
 type Lockfile = {
   lock: (target: string, options: Record<string, unknown>) => Promise<() => Promise<void>>

@@ -9,10 +9,10 @@ import {
   type LoopProposalReference,
   type LoopProposalVerificationFailureCode,
   type LoopProposalVerificationStatus,
-  typed,
 } from './model.ts'
 import { OBSERVATION_TIMEOUT_MS } from './observe.ts'
 import type { PluginContext } from './plugin.ts'
+import { typed } from '../typed.ts'
 
 const PROJECT_ITEM_LIMIT = 300
 const REFERENCE_STDOUT_LIMIT_BYTES = 4 * 1024 * 1024
