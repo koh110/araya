@@ -15,6 +15,7 @@ import {
 } from './process.ts'
 import { hasAsciiControlCharacters } from './ascii-controls.ts'
 import { collectSecretValues, createRedactor, isSecretEnvName, type CutSide } from './redaction.ts'
+import { typed } from '../typed.ts'
 
 // Araya の unit file と systemd の操作（systemctl・loginctl の呼び出し）。test では SystemdOps を差し替える
 
@@ -116,9 +117,11 @@ export function selectUnitEnvironment(
 
   selected.set('ARAYA_CODING_AGENT_DIR', resolved.piAgentDir)
 
-  return [...selected.entries()].sort(([left], [right]) => {
-    return left < right ? -1 : left > right ? 1 : 0
-  }) satisfies UnitEnvironment
+  return typed<UnitEnvironment>(
+    [...selected.entries()].sort(([left], [right]) => {
+      return left < right ? -1 : left > right ? 1 : 0
+    }),
+  )
 }
 
 function assertUnitFileValue(label: string, value: string) {
@@ -212,11 +215,11 @@ export function serviceUnitSections(input: ServiceUnitFileInput) {
   }
 
   return {
-    unit: [
+    unit: typed<(readonly [string, string])[]>([
       ['Description', `araya ${input.dataDir}`],
       ['StartLimitIntervalSec', '0'],
-    ] satisfies (readonly [string, string])[],
-    service: [
+    ]),
+    service: typed<(readonly [string, string])[]>([
       ['Type', 'exec'],
       ['ExecStart', execStart],
       ...credential,
@@ -233,8 +236,8 @@ export function serviceUnitSections(input: ServiceUnitFileInput) {
       ['StandardInput', 'null'],
       ['StandardOutput', 'null'],
       ['StandardError', `append:${path.join(input.dataDir, 'logs', LAUNCHER_LOG_NAME)}`],
-    ] satisfies (readonly [string, string])[],
-    install: [['WantedBy', 'default.target']] satisfies (readonly [string, string])[],
+    ]),
+    install: typed<(readonly [string, string])[]>([['WantedBy', 'default.target']]),
   }
 }
 

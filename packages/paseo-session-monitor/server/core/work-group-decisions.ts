@@ -9,6 +9,7 @@ import {
   type WorkGroupDecisionItem,
   type WorkGroupDecisionAnswerInput,
 } from '../../shared/monitor.ts'
+import { typed } from '../../shared/core/typed.ts'
 
 const BRIDGE_PROTOCOL_VERSION = 1
 const MAX_BRIDGE_REQUEST_BYTES = 32 * 1024
@@ -156,11 +157,17 @@ async function requestBridge(
   })
 }
 
+type WorkGroupDecisionsReadResult = {
+  available: boolean
+  items: WorkGroupDecisionItem[]
+  warnings: string[]
+}
+
 export async function readWorkGroupDecisionsThroughBridge(socketPath: string) {
   try {
     const result = await requestBridge(socketPath, 'decision.work-groups.list')
     if (!Array.isArray(result.groups)) throw new Error('invalid_work_group_list')
-    return {
+    return typed<WorkGroupDecisionsReadResult>({
       available: true,
       items: result.groups
         .map((value) => {
@@ -183,17 +190,17 @@ export async function readWorkGroupDecisionsThroughBridge(socketPath: string) {
           })
         }),
       warnings: [],
-    }
+    })
   } catch (error) {
-    return {
+    return typed<WorkGroupDecisionsReadResult>({
       available: false,
-      items: [] satisfies WorkGroupDecisionItem[],
+      items: [],
       warnings: [
         error instanceof Error && error.message === 'unsupported_operation'
           ? 'Araya Bridgeが作業グループ操作に未対応です。Araya側を更新してください。'
           : '作業グループの確認待ちをAraya Bridgeから読み込めませんでした。接続状態を確認してください。',
       ],
-    }
+    })
   }
 }
 

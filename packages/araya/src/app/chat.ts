@@ -17,6 +17,7 @@ import {
   type CommandEmbed,
   type CommandRequest,
 } from './command-types.ts'
+import { typed } from '../typed.ts'
 
 // message を会話に受け付ける条件。接続口の設定がこの形を満たす
 export type ChatAdmission = {
@@ -58,7 +59,7 @@ type FenceBlock = {
 
 type ReplyBlock = { kind: 'text'; line: string } | FenceBlock
 
-type DiscordChatReplySplit = {
+export type DiscordChatReplySplit = {
   chunks: string[]
   // 1 つの fenced code block を複数 message に割る時、chunk 頭で開き直した fence の数
   fenceReopens: number
@@ -187,7 +188,7 @@ export function splitDiscordChatReplyWithFences(
   const trimmed = content.trim()
 
   if (trimmed === '') {
-    return { chunks: [], fenceReopens: 0 } satisfies DiscordChatReplySplit
+    return typed<DiscordChatReplySplit>({ chunks: [], fenceReopens: 0 })
   }
 
   const limit = Math.max(1, Math.floor(maxChars))
@@ -521,7 +522,7 @@ export type DiscordChatHandlerDependencies = {
 }
 
 // CLI / bridge からの control request の結果。text は常に返り、card は構造化表示を持つ edge 向けの追加 payload
-type DiscordControlRunResult = {
+export type DiscordControlRunResult = {
   text: string
   card?: ControlCardPayload
 }
@@ -999,7 +1000,7 @@ export function createChatHandler(deps: DiscordChatHandlerDependencies) {
 
       const text = chunks.join('\n')
 
-      return (card === undefined ? { text } : { text, card }) satisfies DiscordControlRunResult
+      return typed<DiscordControlRunResult>(card === undefined ? { text } : { text, card })
     },
     handle: (message: DiscordChatMessage, reply: DiscordChatReply) => {
       if (!accepting) {

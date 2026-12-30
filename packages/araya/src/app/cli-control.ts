@@ -8,6 +8,7 @@ import {
   readPendingControlRequests,
   type ControlRequest,
 } from '../infrastructure/control-bus.ts'
+import { typed } from '../typed.ts'
 
 export const CLI_CONTROL_POLL_MS = 1000
 const CLI_CONTROL_MAX_PER_TICK = 4
@@ -27,7 +28,7 @@ export type CliControlLoopDependencies = {
   pollMs?: number
 }
 
-type CliControlLoop = {
+export type CliControlLoop = {
   start(): void
   stop(): void
   // test 用に 1 周させる
@@ -112,7 +113,7 @@ export function createCliControlLoop(deps: CliControlLoopDependencies) {
     return handled
   }
 
-  return {
+  return typed<CliControlLoop>({
     start() {
       if (timer !== undefined) {
         return
@@ -132,5 +133,5 @@ export function createCliControlLoop(deps: CliControlLoopDependencies) {
       }
     },
     drainOnce,
-  } satisfies CliControlLoop
+  })
 }
