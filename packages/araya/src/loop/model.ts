@@ -81,6 +81,9 @@ export function parseDiscoveryScope(scope: string) {
 }
 const MAX_CONSTRAINT_ENTRIES = 12
 const MAX_CONSTRAINT_CHARS = 300
+export const MAX_ACTIVE_PREFERENCES = 20
+export const MAX_PREFERENCES_KEPT = 100
+const MAX_PREFERENCE_TEXT_CHARS = 300
 export const MAX_REASON_CHARS = 300
 export const MAX_SUMMARY_CHARS = 700
 export const TICK_MINUTES_MIN = 5
@@ -1029,6 +1032,21 @@ type LoopRunnerState = {
   failureCooldownUntil: string | null
 }
 
+// 人が登録した好み（Issue #10）。訂正しても前の文面は消さず、supersedes でたどる
+export type LoopPreference = {
+  id: string
+  text: string
+  // いつ・どこで決めたか（URL か説明）
+  source: string
+  // 訂正で置き換えた好みの id
+  supersedes: string | null
+  createdAt: string
+  // 訂正か取り下げで使わなくなった時刻。使っている間は null
+  endedAt: string | null
+  // 取り下げた理由。訂正で終わったときは null
+  retireReason: string | null
+}
+
 export type LoopState = {
   version: number
   settings: LoopSettings
@@ -1039,6 +1057,8 @@ export type LoopState = {
   injectRequests: LoopInjectRequest[]
   // 判断待ちへの人間の回答。回答機能より前の state には無い（無いときは回答 0 件として扱う）
   proposalAnswers?: LoopProposalAnswer[]
+  // 人が登録した好み。この機能より前の state には無い（無いときは 0 件として扱う）
+  preferences?: LoopPreference[]
 }
 
 export type LoopGoalInput = {
@@ -2458,6 +2478,86 @@ export function isObservationsShape(value: unknown): value is LoopObservationSna
   })
 }
 
+const PREFERENCE_ID_PATTERN = /^pref-[0-9a-f]{8}$/u
+
+function isPreferenceId(value: unknown) {
+  return typeof value === 'string' && PREFERENCE_ID_PATTERN.test(value)
+}
+
+// 改行や制御文字があると、判断 prompt の別の節に見える行を作れてしまう
+function isPreferenceText(value: unknown) {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= MAX_PREFERENCE_TEXT_CHARS &&
+    !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
+  )
+}
+
+export function preferenceTextOf(name: string, value: string) {
+  const text = value.trim()
+
+  if (!isPreferenceText(text)) {
+    throw loopError(
+      'loop_preference_invalid',
+      `${name} は、改行を含まない 1〜${MAX_PREFERENCE_TEXT_CHARS} 文字にしてください`,
+    )
+  }
+
+  return text
+}
+
+function isPreferenceShape(value: unknown): value is LoopPreference {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, [
+      'id',
+      'text',
+      'source',
+      'supersedes',
+      'createdAt',
+      'endedAt',
+      'retireReason',
+    ]) &&
+    isPreferenceId(value.id) &&
+    isPreferenceText(value.text) &&
+    isPreferenceText(value.source) &&
+    (value.supersedes === null || isPreferenceId(value.supersedes)) &&
+    isCanonicalIsoUtc(value.createdAt) &&
+    (value.endedAt === null || isCanonicalIsoUtc(value.endedAt)) &&
+    (value.retireReason === null ||
+      (value.endedAt !== null && isPreferenceText(value.retireReason)))
+  )
+}
+
+export function activePreferencesOf(preferences: readonly LoopPreference[] | undefined) {
+  return (preferences ?? []).filter((preference) => {
+    return preference.endedAt === null
+  })
+}
+
+function isPreferencesShape(value: unknown) {
+  if (value === undefined) {
+    return true
+  }
+
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_PREFERENCES_KEPT ||
+    !value.every(isPreferenceShape)
+  ) {
+    return false
+  }
+
+  const ids = value.map((preference) => {
+    return preference.id
+  })
+
+  return (
+    new Set(ids).size === ids.length && activePreferencesOf(value).length <= MAX_ACTIVE_PREFERENCES
+  )
+}
+
 // inject request の list 検査
 function isInjectRequestsShape(value: unknown, entryOk: (candidate: unknown) => boolean) {
   return Array.isArray(value) && value.length <= MAX_INJECTS_KEPT && value.every(entryOk)
@@ -2476,7 +2576,7 @@ export function isLoopStateShape(value: unknown): value is LoopState {
     return false
   }
 
-  if (!isProposalAnswersShape(value.proposalAnswers)) {
+  if (!isProposalAnswersShape(value.proposalAnswers) || !isPreferencesShape(value.preferences)) {
     return false
   }
 

@@ -2276,6 +2276,148 @@ test('loop cli status: worker sessions の集計を出し、inject 一覧の経�
   }
 })
 
+function cliWorkEvidenceFixture(finishedAt: string) {
+  const startedAt = '2026-11-19T08:40:00.000Z'
+
+  return {
+    outcome: 'completed',
+    startedAt,
+    finishedAt,
+    durationMs: Date.parse(finishedAt) - Date.parse(startedAt),
+    attempts: 1,
+    delivery: 'worker',
+    target: { kind: 'unknown', reason: 'target unavailable' },
+    verification: { status: 'unknown', reason: 'verification unavailable' },
+    reportRef: null,
+    modelUsage: null,
+  } satisfies LoopInjectRequest['workEvidence']
+}
+
+test('loop cli status: 終了済み作業 session の根拠は pending に押し出されても最大 3 件・finishedAt 順に別出しする', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        // workOutcome だけでは根拠にならない（evidence section には出さない）
+        cliInjectFixture({
+          key: 'loop-inject:outcome-only:1',
+          requestId: 'loop-inject:outcome-only:1',
+          workOutcome: 'completed',
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:evidence:old',
+          requestId: 'loop-inject:evidence:old',
+          workOutcome: 'completed',
+          workEvidence: cliWorkEvidenceFixture('2026-11-19T08:50:00.000Z'),
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:evidence:new',
+          requestId: 'loop-inject:evidence:new',
+          workOutcome: 'completed',
+          workEvidence: cliWorkEvidenceFixture('2026-11-19T08:55:00.000Z'),
+        }),
+        // 直近 3 件を pending / running が占める状態
+        cliInjectFixture({
+          key: 'loop-inject:pending:1',
+          requestId: 'loop-inject:pending:1',
+          status: 'pending',
+          injectedAt: null,
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:pending:2',
+          requestId: 'loop-inject:pending:2',
+          status: 'pending',
+          injectedAt: null,
+        }),
+        cliInjectFixture({
+          key: 'loop-inject:running:1',
+          requestId: 'loop-inject:running:1',
+          startedAt: '2026-11-19T08:59:00.000Z',
+        }),
+      ],
+    })
+
+    const result = await fixture.run(['status'])
+    assert.equal(result.ok, true, result.message)
+    const headerIndex = result.output.indexOf(
+      'recent work sessions (evidence, 上の一覧に無いものを finishedAt の新しい順に最大 3 件',
+    )
+    assert.notEqual(headerIndex, -1, result.output)
+    const evidenceSection = result.output.slice(headerIndex)
+    assert.match(
+      evidenceSection,
+      /- loop-inject:evidence:new \[injected\] dispatch work: completed @ 2026-11-19T08:55:00\.000Z \(900s\)/u,
+    )
+    assert.match(
+      evidenceSection,
+      /- loop-inject:evidence:old \[injected\] dispatch work: completed @ 2026-11-19T08:50:00\.000Z \(600s\)/u,
+    )
+    assert.ok(
+      evidenceSection.indexOf('loop-inject:evidence:new') <
+        evidenceSection.indexOf('loop-inject:evidence:old'),
+      'finishedAt の新しい順に出る',
+    )
+    assert.doesNotMatch(evidenceSection, /loop-inject:outcome-only:1/u)
+    assert.doesNotMatch(evidenceSection, /loop-inject:pending:/u)
+    assert.doesNotMatch(evidenceSection, /loop-inject:running:1/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli status: 依頼の一覧に出ている作業は recent work sessions に重ねて出さない', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [1, 2, 3, 4, 5].map((number) => {
+        return cliInjectFixture({
+          key: `loop-inject:evidence:${number}`,
+          requestId: `loop-inject:evidence:${number}`,
+          workOutcome: 'completed',
+          workEvidence: cliWorkEvidenceFixture(`2026-11-19T08:5${number}:00.000Z`),
+        })
+      }),
+    })
+
+    const result = await fixture.run(['status'])
+    assert.equal(result.ok, true, result.message)
+    // 一覧には末尾 3 件が state の順に出る。一覧に無い 2 件だけが、そのあとに新しい順で続く
+    assert.deepEqual(result.output.match(/loop-inject:evidence:\d/gu), [
+      'loop-inject:evidence:3',
+      'loop-inject:evidence:4',
+      'loop-inject:evidence:5',
+      'loop-inject:evidence:2',
+      'loop-inject:evidence:1',
+    ])
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli status: 根拠のある作業がすべて依頼の一覧に出ていれば recent work sessions を出さない', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    await writeCliEvidenceState(fixture.dataDir, {
+      injectRequests: [
+        cliInjectFixture({
+          workOutcome: 'completed',
+          workEvidence: cliWorkEvidenceFixture('2026-11-19T08:55:00.000Z'),
+        }),
+      ],
+    })
+
+    const result = await fixture.run(['status'])
+    assert.equal(result.ok, true, result.message)
+    assert.match(result.output, /loop-inject:cli-proposal:1/u)
+    assert.doesNotMatch(result.output, /recent work sessions/u)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop cli status: 実行直前の確認で止めた依頼は、開始時刻が残っていても実行中・失敗と数えない', async () => {
   const fixture = await makeLoopCliFixture()
 
@@ -3019,4 +3161,85 @@ test('loop cli: subcommand 単位のヘルプに項目と置換・追記の違�
   assert.match(help, /全置換/u)
   assert.match(loopSubcommandHelp(['settings', 'set', '-h']) ?? '', /--proposal-ttl-hours/u)
   assert.equal(loopSubcommandHelp(['status', '--help']), null)
+})
+
+test('loop cli preference: 好みを登録・訂正・取り下げし、履歴つきで一覧する', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    const added = await fixture.run([
+      'preference',
+      'add',
+      '--text',
+      '小さい PR に分ける',
+      '--source',
+      'issue #10',
+    ])
+    assert.equal(added.ok, true, added.message)
+    const firstId = /pref-[0-9a-f]{8}/u.exec(added.output)?.[0] ?? ''
+    const corrected = await fixture.run([
+      'preference',
+      'correct',
+      '--id',
+      firstId,
+      '--text',
+      'test を先に書く',
+      '--source',
+      '会話で訂正',
+    ])
+    assert.equal(corrected.ok, true, corrected.message)
+    const secondId = /→ (pref-[0-9a-f]{8})/u.exec(corrected.output)?.[1] ?? ''
+
+    assert.equal(
+      (await fixture.run(['preference', 'list'])).output,
+      [
+        '使っている好み: 1 件（最大 20 件）',
+        `- ${secondId} test を先に書く`,
+        `    出所: 会話で訂正 / 登録: ${LOOP_NOW_ISO} / 訂正前: ${firstId}`,
+        '使わなくなった好み: 1 件',
+        `- ${firstId} 小さい PR に分ける`,
+        `    出所: issue #10 / 登録: ${LOOP_NOW_ISO} / 終了: ${LOOP_NOW_ISO}（訂正後: ${secondId}）`,
+      ].join('\n'),
+    )
+
+    const retired = await fixture.run([
+      'preference',
+      'retire',
+      '--id',
+      secondId,
+      '--reason',
+      '方針が変わった',
+    ])
+    assert.equal(retired.ok, true, retired.message)
+    const listed = (await fixture.run(['preference', 'list'])).output
+    assert.match(listed, /^使っている好み: 0 件/u)
+    assert.match(listed, /（取り下げ: 方針が変わった）$/mu)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop cli preference: 項目が足りない・余るときは、保存せずに使い方を出す', async () => {
+  const fixture = await makeLoopCliFixture()
+
+  try {
+    for (const args of [
+      ['add', '--text', '好み'],
+      ['add', '--text', '好み', '--source', '会話', '--id', 'pref-00000000'],
+      ['correct', '--text', '好み', '--source', '会話'],
+      ['retire', '--id', 'pref-00000000'],
+      ['remove', '--id', 'pref-00000000'],
+    ]) {
+      const result = await fixture.run(['preference', ...args])
+      assert.equal(result.ok, false)
+      assert.match(
+        result.message,
+        /^loop_invalid_argument: .+\naraya loop preference list \| add \| correct \| retire$/mu,
+      )
+    }
+
+    assert.equal((await readLoopState(fixture.dataDir)).preferences, undefined)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
 })

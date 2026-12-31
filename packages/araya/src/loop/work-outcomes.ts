@@ -33,6 +33,8 @@ export type LoopWorkRecord = {
   changedUrls: string[] | null
 }
 
+type FinishedWork = LoopWorkRecord & { endedAtMs: number }
+
 type GitHubItemState = {
   outcome: 'pr_merged' | 'pr_closed' | 'pr_open' | 'issue_closed' | 'issue_open'
   // 作成・更新の時刻
@@ -44,12 +46,15 @@ type GitHubItemState = {
 type ItemResult = GitHubItemState['outcome'] | 'unknown' | 'unchanged' | 'out_of_scope'
 
 type GoalSummary = {
-  // null は goal を特定できない作業
-  goalKey: string | null
   works: number
   verification: Record<LoopWorkRecord['verification'], number>
   items: Record<ItemResult, number>
   worksWithoutChangedUrls: number
+  // PR・Issue を更新しなかったと確かめられた作業と、更新したかを確かめられない作業
+  worksWithoutUpdates: number
+  worksWithUnknownUpdates: number
+  // 2 つ以上の作業が更新した PR・Issue
+  sharedItems: number
   durationsMs: number[]
   totalTokens: number
   worksWithoutTokens: number
@@ -69,6 +74,11 @@ export function outcomePeriodOf(days: string | undefined, nowMs: number) {
   }
 
   return { days: parsed, sinceMs: nowMs - parsed * DAY_MS }
+}
+
+// 比較で読む範囲の始まり。直近 N 日と同じ長さの期間を、その前にもう 1 つ取る
+export function comparisonSinceMsOf(period: ReturnType<typeof outcomePeriodOf>) {
+  return period.sinceMs - period.days * DAY_MS
 }
 
 // 同じ PR・Issue を 1 件に寄せる key。GitHub の番号は PR と Issue で共通
@@ -337,14 +347,13 @@ function certaintyOf(result: ItemResult) {
 }
 
 function summarizeGoal(input: {
-  goalKey: string | null
   repositories: readonly string[]
-  records: readonly (LoopWorkRecord & { endedAtMs: number })[]
+  records: readonly FinishedWork[]
   states: ReadonlyMap<string, GitHubItemState>
 }) {
   const results = new Map<string, ItemResult>()
+  const updatedBy = new Map<string, number>()
   const summary: GoalSummary = {
-    goalKey: input.goalKey,
     works: input.records.length,
     verification: { passed: 0, failed: 0, unknown: 0 },
     items: {
@@ -358,6 +367,9 @@ function summarizeGoal(input: {
       out_of_scope: 0,
     },
     worksWithoutChangedUrls: 0,
+    worksWithoutUpdates: 0,
+    worksWithUnknownUpdates: 0,
+    sharedItems: 0,
     durationsMs: [],
     totalTokens: 0,
     worksWithoutTokens: 0,
@@ -376,6 +388,9 @@ function summarizeGoal(input: {
     if (record.changedUrls === null) {
       summary.worksWithoutChangedUrls += 1
     }
+
+    const updated = new Set<string>()
+    let unknown = record.changedUrls === null
 
     for (const url of record.changedUrls ?? []) {
       const reference = githubIssueReferenceOf(url)
@@ -397,12 +412,30 @@ function summarizeGoal(input: {
       if (current === undefined || certaintyOf(result) > certaintyOf(current)) {
         results.set(key, result)
       }
+
+      if (result === 'unknown') {
+        unknown = true
+      } else if (result !== 'unchanged' && result !== 'out_of_scope') {
+        updated.add(key)
+      }
+    }
+
+    for (const key of updated) {
+      updatedBy.set(key, (updatedBy.get(key) ?? 0) + 1)
+    }
+
+    if (updated.size === 0) {
+      summary[unknown ? 'worksWithUnknownUpdates' : 'worksWithoutUpdates'] += 1
     }
   }
 
   for (const result of results.values()) {
     summary.items[result] += 1
   }
+
+  summary.sharedItems = [...updatedBy.values()].filter((works) => {
+    return works > 1
+  }).length
 
   return summary
 }
@@ -425,15 +458,11 @@ function medianOf(values: readonly number[]) {
   return sorted[Math.floor(sorted.length / 2)] ?? 0
 }
 
-function summaryLines(summary: GoalSummary, purged: boolean) {
+function summaryLines(summary: GoalSummary, title: string) {
   const { items, verification } = summary
 
   return [
-    `${
-      summary.goalKey === null
-        ? 'goal を特定できない作業'
-        : `goal ${summary.goalKey}${purged ? '（削除済み）' : ''}`
-    }: ${summary.works} 件`,
+    `${title}: ${summary.works} 件`,
     `  検証: 成功 ${verification.passed} / 失敗 ${verification.failed} / 不明 ${verification.unknown}`,
     `  PR: merge 済み ${items.pr_merged} / open ${items.pr_open} / merge せず close ${items.pr_closed}`,
     `  Issue: close 済み ${items.issue_closed} / open ${items.issue_open}`,
@@ -459,46 +488,202 @@ function summaryLines(summary: GoalSummary, purged: boolean) {
   ]
 }
 
-export async function loopWorkOutcomesText(input: {
+// 作業が無い期間の 0 を、短い・安いと読ませない
+const NO_WORKS_TEXT = '作業なし'
+
+function medianDurationText(summary: GoalSummary) {
+  return summary.works === 0 ? NO_WORKS_TEXT : durationText(medianOf(summary.durationsMs))
+}
+
+function tokensPerWorkText(summary: GoalSummary) {
+  const counted = summary.works - summary.worksWithoutTokens
+
+  if (counted === 0) {
+    return summary.works === 0 ? NO_WORKS_TEXT : '不明'
+  }
+
+  return Math.round(summary.totalTokens / counted).toLocaleString('en-US')
+}
+
+function comparisonLines(input: {
+  title: string
+  // 前の期間の始まりより後に作った goal だけ
+  createdAt: string | null
+  days: number
+  previous: GoalSummary
+  current: GoalSummary
+}) {
+  const { previous, current } = input
+
+  function change(read: (summary: GoalSummary) => number | string) {
+    return `${read(previous)} → ${read(current)}`
+  }
+
+  function hasAny(read: (summary: GoalSummary) => number) {
+    return read(previous) + read(current) > 0
+  }
+
+  function verification(status: keyof GoalSummary['verification']) {
+    return change((summary) => {
+      return summary.verification[status]
+    })
+  }
+
+  function items(result: ItemResult) {
+    return change((summary) => {
+      return summary.items[result]
+    })
+  }
+
+  function unknownItems(summary: GoalSummary) {
+    return summary.items.unknown
+  }
+
+  function worksWithoutTokens(summary: GoalSummary) {
+    return summary.worksWithoutTokens
+  }
+
+  return [
+    `${input.title}: ${change((summary) => {
+      return summary.works
+    })} 件`,
+    ...(input.createdAt === null
+      ? []
+      : [
+          `  goal の作成は ${input.createdAt} で、前の ${input.days} 日の始まりより後です。期間の長さがそろっていません`,
+        ]),
+    `  検証: 成功 ${verification('passed')} / 失敗 ${verification('failed')} / 不明 ${verification('unknown')}`,
+    `  PR: merge 済み ${items('pr_merged')} / open ${items('pr_open')} / merge せず close ${items('pr_closed')}`,
+    `  Issue: close 済み ${items('issue_closed')} / open ${items('issue_open')}`,
+    ...(hasAny(unknownItems) ? [`  結末が不明の PR・Issue: ${change(unknownItems)} 件`] : []),
+    `  複数の作業が更新した PR・Issue: ${change((summary) => {
+      return summary.sharedItems
+    })} 件`,
+    `  PR・Issue を更新しなかった作業: ${change((summary) => {
+      return summary.worksWithoutUpdates
+    })} 件（確かめられない作業 ${change((summary) => {
+      return summary.worksWithUnknownUpdates
+    })} 件）`,
+    `  所要時間の中央値: ${change(medianDurationText)}`,
+    `  token: 合計 ${change((summary) => {
+      return summary.totalTokens.toLocaleString('en-US')
+    })} / 1 作業あたり ${change(tokensPerWorkText)}${
+      hasAny(worksWithoutTokens)
+        ? `（使用量が不明の作業 ${change(worksWithoutTokens)} 件を含まない）`
+        : ''
+    }`,
+  ]
+}
+
+function finishedWorksOf(records: readonly LoopWorkRecord[]) {
+  return records.flatMap((record) => {
+    return record.endedAtMs === null ? [] : [{ ...record, endedAtMs: record.endedAtMs }]
+  })
+}
+
+function runningText(running: number) {
+  return running === 0 ? '' : `（ほかに実行中 ${running} 件）`
+}
+
+// goal ごとに分ける。goal を特定できない作業は null にまとめ、最後に置く
+function worksByGoal(works: readonly FinishedWork[]) {
+  const worksOf = new Map<string | null, FinishedWork[]>()
+
+  for (const work of works) {
+    for (const goalKey of work.goalKeys.length === 0 ? [null] : work.goalKeys) {
+      worksOf.set(goalKey, [...(worksOf.get(goalKey) ?? []), work])
+    }
+  }
+
+  return [...worksOf].toSorted(([left], [right]) => {
+    return left === null ? 1 : right === null ? -1 : left.localeCompare(right)
+  })
+}
+
+function goalTitleOf(goalKey: string | null, goal: LoopGoal | undefined) {
+  return goalKey === null
+    ? 'goal を特定できない作業'
+    : `goal ${goalKey}${goal === undefined ? '（削除済み）' : ''}`
+}
+
+const COUNTING_NOTE =
+  '複数の goal の作業は、それぞれの goal に数えます。PR・Issue は、goal の対象 repository のもので、作業中に作成・更新されたことを GitHub の記録で確かめたものだけを数えます。'
+
+type OutcomesInput = {
   records: readonly LoopWorkRecord[]
   goals: readonly LoopGoal[]
   period: ReturnType<typeof outcomePeriodOf>
   github: GitHubReadContext
-}) {
-  const finished = input.records.flatMap((record) => {
-    return record.endedAtMs === null ? [] : [{ ...record, endedAtMs: record.endedAtMs }]
-  })
-  const running = input.records.length - finished.length
+}
+
+export async function loopWorkOutcomesText(input: OutcomesInput) {
+  const finished = finishedWorksOf(input.records)
   const states = await readChangedItems(finished, input.goals.flatMap(repositoriesOf), input.github)
-  const recordsOf = new Map<string | null, typeof finished>()
 
-  for (const record of finished) {
-    for (const goalKey of record.goalKeys.length === 0 ? [null] : record.goalKeys) {
-      recordsOf.set(goalKey, [...(recordsOf.get(goalKey) ?? []), record])
-    }
-  }
-
-  const goalOf = new Map(
-    input.goals.map((goal) => {
-      return [goal.key, goal]
-    }),
-  )
   return [
     `Loop の作業の集計: 直近 ${input.period.days} 日に始まった作業（${isoUtc(input.period.sinceMs)} 以降）\n` +
-      `終わった作業 ${finished.length} 件${running === 0 ? '' : `（ほかに実行中 ${running} 件）`}`,
-    ...[...recordsOf]
-      .toSorted(([left], [right]) => {
-        // goal を特定できない作業は最後に置く
-        return left === null ? 1 : right === null ? -1 : left.localeCompare(right)
+      `終わった作業 ${finished.length} 件${runningText(input.records.length - finished.length)}`,
+    ...worksByGoal(finished).map(([goalKey, records]) => {
+      const goal = input.goals.find((candidate) => {
+        return candidate.key === goalKey
       })
-      .map(([goalKey, records]) => {
-        const goal = goalKey === null ? undefined : goalOf.get(goalKey)
 
-        return summaryLines(
-          summarizeGoal({ goalKey, repositories: repositoriesOf(goal), records, states }),
-          goal === undefined,
-        ).join('\n')
-      }),
-    '複数の goal の作業は、それぞれの goal に数えます。PR・Issue は、goal の対象 repository のもので、作業中に作成・更新されたことを GitHub の記録で確かめたものだけを数えます。',
+      return summaryLines(
+        summarizeGoal({ repositories: repositoriesOf(goal), records, states }),
+        goalTitleOf(goalKey, goal),
+      ).join('\n')
+    }),
+    COUNTING_NOTE,
+  ].join('\n\n')
+}
+
+// 直近 N 日と、その前の N 日を並べる。records は comparisonSinceMsOf 以降に始まった作業
+export async function loopWorkComparisonText(input: OutcomesInput) {
+  const { days, sinceMs } = input.period
+  const previousSinceMs = comparisonSinceMsOf(input.period)
+  const finished = finishedWorksOf(input.records)
+  const states = await readChangedItems(finished, input.goals.flatMap(repositoriesOf), input.github)
+
+  function isPrevious(work: FinishedWork) {
+    return work.startedAtMs < sinceMs
+  }
+
+  const previousWorks = finished.filter(isPrevious).length
+
+  return [
+    [
+      `Loop の作業の比較: 前の ${days} 日（${isoUtc(previousSinceMs)} 以降） → 直近 ${days} 日（${isoUtc(sinceMs)} 以降）`,
+      `終わった作業 ${previousWorks} → ${finished.length - previousWorks} 件${runningText(input.records.length - finished.length)}`,
+      ...(previousWorks === 0
+        ? [
+            `前の ${days} 日に終わった作業がありません。作業が無かったのか、記録が残っていないのかは区別できません。`,
+          ]
+        : []),
+    ].join('\n'),
+    ...worksByGoal(finished).map(([goalKey, records]) => {
+      const goal = input.goals.find((candidate) => {
+        return candidate.key === goalKey
+      })
+      const repositories = repositoriesOf(goal)
+
+      return comparisonLines({
+        title: goalTitleOf(goalKey, goal),
+        createdAt:
+          goal !== undefined && Date.parse(goal.createdAt) > previousSinceMs
+            ? goal.createdAt
+            : null,
+        days,
+        previous: summarizeGoal({ repositories, records: records.filter(isPrevious), states }),
+        current: summarizeGoal({
+          repositories,
+          records: records.filter((work) => {
+            return !isPrevious(work)
+          }),
+          states,
+        }),
+      }).join('\n')
+    }),
+    'PR・Issue の結末は、集計した時点の状態です。前の期間の方が、merge や close までの時間が長くなります。goal や設定を変えた影響も混ざるので、差だけで良し悪しは決まりません。',
+    COUNTING_NOTE,
   ].join('\n\n')
 }

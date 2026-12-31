@@ -279,12 +279,28 @@ function settleStreamStart(
   }
 }
 
+// model 切り替え 1 回分の観測記録（#216 段階 1）。挙動は変えず、切り替えた事実だけを残す。
+// message・応答本文・secret は含めない。
+export type ModelFallbackLogEvent = {
+  from: ConfigModelReference
+  to: ConfigModelReference
+  kind: ReturnType<ReturnType<typeof createFallbackEvidence>['classify']>['kind']
+  status?: number
+  retryAfterMs?: number
+  durationMs: number
+}
+
+function defaultModelFallbackLogger(event: ModelFallbackLogEvent) {
+  process.stderr.write(`${JSON.stringify({ type: 'araya_model_fallback', ...event })}\n`)
+}
+
 // Pi Durable の generation は models.streamSimple() を呼ぶため、response error の前に fallback stream を試す。
 // 既存toolResultを含む同じcontextで切り替え、回答内容をすでに出力した後は二重応答を避けて切り替えない。
 export function withAgentModelFallbacks(
   models: ModelRuntime,
   candidates: readonly ConfigModelReference[],
   resolveThinkingLevel?: (candidate: ConfigModelReference) => PiThinkingLevel | undefined,
+  onFallback: (event: ModelFallbackLogEvent) => void = defaultModelFallbackLogger,
 ) {
   const chain = candidates.filter((candidate) => {
     return models.getModel(candidate.provider, candidate.id) !== undefined
@@ -347,6 +363,7 @@ export function withAgentModelFallbacks(
           continue
         }
 
+        const attemptStartedAt = Date.now()
         const fallbackReasoning = resolveThinkingLevel?.(target)
         const targetOptions: Parameters<ModelRuntime['stream']>[2] =
           index === firstIndex || !applyFallbackReasoning || fallbackReasoning === undefined
@@ -385,6 +402,20 @@ export function withAgentModelFallbacks(
             !targetOptions?.signal?.aborted &&
             evidence.shouldFallback()
           ) {
+            const classification = evidence.classify()
+            const next = chain[index + 1]
+            if (next !== undefined) {
+              onFallback({
+                from: { provider: targetModel.provider, id: targetModel.id },
+                to: next,
+                kind: classification.kind,
+                ...(classification.status !== undefined ? { status: classification.status } : {}),
+                ...(classification.retryAfterMs !== undefined
+                  ? { retryAfterMs: classification.retryAfterMs }
+                  : {}),
+                durationMs: Date.now() - attemptStartedAt,
+              })
+            }
             lastRetryableFailure = failure
             continue
           }
@@ -405,6 +436,20 @@ export function withAgentModelFallbacks(
             index < chain.length - 1 &&
             evidence.shouldFallback()
           ) {
+            const classification = evidence.classify()
+            const next = chain[index + 1]
+            if (next !== undefined) {
+              onFallback({
+                from: { provider: targetModel.provider, id: targetModel.id },
+                to: next,
+                kind: classification.kind,
+                ...(classification.status !== undefined ? { status: classification.status } : {}),
+                ...(classification.retryAfterMs !== undefined
+                  ? { retryAfterMs: classification.retryAfterMs }
+                  : {}),
+                durationMs: Date.now() - attemptStartedAt,
+              })
+            }
             useFallback = true
             break
           }

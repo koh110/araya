@@ -7,6 +7,7 @@ import { test } from 'vite-plus/test'
 import { fileURLToPath } from 'node:url'
 
 import { readProcessEnvironment } from './config.ts'
+import { parsePackedPackage } from './support/npm-pack.ts'
 
 // #109 段階 2: 実インストール確認。scripts/deploy.sh と同じ手順で
 // @araya/shared と root の tarball を pack し、一時 prefix に実 install して
@@ -60,14 +61,7 @@ async function packTarball(args: string[], packDirectory: string, env: NodeJS.Pr
     REPO_ROOT,
   )
   assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
-  const metadata: unknown = JSON.parse(result.stdout)
-  assert.ok(Array.isArray(metadata) && metadata.length === 1, 'npm pack metadata が不正')
-  const packedPackage: unknown = metadata[0]
-  assert.ok(isRecord(packedPackage), 'npm pack metadata が不正')
-  if (typeof packedPackage.filename !== 'string') {
-    throw new Error('npm pack metadata の filename が不正')
-  }
-  const archivePath = path.join(packDirectory, packedPackage.filename)
+  const archivePath = path.join(packDirectory, parsePackedPackage(result.stdout).filename)
   assert.ok((await fs.stat(archivePath)).size > 0, 'tarball が空')
   return archivePath
 }

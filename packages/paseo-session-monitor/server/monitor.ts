@@ -10,6 +10,7 @@ import {
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
+  loopGoalSwitchRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
   loopStateJsonReadRpc,
@@ -29,6 +30,7 @@ import {
   prepareLoopGoalDeletionThroughBridge,
   purgeLoopGoalThroughBridge,
   retireLoopGoalThroughBridge,
+  switchLoopGoalThroughBridge,
   updateLoopGoalThroughBridge,
 } from './core/loop-control.ts'
 import {
@@ -53,7 +55,7 @@ export { defaultAgentDbPath, defaultLoopStatePath } from './config.ts'
 function assertLoopGoalMutationEnabled() {
   if (!loopGoalEditingEnabled()) {
     throw new Error(
-      '明示的な Loop state path または Bridge socket path が設定されているため、Goal の編集・削除を無効にしています',
+      '明示的な Loop state path または Bridge socket path が設定されているため、Goal の操作を無効にしています',
     )
   }
 }
@@ -126,6 +128,10 @@ export function registerMonitorHandlers(server: PluginServerContext) {
     assertLoopGoalMutationEnabled()
     await updateLoopGoalThroughBridge(defaultFrontendBridgeSocketPath(), input)
     return { updated: true as const }
+  })
+  server.handle(loopGoalSwitchRpc, async (input) => {
+    assertLoopGoalMutationEnabled()
+    return await switchLoopGoalThroughBridge(defaultFrontendBridgeSocketPath(), input)
   })
   server.handle(loopGoalDeletePrepareRpc, async (input) => {
     assertLoopGoalMutationEnabled()

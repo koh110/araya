@@ -9,6 +9,7 @@ import { createRequire } from 'node:module'
 
 import { shellQuote } from '../src/infrastructure/systemd.ts'
 import { readProcessEnvironment } from './config.ts'
+import { parsePackedPackage } from './support/npm-pack.ts'
 
 // scripts/deploy.sh（npm run deploy）の test。npm と、npm が入れる araya を偽物にする。本物の npm を使う test と、
 // 本物の araya の CLI を使う test もある。どの test も、利用者の prefix・dataDir・systemd には触れない
@@ -969,18 +970,8 @@ test('deploy: 実際のnpm pack archiveにPi Durable Providerのruntime filesを
     )
 
     assert.deepEqual(result.exit, { code: 0, signal: null }, result.stderr)
-    const metadata: unknown = JSON.parse(result.stdout)
-    if (!Array.isArray(metadata)) {
-      throw new Error('npm pack did not return archive metadata')
-    }
-    const packedPackage = metadata[0]
-    assert.ok(isRecord(packedPackage))
-    const packedFilename = packedPackage.filename
-    if (typeof packedFilename !== 'string') {
-      throw new Error('npm pack did not return an archive filename')
-    }
-    assert.ok((await fs.stat(path.join(packDirectory, packedFilename))).size > 0)
-    const packedFiles = packedPackage.files
+    const { filename, files: packedFiles } = parsePackedPackage(result.stdout)
+    assert.ok((await fs.stat(path.join(packDirectory, filename))).size > 0)
     if (!Array.isArray(packedFiles)) {
       throw new Error('npm pack did not return its file list')
     }

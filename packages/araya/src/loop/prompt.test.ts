@@ -20,6 +20,7 @@ import {
   type LoopProposal,
   type LoopProposalAnswer,
   type LoopProposalContext,
+  type LoopPreference,
 } from './model.ts'
 import type { LoopObservation } from './observe.ts'
 
@@ -878,4 +879,49 @@ test('loop prompt: answer prompt は提案の記録が見つからないとき�
   })
   assert.doesNotMatch(requestHuman.content, /別の承認経路/u)
   assert.doesNotMatch(requestHuman.content, /# 提案の種類/u)
+})
+
+test('loop prompt: 使っている好みだけを出所つきで見せ、許可や承認を広げる根拠にさせない', () => {
+  function promptWith(input: { preferences?: readonly LoopPreference[] }) {
+    return buildDecisionPrompt({
+      goals: [goalFixture()],
+      settings: defaultState().settings,
+      observation: observationFixture(),
+      recentRuns: [],
+      nowMs: NOW_MS,
+      ...input,
+    })
+  }
+
+  const active = {
+    id: 'pref-00000001',
+    text: '小さい PR に分ける',
+    source: 'issue #10',
+    supersedes: null,
+    createdAt: '2026-12-30T00:00:00.000Z',
+    endedAt: null,
+    retireReason: null,
+  } satisfies LoopPreference
+  const prompt = promptWith({
+    preferences: [
+      {
+        ...active,
+        id: 'pref-00000002',
+        text: '取り下げた文面',
+        endedAt: '2026-12-31T00:00:00.000Z',
+        retireReason: '不要になった',
+      },
+      active,
+    ],
+  })
+
+  assert.match(
+    prompt,
+    /^# 人が登録した好み（全 goal 共通）\n- 小さい PR に分ける（出所: issue #10 \/ 登録: 2026-12-30T00:00:00\.000Z）\n/mu,
+  )
+  assert.match(prompt, /goal の許可を広げる根拠や、人間の承認を省く根拠にはしません/u)
+  assert.doesNotMatch(prompt, /取り下げた文面/u)
+  // 好みが無ければ、prompt はこれまでと変わらない
+  assert.equal(promptWith({ preferences: [] }), promptWith({}))
+  assert.doesNotMatch(promptWith({}), /人が登録した好み/u)
 })

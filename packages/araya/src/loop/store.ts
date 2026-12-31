@@ -47,6 +47,7 @@ import {
   WATCHDOG_HOURS_MIN,
   deliverableProposalAnswersOf,
   effectiveProposalAnswersOf,
+  goalPatrolDue,
   goalPatrolKeyOf,
   loopError,
   injectKeyOf,
@@ -86,6 +87,11 @@ import {
   isProposalAutoDispatchAllowed,
   normalizeGoalInput,
   parseIso,
+  MAX_ACTIVE_PREFERENCES,
+  MAX_PREFERENCES_KEPT,
+  activePreferencesOf,
+  preferenceTextOf,
+  type LoopPreference,
 } from './model.ts'
 import { nextQueued } from './queue.ts'
 import { typed } from '../typed.ts'
@@ -711,7 +717,8 @@ export async function setGoalStatus(
   dataDir: string,
   key: string,
   status: LoopGoal['status'],
-  expected?: LoopGoalDeletionExpectation,
+  // 操作した人が見ていた goal。違っていれば変えない
+  expected?: LoopGoalDeletionExpectation | Pick<LoopGoal, 'status'>,
 ) {
   return await updateLoopState(dataDir, (state) => {
     const goal = state.goals.find((entry) => {
@@ -721,7 +728,14 @@ export async function setGoalStatus(
     if (goal === undefined) {
       throw loopError('loop_goal_not_found', `goal key ${key} がありません`)
     }
-    if (
+    if (expected !== undefined && 'status' in expected) {
+      if (goal.status !== expected.status) {
+        throw loopError(
+          'loop_goal_changed',
+          `goal ${key.trim()} は status ${goal.status} です。再読込してください`,
+        )
+      }
+    } else if (
       expected !== undefined &&
       (goal.identity !== expected.identity || loopGoalDeletionRevision(goal) !== expected.revision)
     ) {
@@ -1307,6 +1321,8 @@ export type LoopInjectSkip =
   | 'verification_required'
   // patrol 対象の goal が active でない（paused / retired）
   | 'goal_not_active'
+  // 前の巡査が終わったばかりで、次の期限が来ていない
+  | 'not_due'
 
 export type LoopInjectEnqueue = {
   request: LoopInjectRequest | null
@@ -1612,6 +1628,11 @@ export async function enqueueGoalPatrolInject(dataDir: string, goalKey: string, 
       }).length >= state.settings.maxInjectsPerDay
     ) {
       return { request: null, skipped: 'daily_limit' }
+    }
+
+    // 呼び出し側が期限を判定してからここまでの間に、前の巡査が終わっていることがある
+    if (goal.lastPatrolAt !== null && !goalPatrolDue(goal, state.settings, nowMs)) {
+      return { request: null, skipped: 'not_due' }
     }
 
     // patrol request は proposal を持たない（proposalKey は empty）。patrolGoalKey が対象 goal
@@ -2296,5 +2317,87 @@ export async function recordLoopDigest(dataDir: string, nowMs: number) {
     state.loop.lastDigestAt = isoUtc(nowMs)
 
     return utcDayKey(nowMs)
+  })
+}
+
+function activePreferenceOf(state: LoopState, id: string) {
+  const preference = activePreferencesOf(state.preferences).find((candidate) => {
+    return candidate.id === id
+  })
+
+  if (preference === undefined) {
+    throw loopError('loop_preference_not_found', `使っている好みに ${id} はありません`)
+  }
+
+  return preference
+}
+
+// 保持の上限を超えた分は、早く終わったものから消す。使っている好みは消さない
+function keptPreferencesOf(preferences: readonly LoopPreference[]) {
+  const dropped = new Set(
+    preferences
+      .flatMap(({ id, endedAt }) => {
+        return endedAt === null ? [] : [{ id, endedAt }]
+      })
+      .toSorted((left, right) => {
+        return left.endedAt.localeCompare(right.endedAt)
+      })
+      .slice(0, Math.max(0, preferences.length - MAX_PREFERENCES_KEPT))
+      .map(({ id }) => {
+        return id
+      }),
+  )
+
+  return preferences.filter(({ id }) => {
+    return !dropped.has(id)
+  })
+}
+
+// 好みを登録する。supersedes を渡すと、その好みを使うのをやめて置き換える
+export async function recordPreference(
+  dataDir: string,
+  input: { text: string; source: string; supersedes: string | null },
+  nowMs = Date.now(),
+) {
+  return await updateLoopState(dataDir, (state) => {
+    const preference = {
+      id: `pref-${randomBytes(4).toString('hex')}`,
+      text: preferenceTextOf('text', input.text),
+      source: preferenceTextOf('source', input.source),
+      supersedes: input.supersedes,
+      createdAt: isoUtc(nowMs),
+      endedAt: null,
+      retireReason: null,
+    } satisfies LoopPreference
+
+    if (input.supersedes !== null) {
+      activePreferenceOf(state, input.supersedes).endedAt = preference.createdAt
+    }
+
+    if (activePreferencesOf(state.preferences).length >= MAX_ACTIVE_PREFERENCES) {
+      throw loopError(
+        'loop_preference_limit',
+        `使う好みは最大 ${MAX_ACTIVE_PREFERENCES} 件です。使わないものを取り下げてください`,
+      )
+    }
+
+    state.preferences = keptPreferencesOf([...(state.preferences ?? []), preference])
+
+    return preference
+  })
+}
+
+export async function retirePreference(
+  dataDir: string,
+  id: string,
+  reason: string,
+  nowMs = Date.now(),
+) {
+  return await updateLoopState(dataDir, (state) => {
+    const preference = activePreferenceOf(state, id)
+    preference.retireReason = preferenceTextOf('reason', reason)
+    preference.endedAt = isoUtc(nowMs)
+
+    return preference
   })
 }

@@ -70,6 +70,7 @@ test('session monitor registers its read and Goal lifecycle RPCs', () => {
   assertTruthy(handlers.has('session-monitor.main-conversation-stop'))
   assertTruthy(handlers.has('session-monitor.session-stop'))
   assertTruthy(handlers.has('session-monitor.update-loop-goal'))
+  assertTruthy(handlers.has('session-monitor.switch-loop-goal'))
   assertTruthy(handlers.has('session-monitor.prepare-loop-goal-deletion'))
   assertTruthy(handlers.has('session-monitor.retire-loop-goal'))
   assertTruthy(handlers.has('session-monitor.purge-loop-goal'))
@@ -139,18 +140,17 @@ test('session monitor refuses goal edits when an explicit Loop state path is con
       identity: '4c145ad8-646c-4c58-9102-16dd8959d25b',
       revision: 'a'.repeat(64),
     }
-    for (const name of [
-      'session-monitor.prepare-loop-goal-deletion',
-      'session-monitor.retire-loop-goal',
-      'session-monitor.purge-loop-goal',
-    ]) {
+    for (const [name, input] of [
+      ['session-monitor.switch-loop-goal', { key: 'goal', action: 'pause' }],
+      ['session-monitor.prepare-loop-goal-deletion', { key: 'goal' }],
+      ['session-monitor.retire-loop-goal', expectation],
+      ['session-monitor.purge-loop-goal', expectation],
+    ] as const) {
       const handler = handlers.get(name)
       assertTruthy(handler)
       await expect(async () => {
-        return Promise.resolve(
-          handler(name.endsWith('prepare-loop-goal-deletion') ? { key: 'goal' } : expectation),
-        )
-      }).rejects.toThrow(/Goal の編集・削除を無効/u)
+        return Promise.resolve(handler(input))
+      }).rejects.toThrow(/Goal の操作を無効/u)
     }
   } finally {
     for (const [key, value] of [

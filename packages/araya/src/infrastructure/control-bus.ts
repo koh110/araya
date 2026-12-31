@@ -18,6 +18,8 @@ export type ControlRequest = {
   createdAt: string
   // outcomes の集計期間。値の検証は slash command と同じ control kernel が行う
   days?: string
+  // outcomes で、直前の同じ長さの期間と比べる
+  compare?: true
 }
 
 export type ControlResult = {
@@ -116,6 +118,7 @@ function toControlRequest(value: Record<string, unknown>) {
     source: 'cli',
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
     ...(typeof value.days === 'string' ? { days: value.days } : {}),
+    ...(value.compare === true ? { compare: true } : {}),
   } satisfies ControlRequest
 }
 

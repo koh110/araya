@@ -312,6 +312,312 @@ function requestFrame(socketPath: string, frame: string | Buffer) {
   })
 }
 
+test('frontend bridge: restart replays a durable submission without calling submit again (#83)', async () => {
+  const dataDir = await makeDataDir('durable')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  let submitCalls = 0
+  const durable = new Map<string, number>()
+  const sessionWithDurable = {
+    describe: () => {
+      return { conversationId: 741 }
+    },
+    submissionStatus: async (requestId: string) => {
+      const submissionId = durable.get(requestId)
+      if (submissionId === undefined) return { status: 'unknown' as const }
+      return {
+        status: 'accepted' as const,
+        receipt: { requestId, submissionId, conversationId: 741 },
+      }
+    },
+  }
+  const submit = async (
+    input: { requestId: string },
+    onAccepted: (receipt: {
+      requestId: string
+      submissionId: number
+      conversationId: number
+    }) => void,
+  ) => {
+    submitCalls += 1
+    durable.set(input.requestId, submitCalls)
+    onAccepted({ requestId: input.requestId, submissionId: submitCalls, conversationId: 741 })
+    return 'accepted response'
+  }
+  const first = createFrontendBridge({ dataDir, session: sessionWithDurable, submit })
+  try {
+    await first.start()
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        JSON.stringify({
+          version: 1,
+          id: 'before-restart',
+          op: 'conversation.submit',
+          requestId: 'restart-req-1',
+          content: 'first input',
+        }) + '\n',
+      ),
+      {
+        version: 1,
+        id: 'before-restart',
+        ok: true,
+        result: {
+          status: 'accepted',
+          requestId: 'restart-req-1',
+          submissionId: 1,
+          conversationId: 741,
+        },
+      },
+    )
+    assert.equal(submitCalls, 1)
+  } finally {
+    await first.close()
+  }
+  const second = createFrontendBridge({ dataDir, session: sessionWithDurable, submit })
+  try {
+    await second.start()
+    // 再起動後の再送は durable 照会で既存 receipt を返し、submit を呼ばない
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        JSON.stringify({
+          version: 1,
+          id: 'after-restart',
+          op: 'conversation.submit',
+          requestId: 'restart-req-1',
+          content: 'first input',
+        }) + '\n',
+      ),
+      {
+        version: 1,
+        id: 'after-restart',
+        ok: true,
+        result: {
+          status: 'accepted',
+          requestId: 'restart-req-1',
+          submissionId: 1,
+          conversationId: 741,
+        },
+      },
+    )
+    assert.equal(submitCalls, 1)
+  } finally {
+    await second.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+type BridgeSubmit = NonNullable<Parameters<typeof createFrontendBridge>[0]['submit']>
+
+// durable の照会を test から 1 件ずつ終わらせる。received と lookups の番号は submit が届いた順に対応する
+function createHeldLookup() {
+  const received = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const
+  const lookups = [Promise.withResolvers<void>(), Promise.withResolvers<void>()] as const
+  const submitted: string[] = []
+  let count = 0
+
+  async function submit(
+    { requestId, content }: Parameters<BridgeSubmit>[0],
+    onAccepted: Parameters<BridgeSubmit>[1],
+  ) {
+    submitted.push(content)
+    onAccepted({ requestId, submissionId: submitted.length, conversationId: 741 })
+    return 'accepted response'
+  }
+
+  return {
+    received,
+    lookups,
+    submitted,
+    submit,
+    session: {
+      // conversationId を付けた submit が届くたびに 1 回呼ばれる
+      describe: () => {
+        received[count]?.resolve()
+        count += 1
+        return { conversationId: 741 }
+      },
+      submissionStatus: async (requestId: string) => {
+        await lookups[count - 1]?.promise
+        return submitted.length === 0
+          ? { status: 'unknown' as const }
+          : {
+              status: 'accepted' as const,
+              receipt: { requestId, submissionId: 1, conversationId: 741 },
+            }
+      },
+    },
+  }
+}
+
+function submitFrame(id: string, content: string) {
+  return `${JSON.stringify({
+    version: 1,
+    id,
+    op: 'conversation.submit',
+    requestId: 'overlap-1',
+    conversationId: 741,
+    content,
+  })}\n`
+}
+
+function acceptedFrame(id: string) {
+  return {
+    version: 1,
+    id,
+    ok: true,
+    result: {
+      status: 'accepted',
+      requestId: 'overlap-1',
+      submissionId: 1,
+      conversationId: 741,
+    },
+  }
+}
+
+test('frontend bridge: durable の照会中に同じ依頼が重なっても submit は 1 回だけ呼ぶ (#83)', async () => {
+  const dataDir = await makeDataDir('overlap')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const held = createHeldLookup()
+  const bridge = createFrontendBridge({ dataDir, session: held.session, submit: held.submit })
+
+  try {
+    await bridge.start()
+    const first = requestFrame(socketPath, submitFrame('first', 'same input'))
+    await held.received[0].promise
+    const second = requestFrame(socketPath, submitFrame('second', 'same input'))
+    await held.received[1].promise
+    // どちらの照会も、まだ受付がない時点の結果（unknown）を返す
+    held.lookups[0].resolve()
+    held.lookups[1].resolve()
+
+    assert.deepEqual(await Promise.all([first, second]), [
+      acceptedFrame('first'),
+      acceptedFrame('second'),
+    ])
+    assert.deepEqual(held.submitted, ['same input'])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: durable の照会中に同じ requestId で別の内容が受け付けられたら拒否する (#83)', async () => {
+  const dataDir = await makeDataDir('conflict')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const held = createHeldLookup()
+  const bridge = createFrontendBridge({ dataDir, session: held.session, submit: held.submit })
+
+  try {
+    await bridge.start()
+    const first = requestFrame(socketPath, submitFrame('first', 'first input'))
+    await held.received[0].promise
+    const second = requestFrame(socketPath, submitFrame('second', 'second input'))
+    await held.received[1].promise
+    held.lookups[0].resolve()
+    assert.deepEqual(await first, acceptedFrame('first'))
+    // 2 件目の照会は、1 件目が受け付けられたあとの結果（accepted）を返す
+    held.lookups[1].resolve()
+
+    assert.deepEqual(await second, {
+      version: 1,
+      id: 'second',
+      ok: false,
+      error: { code: 'request_id_conflict' },
+    })
+    assert.deepEqual(held.submitted, ['first input'])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: durable の照会中に受付を止めたら submit を呼ばない (#83)', async () => {
+  const dataDir = await makeDataDir('stop-lookup')
+  const held = createHeldLookup()
+  const bridge = createFrontendBridge({ dataDir, session: held.session, submit: held.submit })
+
+  try {
+    await bridge.start()
+    const response = requestFrame(
+      frontendBridgeSocketPath(dataDir),
+      submitFrame('stopping', 'input'),
+    )
+    await held.received[0].promise
+    bridge.stopAccepting()
+    held.lookups[0].resolve()
+
+    assert.deepEqual(await response, {
+      version: 1,
+      id: 'stopping',
+      ok: false,
+      error: { code: 'bridge_stopping' },
+    })
+    assert.deepEqual(held.submitted, [])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: durable の照会に失敗しても新しい依頼を受け付ける (#83)', async () => {
+  const dataDir = await makeDataDir('no-lookup')
+  const held = createHeldLookup()
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      ...held.session,
+      submissionStatus: async () => {
+        throw new Error('lookup failed')
+      },
+    },
+    submit: held.submit,
+  })
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(frontendBridgeSocketPath(dataDir), submitFrame('first', 'input')),
+      acceptedFrame('first'),
+    )
+    assert.deepEqual(held.submitted, ['input'])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('frontend bridge: durable で失敗が確定した依頼は submit せずに失敗の code を返す (#83)', async () => {
+  const dataDir = await makeDataDir('failed')
+  const held = createHeldLookup()
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      ...held.session,
+      submissionStatus: async (requestId: string) => {
+        return {
+          status: 'failed' as const,
+          receipt: { requestId, submissionId: 1, conversationId: 741 },
+          errorCode: 'araya_turn_failed',
+        }
+      },
+    },
+    submit: held.submit,
+  })
+
+  try {
+    await bridge.start()
+    assert.deepEqual(
+      await requestFrame(frontendBridgeSocketPath(dataDir), submitFrame('resent', 'input')),
+      { version: 1, id: 'resent', ok: false, error: { code: 'araya_turn_failed' } },
+    )
+    assert.deepEqual(held.submitted, [])
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('frontend bridge: submission queue identity change is returned as a hard rejection', async () => {
   const dataDir = await makeDataDir('submit-identity')
   const bridge = createFrontendBridge({

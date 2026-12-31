@@ -14,10 +14,12 @@ Paseo のサイドバーに **Araya** として表示されるプラグイン。
   - Goals 欄の JSON 編集ボタンから Loop state 全体を編集可能。JSON と Loop state schema を検証し、古い表示からの上書きは拒否する
   - JSON の読書きは Araya owner Bridge 経由。Paseo plugin は state file を直接書かず、Araya 側の lock・atomic write を使う
   - Goals 欄の各Goal行から個別の編集ダイアログを直接開ける。Goal 専用編集は objective / scope / constraints / reviewAt が対象。status・作成日時・最終巡査日時などは表示のみ
+  - 各Goal行から、active の Goal は一時停止、paused の Goal は再開できる。CLI の `araya loop goal pause` / `araya loop goal resume` と同じ処理を使う。一時停止した Goal は新しい巡査と提案の対象から外れる。受付済みの依頼と実行中の作業は取り消さない。再開では、過ぎたレビュー期限を延長する
+  - 一時停止・再開の操作は、画面の表示が古く、Goal の今の status と合わない場合は何も変えず、理由を表示して読み直す。retired の Goal には操作を出さない
   - 各Goal行から status に応じて退役または削除を開始できる。active / paused は先に退役し、retired のGoalだけを別途確認して完全削除する
   - 削除確認は永続identityとGoal revisionをowner storeのlock内で照合する。確認後にGoalが変わった場合は拒否し、詳細を再読込する
   - 完全削除後も過去のruns / proposals / inject requestsのgoalKeysと観測履歴は残る。Goal本体とGoal単位のfingerprintは削除される
-  - Goal編集・退役・削除はAraya owner Bridge経由。Paseo pluginからLoop stateを直接書き換えない
+  - Goalの編集・一時停止・再開・退役・削除はAraya owner Bridge経由。Paseo pluginからLoop stateを直接書き換えない
 - **判断待ちの一覧**
   - 一覧・アーカイブ取得、回答、アーカイブ操作は Araya owner Bridge 経由。作業グループの一覧・回答も同じ「判断待ち」画面からBridge経由で行い、Paseo側に判断状態や別Inboxを作らない
   - bridge.sock が未起動・切断・source 不完全の場合は状態を明示し、キャッシュや空配列を「判断なし」とは表示しない
@@ -33,9 +35,9 @@ Paseo のサイドバーに **Araya** として表示されるプラグイン。
   - 判断待ちと Loop state JSON の読書きは Araya Bridge 経由
   - セッション履歴と Main conversation の表示前に API key / token / password / URL userinfo らしき値を `[REDACTED]` に置換。thinking block は表示しない
 
-Goal の編集・退役・削除は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
+Goal の編集・一時停止・再開・退役・削除は `ARAYA_DATA_DIR`（既定 `~/.araya`）配下の `loop/state.json` と
 `frontend/bridge.sock` の既定構成でのみ有効。`ARAYA_LOOP_STATE` または
-`ARAYA_FRONTEND_BRIDGE_SOCKET` を明示指定すると、安全のためGoalの編集・削除は無効になる。
+`ARAYA_FRONTEND_BRIDGE_SOCKET` を明示指定すると、安全のためこれらの操作は無効になる。
 JSON 編集は設定済み Bridge を使い、要求した state path が Bridge owner の path と一致する場合だけ保存する。
 相対パスの `ARAYA_DATA_DIR` はプロセスの作業ディレクトリ基準で絶対パスに解決する。
 

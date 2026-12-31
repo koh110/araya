@@ -16,6 +16,9 @@ import { createNotificationStore } from './store.ts'
 // 実 store を使う timeout テストの待ち時間。10ms のような短い値は CPU 負荷下で tracker 操作そのものが
 // timeout し、検証したい挙動ではなく I/O の揺らぎで失敗するため、負荷でも超えない余裕を持たせる
 const STORE_BACKED_SINK_TIMEOUT_MS = 250
+// 配送状態を読み書きする期限。省略すると sink と同じ 250ms になり、遅い disk では 25 件分の記録を
+// 順に書くだけで超える。確かめたいのは sink の timeout なので、こちらでは打ち切らない長さにする
+const STORE_BACKED_TRACKER_TIMEOUT_MS = 10_000
 
 // timeout で待たれなかった markFailed などが store の直列キューに残り得る。
 // 直列化された読み取りを 1 回挟んでキューが空になってから fixture を消し、削除中の書込みによる ENOTEMPTY を避ける
@@ -523,6 +526,7 @@ test('notification dispatcher: late timeout does not overlap retry or skip chunk
   }
   const dispatcher = createNotificationDispatcher({
     sinkTimeoutMs: STORE_BACKED_SINK_TIMEOUT_MS,
+    trackerTimeoutMs: STORE_BACKED_TRACKER_TIMEOUT_MS,
     tracker: store,
     nowMs: () => {
       return nowMs
@@ -594,6 +598,7 @@ test('notification dispatcher: hung attempts do not starve later pending events'
   })
   const dispatcher = createNotificationDispatcher({
     sinkTimeoutMs: STORE_BACKED_SINK_TIMEOUT_MS,
+    trackerTimeoutMs: STORE_BACKED_TRACKER_TIMEOUT_MS,
     tracker: store,
     nowMs: () => {
       return nowMs

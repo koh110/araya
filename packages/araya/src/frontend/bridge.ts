@@ -154,6 +154,8 @@ type BridgeRequest =
       json: string
       expectedRevision: string
     }
+  | { version: 1; id: string; op: 'loop.goal.pause'; key: string }
+  | { version: 1; id: string; op: 'loop.goal.resume'; key: string }
   | {
       version: 1
       id: string
@@ -614,6 +616,19 @@ function validateRequest(value: unknown) {
           options: value.options,
         },
       }
+    }
+
+    if (value.op === 'loop.goal.pause' || value.op === 'loop.goal.resume') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'key'].includes(key)
+        }) ||
+        typeof value.key !== 'string' ||
+        !LOOP_GOAL_KEY_PATTERN.test(value.key)
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return { ok: true, request: { version: 1, id, op: value.op, key: value.key } }
     }
 
     if (value.op === 'loop.goal.delete.prepare') {
@@ -1463,7 +1478,16 @@ export function createFrontendBridge(deps: {
     state.acceptanceResponders.clear()
   }
 
-  function startSubmission(
+  // 照会に失敗しても新規受付は止めない
+  async function readDurableSubmission(requestId: string) {
+    try {
+      return await deps.session.submissionStatus?.(requestId)
+    } catch {
+      return undefined
+    }
+  }
+
+  async function startSubmission(
     socket: Socket,
     request: Extract<BridgeRequest, { op: 'conversation.submit' }>,
   ) {
@@ -1476,6 +1500,13 @@ export function createFrontendBridge(deps: {
       return
     }
     const contentDigest = createHash('sha256').update(request.content).digest('hex')
+    // bridge 再起動後はメモリ上の受付がないので、durable の受付を照会する
+    const durable = submissions.has(request.requestId)
+      ? undefined
+      : await readDurableSubmission(request.requestId)
+
+    // 照会を待つ間に、同じ requestId が受け付けられることがある。照会の結果よりメモリ上の受付を
+    // 優先し、ここから reserveSubmission までは await を挟まない
     const existing = submissions.get(request.requestId)
 
     if (existing !== undefined) {
@@ -1499,6 +1530,37 @@ export function createFrontendBridge(deps: {
         registerAcceptanceResponder(existing, socket, request.id)
       }
 
+      return
+    }
+
+    // durable に受付があれば submit を再呼び出しせず既存の receipt を返す
+    // （Pi Durable の再送の意味と一致させる）。unknown・照会失敗は新規受付へ進む
+    if (durable?.status === 'accepted' || durable?.status === 'done') {
+      if (
+        request.conversationId !== undefined &&
+        durable.receipt.conversationId !== request.conversationId
+      ) {
+        respondIfConnected(socket, errorResponse(request.id, 'conversation_identity_changed'))
+        return
+      }
+      respondIfConnected(socket, submissionAcceptedResponse(request.id, durable.receipt))
+      return
+    }
+
+    if (durable?.status === 'failed') {
+      respondIfConnected(
+        socket,
+        errorResponse(
+          request.id,
+          /^[a-z0-9_]{1,64}$/u.test(durable.errorCode) ? durable.errorCode : 'submission_failed',
+        ),
+      )
+      return
+    }
+
+    // 照会を待つ間に停止が始まっていれば、新しい依頼は受け付けない
+    if (!accepting) {
+      respondIfConnected(socket, errorResponse(request.id, 'bridge_stopping'))
       return
     }
 
@@ -2170,7 +2232,7 @@ export function createFrontendBridge(deps: {
     }
 
     if (request.op === 'conversation.submit') {
-      startSubmission(socket, request)
+      void startSubmission(socket, request)
       return
     }
 
@@ -2241,6 +2303,8 @@ export function createFrontendBridge(deps: {
     }
 
     if (
+      request.op === 'loop.goal.pause' ||
+      request.op === 'loop.goal.resume' ||
       request.op === 'loop.goal.delete.prepare' ||
       request.op === 'loop.goal.delete.retire' ||
       request.op === 'loop.goal.delete.purge'
@@ -2248,6 +2312,26 @@ export function createFrontendBridge(deps: {
       socket.setTimeout(0)
       void (async () => {
         try {
+          if (request.op === 'loop.goal.pause' || request.op === 'loop.goal.resume') {
+            const pausing = request.op === 'loop.goal.pause'
+            // CLI の goal pause / resume と同じ処理。古い画面からの操作で、退役した goal を戻さない
+            const goal = await setGoalStatus(
+              deps.dataDir,
+              request.key,
+              pausing ? 'paused' : 'active',
+              { status: pausing ? 'active' : 'paused' },
+            )
+            respondIfConnected(
+              socket,
+              successResponse(request.id, {
+                goalStatusPersisted: true,
+                key: goal.key,
+                status: goal.status,
+              }),
+            )
+            return
+          }
+
           if (request.op === 'loop.goal.delete.prepare') {
             respondIfConnected(
               socket,

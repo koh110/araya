@@ -35,6 +35,9 @@ import {
   isLoopProposalPending,
   type LoopSettings,
   type LoopState,
+  MAX_ACTIVE_PREFERENCES,
+  activePreferencesOf,
+  type LoopPreference,
 } from '../loop/model.ts'
 import {
   enqueueLoopInject,
@@ -51,6 +54,8 @@ import {
   loopStateFilePath,
   type LoopGoalUpdatePatch,
   type LoopGoalPurge,
+  recordPreference,
+  retirePreference,
 } from '../loop/store.ts'
 import { loopImprovementsText } from '../loop/improvements.ts'
 import { renderProposalContext } from '../loop/proposal-context.ts'
@@ -171,6 +176,14 @@ const SETTINGS_SET_HELP = [
   '  araya loop settings set --proposal-ttl-hours 720',
 ].join('\n')
 
+const PREFERENCE_HELP = [
+  'araya loop preference list | add | correct | retire',
+  '  add --text "<好み>" --source "<出所>"',
+  '  correct --id <id> --text "<新しい文面>" --source "<出所>"   # 前の文面は履歴に残る',
+  '  retire --id <id> --reason "<理由>"   # 使うのをやめる。履歴に残る',
+  '  全 goal 共通です。1 つの goal だけの決まりは goal の constraints に書いてください。',
+].join('\n')
+
 /** --help が指す subcommand 単位のヘルプ。該当がなければ null（呼び出し側が全体ヘルプを出す） */
 export function loopSubcommandHelp(args: readonly string[]) {
   const positionals = args.filter((arg) => {
@@ -187,6 +200,10 @@ export function loopSubcommandHelp(args: readonly string[]) {
 
   if (positionals[0] === 'settings' && positionals[1] === 'set') {
     return SETTINGS_SET_HELP
+  }
+
+  if (positionals[0] === 'preference') {
+    return PREFERENCE_HELP
   }
 
   return null
@@ -709,6 +726,41 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
   ].join('\n')
 }
 
+// 直近の inject 一覧（state の末尾 3 件）では pending / running に押し出されて見えなくなる
+// 終了済み作業 session の根拠を、workEvidence を持つものだけ finishedAt の新しい順に別出しする（Paseo 概況の recentWorkSessions と同じ考え方）。
+// 一覧（listed）に出ている作業は根拠もそこに出ているので、重ねて出さない
+const RECENT_WORK_SESSIONS_SHOWN = 3
+
+function recentWorkSessionLines(
+  state: LoopState,
+  listed: readonly LoopInjectRequest[],
+  nowMs: number,
+) {
+  const sessions = state.injectRequests
+    .filter((request) => {
+      return (
+        request.workOutcome != null && request.workEvidence != null && !listed.includes(request)
+      )
+    })
+    .sort((left, right) => {
+      return (right.workEvidence?.finishedAt ?? '').localeCompare(
+        left.workEvidence?.finishedAt ?? '',
+      )
+    })
+    .slice(0, RECENT_WORK_SESSIONS_SHOWN)
+
+  if (sessions.length === 0) {
+    return []
+  }
+
+  return [
+    `recent work sessions (evidence, 上の一覧に無いものを finishedAt の新しい順に最大 ${RECENT_WORK_SESSIONS_SHOWN} 件。workEvidence が無いものは成功としない)`,
+    ...sessions.map((request) => {
+      return `  - ${request.key} [${request.status}] ${request.decision} work: ${workText(request, nowMs)}`
+    }),
+  ]
+}
+
 function workFollowUpText(
   state: LoopState,
   injectKey: string,
@@ -856,10 +908,12 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
       `inject requests: pending ${countInjects(state, 'pending')} / injected ${countInjects(state, 'injected')} / failed ${countInjects(state, 'failed')} / awaiting_verification ${countInjects(state, 'awaiting_verification')} / blocked ${countInjects(state, 'blocked')}（保持 ${MAX_INJECTS_KEPT} 件）`,
       `worker sessions: running ${running} / finished ${finished} / no record ${state.injectRequests.length - running - finished}`,
     )
+    const listed = state.injectRequests.slice(-3)
     lines.push(
-      ...state.injectRequests.slice(-3).map((request) => {
+      ...listed.map((request) => {
         return injectLine(state, request, nowMs)
       }),
+      ...recentWorkSessionLines(state, listed, nowMs),
     )
   }
 
@@ -979,6 +1033,109 @@ function recentRunsText(runs: LoopState['runs'], limit: number) {
       }`
     })
     .join('\n')
+}
+
+function preferencesText(preferences: readonly LoopPreference[]) {
+  const active = activePreferencesOf(preferences)
+  const ended = preferences
+    .filter((preference) => {
+      return preference.endedAt !== null
+    })
+    .toReversed()
+
+  // 訂正で終わった好みには理由が無いので、置き換えた好みを示す
+  function endReasonText({ id, retireReason }: LoopPreference) {
+    if (retireReason !== null) {
+      return `取り下げ: ${retireReason}`
+    }
+
+    return `訂正後: ${
+      preferences.find((preference) => {
+        return preference.supersedes === id
+      })?.id ?? '不明'
+    }`
+  }
+
+  return [
+    `使っている好み: ${active.length} 件（最大 ${MAX_ACTIVE_PREFERENCES} 件）`,
+    ...active.flatMap((preference) => {
+      return [
+        `- ${preference.id} ${preference.text}`,
+        `    出所: ${preference.source} / 登録: ${preference.createdAt}${preference.supersedes === null ? '' : ` / 訂正前: ${preference.supersedes}`}`,
+      ]
+    }),
+    `使わなくなった好み: ${ended.length} 件`,
+    ...ended.flatMap((preference) => {
+      return [
+        `- ${preference.id} ${preference.text}`,
+        `    出所: ${preference.source} / 登録: ${preference.createdAt} / 終了: ${preference.endedAt}（${endReasonText(preference)}）`,
+      ]
+    }),
+  ].join('\n')
+}
+
+async function runPreferenceCommand(
+  subcommand: string | undefined,
+  options: Record<string, string>,
+  { dataDir, stdout, nowMs }: LoopCommandDependencies,
+) {
+  // どの項目も必須。足りない・余るときは、保存する前に止める
+  function valuesOf<Name extends string>(...names: readonly Name[]) {
+    assertKnownOptions(options, [...names, 'data-dir'], PREFERENCE_HELP)
+
+    return (name: Name) => {
+      const value = options[name]
+
+      if (value === undefined) {
+        throw new Error(`loop_invalid_argument: --${name} が必要です\n${PREFERENCE_HELP}`)
+      }
+
+      return value
+    }
+  }
+
+  if (subcommand === 'list') {
+    valuesOf()
+    stdout(preferencesText((await readLoopState(dataDir)).preferences ?? []))
+
+    return
+  }
+
+  if (subcommand === 'add') {
+    const valueOf = valuesOf('text', 'source')
+    const added = await recordPreference(
+      dataDir,
+      { text: valueOf('text'), source: valueOf('source'), supersedes: null },
+      nowMs(),
+    )
+    stdout(`好みを登録しました: ${added.id} ${added.text}\n  次に model を呼ぶ判断から使います`)
+
+    return
+  }
+
+  if (subcommand === 'correct') {
+    const valueOf = valuesOf('id', 'text', 'source')
+    const corrected = await recordPreference(
+      dataDir,
+      { text: valueOf('text'), source: valueOf('source'), supersedes: valueOf('id') },
+      nowMs(),
+    )
+    stdout(
+      `好みを訂正しました: ${corrected.supersedes} → ${corrected.id} ${corrected.text}\n  次に model を呼ぶ判断から使います`,
+    )
+
+    return
+  }
+
+  if (subcommand === 'retire') {
+    const valueOf = valuesOf('id', 'reason')
+    const retired = await retirePreference(dataDir, valueOf('id'), valueOf('reason'), nowMs())
+    stdout(`好みを取り下げました: ${retired.id} ${retired.text}`)
+
+    return
+  }
+
+  throw new Error(`loop_invalid_argument: preference の subcommand が必要です\n${PREFERENCE_HELP}`)
 }
 
 export async function runLoopCommand(args: readonly string[], deps: LoopCommandDependencies) {
@@ -1351,6 +1508,12 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     )
   }
 
+  if (command === 'preference') {
+    await runPreferenceCommand(subcommand, options, { ...deps, dataDir })
+
+    return
+  }
+
   if (command === 'dispatch') {
     if (key === undefined || key === '') {
       throw new Error('loop_invalid_argument: araya loop dispatch --key <proposal key>')
@@ -1497,6 +1660,6 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
   }
 
   throw new Error(
-    `loop_invalid_argument: 不明な command: ${command}（status / goal / settings / proposal / dispatch / inject / evidence / improvements / runs / reset-schedule、記録の保持は直近 ${MAX_RUNS_KEPT} 件）`,
+    `loop_invalid_argument: 不明な command: ${command}（status / goal / settings / preference / proposal / dispatch / inject / evidence / improvements / runs / reset-schedule、記録の保持は直近 ${MAX_RUNS_KEPT} 件）`,
   )
 }

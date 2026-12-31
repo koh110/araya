@@ -79,9 +79,10 @@ function printHelp() {
     bot が次の poll（既定 1 秒）で実行して <ARAYA_DATA_DIR>/control/results/ に応答を書く。
     [--wait-seconds N]（既定 30、上限 120）。bot が応答しないときは araya service status で稼働を確かめる。
     境界は <ARAYA_DATA_DIR> の control dir を書ける OS user（bot process と同じ user なら agent の shell からも叩ける）。
-  araya outcomes [--days N]
+  araya outcomes [--days N] [--compare]
     直近 N 日（1〜90、既定 7）の Loop の作業を goal ごとに集計する（read-only。CLI 専用）。作業の件数・検証結果・PR と Issue の結末・
     所要時間・token を出し、確かめられないものは「不明」として数える。稼働中の bot が GitHub を読むので 1 分以上かかることがある。
+    --compare を付けると、その前の N 日と並べる。
 
   Discord slash command と CLI の対応（loop は subcommand・option 名まで同じ。slash 側は -- を使わない）:
     /araya status・stop・reset                       = araya status・stop・reset
@@ -118,6 +119,10 @@ function printHelp() {
     [--conversation-read true|false]（true で loop 判断 run にメイン会話の transcript を読む read-only tool が入る。既定 false）
     mode は既定 dry_run（判断の記録だけ。作業は実行しない）。mode=active は「承認済みの dispatch proposal をメイン会話へ
     inject してよい」という gate で、autoDispatch（既定 false）を true にしたときだけ loop 自身の判断で inject します。
+  araya loop preference list | add | correct | retire
+    人が登録した好み（全 goal 共通。CLI 専用）の一覧と変更。add は --text "<好み>" --source "<出所>"、
+    correct は --id <id> --text "<新しい文面>" --source "<出所>"、retire は --id <id> --reason "<理由>"。前の文面は履歴に残る。
+    使っている好みは、次に model を呼ぶ判断の prompt に入る。goal の許可は広がらない。
   araya loop dispatch --key <proposal key>
     proposal list の key を人間が承認して、メイン会話へ流す inject request を作る（bot process の次の poll で届く）。
     inject してよい decision は dispatch / investigate（investigate は main 会話の read-only 調査案件になる）。dry_run では作りません。mode=active でも autoDispatch=false ならこの command が承認です。

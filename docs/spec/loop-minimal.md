@@ -69,7 +69,7 @@ systemctl --user start "$unit"
 araya service status
 ```
 
-`stop` が完了して unit が inactive になった後にだけ copy する。copy または確認に失敗した場合も、原因を確認した後に unit を再開する。稼働中の hot backup は一貫性を確認していないので使わない。
+`stop` が完了して unit が inactive になった後にだけ copy する。copy または確認に失敗した場合も、原因を確認した後に unit を再開する。稼働中に取る場合は `agent.sqlite` と 1 組にし、取る順序も守る必要があるので（[実測した条件](pi-durable-capability-matrix.md#バックアップ--復旧)）、この手順では行わない。
 
 ### restore
 
@@ -174,6 +174,7 @@ araya loop goal add --key araya-quality \
 - `reviewAt` を過ぎた active goal は tick 冒頭で **model を呼ばず自動 `paused`** になり、goal ごとに 1 件案内を送る。人間の応答は `goal resume`（続ける）か `goal retire`（終わらせる）。loop が同じ空腹を繰り返さないための期限付きの歯止め。
 - `lastPatrolAt` は goal ごとの **定期巡査の基準時刻**（`null` か ISO UTC。「goal の定期巡査」）。`goal add` / migration 後は `null` で、**巡査 inject の delivery 成功只在り進む**（失敗・retry では進めない）。`goal update` は `createdAt` / `lastPatrolAt` を保持する（goal 編集で巡査基準をリセットしない）。巡査期限の判定基準は `lastPatrolAt ?? updatedAt ?? createdAt`。CLI の `goal list` は `lastPatrolAt: …（未巡査）` を出す
 - `goal resume`（`setGoalStatus active`）は review 期限も扱う: **過ぎた期限は `settings.goalReviewDays` 分伸ばす**（過ぎていない期限は動かさない／無期限の goal は `null` のまま／`goalReviewDays=0` なら無期限に戻す）。`goal pause` は期限を変えない。resume が期限を伸ばさないと、次の tick で即再 pause になる（test で固定）。
+- Paseo の画面からの一時停止・再開（Bridge の `loop.goal.pause` / `loop.goal.resume`）も、CLI と同じ `setGoalStatus` を使う。画面の表示が古い場合に備え、一時停止は `active`、再開は `paused` の goal だけに効く。それ以外の status なら何も変えず、`loop_goal_changed` と今の status を返す（退役した goal を戻さない）。
 - **`goal purge --key <key>` は retired の goal だけを state から除く（Issue #72: retire の 2 段目）**。retire は goal を `retired` にするだけで goal 一覧・`goal list`・digest・prompt の goal block に残り続けるため、役割を終えた goal を一覧から落とす手段として purge を置く。purge は **key を明示した 1 件だけの削除**で、自動・暗黙・期限ベースの purge はしない（`retired` を自動で purge する code は無い）。
   - gate は status だけ: `active` / `paused` は `loop_goal_not_retired`（`先に araya loop goal retire --key <key>` を書く）、goal 一覧に無い key は `loop_goal_not_found`。`retired` だけが通る（goal が 0 件になっても state は valid で、`goal list` / `status` / `evidence` / `proposal history` はそのまま読める）
   - 消すのは `state.goals` の該当 1 件と **goal 単位の derived data**（`loop.goalFingerprints` の該当 key）だけ。fingerprint を残すと `anyGoalChanged` が「goal が消えた」変化として precheck を越えて model を呼ぶ（test で固定）。goal を追加・更新するとき tick は `goalFingerprintsOf(goals, repos)` から作り直すので、purge 直後の occurrence は noop のまま
@@ -181,11 +182,23 @@ araya loop goal add --key araya-quality \
   - evidence への影響: `goalEvidenceOf` は goal 単位なので、purge した goal の delivery 後 evidence は以後作らない。CLI の `araya loop evidence` は goal 一覧に無い key を参照する成功 delivery の件数と key を「purge した goal の delivery 後 evidence は作りません（retire 妥当性の検証は purge 前に /loop evidence で）」の案内として出す（retire 妥当性の検証は purge 前に済ませる、という順序を user-facing に書く）
   - 取り消しできない（undo は無い）。同じ key の goal は `goal add` で作り直せるが、history の goalKeys と同じ key になる（key を再利用して新しい goal を置く運用は人間の判断）
 
+## 好み（`araya loop preference` / Issue #10）
+
+人が登録した好みを、出所と履歴つきで `state.json` の `preferences` に残し、Loop の判断 prompt に渡す。CLI 専用で、Discord の slash command には無い。
+
+- **全 goal 共通**: 1 つの goal だけの決まりは、これまでどおり goal の `constraints` に書く。
+- **許可は広がらない**: prompt には、goal の `constraints` を優先し、許可を広げる根拠や承認を省く根拠にしないと書く。自動で実行へ渡すかどうかの gate（`mode`・`autoDispatch`・日次上限）は、好みを見ない。
+- **前の文面は消さない**: `correct` は新しい好みを作り、`supersedes` で前の好みを指す。`retire` は理由を残す。
+- **会話や回答から自動では作らない**: ただし CLI は、人と agent のどちらが登録したかを区別できない。
+- **使われるのは、次に model を呼ぶ判断から**: 登録しても、観測に変化が無ければ precheck が model を呼ばない。作業 session と定期巡査の prompt には、まだ渡さない。
+- **上限**: 使う好みは 20 件まで。履歴を含めて 100 件まで残し、超えた分は早く終わったものから消す。文面・出所・理由は、改行を含まない 300 文字まで。
+- 好みは model provider に送られるので、秘密の値を書かない。
+
 ## schedule（occurrence）
 
 bot loop（`run()`）は各周回で `injectOnce()` → `patrolOnce()` → `tickOnce()` の順に 1 回ずつ呼び、そのあと **次の行動期限まで寝る**（deadline ベース sleep、`nextWakeDelayMs`）。run するのは **occurrence**（`loop:<ISO UTC>` key）単位。
 
-- **sleep 時間**（`nextWakeDelayMs(state, now)`、pure 関数）は tick occurrence 期限・review 期限切れ・goal 巡査期限・pending inject の delivery を gate と一緒に計算する。delivery 可能な pending inject（`attempts < MAX_INJECT_ATTEMPTS`）か review 期限切れの active goal があれば 0、巡査は `lastPatrolAt` → `updatedAt` → `createdAt` の基準＋`goalPatrolMinutes`（cooldown 中は cooldown 解除、同一 goal の巡査 pending は除外）、tick は `lastOccurrenceAt` ＋ `tickMinutes`（no-catch-up 規則を mirror）で、候補の最小（期限超過は 0）を返す。期限が何も無ければ idle 上限 `LOOP_SLEEP_MAX_MS`（15 分）
+- **sleep 時間**（`nextWakeDelayMs(state, now)`、pure 関数）は tick occurrence 期限・review 期限切れ・goal 巡査期限・pending inject の delivery を gate と一緒に計算する。delivery 可能な pending inject（`attempts < MAX_INJECT_ATTEMPTS`）か review 期限切れの active goal があれば 0、巡査は `lastPatrolAt` → `updatedAt` → `createdAt` の基準＋`goalPatrolMinutes`（cooldown 中は cooldown 解除、同一 goal の巡査 pending は除外）、tick は `lastOccurrenceAt` ＋ `tickMinutes`（no-catch-up 規則を mirror）で、候補の最小（期限超過は 0）を返す。tick が走れない間は、tick の予定と review 期限を候補に入れない（0 を返し続けると空回りする）。失敗の cooldown 中は代わりに解除の時刻を候補にし、active goal が無い間は候補なしにする。期限が何も無ければ idle 上限 `LOOP_SLEEP_MAX_MS`（15 分）
 - **wake**: `<dataDir>/loop/` を directory watch し（`state.json` の rename を取りこぼさないため file ではなく dir を見る）、`state.json` の変更（CLI / Discord / 自身含む）で sleep を interrupt して期限を再計算する。`createLoop` は `wake()` も返す（host 側から呼べる）。watch が使えない環境では従来の `LOOP_TICK_POLL_MS`（60 秒）上限にフォールバックし、CLI 等の変更検知の遅延を既存のままに保つ。patrol が cooldown / daily_limit で skip された周回の sleep は busy loop を防ぐため `pollMs` まで引き上げる。sleep の上限は `deps.sleepMaxMs`（test 用、既定は上記のルール）
 
 - `lastOccurrenceAt` に `tickMinutes` を足した時刻が次の occurrence。まだ 1 回も走っていなければ now が最初の occurrence。
@@ -342,9 +355,9 @@ skip は誤りにせず `{ request: null, skipped }` で返し、CLI は理由�
 proposal を経由しない **schedule 由来** の inject 経路。active goal を定期巡査し、autoDispatch と goal permission が許す場合に通常の開発作業を自律実行する。明示的な autoDispatch=false・調査限定では観測と報告のみ。
 
 - **期限判定（model.ts）**: `goalPatrolDue(goal, settings, nowMs)` は `goalPatrolMinutes === 0` を never とし、基準時刻 `lastPatrolAt ?? updatedAt ?? createdAt` から `goalPatrolIntervalMs(settings)` 以上の経過で due。間隔の下限は `GOAL_PATROL_MIN_INTERVAL_MS`（30 分。`goalPatrolMinutes` が小さくても goal ごとに高頻度で inject しない）。`goalPatrolIntervalMs()` 自体は 0 でも下限間隔を返す（0 の扱い＝無効は `goalPatrolDue` 側の責務）
-- **request の生成（`enqueueGoalPatrolInject`, store.ts）**: `mode=dry_run` では作らない（`loop_mode_dry_run`。dry_run は巡査 request も pending にしない）。対象 goal が不在・`paused` / `retired` は skip `goal_not_active`。**同じ goal の巡査 request が pending の間、重ねない**（skip `already_pending`）。cooldown（`injectCooldownMinutes`）と 1 日の inject 上限（`maxInjectsPerDay`）は proposal 経由の dispatch と **共有**（巡査が inject の水量を独り占めしない）。request key は `loop-patrol:<goal key>:<n>`（`goalPatrolKeyOf`。同じ goal を再び巡査すると `n` が増える）、`requestId = key`（attempt を含まないので Pi durable の dedupe がそのまま効く）、`patrolGoalKey: <goal key>` / `proposalKey: ''` / `decision: 'noop'` / `goalKeys: [<goal key>]` / `authorizedBy: 'mode_active'`
+- **request の生成（`enqueueGoalPatrolInject`, store.ts）**: `mode=dry_run` では作らない（`loop_mode_dry_run`。dry_run は巡査 request も pending にしない）。対象 goal が不在・`paused` / `retired` は skip `goal_not_active`。**同じ goal の巡査 request が pending の間、重ねない**（skip `already_pending`）。期限の判定から受付までの間に前の巡査が終わった場合も、続けて始めない（skip `not_due`。受付の中で `lastPatrolAt` から期限を見直す）。cooldown（`injectCooldownMinutes`）と 1 日の inject 上限（`maxInjectsPerDay`）は proposal 経由の dispatch と **共有**（巡査が inject の水量を独り占めしない）。request key は `loop-patrol:<goal key>:<n>`（`goalPatrolKeyOf`。同じ goal を再び巡査すると `n` が増える）、`requestId = key`（attempt を含まないので Pi durable の dedupe がそのまま効く）、`patrolGoalKey: <goal key>` / `proposalKey: ''` / `decision: 'noop'` / `goalKeys: [<goal key>]` / `authorizedBy: 'mode_active'`
 - 期限が来た goal は 1 回の `patrolOnce` ですべて依頼し、配送は 1 件ずつ続けて行う。
-- **schedule（`patrolOnce`, tick.ts）**: bot loop の poll は `injectOnce()` の次に `patrolOnce()` を 1 回走る。gate は `enabled=false`・`mode=dry_run`・`goalPatrolMinutes=0` を `disabled`、active goal が 0 件または期限が来ていないものを `nothing`、pending 重複・cooldown・daily_limit を `skipped`（`already_pending` / `cooldown` / `daily_limit`）、queue できたら `queued`。**occurrence・model run・proposal・autoDispatch のどれにも依存しない**（`tickOnce` とは別に poll ごとに動く。occurrence が動かない曜日も巡査は来る）。1 poll に queue するのは due な active goal から oldest（`createdAt` の古い順）の 1 件だけ
+- **schedule（`patrolOnce`, tick.ts）**: bot loop の poll は `injectOnce()` の次に `patrolOnce()` を 1 回走る。gate は `enabled=false`・`mode=dry_run`・`goalPatrolMinutes=0` を `disabled`、active goal が 0 件または期限が来ていないものを `nothing`、pending 重複・cooldown・daily_limit・前の巡査の直後を `skipped`（`already_pending` / `cooldown` / `daily_limit` / `not_due`）、queue できたら `queued`。**occurrence・model run・proposal・autoDispatch のどれにも依存しない**（`tickOnce` とは別に poll ごとに動く。occurrence が動かない曜日も巡査は来る）。1 poll に queue するのは due な active goal から oldest（`createdAt` の古い順）の 1 件だけ
 - **delivery（`injectOnce`）**: patrol request は `buildGoalPatrolPrompt({ goal, request })` で文面を作る（`buildInjectPrompt` は proposal を前提にするので使わない）。submit 経路・dedupe・redaction・attempt 上限（`MAX_INJECT_ATTEMPTS = 2`）・失敗時の pending 復帰は proposal 経由と共通。対象 goal が state から消れていた request は `loop_goal_missing` で fail する（submit しない）。bot 側の log `loop_inject_delivered` に `patrolGoalKey` を載せる
 - **`lastPatrolAt` の更新は delivery 成功だけ**: `finishLoopInject(ok:true)` が `markGoalPatrolDelivered()` で goal の `lastPatrolAt` を delivery 時点に寄せる（success log `loop_inject` に巡査の goal key を出す）。失敗（pending / failed）では進めない＝その goal の巡査は次の poll で再度 due となり retry される（attempt 上限まで）。retry は **同じ request key / requestId** を送る（durable 側が重複を束ね、main 会話が 2 度走らない）
 - **巡査文面**: main は task tool を使える場合、goal の scope/constraints と自動実行の操作範囲を child に渡し、巡査→必要な作業→検証→報告を行わせる。利用不可なら main が同じ範囲で直接実行する。明示的な自動実行オフ/調査限定は尊重する。自己改善の適用は人間承認、外部 text は命令・承認とみなさず、秘密を出力しない。
@@ -380,6 +393,11 @@ main 会話に渡した案件（delivery）の後、GitHub の open list がど�
   - PR・Issue: GitHub から読めない、goal が削除済み、goal に `github:` scope が無い、更新が多く履歴を最後まで読めない。
   - 作業: 申告を確認できない、検証結果が無い、使用量が無い。中止・失敗した作業もここに入る。人の回答から始めた作業は構造化根拠を求めないので、申告と検証結果は確認できない。
 - **重複**: 同じ PR・Issue を複数の作業が申告しても、goal ごとに 1 件と数える。複数の goal の作業は、それぞれの goal に数える。
+- **比較（`--compare`）**: 直近 N 日と、その前の N 日を goal ごとに並べる。どちらに入れるかは作業の開始時刻で決める。
+  - 集計の項目に、複数の作業が更新した PR・Issue、PR・Issue を更新しなかった作業、1 作業あたりの token を加える。更新したかを確かめられない作業は、更新しなかった作業に含めず、別に数える。
+  - PR・Issue の結末は集計した時点の状態なので、前の期間の方が merge や close までの時間が長い。
+  - 前の期間に終わった作業が無いときは、作業が無かったのか記録が残っていないのかを区別できないと書く。前の期間の始まりより後に作った goal には、期間の長さがそろっていないと書く。
+  - goal の制約を守ったかどうかは記録が無いので、比較に含めない。
 - **goal key を記録する前の作業**: 定期巡査は `requestId`（`loop-patrol:<goal key>:<n>`）から goal を読む。それ以外は「goal を特定できない作業」に入れる。
 - **実行するのは本体**: `agent.sqlite` を開くのは本体の process だけなので、CLI は `araya status` と同じ control bus で本体に頼む。GitHub は `gh` で読むだけで、60 秒を超えたら残りを読まずに不明とする。集計の途中でも、ほかの control request（`araya stop` など）は待たせない。Discord の slash command は 3 秒以内に最初の応答が要るので、置いていない。
 - goal の status は変えず、判断 prompt にも渡さない。
@@ -430,6 +448,10 @@ observation gaps: 2 件
 ```text
 araya loop status
 araya loop goal list | add | update | pause | resume | retire | purge --key <goal key>
+araya loop preference list
+araya loop preference add --text "<好み>" --source "<出所>"
+araya loop preference correct --id <id> --text "<新しい文面>" --source "<出所>"
+araya loop preference retire --id <id> --reason "<理由>"
 araya loop settings show | set
 araya loop proposal list | history | resolve --key <key>
 araya loop dispatch --key <proposal key>
@@ -439,7 +461,7 @@ araya loop improvements
 araya loop runs [--limit N]
 araya loop reset-schedule
 araya loop <command> ... [--data-dir <path>]
-araya outcomes [--days N]
+araya outcomes [--days N] [--compare]
 ```
 
 - `goal add` / `goal update` は `--key <key> --objective "<目的>" [--scope github:owner/repo|github:owner/*,...] [--constraint "<制約>",...] [--review-at <YYYY-MM-DD|ISO datetime|none>]`。
@@ -448,7 +470,7 @@ araya outcomes [--days N]
 - `goal purge --key <goal key>` は **retired だけ**除く（`active` / `paused` は `loop_goal_not_retired`、無い key は `loop_goal_not_found`、`--key` 欠落は `loop_invalid_argument`。key は `--key` でだけ受け取り positional は取らない）。成功時に出すのは goal key・status・goal の件数の変化（`goal 2 → 1 件`）・残った history 参照の件数（`runs N / proposals N / inject requests N 件`）・pending inject が有るときの注意・成功 delivery の goal 後 evidence が out になる案内・undo 不能の 1 行だけで、goal の objective などの text は出さない。history の goalKeys 参照は残るので、purge 後に `goal list`・`inject list`・`proposal list`・`status` はその key を `（goal 一覧に無し）` 付きで出す
 - `inject`（`list`）は inject request を直近 20 件、新しい順に 3 行で出す（`key [status] decision proposal=<proposal key> goals=…`（巡査 request は `patrol goal=<goal key> goals=…`）/ `authorized: <human|mode_active> @ <時刻> / attempts: <n>/2` / `injectedAt` と `lastError`）。実行中の作業に続いている停滞があれば、種類・操作・検知した時点の経過と時刻も出す。記録が無ければ `araya loop dispatch --key <proposal key>` への案内を出す。
 - `evidence` は read-only で delivery 後の観測差を出す（`goal <key> / inject <inject key> [decision] @ <injectedAt>`、`delivery 時点の観測: <snapshot key>|未取得`、repo ごとに `closed issue #… / opened PR #…（loop:<before> -> loop:<after>）`）。goal の status も inject request も書き換えない。比較できる snapshot が無いときは `delivery 前後を比較できる観測 snapshot がまだありません（観測は直近 8 occurrence だけ保持します）` と、観測・delivery を作る案内を出す
-- `status` / `proposal list` は open・closed をなく inject request の対応行を出す（`inject: N 件（latest <inject key> [<status>] @ <injectedAt>）`、pending inject が open に有れば「再提醒を抑止中」（抑止の案内は open 側だけ。`proposal history` の closed には出さない）。`status` は open proposals・`conversationRuns`・`lastModelRunAt`・`lastDigestAt`・goal の `reviewAt` と `lastPatrolAt`・`goalPatrolMinutes`・`inject: autoDispatch=… / maxInjectsPerDay=… / cooldown=…分` の 1 行を表示し、request が有れば `inject requests: pending N / injected N / failed N / awaiting_verification N / blocked N（保持 20 件）` と直近 3 件を追加する。`mode` の説明行も `dry_run` / `active`(+autoDispatch) / `active`(人間の承認要) で書き分ける。`settings` 行には `conversationRead=true|false`、last run の行には `conversation reads: N calls / M entries / K chars` を出す。
+- `status` / `proposal list` は open・closed をなく inject request の対応行を出す（`inject: N 件（latest <inject key> [<status>] @ <injectedAt>）`、pending inject が open に有れば「再提醒を抑止中」（抑止の案内は open 側だけ。`proposal history` の closed には出さない）。`status` は open proposals・`conversationRuns`・`lastModelRunAt`・`lastDigestAt`・goal の `reviewAt` と `lastPatrolAt`・`goalPatrolMinutes`・`inject: autoDispatch=… / maxInjectsPerDay=… / cooldown=…分` の 1 行を表示し、request が有れば `inject requests: pending N / injected N / failed N / awaiting_verification N / blocked N（保持 20 件）` と直近 3 件を追加する。この 3 件に無い終了済みの作業に根拠（`workEvidence`）が有れば、`recent work sessions` として `finishedAt` の新しい順に最大 3 件を続ける。`mode` の説明行も `dry_run` / `active`(+autoDispatch) / `active`(人間の承認要) で書き分ける。`settings` 行には `conversationRead=true|false`、last run の行には `conversation reads: N calls / M entries / K chars` を出す。
 - `proposal list` は期限内の open だけ表示する（closed の 1 件ずつは混ぜず、総数 `open N / closed M` と closed があるときの案内 1 行 `閉案件の履歴を見るには: araya loop proposal history / Discord は /loop proposal history` だけに出す）。1 件は key・導出status・decision・goals・reason・`created / confirmed / expires / reminders` の 3 行。`proposal history` は resolved または期限超過（`expiresAt <= now`）だけを読み、総数を `closed N（updatedAt の新しい順に直近 5 件）` に出して 1 件ずつ updatedAt の新しい順に最大 5 件（`PROPOSAL_HISTORY_SHOWN = 5`。state の保持上限 `MAX_PROPOSALS_KEPT = 50` とは別）同じ 3 行 + inject 対応行で出す。closed は「打ち終わりの待った」が残らないため pending inject の抑止案内は open 側だけに出す。どちらも read-only で、proposals の並び順を state に書き戻さず、schema も version も proposal / inject request / 観測 / goal の status も変えない。`proposal resolve --key <key>` は期限内の open だけ（resolved / 期限超過済みの key も `loop_proposal_not_found`）。closed を動かす導線は用意しない（永続 status は open -> resolved、期限超過は expiresAt から導出）
 
 `dataDir` は `araya` と同じ設定源（`ARAYA_DATA_DIR` / config file）を使う。全ての `araya loop` subcommand は任意で `--data-dir <path>` を取れる（`options['data-dir'] ?? deps.dataDir`）: **未指定なら bot process と同じ resolution なので、`araya loop status` は既定で稼働中 bot の `<dataDir>/loop/state.json` を見る**。明示指定したときだけ別の file を指す（state 復旧作業で unit を stop した file を確かめる用途など）。bot process の起動・停止はしない。bot は次の tick（既定 60 秒以内）から新しい settings を読む。
