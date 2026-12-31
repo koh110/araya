@@ -13,9 +13,21 @@ const PATTERNS: ReadonlyArray<{ pattern: RegExp; replace: string }> = [
   // OpenAI / Anthropic 風 API key
   { pattern: /\bsk-[A-Za-z0-9_-]{16,}\b/g, replace: REDACTED },
   { pattern: /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g, replace: REDACTED },
-  // GitHub token
-  { pattern: /\bghp_[A-Za-z0-9]{20,}\b/g, replace: REDACTED },
+  // GitHub token (classic: ghp_/gho_/ghu_/ghs_/ghr_, fine-grained: github_pat_)
+  { pattern: /\bgh[opusr]_[A-Za-z0-9]{20,}\b/g, replace: REDACTED },
   { pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, replace: REDACTED },
+  // AWS access key id (AKIA=通常 / ASIA=一時) は 20 文字固定
+  { pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replace: REDACTED },
+  // PEM private key ブロックは中身ごと丸ごと (複数行) マスク
+  {
+    pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    replace: REDACTED,
+  },
+  // Discord webhook URL の末尾 token を含む URL 全体をマスク
+  {
+    pattern: /https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/\d{10,}\/[A-Za-z0-9_-]+/g,
+    replace: REDACTED,
+  },
   // Slack token
   { pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, replace: REDACTED },
   // JWT

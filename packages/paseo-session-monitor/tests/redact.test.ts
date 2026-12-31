@@ -21,6 +21,44 @@ test('GitHub token をマスク', () => {
   expect(redactSecrets(fake('github_pat_11', 'ABCDEFGHIJKLmnopqrstuvwxyz'))).toBe('[REDACTED]')
 })
 
+test('GitHub の gh* 系 token をマスク', () => {
+  for (const prefix of ['gho_', 'ghu_', 'ghs_', 'ghr_']) {
+    expect(redactSecrets(fake(prefix, 'abcdefghijklmnopqrstuvwx'))).toBe('[REDACTED]')
+  }
+})
+
+test('AWS access key id をマスク', () => {
+  expect(redactSecrets(fake('AKIA', 'IOSFODNN7EXAMPLE'))).toBe('[REDACTED]')
+  expect(redactSecrets(fake('ASIA', 'IOSFODNN7EXAMPLE'))).toBe('[REDACTED]')
+})
+
+test('PEM private key ブロックを丸ごとマスク', () => {
+  expect(
+    redactSecrets(
+      `before ${fake(
+        // BEGIN/END ヘッダーを完全形で書くと gitleaks の private-key 検出に引っかかるため、
+        // 他の fixture と同じく実行時に組み立てる。
+        '-----BEGIN ',
+        'PRIVATE KEY-----\n',
+        'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n',
+        '-----END ',
+        'PRIVATE KEY-----',
+      )} after`,
+    ),
+  ).toBe('before [REDACTED] after')
+})
+
+test('Discord webhook URL をマスク', () => {
+  expect(
+    redactSecrets(
+      `post ${fake(
+        'https://discord.com/api/webhooks/123456789012345678/',
+        'abcdefghijklmnopqrstuvwx-abcdefghijklmnopqrstuvwx',
+      )} now`,
+    ),
+  ).toBe('post [REDACTED] now')
+})
+
 test('Slack token をマスク', () => {
   expect(redactSecrets(fake('xoxb-123456789012-', 'abcdefghijklmnop'))).toBe('[REDACTED]')
 })
