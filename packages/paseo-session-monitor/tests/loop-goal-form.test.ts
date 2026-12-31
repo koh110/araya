@@ -2,6 +2,7 @@ import { assertTruthy } from './assert-truthy.ts'
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vite-plus/test'
 import { fileURLToPath } from 'node:url'
+import { goalSwitchOf, goalSwitchResultMessage } from '../client/goal-switch.ts'
 import * as monitorContract from '../shared/monitor.ts'
 
 const parseLoopGoalEditorInput = Reflect.get(monitorContract, 'parseLoopGoalEditorInput')
@@ -272,4 +273,51 @@ test('each Goal row exposes lifecycle-aware retirement and deletion with a confi
   expect(source).toMatch(/revision: goalDeletionPreview\.revision/u)
   expect(source).toMatch(/goalDeletionPurgeMutation\.mutate\(expected\)/u)
   expect(source).toMatch(/goalDeletionRetireMutation\.mutate\(expected\)/u)
+})
+
+test('Goal は状態に応じて一時停止か再開だけを出し、退役した Goal には出さない', () => {
+  expect(goalSwitchOf('active')).toMatchObject({ action: 'pause', label: '一時停止' })
+  expect(goalSwitchOf('paused')).toMatchObject({ action: 'resume', label: '再開' })
+  expect(goalSwitchOf('retired')).toBeNull()
+  expect(goalSwitchOf('unknown')).toBeNull()
+  // 一時停止で止まらないものを伝える
+  expect(goalSwitchOf('active')?.hint).toMatch(/受付済みの依頼と実行中の作業は取り消しません/u)
+  expect(goalSwitchResultMessage('goal-docs', 'paused')).toMatch(
+    /goal-docs を一時停止しました。受付済みの依頼と実行中の作業は取り消していません/u,
+  )
+  expect(goalSwitchResultMessage('goal-docs', 'active')).toMatch(/goal-docs を再開しました/u)
+})
+
+test('Goal の行から切り替え、読み直した状態を表示してから結果を伝える', () => {
+  const source = readFileSync(
+    fileURLToPath(new URL('../client/araya-home.tsx', import.meta.url)),
+    'utf8',
+  ).replace(/\s+/g, ' ')
+  const goalsStart = source.indexOf('overview.goals.map((goal) =>')
+  const goalsRows = source.slice(
+    goalsStart,
+    source.indexOf('overview.pendingProposals.map((proposal) =>', goalsStart),
+  )
+
+  // 編集や退役と同じ条件のときだけ操作を出す
+  const gate = goalsRows.indexOf('{overview.goalEditingEnabled ? (')
+  assertTruthy(gate >= 0)
+  assertTruthy(goalsRows.indexOf('{goalSwitch === null ? null : (') > gate)
+  assertTruthy(goalsRows.includes('const goalSwitch = goalSwitchOf(goal.status);'))
+  assertTruthy(
+    goalsRows.includes('switchGoalMutation.mutate({ key: goal.key, action: goalSwitch.action, });'),
+  )
+  assertTruthy(goalsRows.includes('disabled={goalOperationBusy}'))
+
+  const mutationStart = source.indexOf('const switchGoalMutation = useMutation({')
+  assertTruthy(mutationStart >= 0)
+  const mutation = source.slice(
+    mutationStart,
+    source.indexOf('const goalDeletionPrepareMutation = useMutation({', mutationStart),
+  )
+  // 失敗したときも読み直す。画面が古くて拒否された場合に、今の状態へ直す
+  assertTruthy(mutation.includes('onError: invalidateGoalQueries,'))
+  const refreshed = mutation.indexOf('await invalidateGoalQueries();')
+  assertTruthy(refreshed >= 0)
+  assertTruthy(mutation.indexOf('toast.show(goalSwitchResultMessage(key, status)') > refreshed)
 })

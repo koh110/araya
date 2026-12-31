@@ -3260,6 +3260,52 @@ test('loop tick: 定期巡査の worker の結末・使用量・根拠もinject 
   }
 })
 
+test('loop tick: 一時停止した goal は新しい巡査と判断の対象から外れ、受付済みの依頼は取り消さない', async () => {
+  // 巡査の期限は過ぎている
+  const paused = goalFixture('araya-quality', {
+    status: 'paused',
+    updatedAt: '2026-11-12T09:00:00.000Z',
+  })
+  // autoDispatch が off だと、一時停止と関係なく報告だけになる
+  const settings = { enabled: true, mode: 'active', autoDispatch: true } as const
+  const idle = await makeLoopRunnerFixture({ settings, goals: [paused] })
+  const patrol = await makeLoopRunnerFixture({
+    settings,
+    goals: [paused],
+    injectRequests: [patrolInjectFixture()],
+    inject: async () => {},
+  })
+  const dispatch = await makeLoopRunnerFixture({
+    settings,
+    goals: [paused],
+    proposals: [dispatchProposalFixture()],
+    injectRequests: [pendingInjectFixture()],
+    inject: async () => {},
+  })
+
+  try {
+    const skipped = await idle.loop.patrolOnce()
+    assert.equal(skipped.kind, 'skipped')
+    assert.equal(skipped.skipped, 'goal_not_active')
+    assert.equal((await idle.loop.tickOnce()).kind, 'no_active_goal')
+    assert.deepEqual((await idle.readState()).injectRequests, [])
+
+    // 受付済みの巡査は届くが、確認と報告だけを頼む
+    assert.equal((await patrol.loop.injectOnce()).kind, 'injected')
+    const patrolContent = patrol.injectInputs[0]?.content ?? ''
+    assert.match(patrolContent, /観測・報告に留め、新しい変更を起こしません/u)
+    assert.doesNotMatch(patrolContent, /通常の Goal 内の調査・修正・テスト/u)
+
+    // 承認済みの提案は、そのまま届く
+    assert.equal((await dispatch.loop.injectOnce()).kind, 'injected')
+    assert.equal(dispatch.injectInputs[0]?.proposalKey, DISPATCH_PROPOSAL_KEY)
+  } finally {
+    for (const fixture of [idle, patrol, dispatch]) {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    }
+  }
+})
+
 test('loop tick: patrol inject の送信失敗は lastPatrolAt を進めずに pending に戻り、attempt 上限で failed になる', async () => {
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },

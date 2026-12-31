@@ -706,7 +706,7 @@ const loopGoalIdentitySchema = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
 const loopGoalDeletionRevisionSchema = z.string().regex(/^[0-9a-f]{64}$/u)
-const loopGoalDeleteKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+const loopGoalKeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/u)
 export const loopGoalDeletionPreviewSchema = z.object({
   goal: loopGoalSummarySchema.extend({
     identity: loopGoalIdentitySchema,
@@ -722,14 +722,23 @@ const loopGoalPurgeReferencesSchema = z.object({
   injectedDeliveries: z.number().int().nonnegative(),
 })
 
+/** Goal を一時停止・再開する。CLI の araya loop goal pause / resume と同じ処理を使う。 */
+export const loopGoalSwitchRpc = defineRpc({
+  name: 'session-monitor.switch-loop-goal',
+  input: z.object({ key: loopGoalKeySchema, action: z.enum(['pause', 'resume']) }),
+  output: z.object({ status: z.enum(['active', 'paused']) }),
+})
+export type LoopGoalSwitchInput = z.infer<typeof loopGoalSwitchRpc.input>
+export type LoopGoalSwitchStatus = z.infer<typeof loopGoalSwitchRpc.output>['status']
+
 export const loopGoalDeletePrepareRpc = defineRpc({
   name: 'session-monitor.prepare-loop-goal-deletion',
-  input: z.object({ key: loopGoalDeleteKeySchema }),
+  input: z.object({ key: loopGoalKeySchema }),
   output: loopGoalDeletionPreviewSchema,
 })
 
 const loopGoalDeleteExpectationSchema = z.object({
-  key: loopGoalDeleteKeySchema,
+  key: loopGoalKeySchema,
   identity: loopGoalIdentitySchema,
   revision: loopGoalDeletionRevisionSchema,
 })
