@@ -709,13 +709,20 @@ function injectLine(state: LoopState, request: LoopInjectRequest, nowMs = Date.n
 }
 
 // 直近の inject 一覧（state の末尾 3 件）では pending / running に押し出されて見えなくなる
-// 終了済み作業 session の根拠を、workEvidence を持つものだけ finishedAt の新しい順に別出しする（Paseo 概況の recentWorkSessions と同じ考え方）
+// 終了済み作業 session の根拠を、workEvidence を持つものだけ finishedAt の新しい順に別出しする（Paseo 概況の recentWorkSessions と同じ考え方）。
+// 一覧（listed）に出ている作業は根拠もそこに出ているので、重ねて出さない
 const RECENT_WORK_SESSIONS_SHOWN = 3
 
-function recentWorkSessionLines(state: LoopState, nowMs: number) {
+function recentWorkSessionLines(
+  state: LoopState,
+  listed: readonly LoopInjectRequest[],
+  nowMs: number,
+) {
   const sessions = state.injectRequests
     .filter((request) => {
-      return request.workOutcome != null && request.workEvidence != null
+      return (
+        request.workOutcome != null && request.workEvidence != null && !listed.includes(request)
+      )
     })
     .sort((left, right) => {
       return (right.workEvidence?.finishedAt ?? '').localeCompare(
@@ -729,7 +736,7 @@ function recentWorkSessionLines(state: LoopState, nowMs: number) {
   }
 
   return [
-    `recent work sessions (evidence, finishedAt の新しい順に直近 ${RECENT_WORK_SESSIONS_SHOWN} 件。workEvidence が無いものは成功としない)`,
+    `recent work sessions (evidence, 上の一覧に無いものを finishedAt の新しい順に最大 ${RECENT_WORK_SESSIONS_SHOWN} 件。workEvidence が無いものは成功としない)`,
     ...sessions.map((request) => {
       return `  - ${request.key} [${request.status}] ${request.decision} work: ${workText(request, nowMs)}`
     }),
@@ -883,12 +890,13 @@ function formatLoopStatus(state: LoopState, nowMs: number, dataDir: string) {
       `inject requests: pending ${countInjects(state, 'pending')} / injected ${countInjects(state, 'injected')} / failed ${countInjects(state, 'failed')} / awaiting_verification ${countInjects(state, 'awaiting_verification')} / blocked ${countInjects(state, 'blocked')}（保持 ${MAX_INJECTS_KEPT} 件）`,
       `worker sessions: running ${running} / finished ${finished} / no record ${state.injectRequests.length - running - finished}`,
     )
+    const listed = state.injectRequests.slice(-3)
     lines.push(
-      ...state.injectRequests.slice(-3).map((request) => {
+      ...listed.map((request) => {
         return injectLine(state, request, nowMs)
       }),
+      ...recentWorkSessionLines(state, listed, nowMs),
     )
-    lines.push(...recentWorkSessionLines(state, nowMs))
   }
 
   if (lastRun !== undefined) {
