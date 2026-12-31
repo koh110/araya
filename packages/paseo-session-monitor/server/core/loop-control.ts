@@ -6,6 +6,8 @@ import {
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
   type LoopGoalDeleteExpectation,
+  type LoopGoalSwitchInput,
+  type LoopGoalSwitchStatus,
   type LoopGoalUpdateInput,
 } from '../../shared/monitor.ts'
 
@@ -155,16 +157,18 @@ export async function updateLoopGoalThroughBridge(socketPath: string, input: Loo
   })
 }
 
-const LOOP_GOAL_DELETE_OPERATIONS = [
+const LOOP_GOAL_OPERATIONS = [
+  'loop.goal.pause',
+  'loop.goal.resume',
   'loop.goal.delete.prepare',
   'loop.goal.delete.retire',
   'loop.goal.delete.purge',
 ] as const
-type LoopGoalDeleteOperation = (typeof LOOP_GOAL_DELETE_OPERATIONS)[number]
+type LoopGoalOperation = (typeof LOOP_GOAL_OPERATIONS)[number]
 
-async function requestLoopGoalDeletionBridge(
+async function requestLoopGoalBridge(
   socketPath: string,
-  operation: LoopGoalDeleteOperation,
+  operation: LoopGoalOperation,
   fields: Record<string, string>,
 ) {
   if (
@@ -178,11 +182,10 @@ async function requestLoopGoalDeletionBridge(
     version: BRIDGE_PROTOCOL_VERSION,
     id: requestId,
     op: operation,
-    requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
     ...fields,
   })}\n`
   if (Buffer.byteLength(frame, 'utf8') > MAX_BRIDGE_REQUEST_BYTES) {
-    throw new Error('Loop goal の削除要求が Araya Bridge の上限を超えています')
+    throw new Error('Loop goal の操作の要求が Araya Bridge の上限を超えています')
   }
 
   return await new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -239,9 +242,11 @@ async function requestLoopGoalDeletionBridge(
         fail(
           (typeof error.message === 'string'
             ? error.message
-            : typeof error.code === 'string'
-              ? error.code
-              : 'Loop goal の削除操作に失敗しました'
+            : error.code === 'unsupported_operation'
+              ? '動いている Araya がこの操作に対応していません。Araya を更新してください'
+              : typeof error.code === 'string'
+                ? error.code
+                : 'Loop goal の操作に失敗しました'
           ).slice(0, 1_000),
         )
         return
@@ -256,9 +261,28 @@ async function requestLoopGoalDeletionBridge(
   })
 }
 
+const LOOP_GOAL_STATUS_AFTER = {
+  pause: 'paused',
+  resume: 'active',
+} as const satisfies Record<LoopGoalSwitchInput['action'], LoopGoalSwitchStatus>
+
+export async function switchLoopGoalThroughBridge(socketPath: string, input: LoopGoalSwitchInput) {
+  const result = await requestLoopGoalBridge(socketPath, `loop.goal.${input.action}`, {
+    key: input.key,
+  })
+  const status = LOOP_GOAL_STATUS_AFTER[input.action]
+  if (result.goalStatusPersisted !== true || result.key !== input.key || result.status !== status) {
+    throw new Error('Araya Bridge の応答から、Goal の切り替えを確認できませんでした')
+  }
+  return { status }
+}
+
 export async function prepareLoopGoalDeletionThroughBridge(socketPath: string, key: string) {
   return loopGoalDeletionPreviewSchema.parse(
-    await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.prepare', { key }),
+    await requestLoopGoalBridge(socketPath, 'loop.goal.delete.prepare', {
+      key,
+      requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
+    }),
   )
 }
 
@@ -266,7 +290,10 @@ export async function retireLoopGoalThroughBridge(
   socketPath: string,
   input: LoopGoalDeleteExpectation,
 ) {
-  const result = await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.retire', input)
+  const result = await requestLoopGoalBridge(socketPath, 'loop.goal.delete.retire', {
+    ...input,
+    requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
+  })
   if (
     result.goalRetiredPersisted !== true ||
     result.key !== input.key ||
@@ -281,7 +308,10 @@ export async function purgeLoopGoalThroughBridge(
   socketPath: string,
   input: LoopGoalDeleteExpectation,
 ) {
-  const result = await requestLoopGoalDeletionBridge(socketPath, 'loop.goal.delete.purge', input)
+  const result = await requestLoopGoalBridge(socketPath, 'loop.goal.delete.purge', {
+    ...input,
+    requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
+  })
   if (
     result.goalPurgedPersisted !== true ||
     result.key !== input.key ||

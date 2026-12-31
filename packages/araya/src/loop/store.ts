@@ -712,7 +712,8 @@ export async function setGoalStatus(
   dataDir: string,
   key: string,
   status: LoopGoal['status'],
-  expected?: LoopGoalDeletionExpectation,
+  // 操作した人が見ていた goal。違っていれば変えない
+  expected?: LoopGoalDeletionExpectation | Pick<LoopGoal, 'status'>,
 ) {
   return await updateLoopState(dataDir, (state) => {
     const goal = state.goals.find((entry) => {
@@ -722,7 +723,14 @@ export async function setGoalStatus(
     if (goal === undefined) {
       throw loopError('loop_goal_not_found', `goal key ${key} がありません`)
     }
-    if (
+    if (expected !== undefined && 'status' in expected) {
+      if (goal.status !== expected.status) {
+        throw loopError(
+          'loop_goal_changed',
+          `goal ${key.trim()} は status ${goal.status} です。再読込してください`,
+        )
+      }
+    } else if (
       expected !== undefined &&
       (goal.identity !== expected.identity || loopGoalDeletionRevision(goal) !== expected.revision)
     ) {

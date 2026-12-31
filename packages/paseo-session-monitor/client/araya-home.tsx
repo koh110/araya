@@ -24,6 +24,7 @@ import {
   sessionSheetHeight,
   type SessionSheetSnap,
 } from "./session-sheet.ts";
+import { goalSwitchOf, goalSwitchResultMessage } from "./goal-switch.ts";
 import type { ScrollViewInstance } from "react-native";
 import type {
   LoopGoalSummary,
@@ -57,6 +58,7 @@ import {
   loopGoalDeletePrepareRpc,
   loopGoalDeletePurgeRpc,
   loopGoalDeleteRetireRpc,
+  loopGoalSwitchRpc,
   loopGoalUpdateRpc,
   loopOverviewRpc,
   loopStateJsonReadRpc,
@@ -1129,6 +1131,7 @@ function LoopView({
 }) {
   const loopRpc = {
     updateGoal: useRpc(loopGoalUpdateRpc),
+    switchGoal: useRpc(loopGoalSwitchRpc),
     prepareGoalDeletion: useRpc(loopGoalDeletePrepareRpc),
     retireGoal: useRpc(loopGoalDeleteRetireRpc),
     purgeGoal: useRpc(loopGoalDeletePurgeRpc),
@@ -1172,7 +1175,7 @@ function LoopView({
       setEditingGoal(false);
     },
   });
-  async function invalidateGoalDeletionQueries() {
+  async function invalidateGoalQueries() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["session-monitor", "loop"] }),
       queryClient.invalidateQueries({
@@ -1183,6 +1186,14 @@ function LoopView({
       }),
     ]);
   }
+  const switchGoalMutation = useMutation({
+    mutationFn: loopRpc.switchGoal,
+    onSuccess: async ({ status }, { key }) => {
+      await invalidateGoalQueries();
+      toast.show(goalSwitchResultMessage(key, status), { variant: "success" });
+    },
+    onError: invalidateGoalQueries,
+  });
   const goalDeletionPrepareMutation = useMutation({
     mutationFn: loopRpc.prepareGoalDeletion,
     onSuccess: async (preview) => {
@@ -1208,12 +1219,12 @@ function LoopView({
   async function handleGoalDeletionMutationError(error: unknown) {
     setGoalDeletionPreview(null);
     setGoalDeletionError(error instanceof Error ? error.message : "Goalの状態を確認できませんでした。");
-    await invalidateGoalDeletionQueries();
+    await invalidateGoalQueries();
   }
   const goalDeletionRetireMutation = useMutation({
     mutationFn: loopRpc.retireGoal,
     onSuccess: async () => {
-      await invalidateGoalDeletionQueries();
+      await invalidateGoalQueries();
       setGoalDeletionPreview(null);
       setGoalDeletionError(null);
       toast.show("Goalを退役しました。完全削除は一覧から改めて確認してください。", {
@@ -1225,7 +1236,7 @@ function LoopView({
   const goalDeletionPurgeMutation = useMutation({
     mutationFn: loopRpc.purgeGoal,
     onSuccess: async () => {
-      await invalidateGoalDeletionQueries();
+      await invalidateGoalQueries();
       setGoalDeletionPreview(null);
       setGoalDeletionError(null);
       toast.show("Goalを削除しました。履歴の参照は保持されています。", {
@@ -1238,6 +1249,7 @@ function LoopView({
     goalDeletionPrepareMutation.isPending ||
     goalDeletionRetireMutation.isPending ||
     goalDeletionPurgeMutation.isPending;
+  const goalOperationBusy = goalDeletionBusy || switchGoalMutation.isPending;
   const staleWarning = staleDataWarning(overview, isError);
 
   return (
@@ -1357,6 +1369,7 @@ function LoopView({
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>goal はありません。</Text>
             ) : null}
             {overview.goals.map((goal) => {
+              const goalSwitch = goalSwitchOf(goal.status);
               return (
                 <View
                   key={goal.key}
@@ -1370,6 +1383,7 @@ function LoopView({
                   <View
                     style={{
                       flexDirection: "row",
+                      flexWrap: "wrap",
                       alignItems: "center",
                       gap: 8,
                     }}
@@ -1382,14 +1396,43 @@ function LoopView({
                         setEditingGoal(false);
                         setSelectedDetail({ kind: "goal", item: goal });
                       }}
-                      style={{ flex: 1 }}
+                      style={{ flexGrow: 1, flexShrink: 1 }}
                     >
                       <Text style={{ color: theme.colors.foreground, fontSize: 12 }} numberOfLines={1}>
                         [{goal.status}] {goal.key}
                       </Text>
                     </Pressable>
                     {overview.goalEditingEnabled ? (
-                      <>
+                      <View style={{ flexDirection: "row", gap: 8, marginLeft: "auto" }}>
+                        {goalSwitch === null ? null : (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Goal ${goal.key} を${goalSwitch.label}`}
+                            accessibilityHint={goalSwitch.hint}
+                            disabled={goalOperationBusy}
+                            onPress={() => {
+                              setGoalDeletionError(null);
+                              switchGoalMutation.mutate({
+                                key: goal.key,
+                                action: goalSwitch.action,
+                              });
+                            }}
+                            style={{
+                              borderColor: theme.colors.border,
+                              borderWidth: 1,
+                              borderRadius: 7,
+                              opacity: goalOperationBusy ? 0.55 : 1,
+                              paddingVertical: 5,
+                              paddingHorizontal: 9,
+                            }}
+                          >
+                            <Text style={{ color: theme.colors.accent, fontSize: 12 }}>
+                              {switchGoalMutation.isPending && switchGoalMutation.variables.key === goal.key
+                                ? "切り替え中…"
+                                : goalSwitch.label}
+                            </Text>
+                          </Pressable>
+                        )}
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={`Goal ${goal.key} を編集`}
@@ -1417,8 +1460,9 @@ function LoopView({
                               : `Goal ${goal.key} を${goal.status === "retired" ? "削除" : "退役"}`
                           }
                           accessibilityHint="対象の状態を再確認して、退役または削除を確認します"
-                          disabled={goalDeletionBusy}
+                          disabled={goalOperationBusy}
                           onPress={() => {
+                            switchGoalMutation.reset();
                             setSelectedDetail(null);
                             setEditingGoal(false);
                             setGoalDeletionPreview(null);
@@ -1434,7 +1478,7 @@ function LoopView({
                             borderColor: goal.status === "retired" ? theme.colors.statusDanger : theme.colors.border,
                             borderWidth: 1,
                             borderRadius: 7,
-                            opacity: goalDeletionBusy ? 0.55 : 1,
+                            opacity: goalOperationBusy ? 0.55 : 1,
                             paddingVertical: 5,
                             paddingHorizontal: 9,
                           }}
@@ -1449,7 +1493,7 @@ function LoopView({
                             {goalDeletionBusy ? "確認中…" : goal.status === "retired" ? "削除" : "退役"}
                           </Text>
                         </Pressable>
-                      </>
+                      </View>
                     ) : null}
                   </View>
                   <ExpandableText theme={theme} text={goal.objective} lines={3} />
@@ -1459,6 +1503,11 @@ function LoopView({
             {goalDeletionError === null ? null : (
               <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>{goalDeletionError}</Text>
             )}
+            {switchGoalMutation.isError ? (
+              <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                Goal {switchGoalMutation.variables.key} を切り替えられませんでした。{switchGoalMutation.error.message}
+              </Text>
+            ) : null}
           </View>
 
           <View

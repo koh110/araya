@@ -8,12 +8,14 @@ import {
   prepareLoopGoalDeletionThroughBridge,
   purgeLoopGoalThroughBridge,
   retireLoopGoalThroughBridge,
+  switchLoopGoalThroughBridge,
 } from '../server/core/loop-control.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// 応答に ok: false を書くと、Bridge が拒否したときの応答になる
 async function withBridgeStub(
   responseFor: (request: Record<string, unknown>) => Record<string, unknown>,
   run: (socketPath: string, requests: Record<string, unknown>[]) => Promise<void>,
@@ -33,12 +35,12 @@ async function withBridgeStub(
         return
       }
       requests.push(request)
+      const response = responseFor(request)
       socket.end(
         `${JSON.stringify({
           version: 1,
           id: request.id,
-          ok: true,
-          result: responseFor(request),
+          ...(response.ok === false ? response : { ok: true, result: response }),
         })}\n`,
       )
     })
@@ -154,4 +156,73 @@ test('Goal deletion Bridge client rejects a purge receipt for another identity',
       }).rejects.toThrow(/削除確認に対応していません/u)
     },
   )
+})
+
+test('Goal の一時停止と再開は、key だけを Bridge に渡し、保存された状態を返す', async () => {
+  await withBridgeStub(
+    (request) => {
+      return {
+        goalStatusPersisted: true,
+        key: goal.key,
+        status: request.op === 'loop.goal.pause' ? 'paused' : 'active',
+      }
+    },
+    async (socketPath, requests) => {
+      expect(
+        await switchLoopGoalThroughBridge(socketPath, { key: goal.key, action: 'pause' }),
+      ).toEqual({ status: 'paused' })
+      expect(
+        await switchLoopGoalThroughBridge(socketPath, { key: goal.key, action: 'resume' }),
+      ).toEqual({ status: 'active' })
+      expect(requests).toEqual([
+        { version: 1, id: requests[0]?.id, op: 'loop.goal.pause', key: goal.key },
+        { version: 1, id: requests[1]?.id, op: 'loop.goal.resume', key: goal.key },
+      ])
+    },
+  )
+})
+
+test('Goal の切り替えは、保存を確認できない応答を成功にしない', async () => {
+  for (const response of [
+    { text: 'ok' },
+    { goalStatusPersisted: true, key: 'other-goal', status: 'paused' },
+    // 一時停止を頼んだのに、動いたまま
+    { goalStatusPersisted: true, key: goal.key, status: 'active' },
+  ]) {
+    await withBridgeStub(
+      () => {
+        return response
+      },
+      async (socketPath) => {
+        await expect(async () => {
+          return switchLoopGoalThroughBridge(socketPath, { key: goal.key, action: 'pause' })
+        }).rejects.toThrow(/Goal の切り替えを確認できませんでした/u)
+      },
+    )
+  }
+})
+
+test('Goal の切り替えを拒否されたときは、理由を伝える', async () => {
+  for (const [error, message] of [
+    [
+      {
+        code: 'loop_goal_action_failed',
+        message: 'loop_goal_changed: goal は status retired です',
+      },
+      /status retired です/u,
+    ],
+    // plugin だけが新しいとき
+    [{ code: 'unsupported_operation' }, /Araya がこの操作に対応していません/u],
+  ] as const) {
+    await withBridgeStub(
+      () => {
+        return { ok: false, error }
+      },
+      async (socketPath) => {
+        await expect(async () => {
+          return switchLoopGoalThroughBridge(socketPath, { key: goal.key, action: 'resume' })
+        }).rejects.toThrow(message)
+      },
+    )
+  }
 })

@@ -154,6 +154,8 @@ type BridgeRequest =
       json: string
       expectedRevision: string
     }
+  | { version: 1; id: string; op: 'loop.goal.pause'; key: string }
+  | { version: 1; id: string; op: 'loop.goal.resume'; key: string }
   | {
       version: 1
       id: string
@@ -614,6 +616,19 @@ function validateRequest(value: unknown) {
           options: value.options,
         },
       }
+    }
+
+    if (value.op === 'loop.goal.pause' || value.op === 'loop.goal.resume') {
+      if (
+        Object.keys(value).some((key) => {
+          return !['version', 'id', 'op', 'key'].includes(key)
+        }) ||
+        typeof value.key !== 'string' ||
+        !LOOP_GOAL_KEY_PATTERN.test(value.key)
+      ) {
+        return { ok: false, response: errorResponse(id, 'invalid_request') }
+      }
+      return { ok: true, request: { version: 1, id, op: value.op, key: value.key } }
     }
 
     if (value.op === 'loop.goal.delete.prepare') {
@@ -2288,6 +2303,8 @@ export function createFrontendBridge(deps: {
     }
 
     if (
+      request.op === 'loop.goal.pause' ||
+      request.op === 'loop.goal.resume' ||
       request.op === 'loop.goal.delete.prepare' ||
       request.op === 'loop.goal.delete.retire' ||
       request.op === 'loop.goal.delete.purge'
@@ -2295,6 +2312,26 @@ export function createFrontendBridge(deps: {
       socket.setTimeout(0)
       void (async () => {
         try {
+          if (request.op === 'loop.goal.pause' || request.op === 'loop.goal.resume') {
+            const pausing = request.op === 'loop.goal.pause'
+            // CLI の goal pause / resume と同じ処理。古い画面からの操作で、退役した goal を戻さない
+            const goal = await setGoalStatus(
+              deps.dataDir,
+              request.key,
+              pausing ? 'paused' : 'active',
+              { status: pausing ? 'active' : 'paused' },
+            )
+            respondIfConnected(
+              socket,
+              successResponse(request.id, {
+                goalStatusPersisted: true,
+                key: goal.key,
+                status: goal.status,
+              }),
+            )
+            return
+          }
+
           if (request.op === 'loop.goal.delete.prepare') {
             respondIfConnected(
               socket,

@@ -809,6 +809,42 @@ test('loop store: 壊れた state は復旧せず誤り、書き込みは atomic
   }
 })
 
+test('loop store: setGoalStatus は、想定した status と違う goal を変えない', async () => {
+  const fixture = await makeLoopFixture()
+
+  try {
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      goals: [
+        goalFixture('active-goal'),
+        goalFixture('paused-goal', { status: 'paused' }),
+        goalFixture('retired-goal', { status: 'retired' }),
+      ],
+    })
+    const before = await readLoopState(fixture.dataDir)
+
+    // 画面が古いまま操作しても、退役した goal を戻さない
+    await assert.rejects(() => {
+      return setGoalStatus(fixture.dataDir, 'retired-goal', 'active', { status: 'paused' })
+    }, /loop_goal_changed: goal retired-goal は status retired です/u)
+    await assert.rejects(() => {
+      return setGoalStatus(fixture.dataDir, 'paused-goal', 'paused', { status: 'active' })
+    }, /loop_goal_changed: goal paused-goal は status paused です/u)
+    assert.deepEqual((await readLoopState(fixture.dataDir)).goals, before.goals)
+
+    const paused = await setGoalStatus(fixture.dataDir, 'active-goal', 'paused', {
+      status: 'active',
+    })
+    assert.equal(paused.status, 'paused')
+    const resumed = await setGoalStatus(fixture.dataDir, 'paused-goal', 'active', {
+      status: 'paused',
+    })
+    assert.equal(resumed.status, 'active')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: setGoalStatus active は review 期限を過ぎた goal の期限を goalReviewDays だけ伸ばす（次の tick で再 pause しない）', async () => {
   const fixture = await makeLoopFixture()
   const nowMs = Date.now()
