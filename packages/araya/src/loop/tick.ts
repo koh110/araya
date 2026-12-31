@@ -48,6 +48,7 @@ import {
   DISCOVERY_PLUGIN_ID_PATTERN,
   activeGoalsOf,
   appendObservationSnapshot,
+  approvedProposalOf,
   anyGoalChanged,
   OBSERVATION_SNAPSHOT_REPOS_MAX,
   goalHasUnknownFingerprint,
@@ -2227,15 +2228,13 @@ export function createLoop(deps: LoopTickDeps) {
       } satisfies LoopInjectOutcome
     }
 
-    const proposal = fresh.proposals.find((entry) => {
-      return entry.key === taken.proposalKey
-    })
+    const proposal = approvedProposalOf(fresh.proposals, taken)
 
     if (proposal === undefined) {
       const settled = await finishLoopInject(deps.dataDir, taken.key, {
         ok: false,
         nowMs: deps.nowMs(),
-        error: `loop_proposal_not_found: proposal ${taken.proposalKey} が state から消えました`,
+        error: `loop_proposal_not_found: 承認した proposal ${taken.proposalKey} が state にありません`,
       })
       deps.log({
         type: 'loop_inject_proposal_missing',
@@ -2246,7 +2245,7 @@ export function createLoop(deps: LoopTickDeps) {
       if (settled.request.status === 'failed') {
         await notify(
           [
-            `loop dispatch の inject をできませんでした（proposal: ${taken.proposalKey} が state から消えました / attempt ${settled.request.attempts}）`,
+            `loop dispatch の inject をできませんでした（承認した proposal ${taken.proposalKey} が state にありません / attempt ${settled.request.attempts}）`,
             `araya loop proposal list / araya loop inject list で状態を確認してください`,
           ].join('\n'),
           noticeEventId(`inject-proposal-missing:${taken.key}`),

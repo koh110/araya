@@ -371,7 +371,7 @@ export type LoopInjectRequest = {
   deliveredEvidenceKey: string | null
   // 続いている停滞（agent/stall.ts の検知結果）。作業が動き出すか試行が終わると消す
   stall?: LoopInjectStall | null
-  // 未確認 baseline を人が引き受けた時刻。読取失敗を無視する権限ではない
+  // 未確認 baseline を人が最後に引き受けた時刻。読取失敗を無視する権限ではない
   verificationAcknowledgedAt: string | null
 }
 
@@ -746,6 +746,36 @@ export function isLoopProposalPending(proposal: LoopProposal, nowMs: number) {
       return question.status === 'active'
     })
   )
+}
+
+// 同じ key の提案は、閉じた後も期限が切れた後も記録に残る。key だけで探すと古い記録に当たるため、
+// 条件に合うもののうち最も新しい 1 件を選ぶ
+export function latestProposalOf(
+  proposals: readonly LoopProposal[],
+  key: string,
+  matches: (proposal: LoopProposal) => boolean = () => {
+    return true
+  },
+) {
+  return proposals.reduce<LoopProposal | undefined>((latest, proposal) => {
+    if (proposal.key !== key || !matches(proposal)) {
+      return latest
+    }
+
+    return latest === undefined || proposal.createdAt >= latest.createdAt ? proposal : latest
+  }, undefined)
+}
+
+// inject request で承認した提案。承認した時点で期限内だった最も新しい提案を指す。
+// 承認の後に作られた提案や、承認の前に期限が切れた提案は、承認していない内容なので選ばない
+export function approvedProposalOf(proposals: readonly LoopProposal[], request: LoopInjectRequest) {
+  const approvedAt = request.verificationAcknowledgedAt ?? request.authorizedAt
+
+  return latestProposalOf(proposals, request.proposalKey, (proposal) => {
+    return (
+      proposal.createdAt <= approvedAt && !isLoopProposalExpired(proposal, Date.parse(approvedAt))
+    )
+  })
 }
 
 export type LoopSettings = {

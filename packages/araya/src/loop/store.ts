@@ -45,6 +45,7 @@ import {
   TICK_MINUTES_MIN,
   WATCHDOG_HOURS_MAX,
   WATCHDOG_HOURS_MIN,
+  approvedProposalOf,
   deliverableProposalAnswersOf,
   effectiveProposalAnswersOf,
   goalPatrolDue,
@@ -56,6 +57,7 @@ import {
   isLoopProposalExpired,
   isLoopProposalFullyAnswered,
   isLoopProposalPending,
+  latestProposalOf,
   PROPOSAL_ANSWER_DELIVERY_LEASE_MS,
   proposalAnswerRetryDelayMs,
   proposalQuestionIdOf,
@@ -962,16 +964,9 @@ function findProposalToUpdate(
   }
 
   // 一覧は同じ key の最新の提案を代表にするため、更新も最新の提案へ寄せる（積み上がった旧 record は触らない）
-  return proposals.reduce<LoopProposal | undefined>((latest, proposal) => {
-    if (
-      proposal.key !== input.key ||
-      proposal.status !== 'open' ||
-      isLoopProposalExpired(proposal, input.nowMs)
-    ) {
-      return latest
-    }
-    return latest === undefined || proposal.createdAt >= latest.createdAt ? proposal : latest
-  }, undefined)
+  return latestProposalOf(proposals, input.key, (proposal) => {
+    return proposal.status === 'open' && !isLoopProposalExpired(proposal, input.nowMs)
+  })
 }
 
 // 判断 run の提案を goal keys + decision で 1 件に寄せる（人間が応答するまで同じ種類の提案を積み上げない）。
@@ -1252,10 +1247,10 @@ export async function closeReconciledProposal(
 
 export async function reviewLoopProposal(dataDir: string, key: string, nowMs = Date.now()) {
   return await updateLoopState(dataDir, (state) => {
-    const proposal = state.proposals.find((entry) => {
-      return entry.key === key.trim() && entry.status === 'open'
+    const proposal = latestProposalOf(state.proposals, key.trim(), (entry) => {
+      return entry.status === 'open' && !isLoopProposalExpired(entry, nowMs)
     })
-    if (proposal === undefined || isLoopProposalExpired(proposal, nowMs)) {
+    if (proposal === undefined) {
       throw loopError('loop_proposal_not_found', `期限内のopen proposal key ${key} がありません`)
     }
 
@@ -1351,13 +1346,11 @@ export async function enqueueLoopInject(
     // 人間が承認するのは open の方なので open を先に選ぶ。inject された proposal を人間がもう一度
     // 承認したときは inject の delivery で resolved になっているので、新しい open を作り直す
     const proposal =
-      state.proposals.find((entry) => {
-        return (
-          entry.key === key && entry.status === 'open' && !isLoopProposalExpired(entry, input.nowMs)
-        )
+      latestProposalOf(state.proposals, key, (entry) => {
+        return entry.status === 'open' && !isLoopProposalExpired(entry, input.nowMs)
       }) ??
-      state.proposals.find((entry) => {
-        return entry.key === key && entry.status === 'resolved'
+      latestProposalOf(state.proposals, key, (entry) => {
+        return entry.status === 'resolved'
       })
 
     if (proposal === undefined) {
@@ -1456,7 +1449,7 @@ export async function enqueueLoopInject(
     })
     if (existingAwaiting !== undefined) {
       if (input.authorizedBy === 'human' && input.acknowledgeUnverified === true) {
-        existingAwaiting.verificationAcknowledgedAt ??= isoUtc(input.nowMs)
+        existingAwaiting.verificationAcknowledgedAt = isoUtc(input.nowMs)
         existingAwaiting.status = 'pending'
         existingAwaiting.updatedAt = isoUtc(input.nowMs)
         return { request: { ...existingAwaiting }, skipped: null }
@@ -1806,9 +1799,7 @@ export async function gatePendingInjectOnProposalVerification(
       return { status: 'not_pending' }
     }
 
-    const proposal = state.proposals.find((entry) => {
-      return entry.key === request.proposalKey
-    })
+    const proposal = approvedProposalOf(state.proposals, request)
     request.attempts = Math.max(0, request.attempts - 1)
 
     if (proposal === undefined || proposal.status !== 'open') {
@@ -2025,13 +2016,11 @@ export async function finishLoopInject(
         markGoalPatrolDelivered(state, request.patrolGoalKey, nowIso)
       }
 
-      // 同じ key に open があっても closed（resolved / expired）しか無い場合は何もしない。
+      // 作業中に同じ key で作り直された提案も、同じ案件として閉じる。最新の提案が閉じていれば何もしない。
       // 人間が `loop dispatch` で同じ案件を承認し直すと新しい open proposal としてやり直せる
-      const proposal = state.proposals.find((entry) => {
-        return entry.key === request.proposalKey && entry.status === 'open'
-      })
+      const proposal = latestProposalOf(state.proposals, request.proposalKey)
 
-      if (proposal !== undefined) {
+      if (proposal?.status === 'open') {
         proposal.status = 'resolved'
         proposal.updatedAt = nowIso
         proposal.closure = {
