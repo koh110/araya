@@ -139,6 +139,9 @@ function printHelp() {
     main 会話に渡した案件（delivery）の前後で GitHub の open list がどう変わったかを、state file の観測 snapshot から
     決定的に計算して表示する（read-only。closed PR の mergedAt による merged / closed の区別は after 観測の closed PR list が取れた repo でだけ行い、goal の status は変更しません）。
     観測 snapshot は直近 8 occurrence（delivery が参照する snapshot はそれより古くても保持）、goal に出す delivery は直近 3 件まで。
+  araya loop improvements
+    残っている記録から、空振り・能力不足・停滞・費用の改善候補を、決まった規則で出す（read-only。CLI 専用。model は呼ばない）。
+    候補は記録が規則に当てはまったことだけを示し、goal・設定・作業は変えない。
   araya loop runs [--limit N]
     判断 run の記録（decision と reason、source は model / precheck）を新しい順に表示する。
   araya loop reset-schedule

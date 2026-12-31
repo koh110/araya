@@ -57,6 +57,7 @@ import {
   recordPreference,
   retirePreference,
 } from '../loop/store.ts'
+import { loopImprovementsText } from '../loop/improvements.ts'
 import { renderProposalContext } from '../loop/proposal-context.ts'
 import { typed } from '../typed.ts'
 
@@ -1645,6 +1646,12 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
     return
   }
 
+  if (command === 'improvements') {
+    deps.stdout(loopImprovementsText(await readLoopState(dataDir)))
+
+    return
+  }
+
   if (command === 'reset-schedule') {
     await resetSchedule(dataDir)
     deps.stdout('schedule をリセットしました（次の tick が occurrence になります）')
@@ -1653,6 +1660,6 @@ export async function runLoopCommand(args: readonly string[], deps: LoopCommandD
   }
 
   throw new Error(
-    `loop_invalid_argument: 不明な command: ${command}（status / goal / settings / preference / proposal / dispatch / inject / evidence / runs / reset-schedule、記録の保持は直近 ${MAX_RUNS_KEPT} 件）`,
+    `loop_invalid_argument: 不明な command: ${command}（status / goal / settings / preference / proposal / dispatch / inject / evidence / improvements / runs / reset-schedule、記録の保持は直近 ${MAX_RUNS_KEPT} 件）`,
   )
 }
