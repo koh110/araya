@@ -2711,6 +2711,102 @@ test('loop store: legacy stale のreviewとdispatch acknowledgementを同じrequ
   }
 })
 
+test('loop store: 確認待ちの依頼をもう一度承認すると、その時点の提案を実行する', async () => {
+  const fixture = await makeLoopFixture()
+  const proposalKey = 'reproposed-dispatch'
+  const reproposedAt = '2026-11-20T09:30:00.000Z'
+  const acknowledgedAtMs = Date.parse('2026-11-20T09:40:00.000Z')
+  const context = proposalContextFixture()
+
+  try {
+    // 前回の承認の後に、提案が閉じて同じ key で作り直された
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      settings: { ...defaultState().settings, mode: 'active' },
+      proposals: [
+        proposalFixture(proposalKey, { decision: 'dispatch', status: 'archived' }),
+        proposalFixture(proposalKey, {
+          decision: 'dispatch',
+          createdAt: reproposedAt,
+          expiresAt: '2026-11-23T09:30:00.000Z',
+        }),
+      ],
+      injectRequests: [
+        evidenceInjectFixture(0, {
+          proposalKey,
+          status: 'awaiting_verification',
+          authorizedAt: '2026-11-20T09:20:00.000Z',
+          verificationAcknowledgedAt: '2026-11-20T09:25:00.000Z',
+        }),
+      ],
+    })
+
+    const { request } = await enqueueLoopInject(fixture.dataDir, {
+      proposalKey,
+      authorizedBy: 'human',
+      acknowledgeUnverified: true,
+      nowMs: acknowledgedAtMs,
+    })
+    const gate = await gatePendingInjectOnProposalVerification(fixture.dataDir, {
+      key: request?.key ?? '',
+      context,
+      expectedContext: context,
+      nowMs: acknowledgedAtMs,
+    })
+    assert.equal(gate.status, 'ready')
+    assert.equal('proposal' in gate ? gate.proposal?.createdAt : null, reproposedAt)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 順番待ちの間に承認した提案が開き直されても、承認前に期限が切れていた提案は実行しない', async () => {
+  const fixture = await makeLoopFixture()
+  const nowMs = Date.parse('2026-11-20T09:40:00.000Z')
+  const context = proposalContextFixture()
+  const request = evidenceInjectFixture(0, { authorizedAt: '2026-11-20T09:20:00.000Z' })
+
+  try {
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      settings: { ...defaultState().settings, mode: 'active' },
+      proposals: [
+        proposalFixture(request.proposalKey, {
+          decision: 'dispatch',
+          expiresAt: '2026-11-20T08:00:00.000Z',
+        }),
+        // 承認した後に、人間が閉じた
+        proposalFixture(request.proposalKey, {
+          decision: 'dispatch',
+          createdAt: '2026-11-20T09:00:00.000Z',
+          expiresAt: '2026-11-23T09:00:00.000Z',
+          status: 'resolved',
+        }),
+      ],
+      injectRequests: [request],
+    })
+    await enqueueLoopInject(fixture.dataDir, {
+      proposalKey: request.proposalKey,
+      authorizedBy: 'human',
+      nowMs,
+    })
+
+    assert.equal(
+      (
+        await gatePendingInjectOnProposalVerification(fixture.dataDir, {
+          key: request.key,
+          context,
+          expectedContext: context,
+          nowMs,
+        })
+      ).status,
+      'blocked',
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop store: 実行直前の確認で止めた依頼だけ、どの理由でも開始時刻を消す', async () => {
   const fixture = await makeLoopFixture()
   const context = proposalContextFixture()
@@ -2957,6 +3053,116 @@ test('loop store: inject の delivery で open proposal を resolved にし、�
     assert.equal(sameKey[0]?.expiresAt, '2026-11-24T01:00:00.000Z')
     assert.equal(sameKey[0]?.reminders, 0)
     assert.equal(sameKey[0]?.lastReminderAt, null)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 作業が終わったら同じ key の最新の提案を閉じ、期限切れの古い提案は残す', async () => {
+  const request = evidenceInjectFixture(0, { authorizedAt: '2026-11-20T09:20:00.000Z' })
+
+  // 最新の提案は作業中に作り直されたもの。すでに閉じていれば何も変えない
+  for (const [status, statusAfter] of [
+    ['open', 'resolved'],
+    ['archived', 'archived'],
+  ] as const) {
+    const fixture = await makeLoopFixture()
+
+    try {
+      await writeLoopState(fixture.dataDir, {
+        ...defaultState(),
+        proposals: [
+          proposalFixture(request.proposalKey, {
+            decision: 'dispatch',
+            expiresAt: '2026-11-20T08:00:00.000Z',
+          }),
+          proposalFixture(request.proposalKey, {
+            decision: 'dispatch',
+            createdAt: '2026-11-20T09:30:00.000Z',
+            expiresAt: '2026-11-23T09:30:00.000Z',
+            status,
+          }),
+        ],
+        injectRequests: [request],
+      })
+      await finishLoopInject(fixture.dataDir, request.key, {
+        ok: true,
+        nowMs: Date.parse('2026-11-20T09:40:00.000Z'),
+      })
+
+      assert.deepEqual(
+        (await readLoopState(fixture.dataDir)).proposals.map((proposal) => {
+          return proposal.status
+        }),
+        ['open', statusAfter],
+      )
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('loop store: 同じ key の提案が複数あるとき、dispatch は最も新しい提案を承認する', async () => {
+  const key = 'repeated-dispatch'
+  const older = proposalFixture(key, {
+    decision: 'dispatch',
+    createdAt: '2026-11-19T07:00:00.000Z',
+    context: staleProposalContextFixture(),
+  })
+  const newer = proposalFixture(key, { decision: 'dispatch' })
+
+  // open が並ぶ場合と、すべて閉じていて開き直す場合
+  for (const status of ['open', 'resolved'] as const) {
+    const fixture = await makeLoopFixture()
+
+    try {
+      await writeLoopState(fixture.dataDir, {
+        ...defaultState(),
+        settings: { ...defaultState().settings, mode: 'active' },
+        proposals: [
+          { ...older, status },
+          { ...newer, status },
+        ],
+      })
+      const { request } = await enqueueLoopInject(fixture.dataDir, {
+        proposalKey: key,
+        authorizedBy: 'human',
+        nowMs: Date.parse('2026-11-20T01:00:00.000Z'),
+      })
+
+      // 古い提案を選ぶと、質問が無効なので確認待ちになる
+      assert.equal(request?.status, 'pending')
+      assert.deepEqual(
+        (await readLoopState(fixture.dataDir)).proposals.map((proposal) => {
+          return proposal.status
+        }),
+        [status, 'open'],
+      )
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('loop store: 同じ key の期限切れの提案が残っていても、期限内の提案を review できる', async () => {
+  const fixture = await makeLoopFixture()
+  const key = 'repeated-review'
+  const context = staleProposalContextFixture()
+
+  try {
+    await writeLoopState(fixture.dataDir, {
+      ...defaultState(),
+      proposals: [
+        proposalFixture(key, { context, expiresAt: '2026-11-19T20:00:00.000Z' }),
+        proposalFixture(key, { context, createdAt: '2026-11-19T21:00:00.000Z' }),
+      ],
+    })
+
+    assert.equal(
+      (await reviewLoopProposal(fixture.dataDir, key, Date.parse('2026-11-20T01:00:00.000Z')))
+        .createdAt,
+      '2026-11-19T21:00:00.000Z',
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }

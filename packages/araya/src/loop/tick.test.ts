@@ -2292,6 +2292,67 @@ test('loop tick: injectOnce は実行直前に参照先を再確認し、変更�
   }
 })
 
+test('loop tick: 同じ key の古い提案が先に並んでいても、依頼した時点で最新の提案を実行する', async () => {
+  // 閉じた提案と、期限が切れたまま未回答で残っている提案
+  for (const old of [
+    { status: 'archived' },
+    { status: 'open', expiresAt: '2026-11-18T12:00:00.000Z' },
+  ] as const) {
+    const fixture = await makeLoopRunnerFixture({
+      settings: { enabled: true, mode: 'active' },
+      goals: [goalFixture()],
+      proposals: [
+        {
+          ...dispatchProposalFixture(),
+          createdAt: '2026-11-18T08:30:00.000Z',
+          reason: '承認していない古い提案',
+          context: { ...proposalContextFixture(), observedAt: '2026-11-18T08:30:00.000Z' },
+          ...old,
+        },
+        dispatchProposalFixture(),
+      ],
+      injectRequests: [pendingInjectFixture()],
+      inject: async () => {},
+    })
+
+    try {
+      assert.equal((await fixture.loop.injectOnce()).kind, 'injected')
+      const content = fixture.injectInputs[0]?.content ?? ''
+      assert.match(content, /open PR 1 件を main 会話で進める/u)
+      assert.doesNotMatch(content, /承認していない古い提案/u)
+      assert.deepEqual(
+        (await fixture.readState()).proposals.map((proposal) => {
+          return proposal.status
+        }),
+        [old.status, 'resolved'],
+      )
+    } finally {
+      await fs.rm(fixture.root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('loop tick: 承認した提案が閉じていれば、承認の後に作られた同じ key の提案を代わりに実行しない', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, mode: 'active' },
+    goals: [goalFixture()],
+    proposals: [
+      { ...dispatchProposalFixture(), status: 'archived' },
+      { ...dispatchProposalFixture(), createdAt: '2026-11-19T08:55:00.000Z' },
+    ],
+    injectRequests: [pendingInjectFixture({ authorizedAt: '2026-11-19T08:50:00.000Z' })],
+    inject: async () => {},
+  })
+
+  try {
+    assert.equal((await fixture.loop.injectOnce()).kind, 'blocked')
+    assert.equal(fixture.injectInputs.length, 0)
+    assert.equal((await fixture.readState()).proposals[1]?.status, 'open')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('loop tick: 未確認へのacknowledgementがあっても実行直前の読取失敗では保留しattemptを消費しない', async () => {
   const fixture = await makeLoopRunnerFixture({
     settings: { enabled: true, mode: 'active' },

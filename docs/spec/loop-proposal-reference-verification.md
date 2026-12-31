@@ -109,7 +109,7 @@ Decision inboxの `status` は引き続き `pending | stale` とし、期限超�
 ## 回答と実行の境界
 
 - `pending` は実行可能request、`awaiting_verification` は人の回答を保持したまま外部確認を待つrequest、`blocked` は判断根拠の変更が確認され実行できないrequestを表す。`pending` と `awaiting_verification` は未完了requestとして重複dispatch・提醒抑制に数える。`awaiting_verification` はdispatch attemptを消費しない。
-- 参照先の確認が不十分なときも、人間の回答はrequestに耐久保存する。`araya loop dispatch --key <key> --ack-unverified` または対応するDiscord `/loop dispatch` の明示optionは、比較baselineが無い不確実性を人が引き受ける記録であり、読取失敗を無視する権限ではない。acknowledgementを後から追加する場合は同じproposalの `awaiting_verification` requestを更新し、request IDを変えたり重複作成したりしない。`autoDispatch` は人の確認を代替しない。
+- 参照先の確認が不十分なときも、人間の回答はrequestに耐久保存する。`araya loop dispatch --key <key> --ack-unverified` または対応するDiscord `/loop dispatch` の明示optionは、比較baselineが無い不確実性を人が引き受ける記録であり、読取失敗を無視する権限ではない。acknowledgementを後から追加する場合は同じproposalの `awaiting_verification` requestを更新し、request IDを変えたり重複作成したりしない。もう一度承認したときは `verificationAcknowledgedAt` を新しい時刻に更新し、その時点のproposalを実行対象にする。`autoDispatch` は人の確認を代替しない。
 - 実行直前には必ず参照先を再確認する。正常取得できれば既存baselineと照合し、判断に関係する変更が確認された場合はacknowledgementの有無にかかわらずrequestを `blocked` にし、新しい判断を求める。取得に失敗または未対応の場合はacknowledgementの有無にかかわらずrequestを `awaiting_verification` に保ち、確認成功まで実行しない。
 - baselineがない場合、または `review_required` の場合は、確認成功だけでは実行しない。人間の `--ack-unverified` が記録済みなら、今回取得できた状態を新baselineとして保存した後に実行可能とする。acknowledgementが無ければ `awaiting_verification` のまま明示的な人間確認を求める。読取成功後に `pending` へ進める処理と実行は、request IDによる重複排除の下で一度だけ行う。
 - 実行保留は回答を削除・取り消し・再質問することを意味しない。確認済み変更により `blocked` となったrequestも監査用に保持し、自動再開しない。
