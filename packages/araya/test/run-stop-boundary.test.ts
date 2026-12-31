@@ -154,3 +154,60 @@ test('終わった後に届いた停止は、結果を変えない', async () =>
   expect(await submission.status(BACKGROUND_CONTEXT)).toMatchObject({ status: 'done' })
   expect(effects()).toBe('started\nfinished\n')
 })
+
+// stop の競合: 同じ run を 2 回止めても、どちらかが勝つ単一の結果になる
+test('同時に 2 回止めても、1 回の停止として unanswered に落ち着く', async () => {
+  const { conversation, submission, effects, pid } = await startCommand()
+  const results = await Promise.allSettled([
+    conversation.abort(BACKGROUND_CONTEXT),
+    conversation.abort(BACKGROUND_CONTEXT),
+  ])
+  expect(
+    results.every((result) => {
+      return result.status === 'fulfilled'
+    }),
+  ).toBe(true)
+  expect(await submission.wait(BACKGROUND_CONTEXT)).toMatchObject({
+    status: 'unanswered',
+    reason: 'aborted',
+  })
+  await vi.waitFor(() => {
+    expect(() => {
+      process.kill(pid, 0)
+    }).toThrow('ESRCH')
+  })
+  expect(effects()).toBe('started\n')
+})
+
+test('受付の取り消しと会話の停止が同時に来ても、unanswered に落ち着く', async () => {
+  const { conversation, submission, effects } = await startCommand()
+  const results = await Promise.allSettled([
+    submission.abort(BACKGROUND_CONTEXT),
+    conversation.abort(BACKGROUND_CONTEXT),
+  ])
+  expect(
+    results.every((result) => {
+      return result.status === 'fulfilled'
+    }),
+  ).toBe(true)
+  expect(await submission.wait(BACKGROUND_CONTEXT)).toMatchObject({
+    status: 'unanswered',
+    reason: 'aborted',
+  })
+  expect(effects()).toBe('started\n')
+})
+
+test('止めた後にもう一度止めても、結果は変わらない', async () => {
+  const { conversation, submission, effects } = await startCommand()
+  await conversation.abort(BACKGROUND_CONTEXT)
+  expect(await submission.wait(BACKGROUND_CONTEXT)).toMatchObject({
+    status: 'unanswered',
+    reason: 'aborted',
+  })
+  await expect(conversation.abort(BACKGROUND_CONTEXT)).resolves.toBeUndefined()
+  expect(await submission.status(BACKGROUND_CONTEXT)).toMatchObject({
+    status: 'unanswered',
+    reason: 'aborted',
+  })
+  expect(effects()).toBe('started\n')
+})
