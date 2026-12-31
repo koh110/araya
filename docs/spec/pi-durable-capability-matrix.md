@@ -125,17 +125,17 @@ https://github.com/koh110/araya/issues/229 の自動回復で使える操作と�
 
 | 能力                                                  | 状態    | 実測の要点 |
 | ----------------------------------------------------- | ------- | ---------- |
-| Paseo / CLI の同一 owner・履歴 / stream / reconnect   | unknown | 未実施。   |
+| Paseo / CLI の同一 owner・履歴 / stream / reconnect   | supported（制限あり） | 1.10.0・faux provider・同一プロセスで、実物の host・DB・CLI・plugin handler をつないで 5/5 PASS（`packages/araya/test/paseo-cli-same-conversation.test.ts` 1 件、`packages/araya/test/paseo-cli-same-conversation-streaming.test.ts` 4 件）。通常の依頼・tool 実行・同時送信・reset・分割生成・回答中の再起動・停止中の送信・ページをまたぐ履歴・画面からの停止の後も、両入口の表示が同じ順・同じ entryId になる。relay / Tunnel 経由の実機接続は次の行のとおり未実施。 |
 | relay と Cloudflare Tunnel / Access の WebSocket 接続 | unknown | 未実施。   |
 
 ## Go / No-go（2026-12-24 時点の判断材料）
 
 - **Go（条件付き）**: Pi Durable-first の中核（Harness・hooks・task graph・Code Mode・独立 Session・冪等性・cancel/abort・cursor・reopen 復元）は 1.10.0 で実測済み。薄い Araya Host の実装はこの範囲に限定して開始できる。
-- **No-go（未確認のため進めない）**: Chord の Transaction / 実 worker プロセスへの依存設計、Paseo/CLI 接続、実 provider の usage/cache 計測、upgrade/rollback。link 越しの RPC、Plugin reload、hot backup は上記の範囲で実測済み。未測定の能力は保証しない。
+- **No-go（未確認のため進めない）**: Chord の Transaction / 実 worker プロセスへの依存設計、実 provider の usage/cache 計測、upgrade/rollback。link 越しの RPC、Plugin reload、hot backup、Paseo/CLI の同一会話表示は上記の範囲で実測済み。未測定の能力は保証しない。
 
 ## 次の段階（証拠待ち）
 
 1. 1.12.0 への更新は、[1.12.0 の記録](../research/pi-chord-1.10-to-1.12-measurement.md)の「段階 4」に従う。
 2. 実 provider の key が揃ったら usage / cache / latency / RAM / 費用の baseline を測る。
-3. Paseo/CLI 接続、upgrade/rollback を実機で実測する。hot backup は、本番の DB と一式の復元が残っている。
+3. Paseo/CLI の同一会話表示は同一プロセス・faux provider で実測済み（接続系の表参照）。残るのは upgrade/rollback と relay / Tunnel 経由の実機接続の実測。hot backup は、本番の DB と一式の復元が残っている。
 4. 実 worker プロセス（`createWorkers`）の起動・RPC・停止は plugin build を含めて実測済み（`chord-worker-process.test.ts`）。クラッシュ後の `retry` 復旧・idle 停止・停止後の on-demand 起動も実測済み（`chord-worker-recovery.test.ts`）。次は P0 初期（固定 request ID、受付後切断 / 再起動 / 同一要求再送、wait cancel と run stop の違い、receipt / unknown / settled、stop の競合）を実測する。
