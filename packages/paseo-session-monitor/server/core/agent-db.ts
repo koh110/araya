@@ -101,6 +101,11 @@ function openReadOnly(dbPath: string) {
   return new DatabaseSync(dbPath, { readOnly: true })
 }
 
+// エラー文は DB や外部から来る文字列を含むので、画面へ出す前に伏せる
+export function dbErrorWarning(prefix: string, error: unknown) {
+  return redactSecrets(`${prefix}: ${error instanceof Error ? error.message : String(error)}`)
+}
+
 // Loop の作業 session なら、どの依頼のどの goal の作業かを返す。依頼を確認できない記録は null
 function loopWorkOf(input: Record<string, unknown>) {
   if (typeof input.requestId !== 'string') {
@@ -111,6 +116,7 @@ function loopWorkOf(input: Record<string, unknown>) {
   if (kind === undefined) {
     return null
   }
+  // requestId と goalKeys は停止・指示に使う識別子なので伏せない (秘密の形の test は screen-redaction.test.ts)
   return {
     requestId: input.requestId,
     kind,
@@ -192,9 +198,7 @@ export function listSessions(
   try {
     db = openReadOnly(dbPath)
   } catch (error) {
-    warnings.push(
-      `agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('agent DB を開けませんでした', error))
     return { sessions: [], warnings }
   }
   try {
@@ -277,9 +281,7 @@ export function listSessions(
     })
     return { sessions, warnings }
   } catch (error) {
-    warnings.push(
-      `agent DB の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('agent DB の読み込みに失敗しました', error))
     return { sessions: [], warnings }
   } finally {
     db.close()
@@ -403,9 +405,7 @@ export function tailSession(
   try {
     db = openReadOnly(dbPath)
   } catch (error) {
-    warnings.push(
-      `agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('agent DB を開けませんでした', error))
     return { entries: [], warnings }
   }
   try {
@@ -434,9 +434,7 @@ export function tailSession(
       warnings,
     }
   } catch (error) {
-    warnings.push(
-      `entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('entry の読み込みに失敗しました', error))
     return { entries: [], warnings }
   } finally {
     db.close()
@@ -449,9 +447,7 @@ export function readTailEntryText(dbPath: string, conversationId: number, entryI
   try {
     db = openReadOnly(dbPath)
   } catch (error) {
-    warnings.push(
-      `agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('agent DB を開けませんでした', error))
     return { text: null, warnings }
   }
   try {
@@ -467,9 +463,7 @@ export function readTailEntryText(dbPath: string, conversationId: number, entryI
     if (!isRawEntry(entry)) throw new Error('agent DB row has an invalid shape')
     return { text: parseEntry(entry, { includeFullText: true }).summary, warnings }
   } catch (error) {
-    warnings.push(
-      `entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('entry の読み込みに失敗しました', error))
     return { text: null, warnings }
   } finally {
     db.close()
@@ -512,9 +506,7 @@ export function tailEntriesAfter(
   try {
     db = openReadOnly(dbPath)
   } catch (error) {
-    warnings.push(
-      `agent DB を開けませんでした: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('agent DB を開けませんでした', error))
     return { entries: [], warnings }
   }
   try {
@@ -532,9 +524,7 @@ export function tailEntriesAfter(
       warnings,
     }
   } catch (error) {
-    warnings.push(
-      `entry の読み込みに失敗しました: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    warnings.push(dbErrorWarning('entry の読み込みに失敗しました', error))
     return { entries: [], warnings }
   } finally {
     db.close()
