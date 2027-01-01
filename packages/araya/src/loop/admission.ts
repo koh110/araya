@@ -5,8 +5,8 @@
 // 受付直前の原子的再確認に委ねる（再確認自体は tick/host 側の責務で、この関数はしない）。
 // 状態は保持しない。Noodle の固定閾値・一律 cooldown は移植しない。
 
-export type AdmissionScope = 'allowed' | 'denied' | 'unknown'
-export type AdmissionDependencyStatus = 'satisfied' | 'failed' | 'cancelled' | 'pending' | 'unknown'
+type AdmissionScope = 'allowed' | 'denied' | 'unknown'
+type AdmissionDependencyStatus = 'satisfied' | 'failed' | 'cancelled' | 'pending' | 'unknown'
 
 export type AdmissionCandidate = {
   id: string
