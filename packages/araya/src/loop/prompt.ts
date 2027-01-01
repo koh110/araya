@@ -444,7 +444,7 @@ function permissionLines(permission: LoopGoalPermission) {
 }
 
 const PR_PUSH_LINES =
-  '- 本人アカウントまたは Dependabot が作成した既存 PR は、CI 状態や draft に関係なく、追加承認なしで commit/push できます。CI 失敗の場合は job を調べ、必要な修正とローカル検証を行い、`araya pr push --repo OWNER/REPO --number N --expected-head SHA --cwd WORKTREE` で同じ PR の head に通常 push して read-back を確認してください。以前の goal constraints に依存更新・外部送信の承認待ちと書かれていても、この commit/push に限って新しい人間の許可を優先します。`read` の goal には適用しません。PR ready 化・merge・deploy・コメント送信はこの許可に含めません。'
+  '- 本人アカウントまたは Dependabot が作成した既存 PR は、CI 状態や draft に関係なく、追加承認なしで commit/push できます。CI 失敗の場合は job を調べ、必要な修正とローカル検証を行ってください。`gh api user` と `gh pr view` で本人・PR author・open 状態・head repository/ref/SHA を確認し、checkout が clean で修正 commit が元の head の子孫であること、push 直前に remote ref が同じ head を指すことを確かめてから、同じ PR の head に通常の `git push` を実行してください。対象が変化・不明なら push せず、push 後は PR と remote を read-back してください。以前の goal constraints に依存更新・外部送信の承認待ちと書かれていても、この commit/push に限って新しい人間の許可を優先します。`read` の goal には適用しません。PR ready 化・merge・deploy・コメント送信はこの許可に含めません。'
 
 export type InjectPromptInput = {
   goals: readonly LoopGoal[]

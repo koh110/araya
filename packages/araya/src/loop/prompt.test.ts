@@ -724,7 +724,7 @@ test('loop prompt: investigate は通常作業を進め、Araya の自己改善�
   assert.doesNotMatch(limited, /必要な修正・検証まで進めてください/u)
 })
 
-test('loop prompt: CI 失敗を上限内で示し、本人・Dependabot の既存 PR push を案内する', () => {
+test('loop prompt: CI 失敗を上限内で示し、専用 CLI なしで既存 PR push を案内する', () => {
   const observation: LoopObservation = {
     collectedAt: '2026-12-31T00:00:00.000Z',
     repos: [
@@ -768,7 +768,10 @@ test('loop prompt: CI 失敗を上限内で示し、本人・Dependabot の既�
   }).content
   const patrol = buildGoalPatrolPrompt({ goal, request }).content
   for (const content of [injected, patrol]) {
-    assert.match(content, /araya pr push/u)
+    assert.match(content, /gh pr view/u)
+    assert.match(content, /git push/u)
+    assert.match(content, /push 後.*read-back/u)
+    assert.doesNotMatch(content, /araya pr push/u)
     assert.match(content, /同じ PR の head/u)
     assert.match(content, /本人アカウントまたは Dependabot/u)
     assert.match(content, /CI 状態や draft に関係なく/u)
@@ -776,16 +779,16 @@ test('loop prompt: CI 失敗を上限内で示し、本人・Dependabot の既�
   }
   assert.match(
     buildInjectPrompt({ goals: [goalFixture()], proposal: proposalFixture(), request }).content,
-    /araya pr push/u,
+    /git push/u,
   )
-  assert.match(buildGoalPatrolPrompt({ goal: goalFixture(), request }).content, /araya pr push/u)
+  assert.match(buildGoalPatrolPrompt({ goal: goalFixture(), request }).content, /git push/u)
   assert.doesNotMatch(
     buildInjectPrompt({
       goals: [{ ...goal, permission: 'read' }],
       proposal: proposalFixture(),
       request,
     }).content,
-    /araya pr push/u,
+    /git push/u,
   )
 })
 

@@ -114,7 +114,9 @@ test('agent instructions: commit/push は CI 状態を問わず本人と Dependa
     workerInstructions('/home/testuser/dev'),
   ]) {
     assert.match(instructions, /本人アカウントまたは Dependabot/u)
-    assert.match(instructions, /araya pr push/u)
+    assert.match(instructions, /gh pr view/u)
+    assert.match(instructions, /git push/u)
+    assert.doesNotMatch(instructions, /araya pr push/u)
     assert.match(instructions, /CI 状態や draft に関係なく/u)
     assert.match(instructions, /追加承認なし/u)
     assert.match(instructions, /merge・deploy.*承認/u)

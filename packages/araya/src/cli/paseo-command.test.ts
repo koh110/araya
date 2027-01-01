@@ -22,3 +22,7 @@ test('araya paseo run starts main in Paseo-only mode', async () => {
   assert.equal(received?.dataDir, '/tmp/araya-paseo-cli-test')
   assert.deepEqual(received?.discord, { paseoOnly: true, verifyUnit: false })
 })
+
+test('araya pr push は専用 command として公開しない', async () => {
+  await assert.rejects(runCli(['pr', 'push']), /不明な command: pr/u)
+})
