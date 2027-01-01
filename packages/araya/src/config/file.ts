@@ -69,7 +69,7 @@ function findUnknownKeys(value: Record<string, unknown>, allowed: readonly strin
 }
 
 // policy field は 0 以上の整数。backgroundTokens: 0 は background 圧縮の無効化（pi-durable の挙動）。
-// 1 field も無いときは undefined（policy 未指定 = 既存配線を維持する判断に使う）
+// 1 field も無いときは undefined（policy 未指定 = pi-durable の既定を使う）
 function parseCompactionPolicy(configPath: string, source: Record<string, unknown>) {
   const policy: ConfigCompactionPolicy = {}
 

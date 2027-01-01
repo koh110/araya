@@ -795,16 +795,14 @@ test('agent host: task child も lease なしで bash を実行し、結果を�
   }
 })
 
-test('agent host: 選択中モデルの要約出力枠を使う compaction reserve を設定する', async () => {
+test('agent host: agent.compaction の policy が無ければ pi-durable の既定の compaction policy を使う', async () => {
   const fixture = await makeAgentFixture()
   const models = await createFauxModels(fixture)
   const openHarness = Harness.open
-  let observedReserveTokens: number | undefined
-  const modelKey = `${models.model.provider}/${models.model.id}`
+  let observed: unknown
   vi.spyOn(Harness, 'open').mockImplementation(async (storage, options, context) => {
-    observedReserveTokens = (
-      typeof options.settings === 'function' ? options.settings() : options.settings
-    )?.compaction?.modelOverrides?.[modelKey]?.reserveTokens
+    observed = (typeof options.settings === 'function' ? options.settings() : options.settings)
+      ?.compaction
     return await openHarness(storage, options, context)
   })
   let host: Awaited<ReturnType<typeof openArayaAgentHost>> | undefined
@@ -823,7 +821,8 @@ test('agent host: 選択中モデルの要約出力枠を使う compaction reser
       context: BACKGROUND_CONTEXT,
     })
 
-    assert.equal(observedReserveTokens, 81_920)
+    // 予約枠は要約を始める時期だけを決める。要約の出力量を確保するための上乗せはしない
+    assert.deepEqual(observed, {})
     assert.equal(await host.submit('設定確認', 'compaction-reserve-1'), '設定確認')
   } finally {
     await host?.close()
@@ -885,8 +884,8 @@ test('agent host: agent.compaction の policy が指定されていれば harnes
 })
 
 test('agent host: compaction reserveTokens の実効値は policy に追随する', () => {
-  // policy 未指定時は既存配線（modelOverrides の 81_920）
-  assert.equal(effectiveCompactionReserveTokens(undefined), 81_920)
+  // policy 未指定時は pi-durable の harness 既定
+  assert.equal(effectiveCompactionReserveTokens(undefined), 16_384)
   // policy 指定時は設定値
   assert.equal(effectiveCompactionReserveTokens({ reserveTokens: 16_384 }), 16_384)
   // policy 指定で reserveTokens 欠落時は pi-durable の harness 既定
