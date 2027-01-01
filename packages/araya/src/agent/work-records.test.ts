@@ -36,6 +36,16 @@ test('work records: Loop の作業だけを読み、goal を記録していな�
         }),
         // goal を記録する前の、提案から始めた作業
         finishedTask({ requestId: 'loop-inject:key:2' }, 300),
+        finishedTask({ requestId: 'loop-inject:key:3' }, 250, {
+          strategy: {
+            strategyId: 'parallel',
+            reason: '並列で速い',
+            planRevision: 'p1',
+            parallelCount: 2,
+            planChanges: 0,
+            discarded: false,
+          },
+        }),
         // main agent が作った child session の報告は Loop の作業ではない
         finishedTask({ message: 'child' }, 200),
         { input: { requestId: 'loop-patrol:goal-b:1' }, state: { status: 'pending' } },
@@ -50,6 +60,7 @@ test('work records: Loop の作業だけを読み、goal を記録していな�
         verification: 'passed',
         totalTokens: 42,
         changedUrls: ['https://github.com/koh110/araya/pull/1'],
+        strategy: null,
       },
       {
         requestId: 'loop-inject:key:1',
@@ -59,6 +70,7 @@ test('work records: Loop の作業だけを読み、goal を記録していな�
         verification: 'unknown',
         totalTokens: null,
         changedUrls: null,
+        strategy: null,
       },
       {
         requestId: 'loop-inject:key:2',
@@ -68,6 +80,29 @@ test('work records: Loop の作業だけを読み、goal を記録していな�
         verification: 'unknown',
         totalTokens: null,
         changedUrls: null,
+        strategy: null,
+      },
+      {
+        requestId: 'loop-inject:key:3',
+        goalKeys: [],
+        startedAtMs: 250,
+        endedAtMs: 260,
+        verification: 'unknown',
+        totalTokens: null,
+        changedUrls: null,
+        strategy: {
+          strategyId: 'parallel',
+          strategyRevision: null,
+          reason: '並列で速い',
+          model: null,
+          provider: null,
+          planRevision: 'p1',
+          evidenceUrls: null,
+          dependencyCount: null,
+          parallelCount: 2,
+          planChanges: 0,
+          discarded: false,
+        },
       },
     ],
   )

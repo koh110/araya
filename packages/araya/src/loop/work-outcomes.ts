@@ -18,6 +18,64 @@ const QUERY_STDOUT_LIMIT_BYTES = 4 * 1024 * 1024
 // GitHub の応答が遅いときに集計を待たせる上限。読めなかった分は不明にする
 const GITHUB_READ_BUDGET_MS = 60_000
 
+// 1 作業で選んだ実行戦略の記録（Issue #462 段階 1）。比較の入力であり、挙動は変えない。
+// 各項目は不明なら null とし、0 や推測で埋めない。raw transcript・秘密情報は入れない。
+export type LoopWorkStrategyRecord = {
+  strategyId: string | null
+  strategyRevision: string | null
+  reason: string | null
+  model: string | null
+  provider: string | null
+  planRevision: string | null
+  // 参照した検証証拠の URL。空は「無し」の申告、null は不明
+  evidenceUrls: string[] | null
+  dependencyCount: number | null
+  parallelCount: number | null
+  planChanges: number | null
+  discarded: boolean | null
+}
+
+function strategyText(value: unknown) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+}
+
+function strategyCount(value: unknown) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+}
+
+// 申告された戦略記録を正規化する。record でないものは null（記録なし）、
+// 項目の欠け・型違いは不明（null）として扱い、呼び出し側の集計を止めない
+
+export function strategyRecordOf(input: unknown): LoopWorkStrategyRecord | null {
+  if (!isRecord(input)) {
+    return null
+  }
+
+  const evidenceUrls = Array.isArray(input.evidenceUrls)
+    ? [
+        ...new Set(
+          input.evidenceUrls.flatMap((entry) => {
+            return typeof entry === 'string' && entry.trim() !== '' ? [entry.trim()] : []
+          }),
+        ),
+      ]
+    : null
+
+  return {
+    strategyId: strategyText(input.strategyId),
+    strategyRevision: strategyText(input.strategyRevision),
+    reason: strategyText(input.reason),
+    model: strategyText(input.model),
+    provider: strategyText(input.provider),
+    planRevision: strategyText(input.planRevision),
+    evidenceUrls,
+    dependencyCount: strategyCount(input.dependencyCount),
+    parallelCount: strategyCount(input.parallelCount),
+    planChanges: strategyCount(input.planChanges),
+    discarded: typeof input.discarded === 'boolean' ? input.discarded : null,
+  }
+}
+
 // 1 作業の記録。agent host が DB の task から組み立てる
 export type LoopWorkRecord = {
   requestId: string
@@ -31,6 +89,8 @@ export type LoopWorkRecord = {
   totalTokens: number | null
   // 作成・更新したと申告された PR・Issue。空は「無し」という申告、null は申告を確認できない
   changedUrls: string[] | null
+  // 省略・null は戦略記録が無い（古い作業）。記録がある作業でも項目は null が多い
+  strategy?: LoopWorkStrategyRecord | null
 }
 
 type FinishedWork = LoopWorkRecord & { endedAtMs: number }
@@ -58,6 +118,7 @@ type GoalSummary = {
   durationsMs: number[]
   totalTokens: number
   worksWithoutTokens: number
+  worksWithoutStrategy: number
 }
 
 type GitHubReadContext = Pick<PluginContext, 'cwd' | 'env' | 'nowMs' | 'runCommand'>
@@ -373,6 +434,7 @@ function summarizeGoal(input: {
     durationsMs: [],
     totalTokens: 0,
     worksWithoutTokens: 0,
+    worksWithoutStrategy: 0,
   }
 
   for (const record of input.records) {
@@ -383,6 +445,10 @@ function summarizeGoal(input: {
       summary.worksWithoutTokens += 1
     } else {
       summary.totalTokens += record.totalTokens
+    }
+
+    if (record.strategy === undefined || record.strategy === null) {
+      summary.worksWithoutStrategy += 1
     }
 
     if (record.changedUrls === null) {
@@ -485,6 +551,9 @@ function summaryLines(summary: GoalSummary, title: string) {
       }, 0),
     )}`,
     `  token: 合計 ${summary.totalTokens.toLocaleString('en-US')}${summary.worksWithoutTokens === 0 ? '' : `（使用量が不明の ${summary.worksWithoutTokens} 件を含まない）`}`,
+    ...(summary.worksWithoutStrategy === 0
+      ? []
+      : [`  戦略記録が無い作業: ${summary.worksWithoutStrategy} 件（戦略の比較には使えない）`]),
   ]
 }
 
