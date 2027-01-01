@@ -317,6 +317,85 @@ test('loop observe: closed PR list の取得失敗では merged / closed list �
   assert.equal(snapshot.repos[0]?.closedPrNumbers, undefined)
 })
 
+test('loop observe: CI の失敗・回復と head 更新を観測し、title の変更だけでは fingerprint を変えない', async () => {
+  const shaA = 'a'.repeat(40)
+  const shaB = 'b'.repeat(40)
+  async function collect(conclusion: string, headRefOid = shaA, title = 'dependency bump') {
+    return (
+      await collectGitHubObservations(
+        ['koh110/limit-monitor'],
+        makeDeps((args) => {
+          if (args.includes('issue') || args.includes('closed')) return ghResult([])
+          return ghResult([
+            {
+              number: 28,
+              title,
+              updatedAt: '2026-12-30T00:48:30Z',
+              isDraft: false,
+              author: { login: 'app/dependabot' },
+              headRefOid,
+              statusCheckRollup: [
+                { name: 'test', workflowName: 'CI dashboard', status: 'COMPLETED', conclusion },
+              ],
+            },
+          ])
+        }),
+      )
+    ).repos[0]!
+  }
+  const pending = await collect('')
+  const failed = await collect('FAILURE')
+  const recovered = await collect('SUCCESS')
+  const nextHead = await collect('FAILURE', shaB)
+  assert.notEqual(pending.fingerprint, failed.fingerprint)
+  assert.notEqual(failed.fingerprint, recovered.fingerprint)
+  assert.notEqual(failed.fingerprint, nextHead.fingerprint)
+  assert.equal(failed.fingerprint, (await collect('FAILURE', shaA, 'changed title')).fingerprint)
+  assert.equal(pending.ciFailures?.length, 0)
+  assert.deepEqual(failed.ciFailures, [
+    { number: 28, headRefOid: shaA, author: 'app/dependabot', checks: ['CI dashboard / test'] },
+  ])
+  assert.equal(recovered.ciFailures?.length, 0)
+  assert.doesNotMatch(
+    JSON.stringify(observationSnapshotOf('loop:x', { collectedAt: '', repos: [failed] })),
+    /CI dashboard|app\/dependabot/u,
+  )
+})
+
+test('loop observe: 不正・未取得の author/head/check は候補にせず、draft の CI 失敗は観測する', async () => {
+  const observation = await collectGitHubObservations(
+    ['koh110/limit-monitor'],
+    makeDeps((args) => {
+      if (args.includes('issue') || args.includes('closed')) return ghResult([])
+      return ghResult([
+        {
+          number: 1,
+          author: {},
+          headRefOid: 'a'.repeat(40),
+          statusCheckRollup: [{ conclusion: 'FAILURE' }],
+        },
+        {
+          number: 2,
+          author: { login: 'app/dependabot' },
+          headRefOid: 'bad',
+          statusCheckRollup: [{ conclusion: 'FAILURE' }],
+        },
+        { number: 3, author: { login: 'app/dependabot' }, headRefOid: 'a'.repeat(40) },
+        {
+          number: 4,
+          author: { login: 'app/dependabot' },
+          headRefOid: 'a'.repeat(40),
+          isDraft: true,
+          statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'FAILURE', name: 'test' }],
+        },
+      ])
+    }),
+  )
+  assert.deepEqual(observation.repos[0]?.ciFailures, [
+    { number: 4, headRefOid: 'a'.repeat(40), author: 'app/dependabot', checks: ['test'] },
+  ])
+})
+
 test('loop observe: snapshot の repo 数と保持 occurrence 数に bound がある', async () => {
   const observation = await collectGitHubObservations(
     Array.from({ length: OBSERVATION_REPOS_MAX + 3 }, (_entry, index) => {

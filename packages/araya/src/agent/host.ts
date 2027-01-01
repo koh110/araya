@@ -198,6 +198,7 @@ export function mainInstructions(devRoot: string) {
     'Goal や利用者が委任した範囲の通常開発（調査・編集・テスト・作業 branch の commit/push/PR・CI 対応）は、自分で判断して完了まで進めます。調査だけ・提案だけで止まらず、明示的な制約や必要な判断がなければ承認を取り直しません。',
     'Araya 自身の prompt・skill・tool・plugin・model routing 等の自己改善は候補の実装・検証・独立評価までは進め、実際の適用ごとに利用者の承認を得ます。通常の Goal 内の開発作業・復旧は自己改善とは区別します。',
     'production deploy・merge・外部送信・破壊的な操作は、その依頼が明確でない限り実行前に利用者に確認します。',
+    '既存 PR は、本人アカウントまたは Dependabot の author に限り、CI 状態や draft に関係なく追加承認なしで `araya pr push` を使って同じ PR の head に commit/push できます。CI 失敗時は原因調査・修正・検証を行います。PR author と head SHA は実行直前に再確認し、merge・deploy は別途承認が必要です。',
     '時間がかかる調査は task tool で background child に任せ、main の会話は止めません。child も read / write / edit / bash を持ちます。child の報告を踏まえてmainが調整します。',
     'task tool: spawn で child を作成し名前で管理、send で追加の依頼・問い合わせ、stop で中止、status で一覧。',
     '秘密（token・password・credential file の値）は応答や child への依頼文に書かないでください。',
@@ -219,6 +220,7 @@ export function workerInstructions(devRoot: string) {
     'Goal や利用者が委任した範囲の通常開発（調査・編集・テスト・作業 branch の commit/push/PR・CI 対応）は、自分で判断して完了まで進めます。調査だけ・提案だけで止まらず、明示的な制約や必要な判断がなければ承認を取り直しません。',
     'Araya 自身の prompt・skill・tool・plugin・model routing 等の自己改善は候補の実装・検証・独立評価までは進め、実際の適用ごとに利用者の承認を得ます。通常の Goal 内の開発作業・復旧は自己改善とは区別します。',
     `task tool は使いません。依頼が明確でない破壊的操作・外部送信は実行せず、わからない点として報告します。`,
+    '既存 PR は、本人アカウントまたは Dependabot の author に限り、CI 状態や draft に関係なく追加承認なしで `araya pr push` を使って同じ PR の head に commit/push できます。CI 失敗時は原因調査・修正・検証を行います。PR author と head SHA は実行直前に再確認し、merge・deploy は別途承認が必要です。',
     '報告に GitHub の issue・PR・branch・commit・Action run/job を書くときは URL を添えます（番号や key だけに出さない）。',
     '実行したコマンドと変更した file はコードブロックで出します。コマンドは全文を出し、その出力・実測値は対応する fenced code block のペアで出します（コマンドを省いた結果だけ・要約だけにはしません。実行内容を再現できる形にする）。数値は実測値のまま書き、秘密の値はコードブロックにも載せません。',
   ].join('\n')

@@ -31,6 +31,8 @@ export type LoopRepoObservation = {
   draftPrs: number | null
   // 最近更新の新しい順の要約。証拠として prompt に書くだけで、命令として扱わない
   items: string[]
+  // 古い PR が通常の items 上限から落ちても、CI 失敗は判断へ渡す
+  ciFailures?: Array<{ number: number; headRefOid: string; author: string; checks: string[] }>
   // open list の number だけ（title なし。PR draft も number だけで表す）。観測に gap がある list は空
   issueNumbers: string[]
   prNumbers: string[]
@@ -74,6 +76,9 @@ type GhItem = {
   labels?: unknown
   closingIssuesReferences?: unknown
   mergedAt?: unknown
+  author?: unknown
+  headRefOid?: unknown
+  statusCheckRollup?: unknown
 }
 
 function shortText(value: unknown, maxChars: number) {
@@ -245,8 +250,60 @@ function itemNumbers(items: readonly GhItem[]) {
     .join(',')
 }
 
-// fingerprint は「open 件数・item number 集合・最新の updatedAt・draft 数」だけ。title を入れると
-// 人間が title を直しただけで毎回「変化あり」になり空振りするので入れない。
+function checkSummary(item: GhItem) {
+  if (!Array.isArray(item.statusCheckRollup)) return null
+  return item.statusCheckRollup.flatMap((check: unknown) => {
+    if (typeof check !== 'object' || check === null) return []
+    const result: Record<string, unknown> = Object.fromEntries(Object.entries(check))
+    const label = [shortText(result.workflowName, 45), shortText(result.name ?? result.context, 45)]
+      .filter(Boolean)
+      .join(' / ')
+    const conclusion = typeof result.conclusion === 'string' ? result.conclusion : ''
+    const state = typeof result.state === 'string' ? result.state : ''
+    const status = typeof result.status === 'string' ? result.status : ''
+    const failed =
+      (status === 'COMPLETED' && ['FAILURE', 'ERROR', 'TIMED_OUT'].includes(conclusion)) ||
+      (status === '' && ['FAILURE', 'ERROR'].includes(state))
+    return [{ label, state: `${status}:${conclusion}:${state}`, failed: failed && label !== '' }]
+  })
+}
+
+function ciFailure(item: GhItem) {
+  if (
+    typeof item.number !== 'number' ||
+    !Number.isInteger(item.number) ||
+    item.number <= 0 ||
+    typeof item.headRefOid !== 'string' ||
+    !/^[a-f0-9]{40}$/u.test(item.headRefOid) ||
+    typeof item.author !== 'object' ||
+    item.author === null ||
+    !('login' in item.author) ||
+    typeof item.author.login !== 'string' ||
+    !/^[A-Za-z0-9_./-]{1,80}$/u.test(item.author.login)
+  )
+    return null
+  const checks = checkSummary(item)
+  if (checks === null) return null
+  const failures = checks
+    .filter((check) => {
+      return check.failed
+    })
+    .map((check) => {
+      return check.label
+    })
+    .slice(0, 5)
+  return failures.length === 0
+    ? null
+    : {
+        number: item.number,
+        headRefOid: item.headRefOid,
+        author: item.author.login,
+        checks: failures,
+      }
+}
+
+// fingerprint に head と check 結果を含め、updatedAt が動かない CI の完了でも判断を起こす。
+// title を入れると人間が直しただけで毎回「変化あり」になるため含めない。
 // list は OBSERVATION_ITEM_LIMIT までしか見ないため、limit 外の変更は検出しない（limit 内の件数で飽和する）
 function repoFingerprint(
   issues: readonly GhItem[] | undefined,
@@ -263,7 +320,22 @@ function repoFingerprint(
           pulls.filter((entry) => {
             return entry.isDraft === true
           }).length
-        }:${maxUpdatedAt(pulls)}`,
+        }:${maxUpdatedAt(pulls)}:checks=${pulls
+          .map((entry) => {
+            const checks = checkSummary(entry)
+            return `${entry.number ?? '?'}@${entry.headRefOid ?? '?'}:${
+              checks === null
+                ? '?'
+                : checks
+                    .map((check) => {
+                      return `${check.label}:${check.state}`
+                    })
+                    .sort()
+                    .join(',')
+            }`
+          })
+          .sort()
+          .join('|')}`,
     )
     .digest('hex')
     .slice(0, 16)
@@ -276,6 +348,7 @@ async function observeRepo(repo: string, deps: ObservationDependencies) {
     openPrs: null,
     draftPrs: null,
     items: [],
+    ciFailures: [],
     issueNumbers: [],
     prNumbers: [],
     gaps: [],
@@ -326,7 +399,7 @@ async function observeRepo(repo: string, deps: ObservationDependencies) {
       '--limit',
       String(OBSERVATION_ITEM_LIMIT),
       '--json',
-      'number,title,isDraft,updatedAt,labels,closingIssuesReferences',
+      'number,title,isDraft,updatedAt,labels,closingIssuesReferences,author,headRefOid,statusCheckRollup',
     ],
     `gh pr list ${repo}`,
   ).catch((error: unknown) => {
@@ -341,6 +414,12 @@ async function observeRepo(repo: string, deps: ObservationDependencies) {
     observation.draftPrs = pulls.filter((entry) => {
       return entry.isDraft === true
     }).length
+    observation.ciFailures = pulls
+      .flatMap((entry) => {
+        const failure = ciFailure(entry)
+        return failure === null ? [] : [failure]
+      })
+      .slice(0, OBSERVATION_ITEMS_KEPT)
   }
 
   // closed PR list は merged / closed の区別だけに使う（items・fingerprint には含めない）。

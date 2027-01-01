@@ -108,6 +108,19 @@ test('agent instructions: 簡体字中国語・ハングルを混入させない
   )
 })
 
+test('agent instructions: commit/push は CI 状態を問わず本人と Dependabot の既存 PR に限る', () => {
+  for (const instructions of [
+    mainInstructions('/home/testuser/dev'),
+    workerInstructions('/home/testuser/dev'),
+  ]) {
+    assert.match(instructions, /本人アカウントまたは Dependabot/u)
+    assert.match(instructions, /araya pr push/u)
+    assert.match(instructions, /CI 状態や draft に関係なく/u)
+    assert.match(instructions, /追加承認なし/u)
+    assert.match(instructions, /merge・deploy.*承認/u)
+  }
+})
+
 test('agent instructions: read-only の調査は確認を求めず直ちに実行する', () => {
   const main = mainInstructions('/home/testuser/dev')
   const worker = workerInstructions('/home/testuser/dev')

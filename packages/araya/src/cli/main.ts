@@ -1,4 +1,5 @@
 import os from 'node:os'
+import { parseArgs } from 'node:util'
 
 import { parseCliArguments } from './arguments.ts'
 import { runAcpAgent } from './acp.ts'
@@ -21,6 +22,7 @@ import {
 import { assertSupportedPlatform, type CliCommandDependencies } from './command-support.ts'
 import { runDiscordCommand, type DiscordCommandDependencies } from './discord-commands.ts'
 import { main as runMain } from '../main.ts'
+import { runCiRepairPush } from './ci-repair-push.ts'
 import type { resumeMainSession } from './resume.ts'
 
 async function launchPi(args: string[], agentDir: string) {
@@ -53,6 +55,10 @@ function printHelp() {
 
   araya --help
     このヘルプを表示する。
+
+  araya pr push --repo OWNER/REPO --number N --expected-head SHA --cwd WORKTREE
+    本人または Dependabot 作成の既存 PR head へ、検証済み commit を通常 push し、PR と remote を読み戻す。
+    CI の状態や draft による制限はない。PR head が変わっていたら拒否し、merge・deploy は行わない。
 
   araya discord init
     <ARAYA_DATA_DIR>/.env（既定: ~/.araya/.env）を mode 0600 で作る。既存 file は上書きしない。
@@ -125,7 +131,7 @@ function printHelp() {
     使っている好みは、次に model を呼ぶ判断の prompt に入る。goal の許可は広がらない。
   araya loop dispatch --key <proposal key>
     proposal list の key を人間が承認して、メイン会話へ流す inject request を作る（bot process の次の poll で届く）。
-    inject してよい decision は dispatch / investigate（investigate は main 会話の read-only 調査案件になる）。dry_run では作りません。mode=active でも autoDispatch=false ならこの command が承認です。
+    inject してよい decision は dispatch / investigate（investigate も原因調査から必要な修正・検証まで進める）。dry_run では作りません。mode=active でも autoDispatch=false ならこの command が承認です。
   araya loop inject list
     inject request（pending / injected / failed）を新しい順に表示する。失敗が重なったら proposal list で作り直す。
   araya loop proposal list | history | resolve --key <key>
@@ -231,6 +237,7 @@ export async function runCli(
   commandDependencies: Partial<DiscordCommandDependencies> = {},
   runMainFn: typeof runMain = runMain,
   resumeSession = launchResume,
+  pushPr = runCiRepairPush,
 ) {
   if (args.length === 0) {
     const config = loadConfig(env)
@@ -255,6 +262,49 @@ export async function runCli(
       deferModelOptions: isPaseoChatProcess(env),
     })
     return
+  }
+
+  if (args[0] === 'pr') {
+    if (args.slice(1).includes('--help') || args.slice(1).includes('-h')) {
+      printHelp()
+      return
+    }
+    if (args[1] !== 'push') {
+      throw new Error(
+        'usage: araya pr push --repo OWNER/REPO --number N --expected-head SHA --cwd WORKTREE',
+      )
+    }
+    const { values } = parseArgs({
+      args: args.slice(2),
+      allowPositionals: false,
+      options: {
+        repo: { type: 'string' },
+        number: { type: 'string' },
+        'expected-head': { type: 'string' },
+        cwd: { type: 'string' },
+      },
+    })
+    if (
+      values.repo === undefined ||
+      values.number === undefined ||
+      values['expected-head'] === undefined ||
+      values.cwd === undefined
+    ) {
+      throw new Error(
+        'usage: araya pr push --repo OWNER/REPO --number N --expected-head SHA --cwd WORKTREE',
+      )
+    }
+    const pushed = await pushPr(
+      {
+        repo: values.repo,
+        number: Number(values.number),
+        expectedHead: values['expected-head'],
+        cwd: values.cwd,
+      },
+      { env },
+    )
+    console.log(`${pushed.url} head ${pushed.headRefOid}`)
+    return pushed
   }
 
   if (args[0] === 'paseo') {

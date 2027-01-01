@@ -724,6 +724,71 @@ test('loop prompt: investigate は通常作業を進め、Araya の自己改善�
   assert.doesNotMatch(limited, /必要な修正・検証まで進めてください/u)
 })
 
+test('loop prompt: CI 失敗を上限内で示し、本人・Dependabot の既存 PR push を案内する', () => {
+  const observation: LoopObservation = {
+    collectedAt: '2026-12-31T00:00:00.000Z',
+    repos: [
+      {
+        repo: 'koh110/limit-monitor',
+        openIssues: 15,
+        openPrs: 2,
+        draftPrs: 0,
+        issueNumbers: [],
+        prNumbers: ['28'],
+        items: ['issue #1 updated 2026-12-31: newer'],
+        ciFailures: [
+          {
+            number: 28,
+            headRefOid: 'a'.repeat(40),
+            author: 'app/dependabot',
+            checks: ['CI dashboard / test'],
+          },
+        ],
+        gaps: [],
+        fingerprint: 'changed',
+      },
+    ],
+  }
+  const decision = buildDecisionPrompt({
+    settings: defaultState().settings,
+    goals: [goalFixture()],
+    observation,
+    recentRuns: [],
+    nowMs: NOW_MS,
+  })
+  assert.match(decision, /https:\/\/github.com\/koh110\/limit-monitor\/pull\/28/u)
+  assert.match(decision, /CI dashboard \/ test/u)
+  assert.match(decision, /本人アカウントまたは Dependabot.*investigate.*dispatch/u)
+  const request = injectFixture(1, { status: 'pending', injectedAt: null })
+  const goal = { ...goalFixture(), permission: 'branch_pr' as const }
+  const injected = buildInjectPrompt({
+    goals: [goal],
+    proposal: proposalFixture(),
+    request,
+  }).content
+  const patrol = buildGoalPatrolPrompt({ goal, request }).content
+  for (const content of [injected, patrol]) {
+    assert.match(content, /araya pr push/u)
+    assert.match(content, /同じ PR の head/u)
+    assert.match(content, /本人アカウントまたは Dependabot/u)
+    assert.match(content, /CI 状態や draft に関係なく/u)
+    assert.match(content, /merge・deploy.*許可されません/u)
+  }
+  assert.match(
+    buildInjectPrompt({ goals: [goalFixture()], proposal: proposalFixture(), request }).content,
+    /araya pr push/u,
+  )
+  assert.match(buildGoalPatrolPrompt({ goal: goalFixture(), request }).content, /araya pr push/u)
+  assert.doesNotMatch(
+    buildInjectPrompt({
+      goals: [{ ...goal, permission: 'read' }],
+      proposal: proposalFixture(),
+      request,
+    }).content,
+    /araya pr push/u,
+  )
+})
+
 test('loop prompt: patrol は作業 session に同じ委任範囲で、調査から修正・検証まで進める', () => {
   const goal = goalFixture()
   const request = injectFixture(1, {
