@@ -1,7 +1,7 @@
 // 作業 session の記録（agent.sqlite の report task）を、Loop の作業の集計用に読む（Issue #10）
 import type { Tx } from '@earendil-works/pi-durable'
 import { isLoopWorkVerificationShape, LOOP_GOAL_KEY_PATTERN } from '../loop/model.ts'
-import type { LoopWorkRecord } from '../loop/work-outcomes.ts'
+import { strategyRecordOf, type LoopWorkRecord } from '../loop/work-outcomes.ts'
 
 export const REPORTER_TASK_KIND = 'araya-task-report'
 
@@ -55,6 +55,7 @@ function loopWorkRecordOf(task: TaskPage['items'][number]) {
     verification: isLoopWorkVerificationShape(verification) ? verification.status : 'unknown',
     totalTokens: typeof totalTokens === 'number' ? totalTokens : null,
     changedUrls: stringsOf(result.changedUrls),
+    strategy: strategyRecordOf(result.strategy),
   }
 }
 

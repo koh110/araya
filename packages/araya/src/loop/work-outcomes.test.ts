@@ -8,6 +8,7 @@ import {
   loopWorkComparisonText,
   loopWorkOutcomesText,
   outcomePeriodOf,
+  strategyRecordOf,
   type LoopWorkRecord,
 } from './work-outcomes.ts'
 
@@ -165,6 +166,7 @@ test('loop outcomes: 作業中に作成・更新された PR・Issue だけを�
       '  成果に数えない申告: goal の対象外 1 件 / 作業中の作成・更新を確認できない 1 件',
       '  所要時間: 中央値 30分 / 合計 30分',
       '  token: 合計 1,000',
+      '  戦略記録が無い作業: 1 件（戦略の比較には使えない）',
     ].join('\n'),
   )
   assert.equal(github.queries.length, 1)
@@ -273,6 +275,7 @@ test('loop outcomes: 分からない検証結果・申告・使用量は、0 や
       '  PR・Issue の申告を確認できない作業: 1 件',
       '  所要時間: 中央値 30分 / 合計 2時間15分',
       '  token: 合計 1,235,567（使用量が不明の 1 件を含まない）',
+      '  戦略記録が無い作業: 3 件（戦略の比較には使えない）',
     ].join('\n'),
   )
 })
@@ -491,4 +494,72 @@ test('loop outcomes: 比べる作業が無い期間は、0 を良い値に見せ
     text,
     /^ {2}goal の作成は 2026-12-18T00:00:00\.000Z で、前の 7 日の始まりより後です/mu,
   )
+})
+
+test('strategyRecordOf: 欠け・型違いは不明のまま残し、URL は重複を取り除く', () => {
+  assert.equal(strategyRecordOf(undefined), null)
+  assert.equal(strategyRecordOf('single'), null)
+  assert.deepEqual(
+    strategyRecordOf({
+      strategyId: ' parallel ',
+      strategyRevision: '',
+      model: 42,
+      evidenceUrls: [' https://example.com/a ', 'https://example.com/a', ''],
+      dependencyCount: -1,
+      parallelCount: 2.5,
+      discarded: 'yes',
+    }),
+    {
+      strategyId: 'parallel',
+      strategyRevision: null,
+      reason: null,
+      model: null,
+      provider: null,
+      planRevision: null,
+      evidenceUrls: ['https://example.com/a'],
+      dependencyCount: null,
+      parallelCount: null,
+      planChanges: null,
+      discarded: null,
+    },
+  )
+  // 0 は欠測ではなく実測値として残す
+  assert.deepEqual(
+    strategyRecordOf({ parallelCount: 0, planChanges: 0, discarded: false })?.parallelCount,
+    0,
+  )
+})
+
+test('loop outcomes: 戦略記録が無い作業を不明として出し、記録があれば出さない', async () => {
+  const without = await loopWorkOutcomesText({
+    records: [workFixture()],
+    goals: [GOAL_A],
+    period: PERIOD,
+    github: githubFixture({}).context,
+  })
+  assert.match(without, /^ {2}戦略記録が無い作業: 1 件（戦略の比較には使えない）$/mu)
+
+  const withStrategy = await loopWorkOutcomesText({
+    records: [
+      workFixture({
+        strategy: {
+          strategyId: 'single',
+          strategyRevision: 'r1',
+          reason: null,
+          model: null,
+          provider: null,
+          planRevision: null,
+          evidenceUrls: null,
+          dependencyCount: null,
+          parallelCount: null,
+          planChanges: null,
+          discarded: null,
+        },
+      }),
+    ],
+    goals: [GOAL_A],
+    period: PERIOD,
+    github: githubFixture({}).context,
+  })
+  assert.doesNotMatch(withStrategy, /戦略記録が無い作業/u)
 })
