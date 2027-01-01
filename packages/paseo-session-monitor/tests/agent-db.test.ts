@@ -2,6 +2,7 @@ import { assertTruthy } from './assert-truthy.ts'
 import { expect, test } from 'vite-plus/test'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  dbErrorWarning,
   listSessions,
   tailEntriesAfter,
   tailSession,
@@ -596,4 +597,13 @@ test('Loop の作業 session は、依頼の種類と対象の goal を記録か
     db.close()
     fixture.close()
   }
+})
+
+test('dbErrorWarning はエラー文の中の秘密の形を伏せる', () => {
+  const warning = dbErrorWarning(
+    'agent DB を開けませんでした',
+    new Error('token ghp_0123456789abcdefghij 付き'),
+  )
+  expect(warning).not.toContain('ghp_0123456789abcdefghij')
+  expect(warning).toContain('[REDACTED]')
 })
