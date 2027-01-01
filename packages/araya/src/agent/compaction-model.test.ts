@@ -63,7 +63,7 @@ test('compaction model serializer omits system/thinking, keeps tool calls, and b
   assert.doesNotMatch(serialized, /SYSTEM-PRIVATE-SENTINEL|THINKING-PRIVATE-SENTINEL/u)
 })
 
-test('compaction model helper calls the selected model with bounded output and logs metadata only', async () => {
+test('compaction model helper calls the selected model without its own output cap and logs metadata only', async () => {
   const fixture = await makeFixture()
   const faux = await createFauxModels(fixture)
   const summarizer = fauxProvider({
@@ -74,11 +74,11 @@ test('compaction model helper calls the selected model with bounded output and l
   await faux.runtime.refresh({ allowNetwork: false })
 
   const logs: Record<string, unknown>[] = []
-  let observedMaxTokens: number | undefined
+  let observedOptions: object | undefined
   let observedReasoning: string | undefined
   summarizer.setResponses([
     (_context, options) => {
-      observedMaxTokens = options?.maxTokens
+      observedOptions = options
       observedReasoning = options?.reasoning
       return fauxAssistantMessage('## Goal\nKeep this decision.')
     },
@@ -90,7 +90,6 @@ test('compaction model helper calls the selected model with bounded output and l
         provider: 'faux-compaction',
         modelId: 'summary-model',
         thinkingLevel: 'high',
-        maxTokens: 65_536,
         messages: fixtureMessages(),
         models: faux.runtime,
         context: BACKGROUND_CONTEXT,
@@ -102,7 +101,9 @@ test('compaction model helper calls the selected model with bounded output and l
       '## Goal\nKeep this decision.',
     )
     assert.equal(summarizer.state.callCount, 1)
-    assert.equal(observedMaxTokens, 12_000)
+    // 出力上限は渡さず、provider にモデルの上限と残りの context から決めさせる（組み込みの要約と同じ）
+    assert.ok(observedOptions !== undefined)
+    assert.equal(Object.hasOwn(observedOptions, 'maxTokens'), false)
     assert.equal(observedReasoning, 'high')
     assert.equal(logs[0]?.type, 'araya_compaction_model_result')
     assert.equal(logs[0]?.outcome, 'summary')
@@ -132,7 +133,6 @@ test('compaction model helper falls back on a non-summary response without loggi
         provider: 'faux-compaction',
         modelId: 'summary-model',
         thinkingLevel: 'high',
-        maxTokens: 65_536,
         messages: fixtureMessages(),
         models: faux.runtime,
         context: BACKGROUND_CONTEXT,

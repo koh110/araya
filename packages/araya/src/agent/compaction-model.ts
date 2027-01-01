@@ -49,7 +49,6 @@ type CompactionModelInput = {
   provider: string
   modelId: string
   thinkingLevel: CompactionThinkingLevel
-  maxTokens: number
   log?: (entry: Record<string, unknown>) => void
 }
 
@@ -224,11 +223,10 @@ async function requestSummary(
         ],
       },
       {
+        // maxTokens は渡さない。組み込みの要約と同じく、モデルの上限と残りの context から provider が決める。
+        // reserveTokens から求めると、thinking を含む出力が足りず要約が途中で切れる
+        // （https://github.com/earendil-works/pi/issues/13546）
         cacheRetention: 'none',
-        maxTokens: Math.min(
-          input.maxTokens,
-          model.maxTokens > 0 ? model.maxTokens : input.maxTokens,
-        ),
         reasoning: input.thinkingLevel,
         signal: input.context.abortSignal,
         telemetry: input.context.telemetry,

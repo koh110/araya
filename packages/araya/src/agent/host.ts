@@ -16,7 +16,6 @@ import {
   defineTask,
   defineTool,
   Harness,
-  type CompactionSettings,
   type Conversation,
   type ConversationId,
   ConversationIdle,
@@ -92,11 +91,9 @@ const ARAYA_AGENT_EXTENSION_NAME = 'araya-agent'
 const ARAYA_TASK_TOOL_NAME = 'task'
 
 const SUBAGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
-// Compaction uses floor(0.8 * reserveTokens) as the summary output cap.
-// 81_920 allows up to 65_536 tokens when the selected model's maxTokens is at least that high.
-const ARAYA_COMPACTION_RESERVE_TOKENS = 81_920
 // pi-durable の harness 既定 reserveTokens（harness の DEFAULT_COMPACTION_POLICY）。
-// agent.compaction の policy で reserveTokens を指定しなかったときの有効値
+// agent.compaction の policy で reserveTokens を指定しなかったときの有効値。
+// 要約を始める時期だけを決め、要約の出力上限には使わない
 const PI_DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384
 // pi-durable の harness 既定 keepRecentTokens。policy で指定しなかったときの有効値
 const PI_DEFAULT_COMPACTION_KEEP_RECENT_TOKENS = 20_000
@@ -118,15 +115,10 @@ function watchedState(view: ConversationView) {
   return JSON.stringify([view.entries.at(-1)?.id, view.docs[AgentDoc.definition.kind]?.model])
 }
 
-// compaction の実効 reserveTokens。要約出力枠（floor(0.8 × reserveTokens)）と session 起動時
-// validation の基準値。policy 未指定時は既存配線（modelOverrides の 81_920）、policy 指定時は
-// 設定値、reserveTokens 欠落時は pi-durable の既定
+// compaction の実効 reserveTokens。session 起動時 validation の基準値。policy 未指定時・
+// reserveTokens 欠落時は pi-durable の既定（16_384）
 export function effectiveCompactionReserveTokens(policy: ConfigCompactionPolicy | undefined) {
-  if (policy === undefined) {
-    return ARAYA_COMPACTION_RESERVE_TOKENS
-  }
-
-  return policy.reserveTokens ?? PI_DEFAULT_COMPACTION_RESERVE_TOKENS
+  return policy?.reserveTokens ?? PI_DEFAULT_COMPACTION_RESERVE_TOKENS
 }
 
 // compaction の実効 keepRecentTokens。session 起動時 validation の基準値。policy 未指定時・
@@ -160,30 +152,6 @@ export function compactionPolicyFailure(
   }
 
   return undefined
-}
-
-// HarnessOptions の compaction settings。agent.compaction の policy が指定されていれば
-// harness 全体の policy として全 conversation / model に適用する（modelOverrides は使わない）。
-// 未指定時は既存配線を維持する（main model に reserveTokens 81_920 の modelOverrides）
-function compactionHarnessSettings(
-  model: { provider: string; modelId: string },
-  policy: ConfigCompactionPolicy | undefined,
-) {
-  if (policy === undefined) {
-    return {
-      modelOverrides: {
-        [`${model.provider}/${model.modelId}`]: {
-          reserveTokens: ARAYA_COMPACTION_RESERVE_TOKENS,
-        },
-      },
-    } satisfies CompactionSettings
-  }
-
-  return {
-    ...(policy.reserveTokens === undefined ? {} : { reserveTokens: policy.reserveTokens }),
-    ...(policy.keepRecentTokens === undefined ? {} : { keepRecentTokens: policy.keepRecentTokens }),
-    ...(policy.backgroundTokens === undefined ? {} : { backgroundTokens: policy.backgroundTokens }),
-  } satisfies CompactionSettings
 }
 
 type CodingTool = ToolRegistration
@@ -1705,10 +1673,6 @@ export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
                 provider: input.compaction.provider,
                 modelId: input.compaction.modelId,
                 thinkingLevel: input.compaction.thinkingLevel,
-                // 要約出力枠は実効 reserveTokens から同じ式で求める（spec: compaction-policy-tuning）
-                maxTokens: Math.floor(
-                  0.8 * effectiveCompactionReserveTokens(input.compaction.policy),
-                ),
                 log: input.log,
                 recordUsage: async (conversationId, response, context) => {
                   if (harness === undefined) throw new Error('agent harness is not open')
@@ -1733,7 +1697,8 @@ export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
         models: input.models,
         registry,
         settings: {
-          compaction: compactionHarnessSettings(input.model, input.compaction?.policy),
+          // agent.compaction の policy を全 conversation / model に適用する。未指定の field は pi-durable の既定になる
+          compaction: input.compaction?.policy ?? {},
           // 失敗で終わった run の後ろに queued になった input をそのまま走らせる。pi-durable の既定 "keep" は
           // 「次の input か queued write があるまで待たせる」なので、Discord 側が turn を待っている間は次の submit
           // が来ず、queued のまま解鍵されない（2026-11-24T09:02Z の message 1574711804037308467 は compaction の
@@ -2846,7 +2811,7 @@ export async function createDefaultArayaAgentSession(input: {
 
   // compaction は session に必須の不変条件（compactionPolicyFailure 参照）。contextWindow は
   // threshold 計算と同じ Pi の解決値を使い、実効 reserveTokens で validation する（policy 未指定なら
-  // 既存配線の 81_920）。fail-closed: 解決できない session は起動しない
+  // pi-durable の既定）。fail-closed: 解決できない session は起動しない
   const policyFailure = compactionPolicyFailure(
     formatModel(resolved.model),
     runtime.getModel(resolved.model.provider, resolved.model.id)?.contextWindow ?? 0,
