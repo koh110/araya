@@ -1547,11 +1547,12 @@ test('frontend bridge: 画面へ返す history と送信結果から秘密を伏
 
   try {
     await bridge.start()
-    const history = await requestFrame(
-      socketPath,
-      `${JSON.stringify({ version: 1, id: 'history-redacted', op: 'conversation.history', cursor: 'latest' })}\n`,
+    const historyText = JSON.stringify(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'history-redacted', op: 'conversation.history', cursor: 'latest' })}\n`,
+      ),
     )
-    const historyText = JSON.stringify(history)
     assert.equal(historyText.includes(token), false)
     assert.equal(historyText.includes('secret-value-12345'), false)
     assert.match(historyText, /\[REDACTED\]/u)
@@ -1573,19 +1574,21 @@ test('frontend bridge: 画面へ返す history と送信結果から秘密を伏
         },
       },
     )
-    const waited = await requestFrame(
-      socketPath,
-      `${JSON.stringify({ version: 1, id: 'wait-redacted', op: 'conversation.wait', requestId: 'redacted-req-1', waitMs: 0 })}\n`,
+    const waitedText = JSON.stringify(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'wait-redacted', op: 'conversation.wait', requestId: 'redacted-req-1', waitMs: 0 })}\n`,
+      ),
     )
-    const waitedText = JSON.stringify(waited)
     assert.equal(waitedText.includes(token), false)
     assert.match(waitedText, /\[REDACTED\]/u)
 
-    const durable = await requestFrame(
-      socketPath,
-      `${JSON.stringify({ version: 1, id: 'wait-durable-redacted', op: 'conversation.wait', requestId: 'durable-redacted-req-1', waitMs: 0 })}\n`,
+    const durableText = JSON.stringify(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'wait-durable-redacted', op: 'conversation.wait', requestId: 'durable-redacted-req-1', waitMs: 0 })}\n`,
+      ),
     )
-    const durableText = JSON.stringify(durable)
     assert.equal(durableText.includes(token), false)
     assert.match(durableText, /\[REDACTED\]/u)
   } finally {

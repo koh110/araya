@@ -117,8 +117,8 @@ test('decision inbox redacts display text after Bridge validation, keeping ids',
       }
     },
     async (socketPath) => {
-      const snapshot = await readDecisionInboxThroughBridge(socketPath, { cursor: null, limit: 5 })
-      const item = snapshot.items[0]
+      const item = (await readDecisionInboxThroughBridge(socketPath, { cursor: null, limit: 5 }))
+        .items[0]
       expect(item?.id).toBe('decision:1')
       expect(JSON.stringify(item)).not.toContain(VALUE)
       expect(JSON.stringify(item)).not.toContain(GITHUB_TOKEN)
@@ -218,7 +218,7 @@ test('loop state JSON error text is redacted before surfacing', async () => {
   )
 })
 
-function session(conversationId: number, state: SessionSummary['state']): SessionSummary {
+function session(conversationId: number, state: SessionSummary['state']) {
   return {
     conversationId,
     role: 'main',
@@ -230,19 +230,17 @@ function session(conversationId: number, state: SessionSummary['state']): Sessio
     waitingTaskCount: state === 'waiting' ? 1 : 0,
     terminalTaskCount: 0,
     loopWork: null,
-  }
+  } satisfies SessionSummary
 }
 
 test('session page keeps running and waiting sessions within the limit and reports the total', () => {
-  const sessions = [
+  const page = pageSessions([
     ...Array.from({ length: 120 }, (_, index) => {
       return session(index + 1, 'idle')
     }),
     session(121, 'running'),
     session(122, 'waiting'),
-  ]
-
-  const page = pageSessions(sessions)
+  ])
   expect(page.total).toBe(122)
   expect(page.sessions).toHaveLength(100)
   expect(
@@ -261,8 +259,7 @@ test('session page keeps running and waiting sessions within the limit and repor
 })
 
 test('session page returns all sessions when under the limit, running first', () => {
-  const page = pageSessions([session(1, 'idle'), session(2, 'running')])
-  expect(page).toEqual({
+  expect(pageSessions([session(1, 'idle'), session(2, 'running')])).toEqual({
     total: 2,
     sessions: [session(2, 'running'), session(1, 'idle')],
   })

@@ -35,7 +35,7 @@ function redactDecisionItem(
 function redactDecisionItem(
   item: DecisionInboxArchiveSnapshot['items'][number]['item'],
 ): DecisionInboxArchiveSnapshot['items'][number]['item']
-function redactDecisionItem(item: DecisionInboxDisplayItem): DecisionInboxDisplayItem {
+function redactDecisionItem(item: DecisionInboxDisplayItem) {
   return {
     ...item,
     title: redactSecrets(item.title),
@@ -74,7 +74,7 @@ function redactDecisionItem(item: DecisionInboxDisplayItem): DecisionInboxDispla
   }
 }
 
-function redactDecisionInboxSnapshot(snapshot: DecisionInboxSnapshot): DecisionInboxSnapshot {
+function redactDecisionInboxSnapshot(snapshot: DecisionInboxSnapshot) {
   return {
     ...snapshot,
     items: snapshot.items.map((item) => {
@@ -89,9 +89,7 @@ function redactDecisionInboxSnapshot(snapshot: DecisionInboxSnapshot): DecisionI
   }
 }
 
-function redactDecisionInboxArchiveSnapshot(
-  snapshot: DecisionInboxArchiveSnapshot,
-): DecisionInboxArchiveSnapshot {
+function redactDecisionInboxArchiveSnapshot(snapshot: DecisionInboxArchiveSnapshot) {
   return {
     ...snapshot,
     items: snapshot.items.map((entry) => {
