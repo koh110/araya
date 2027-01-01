@@ -7,7 +7,7 @@ import type { LoopInjectRequest, LoopState, LoopWorkOutcome } from './model.ts'
 // 出力の上限。古い記録ほど後回しにし、直近の分だけを残す
 export const KNOWLEDGE_EVENTS_MAX = 100
 
-export type KnowledgeEventKind =
+type KnowledgeEventKind =
   | 'work_verified'
   | 'work_failed'
   | 'work_unknown'
