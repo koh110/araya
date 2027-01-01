@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DecisionInboxAnswerResult } from '@araya/shared'
+import { redactSecretValue, redactSecrets } from '@araya/shared/redaction'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
@@ -1716,10 +1717,12 @@ export function createFrontendBridge(deps: {
         respondIfConnected(socket, errorResponse(request.id, 'session_changed'))
         return
       }
+      // 画面へ出す前に対象の秘密だけを伏せる。cursor と hasMore は識別子・状態なのでそのまま返す
+      const redactedItems: ArayaAgentHistory['items'] = redactSecretValue(history.items)
       respondIfConnected(
         socket,
         successResponse(request.id, {
-          items: history.items,
+          items: redactedItems,
           cursor: history.cursor,
           hasMore: history.hasMore,
           conversationId,
@@ -1953,10 +1956,10 @@ export function createFrontendBridge(deps: {
       status: 'done',
       receipt,
       errorCode: null,
-      result: includeResult ? status.result : null,
+      result: includeResult ? redactSecrets(status.result) : null,
       userItemId: projection.userItemId,
-      userText: includeResult ? projection.userText : null,
-      assistantText: includeResult ? projection.assistantText : null,
+      userText: includeResult ? redactSecrets(projection.userText) : null,
+      assistantText: includeResult ? redactSecrets(projection.assistantText) : null,
       resultItemId: projection.assistantItemId,
     })
   }
@@ -2081,10 +2084,20 @@ export function createFrontendBridge(deps: {
         status: submission.status,
         receipt: submission.receipt ?? null,
         errorCode: submission.errorCode ?? null,
-        result: request.includeResult === false ? null : (submission.result ?? null),
+        // submit の戻り値は Discord でも使うので保存時はそのままにし、画面へ返すこの応答だけ伏せる
+        result:
+          request.includeResult === false || submission.result === undefined
+            ? null
+            : redactSecrets(submission.result),
         userItemId: submission.userItemId ?? null,
-        userText: request.includeResult === false ? null : (submission.userText ?? null),
-        assistantText: request.includeResult === false ? null : (submission.assistantText ?? null),
+        userText:
+          request.includeResult === false || submission.userText === undefined
+            ? null
+            : redactSecrets(submission.userText),
+        assistantText:
+          request.includeResult === false || submission.assistantText === undefined
+            ? null
+            : redactSecrets(submission.assistantText),
         resultItemId: submission.resultItemId ?? null,
       }),
     )

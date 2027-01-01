@@ -1,6 +1,8 @@
 import { expect, test } from 'vite-plus/test'
 
-import { redactSecrets, truncate } from '../server/core/redact.ts'
+import { redactSecrets } from '@araya/shared/redaction'
+
+import { truncate } from '../server/core/truncate.ts'
 
 // GitHub push protection（secrets scanning）に弾かれないよう、
 // マスキング対象のダミー値は実行時に組み立ててから検証する。

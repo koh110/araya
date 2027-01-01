@@ -14,6 +14,7 @@
  *   格納される (table column ではない)。
  */
 import { DatabaseSync } from 'node:sqlite'
+import { redactSecrets, redactSecretValue } from '@araya/shared/redaction'
 import type { StateThresholds } from '../../shared/core/classify.ts'
 import { classifySessionState } from '../../shared/core/classify.ts'
 import type {
@@ -23,7 +24,7 @@ import type {
   TailEntryKind,
 } from '../../shared/core/types.ts'
 import { typed } from '../../shared/core/typed.ts'
-import { redactSecrets, truncate } from './redact.ts'
+import { truncate } from './truncate.ts'
 
 const MAX_SUMMARY_CHARS = 240
 
@@ -143,7 +144,7 @@ function childNamesByConversation(db: DatabaseSync) {
             Number.isSafeInteger(input.mainConversationId)))
       ) {
         result.set(input.childConversationId, {
-          name: input.name,
+          name: redactSecrets(input.name),
           main: input.mainConversationId ?? 0,
           loopWork: loopWorkOf(input),
         })
@@ -294,7 +295,26 @@ const TAIL_ENTRY_KINDS: Record<string, TailEntryKind> = {
   'pi.system': 'system',
 }
 
+function joinTexts(content: readonly Record<string, unknown>[]) {
+  return content
+    .map((block) => {
+      return typeof block.text === 'string' ? block.text : ''
+    })
+    .filter((part) => {
+      return part !== ''
+    })
+    .join(' ')
+}
+
 function parseEntry(entry: RawEntry, options: { readonly includeFullText?: boolean } = {}) {
+  // 伏せてから空白をまとめる。先にまとめると、行の終わりまで続く値（Cookie など）の終わりが分からなくなる
+  function displayText(text: string) {
+    const safeText = redactSecrets(text.trim())
+    return options.includeFullText
+      ? safeText
+      : truncate(safeText.replace(/\s+/g, ' '), MAX_SUMMARY_CHARS)
+  }
+
   let kindRaw: string
   let model: unknown
   try {
@@ -333,50 +353,26 @@ function parseEntry(entry: RawEntry, options: { readonly includeFullText?: boole
     const parts: string[] = []
     for (const block of content) {
       if (block.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '') {
-        const text = redactSecrets(
-          options.includeFullText ? block.text.trim() : block.text.trim().replace(/\s+/g, ' '),
-        )
-        parts.push(options.includeFullText ? text : truncate(text, MAX_SUMMARY_CHARS))
+        parts.push(displayText(block.text))
       } else if (block.type === 'toolCall') {
-        toolName = typeof block.name === 'string' ? block.name : toolName
-        const safeArgs = redactSecrets(
-          (typeof block.arguments === 'string'
-            ? block.arguments
-            : JSON.stringify(block.arguments ?? {})) ?? '',
-        )
+        const name = typeof block.name === 'string' ? redactSecrets(block.name) : null
+        toolName = name ?? toolName
+        // 秘密の名前は key から分かるので、文にする前に伏せる
+        const args = redactSecretValue(block.arguments ?? {})
+        const safeArgs = typeof args === 'string' ? args : JSON.stringify(args)
         parts.push(
-          `⚙ ${String(block.name ?? '?')} ${options.includeFullText ? safeArgs : truncate(safeArgs, 120)}`,
+          `⚙ ${name ?? '?'} ${options.includeFullText ? safeArgs : truncate(safeArgs, 120)}`,
         )
       }
       // thinking block は本文に含めない (長さ・秘密露出の抑止)
     }
     summary = parts.length > 0 ? parts.join(' · ') : '(空の assistant entry)'
   } else if (kind === 'tool-result') {
-    toolName = first && typeof first.toolName === 'string' ? first.toolName : null
+    toolName = first && typeof first.toolName === 'string' ? redactSecrets(first.toolName) : null
     isError = first && typeof first.isError === 'boolean' ? first.isError : null
-    const text = content
-      .map((block) => {
-        return typeof block.text === 'string' ? block.text : ''
-      })
-      .filter((part) => {
-        return part !== ''
-      })
-      .join(' ')
-      .trim()
-    const safeText = redactSecrets(options.includeFullText ? text : text.replace(/\s+/g, ' '))
-    summary = options.includeFullText ? safeText : truncate(safeText, MAX_SUMMARY_CHARS)
+    summary = displayText(joinTexts(content))
   } else if (kind === 'user') {
-    const text = content
-      .map((block) => {
-        return typeof block.text === 'string' ? block.text : ''
-      })
-      .filter((part) => {
-        return part !== ''
-      })
-      .join(' ')
-      .trim()
-    const safeText = redactSecrets(options.includeFullText ? text : text.replace(/\s+/g, ' '))
-    summary = options.includeFullText ? safeText : truncate(safeText, MAX_SUMMARY_CHARS)
+    summary = displayText(joinTexts(content))
   } else if (kind === 'compaction') {
     summary = '会話を圧縮した'
   } else if (kind === 'reset') {

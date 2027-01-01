@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { isDecisionInboxDeliveryStatus, type DecisionInboxAnswerResult } from '@araya/shared'
+import { redactSecrets } from '@araya/shared/redaction'
 import { isAbsolute } from 'node:path'
 import {
   decisionInboxArchiveSnapshotSchema,
@@ -18,6 +19,85 @@ const MAX_INBOX_LIMIT = 20
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// Bridge の検査が通ったあとで、画面に出る文だけを伏せる。id・choice の id・reply は識別子なのでそのまま残す
+type DecisionInboxDisplayItem =
+  | DecisionInboxSnapshot['items'][number]
+  | DecisionInboxSnapshot['answered'][number]
+
+function redactDecisionItem(
+  item: DecisionInboxSnapshot['items'][number],
+): DecisionInboxSnapshot['items'][number]
+function redactDecisionItem(
+  item: DecisionInboxSnapshot['answered'][number],
+): DecisionInboxSnapshot['answered'][number]
+function redactDecisionItem(
+  item: DecisionInboxArchiveSnapshot['items'][number]['item'],
+): DecisionInboxArchiveSnapshot['items'][number]['item']
+function redactDecisionItem(item: DecisionInboxDisplayItem): DecisionInboxDisplayItem {
+  return {
+    ...item,
+    title: redactSecrets(item.title),
+    question: redactSecrets(item.question),
+    context: redactSecrets(item.context),
+    choices: item.choices.map((choice) => {
+      return { ...choice, label: redactSecrets(choice.label) }
+    }),
+    ...(item.questions === undefined
+      ? {}
+      : {
+          questions: item.questions.map((question) => {
+            return {
+              ...question,
+              ask: redactSecrets(question.ask),
+              choices: question.choices.map((choice) => {
+                return { ...choice, meaning: redactSecrets(choice.meaning) }
+              }),
+              answer:
+                question.answer === null
+                  ? null
+                  : {
+                      ...question.answer,
+                      text: redactSecrets(question.answer.text),
+                      delivery: {
+                        ...question.answer.delivery,
+                        lastError:
+                          question.answer.delivery.lastError === null
+                            ? null
+                            : redactSecrets(question.answer.delivery.lastError),
+                      },
+                    },
+            }
+          }),
+        }),
+  }
+}
+
+function redactDecisionInboxSnapshot(snapshot: DecisionInboxSnapshot): DecisionInboxSnapshot {
+  return {
+    ...snapshot,
+    items: snapshot.items.map((item) => {
+      return redactDecisionItem(item)
+    }),
+    answered: snapshot.answered.map((item) => {
+      return redactDecisionItem(item)
+    }),
+    sources: snapshot.sources.map((source) => {
+      return { ...source, warnings: source.warnings.map(redactSecrets) }
+    }),
+  }
+}
+
+function redactDecisionInboxArchiveSnapshot(
+  snapshot: DecisionInboxArchiveSnapshot,
+): DecisionInboxArchiveSnapshot {
+  return {
+    ...snapshot,
+    items: snapshot.items.map((entry) => {
+      return { ...entry, item: redactDecisionItem(entry.item) }
+    }),
+  }
 }
 
 export async function readDecisionInboxThroughBridge(
@@ -108,7 +188,7 @@ export async function readDecisionInboxThroughBridge(
         return
       }
       settled = true
-      resolve(parsed.data)
+      resolve(redactDecisionInboxSnapshot(parsed.data))
     })
     socket.once('error', () => {
       return fail('Araya Bridge に接続できませんでした')
@@ -207,7 +287,7 @@ export async function readDecisionInboxArchiveThroughBridge(
         return
       }
       settled = true
-      resolve(parsed.data)
+      resolve(redactDecisionInboxArchiveSnapshot(parsed.data))
     })
     socket.once('error', () => {
       return fail('Araya Bridge に接続できませんでした')

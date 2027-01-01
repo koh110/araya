@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { isAbsolute } from 'node:path'
 
+import { redactSecrets } from '@araya/shared/redaction'
+
 const BRIDGE_PROTOCOL_VERSION = 1
 const MAX_JSON_BYTES = 5 * 1024 * 1024
 const MAX_BRIDGE_FRAME_BYTES = 12 * 1024 * 1024
@@ -64,7 +66,7 @@ async function requestBridge(
       chunks.push(chunk)
     })
     socket.once('error', (error) => {
-      return fail(`Araya Bridge に接続できませんでした: ${error.message}`)
+      return fail(`Araya Bridge に接続できませんでした: ${redactSecrets(error.message)}`)
     })
     socket.once('end', () => {
       if (settled) return
@@ -87,9 +89,11 @@ async function requestBridge(
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : null
         fail(
-          error !== null && typeof error.message === 'string'
-            ? error.message
-            : 'Loop state JSON の操作に失敗しました',
+          redactSecrets(
+            error !== null && typeof error.message === 'string'
+              ? error.message
+              : 'Loop state JSON の操作に失敗しました',
+          ),
         )
         return
       }

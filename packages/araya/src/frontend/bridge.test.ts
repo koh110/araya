@@ -1483,3 +1483,113 @@ test('frontend bridge: decision inbox archive list is paginated through the owne
     await fs.rm(dataDir, { recursive: true, force: true })
   }
 })
+
+test('frontend bridge: 画面へ返す history と送信結果から秘密を伏せる', async () => {
+  const dataDir = await makeDataDir('redact')
+  const socketPath = frontendBridgeSocketPath(dataDir)
+  const token = `ghp_${'A'.repeat(24)}`
+  const bridge = createFrontendBridge({
+    dataDir,
+    session: {
+      describe: () => {
+        return { conversationId: 741 }
+      },
+      history: async () => {
+        return {
+          items: [
+            {
+              id: '1:0',
+              entryId: 1,
+              role: 'assistant' as const,
+              text: `token は ${token} です`,
+              toolCalls: [
+                {
+                  id: 'tool-1',
+                  name: 'bash',
+                  input: {
+                    command: `curl -H 'Authorization: Bearer ${token}' https://example.com`,
+                  },
+                  output: `token=${'secret-value-12345'}`,
+                  isError: false,
+                },
+              ],
+            },
+          ],
+          cursor: '1:0',
+          hasMore: false,
+        }
+      },
+      submissionStatus: async (requestId: string) => {
+        return {
+          status: 'done' as const,
+          receipt: { requestId, submissionId: 9, conversationId: 741 },
+          result: `完了しました ${token}`,
+          projection: {
+            userItemId: '1:0',
+            userText: `送信内容 ${token}`,
+            assistantItemId: '2:0',
+            assistantText: `回答 ${token}`,
+          },
+        }
+      },
+    },
+    submit: async ({ requestId }, onAccepted, onCompleted) => {
+      onAccepted({ requestId, submissionId: 9, conversationId: 741 })
+      onCompleted?.({
+        userItemId: '1:0',
+        userText: `送信内容 ${token}`,
+        assistantItemId: '2:0',
+        assistantText: `回答 ${token}`,
+      })
+      return `完了しました ${token}`
+    },
+  })
+
+  try {
+    await bridge.start()
+    const history = await requestFrame(
+      socketPath,
+      `${JSON.stringify({ version: 1, id: 'history-redacted', op: 'conversation.history', cursor: 'latest' })}\n`,
+    )
+    const historyText = JSON.stringify(history)
+    assert.equal(historyText.includes(token), false)
+    assert.equal(historyText.includes('secret-value-12345'), false)
+    assert.match(historyText, /\[REDACTED\]/u)
+
+    assert.deepEqual(
+      await requestFrame(
+        socketPath,
+        `${JSON.stringify({ version: 1, id: 'submit-redacted', op: 'conversation.submit', requestId: 'redacted-req-1', content: '確認' })}\n`,
+      ),
+      {
+        version: 1,
+        id: 'submit-redacted',
+        ok: true,
+        result: {
+          status: 'accepted',
+          requestId: 'redacted-req-1',
+          submissionId: 9,
+          conversationId: 741,
+        },
+      },
+    )
+    const waited = await requestFrame(
+      socketPath,
+      `${JSON.stringify({ version: 1, id: 'wait-redacted', op: 'conversation.wait', requestId: 'redacted-req-1', waitMs: 0 })}\n`,
+    )
+    const waitedText = JSON.stringify(waited)
+    assert.equal(waitedText.includes(token), false)
+    assert.match(waitedText, /\[REDACTED\]/u)
+
+    const durable = await requestFrame(
+      socketPath,
+      `${JSON.stringify({ version: 1, id: 'wait-durable-redacted', op: 'conversation.wait', requestId: 'durable-redacted-req-1', waitMs: 0 })}\n`,
+    )
+    const durableText = JSON.stringify(durable)
+    assert.equal(durableText.includes(token), false)
+    assert.match(durableText, /\[REDACTED\]/u)
+  } finally {
+    await bridge.close()
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})

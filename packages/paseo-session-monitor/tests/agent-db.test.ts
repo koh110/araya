@@ -561,7 +561,13 @@ test('Loop の作業 session は、依頼の種類と対象の goal を記録か
     }
 
     // RPC の schema は未定義の項目を黙って落とすので、画面が受け取る形で確かめる
-    const { sessions } = listSessionsRpc.output.parse(listSessions(fixture.path, { now: NOW }))
+    // total は handler が pageSessions で付ける項目なので、ここでは件数で代用する
+    const { sessions: allSessions, warnings } = listSessions(fixture.path, { now: NOW })
+    const { sessions } = listSessionsRpc.output.parse({
+      sessions: allSessions,
+      total: allSessions.length,
+      warnings,
+    })
     expect(
       Object.fromEntries(
         sessions.map((session) => {

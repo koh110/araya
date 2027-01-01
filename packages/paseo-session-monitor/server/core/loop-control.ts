@@ -10,6 +10,7 @@ import {
   type LoopGoalSwitchStatus,
   type LoopGoalUpdateInput,
 } from '../../shared/monitor.ts'
+import { redactSecrets } from '@araya/shared/redaction'
 
 const BRIDGE_PROTOCOL_VERSION = 1
 const LOOP_GOAL_UPDATE_RECEIPT_CAPABILITY = 'loop.goal.update.receipt.v1'
@@ -125,11 +126,12 @@ export async function updateLoopGoalThroughBridge(socketPath: string, input: Loo
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : {}
         fail(
-          (typeof error.message === 'string'
-            ? error.message
-            : typeof error.code === 'string'
-              ? error.code
-              : 'Loop goal を更新できませんでした'
+          redactSecrets(
+            typeof error.message === 'string'
+              ? error.message
+              : typeof error.code === 'string'
+                ? error.code
+                : 'Loop goal を更新できませんでした',
           ).slice(0, 1_000),
         )
         return
@@ -240,13 +242,14 @@ async function requestLoopGoalBridge(
       if (!response.ok) {
         const error = isRecord(response.error) ? response.error : {}
         fail(
-          (typeof error.message === 'string'
-            ? error.message
-            : error.code === 'unsupported_operation'
-              ? '動いている Araya がこの操作に対応していません。Araya を更新してください'
-              : typeof error.code === 'string'
-                ? error.code
-                : 'Loop goal の操作に失敗しました'
+          redactSecrets(
+            typeof error.message === 'string'
+              ? error.message
+              : error.code === 'unsupported_operation'
+                ? '動いている Araya がこの操作に対応していません。Araya を更新してください'
+                : typeof error.code === 'string'
+                  ? error.code
+                  : 'Loop goal の操作に失敗しました',
           ).slice(0, 1_000),
         )
         return
@@ -278,12 +281,22 @@ export async function switchLoopGoalThroughBridge(socketPath: string, input: Loo
 }
 
 export async function prepareLoopGoalDeletionThroughBridge(socketPath: string, key: string) {
-  return loopGoalDeletionPreviewSchema.parse(
+  const parsed = loopGoalDeletionPreviewSchema.parse(
     await requestLoopGoalBridge(socketPath, 'loop.goal.delete.prepare', {
       key,
       requiredCapability: LOOP_GOAL_DELETE_RECEIPT_CAPABILITY,
     }),
   )
+  // 削除の確認画面に出る Goal の文だけを伏せる。key・identity・revision は識別子なのでそのまま残す
+  return {
+    ...parsed,
+    goal: {
+      ...parsed.goal,
+      objective: redactSecrets(parsed.goal.objective),
+      scope: parsed.goal.scope.map(redactSecrets),
+      constraints: parsed.goal.constraints.map(redactSecrets),
+    },
+  }
 }
 
 export async function retireLoopGoalThroughBridge(
