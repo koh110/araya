@@ -152,7 +152,6 @@ function readLoopOverview(state: string) {
 test('Loop の概況は、Goal・提案・失敗の文を伏せ、key と依頼 ID は変えない', () => {
   const key = 'rotate-token'
   const requestId = `loop-patrol:${key}:1800000000000`
-  const reason = `curl -H "x-api-key: ${VALUE}" が 401 を返した`
   const overview = readLoopOverview(
     JSON.stringify({
       goals: [
@@ -168,7 +167,7 @@ test('Loop の概況は、Goal・提案・失敗の文を伏せ、key と依頼 
         {
           key: 'proposal-token',
           decision: 'dispatch',
-          reason,
+          reason: `curl -H "x-api-key: ${VALUE}" が 401 を返した`,
           goalKeys: [key],
           status: 'open',
           context: { questions: [{ status: 'active' }] },

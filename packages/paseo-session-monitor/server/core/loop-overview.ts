@@ -264,13 +264,15 @@ export function loopOverview(statePath: string, now = Date.now(), goalEditingEna
     raw = parsed
   } catch (error) {
     // JSON.parse の SyntaxError は、読めなかった箇所の前後の文字を message に含む
-    const reason =
-      error instanceof SyntaxError
-        ? 'JSON の形式が正しくありません'
-        : error instanceof Error
-          ? error.message
-          : String(error)
-    emptyWarnings.push(`loop state.json を読めません: ${reason}`)
+    emptyWarnings.push(
+      `loop state.json を読めません: ${
+        error instanceof SyntaxError
+          ? 'JSON の形式が正しくありません'
+          : error instanceof Error
+            ? error.message
+            : String(error)
+      }`,
+    )
     return asLoopOverview({
       statePath,
       available: false,

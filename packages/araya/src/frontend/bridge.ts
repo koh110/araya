@@ -1718,11 +1718,10 @@ export function createFrontendBridge(deps: {
         return
       }
       // 画面へ出す前に対象の秘密だけを伏せる。cursor と hasMore は識別子・状態なのでそのまま返す
-      const redactedItems: ArayaAgentHistory['items'] = redactSecretValue(history.items)
       respondIfConnected(
         socket,
         successResponse(request.id, {
-          items: redactedItems,
+          items: redactSecretValue(history.items),
           cursor: history.cursor,
           hasMore: history.hasMore,
           conversationId,

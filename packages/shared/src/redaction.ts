@@ -207,12 +207,14 @@ function mapRecord(
 function mapItems(items: readonly unknown[], transform: (value: unknown, name: string) => unknown) {
   return items.map((value, index) => {
     const previous = items[index - 1]
-    const isNamed =
+    return transform(
+      value,
       typeof previous === 'string' &&
-      previous.startsWith('-') &&
-      !(typeof value === 'string' && value.startsWith('-'))
-
-    return transform(value, isNamed ? previous : '')
+        previous.startsWith('-') &&
+        !(typeof value === 'string' && value.startsWith('-'))
+        ? previous
+        : '',
+    )
   })
 }
 
@@ -247,6 +249,6 @@ function redactNamedValue(value: unknown, name: string) {
 
 // tool の引数のような構造のある値から、秘密を伏せる。名前は key から分かるので、文にしてから伏せるより確実
 export function redactSecretValue<T>(value: T): T
-export function redactSecretValue(value: unknown): unknown {
+export function redactSecretValue(value: unknown) {
   return redactNamedValue(value, '')
 }
