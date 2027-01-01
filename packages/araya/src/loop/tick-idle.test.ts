@@ -134,10 +134,13 @@ const LIMITS = typed<Record<string, { settings: Partial<LoopSettings>; runs: Loo
 
 const DISPATCH_KEY = 'loop-inject:0123456789abcdef:1'
 
-// 依頼の記録は古いものから消えるが、保留の依頼は消えない。保留が溜まると、残りの枠を goal どうしで取り合う
+// 依頼の記録は古いものから消えるが、確認待ちの依頼は消えない。確認待ちが溜まると、残りの枠を goal どうしで取り合う
 const REQUESTS = typed<Record<string, LoopInjectRequest[]>>({
   なし: [],
-  保留の依頼で残り1枠: Array.from({ length: MAX_INJECTS_KEPT - 1 }, (_, index) => {
+  確認待ちの依頼で残り1枠: Array.from({ length: MAX_INJECTS_KEPT - 1 }, (_, index) => {
+    return requestFixture(`${DISPATCH_KEY}${index}`, { status: 'awaiting_verification' })
+  }),
+  取り下げた依頼で満杯: Array.from({ length: MAX_INJECTS_KEPT }, (_, index) => {
     return requestFixture(`${DISPATCH_KEY}${index}`, { status: 'blocked' })
   }),
   提案が消えた依頼: [requestFixture(DISPATCH_KEY)],

@@ -5033,19 +5033,18 @@ test('loop store: 巡査の期限は、届いた巡査と失敗した巡査の�
   }
 })
 
-test('loop store: 保留の依頼で枠が埋まっているとき、待っている巡査の失敗の記録は、提案の依頼でだけ落とす', async () => {
-  const fixture = await makeLoopFixture()
-  const failedAtMs = Date.parse('2026-11-20T00:00:00.000Z')
-  const held = Array.from({ length: MAX_INJECTS_KEPT - 1 }, (_, index) => {
+// 記録の枠を埋める依頼を、古い順に並べる
+function keptInjectFixtures(status: LoopInjectRequest['status'], count: number) {
+  return Array.from({ length: count }, (_, index) => {
     return typed<LoopInjectRequest>({
-      key: `loop-inject:held:${index}`,
-      requestId: `loop-inject:held:${index}`,
-      proposalKey: `held-${index}`,
+      key: `loop-inject:${status}:${index}`,
+      requestId: `loop-inject:${status}:${index}`,
+      proposalKey: `${status}-${index}`,
       decision: 'dispatch',
       goalKeys: ['quality'],
       authorizedBy: 'human',
       authorizedAt: '2026-11-19T00:00:00.000Z',
-      status: 'blocked',
+      status,
       attempts: 0,
       createdAt: '2026-11-19T00:00:00.000Z',
       updatedAt: '2026-11-19T00:00:00.000Z',
@@ -5056,6 +5055,91 @@ test('loop store: 保留の依頼で枠が埋まっているとき、待って�
       verificationAcknowledgedAt: null,
     })
   })
+}
+
+// 提案を人が承認し、その依頼を積む
+async function enqueueApprovedProposal(
+  dataDir: string,
+  { proposalKey, goalKey, nowMs }: { proposalKey: string; goalKey: string; nowMs: number },
+) {
+  await upsertProposal(dataDir, {
+    key: proposalKey,
+    decision: 'dispatch',
+    goalKeys: [goalKey],
+    reason: '人が承認した作業',
+    occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
+    nowMs,
+  })
+
+  return await enqueueLoopInject(dataDir, { proposalKey, authorizedBy: 'human', nowMs })
+}
+
+// 依頼を積む 2 つの入口。取り下げた依頼と待ちの依頼は、どちらでも同じように扱う
+function enqueueEntriesOf(dataDir: string, proposalKey: string, nowMs: number) {
+  return Object.entries({
+    提案: async () => {
+      return await enqueueApprovedProposal(dataDir, { proposalKey, goalKey: 'quality', nowMs })
+    },
+    巡査: async () => {
+      return await enqueueGoalPatrolInject(dataDir, 'quality', nowMs)
+    },
+  })
+}
+
+test('loop store: 取り下げた依頼で枠が埋まっていたら、いちばん古い 1 件を落として、提案の依頼も巡査も積む', async () => {
+  const fixture = await makeLoopFixture()
+  const nowMs = Date.parse('2026-11-20T00:00:00.000Z')
+  const waiting = [
+    ...keptInjectFixtures('pending', 1),
+    ...keptInjectFixtures('awaiting_verification', 1),
+  ]
+  const blocked = keptInjectFixtures('blocked', MAX_INJECTS_KEPT - waiting.length)
+
+  try {
+    // 取り下げた依頼は再開しない。同じ提案（blocked-5）を承認し直すと、別の依頼になる
+    for (const [name, enqueue] of enqueueEntriesOf(fixture.dataDir, 'blocked-5', nowMs)) {
+      await writePatrolState(fixture.dataDir, { injectRequests: [...waiting, ...blocked] })
+      const { request, skipped } = await enqueue()
+
+      assert.deepEqual([name, skipped], [name, null])
+      assert.deepEqual((await readLoopState(fixture.dataDir)).injectRequests, [
+        ...waiting,
+        ...blocked.slice(1),
+        request,
+      ])
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 待ちの依頼だけで枠が埋まっていたら、何も落とさず、提案の依頼も巡査も積まない', async () => {
+  const fixture = await makeLoopFixture()
+  const waiting = [
+    ...keptInjectFixtures('pending', 1),
+    ...keptInjectFixtures('awaiting_verification', MAX_INJECTS_KEPT - 1),
+  ]
+
+  try {
+    for (const [name, enqueue] of enqueueEntriesOf(
+      fixture.dataDir,
+      'approved',
+      Date.parse('2026-11-20T00:00:00.000Z'),
+    )) {
+      await writePatrolState(fixture.dataDir, { injectRequests: waiting })
+
+      assert.deepEqual([name, await enqueue()], [name, { request: null, skipped: 'queue_full' }])
+      assert.deepEqual((await readLoopState(fixture.dataDir)).injectRequests, waiting)
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 確認待ちの依頼で枠が埋まっているとき、待っている巡査の失敗の記録は、提案の依頼でだけ落とす', async () => {
+  const fixture = await makeLoopFixture()
+  const failedAtMs = Date.parse('2026-11-20T00:00:00.000Z')
+  const held = keptInjectFixtures('awaiting_verification', MAX_INJECTS_KEPT - 1)
 
   try {
     await writePatrolState(fixture.dataDir, { injectRequests: held })
@@ -5067,19 +5151,11 @@ test('loop store: 保留の依頼で枠が埋まっているとき、待って�
       'queue_full',
     )
 
-    await upsertProposal(fixture.dataDir, {
-      key: 'approved',
-      decision: 'dispatch',
-      goalKeys: ['other'],
-      reason: '人が承認した作業',
-      occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
-      nowMs: failedAtMs,
-    })
     assert.equal(
       (
-        await enqueueLoopInject(fixture.dataDir, {
+        await enqueueApprovedProposal(fixture.dataDir, {
           proposalKey: 'approved',
-          authorizedBy: 'human',
+          goalKey: 'other',
           nowMs: failedAtMs,
         })
       ).skipped,

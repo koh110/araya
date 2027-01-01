@@ -1325,6 +1325,15 @@ export type LoopInjectEnqueue = {
   skipped: LoopInjectSkip | null
 }
 
+// もう動かない request か。記録が保持上限に達したら、この中の古いものから落とす。blocked は実行直前の確認で
+// 取り下げたもので、同じ提案を承認し直しても、再開せずに別の request を作る。awaiting_verification は
+// 承認し直すと同じ request のまま再開するので、落とさない
+function isFinishedInject(request: LoopInjectRequest) {
+  return (
+    request.status === 'injected' || request.status === 'failed' || request.status === 'blocked'
+  )
+}
+
 export async function enqueueLoopInject(
   dataDir: string,
   input: {
@@ -1527,9 +1536,7 @@ export async function enqueueLoopInject(
         needsVerification && input.acknowledgeUnverified === true ? nowIso : null,
     }
     if (state.injectRequests.length >= MAX_INJECTS_KEPT) {
-      const dropIndex = state.injectRequests.findIndex((entry) => {
-        return entry.status === 'injected' || entry.status === 'failed'
-      })
+      const dropIndex = state.injectRequests.findIndex(isFinishedInject)
 
       if (dropIndex < 0) {
         return { request: null, skipped: 'queue_full' }
@@ -1665,10 +1672,10 @@ export async function enqueueGoalPatrolInject(dataDir: string, goalKey: string, 
         // 次の期限を待っている巡査の失敗は落とさない。落とすと、その goal の巡査をすぐ作り直すので、
         // 枠が少ないときに、失敗する goal どうしで記録を落とし合って止まらなくなる
         return (
-          entry.status === 'injected' ||
-          (entry.status === 'failed' &&
-            (entry.patrolGoalKey === null ||
-              nowMs - (parseIso(entry.updatedAt) ?? 0) >= intervalMs))
+          isFinishedInject(entry) &&
+          (entry.status !== 'failed' ||
+            entry.patrolGoalKey === null ||
+            nowMs - (parseIso(entry.updatedAt) ?? 0) >= intervalMs)
         )
       })
 
