@@ -54,7 +54,7 @@ import {
   goalHasUnknownFingerprint,
   goalPatrolDue,
   lastInjectAtOf,
-  goalPatrolIntervalMs,
+  nextPatrolAtOf,
   goalFingerprintsOf,
   isLoopProposalExpired,
   isObservationsShape,
@@ -124,6 +124,9 @@ const LOOP_FAILURE_NOTICE_AFTER = 3
 const LOOP_DIGEST_DECISION_LINES = 6
 // digest に並べる open proposal の行数（全部は Discord に流さない。full list は CLI）
 const LOOP_DIGEST_PROPOSAL_LINES = 3
+// 巡査の配送が試行の上限まで失敗したときの案内
+const PATROL_FAILED_GUIDE =
+  'loop inject list（CLI か Discord）で状態を確認してください。次の巡査は、失敗から巡査の間隔（goalPatrolMinutes）だけ待って自動で始めます（lastPatrolAt は delivery 成功まで進みません）'
 
 type LoopDecideInput = {
   prompt: string
@@ -2096,7 +2099,7 @@ export function createLoop(deps: LoopTickDeps) {
               ]
             : [
                 `loop goal 定期巡査の inject をできませんでした（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）。main 会話を持つ Araya の常駐 process で動かしてください`,
-                `loop inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
+                PATROL_FAILED_GUIDE,
               ]
           ).join('\n'),
           noticeEventId(`inject-unavailable:${taken.key}`),
@@ -2189,7 +2192,7 @@ export function createLoop(deps: LoopTickDeps) {
             [
               `loop goal 定期巡査の inject に失敗しました（goal: ${taken.patrolGoalKey} / attempt ${settled.request.attempts}）`,
               `error: ${message}`,
-              `loop inject list（CLI か Discord）で状態を確認してください。巡査は goal の next patrol 期限まで自動で retry されます（lastPatrolAt は delivery 成功まで進みません）`,
+              PATROL_FAILED_GUIDE,
             ].join('\n'),
             noticeEventId(`patrol-inject-failed:${taken.key}`),
           )
@@ -3023,7 +3026,7 @@ export function createLoop(deps: LoopTickDeps) {
     // 期限が来た goal はまとめて依頼する。配送は 1 件ずつなので、最後の巡査が古い順に積む
     const due = state.goals
       .filter((entry) => {
-        return goalPatrolDue(entry, state.settings, now)
+        return goalPatrolDue(entry, state.injectRequests, state.settings, now)
       })
       .toSorted((left, right) => {
         return (left.lastPatrolAt ?? '').localeCompare(right.lastPatrolAt ?? '')
@@ -3263,14 +3266,7 @@ export function nextWakeDelayMs(
         continue
       }
 
-      const lastAt =
-        parseIso(goal.lastPatrolAt) ?? parseIso(goal.updatedAt) ?? parseIso(goal.createdAt)
-
-      if (lastAt === null) {
-        candidates.push(0)
-      } else {
-        candidates.push(lastAt + goalPatrolIntervalMs(state.settings) - nowMs)
-      }
+      candidates.push((nextPatrolAtOf(goal, state.injectRequests, state.settings) ?? nowMs) - nowMs)
     }
   }
 

@@ -3391,8 +3391,45 @@ test('loop tick: patrol inject の送信失敗は lastPatrolAt を進めずに p
     state = await fixture.readState()
     assert.equal(state.injectRequests[0]?.status, 'failed')
     assert.equal(state.injectRequests[0]?.attempts, MAX_INJECT_ATTEMPTS)
-    // 失敗では lastPatrolAt は進まない（巡査は goal の next patrol 期限まで自動で retry される）
+    // 失敗では lastPatrolAt は進まない
     assert.equal(state.goals[0]?.lastPatrolAt, null)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: patrol の配送が attempt 上限まで失敗したら、失敗から間隔ぶん次の巡査を作らない', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: {
+      enabled: true,
+      mode: 'active',
+      goalPatrolMinutes: 60,
+      injectCooldownMinutes: 0,
+    },
+    goals: [goalFixture('araya-quality', { updatedAt: '2026-11-12T09:00:00.000Z' })],
+    inject: async () => {
+      throw new Error('discord send failed: 429')
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.patrolOnce()).kind, 'queued')
+    // 同じ依頼の中での再試行は待たない
+    assert.equal((await fixture.loop.injectOnce()).kind, 'failed')
+    assert.equal((await fixture.loop.injectOnce()).kind, 'failed')
+    assert.equal((await fixture.readState()).injectRequests[0]?.status, 'failed')
+
+    fixture.setNow('2026-11-19T09:59:00.000Z')
+    assert.equal((await fixture.loop.patrolOnce()).kind, 'nothing')
+
+    fixture.setNow('2026-11-19T10:00:00.000Z')
+    assert.equal((await fixture.loop.patrolOnce()).kind, 'queued')
+
+    assert.equal(fixture.notices.length, 1)
+    assert.match(
+      fixture.notices[0]?.text ?? '',
+      /次の巡査は、失敗から巡査の間隔（goalPatrolMinutes）だけ待って自動で始めます/u,
+    )
   } finally {
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
@@ -3535,6 +3572,31 @@ test('loop tick: nextWakeDelayMs は同一 goal の巡査 pending があると�
   ]
 
   assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:30:00.000Z').getTime()), 30 * 60_000)
+})
+
+test('loop tick: nextWakeDelayMs は、巡査の配送が上限まで失敗した goal だけ、失敗から間隔ぶん後を期限にする', () => {
+  const state = defaultState()
+  state.settings.enabled = true
+  state.settings.mode = 'active'
+  state.settings.goalPatrolMinutes = 30
+  state.loop.lastOccurrenceAt = '2026-11-19T09:00:00.000Z'
+  state.goals = [goalFixture('goal-a', { updatedAt: '2026-11-19T07:00:00.000Z' })]
+  state.injectRequests = [
+    patrolInjectFixture({
+      patrolGoalKey: 'goal-a',
+      goalKeys: ['goal-a'],
+      status: 'failed',
+      attempts: MAX_INJECT_ATTEMPTS,
+      updatedAt: '2026-11-19T09:05:00.000Z',
+    }),
+  ]
+
+  // tick の期限は 50 分後。巡査の期限（09:35）のほうが早い
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:10:00.000Z').getTime()), 25 * 60_000)
+
+  // goal-b の期限（09:20）は、goal-a の失敗では延びない
+  state.goals.push(goalFixture('goal-b', { updatedAt: '2026-11-19T08:50:00.000Z' }))
+  assert.equal(nextWakeDelayMs(state, new Date('2026-11-19T09:10:00.000Z').getTime()), 10 * 60_000)
 })
 
 test('loop tick: nextWakeDelayMs は inject cooldown 中は cooldown 解除を次の期限にする', () => {
