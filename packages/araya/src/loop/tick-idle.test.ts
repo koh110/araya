@@ -11,6 +11,7 @@ import {
   defaultState,
   goalPatrolKeyOf,
   isLoopStateShape,
+  MAX_INJECTS_KEPT,
   type LoopGoal,
   type LoopInjectRequest,
   type LoopRun,
@@ -22,7 +23,7 @@ import { createLoop } from './tick.ts'
 
 // 次に起きる時刻を決める nextWakeDelayMs と、起きたときに動く条件を見る tickOnce などは、別の関数になっている。
 // 条件が食い違うと、「今すぐ動ける」と数えたまま何もせず、寝ずに回り続ける。個別の test では
-// 組み合わせの漏れに気付けないので、state の組み合わせを総当たりし、どこから始めても寝ることを確かめる
+// 組み合わせの漏れに気付けないので、state と配送の成否を総当たりし、どこから始めても寝ることを確かめる
 
 const NOW_MS = new Date('2026-11-19T09:00:00.000Z').getTime()
 const TEN_MINUTES_AGO = '2026-11-19T08:50:00.000Z'
@@ -96,6 +97,10 @@ const GOALS = typed<Record<string, LoopGoal[]>>({
   なし: [],
   active: [goalFixture('goal-a')],
   巡査の期限切れ: [goalFixture('goal-a', { updatedAt: LONG_AGO })],
+  巡査の期限切れが2件: [
+    goalFixture('goal-a', { updatedAt: LONG_AGO }),
+    goalFixture('goal-b', { updatedAt: LONG_AGO }),
+  ],
   reviewの期限切れ: [goalFixture('goal-a', { reviewAt: '2026-11-19T08:00:00.000Z' })],
   一時停止だけ: [goalFixture('goal-a', { status: 'paused', updatedAt: LONG_AGO })],
   退役だけ: [goalFixture('goal-a', { status: 'retired', updatedAt: LONG_AGO })],
@@ -129,10 +134,12 @@ const LIMITS = typed<Record<string, { settings: Partial<LoopSettings>; runs: Loo
 
 const DISPATCH_KEY = 'loop-inject:0123456789abcdef:1'
 
-// 巡査の配送が失敗し続ける場合は入れていない。失敗のあとに次の巡査をすぐ作るので、今は寝ずに回り続ける
-// （https://github.com/koh110/araya/issues/271 ）。待つ時間を決めて直すときに、ここへ足す
+// 依頼の記録は古いものから消えるが、保留の依頼は消えない。保留が溜まると、残りの枠を goal どうしで取り合う
 const REQUESTS = typed<Record<string, LoopInjectRequest[]>>({
   なし: [],
+  保留の依頼で残り1枠: Array.from({ length: MAX_INJECTS_KEPT - 1 }, (_, index) => {
+    return requestFixture(`${DISPATCH_KEY}${index}`, { status: 'blocked' })
+  }),
   提案が消えた依頼: [requestFixture(DISPATCH_KEY)],
   待機中の巡査: [
     requestFixture(goalPatrolKeyOf('goal-a', new Date(TEN_MINUTES_AGO).getTime()), {
@@ -150,6 +157,14 @@ const REQUESTS = typed<Record<string, LoopInjectRequest[]>>({
       updatedAt: '2026-11-19T08:55:00.000Z',
     }),
   ],
+})
+
+// 依頼が試行の上限まで失敗したあと、次の依頼をすぐ作ると、寝ずに回り続ける
+const DELIVERIES = typed<Record<string, () => Promise<void>>>({
+  届く: async () => {},
+  失敗し続ける: async () => {
+    throw new Error('配送に失敗')
+  },
 })
 
 function allCombinations() {
@@ -187,7 +202,11 @@ function allCombinations() {
     }
   }
 
-  return combinations
+  return combinations.flatMap(({ name, state }) => {
+    return Object.entries(DELIVERIES).map(([deliveryName, dispatchInject]) => {
+      return { name: `${name} 配送=${deliveryName}`, state, dispatchInject }
+    })
+  })
 }
 
 function hasRunningRequest(snapshot: string) {
@@ -202,7 +221,7 @@ function hasRunningRequest(snapshot: string) {
 // 寝たところを起こし、もう一度寝るまでに state.json が変わらなければ、落ち着いたとみなす。
 // 寝るだけでは足りない。Loop は state.json の変更で起きるので、起きるたびに書き換えると回り続ける
 async function comesToRest(
-  state: LoopState,
+  { state, dispatchInject }: ReturnType<typeof allCombinations>[number],
   dataDir: string,
   sleepMs: number,
   onSleep: Map<number, () => void>,
@@ -221,7 +240,7 @@ async function comesToRest(
       return { text: 'DECISION: noop\nREASON: 観測に変化がない', conversationId: 1 }
     },
     deliver: async () => {},
-    dispatchInject: async () => {},
+    dispatchInject,
     log: () => {},
     nowMs: () => {
       clockReads += 1
@@ -263,7 +282,7 @@ async function comesToRest(
   return (await Promise.all([observe(), loop.run()]))[0]
 }
 
-test('loop tick: state のどの組み合わせから始めても、寝ずに回り続けない', async () => {
+test('loop tick: state と配送の成否のどの組み合わせでも、寝ずに回り続けない', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-idle-test-')))
   const onSleep = new Map<number, () => void>()
   const originalSetTimeout = globalThis.setTimeout
@@ -282,16 +301,16 @@ test('loop tick: state のどの組み合わせから始めても、寝ずに回
     const remaining = allCombinations().entries()
     await Promise.all(
       Array.from({ length: CONCURRENCY }, async () => {
-        for (const [index, { name, state }] of remaining) {
+        for (const [index, combination] of remaining) {
           if (
             !(await comesToRest(
-              state,
+              combination,
               path.join(root, String(index)),
               SLEEP_BASE_MS + index,
               onSleep,
             ))
           ) {
-            restless.push(name)
+            restless.push(combination.name)
           }
         }
       }),

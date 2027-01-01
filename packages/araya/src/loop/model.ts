@@ -1572,8 +1572,6 @@ export function goalPatrolIntervalMs(settings: LoopSettings) {
   return Math.max(GOAL_PATROL_MIN_INTERVAL_MS, settings.goalPatrolMinutes * 60_000)
 }
 
-// goal の巡査期限到着かどうか。goalPatrolMinutes=0 では never。基準時刻は lastPatrolAt → updatedAt →
-// createdAt の順で最初に解析できるものを使う（一度も patrol していない goal は updatedAt から数える）
 // cooldown は作業の流れ（goal・proposal）ごとに数える。別の goal の依頼は待たせない
 export function lastInjectAtOf(
   requests: readonly LoopInjectRequest[],
@@ -1594,18 +1592,52 @@ export function lastInjectAtOf(
   return createdAts.length === 0 ? null : Math.max(...createdAts)
 }
 
-export function goalPatrolDue(goal: LoopGoal, settings: LoopSettings, nowMs: number) {
+// 巡査の配送が試行の上限まで失敗した、いちばん新しい時刻。記録が無ければ null
+function lastPatrolFailureAtOf(goalKey: string, requests: readonly LoopInjectRequest[]) {
+  const failedAts = requests.flatMap((entry) => {
+    const failedAt =
+      entry.patrolGoalKey === goalKey && entry.status === 'failed'
+        ? parseIso(entry.updatedAt)
+        : null
+
+    return failedAt === null ? [] : [failedAt]
+  })
+
+  return failedAts.length === 0 ? null : Math.max(...failedAts)
+}
+
+// 次の巡査の期限。基準時刻と、配送が上限まで失敗した時刻の、遅いほうから間隔ぶん後。時刻が 1 つも無ければ null。
+// 基準時刻は lastPatrolAt → updatedAt → createdAt の順で最初に解析できるもの（一度も巡査していない goal は
+// updatedAt から数える）。失敗では lastPatrolAt が進まないので、失敗からも数えないと巡査をすぐ作り直し続ける
+export function nextPatrolAtOf(
+  goal: LoopGoal,
+  requests: readonly LoopInjectRequest[],
+  settings: LoopSettings,
+) {
+  const lastAts = [
+    parseIso(goal.lastPatrolAt) ?? parseIso(goal.updatedAt) ?? parseIso(goal.createdAt),
+    lastPatrolFailureAtOf(goal.key, requests),
+  ].filter((at) => {
+    return at !== null
+  })
+
+  return lastAts.length === 0 ? null : Math.max(...lastAts) + goalPatrolIntervalMs(settings)
+}
+
+// goal の巡査期限到着かどうか。goalPatrolMinutes=0 では never
+export function goalPatrolDue(
+  goal: LoopGoal,
+  requests: readonly LoopInjectRequest[],
+  settings: LoopSettings,
+  nowMs: number,
+) {
   if (settings.goalPatrolMinutes === 0) {
     return false
   }
 
-  const lastAt = parseIso(goal.lastPatrolAt) ?? parseIso(goal.updatedAt) ?? parseIso(goal.createdAt)
+  const nextAt = nextPatrolAtOf(goal, requests, settings)
 
-  if (lastAt === null) {
-    return true
-  }
-
-  return nowMs - lastAt >= goalPatrolIntervalMs(settings)
+  return nextAt === null || nextAt <= nowMs
 }
 
 export function utcHour(epochMs: number) {

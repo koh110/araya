@@ -49,6 +49,7 @@ import {
   deliverableProposalAnswersOf,
   effectiveProposalAnswersOf,
   goalPatrolDue,
+  goalPatrolIntervalMs,
   goalPatrolKeyOf,
   loopError,
   injectKeyOf,
@@ -1575,6 +1576,11 @@ export async function enqueueGoalPatrolInject(dataDir: string, goalKey: string, 
       return entry.patrolGoalKey === goal.key
     })
 
+    // 止まった request を下で failed にする前に取り出す（failed にした時刻からは待ち直さない）
+    const failedPatrols = sameGoal.filter((entry) => {
+      return entry.status === 'failed'
+    })
+
     // 上限まで試したまま pending に残った request（実行中の停止・ID 重複）は二度と取り出されない。
     // 実行中の配送を打ち切らないよう、更新が止まって十分経ったものだけ failed にする
     for (const entry of sameGoal) {
@@ -1624,7 +1630,10 @@ export async function enqueueGoalPatrolInject(dataDir: string, goalKey: string, 
     }
 
     // 呼び出し側が期限を判定してからここまでの間に、前の巡査が終わっていることがある
-    if (goal.lastPatrolAt !== null && !goalPatrolDue(goal, state.settings, nowMs)) {
+    if (
+      (goal.lastPatrolAt !== null || failedPatrols.length > 0) &&
+      !goalPatrolDue(goal, failedPatrols, state.settings, nowMs)
+    ) {
       return { request: null, skipped: 'not_due' }
     }
 
@@ -1651,8 +1660,16 @@ export async function enqueueGoalPatrolInject(dataDir: string, goalKey: string, 
       verificationAcknowledgedAt: null,
     }
     if (state.injectRequests.length >= MAX_INJECTS_KEPT) {
+      const intervalMs = goalPatrolIntervalMs(state.settings)
       const dropIndex = state.injectRequests.findIndex((entry) => {
-        return entry.status === 'injected' || entry.status === 'failed'
+        // 次の期限を待っている巡査の失敗は落とさない。落とすと、その goal の巡査をすぐ作り直すので、
+        // 枠が少ないときに、失敗する goal どうしで記録を落とし合って止まらなくなる
+        return (
+          entry.status === 'injected' ||
+          (entry.status === 'failed' &&
+            (entry.patrolGoalKey === null ||
+              nowMs - (parseIso(entry.updatedAt) ?? 0) >= intervalMs))
+        )
       })
 
       if (dropIndex < 0) {

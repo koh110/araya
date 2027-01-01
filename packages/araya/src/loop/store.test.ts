@@ -4779,20 +4779,21 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
     // goalPatrolDue は goalPatrolMinutes=0 では never。基準は lastPatrolAt → updatedAt → createdAt
     const settings = defaultSettings()
     const goal = goalFixture('quality', { updatedAt: '2026-11-19T00:00:00.000Z' })
-    assert.equal(goalPatrolDue(goal, { ...settings, goalPatrolMinutes: 0 }, 0), false)
+    assert.equal(goalPatrolDue(goal, [], { ...settings, goalPatrolMinutes: 0 }, 0), false)
     assert.equal(
-      goalPatrolDue(goal, settings, Date.parse('2026-11-19T00:30:00.000Z')),
+      goalPatrolDue(goal, [], settings, Date.parse('2026-11-19T00:30:00.000Z')),
       false,
       '既定 60 分未満では期限が来ない',
     )
     assert.equal(
-      goalPatrolDue(goal, settings, Date.parse('2026-11-19T01:00:00.000Z')),
+      goalPatrolDue(goal, [], settings, Date.parse('2026-11-19T01:00:00.000Z')),
       true,
       'updatedAt から 60 分（既定 goalPatrolMinutes）たつと期限が来る',
     )
     assert.equal(
       goalPatrolDue(
         goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
+        [],
         settings,
         Date.parse('2026-12-02T00:00:00.000Z'),
       ),
@@ -4803,6 +4804,7 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
     assert.equal(
       goalPatrolDue(
         goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
+        [],
         { ...settings, goalPatrolMinutes: 30 },
         Date.parse('2026-11-25T00:29:59.999Z'),
       ),
@@ -4812,6 +4814,7 @@ test('loop store: goalPatrolMinutes は 0..43200 の range で検証し、既定
     assert.equal(
       goalPatrolDue(
         goalFixture('quality', { lastPatrolAt: '2026-11-25T00:00:00.000Z' }),
+        [],
         { ...settings, goalPatrolMinutes: 30 },
         Date.parse('2026-11-25T00:30:00.000Z'),
       ),
@@ -4940,6 +4943,160 @@ test('loop store: 期限を判定してから受け付けるまでに前の巡�
     // 前の巡査から 60 分たてば受け付ける
     assert.equal(
       (await enqueueGoalPatrolInject(fixture.dataDir, 'quality', nowMs + HOUR_MS + 30_000)).skipped,
+      null,
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+// 巡査の間隔が 60 分で、どの goal も巡査の期限が来ている state を書く
+async function writePatrolState(dataDir: string, overrides: Partial<LoopState> = {}) {
+  await writeLoopState(dataDir, {
+    ...defaultState(),
+    settings: {
+      ...defaultSettings(),
+      mode: 'active',
+      goalPatrolMinutes: 60,
+      injectCooldownMinutes: 0,
+    },
+    goals: [goalFixture('quality'), goalFixture('other')],
+    ...overrides,
+  })
+}
+
+// 巡査を 1 件作り、試行の上限まで失敗させる
+async function failGoalPatrol(dataDir: string, goalKey: string, nowMs: number) {
+  const { request } = await enqueueGoalPatrolInject(dataDir, goalKey, nowMs)
+  assert.ok(request !== null)
+
+  for (let attempt = 0; attempt < MAX_INJECT_ATTEMPTS; attempt += 1) {
+    await takePendingInject(dataDir, nowMs)
+    await finishLoopInject(dataDir, request.key, { ok: false, nowMs, error: '届かない' })
+  }
+}
+
+test('loop store: 巡査の配送が試行の上限まで失敗した goal だけ、失敗から間隔ぶん次の巡査を受け付けない', async () => {
+  const fixture = await makeLoopFixture()
+  const failedAtMs = Date.parse('2026-11-20T00:00:00.000Z')
+
+  try {
+    await writePatrolState(fixture.dataDir)
+    await failGoalPatrol(fixture.dataDir, 'quality', failedAtMs)
+
+    assert.deepEqual(
+      await enqueueGoalPatrolInject(fixture.dataDir, 'quality', failedAtMs + HOUR_MS - 1),
+      { request: null, skipped: 'not_due' },
+    )
+    assert.equal(
+      (await enqueueGoalPatrolInject(fixture.dataDir, 'other', failedAtMs)).skipped,
+      null,
+    )
+    assert.equal(
+      (await enqueueGoalPatrolInject(fixture.dataDir, 'quality', failedAtMs + HOUR_MS)).skipped,
+      null,
+    )
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 巡査の期限は、届いた巡査と失敗した巡査の遅いほうから数える', async () => {
+  const fixture = await makeLoopFixture()
+  const startMs = Date.parse('2026-11-20T00:00:00.000Z')
+
+  try {
+    for (const { deliveredAtMs, failedAtMs } of [
+      { deliveredAtMs: startMs, failedAtMs: startMs + 50 * MINUTE_MS },
+      { deliveredAtMs: startMs + 50 * MINUTE_MS, failedAtMs: startMs },
+    ]) {
+      await writePatrolState(fixture.dataDir)
+      await failGoalPatrol(fixture.dataDir, 'quality', failedAtMs)
+      await updateLoopState(fixture.dataDir, (state) => {
+        for (const goal of state.goals) {
+          goal.lastPatrolAt = isoUtc(deliveredAtMs)
+        }
+      })
+      const dueAtMs = startMs + 50 * MINUTE_MS + HOUR_MS
+
+      assert.equal(
+        (await enqueueGoalPatrolInject(fixture.dataDir, 'quality', dueAtMs - 1)).skipped,
+        'not_due',
+      )
+      assert.equal(
+        (await enqueueGoalPatrolInject(fixture.dataDir, 'quality', dueAtMs)).skipped,
+        null,
+      )
+    }
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop store: 保留の依頼で枠が埋まっているとき、待っている巡査の失敗の記録は、提案の依頼でだけ落とす', async () => {
+  const fixture = await makeLoopFixture()
+  const failedAtMs = Date.parse('2026-11-20T00:00:00.000Z')
+  const held = Array.from({ length: MAX_INJECTS_KEPT - 1 }, (_, index) => {
+    return typed<LoopInjectRequest>({
+      key: `loop-inject:held:${index}`,
+      requestId: `loop-inject:held:${index}`,
+      proposalKey: `held-${index}`,
+      decision: 'dispatch',
+      goalKeys: ['quality'],
+      authorizedBy: 'human',
+      authorizedAt: '2026-11-19T00:00:00.000Z',
+      status: 'blocked',
+      attempts: 0,
+      createdAt: '2026-11-19T00:00:00.000Z',
+      updatedAt: '2026-11-19T00:00:00.000Z',
+      injectedAt: null,
+      lastError: null,
+      deliveredEvidenceKey: null,
+      patrolGoalKey: null,
+      verificationAcknowledgedAt: null,
+    })
+  })
+
+  try {
+    await writePatrolState(fixture.dataDir, { injectRequests: held })
+    await failGoalPatrol(fixture.dataDir, 'quality', failedAtMs)
+
+    // 落とすと quality の巡査がすぐ作り直され、失敗する goal どうしで枠を取り合って止まらない
+    assert.equal(
+      (await enqueueGoalPatrolInject(fixture.dataDir, 'other', failedAtMs + HOUR_MS - 1)).skipped,
+      'queue_full',
+    )
+
+    await upsertProposal(fixture.dataDir, {
+      key: 'approved',
+      decision: 'dispatch',
+      goalKeys: ['other'],
+      reason: '人が承認した作業',
+      occurrenceKey: 'loop:2026-11-20T00:00:00.000Z',
+      nowMs: failedAtMs,
+    })
+    assert.equal(
+      (
+        await enqueueLoopInject(fixture.dataDir, {
+          proposalKey: 'approved',
+          authorizedBy: 'human',
+          nowMs: failedAtMs,
+        })
+      ).skipped,
+      null,
+    )
+    assert.equal(
+      (await readLoopState(fixture.dataDir)).injectRequests.some((entry) => {
+        return entry.patrolGoalKey === 'quality'
+      }),
+      false,
+    )
+
+    // 待ち終えた記録は、ほかの goal の巡査でも落とす
+    await writePatrolState(fixture.dataDir, { injectRequests: held })
+    await failGoalPatrol(fixture.dataDir, 'quality', failedAtMs)
+    assert.equal(
+      (await enqueueGoalPatrolInject(fixture.dataDir, 'other', failedAtMs + HOUR_MS)).skipped,
       null,
     )
   } finally {
@@ -5186,7 +5343,13 @@ test('loop store: patrol の ID は履歴が削られても再利用せず、試
 
   try {
     await setGoal(fixture.dataDir, goalFixture('quality'))
-    await updateSettings(fixture.dataDir, { mode: 'active', injectCooldownMinutes: 0 })
+    // 止まった request を片付けるまでの 1 時間より、巡査の間隔を長くする（同じだと、止まった時刻から
+    // 待ち直していても気付けない）
+    await updateSettings(fixture.dataDir, {
+      mode: 'active',
+      goalPatrolMinutes: 120,
+      injectCooldownMinutes: 0,
+    })
     const start = Date.parse('2026-12-01T00:00:00.000Z')
     const keys = new Set<string>()
 
@@ -5218,7 +5381,7 @@ test('loop store: patrol の ID は履歴が削られても再利用せず、試
     )
 
     assert.ok(
-      (await enqueueGoalPatrolInject(fixture.dataDir, 'quality', stuckAt + 2 * HOUR_MS)).request !==
+      (await enqueueGoalPatrolInject(fixture.dataDir, 'quality', stuckAt + HOUR_MS)).request !==
         null,
     )
   } finally {
