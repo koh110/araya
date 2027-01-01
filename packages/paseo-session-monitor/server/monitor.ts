@@ -20,6 +20,7 @@ import {
   tailSessionRpc,
 } from '../shared/monitor.ts'
 import { listSessions, readTailEntryText, tailSession } from './core/agent-db.ts'
+import { pageSessions, SESSION_LIST_LIMIT } from './core/session-list-page.ts'
 import {
   defaultAgentDbPath,
   defaultFrontendBridgeSocketPath,
@@ -67,7 +68,8 @@ export function registerMonitorHandlers(server: PluginServerContext) {
     const { sessions, warnings } = listSessions(defaultAgentDbPath(), {
       now: Date.now(),
     })
-    return { sessions, warnings }
+    const page = pageSessions(sessions, SESSION_LIST_LIMIT)
+    return { sessions: page.sessions, total: page.total, warnings }
   })
   server.handle(tailSessionRpc, (input) => {
     const { entries, warnings } = tailSession(defaultAgentDbPath(), input.conversationId, {

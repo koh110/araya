@@ -310,6 +310,7 @@ export const listSessionsRpc = defineRpc({
   input: z.object({}),
   output: z.object({
     sessions: z.array(sessionSummarySchema),
+    total: z.number().int().nonnegative(),
     warnings: z.array(z.string()),
   }),
 })
@@ -565,6 +566,12 @@ export type LoopStateJsonSnapshot = z.infer<(typeof loopStateJsonReadRpc)['outpu
 
 const MAX_LOOP_REVIEW_AT_INPUT_BYTES = 64
 
+// 画面で伏せた文を、そのまま保存してはならない。伏せ字は元の秘密を失わせるので、保存すれば戻らない
+const REDACTED_MARKER = '[REDACTED]'
+function isNotRedacted(value: string) {
+  return !value.includes(REDACTED_MARKER)
+}
+
 const loopGoalUpdateInputSchema = z
   .object({
     key: z.string().min(1).max(64),
@@ -575,6 +582,9 @@ const loopGoalUpdateInputSchema = z
       .refine((value) => {
         return value.trim() !== ''
       })
+      .refine(isNotRedacted, {
+        message: '伏せ字を含む文は保存できません。元の文を入力してください。',
+      })
       .optional(),
     scope: z
       .array(
@@ -584,6 +594,9 @@ const loopGoalUpdateInputSchema = z
           .max(200)
           .refine((value) => {
             return value.trim() !== ''
+          })
+          .refine(isNotRedacted, {
+            message: '伏せ字を含む文は保存できません。元の文を入力してください。',
           }),
       )
       .max(12)
@@ -596,6 +609,9 @@ const loopGoalUpdateInputSchema = z
           .max(300)
           .refine((value) => {
             return value.trim() !== ''
+          })
+          .refine(isNotRedacted, {
+            message: '伏せ字を含む文は保存できません。元の文を入力してください。',
           }),
       )
       .max(12)

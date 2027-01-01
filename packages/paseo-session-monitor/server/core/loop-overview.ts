@@ -6,6 +6,7 @@
  * 存在しないため、state.json を正とする。読み取り専用で開き、書かない。
  */
 import { readFileSync, existsSync } from 'node:fs'
+import { redactSecrets } from '@araya/shared/redaction'
 import type {
   LoopGoalSummary,
   LoopInjectSummary,
@@ -13,7 +14,7 @@ import type {
   LoopProposalSummary,
   LoopWorkSessionSummary,
 } from '../../shared/core/types.ts'
-import { redactSecrets, truncate } from './redact.ts'
+import { truncate } from './truncate.ts'
 
 export type { LoopOverview }
 
@@ -82,6 +83,11 @@ function nullableString(value: unknown) {
   return typeof value === 'string' ? value : null
 }
 
+// 人や agent が書いた文。key や依頼 ID は、伏せると操作の対象を示せなくなるので通さない
+function nullableText(value: unknown) {
+  return typeof value === 'string' ? redactSecrets(value) : null
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -90,9 +96,9 @@ function goalSummary(goal: Record<string, unknown>) {
   return {
     key: truncateText(goal.key),
     status: truncateText(goal.status),
-    objective: typeof goal.objective === 'string' ? goal.objective : '',
-    scope: stringList(goal.scope),
-    constraints: stringList(goal.constraints),
+    objective: nullableText(goal.objective) ?? '',
+    scope: stringList(goal.scope).map(redactSecrets),
+    constraints: stringList(goal.constraints).map(redactSecrets),
     createdAt: nullableString(goal.createdAt),
     updatedAt: nullableString(goal.updatedAt),
     reviewAt: nullableString(goal.reviewAt),
@@ -140,7 +146,7 @@ function summarizePendingProposals(
       return {
         key: String(proposal.key ?? ''),
         decision: String(proposal.decision ?? ''),
-        reason: typeof proposal.reason === 'string' ? proposal.reason : '',
+        reason: nullableText(proposal.reason) ?? '',
         goalKeys,
         goals: [...new Set(goalKeys)].flatMap((key) => {
           const goal = goalsByKey.get(key)
@@ -216,11 +222,11 @@ function summarizeInjectRequests(
         createdAt: nullableString(inject.createdAt),
         updatedAt: nullableString(inject.updatedAt),
         attempts: typeof inject.attempts === 'number' ? inject.attempts : null,
-        lastError: nullableString(inject.lastError),
+        lastError: nullableText(inject.lastError),
         deliveredEvidenceKey: nullableString(inject.deliveredEvidenceKey),
         startedAt: nullableString(inject.startedAt),
         workOutcome: nullableString(inject.workOutcome),
-        proposalReason: proposal && typeof proposal.reason === 'string' ? proposal.reason : null,
+        proposalReason: nullableText(proposal?.reason),
         proposalEvidenceOccurrenceKeys: proposal ? stringList(proposal.evidenceOccurrenceKeys) : [],
         goals: [...relatedGoalKeys].flatMap((key) => {
           const goal = goalsByKey.get(key)
@@ -257,9 +263,14 @@ export function loopOverview(statePath: string, now = Date.now(), goalEditingEna
     }
     raw = parsed
   } catch (error) {
-    emptyWarnings.push(
-      `loop state.json を読めません: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    // JSON.parse の SyntaxError は、読めなかった箇所の前後の文字を message に含む
+    const reason =
+      error instanceof SyntaxError
+        ? 'JSON の形式が正しくありません'
+        : error instanceof Error
+          ? error.message
+          : String(error)
+    emptyWarnings.push(`loop state.json を読めません: ${reason}`)
     return asLoopOverview({
       statePath,
       available: false,

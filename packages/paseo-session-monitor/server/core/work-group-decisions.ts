@@ -10,6 +10,7 @@ import {
   type WorkGroupDecisionAnswerInput,
 } from '../../shared/monitor.ts'
 import { typed } from '../../shared/core/typed.ts'
+import { redactSecrets } from '@araya/shared/redaction'
 
 const BRIDGE_PROTOCOL_VERSION = 1
 const MAX_BRIDGE_REQUEST_BYTES = 32 * 1024
@@ -174,18 +175,35 @@ export async function readWorkGroupDecisionsThroughBridge(socketPath: string) {
           return bridgeGroupSchema.parse(value)
         })
         .map((group) => {
+          // Bridge の検査が通ったあとで、画面に出る文だけを伏せる。id は識別子なのでそのまま残す
           return workGroupDecisionItemSchema.parse({
             id: `work-group:${group.workGroupId}`,
             kind: 'work-group-decision',
             workGroupId: group.workGroupId,
             revision: group.revision,
             target: {
-              repository: group.target.repository,
-              pullRequestUrl: group.target.pullRequestUrl,
+              repository: redactSecrets(group.target.repository),
+              pullRequestUrl:
+                group.target.pullRequestUrl === null
+                  ? null
+                  : redactSecrets(group.target.pullRequestUrl),
               branch: group.target.branch,
               headSha: group.target.headSha,
             },
-            questions: group.questions,
+            questions: group.questions.map((question) => {
+              return {
+                ...question,
+                question: redactSecrets(question.question),
+                context: redactSecrets(question.context),
+                choices: question.choices.map((choice) => {
+                  return {
+                    ...choice,
+                    label: redactSecrets(choice.label),
+                    meaning: redactSecrets(choice.meaning),
+                  }
+                }),
+              }
+            }),
             createdAt: new Date(group.createdAt).toISOString(),
           })
         }),

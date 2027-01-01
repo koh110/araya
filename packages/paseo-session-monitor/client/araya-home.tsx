@@ -2094,6 +2094,7 @@ function WorkInstructionForm({
 function SessionsView({
   theme,
   sessions,
+  totalSessions,
   warnings,
   isLoading,
   isError,
@@ -2114,6 +2115,7 @@ function SessionsView({
 }: {
   theme: PluginScreenProps["theme"];
   sessions: readonly SessionSummary[];
+  totalSessions: number;
   warnings: readonly string[];
   isLoading: boolean;
   isError: boolean;
@@ -2253,6 +2255,11 @@ function SessionsView({
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 6 }}>
+        {totalSessions > sessions.length ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+            全 {totalSessions} 件のうち {sessions.length} 件を表示しています。
+          </Text>
+        ) : null}
         {sessions.length === 0 && !isLoading ? (
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>表示できるセッションはありません。</Text>
         ) : null}
@@ -4242,6 +4249,7 @@ export function ArayaHomeScreen({ theme }: PluginScreenProps) {
         <SessionsView
           theme={theme}
           sessions={sessionsQuery.data?.sessions ?? []}
+          totalSessions={sessionsQuery.data?.total ?? sessionsQuery.data?.sessions.length ?? 0}
           warnings={sessionsQuery.data?.warnings ?? []}
           isLoading={sessionsQuery.isLoading}
           isError={sessionsQuery.isError}
