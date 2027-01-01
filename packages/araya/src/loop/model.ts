@@ -1060,6 +1060,8 @@ type LoopRunnerState = {
   // 判断 run の連続失敗数と cooldown の終了時刻。restart しても壊れた model を叩き続けられないための durable な歯止め
   consecutiveFailures: number
   failureCooldownUntil: string | null
+  // 間隔より早く一度だけ走らせる手動 wake の要求時刻。tick が走ったら消す。旧 state には無いので optional
+  wakeRequestedAt?: string | null
 }
 
 // 人が登録した好み（Issue #10）。訂正しても前の文面は消さず、supersedes でたどる
@@ -1335,6 +1337,7 @@ export function defaultState() {
       conversationId: null,
       consecutiveFailures: 0,
       failureCooldownUntil: null,
+      wakeRequestedAt: null,
     },
     runs: [],
     proposals: [],
@@ -2396,7 +2399,10 @@ function isLoopBase(loop: Record<string, unknown>) {
     typeof loop.consecutiveFailures === 'number' &&
     Number.isInteger(loop.consecutiveFailures) &&
     loop.consecutiveFailures >= 0 &&
-    (loop.failureCooldownUntil === null || typeof loop.failureCooldownUntil === 'string')
+    (loop.failureCooldownUntil === null || typeof loop.failureCooldownUntil === 'string') &&
+    (loop.wakeRequestedAt === undefined ||
+      loop.wakeRequestedAt === null ||
+      typeof loop.wakeRequestedAt === 'string')
   )
 }
 

@@ -1,4 +1,5 @@
-// loop の Wakeup loop（Issue #21）の最小形。interval だけの schedule occurrence を deterministic に決め、
+// loop の Wakeup loop（Issue #21）の最小形。interval の schedule occurrence（手動 wake があれば
+// 間隔を迂回して一度だけ now）を deterministic に決め、
 // 判断 run を 1 回走らせて record し、必要なら Discord へ 1 件送る。
 // 実行前の gate（enabled・active goal の有無・daily limit・occurrence の重複）と、観測 fingerprint の
 // precheck（変化がなければ model を呼ばない）を deterministic な code だけで通す。
@@ -2460,6 +2461,11 @@ export function createLoop(deps: LoopTickDeps) {
       missedOccurrences = elapsed - 1
     }
 
+    // 手動 wake は間隔だけ迂回する。enabled・cooldown・daily limit・precheck は後段の gate のまま
+    if (plannedAt > now && parseIso(state.loop.wakeRequestedAt ?? null) !== null) {
+      plannedAt = now
+    }
+
     const occurrenceKey = occurrenceKeyOf(plannedAt)
 
     if (plannedAt > now) {
@@ -2474,6 +2480,7 @@ export function createLoop(deps: LoopTickDeps) {
       // crash などで schedule だけ戻っていない状態。同じ occurrence を再び走らせない
       await updateLoopState(deps.dataDir, (next) => {
         next.loop.lastOccurrenceAt = isoUtc(plannedAt)
+        next.loop.wakeRequestedAt = null
       })
 
       return { kind: 'occurrence_recorded', occurrenceKey } satisfies LoopTickOutcome
@@ -2498,6 +2505,7 @@ export function createLoop(deps: LoopTickDeps) {
         // この schedule occurrence は処理済みにする。
         await updateLoopState(deps.dataDir, (next) => {
           next.loop.lastOccurrenceAt = isoUtc(plannedAt)
+          next.loop.wakeRequestedAt = null
         })
         return {
           kind: 'daily_limit',
@@ -3211,6 +3219,16 @@ export function nextWakeDelayMs(
 
   // 今すぐ始められる request があれば即 wake。上限や同じ goal で待つ分は完了時の wake に任せる
   if (nextQueued(state.injectRequests, running, limit) !== null) {
+    return 0
+  }
+
+  // 手動 wake の要求が残っていれば即 wake（tickOnce が間隔を迂回して一度だけ走る）。
+  // cooldown 中と active goal が無い間は tickOnce が要求を残して戻るので、0 を返すと空回りする
+  if (
+    parseIso(state.loop.wakeRequestedAt ?? null) !== null &&
+    activeGoalsOf(state).length > 0 &&
+    (parseIso(state.loop.failureCooldownUntil) ?? 0) <= nowMs
+  ) {
     return 0
   }
 

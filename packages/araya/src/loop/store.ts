@@ -884,6 +884,16 @@ export async function resetSchedule(dataDir: string) {
   })
 }
 
+// 間隔を待たずに一度だけ tick を走らせる要求を残す。enabled・cooldown・daily limit・
+// fingerprint precheck の gate はそのまま効く（迂回するのは間隔だけ）。走ったら tick 側で消す
+export async function requestLoopWake(dataDir: string) {
+  return await updateLoopState(dataDir, (state) => {
+    state.loop.wakeRequestedAt = isoUtc(Date.now())
+
+    return state.loop
+  })
+}
+
 // 同じ occurrenceKey の run があれば書かない（再起動で同じ tick を再び実行しないための guard）
 export async function recordLoopRun(
   dataDir: string,
@@ -907,6 +917,8 @@ export async function recordLoopRun(
 
     state.loop.lastOccurrenceAt = run.plannedAt
     state.loop.lastRunAt = run.decidedAt
+    // wake 要求はこの run で消費した（実行中の wake は run 自体で足りる）
+    state.loop.wakeRequestedAt = null
 
     // model を呼んだ run は watchdog の基準も同時に進める（precheck noop は lastModelRunAt を進めない）
     if (run.source === 'model') {

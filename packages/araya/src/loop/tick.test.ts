@@ -17,6 +17,7 @@ import {
   readLoopState,
   finishLoopInject,
   goalEvidenceOf,
+  requestLoopWake,
   setGoalStatus,
   writeLoopState,
   recordPreference,
@@ -637,6 +638,157 @@ test('loop tick: request_human は dry_run でも即時通知し、open proposal
     assert.equal(state.proposals[0]?.status, 'open')
     assert.match(state.proposals[0]?.reason ?? '', /優先順位/)
   } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 手動 wake は間隔を過ぎていなくても一度だけ走り、走ったら消える', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 60, precheckObservation: false },
+    goals: [goalFixture()],
+    loop: {
+      lastOccurrenceAt: '2026-11-19T08:50:00.000Z',
+      wakeRequestedAt: '2026-11-19T08:55:00.000Z',
+    },
+  })
+
+  try {
+    // 次の予定は 09:50 だが、wake で今すぐ 1 件だけ走る
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    const state = await fixture.readState()
+    assert.equal(state.runs.length, 1)
+    assert.equal(state.runs[0]?.occurrenceKey, 'loop:2026-11-19T09:00:00.000Z')
+    assert.equal(state.loop.wakeRequestedAt, null)
+    assert.equal(state.loop.lastOccurrenceAt, '2026-11-19T09:00:00.000Z')
+
+    // 要求は消費済みなので、もう一度は間隔まで待つ
+    assert.equal((await fixture.loop.tickOnce()).kind, 'not_due')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 手動 wake は disabled の gate を迂回しない（要求は残る）', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: false, tickMinutes: 60 },
+    goals: [goalFixture()],
+    loop: {
+      lastOccurrenceAt: '2026-11-19T08:50:00.000Z',
+      wakeRequestedAt: '2026-11-19T08:55:00.000Z',
+    },
+  })
+
+  try {
+    assert.equal((await fixture.loop.tickOnce()).kind, 'disabled')
+    const state = await fixture.readState()
+    assert.equal(state.runs.length, 0)
+    assert.equal(state.loop.wakeRequestedAt, '2026-11-19T08:55:00.000Z')
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 手動 wake は fingerprint precheck を迂回しない（変化が無ければ model を呼ばない）', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 60 },
+    goals: [goalFixture()],
+    decide: async () => {
+      return { text: 'DECISION: noop\nREASON: 変化なし', conversationId: 17 }
+    },
+    loop: {
+      lastOccurrenceAt: '2026-11-19T08:50:00.000Z',
+      wakeRequestedAt: '2026-11-19T08:55:00.000Z',
+    },
+  })
+
+  try {
+    // 初回は fingerprint が無いので走る（記録される）。2 回目は同じ観測なので precheck で止まる
+    assert.equal((await fixture.loop.tickOnce()).kind, 'ran')
+    const state = await fixture.readState()
+    assert.equal(state.loop.wakeRequestedAt, null)
+
+    fixture.setNow('2026-11-19T09:05:00.000Z')
+    await writeLoopState(fixture.dataDir, {
+      ...state,
+      loop: { ...state.loop, wakeRequestedAt: '2026-11-19T09:04:00.000Z' },
+    })
+    assert.equal((await fixture.loop.tickOnce()).kind, 'prechecked_noop')
+    // model は初回 run の 1 回だけ呼ばれている（precheck で止まった）
+    assert.equal(fixture.decideInputs.length, 1)
+    assert.equal((await fixture.readState()).loop.wakeRequestedAt, null)
+  } finally {
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('loop tick: 寝ている間に手動 wake を要求すると、間隔を待たずに 1 回だけ走る', async () => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 60 },
+    goals: [goalFixture()],
+    loop: { lastOccurrenceAt: '2026-11-19T08:50:00.000Z' },
+  })
+
+  try {
+    await whileRunning(fixture.loop.run(), async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200)
+      })
+      assert.equal(fixture.decideInputs.length, 0)
+
+      await requestLoopWake(fixture.dataDir)
+      await vi.waitFor(
+        async () => {
+          assert.equal((await fixture.readState()).runs.length, 1)
+        },
+        { timeout: 5_000 },
+      )
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200)
+      })
+      fixture.loop.stop()
+    })
+
+    assert.equal(fixture.decideInputs.length, 1)
+    assert.equal((await fixture.readState()).loop.wakeRequestedAt, null)
+  } finally {
+    fixture.loop.stop()
+    await fs.rm(fixture.root, { recursive: true, force: true })
+  }
+})
+
+// tick が走れない間は要求が残る。すぐ起きる扱いにすると、寝ずに state を読み続ける
+test.each([
+  {
+    name: '失敗の cooldown 中',
+    goals: [goalFixture()],
+    loop: { failureCooldownUntil: '2026-11-19T09:55:00.000Z' },
+  },
+  { name: 'active goal が無い間', goals: [], loop: {} },
+])('loop tick: $name は手動 wake の要求が残っていても、空回りしない', async ({ goals, loop }) => {
+  const fixture = await makeLoopRunnerFixture({
+    settings: { enabled: true, tickMinutes: 60 },
+    goals,
+    loop: {
+      lastOccurrenceAt: '2026-11-19T08:50:00.000Z',
+      wakeRequestedAt: '2026-11-19T08:55:00.000Z',
+      ...loop,
+    },
+  })
+
+  try {
+    await whileRunning(fixture.loop.run(), async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300)
+      })
+      fixture.loop.stop()
+    })
+
+    // 1 周で数回読む。寝ていなければ 300ms で千回を超える
+    assert.ok(fixture.nowReads() <= 20, `時計を読んだ回数: ${fixture.nowReads()}`)
+    assert.equal(fixture.decideInputs.length, 0)
+    assert.equal((await fixture.readState()).loop.wakeRequestedAt, '2026-11-19T08:55:00.000Z')
+  } finally {
+    fixture.loop.stop()
     await fs.rm(fixture.root, { recursive: true, force: true })
   }
 })
