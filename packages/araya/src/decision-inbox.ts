@@ -24,6 +24,11 @@ import {
   type LoopState,
 } from './loop/model.ts'
 import { renderProposalContext } from './loop/proposal-context.ts'
+import {
+  openProjectActionStore,
+  projectActionStorePath,
+  type ProjectActionRecord,
+} from './loop/project-actions.ts'
 
 export const DECISION_INBOX_MAX_LIMIT = 100
 export const DECISION_INBOX_DEFAULT_LIMIT = 50
@@ -32,7 +37,7 @@ const DECISION_INBOX_ANSWERED_WINDOW_MS = 24 * 3_600_000
 const DECISION_INBOX_ANSWERED_MAX_ITEMS = 20
 
 type DecisionInboxStatus = 'pending' | 'stale' | 'answered'
-type DecisionInboxSource = 'loop-proposal' | 'goal-review' | 'agent-decision'
+type DecisionInboxSource = 'loop-proposal' | 'goal-review' | 'agent-decision' | 'project-action'
 
 type DecisionInboxChoice = {
   id: string
@@ -43,7 +48,8 @@ type DecisionInboxChoice = {
 // 質問への有効な（訂正後の）回答と、Main 会話への配送状況
 export type DecisionInboxAnswer = {
   id: string
-  choiceId: LoopProposalAnswer['choiceId']
+  // Loop の提案は a/b/c だが、Project item の選択肢は review が決める自由な id を使う
+  choiceId: string | null
   text: string
   answeredAt: string
   supersedes: string | null
@@ -58,7 +64,8 @@ type DecisionInboxQuestion = {
   id: string
   number: number
   ask: string
-  choices: LoopProposalAnswer['choices']
+  // Loop の提案は a/b/c だが、Project item の選択肢は自由な id を使う
+  choices: { id: string; meaning: string }[]
   answer: DecisionInboxAnswer | null
 }
 
@@ -522,6 +529,64 @@ async function readAgentDecisions(dataDir: string, legacyPaseoHome?: string) {
   return { items, warnings }
 }
 
+// Project item の人間質問は durable record の projection として出す。
+// store が未作成なら判断なしとして扱い、一覧の読み取りで store を作らない（読み取りは変更しない）
+async function readProjectActionDecisions(
+  dataDir: string,
+): Promise<{ items: DecisionInboxItem[]; warnings: string[] }> {
+  const storePath = projectActionStorePath(dataDir)
+  try {
+    await fs.access(storePath)
+  } catch (error) {
+    return isEnoent(error)
+      ? { items: [], warnings: [] }
+      : { items: [], warnings: ['Project item の判断依頼の保存先を読み込めませんでした'] }
+  }
+  let store: ReturnType<typeof openProjectActionStore> | undefined
+  try {
+    store = openProjectActionStore(storePath)
+    const items: DecisionInboxItem[] = []
+    for (const record of store.list()) {
+      if (record.state !== 'awaiting_human' || record.question === null) continue
+      const question = record.question
+      items.push({
+        id: `project-action:${record.key}`,
+        source: 'project-action',
+        sourceKey: record.key,
+        owner: null,
+        status: 'pending',
+        title: record.title,
+        question: question.ask,
+        context: `${question.context}\n${record.url}`,
+        choices: question.choices.map((choice) => {
+          return { id: choice.id, label: choice.label, reply: choice.meaning }
+        }),
+        createdAt: isoUtc(record.createdAt),
+        updatedAt: isoUtc(record.updatedAt),
+        dueAt: null,
+        questions: [
+          {
+            id: question.id,
+            number: 1,
+            ask: question.ask,
+            choices: question.choices.map((choice) => {
+              return { id: choice.id, meaning: choice.meaning }
+            }),
+            answer: null,
+          },
+        ],
+        goalKeys: [],
+        evidenceOccurrenceKeys: [],
+      })
+    }
+    return { items, warnings: [] }
+  } catch {
+    return { items: [], warnings: ['Project item の判断依頼を読み込めませんでした'] }
+  } finally {
+    store?.close()
+  }
+}
+
 // 集約した過去の提案の件数と最も古い提案の時刻を context に残す。一覧から消えた提案を黙って隠さないため。
 function withSupersededNote(item: DecisionInboxItem, superseded: readonly DecisionInboxItem[]) {
   const oldest = superseded[0]
@@ -957,6 +1022,16 @@ export async function listDecisionInbox(dataDir: string, input: DecisionInboxLis
   })
   if (agentDecisions.warnings.length > 0) warnings.push('agent-decision')
 
+  const projectActions = await readProjectActionDecisions(dataDir)
+  items.push(...projectActions.items)
+  sources.push({
+    source: 'project-action',
+    available: projectActions.warnings.length === 0,
+    checkedAt,
+    warnings: projectActions.warnings,
+  })
+  if (projectActions.warnings.length > 0) warnings.push('project-action')
+
   items = items.filter((item) => {
     return item.status !== 'stale' || !input.archivedItemIds?.has(item.id)
   })
@@ -1229,7 +1304,7 @@ export function decisionInboxAnswerErrorCodeOf(error: unknown) {
 export type DecisionInboxAnswerInput = {
   itemId: string
   questionId: string
-  choiceId: LoopProposalAnswer['choiceId']
+  choiceId: string | null
   text: string
   // client が決める冪等 key。同じ requestId の再送には同じ回答を返す
   requestId: string
@@ -1393,6 +1468,100 @@ function pruneProposalAnswers(state: LoopState) {
   }
 }
 
+// Project item の回答は source owner（durable record）へ直接残す。
+// 配送は intake dispatch が claimWork で行うので、ここでは Main 会話への配送はしない
+function projectActionAnswerOf(
+  record: ProjectActionRecord,
+  input: DecisionInboxAnswerInput & { nowMs: number },
+): DecisionInboxAnswer {
+  const stored = record.answer
+  return {
+    id: input.requestId,
+    choiceId: stored?.choiceId ?? input.choiceId,
+    text: stored?.text ?? input.text.trim(),
+    answeredAt: isoUtc(stored?.answeredAt ?? input.nowMs),
+    supersedes: null,
+    delivery: {
+      status: 'pending',
+      attempts: 0,
+      deliveredAt: null,
+      lastError: null,
+      responseItemId: null,
+    },
+  }
+}
+
+function projectActionAnswerError(error: unknown): Error {
+  if (!(error instanceof Error)) return new Error('project_action_answer_failed')
+  switch (error.message) {
+    case 'project_action_answer_changed':
+      return answerError(
+        'decision_changed',
+        '質問が更新されています。一覧を読み直して確認してください',
+      )
+    case 'project_action_invalid_answer':
+      return answerError(
+        'invalid_answer',
+        '回答の内容が不正です。選択肢を選ぶか、自由記述を入力してください',
+      )
+    case 'project_action_answer_conflict':
+      return answerError('answer_request_conflict', '同じ requestId で別の回答が記録されています')
+    case 'project_action_not_found':
+      return answerError('decision_not_answerable', 'この判断待ちは一覧にありません')
+    default:
+      return error
+  }
+}
+
+function answerProjectActionQuestion(
+  dataDir: string,
+  input: DecisionInboxAnswerInput & { nowMs: number },
+): { answer: DecisionInboxAnswer; created: boolean } {
+  if (input.correctsAnswerId !== null) {
+    throw answerError(
+      'decision_not_answerable',
+      'Project item の回答の訂正は一覧から行えません。作業をやり直してください',
+    )
+  }
+  const key = input.itemId.slice('project-action:'.length)
+  if (key === '') {
+    throw answerError('decision_not_answerable', 'この判断待ちは一覧にありません')
+  }
+  let store: ReturnType<typeof openProjectActionStore> | undefined
+  try {
+    store = openProjectActionStore(projectActionStorePath(dataDir))
+    const before = store.get(key)
+    if (before === undefined) {
+      throw answerError('decision_not_answerable', 'この判断待ちは一覧にありません')
+    }
+    if (before.answer?.requestId === input.requestId) {
+      if (before.answer.choiceId === input.choiceId && before.answer.text === input.text.trim()) {
+        return { answer: projectActionAnswerOf(before, input), created: false }
+      }
+      throw answerError('answer_request_conflict', '同じ requestId で別の回答が記録されています')
+    }
+    return {
+      answer: projectActionAnswerOf(
+        store.answer({
+          key,
+          revision: before.revision,
+          questionId: input.questionId,
+          requestId: input.requestId,
+          choiceId: input.choiceId,
+          text: input.text.trim(),
+          nowMs: input.nowMs,
+        }),
+        input,
+      ),
+      created: true,
+    }
+  } catch (error) {
+    throw projectActionAnswerError(error)
+  } finally {
+    store?.close()
+  }
+}
+
 export async function answerDecisionInboxQuestion(
   dataDir: string,
   input: DecisionInboxAnswerInput & { nowMs: number },
@@ -1407,6 +1576,9 @@ export async function answerDecisionInboxQuestion(
       'invalid_answer',
       '回答の内容が不正です。選択肢を選ぶか、自由記述を入力してください',
     )
+  }
+  if (input.itemId.startsWith('project-action:')) {
+    return answerProjectActionQuestion(dataDir, input)
   }
   if (!input.itemId.startsWith('loop-proposal:')) {
     throw answerError('decision_not_answerable', 'Main へ回答を送れるのは Loop の判断待ちだけです')
@@ -1488,7 +1660,13 @@ export async function answerDecisionInboxQuestion(
       choices: question.choices.map((choice) => {
         return { id: choice.id, meaning: choice.meaning }
       }),
-      choiceId: input.choiceId,
+      // ここまでの検証で choiceId はこの質問の選択肢（Loop は a/b/c）のいずれか
+      choiceId:
+        input.choiceId === null
+          ? null
+          : (question.choices.find((choice) => {
+              return choice.id === input.choiceId
+            })?.id ?? null),
       text,
       supersedes: input.correctsAnswerId,
       // 同じ項目に残る未回答の質問。Main 会話が推測で補わないよう文面に列挙する

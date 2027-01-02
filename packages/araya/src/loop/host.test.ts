@@ -126,6 +126,103 @@ test('loop host: session が無ければ loop_disabled で loop を起動しな�
   )
 })
 
+test('loop host: stop後のsettleは進行中のProject intakeも待つ', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-intake-'))
+  const nowMs = Date.parse('2026-12-28T07:00:00.000Z')
+  await writeLoopState(dataDir, {
+    ...defaultState(),
+    settings: { ...defaultSettings(), enabled: true, mode: 'dry_run' },
+    goals: [
+      {
+        key: 'project-goal',
+        objective: 'Projectを確認する',
+        scope: ['ghproject:example/1'],
+        constraints: [],
+        status: 'active',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        updatedAt: '2026-12-28T00:00:00.000Z',
+        reviewAt: '2100-01-01T00:00:00.000Z',
+        lastPatrolAt: '2026-12-28T07:00:00.000Z',
+      },
+    ],
+  })
+  const review = Promise.withResolvers<void>()
+  let reviewStarted = false
+  const { deps } = hostDependencies({
+    dataDir,
+    nowMs: () => {
+      return nowMs
+    },
+    pollMs: 60_000,
+    session: fakeSession({
+      loopDecide: async (request) => {
+        if (request.prompt.startsWith('Project項目')) {
+          reviewStarted = true
+          await review.promise
+        }
+        return {
+          text: '{"decision":"nothing","reason":"完了"}',
+          conversationId: 1,
+          conversationReads: { calls: 0, entries: 0, chars: 0 },
+        }
+      },
+    }),
+    runCommand: async (_command, args) => {
+      const stdout =
+        args[0] === 'project'
+          ? JSON.stringify({
+              totalCount: 1,
+              items: [
+                {
+                  id: 'PVTI_1',
+                  title: '確認する',
+                  status: 'In Progress',
+                  content: {
+                    type: 'Issue',
+                    url: 'https://github.com/example/repo/issues/55',
+                    body: '本文',
+                  },
+                },
+              ],
+            })
+          : JSON.stringify({
+              url: 'https://github.com/example/repo/issues/55',
+              state: 'OPEN',
+              title: '確認する',
+              body: '本文',
+              updatedAt: '2026-12-28T06:48:57Z',
+              comments: [],
+            })
+      return {
+        exitCode: 0,
+        signal: null,
+        stdout,
+        stderr: '',
+        stdoutBytes: Buffer.byteLength(stdout),
+        stderrBytes: 0,
+        terminationReason: undefined,
+        terminationConfirmed: false,
+      }
+    },
+  })
+  const host = createLoopHost(deps)
+  try {
+    await host.start()
+    await vi.waitFor(() => {
+      assert.equal(reviewStarted, true)
+    })
+    host.stop()
+    assert.equal(await host.settle(25), 'timeout')
+    review.resolve()
+    assert.equal(await host.settle(2_000), 'settled')
+  } finally {
+    review.resolve()
+    host.stop()
+    await host.settle(2_000)
+    await fs.rm(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('loop host: session があれば loop_disabled を出さず loop を組む', async () => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'araya-loop-host-'))
   const { logs, deps } = hostDependencies({ dataDir, session: fakeSession() })

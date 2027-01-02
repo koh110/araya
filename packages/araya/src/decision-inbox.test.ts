@@ -33,6 +33,7 @@ import {
   listPaseoDecisionInboxArchive,
   type DecisionInboxAnswerInput,
 } from './decision-inbox.ts'
+import { openProjectActionStore, projectActionStorePath } from './loop/project-actions.ts'
 import {
   decisionInboxArchiveSnapshotSchema,
   decisionInboxSnapshotSchema,
@@ -1934,5 +1935,162 @@ test('decision inbox: Main へ渡す実行が実行待ち・参照先の確認�
     } finally {
       await fs.rm(f.root, { recursive: true, force: true })
     }
+  }
+})
+
+const PROJECT_ACTION_ITEM = {
+  id: 'PVTI_123',
+  url: 'https://github.com/example/repo/issues/42',
+  title: '調査する',
+  revision: 'rev-a',
+}
+
+const PROJECT_ACTION_QUESTION = {
+  ask: '移行してよいですか',
+  context: '設計は完了している',
+  choices: [
+    { id: 'yes', label: '移行する', meaning: '残作業を新 issue へ移行する' },
+    { id: 'no', label: '移行しない', meaning: 'この issue に残す' },
+  ],
+}
+
+// awaiting_human の project-action record を seed し、key と question id を返す
+function seedProjectActionAwaitingHuman(dataDir: string) {
+  const store = openProjectActionStore(projectActionStorePath(dataDir))
+  try {
+    store.sync('example/1', [PROJECT_ACTION_ITEM], NOW_MS - 20_000)
+    const reviewing = store.claimReview(NOW_MS - 10_000)
+    assert.ok(reviewing !== null && reviewing.requestId !== null)
+    const awaiting = store.finishReview({
+      key: reviewing.key,
+      requestId: reviewing.requestId,
+      result: 'awaiting_human',
+      sourceRevision: 'src-1',
+      question: PROJECT_ACTION_QUESTION,
+      nowMs: NOW_MS,
+    })
+    assert.equal(awaiting.state, 'awaiting_human')
+    const question = awaiting.question
+    assert.ok(question !== null)
+    return { key: awaiting.key, questionId: question.id }
+  } finally {
+    store.close()
+  }
+}
+
+test('decision inbox: Project item の人間質問を project-action として投影する', async () => {
+  const f = await fixture()
+  try {
+    const seeded = seedProjectActionAwaitingHuman(f.dataDir)
+    const snapshot = await listInbox(f)
+    assert.equal(snapshot.totalUnresolved, 1)
+    assert.equal(snapshot.items.length, 1)
+    const item = snapshot.items[0]
+    assert.equal(item?.source, 'project-action')
+    assert.equal(item?.id, `project-action:${seeded.key}`)
+    assert.equal(item?.sourceKey, seeded.key)
+    assert.equal(item?.question, PROJECT_ACTION_QUESTION.ask)
+    assert.deepEqual(item?.choices, [
+      { id: 'yes', label: '移行する', reply: '残作業を新 issue へ移行する' },
+      { id: 'no', label: '移行しない', reply: 'この issue に残す' },
+    ])
+    assert.deepEqual(item?.questions, [
+      {
+        id: seeded.questionId,
+        number: 1,
+        ask: PROJECT_ACTION_QUESTION.ask,
+        choices: [
+          { id: 'yes', meaning: '残作業を新 issue へ移行する' },
+          { id: 'no', meaning: 'この issue に残す' },
+        ],
+        answer: null,
+      },
+    ])
+    assert.deepEqual(
+      snapshot.sources.find((source) => {
+        return source.source === 'project-action'
+      }),
+      { source: 'project-action', available: true, checkedAt: snapshot.checkedAt, warnings: [] },
+    )
+    // monitor 側の schema でも受ける形であること
+    decisionInboxSnapshotSchema.parse(snapshot)
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: project-action の回答は durable record に残り一覧から消える', async () => {
+  const f = await fixture()
+  try {
+    const seeded = seedProjectActionAwaitingHuman(f.dataDir)
+    const input: DecisionInboxAnswerInput & { nowMs: number } = {
+      itemId: `project-action:${seeded.key}`,
+      questionId: seeded.questionId,
+      choiceId: 'yes',
+      text: '移行する',
+      requestId: 'project-action-answer-1',
+      correctsAnswerId: null,
+      nowMs: NOW_MS,
+    }
+    const first = await answerDecisionInboxQuestion(f.dataDir, input)
+    assert.equal(first.created, true)
+    assert.equal(first.answer.choiceId, 'yes')
+    assert.equal(first.answer.text, '移行する')
+
+    const store = openProjectActionStore(projectActionStorePath(f.dataDir))
+    try {
+      const record = store.get(seeded.key)
+      assert.equal(record?.state, 'queued')
+      assert.deepEqual(record?.answer, {
+        requestId: 'project-action-answer-1',
+        choiceId: 'yes',
+        text: '移行する',
+        answeredAt: NOW_MS,
+      })
+    } finally {
+      store.close()
+    }
+
+    const snapshot = await listInbox(f)
+    assert.equal(snapshot.totalUnresolved, 0)
+    assert.equal(
+      snapshot.items.some((item) => {
+        return item.id === input.itemId
+      }),
+      false,
+    )
+
+    const replay = await answerDecisionInboxQuestion(f.dataDir, input)
+    assert.equal(replay.created, false)
+    assert.equal(replay.answer.id, first.answer.id)
+
+    await assert.rejects(
+      answerDecisionInboxQuestion(f.dataDir, {
+        ...input,
+        questionId: 'other-question',
+        requestId: 'project-action-answer-2',
+      }),
+      (error: unknown) => {
+        return decisionInboxAnswerErrorCodeOf(error) === 'decision_changed'
+      },
+    )
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
+  }
+})
+
+test('decision inbox: project-action store が無くても利用可能として扱う', async () => {
+  const f = await fixture()
+  try {
+    const snapshot = await listInbox(f)
+    assert.deepEqual(
+      snapshot.sources.find((source) => {
+        return source.source === 'project-action'
+      }),
+      { source: 'project-action', available: true, checkedAt: snapshot.checkedAt, warnings: [] },
+    )
+    assert.equal(snapshot.complete, true)
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true })
   }
 })

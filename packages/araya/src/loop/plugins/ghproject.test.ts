@@ -56,11 +56,11 @@ const BOARD_JSON = JSON.stringify({
 
 test('ghproject: status 件数を data に集計し、安定した fingerprint と section 行を作る', async () => {
   const plugin = ghProjectDiscoveryPlugin()
-  assert.equal(plugin.acceptsTarget('koh110/1'), true)
-  assert.equal(plugin.acceptsTarget('koh110/not-a-number'), false)
+  assert.equal(plugin.acceptsTarget('example/1'), true)
+  assert.equal(plugin.acceptsTarget('example/not-a-number'), false)
 
   const observations = await plugin.collect(
-    ['koh110/1'],
+    ['example/1'],
     pluginCtx({
       runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
     }),
@@ -69,7 +69,7 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
   assert.equal(observations.length, 1)
   const observation = observations[0]
   assert.ok(observation !== undefined)
-  assert.equal(observation.target, 'koh110/1')
+  assert.equal(observation.target, 'example/1')
   assert.deepEqual(observation.gaps, [])
   assert.notEqual(observation.fingerprint, null)
   const data = observation.data
@@ -84,7 +84,7 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
   assert.equal(
     (
       await plugin.collect(
-        ['koh110/1'],
+        ['example/1'],
         pluginCtx({
           runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
         }),
@@ -99,49 +99,87 @@ test('ghproject: status 件数を data に集計し、安定した fingerprint �
   assert.equal(view?.observation.repos.length, 0)
   const section = view?.observation.sections?.[0]
   assert.ok(section !== undefined)
-  assert.equal(section.section, 'board koh110/1')
+  assert.equal(section.section, 'board example/1')
   assert.deepEqual(section.lines, ['items 3: Done 2, Review 1'])
 })
 
-test('ghproject: title が変わっただけでは fingerprint は変わらない（集計が同じなら変化なし）', async () => {
+test('ghproject: 同じ件数でも進行中の項目内容が変わると fingerprint が変わる', async () => {
   const plugin = ghProjectDiscoveryPlugin()
-  // title だけを変えた board の前後で比較する（左が変更前、右が変更後）
-  assert.equal(
-    (
-      await plugin.collect(
-        ['koh110/1'],
-        pluginCtx({
-          runCommand: fakeRunCommand(ghResult(BOARD_JSON)),
-        }),
-      )
-    )[0]?.fingerprint,
-    (
-      await plugin.collect(
-        ['koh110/1'],
-        pluginCtx({
-          runCommand: fakeRunCommand(
-            ghResult(
-              JSON.stringify({
-                totalCount: 3,
-                items: [
-                  { status: 'Done', title: 'renamed a' },
-                  { status: 'Done', title: 'renamed b' },
-                  { status: 'Review', title: 'renamed c' },
-                ],
-              }),
-            ),
+  const item = {
+    status: 'In Progress',
+    id: 'PVTI_example1',
+    title: '設計を確認する',
+    content: { type: 'Issue', url: 'https://github.com/example/repo/issues/55', body: '設計案' },
+  }
+  const before = (
+    await plugin.collect(
+      ['example/1'],
+      pluginCtx({
+        runCommand: fakeRunCommand(ghResult(JSON.stringify({ totalCount: 1, items: [item] }))),
+      }),
+    )
+  )[0]
+  const after = (
+    await plugin.collect(
+      ['example/1'],
+      pluginCtx({
+        runCommand: fakeRunCommand(
+          ghResult(
+            JSON.stringify({
+              totalCount: 1,
+              items: [{ ...item, content: { ...item.content, body: '変更された設計案' } }],
+            }),
           ),
-        }),
-      )
-    )[0]?.fingerprint,
+        ),
+      }),
+    )
+  )[0]
+  assert.ok(before?.data !== undefined && after?.data !== undefined)
+  assert.deepEqual(
+    before.data.inProgressItems.map(({ id, url }) => {
+      return { id, url }
+    }),
+    [{ id: 'PVTI_example1', url: item.content.url }],
   )
+  assert.notEqual(before.fingerprint, after.fingerprint)
+  assert.notEqual(before.data.inProgressItems[0]?.revision, after.data.inProgressItems[0]?.revision)
+})
+
+test('ghproject: 取得件数が不足する board では作業対象を渡さず gap を記録する', async () => {
+  const observations = await ghProjectDiscoveryPlugin().collect(
+    ['example/1'],
+    pluginCtx({
+      runCommand: fakeRunCommand(
+        ghResult(
+          JSON.stringify({
+            totalCount: 301,
+            items: [
+              {
+                status: 'In Progress',
+                id: 'PVTI_example1',
+                title: '設計を確認する',
+                content: {
+                  type: 'Issue',
+                  url: 'https://github.com/example/repo/issues/55',
+                  body: '',
+                },
+              },
+            ],
+          }),
+        ),
+      ),
+    }),
+  )
+  assert.equal(observations[0]?.fingerprint, null)
+  assert.equal(observations[0]?.data?.inProgressItems.length, 0)
+  assert.match(observations[0]?.gaps[0] ?? '', /全件/u)
 })
 
 test('ghproject: gh 失敗・壊れた JSON は gap + null fingerprint（run を失敗させない）', async () => {
   const plugin = ghProjectDiscoveryPlugin()
 
   const failed = await plugin.collect(
-    ['koh110/1'],
+    ['example/1'],
     pluginCtx({
       runCommand: fakeRunCommand(ghResult('', 1)),
     }),
@@ -151,7 +189,7 @@ test('ghproject: gh 失敗・壊れた JSON は gap + null fingerprint（run を
   assert.match(failed[0]?.gaps[0] ?? '', /exit 1/u)
 
   const corrupt = await plugin.collect(
-    ['koh110/1'],
+    ['example/1'],
     pluginCtx({
       runCommand: fakeRunCommand(ghResult('not-json')),
     }),
@@ -166,7 +204,7 @@ test('ghproject: gh 失敗・壊れた JSON は gap + null fingerprint（run を
 test('ghproject: status 名は制御文字除去・60 字 cut・空なら unknown（外部 text のサニタイズ）', async () => {
   const data = (
     await ghProjectDiscoveryPlugin().collect(
-      ['koh110/1'],
+      ['example/1'],
       pluginCtx({
         runCommand: fakeRunCommand(
           ghResult(

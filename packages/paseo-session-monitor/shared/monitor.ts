@@ -28,7 +28,7 @@ const tailEntryKindSchema = z.enum([
 
 export const decisionInboxItemSchema = z.object({
   id: z.string(),
-  source: z.enum(['loop-proposal', 'goal-review', 'agent-decision']),
+  source: z.enum(['loop-proposal', 'goal-review', 'agent-decision', 'project-action']),
   sourceKey: z.string(),
   owner: z.string().nullable(),
   status: z.enum(['pending', 'stale']),
@@ -105,7 +105,7 @@ export const decisionInboxSnapshotSchema = z.object({
   complete: z.boolean(),
   sources: z.array(
     z.object({
-      source: z.enum(['loop', 'agent-decision']),
+      source: z.enum(['loop', 'agent-decision', 'project-action']),
       available: z.boolean(),
       checkedAt: z.string(),
       warnings: z.array(z.string()),
