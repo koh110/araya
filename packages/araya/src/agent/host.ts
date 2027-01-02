@@ -336,6 +336,8 @@ type ReporterCheckpoint =
       workEvidence?: LoopWorkEvidencePayload
       changedUrls?: string[]
       modelUsage?: LoopModelUsage | null
+      // 配送失敗の再試行回数。成果は配送に依存せず、上限では通知だけを捨てる
+      deliveryAttempts?: number
     }
 type ReporterResult = {
   report: string
@@ -525,6 +527,11 @@ function parseWorkerEvidence(report: string, requestId: string, redact: (value: 
 function reportEventId(taskId: TaskId<ReporterResult>, tag: string) {
   return `araya-report-${createHash('sha256').update(`${taskId}:${tag}`).digest('hex').slice(0, 32)}`
 }
+
+// 報告の配送に失敗したときの再試行上限回数。待ち時間は deliveryRetryMs（既定 15 秒）。
+// 上限に達したら作業の成果は確定したものとして terminal 化し、通知の失敗だけを log に残す。
+// 配送の成功を成果の完了条件にしないため、配送が永続的に失敗しても waitForTask が待ち続けない
+export const REPORT_DELIVERY_MAX_ATTEMPTS = 8
 
 // abort 通知を受け付けられないときに、abort handler の中で再試行する上限回数。待ち時間は deliveryRetryMs
 // （既定 15 秒）なので、既定では約 105 秒で打ち切る。handler が終わるまで `/araya stop` などの abort 要求は
@@ -860,35 +867,11 @@ export function createReporterTask(deps: {
           checkpoint.answer.trimEnd(),
         )
 
-        // 配送完了を確かめてから terminal 化する。途中終了でも resume は同じ event ID で再送する
+        // 配送の再試行は有界にする。途中終了でも resume は同じ event ID で再送し、
+        // 各 transport の adapter が重複を抑止する
         const eventId = reportEventId(runtime.taskId, 'send')
-        try {
-          await deps.deliverReport(
-            input.name,
-            incompleteAnswer
-              ? checkpoint.report
-              : checkpoint.answer === ''
-                ? `task[${input.name}] の報告を main 側で処理できませんでした`
-                : checkpoint.answer,
-            eventId,
-            'task-report',
-            incompleteAnswer ? undefined : checkpoint.sourceItemIds,
-          )
-        } catch {
-          // 配送の例外で task を faulted にしない。durable state 保持で再試行する。
-          // 同じevent IDで再送し、各transportのadapterが重複を抑止する
-          await runtime.commit(() => {
-            return {
-              status: 'sleeping',
-              checkpoint,
-              until: runtime.now() + deps.deliveryRetryMs,
-            }
-          }, context)
 
-          return
-        }
-
-        await runtime.commit(() => {
+        function finalize() {
           const workEvidence =
             input.captureWorkEvidence === true
               ? checkpoint.workEvidence === undefined
@@ -913,10 +896,57 @@ export function createReporterTask(deps: {
             workEvidence,
             checkpoint.changedUrls,
           )
-        }, context)
-        if (deps.releaseReport !== undefined) {
-          await deps.releaseReport(eventId).catch(() => {})
         }
+
+        async function finish() {
+          await runtime.commit(() => {
+            return finalize()
+          }, context)
+          if (deps.releaseReport !== undefined) {
+            await deps.releaseReport(eventId).catch(() => {})
+          }
+        }
+
+        try {
+          await deps.deliverReport(
+            input.name,
+            incompleteAnswer
+              ? checkpoint.report
+              : checkpoint.answer === ''
+                ? `task[${input.name}] の報告を main 側で処理できませんでした`
+                : checkpoint.answer,
+            eventId,
+            'task-report',
+            incompleteAnswer ? undefined : checkpoint.sourceItemIds,
+          )
+        } catch {
+          const attempts = (checkpoint.deliveryAttempts ?? 0) + 1
+
+          if (attempts >= REPORT_DELIVERY_MAX_ATTEMPTS) {
+            // 配送の例外で task を faulted にしない。成果は確定済みなので、通知だけを捨てて終える。
+            // 本文は log に残さず、event ID と試行回数だけ残す
+            try {
+              deps.log?.({ type: 'task_report_delivery_dropped', eventId, attempts })
+            } catch {
+              // 診断ログの失敗で作業の確定を止めない
+            }
+            await finish()
+
+            return
+          }
+
+          await runtime.commit(() => {
+            return {
+              status: 'sleeping',
+              checkpoint: { ...checkpoint, deliveryAttempts: attempts },
+              until: runtime.now() + deps.deliveryRetryMs,
+            }
+          }, context)
+
+          return
+        }
+
+        await finish()
       },
     },
     abort: async (task, runtime, context) => {

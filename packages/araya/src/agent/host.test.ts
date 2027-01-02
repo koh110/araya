@@ -13,6 +13,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import {
   ABORT_NOTICE_MAX_ATTEMPTS,
   MAX_REPORT_CONTINUATIONS,
+  REPORT_DELIVERY_MAX_ATTEMPTS,
   compactionPolicyFailure,
   createReporterTask,
   effectiveCompactionKeepRecentTokens,
@@ -250,6 +251,93 @@ test('agent host: Main の返答が見出しだけで終わると worker 原文�
       return { text: report, sourceItemIds: undefined }
     }),
   )
+})
+
+test('agent host: 報告配送の失敗は有界で、成果は通知の成否に依存せず確定する', async () => {
+  const committed: Array<Record<string, unknown>> = []
+  const logs: Record<string, unknown>[] = []
+  const released: string[] = []
+  const eventIds: string[] = []
+  let attempts = 0
+  const reporter: ReporterSendTestSeam = createReporterTask({
+    deliveryRetryMs: 100,
+    redact: (value) => {
+      return value
+    },
+    log: (entry) => {
+      logs.push(entry)
+    },
+    deliverReport: async (_name, _text, eventId) => {
+      attempts += 1
+      eventIds.push(eventId)
+      throw new Error('synthetic delivery failure')
+    },
+    releaseReport: async (eventId) => {
+      released.push(eventId)
+    },
+  })
+  const runtime = {
+    taskId: 'test-bounded-delivery',
+    now: () => {
+      return 1_700_000_000_000
+    },
+    commit: async (update: () => Record<string, unknown>) => {
+      const next = update()
+      committed.push(next)
+      return next
+    },
+  }
+  const base = {
+    input: { name: 'worker' },
+    state: {
+      checkpoint: { phase: 'send', report: 'worker 原文', answer: 'main 返答', work: 'completed' },
+    },
+  }
+
+  await reporter.definition.phases.send(base, runtime, {})
+  assert.equal(attempts, 1)
+  assert.deepEqual(committed.at(-1), {
+    status: 'sleeping',
+    checkpoint: {
+      phase: 'send',
+      report: 'worker 原文',
+      answer: 'main 返答',
+      work: 'completed',
+      deliveryAttempts: 1,
+    },
+    until: 1_700_000_000_100,
+  })
+  assert.equal(released.length, 0)
+
+  await reporter.definition.phases.send(
+    {
+      input: base.input,
+      state: {
+        checkpoint: {
+          ...base.state.checkpoint,
+          deliveryAttempts: REPORT_DELIVERY_MAX_ATTEMPTS - 1,
+        },
+      },
+    },
+    runtime,
+    {},
+  )
+  assert.equal(attempts, 2)
+  const finalized = committed.at(-1)
+  assert.equal(finalized?.status, 'terminal', '上限では配送の失敗でも成果を確定する')
+  assert.deepEqual(finalized?.outcome, {
+    status: 'completed',
+    result: { report: 'worker 原文', work: 'completed' },
+  })
+  assert.deepEqual(logs, [
+    {
+      type: 'task_report_delivery_dropped',
+      eventId: eventIds.at(-1),
+      attempts: REPORT_DELIVERY_MAX_ATTEMPTS,
+    },
+  ])
+  assert.deepEqual(eventIds, [eventIds.at(-1), eventIds.at(-1)])
+  assert.equal(released.length, 1)
 })
 
 test('agent host: 本文のある見出しは Main の返答と参照をそのまま配送する', async () => {
