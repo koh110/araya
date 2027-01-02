@@ -83,6 +83,7 @@ import { detectWorkerStall, type STALL_THRESHOLDS_MS, type WorkerStall } from '.
 import { installGitGuard } from './git-guard.ts'
 import { modelUsageSince, recordModelUsage } from './model-usage.ts'
 import { loadLoopWorkRecords, REPORTER_TASK_KIND } from './work-records.ts'
+import { createBoundedWorkerBashTool } from './worker-bash-boundary.ts'
 
 // session-first の Araya agent host。Discord bot の process が pi-durable の Harness を持ち、
 // main conversation が coding tools（read / write / edit / bash）を直接使って作業する。
@@ -1653,6 +1654,10 @@ export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
       createEditTool(),
       createBashTool(),
     ]
+    // Loop の独立 worker だけは bash に有限の上限を持たせる。main の対話操作は変えない。
+    const workerTools: CodingTool[] = codingTools.map((tool) => {
+      return tool.name === 'bash' ? createBoundedWorkerBashTool() : tool
+    })
     const reporterTask = createReporterTask({
       deliverReport: input.deliverReport,
       releaseReport: input.releaseReport,
@@ -2548,8 +2553,8 @@ export async function openArayaAgentHost(input: OpenArayaAgentHostInput) {
               captureWorkEvidence === true
                 ? `${workerInstructions(input.devRoot)}\n${workerEvidenceInstructions(requestId)}`
                 : workerInstructions(input.devRoot),
-            tools: [...codingTools],
-            modelTools: [...codingTools],
+            tools: [...workerTools],
+            modelTools: [...workerTools],
             cwd: input.devRoot,
           })
           const taskId = await tx.createTask(

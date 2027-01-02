@@ -11,6 +11,7 @@ const SOURCE_LABELS = {
   'loop-proposal': 'Loop proposal',
   'goal-review': 'Goal review',
   'agent-decision': 'Agent decision',
+  'project-action': 'Project item',
 } as const
 
 function renderSnapshot(snapshot: DecisionInboxSnapshot) {
